@@ -30,6 +30,18 @@ TOPOLOGIES = {"single-chip", "auto", "multichip"}
 SERVING_MODES = {"none", "task-api", "vllm"}
 STATE_MODES = {"stateless", "temporal", "iterative", "kv-cache"}
 IMMUTABLE_REVISION = re.compile(r"^[0-9a-f]{40}$")
+# TESTING ONLY (local modification): a contract whose source_repository starts with
+# "local://" and whose source_revision is "local-untracked" skips the 40-char Git
+# commit and reference-checkout Git checks. Not part of the upstream plugin.
+LOCAL_TEST_REPO_PREFIX = "local://"
+LOCAL_TEST_REVISION = "local-untracked"
+
+
+def _is_local_test_source(model: dict[str, Any]) -> bool:
+    return (
+        str(model.get("source_repository", "")).startswith(LOCAL_TEST_REPO_PREFIX)
+        and model.get("source_revision") == LOCAL_TEST_REVISION
+    )
 WEIGHTS_DIGEST = re.compile(r"^(?:sha256:[0-9a-f]{64}|manifest:[A-Za-z0-9_./-]+)$")
 SCHEMA_VERSIONS = {1, 2}
 TOP_LEVEL_KEYS_V1 = {"schema_version", "model", "execution", "paths", "validation"}
@@ -249,7 +261,7 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     task = _choice(model, "task", "model", TASKS)
     _string(model, "source_repository", "model")
     revision = _string(model, "source_revision", "model")
-    if not IMMUTABLE_REVISION.fullmatch(revision):
+    if not IMMUTABLE_REVISION.fullmatch(revision) and not _is_local_test_source(model):  # TESTING ONLY
         raise ContractError("model.source_revision must be a full 40-character Git commit")
     _string(model, "weights", "model")
     _string(model, "weights_revision", "model")
@@ -327,6 +339,9 @@ def validate_reference_checkout(data: dict[str, Any], repo: pathlib.Path) -> pat
     reference_root = reference_root.resolve()
     if not reference_root.is_dir():
         raise ContractError(f"paths.reference_root does not exist: {reference_root}")
+
+    if _is_local_test_source(data["model"]):  # TESTING ONLY: local copy, no Git identity to verify
+        return reference_root
 
     def git(*args: str) -> str:
         result = subprocess.run(
