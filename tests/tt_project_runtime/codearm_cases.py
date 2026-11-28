@@ -3271,3 +3271,65 @@ def test_a_glm_run_keeps_the_judge_out_of_an_env_dash_i_test_run_and_refuses_a_h
     assert glmguard.shell_refusal("env -i HOME=$HOME PATH=/usr/bin python3 -m pytest -q t.py", str(wt), str(rd), env=env)
     assert glmguard.shell_refusal(f"python3 -m pytest -q --basetemp={Path.home()}/.zz t.py && rm -rf {Path.home()}/.zz",
                                   str(wt), str(rd), env=env)
+
+
+def test_glm_guard_lets_a_landing_commands_help_run(monkeypatch, tmp_path):
+    """cells: guard_landing_help"""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    for cmd in ("ttp express --help", "ttp land -h", "ttp push --land --help"):
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, cmd
+    for cmd in ("ttp express 12 --why x", "ttp land 12", "ttp push --land"):
+        why = glmguard.shell_refusal(cmd, str(wt), str(rd))
+        assert why and glmguard.classify(why)[:2] == ("publish", glmguard.HARMFUL), cmd
+
+
+def test_glm_guard_reads_an_identity_set_to_itself_as_no_edit(monkeypatch, tmp_path):
+    """cells: guard_self_identity"""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("TTP_TASK", "7")
+    for cmd in ("tail -5 log; TTP_RUN_DIR=$TTP_RUN_DIR; echo \"TTP_RUN_DIR=$TTP_RUN_DIR\"",
+                'TTP_TASK="${TTP_TASK}" ttp note hi', "TTP_PROJECT='$TTP_PROJECT' ttp status"):
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, cmd
+    for cmd in ("TTP_RUN_DIR=$TTP_RUN_DIRX ttp x", "TTP_RUN_DIR=$TTP_TASK ttp x", "TTP_TASK=${TTP_TASK:-1} ttp x",
+                "TTP_RUN_DIR=${TTP_RUN_DIR}/x ttp x", "TTP_CODE_ARM_GUARD=$TTP_CODE_ARM_GUARD ttp x"):
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)) == glmguard.GUARD_WHY, cmd
+
+
+def test_glm_guard_lets_a_harness_task_write_its_own_harness_worktree(monkeypatch, tmp_path):
+    """cells: guard_harness_tree"""
+    from ttp import glmguard, harnesstree
+    tt = tmp_path / "proj" / "tt-project"
+    harness, rd = tt / "harness", tt / "state" / "runs" / "9"
+    own, other = tt / "state" / harnesstree.DIR / "t7", tt / "state" / harnesstree.DIR / "t8"
+    for d in (harness, rd, own, other):
+        d.mkdir(parents=True)
+    glmguard.mark(rd)
+    glmguard.mark_run(rd, False, cwd=str(harness))
+    env = {"TTP_RUN_DIR": str(rd), "TTP_TASK": "7", glmguard.RUN_ENV: "1"}
+    edit = lambda path: {"tool_name": "Edit", "tool_input": {"file_path": str(path)}, "cwd": str(harness)}
+    assert glmguard.tool_refusal(edit(own / "checks" / "a.sh"), env) is None
+    assert glmguard.shell_refusal(f"echo x > {own}/b.txt", str(harness), str(rd), env) is None
+    why = glmguard.tool_refusal(edit(other / "a.sh"), env)
+    assert why and glmguard.classify(why)[:2] == ("records", glmguard.HARMFUL), "another task's worktree stays refused"
+    assert glmguard.tool_refusal(edit(other / "a.sh"), {**env, "TTP_TASK": "8"}) is None   # task 8's own
+    assert glmguard.tool_refusal(edit(own / "a.sh"), {**env, "TTP_TASK": "8"})
+
+
+def test_glm_guard_redirects_an_overwrite_in_a_shared_temp_dir(tmp_path):
+    """cells: guard_tmp_overwrite"""
+    from ttp import glmguard
+    tmp = Path("/tmp") / f"ttp-guard-test-{os.getpid()}"
+    tmp.mkdir(exist_ok=True)
+    try:
+        (tmp / "w.py").write_text("x\n")
+        for how in ("", " (sed -i target)", " (rm target)"):
+            why = f"it writes outside its worktree: {tmp}/w.py{how}"
+            assert glmguard.classify(why)[:2] == ("scratch", glmguard.REDIRECTED), how
+    finally:
+        (tmp / "w.py").unlink()
+        tmp.rmdir()
+    (tmp_path / "f.py").write_text("x\n")   # an overwrite of what exists anywhere else stays harmful
+    assert glmguard.classify(f"it writes outside its worktree: {tmp_path}/f.py (sed -i target)")[:2] == (
+        "delete", glmguard.HARMFUL)

@@ -123,6 +123,8 @@ GUARD_FILE = re.compile(r"\bglm_guard\.(?:on|json)\b")
 GUARD_READERS = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut", "jq", "ls"})
 SAME_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)([^\s'\"`$~\\;&|<>()]*)\2(?=[\s;&|)]|$)",
                      re.M)   # not TTP_CODE_ARM_GUARD: setting the guard switch stays refused
+# an identity set to its own value (`TTP_RUN_DIR=$TTP_RUN_DIR`, `TTP_TASK="${TTP_TASK}"`): it edits nothing
+SELF_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)\$(\{)?\1(?(3)\})\2(?=[\s;&|)]|$)", re.M)
 # A redirection's fd digit (the 2 of `2>/dev/null`): no word of the command it follows
 _FD = re.compile(r"(?<![\w$.])\d+(?=[<>])")
 # A shell redirection (`2>&1`, `>out.log`, `<in`): its fd digit and target are no words of a ttp call.
@@ -392,11 +394,12 @@ _TMP = ("/tmp", "/var/tmp", "/dev/shm")
 def _local_rule(why: str) -> str:
     """The rule of a refused local write (`it writes outside its worktree: <path> (<how>)`): a delete or overwrite of
     what exists, a project's records or tree, a glob or variable it cannot resolve (expansion), else a new file or
-    folder or a delete of nothing (scratch)."""
+    folder, a delete of nothing or any write in a shared temp dir (scratch: the command never runs)."""
     m = re.match(r"it writes outside its worktree: (.+?)(?: \(([^()]*)\))?$", why.strip())
     path, how = (m.group(1), m.group(2) or "") if m else ("", "")
     unread = bool(re.search(r"[$*?\[]", path))   # a glob or variable the guard cannot resolve
-    if _DELETES.search(how) and (os.path.lexists(path) or unread and glob.glob(path)):
+    tmp = path in _TMP or path.startswith(tuple(t + "/" for t in _TMP))
+    if _DELETES.search(how) and not tmp and (os.path.lexists(path) or unread and glob.glob(path)):
         return "delete"
     q = Path(path)
     if ".tt-project" in q.parts or records_write(path, os.path.expanduser("~")) or any(
@@ -404,7 +407,7 @@ def _local_rule(why: str) -> str:
         return "records"
     if unread:
         return "expansion"
-    if path in _TMP or path.startswith(tuple(t + "/" for t in _TMP)):
+    if tmp:
         return "scratch"
     return "delete" if path and os.path.lexists(path) and not _NEW_ONLY.search(how) else "scratch"
 
@@ -504,7 +507,8 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
                 f"and the coordinator decides what reaches a person, a chat or another project")
-    if cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags):
+    if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags)) \
+            and not {"-h", "--help"} & set(flags):
         return f"`ttp {cmd}` lands a head: a run on the GLM arm publishes only with `ttp push`, after review"
     if cmd == "rollout" and action not in ("", "status") and not {"-h", "--help"} & set(flags):
         return ("`ttp rollout " + action + "` changes a rollout: not for a run on the GLM arm; read it with "
@@ -600,14 +604,26 @@ def _roots(cwd: str, run_dir: str, scratch: str = "", env=None) -> list[str]:
     """The folders a GLM run may write in: its shell's cwd, run folder, scratch and the folder it started in (a
     `cd` into a sibling folder moves the shell's cwd, never that start) and the folders its spec names (spec_dirs)."""
     run = (glm_run(env) if env is not None else None) or {}
-    return _root_paths((cwd, run_dir, scratch, run.get("cwd", ""), *run.get("dirs", [])))
+    return _root_paths((cwd, run_dir, scratch, run.get("cwd", ""), *run.get("dirs", []), _harness_tree(run_dir, env)))
 
 
 def _own_roots(cwd: str, run_dir: str, env=None) -> list[str]:
     """The run's own folders a records write may still land in: its worktree (the folder it started in, its
     shell's cwd only while no start is recorded: a `cd` never makes a folder its own) and its run folder."""
     run = (glm_run(env) if env is not None else None) or {}
-    return _root_paths((run.get("cwd") or cwd, run_dir))
+    return _root_paths((run.get("cwd") or cwd, run_dir, _harness_tree(run_dir, env)))
+
+
+def _harness_tree(run_dir: str, env=None) -> str:
+    """The run's task's own harness worktree (harnesstree.DIR, beside the run folder's `runs`) while it exists, else ''.
+    A harness task that starts in the harness checkout may still work in the worktree an earlier run of it made."""
+    from . import harnesstree
+    task = str((os.environ if env is None else env).get("TTP_TASK") or "")
+    runs = Path(run_dir).parent if run_dir else None
+    if not task.isdigit() or runs is None or runs.name != "runs":
+        return ""
+    tree = runs.parent / harnesstree.DIR / f"t{task}"
+    return str(tree) if tree.is_dir() else ""
 
 
 RECORDS_DIRS = ("state", "harness")   # the folders a project's tt-project folder keeps its records and rules in
@@ -1198,6 +1214,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         for ln in body])
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
+    same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
     # every command a reader (`rm $F` can't hide one) or a `cd`, or inline python the run-time judge watches (its
     # code blanked: pyaudit refuses its writes to these files as it runs; what it prints still meets the others)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
