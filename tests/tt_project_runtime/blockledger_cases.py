@@ -380,7 +380,8 @@ OUTSIDE_PROBES = {"git fetch compound": PR_PROBE, "watcher marker": "test -e /p/
                   "deployed version": "cd /p && ttp deployed 2>&1 | grep -q '^other.*ok: running 0.2.1687'",
                   "gh query": "gh pr view 46 --repo o/r --json mergedAt | grep -q mergedAt"}
 OWN_PROBES = {"ssh to a box": "ssh box true", "a run's own marker": "test -e /p/state/runs/9/done.marker",
-              "wrapper script": "/p/state/runs/9/wait2.sh"}
+              "wrapper script": "/p/state/runs/9/wait2.sh", "marker through a variable": "R=/p/state/runs/9; test -e $R/done",
+              "marker on a box": "ssh box test -f /p/state/x.done", "marker in a worktree": "test -e /home/u/wt/t9/build/done"}
 
 
 def test_block_ledger_a_wait_on_an_outside_fact_is_its_own_class_and_a_variable_job_probe_is_own_job(env):

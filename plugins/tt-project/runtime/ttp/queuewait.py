@@ -550,6 +550,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         if w["queue"] == "own":
             rec["probe"] = w.get("probe") or ""   # its current probe: the blocked-time ledger's rule for it
             if unstarted.OUTSIDE.search(rec["probe"]):
+                _settle(db, ep)
                 continue   # a fact outside the task: counted as an outside wait, no queue to unblock
         if rec.get("acted"):
             continue
