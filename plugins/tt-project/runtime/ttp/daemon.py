@@ -20640,9 +20640,9 @@ class Daemon:
         if cap <= 0 or not rules.get("auto", True) or not (d.get("review_before_pr", True) or d.get("push_branch")):
             return []
         try:
-            todo = db.q("SELECT * FROM tasks WHERE kind='code' AND status IN ('done','queued') AND branch IS NOT NULL "
-                        "AND branch!='' AND updated>=? AND (CASE status WHEN 'queued' THEN COALESCE((SELECT MAX(ended) "
-                        "FROM runs WHERE runs.task=tasks.id), updated) ELSE updated END)<=? ORDER BY id",  # a re-probe: no hand-off
+            todo = db.q("SELECT *, CASE status WHEN 'queued' THEN COALESCE((SELECT MAX(ended) FROM runs WHERE runs.task="
+                        "tasks.id), updated) ELSE updated END settled FROM tasks WHERE kind='code' AND status IN ('done',"
+                        "'queued') AND branch IS NOT NULL AND branch!='' AND updated>=? AND settled<=? ORDER BY id",
                         (now - age, now - UNREVIEWED_GRACE_S))
             todo = self._late_continued(todo, now - age, now - UNREVIEWED_GRACE_S)
             self._count_unreviewed(todo)
@@ -20805,7 +20805,7 @@ class Daemon:
         if t["status"] == "queued":
             if result.get("status") != "waiting":
                 return "not finished"
-            if unblock.classify_wait(result)[0] == "self" or now - float(t["updated"] or 0) < waited:
+            if unblock.classify_wait(result)[0] == "self" or now - float(t.get("settled") or t["updated"] or 0) < waited:
                 return "waits on its own work"
         if str(result.get("outcome") or "").lower() in ("rejected", "shelved") or result.get("superseded_by"):
             return "rejected or superseded"

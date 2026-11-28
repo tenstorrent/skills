@@ -2310,24 +2310,26 @@ def test_a_step_stopped_while_its_child_starts_kills_that_child(monkeypatch, tmp
 
 def test_a_waiting_code_task_re_probed_each_minute_is_swept_from_its_last_run_s_end(env, monkeypatch):
     """A failed wait probe rewrites the task's not_before (so its `updated`) every few minutes; the sweep's
-    settle grace counts from the run that handed it off, so the re-probes never keep it out."""
+    settle grace and its wait on the hand-off count from the run that handed it off, so the re-probes never
+    keep it out. One whose run just ended still settles first."""
     p = make(env)
     from ttp import daemon as dmod
     d = dmod.Daemon(p.base)
-    old = time.time() - dmod.UNREVIEWED_GRACE_S - 60
-    tid = p.db.add_task("work", "edit it", kind="code", tier="light", origin="coordinator")
-    p.db.update_task(tid, status="queued", branch=f"ttp/t{tid}-work")
-    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
-           (tid, "worker", "claude", "m", old - 60, old, "done"))
-    p.db.update_task(tid, not_before=time.time() + 120, blocked_reason="waiting for its probe; not yet")
-    fresh = p.db.add_task("fresh", "edit it", kind="code", tier="light", origin="coordinator")
-    p.db.update_task(fresh, status="queued", branch=f"ttp/t{fresh}-fresh")
-    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
-           (fresh, "worker", "claude", "m", time.time() - 30, time.time() - 5, "done"))
-    seen = []
-    monkeypatch.setattr(d, "_unreviewed_skip", lambda t, *a: seen.append(t["id"]) or "looked")
+    old = time.time() - dmod.UNREVIEWED_WAIT_S - 60
+    waiting = json.dumps({"status": "waiting", "retry_when": "test -e ready", "wait_kind": "external"})
+    tids = []
+    for name, ended in (("probed", old), ("fresh", time.time() - 5)):
+        tid = p.db.add_task(name, "edit it", kind="code", tier="light", origin="coordinator")
+        p.db.update_task(tid, status="queued", branch=f"ttp/t{tid}-{name}", result=waiting)
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+               (tid, "worker", "claude", "m", ended - 60, ended, "done"))
+        p.db.update_task(tid, not_before=time.time() + 120, blocked_reason="waiting for its probe; not yet")
+        tids.append(tid)
+    seen, real = {}, d._unreviewed_skip
+    monkeypatch.setattr(d, "_unreviewed_skip", lambda t, *a: seen.setdefault(t["id"], real(t, *a)) or "looked")
     d.sweep_unreviewed()
-    assert seen == [tid], "the re-probed task is swept; one whose run just ended still settles"
+    assert list(seen) == tids[:1], "the re-probed task is swept; the one whose run just ended settles first"
+    assert seen[tids[0]] != "waits on its own work", seen
 
 
 def test_a_cut_unreviewed_pass_that_queued_a_review_looks_again_sooner(env, monkeypatch):
