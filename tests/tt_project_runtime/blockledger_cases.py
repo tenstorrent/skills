@@ -369,3 +369,52 @@ def test_block_ledger_share_splits_safety_gates_from_other_blocked_time_and_keep
     assert "safety gates 25.0%, other 25.0% (own running jobs count as running)" in capsys.readouterr().out
     cli.cmd_blocked(types.SimpleNamespace(days=1.0, json=True, done=None, how=None))
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["share"]["non_safety_share"] == pytest.approx(0.25, abs=0.01)
+
+
+PR_PROBE = ('d=/p/state/pr46-merge-probe.git; [ -d "$d" ] || git init -q --bare "$d" || exit 1; '
+            'timeout 50 git -C "$d" fetch -q https://example.com/o/r.git main || exit 1')
+VAR_JOB = 'R=/p/state/runs/9; ttp detach --check $R/a.rc && ttp detach --check "${R}/b.rc"'
+OUTSIDE_PROBES = {"git fetch compound": PR_PROBE, "watcher marker": "test -e /p/state/pr-comment-watch/o_r_1.merged",
+                  "marker in brackets": "[ -f /p/state/repo-readable ] || exit 1",
+                  "note status or date": 'ttp note --status 4fd2 || test "$(date +%s)" -ge 1795655700',
+                  "deployed version": "cd /p && ttp deployed 2>&1 | grep -q '^other.*ok: running 0.2.1687'",
+                  "gh query": "gh pr view 46 --repo o/r --json mergedAt | grep -q mergedAt"}
+OWN_PROBES = {"ssh to a box": "ssh box true", "a run's own marker": "test -e /p/state/runs/9/done.marker",
+              "wrapper script": "/p/state/runs/9/wait2.sh"}
+
+
+def test_block_ledger_a_wait_on_an_outside_fact_is_its_own_class_and_a_variable_job_probe_is_own_job(env):
+    """A probe on another repo's merge, a watcher's marker, another project's note or deploy is an outside
+    wait: blocked time, no top blocker, no queue-wait item. A `NAME=run; ttp detach --check $NAME/x.rc` probe is
+    the task's own job. A probe that checks a box or a run's own marker stays the task's own wait."""
+    from ttp import blockledger as bl, queuewait, unblock, unstarted
+    p = make(env)
+    now = time.time()
+    ids = {k: _bl_task(p, k, "queued", now, priority=1) for k in (*OUTSIDE_PROBES, *OWN_PROBES, "variable job")}
+    probes = {**OUTSIDE_PROBES, **OWN_PROBES, "variable job": VAR_JOB}
+    p.db.set_kv(queuewait.KV, {"open": {k: {"task": ids[k], "queue": "own", "since": now - 3600, "probe": v}
+                                        for k, v in probes.items()}})
+    rs = {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
+    assert {k: rs[ids[k]] for k in probes} == {**dict.fromkeys(OUTSIDE_PROBES, "outside fact"),
+                                                **dict.fromkeys(OWN_PROBES, "queue:own"), "variable job": "own job"}
+    assert unblock.wait_probes(VAR_JOB) == (["/p/state/runs/9/a.rc", "/p/state/runs/9/b.rc"], [])
+    assert unblock.wait_probes("R=1; ssh box true") is None
+    assert all(unstarted.OUTSIDE.search(v) for v in OUTSIDE_PROBES.values())
+    assert not any(unstarted.OUTSIDE.search(v) for v in (*OWN_PROBES.values(), VAR_JOB, DATE_GATE))
+    assert [e["rule"] for e in bl.top(p.db, now) if e["rule"] in ("outside fact", "own job")] == []
+    share = bl.window_share(p.db, now - 7200, now, [r for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"])
+    assert share["blocked_min"] == pytest.approx(60 * (len(OUTSIDE_PROBES) + len(OWN_PROBES)), abs=1)
+
+
+def test_a_wait_on_an_outside_fact_raises_no_own_queue_wait_item(env):
+    from ttp import queuewait
+    p = make(env)
+    now = time.time()
+    for probe, raised in ((PR_PROBE, False), ("test -e /p/state/pr-comment-watch/o_r_1.merged", False),
+                          ("ssh box true", True)):
+        t = p.db.add_task(probe[:20], "urgent: user asked", kind="code")
+        p.db.update_task(t, not_before=now + 300, blocked_reason="waiting",
+                         result=json.dumps({"status": "waiting", "retry_when": probe, "waiting_since": now - 3600}))
+        got = [w for w in queuewait.collect(p, {"coordinator": {}, "budget": {}}, now, {"limit": 0, "running": [], "queued": []})
+               if w["task"] == t]
+        assert bool(got) is raised, (probe, got)

@@ -157,8 +157,8 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
     probes = progress.load(db).get("probes") or {}
 
     def own(t, since, probe):   # an urgent task's wait no queue explains: its probe, its last words and its resources
-        if unstarted.TIME_ONLY.match(str(probe or "")):
-            return   # a bare clock gate: a planned window, no queue to unblock
+        if unstarted.TIME_ONLY.match(str(probe or "")) or unstarted.OUTSIDE.search(str(probe or "")):
+            return   # a bare clock gate or a fact outside the task: no queue to unblock
         add(t["id"], "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": str((probes.get(str(t["id"])) or {}).get("reason") or "")[:200]})

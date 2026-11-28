@@ -8,7 +8,8 @@ blocked or waiting), queue-wait episodes (queuewait) and `state/blocklog.jsonl`,
 appends to. `safety` names the safety gate that holds the time, else "convenience". `window_share` is the
 blocked share of ordered work's wall time (TARGET 5%): overlapping rows of one task count once, and rows of
 WORK (a wait on the task's own detached job, a clock-gated planned window) are no blocked time. A wait on
-another task's landing is rule "dependency", a review hold rule "review"; a redirect refusal (the run was
+another task's landing is rule "dependency", a wait on a fact outside the task (another repo, a watcher's
+marker) "outside fact" (blocked time, no top blocker), a review hold rule "review"; a redirect refusal (the run was
 told the allowed way and went on) holds 0 minutes but keeps its count. Refusals are keyed by the guard's name.
 
 `top` lists the day's convenience rules with the most minutes (safety rows are listed apart and never
@@ -35,7 +36,7 @@ SHOWN = 5
 REFUSALS = ("refusals.jsonl", "glm_refusals.jsonl")
 REDIRECT = "redirect"   # glmguard.REDIRECTED: the refusal told the allowed way and the run went on
 WORK = frozenset({"own job", "planned window"})   # work in progress or a planned start: no blocked time
-NOT_TOP = WORK | {"dependency"}
+NOT_TOP = WORK | {"dependency", "outside fact"}
 LANDED = re.compile(r"\blanded:#?(\d+)|\bttp\s+landed\s+--task\s+(\d+)|\blanding of task #(\d+)")
 GUARD_KINDS = frozenset({"no_device", "worker_role", "provenance", "user_site", "pyaudit"})   # refusals of a safety guard
 # Refusals that show the run the allowed way and let it go on (no class logged): redirects, unless the run was
@@ -102,7 +103,8 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None) -
 def _wait_rule(data: dict, reason: str, db: DB | None = None, task: int | None = None) -> tuple[str, str] | None:
     """(rule, reason) of a wait its task_waiting `data` or reason places: the task's own detached job, another
     task's landing (STUCK once its target is done and deadwait.path finds nothing to land it), a planned
-    window (a bare clock-gate probe, or the hand-off's own: unblock.classify_wait)."""
+    window (a bare clock-gate probe, or the hand-off's own: unblock.classify_wait), an outside fact (a probe
+    on another repo, a watcher's marker or another project: unstarted.OUTSIDE; blocked time, no top blocker)."""
     probe = str(data.get("probe") or "")
     if queuewait.own_job(probe):
         return "own job", reason
@@ -113,7 +115,9 @@ def _wait_rule(data: dict, reason: str, db: DB | None = None, task: int | None =
             return STUCK, f"#{x} is done, not landed, and nothing open can land it"
         return "dependency", f"needs #{x}"
     window = unstarted.TIME_ONLY.match(probe) or data.get("why") == "planned window"
-    return ("planned window", reason) if window else None
+    if window:
+        return "planned window", reason
+    return ("outside fact", reason) if unstarted.OUTSIDE.search(probe) else None
 
 
 def _row(rule, task, kind, start, end, reason, source, **extra) -> dict:

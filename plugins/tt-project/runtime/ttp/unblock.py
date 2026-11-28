@@ -188,15 +188,22 @@ def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
     """The rc paths of `ttp detach --check` and the resources of `ttp lock --probe` in a retry_when,
     when every command in it is one of these two; None otherwise."""
     try:
-        toks = shlex.split(str(retry_when or ""))
+        lex = shlex.shlex(str(retry_when or ""), posix=True, punctuation_chars=";&|")
+        lex.whitespace_split = True
+        toks = list(lex)
     except ValueError:
         return None
     rcs: list[str] = []
     res: list[str] = []
     cmd: list[str] = []
+    env: dict[str, str] = {}   # `NAME=value;` commands, whose $NAME the later commands use
     for tok in toks + [";"]:
         if tok not in _SHELL_OPS:
-            cmd.append(tok)
+            cmd.append(re.sub(r"\$\{?(\w+)\}?", lambda m: env.get(m[1], m[0]), tok))
+            continue
+        if len(cmd) == 1 and (m := re.fullmatch(r"(\w+)=([^\s$]*)", cmd[0])):
+            env[m[1]] = m[2]
+            cmd = []
             continue
         at = next((i for i, t in enumerate(cmd[1:], 1) if os.path.basename(cmd[i - 1]) == "ttp"
                    and t in ("detach", "lock")), None)   # `ttp`, a path to it or `python3 -m ttp`
