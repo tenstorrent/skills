@@ -221,6 +221,7 @@ def test_model_quota_a_watcher_waits_only_for_the_alternates_it_can_use(env, mon
     from ttp import modelquota
     p, d, b, asked = _mq_sitter(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "alt-b"),
                                 served=("light-only", "alt-b"))
+    assert modelquota.alternates() == [(2, "alt-b")], "the refill list the wait reads holds no tier-limited alternate"
     end = time.time() + 2400
     modelquota.mark(_RT_MODEL, {"reset": end})
     modelquota.mark("alt-b", {"reset": end - 600})
