@@ -790,6 +790,21 @@ def test_speed_complaint_detector_matches_complaints_not_plain_messages():
         assert not sc.detect(text), text
 
 
+def test_speed_complaint_detector_skips_quoted_text():
+    """Words the user quotes ('...', "...", ‘...’, `...`, fenced blocks, `>` lines) are not their complaint;
+    the same words unquoted, or a complaint beside a quote, still are."""
+    from ttp import slowcomplaint as sc
+    for text in ("use this prompt: 'the camera is never static ... slowly pushing in'",
+                 'the prompt says "the camera is slowly pushing in", keep it',
+                 "keep ‘a slow pan to the left’ in the prompt", "the flag is `--slow-mode`",
+                 "use this:\n```\nthe camera is slowly pushing in\nwhy is it stuck\n```\nthanks",
+                 "> why is this so slow?\nI fixed that already, it's fine now"):
+        assert not sc.detect(text), text
+    for text in ("this is slow", "it's taking forever, and the user's 'camera' prompt is fine",
+                 "why is this so slow? the prompt says 'pushing in'", "> the prompt\nthis is too slow"):
+        assert sc.detect(text), text
+
+
 def test_speed_complaint_detector_skips_product_speed_wording_unless_it_names_the_projects_work():
     """A product spec or feature request about the built product's throughput, latency or real time is no
     complaint about the project's pace; a complaint naming the project or its tasks still is."""

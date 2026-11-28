@@ -20641,7 +20641,8 @@ class Daemon:
             return []
         try:
             todo = db.q("SELECT * FROM tasks WHERE kind='code' AND status IN ('done','queued') AND branch IS NOT NULL "
-                        "AND branch!='' AND updated>=? AND updated<=? ORDER BY id",
+                        "AND branch!='' AND updated>=? AND (CASE status WHEN 'queued' THEN COALESCE((SELECT MAX(ended) "
+                        "FROM runs WHERE runs.task=tasks.id), updated) ELSE updated END)<=? ORDER BY id",  # a re-probe: no hand-off
                         (now - age, now - UNREVIEWED_GRACE_S))
             todo = self._late_continued(todo, now - age, now - UNREVIEWED_GRACE_S)
             self._count_unreviewed(todo)

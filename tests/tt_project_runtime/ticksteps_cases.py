@@ -2308,6 +2308,28 @@ def test_a_step_stopped_while_its_child_starts_kills_that_child(monkeypatch, tmp
     assert _grandchild_gone(pidf, may_not_start=True)
 
 
+def test_a_waiting_code_task_re_probed_each_minute_is_swept_from_its_last_run_s_end(env, monkeypatch):
+    """A failed wait probe rewrites the task's not_before (so its `updated`) every few minutes; the sweep's
+    settle grace counts from the run that handed it off, so the re-probes never keep it out."""
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    old = time.time() - dmod.UNREVIEWED_GRACE_S - 60
+    tid = p.db.add_task("work", "edit it", kind="code", tier="light", origin="coordinator")
+    p.db.update_task(tid, status="queued", branch=f"ttp/t{tid}-work")
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "m", old - 60, old, "done"))
+    p.db.update_task(tid, not_before=time.time() + 120, blocked_reason="waiting for its probe; not yet")
+    fresh = p.db.add_task("fresh", "edit it", kind="code", tier="light", origin="coordinator")
+    p.db.update_task(fresh, status="queued", branch=f"ttp/t{fresh}-fresh")
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+           (fresh, "worker", "claude", "m", time.time() - 30, time.time() - 5, "done"))
+    seen = []
+    monkeypatch.setattr(d, "_unreviewed_skip", lambda t, *a: seen.append(t["id"]) or "looked")
+    d.sweep_unreviewed()
+    assert seen == [tid], "the re-probed task is swept; one whose run just ended still settles"
+
+
 def test_a_cut_unreviewed_pass_that_queued_a_review_looks_again_sooner(env, monkeypatch):
     p = make(env)
     from ttp import daemon as dmod

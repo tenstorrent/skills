@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import time
 
-from . import throughput
+from . import throughput, untrusted
 from .db import DB, TERMINAL_TASK_STATES
 from .lanewait import _tell
 
@@ -42,9 +42,15 @@ TITLE = throughput.TASK_TITLE   # follow-up tasks are titled `throughput: <lane>
 SECTION = "throughput"
 
 
+# Code spans and fenced blocks: like quotes and `>` lines, words the user cites, not their complaint.
+_CODE = re.compile(r"`[^`]*`")
+
+
 def detect(text: str) -> str:
-    """Why `text` is a speed complaint ('word <w>' or 'again + delay'), or ''."""
-    low = " ".join(str(text or "").lower().replace("’", "'").split())
+    """Why `text` is a speed complaint ('word <w>' or 'again + delay'), or ''. Quoted text ('...', "...",
+    `...`, `>` lines) is left out: a quoted prompt saying 'slowly' is no complaint."""
+    text = untrusted.QUOTED.sub(" ", _CODE.sub(" ", untrusted.unquoted(str(text or ""))))
+    low = " ".join(text.lower().replace("’", "'").split())
     cues = [m.group(1) for m in _RE.finditer(low)]
     if pace := [w for w in cues if w not in SPEED]:
         return f"word '{pace[0]}'"
