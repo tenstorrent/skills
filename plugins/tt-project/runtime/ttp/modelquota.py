@@ -157,15 +157,15 @@ def problems() -> list[str]:
     from .failover import TIERS
     v = project.account_value(ALT_KEY)
     if v is not None and not isinstance(v, list):
-        return [f"{ALT_KEY}: give a list of models; no alternate is used"]
+        return [f"account setting {ALT_KEY}: give a list of models; no alternate is used"]
     out = []
     for i, e in enumerate(v or []):
         got = _entry(e)
         if got is None:
-            out.append(f"{ALT_KEY}[{i}]: give a model name or an object with a model and only a tiers list of "
+            out.append(f"account setting {ALT_KEY}[{i}]: give a model name or an object with a model and only a tiers list of "
                        "names; entry ignored")
         elif bad := [t for t in got[1] if t not in TIERS]:
-            out.append(f"{ALT_KEY}[{i}].tiers: unknown tier {bad[0]!r}; it serves no run")
+            out.append(f"account setting {ALT_KEY}[{i}].tiers: unknown tier {bad[0]!r}; it serves no run")
     return out
 
 
