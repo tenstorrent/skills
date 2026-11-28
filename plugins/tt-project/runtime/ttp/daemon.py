@@ -6479,10 +6479,10 @@ class Daemon:
             # holds new runs off it to the window's end (below), and the route entry and alert say so.
             usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
-        # while a listed alternate has room
-        q_alt = bool(quota) and self._quota_on() and \
-            bool(modelquota.room(db, self.cfg, p.state, r["model"] or "", time.time(), project=p.name,
-                             tier=(route.of(r["note"]) or {}).get("tier")))   # the run's routed tier
+        # while a listed alternate has room for runs of some tier (each run's dispatch picks for its own)
+        q_alt = bool(quota) and self._quota_on() and any(
+            modelquota.room(db, self.cfg, p.state, r["model"] or "", time.time(), project=p.name, tier=t)
+            for t in failover.TIERS)
         if exit_info.get("launch_auth"):
             # The chat bridge had no usable key (none saved, or saved for another URL): the provider's
             # auth gate holds it like a logout, never a launch failure that costs attempts.

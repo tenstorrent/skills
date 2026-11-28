@@ -231,6 +231,7 @@ def test_model_quota_a_watcher_waits_only_for_the_alternates_it_can_use(env, mon
     assert b.decide("state", _BS_Q, purpose="wake_gate") == {"needed": {"noul": 0.5}}
     assert asked == [] and b.pause.until == end - 600, "held to the first refill it can use, not the light-only one"
 
+
 def test_model_quota_watcher_moves_never_reach_person_facing_runs(env, monkeypatch):
     from ttp import modelquota, route
     p, d, b, asked = _mq_sitter(env, monkeypatch)
@@ -327,10 +328,10 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     from ttp import modelquota, route
     home = _mq_home(env, monkeypatch)
     entries = ["plain", {"model": "light-only", "tiers": ["light"]}, {"model": 5}, {"tiers": ["light"]},
-               {"model": "no-tiers", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, ""]
+               {"model": "any-tier", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, ""]
     _mq_alternates(home, entries)
-    assert modelquota.alternates("light") == [(1, "plain"), (2, "light-only")], "a malformed entry is ignored"
-    assert modelquota.alternates("standard") == modelquota.alternates() == [(1, "plain")]
+    assert modelquota.alternates("light") == [(1, "plain"), (2, "light-only"), (3, "any-tier")], "malformed: ignored"
+    assert modelquota.alternates("standard") == modelquota.alternates() == [(1, "plain"), (3, "any-tier")]
     p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "plain"),
                      served=("light-only", "plain"))
     now = time.time()
@@ -345,15 +346,19 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     assert prov == "chat" and note[route.KEY]["model"] == "light-only"
 
 
-def test_model_quota_stop_reads_the_runs_routed_tier_not_its_tasks(env, monkeypatch):
-    from ttp import modelquota
+def test_model_quota_a_light_only_alternate_with_room_keeps_the_provider_unpaused(env, monkeypatch):
+    from ttp import modelquota, route
     p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]},), served=("light-only",))
-    tid = p.db.add_task("build", "", kind="work", tier="standard", priority=3, budget_usd=8.0, labels=[])
     end = time.time() + 2400
     modelquota.mark(_RT_MODEL, {"reset": end})
-    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": end}})
-    assert p.db.kv("limited:chat") is None, "a light run of a standard task still has the light-only alternate"
+    stop = {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": end}}
+    standard = {"tier": "standard", "to": "chat", "model": _RT_MODEL, "fallback": "none"}
+    tid = p.db.add_task("build", "", kind="work", tier="standard", priority=3, budget_usd=8.0, labels=[])
+    _route_finish(p, d, tid, stop, routed=standard)
+    assert p.db.kv("limited:chat") is None, "light runs keep the light-only alternate after a standard run's 429"
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="light run")
+    assert prov == "chat" and note[route.KEY]["model"] == "light-only", note
     modelquota.mark("light-only", {"reset": end})
-    tid = p.db.add_task("build 2", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
-    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": end}})
+    tid = p.db.add_task("build 2", "", kind="work", tier="standard", priority=3, budget_usd=8.0, labels=[])
+    _route_finish(p, d, tid, stop, routed=standard)
     assert p.db.kv("limited:chat")["until"] == end
