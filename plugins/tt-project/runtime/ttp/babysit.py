@@ -284,7 +284,7 @@ def ask(cfg: dict, state: str, question: str, target: str = "coordinator", post=
     if not answered and empty and not fault and not cut:   # every bucket asked is empty: a listed alternate with room
         got = modelquota.room(db, cfg, buckets, s["model"], now)
         if got is None:
-            refill = [t for t in empty + [modelquota.until(m, now) for m in modelquota.alternates()] if t]
+            refill = [t for t in empty + [modelquota.until(m, now) for m, tiers in modelquota.entries() if tiers is None] if t]
             raise QuotaWait(f"{err}; no listed alternate has room", min(refill))   # the first bucket to refill
         alt, label = got[1], f"quota alternate {got[0]}"
     elif not answered:

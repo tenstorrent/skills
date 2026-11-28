@@ -317,7 +317,6 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     _mq_alternates(home, entries)
     assert modelquota.entries() == [("plain", None), ("light-only", {"light"})], "a malformed entry is ignored"
     assert modelquota.alternates() == ["plain", "light-only"]
-    _mq_alternates(home, [{"model": "light-only", "tiers": ["light"]}, "plain"])
     p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "plain"),
                      served=("light-only", "plain"))
     now = time.time()
