@@ -257,6 +257,9 @@ def test_waits_on_live_detach_jobs_or_locks_stay_routine_until_capped_or_stalled
         ([], ["dev-a", "dev-b"])
     assert coord.without_lock_probes("ttp lock --probe --shared dev-a && ttp lock --probe dev-b", {"dev-a"}) == \
         "ttp lock --probe dev-b"
+    assert unblock.wait_probes("ttp detach --check /r/a.rc >/dev/null 2>&1 && ttp lock --probe dev-a >> /l.log 2>/dev/null") == \
+        (["/r/a.rc"], ["dev-a"]), "output redirects neither split a command nor count as rc paths"
+    assert unblock.wait_probes("ttp detach --check /r/a.rc &>/dev/null") == (["/r/a.rc"], [])
     for other in ("ttp lock --probe dev-a && ssh h test -e /m", "ttp checks --result /r", "ttp detach --check", ""):
         assert unblock.wait_probes(other) is None
 

@@ -324,6 +324,23 @@ def test_model_quota_a_worse_alternate_is_rolled_back_in_its_project_alone(env, 
     assert note[route.KEY]["model"] == "alt-a", note
 
 
+def test_model_quota_config_problems_name_an_ignored_entry_and_an_unknown_tier(env, monkeypatch):
+    from ttp import modelquota, project, route
+    home = _mq_home(env, monkeypatch)
+    assert modelquota.problems() == []
+    _mq_alternates(home, ["ok", {"model": "m", "tiers": ["light"]}, {"model": "m", "tiers": []}])
+    assert route.config_problems({}) == []
+    _mq_alternates(home, ["ok", {"model": "x", "tiers": ["lite"]}, {"model": 5}, {"model": "y", "tier": ["light"]},
+                          {"model": "z", "tiers": "light"}, 7])
+    got = modelquota.problems()
+    assert [g.split(":")[0] for g in got] == [f"{modelquota.ALT_KEY}[{i}].tiers" if i == 1 else f"{modelquota.ALT_KEY}[{i}]"
+                                              for i in (1, 2, 3, 4, 5)]
+    assert "lite" in got[0] and route.config_problems({}) == got, "the project's config problems carry them"
+    assert modelquota.alternates("light") == [(1, "ok")], "a misspelt tier serves no run; a malformed entry is ignored"
+    project.set_account_setting(modelquota.ALT_KEY, "alt-a")
+    assert len(modelquota.problems()) == 1 and modelquota.alternates() == []
+
+
 def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypatch):
     from ttp import modelquota, route
     home = _mq_home(env, monkeypatch)

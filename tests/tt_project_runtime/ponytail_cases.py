@@ -349,6 +349,12 @@ def test_the_lane_fails_on_a_block_finding_or_one_with_no_severity_and_passes_wi
         assert (ponytail.lane_problem(run, "a" * 40) == "") is ok, findings
     (run / ponytail.FILE).write_text(json.dumps({"verdict": "fail", "findings": []}))
     assert ponytail.FAILED in ponytail.lane_problem(run)
+    for findings, ok in ((["note: one unused import", "checked: the helper is used"], True), (["Note: x", "block: helper.py"], False),
+                         (["block: helper.py should not exist"], False), (["no prefix"], False)):   # plain strings read by prefix
+        (run / ponytail.FILE).write_text(json.dumps({"verdict": "pass", "head": "a" * 40, "findings": findings}))
+        assert (ponytail.lane_problem(run, "a" * 40) == "") is ok, findings
+    assert ponytail.findings({"findings": ["note: a", "checked: b", "block: c", "d"]}, note=True) == ["a", "b"]
+    assert ponytail.findings({"findings": ["note: a", "block: c", "d"]}) == ["c", "d"]
 
     _, branch, _, (rev,) = _finish_code(env, p, "lean", {"c.py": 5})
     head = _git_out(p.root, "rev-parse", branch).strip()

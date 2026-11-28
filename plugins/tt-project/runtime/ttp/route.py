@@ -937,7 +937,8 @@ def config_problems(raw: dict) -> list[str]:
     except ValueError as e:
         out.append(f"{e}; nothing is ranked")
     from .modelpick import config_problems as dispatch_problems
-    return out + dispatch_problems(raw)
+    from .modelquota import problems as quota_problems
+    return out + dispatch_problems(raw) + quota_problems()
 
 
 def wait_s(cfg: dict) -> float:

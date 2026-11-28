@@ -137,13 +137,36 @@ def alternates(tier: str | None = None) -> list[tuple[int, str]]:
     "tiers" serves only those, so never a run of unknown tier (a watcher call); an empty list, as in a route
     rule, serves every tier. One with another key or tiers not a list of names is ignored: a typo lifts no limit."""
     from . import project
-    ok = []
-    for e in v if isinstance(v := project.account_value(ALT_KEY), list) else []:
-        m, tiers = (e, []) if isinstance(e, str) else (e.get("model"), e.get("tiers", [])) \
-            if isinstance(e, dict) and set(e) <= {"model", "tiers"} else (None, None)
-        if isinstance(m, str) and m and isinstance(tiers, list) and all(isinstance(t, str) for t in tiers):
-            ok.append((m, tiers))
+    v = project.account_value(ALT_KEY)
+    ok = [e for e in map(_entry, v if isinstance(v, list) else []) if e]
     return [(n, m) for n, (m, tiers) in enumerate(ok, 1) if not tiers or tier in tiers]
+
+
+def _entry(e) -> tuple[str, list[str]] | None:
+    """(model, tiers) of one listed alternate, or None for a malformed one."""
+    m, tiers = (e, []) if isinstance(e, str) else (e.get("model"), e.get("tiers", [])) \
+        if isinstance(e, dict) and set(e) <= {"model", "tiers"} else (None, None)
+    return (m, tiers) if isinstance(m, str) and m and isinstance(tiers, list) and all(isinstance(t, str) for t in tiers) \
+        else None
+
+
+def problems() -> list[str]:
+    """What is wrong with the quota alternates list (config_problems): a value that is not a list, an entry
+    alternates() ignores, and a tier name no run has, which serves no run."""
+    from . import project
+    from .failover import TIERS
+    v = project.account_value(ALT_KEY)
+    if v is not None and not isinstance(v, list):
+        return [f"{ALT_KEY}: give a list of models; no alternate is used"]
+    out = []
+    for i, e in enumerate(v or []):
+        got = _entry(e)
+        if got is None:
+            out.append(f"{ALT_KEY}[{i}]: give a model name or an object with a model and only a tiers list of "
+                       "names; entry ignored")
+        elif bad := [t for t in got[1] if t not in TIERS]:
+            out.append(f"{ALT_KEY}[{i}].tiers: unknown tier {bad[0]!r}; it serves no run")
+    return out
 
 
 def eligible(task: dict, cls: str | None) -> bool:
