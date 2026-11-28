@@ -83,7 +83,7 @@ def test_model_quota_flag_off_by_default_and_routing_unchanged_while_off(env, mo
     assert modelquota.FLAG in rollout.FLAGS and rollout.level(modelquota.FLAG) == "off"
     assert rollout.FLAGS[modelquota.FLAG]["key"] == "route.glm_work.quota_alt"
     p, d = _mq_setup(env, monkeypatch, on=False)
-    assert modelquota.alternates() == ["alt-a", "alt-b"]
+    assert modelquota.alternates() == [(1, "alt-a"), (2, "alt-b")]
     modelquota.mark(_RT_MODEL)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="off")
     assert prov == "chat" and note[route.KEY]["model"] == _RT_MODEL and modelquota.KEY not in note[route.KEY]
@@ -217,6 +217,20 @@ def test_model_quota_a_watcher_with_no_alternate_room_waits_for_the_reset_not_a_
     assert str(e.value) == "HTTP 429" and e.value.until == modelquota.until("q-model") > time.time()
 
 
+def test_model_quota_a_watcher_waits_only_for_the_alternates_it_can_use(env, monkeypatch):
+    from ttp import modelquota
+    p, d, b, asked = _mq_sitter(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "alt-b"),
+                                served=("light-only", "alt-b"))
+    end = time.time() + 2400
+    modelquota.mark(_RT_MODEL, {"reset": end})
+    modelquota.mark("alt-b", {"reset": end - 600})
+    assert b.decide("state", _BS_Q, purpose="wake_gate") == {"needed": {"noul": 0.5}} and asked == [], \
+        "a watcher call never takes a light-only alternate, even with room"
+    modelquota.mark("light-only", {"reset": end - 900})
+    b.pause.until = 0
+    assert b.decide("state", _BS_Q, purpose="wake_gate") == {"needed": {"noul": 0.5}}
+    assert asked == [] and b.pause.until == end - 600, "held to the first refill it can use, not the light-only one"
+
 def test_model_quota_watcher_moves_never_reach_person_facing_runs(env, monkeypatch):
     from ttp import modelquota, route
     p, d, b, asked = _mq_sitter(env, monkeypatch)
@@ -315,8 +329,8 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     entries = ["plain", {"model": "light-only", "tiers": ["light"]}, {"model": 5}, {"tiers": ["light"]},
                {"model": "no-tiers", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, ""]
     _mq_alternates(home, entries)
-    assert modelquota.entries() == [("plain", None), ("light-only", {"light"})], "a malformed entry is ignored"
-    assert modelquota.alternates() == ["plain", "light-only"]
+    assert modelquota.alternates("light") == [(1, "plain"), (2, "light-only")], "a malformed entry is ignored"
+    assert modelquota.alternates("standard") == modelquota.alternates() == [(1, "plain")]
     p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "plain"),
                      served=("light-only", "plain"))
     now = time.time()

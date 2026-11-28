@@ -132,21 +132,17 @@ def until(model: str, now: float | None = None, st: dict | None = None) -> float
     return t if t > now else 0.0
 
 
-def entries() -> list[tuple[str, set[str] | None]]:
-    """The listed alternates in order as (model id, the run tiers it serves or None for any)."""
+def alternates(tier: str | None = None) -> list[tuple[int, str]]:
+    """(place from 1, model id) of each listed alternate that serves a run of `tier`, in list order: one with
+    "tiers" serves only those, so never a run of unknown tier (a watcher call)."""
     from . import project
-    out = []
+    ok = []
     for e in v if isinstance(v := project.account_value(ALT_KEY), list) else []:
         m, tiers = (e, None) if isinstance(e, str) else (e.get("model"), e.get("tiers")) if isinstance(e, dict) else (None, None)
-        if not (isinstance(m, str) and m) or (tiers is not None and not (isinstance(tiers, list) and tiers
-                                                                       and all(isinstance(t, str) for t in tiers))):
-            continue
-        out.append((m, None if tiers is None else set(tiers)))
-    return out
-
-
-def alternates() -> list[str]:
-    return [m for m, _ in entries()]
+        if isinstance(m, str) and m and (tiers is None or isinstance(tiers, list) and tiers
+                                         and all(isinstance(t, str) for t in tiers)):
+            ok.append((m, tiers))
+    return [(n, m) for n, (m, tiers) in enumerate(ok, 1) if tiers is None or tier in tiers]
 
 
 def eligible(task: dict, cls: str | None) -> bool:
@@ -173,8 +169,8 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
     from . import modelrank
     st = _state() if st is None else st
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
-    for n, (m, tiers) in enumerate(entries(), 1):
-        if m != model and (tiers is None or tier in tiers) and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
+    for n, m in alternates(tier):
+        if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
                 and ("flash" not in m.lower() or _flash_ok(st.get(m) or {})):
             return n, m
     return None
