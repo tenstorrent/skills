@@ -406,15 +406,20 @@ def test_block_ledger_a_wait_on_an_outside_fact_is_its_own_class_and_a_variable_
     assert share["blocked_min"] == pytest.approx(60 * (len(OUTSIDE_PROBES) + len(OWN_PROBES)), abs=1)
 
 
-def test_a_wait_on_an_outside_fact_raises_no_own_queue_wait_item(env):
-    from ttp import queuewait
+def test_a_wait_on_an_outside_fact_is_a_ledger_row_but_raises_no_own_queue_wait_item(env):
+    from ttp import blockledger as bl, queuewait
     p = make(env)
     now = time.time()
-    for probe, raised in ((PR_PROBE, False), ("test -e /p/state/pr-comment-watch/o_r_1.merged", False),
-                          ("ssh box true", True)):
+    host = {"limit": 0, "running": [], "queued": []}
+    ids = {}
+    for probe in (PR_PROBE, "test -e /p/state/pr-comment-watch/o_r_1.merged", "ssh box true"):
         t = p.db.add_task(probe[:20], "urgent: user asked", kind="code")
+        p.db.x("UPDATE tasks SET priority=1, created=? WHERE id=?", (now - 7200, t))
         p.db.update_task(t, not_before=now + 300, blocked_reason="waiting",
                          result=json.dumps({"status": "waiting", "retry_when": probe, "waiting_since": now - 3600}))
-        got = [w for w in queuewait.collect(p, {"coordinator": {}, "budget": {}}, now, {"limit": 0, "running": [], "queued": []})
-               if w["task"] == t]
-        assert bool(got) is raised, (probe, got)
+        ids[probe] = t
+    raised = queuewait.scan(p, {"coordinator": {}, "budget": {}}, now, host)
+    assert [f.split(":")[1] for f in raised] == [str(ids["ssh box true"])], raised
+    rs = {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
+    assert rs == {ids[PR_PROBE]: "outside fact", ids["test -e /p/state/pr-comment-watch/o_r_1.merged"]: "outside fact",
+                  ids["ssh box true"]: "queue:own"}
