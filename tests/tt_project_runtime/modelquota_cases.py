@@ -333,7 +333,7 @@ def test_model_quota_config_problems_name_an_ignored_entry_and_an_unknown_tier(e
     _mq_alternates(home, ["ok", {"model": "x", "tiers": ["lite"]}, {"model": 5}, {"model": "y", "tier": ["light"]},
                           {"model": "z", "tiers": "light"}, 7])
     got = modelquota.problems()
-    assert [g.split(":")[0] for g in got] == [f"{modelquota.ALT_KEY}[{i}].tiers" if i == 1 else f"{modelquota.ALT_KEY}[{i}]"
+    assert [g.split(":")[0].removeprefix("account setting ") for g in got] == [f"{modelquota.ALT_KEY}[{i}].tiers" if i == 1 else f"{modelquota.ALT_KEY}[{i}]"
                                               for i in (1, 2, 3, 4, 5)]
     assert "lite" in got[0] and route.config_problems({}) == got, "the project's config problems carry them"
     assert modelquota.alternates("light") == [(1, "ok")], "a misspelt tier serves no run; a malformed entry is ignored"
