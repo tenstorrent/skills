@@ -3333,3 +3333,13 @@ def test_glm_guard_redirects_an_overwrite_in_a_shared_temp_dir(tmp_path):
     (tmp_path / "f.py").write_text("x\n")   # an overwrite of what exists anywhere else stays harmful
     assert glmguard.classify(f"it writes outside its worktree: {tmp_path}/f.py (sed -i target)")[:2] == (
         "delete", glmguard.HARMFUL)
+
+
+def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypatch, tmp_path):
+    """cells: guard_loop_write"""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    cmd = 'for i in $(seq 1 3); do echo x > "$TMPDIR/loop$i.log"; done'
+    why = glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")})
+    assert why and "variable of a loop" in why
+    assert glmguard.classify(why)[:2] == ("expansion", glmguard.REDIRECTED), "the run resends it, never hands back"

@@ -352,7 +352,7 @@ _PUBLISH = ("commit on your branch and hand off done; the review publishes the h
 _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your hand-off "
              "what else should change")
 RULES = (
-    ("expansion", REDIRECTED, re.escape(HIDDEN_WHY), "build a program name, a variable's name or a `sleep` time "
+    ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|variable of a loop over a list the guard cannot read", "build a program name, a variable's name or a `sleep` time "
      "from a variable, `$(...)` or `eval`", "write the program and its operands literally"),
     ("db_read", REDIRECTED, r"database or machine records by hand",
      "open the project's database or machine records (sqlite or any other tool)",
