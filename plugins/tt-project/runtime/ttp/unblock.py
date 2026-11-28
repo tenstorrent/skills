@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import anchors, chatgone, reviewcap
+from . import anchors, chatgone, glmguard, reviewcap
 from .coordroute import OWN_SQL   # a lane or shadow turn is no coordinator wake
 from .db import CHAT_RANK, DB, SEVERITY_RANK, chat_floor
 from .util import loads_dict
@@ -85,7 +85,6 @@ WAIT_KINDS = ("self", "external", "user")
 USER_WAIT_KINDS = ("user", "user-action")
 LIVE_WAITS_MAX = 6   # coordinator.live_waits_max: waits on the same live jobs or locks in 24 h that stay routine
 _SHELL_OPS = frozenset({"&&", "||", ";", "|", "&"})
-_REDIRECT = re.compile(r"\d*>>?")   # `>f`, `2>/dev/null`, and the start of `2>&1` (its `&1` lexes apart)
 # A cheap wake that found work and runs again at once: the same wait going on, never a new one.
 ESCALATED_WAKE = re.compile(r"\bwoke at \w+ and found work; runs again now\b")
 # Tokens that change from one wait to the next without the reason changing: the next-try time,
@@ -185,35 +184,15 @@ def counted_wait(ev: Any, older: Any = (), live_max: int = LIVE_WAITS_MAX) -> bo
     return not is_self_wait(ev["data"])
 
 
-def _without_redirects(toks: list[str]) -> list[str]:
-    """`toks` less each output redirect (`>f`, `2>&1`, `&>f`): neither a command nor an rc path."""
-    out: list[str] = []
-    i = 0
-    while i < len(toks):
-        t = toks[i]
-        nxt = toks[i + 1] if i + 1 < len(toks) else ""
-        if t == "&" and nxt.startswith(">"):   # `&>f`
-            i += 1
-        elif _REDIRECT.match(t):
-            bare = t.endswith(">")   # the target is the next token: `2>&1` lexes as `2>` `&` `1`, `> f` as `>` `f`
-            i += 3 if bare and nxt == "&" and i + 2 < len(toks) and toks[i + 2].isdigit() \
-                else 2 if bare and nxt and nxt not in _SHELL_OPS else 1
-        else:
-            out.append(t)
-            i += 1
-    return out
-
-
 def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
     """The rc paths of `ttp detach --check` and the resources of `ttp lock --probe` in a retry_when,
     when every command in it is one of these two; None otherwise."""
     try:
-        lex = shlex.shlex(str(retry_when or ""), posix=True, punctuation_chars=";&|")
+        lex = shlex.shlex(glmguard.REDIRECT.sub(" ", str(retry_when or "")), posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
         return None
-    toks = _without_redirects(toks)
     rcs: list[str] = []
     res: list[str] = []
     cmd: list[str] = []

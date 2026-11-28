@@ -13707,7 +13707,7 @@ def cmd_account_config(key: str, value: str | None) -> None:
         val = json.loads(value)
     except ValueError:
         val = value
-    from . import checkspill, glmquota
+    from . import checkspill, glmquota, modelquota
     from .globalcap import setting_problems
     sec, _, k = key.partition(".")
     bad = setting_problems({k: val}) if sec == "budget" and val not in ("", None) else []
@@ -13723,7 +13723,8 @@ def cmd_account_config(key: str, value: str | None) -> None:
             val = checkspill.no_spill_of(val) or ""   # an empty ban list is none: removed
         except ValueError as e:
             bad = [str(e)]
-    if nested and (why := rankfresh.check_setting(key, val) or glmquota.check_setting(key, val)):
+    if nested and (why := rankfresh.check_setting(key, val) or glmquota.check_setting(key, val)
+                              or modelquota.check_setting(key, val)):
         bad = [why]
     if key == "machine.max_workers" and val not in ("", None) and (why := max_workers_problem(val)):
         bad = [f"{key}: {why}"]

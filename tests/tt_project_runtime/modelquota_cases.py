@@ -10,8 +10,8 @@ def _mq_home(env, monkeypatch):
 
 
 def _mq_alternates(home, models):
-    from ttp import cli, modelquota
-    cli.main(["config", "--account", modelquota.ALT_KEY, json.dumps(list(models))])
+    from ttp import modelquota, project
+    project.set_account_setting(modelquota.ALT_KEY, list(models))   # straight to the file: the command refuses malformed ones
     assert json.loads((home / "settings.json").read_text())["providers"]["chat"]["quota_alternates"] == list(models)
 
 
@@ -340,6 +340,12 @@ def test_model_quota_config_problems_name_an_ignored_entry_and_an_unknown_tier(e
     assert modelquota.alternates("light") == [(1, "ok")], "a misspelt tier serves no run; a malformed entry is ignored"
     project.set_account_setting(modelquota.ALT_KEY, "alt-a")
     assert len(modelquota.problems()) == 1 and modelquota.alternates() == []
+    for bad in ([{"model": "x", "tiers": ["lite"]}], [{"model": "x", "tier": ["light"]}], "alt-a"):
+        assert modelquota.check_setting(modelquota.ALT_KEY, bad), "the account-setting command refuses it"
+    assert modelquota.check_setting(modelquota.ALT_KEY, [{"model": "x", "tiers": ["light"]}]) == ""
+    from ttp import cli
+    with pytest.raises(SystemExit):
+        cli.main(["config", "--account", modelquota.ALT_KEY, json.dumps([{"model": "x", "tiers": ["lite"]}])])
 
 
 def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypatch):

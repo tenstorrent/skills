@@ -150,12 +150,12 @@ def _entry(e) -> tuple[str, list[str]] | None:
         else None
 
 
-def problems() -> list[str]:
-    """What is wrong with the quota alternates list (config_problems): a value that is not a list, an entry
-    alternates() ignores, and a tier name no run has, which serves no run."""
+def problems(v=None) -> list[str]:
+    """What is wrong with the quota alternates list `v` (default: the account's; config_problems, and the check when it is
+    set): a value that is not a list, an entry alternates() ignores, and a tier name no run has, which serves no run."""
     from . import project
     from .failover import TIERS
-    v = project.account_value(ALT_KEY)
+    v = project.account_value(ALT_KEY) if v is None else v
     if v is not None and not isinstance(v, list):
         return [f"account setting {ALT_KEY}: give a list of models; no alternate is used"]
     out = []
@@ -167,6 +167,11 @@ def problems() -> list[str]:
         elif bad := [t for t in got[1] if t not in TIERS]:
             out.append(f"account setting {ALT_KEY}[{i}].tiers: unknown tier {bad[0]!r}; it serves no run")
     return out
+
+
+def check_setting(dotted: str, v) -> str:
+    """Why `v` is no good for account key `dotted` (ALT_KEY), else ''."""
+    return (problems(v)[:1] or [""])[0] if dotted == ALT_KEY and v not in ("", None) else ""
 
 
 def eligible(task: dict, cls: str | None) -> bool:
