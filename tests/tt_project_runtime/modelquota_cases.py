@@ -330,3 +330,17 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     modelquota.mark(_RT_MODEL)   # a routed light run takes it through the dispatcher
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="light run")
     assert prov == "chat" and note[route.KEY]["model"] == "light-only"
+
+
+def test_model_quota_stop_reads_the_runs_routed_tier_not_its_tasks(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]},), served=("light-only",))
+    tid = p.db.add_task("build", "", kind="work", tier="standard", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 2400
+    modelquota.mark(_RT_MODEL, {"reset": end})
+    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": end}})
+    assert p.db.kv("limited:chat") is None, "a light run of a standard task still has the light-only alternate"
+    modelquota.mark("light-only", {"reset": end})
+    tid = p.db.add_task("build 2", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": end}})
+    assert p.db.kv("limited:chat")["until"] == end

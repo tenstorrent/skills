@@ -6482,7 +6482,7 @@ class Daemon:
         # while a listed alternate has room
         q_alt = bool(quota) and self._quota_on() and \
             bool(modelquota.room(db, self.cfg, p.state, r["model"] or "", time.time(), project=p.name,
-                             tier=(db.task(r["task"]) or {}).get("tier")))
+                             tier=(route.of(r["note"]) or {}).get("tier")))   # the run's routed tier
         if exit_info.get("launch_auth"):
             # The chat bridge had no usable key (none saved, or saved for another URL): the provider's
             # auth gate holds it like a logout, never a launch failure that costs attempts.
