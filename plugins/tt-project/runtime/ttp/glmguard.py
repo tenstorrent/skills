@@ -123,8 +123,9 @@ GUARD_FILE = re.compile(r"\bglm_guard\.(?:on|json)\b")
 GUARD_READERS = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut", "jq", "ls"})
 SAME_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)([^\s'\"`$~\\;&|<>()]*)\2(?=[\s;&|)]|$)",
                      re.M)   # not TTP_CODE_ARM_GUARD: setting the guard switch stays refused
-# an identity set to its own value (`TTP_RUN_DIR=$TTP_RUN_DIR`, `TTP_TASK="${TTP_TASK}"`): it edits nothing
-SELF_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)\$(\{)?\1(?(3)\})\2(?=[\s;&|)]|$)", re.M)
+# an identity set to its own value (`TTP_RUN_DIR=$TTP_RUN_DIR`, `TTP_TASK="${TTP_TASK}"`): it edits nothing; a single-quoted
+# one sets the literal text, so it stays an edit
+SELF_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(\"?)\$(\{)?\1(?(3)\})\2(?=[\s;&|)]|$)", re.M)
 # A redirection's fd digit (the 2 of `2>/dev/null`): no word of the command it follows
 _FD = re.compile(r"(?<![\w$.])\d+(?=[<>])")
 # A shell redirection (`2>&1`, `>out.log`, `<in`): its fd digit and target are no words of a ttp call.
@@ -138,6 +139,7 @@ HIDDEN = re.compile(rf"""(?m)(?:^\s*|{_CMD_AT})(?:["']?\\?\$(?:\{{\w+\}}|[A-Za-z
                     rf"""|(?:^\s*|{_CMD_AT})["']?(?:[\w-]+\\?\$[{{A-Za-z_]|\\?\$\{{\w+\}}[\w-])"""
                     rf"""|{_CMD_AT}`|(?:^\s*|{_CMD_AT})eval\s+["'$\\]|\$\{{(?:\\?\$|!\w+\}})|(?<![\w.-])sleep\s+["']?\\?\$""")
 HIDDEN_WHY = "a program name or a checked operand comes from an expansion the guard cannot read"
+LOOP_WHY = "a write or delete names the variable of a loop over a list the guard cannot read"
 STATE_DB_WHY = "a run on the GLM arm may not read or write the project's database or machine records by hand"
 # the plain literal form to resend, named in every such refusal
 HIDDEN_HINT = ("write the target path literally in the command's own words, with no $VAR, ${...}, $( ), backticks or "
@@ -352,7 +354,7 @@ _PUBLISH = ("commit on your branch and hand off done; the review publishes the h
 _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your hand-off "
              "what else should change")
 RULES = (
-    ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|variable of a loop over a list the guard cannot read", "build a program name, a variable's name or a `sleep` time "
+    ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|" + re.escape(LOOP_WHY), "build a program name, a variable's name or a `sleep` time "
      "from a variable, `$(...)` or `eval`", "write the program and its operands literally"),
     ("db_read", REDIRECTED, r"database or machine records by hand",
      "open the project's database or machine records (sqlite or any other tool)",
@@ -398,7 +400,9 @@ def _local_rule(why: str) -> str:
     m = re.match(r"it writes outside its worktree: (.+?)(?: \(([^()]*)\))?$", why.strip())
     path, how = (m.group(1), m.group(2) or "") if m else ("", "")
     unread = bool(re.search(r"[$*?\[]", path))   # a glob or variable the guard cannot resolve
-    tmp = path in _TMP or path.startswith(tuple(t + "/" for t in _TMP))
+    # by its real path: a symlink in /tmp to a file elsewhere is not scratch
+    real, tmps = os.path.realpath(path) if path else "", {d for t in _TMP for d in (t, os.path.realpath(t))}
+    tmp = bool(real) and (real in tmps or real.startswith(tuple(t + "/" for t in tmps)))
     if _DELETES.search(how) and not tmp and (os.path.lexists(path) or unread and glob.glob(path)):
         return "delete"
     q = Path(path)
@@ -1229,7 +1233,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     if writes and (m := HIDDEN.search(_inert(_audited_code(view, e)))) and not _readers_only(view):
         return f"{HIDDEN_WHY}: {m.group(0).strip()[:80]}; {HIDDEN_HINT}"
     if writes and (loop := computed_loop_write(_inert(view))):
-        return f"a write or delete names the variable of a loop over a list the guard cannot read (`{loop[:80]}`); {HIDDEN_HINT}"
+        return f"{LOOP_WHY} (`{loop[:80]}`); {HIDDEN_HINT}"
     commands, _ = hook._split(cmd)   # heredoc bodies a program, not a shell, reads are its input
     for sub in pathguard._substitutions(commands):   # "$(...)" runs a command too
         if why := shell_refusal(sub, cwd, run_dir, e, remote, writes, power, services):

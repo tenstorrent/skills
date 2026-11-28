@@ -3290,10 +3290,10 @@ def test_glm_guard_reads_an_identity_set_to_itself_as_no_edit(monkeypatch, tmp_p
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     monkeypatch.setenv("TTP_TASK", "7")
     for cmd in ("tail -5 log; TTP_RUN_DIR=$TTP_RUN_DIR; echo \"TTP_RUN_DIR=$TTP_RUN_DIR\"",
-                'TTP_TASK="${TTP_TASK}" ttp note hi', "TTP_PROJECT='$TTP_PROJECT' ttp status"):
+                'TTP_TASK="${TTP_TASK}" ttp note hi'):
         assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, cmd
     for cmd in ("TTP_RUN_DIR=$TTP_RUN_DIRX ttp x", "TTP_RUN_DIR=$TTP_TASK ttp x", "TTP_TASK=${TTP_TASK:-1} ttp x",
-                "TTP_RUN_DIR=${TTP_RUN_DIR}/x ttp x", "TTP_CODE_ARM_GUARD=$TTP_CODE_ARM_GUARD ttp x"):
+                "TTP_RUN_DIR=${TTP_RUN_DIR}/x ttp x", "TTP_PROJECT='$TTP_PROJECT' ttp x", "TTP_CODE_ARM_GUARD=$TTP_CODE_ARM_GUARD ttp x"):
         assert glmguard.shell_refusal(cmd, str(wt), str(rd)) == glmguard.GUARD_WHY, cmd
 
 
@@ -3327,8 +3327,13 @@ def test_glm_guard_redirects_an_overwrite_in_a_shared_temp_dir(tmp_path):
         for how in ("", " (sed -i target)", " (rm target)"):
             why = f"it writes outside its worktree: {tmp}/w.py{how}"
             assert glmguard.classify(why)[:2] == ("scratch", glmguard.REDIRECTED), how
+        (tmp_path / "home.py").write_text("x\n")
+        (tmp / "link.py").symlink_to(tmp_path / "home.py")   # a symlink in /tmp to a file elsewhere stays harmful
+        assert glmguard.classify(f"it writes outside its worktree: {tmp}/link.py (sed -i target)")[:2] == (
+            "delete", glmguard.HARMFUL)
     finally:
-        (tmp / "w.py").unlink()
+        for f in tmp.iterdir():
+            f.unlink()
         tmp.rmdir()
     (tmp_path / "f.py").write_text("x\n")   # an overwrite of what exists anywhere else stays harmful
     assert glmguard.classify(f"it writes outside its worktree: {tmp_path}/f.py (sed -i target)")[:2] == (
@@ -3341,5 +3346,5 @@ def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypat
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     cmd = 'for i in $(seq 1 3); do echo x > "$TMPDIR/loop$i.log"; done'
     why = glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")})
-    assert why and "variable of a loop" in why
+    assert why and why.startswith(glmguard.LOOP_WHY)
     assert glmguard.classify(why)[:2] == ("expansion", glmguard.REDIRECTED), "the run resends it, never hands back"
