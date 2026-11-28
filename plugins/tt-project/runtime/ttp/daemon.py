@@ -6481,7 +6481,8 @@ class Daemon:
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
         # while a listed alternate has room
         q_alt = bool(quota) and self._quota_on() and \
-            bool(modelquota.room(db, self.cfg, p.state, r["model"] or "", time.time(), project=p.name))
+            bool(modelquota.room(db, self.cfg, p.state, r["model"] or "", time.time(), project=p.name,
+                             tier=(db.task(r["task"]) or {}).get("tier")))
         if exit_info.get("launch_auth"):
             # The chat bridge had no usable key (none saved, or saved for another URL): the provider's
             # auth gate holds it like a logout, never a launch failure that costs attempts.
@@ -14425,7 +14426,7 @@ class Daemon:
         if core_only:
             return None
         why = "model_missing" if route.held(self.p.db, self.cfg, tier, model) else route.cooling(self.p.db, name, now)
-        alt = self._quota_alt(task, model, cls, now) if not why and name == route.TO else None
+        alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
         if alt and alt.get("to"):   # its model's quota bucket is empty: a listed alternate with room (modelquota.py)
             model = alt["to"]
         elif alt:
@@ -14453,13 +14454,13 @@ class Daemon:
         except Exception:
             return False
 
-    def _quota_alt(self, task: dict, model: str, cls: str | None, now: float) -> dict | None:
+    def _quota_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
         """With the glm_quota_alt flag on, the route entry's modelquota record while `model`'s bucket is empty."""
         if not self._quota_on():
             return None
         try:
             return modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
-                                    lambda t: timefmt.long(t, self.p), self.p.name)
+                                    lambda t: timefmt.long(t, self.p), self.p.name, tier)
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: model quota not checked: {type(e).__name__}: {e}")
             return None

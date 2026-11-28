@@ -307,3 +307,26 @@ def test_model_quota_a_worse_alternate_is_rolled_back_in_its_project_alone(env, 
     assert rollout.armed_at(f"{p.name}:alt-a", modelquota.FLAG) > 0 == rollout.armed_at(p.name, modelquota.FLAG)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="alt-a again")
     assert note[route.KEY]["model"] == "alt-a", note
+
+
+def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypatch):
+    from ttp import modelquota, route
+    home = _mq_home(env, monkeypatch)
+    entries = ["plain", {"model": "light-only", "tiers": ["light"]}, {"model": 5}, {"tiers": ["light"]},
+               {"model": "no-tiers", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, ""]
+    _mq_alternates(home, entries)
+    assert modelquota.entries() == [("plain", None), ("light-only", {"light"})], "a malformed entry is ignored"
+    assert modelquota.alternates() == ["plain", "light-only"]
+    _mq_alternates(home, [{"model": "light-only", "tiers": ["light"]}, "plain"])
+    p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "plain"),
+                     served=("light-only", "plain"))
+    now = time.time()
+    room = lambda tier: modelquota.room(p.db, d.cfg, p.state, _RT_MODEL, now, tier=tier)
+    assert room("light") == (1, "light-only")
+    assert room("standard") == (2, "plain"), "the light-limited entry is skipped for a standard run"
+    assert room(None) == (2, "plain"), "an unknown tier takes only the unlimited entries"
+    modelquota.mark("plain")
+    assert room("standard") is None and room("light") == (1, "light-only")
+    modelquota.mark(_RT_MODEL)   # a routed light run takes it through the dispatcher
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="light run")
+    assert prov == "chat" and note[route.KEY]["model"] == "light-only"

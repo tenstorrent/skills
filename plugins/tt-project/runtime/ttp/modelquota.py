@@ -6,7 +6,9 @@ under a lock) every project on the host reads; an entry past its reset is ignore
 and a window, not a model: the bucket is the model the request asked for.
 
 While the flag is on, no run is dispatched to a model whose bucket is empty: a routed run on the chat provider
-takes the first model of the account setting providers.chat.quota_alternates (an ordered list, empty by default)
+takes the first model of the account setting providers.chat.quota_alternates (an ordered list, empty by default;
+an entry is a model id, or {"model": id, "tiers": ["light"]} for one that serves only those tiers of run: a malformed
+entry is ignored)
 that the endpoint serves, is not down (modelrank.down) and whose own bucket has room; with none it starts on the
 core provider as before (fallback `quota`). Coordinator, plan, question, review, conclusion and person-facing
 (`reply_chat`) runs never take an alternate. A model whose id contains `flash` is taken only once its server
@@ -130,10 +132,21 @@ def until(model: str, now: float | None = None, st: dict | None = None) -> float
     return t if t > now else 0.0
 
 
-def alternates() -> list[str]:
+def entries() -> list[tuple[str, set[str] | None]]:
+    """The listed alternates in order as (model id, the run tiers it serves or None for any)."""
     from . import project
-    v = project.account_value(ALT_KEY)
-    return [str(m) for m in v if isinstance(m, str) and m] if isinstance(v, list) else []
+    out = []
+    for e in v if isinstance(v := project.account_value(ALT_KEY), list) else []:
+        m, tiers = (e, None) if isinstance(e, str) else (e.get("model"), e.get("tiers")) if isinstance(e, dict) else (None, None)
+        if not (isinstance(m, str) and m) or (tiers is not None and not (isinstance(tiers, list) and tiers
+                                                                       and all(isinstance(t, str) for t in tiers))):
+            continue
+        out.append((m, None if tiers is None else set(tiers)))
+    return out
+
+
+def alternates() -> list[str]:
+    return [m for m, _ in entries()]
 
 
 def eligible(task: dict, cls: str | None) -> bool:
@@ -153,21 +166,22 @@ def rolled_back_models(project: str) -> set[str]:
     return {k[len(project) + 1:] for k in rollout.rolled_back(FLAG) if k.startswith(f"{project}:")}
 
 
-def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "") -> tuple[int, str] | None:
+def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "",
+         tier: str | None = None) -> tuple[int, str] | None:
     """(place from 1, model) of the first listed alternate other than `model` that is served, not down, not
-    rolled back in `project` and has room, else None."""
+    rolled back in `project`, has room and serves `tier` (a tier-limited one needs a known tier), else None."""
     from . import modelrank
     st = _state() if st is None else st
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
-    for n, m in enumerate(alternates(), 1):
-        if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
+    for n, (m, tiers) in enumerate(entries(), 1):
+        if m != model and (tiers is None or tier in tiers) and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
                 and ("flash" not in m.lower() or _flash_ok(st.get(m) or {})):
             return n, m
     return None
 
 
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
-          project: str = "") -> dict | None:
+          project: str = "", tier: str | None = None) -> dict | None:
     """None while `model`'s bucket has room; else the route entry's KEY record: {"from", "until", "why"} plus
     "to" and "n" (its place in the list, from 1) when an alternate has room. `fmt` shows a time."""
     st = _state()
@@ -176,7 +190,7 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
         return None
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
     rec = {"from": model, "until": t, "why": f"{model} quota bucket empty until {fmt(t)}"}
-    if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project)):
+    if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
     return {**rec, "why": f"{rec['why']}: no alternate has room, fallback to the core provider"}
