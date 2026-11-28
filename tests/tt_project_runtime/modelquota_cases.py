@@ -106,7 +106,7 @@ def test_model_quota_empty_bucket_takes_the_first_served_alternate_with_room(env
     route.write_served(p.state, "chat", True, "HTTP 200", [_RT_MODEL, "alt-a"], time.time())
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="none left")
     assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and "quota" in route.REASONS
-    assert note[route.KEY][modelquota.KEY]["why"].endswith(": no alternate has room, fallback to the core provider")
+    assert note[route.KEY][modelquota.KEY]["why"].endswith(": no alternate for its tier has room, fallback to the core provider")
 
 
 def test_model_quota_never_puts_judgement_or_person_facing_runs_on_an_alternate(env, monkeypatch):
@@ -328,10 +328,12 @@ def test_model_quota_tier_limited_alternate_serves_only_its_tiers(env, monkeypat
     from ttp import modelquota, route
     home = _mq_home(env, monkeypatch)
     entries = ["plain", {"model": "light-only", "tiers": ["light"]}, {"model": 5}, {"tiers": ["light"]},
-               {"model": "any-tier", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, ""]
+               {"model": "any-tier", "tiers": []}, {"model": "bad-tiers", "tiers": "light"}, 7, "", {"model": "dict-any"},
+               {"model": "typo", "tier": ["light"]}, {"model": "null-tiers", "tiers": None}]
     _mq_alternates(home, entries)
-    assert modelquota.alternates("light") == [(1, "plain"), (2, "light-only"), (3, "any-tier")], "malformed: ignored"
-    assert modelquota.alternates("standard") == modelquota.alternates() == [(1, "plain"), (3, "any-tier")]
+    assert modelquota.alternates("light") == [(1, "plain"), (2, "light-only"), (3, "any-tier"), (4, "dict-any")], \
+        "a malformed entry is ignored, a misspelt or null tiers too"
+    assert modelquota.alternates("standard") == modelquota.alternates() == [(1, "plain"), (3, "any-tier"), (4, "dict-any")]
     p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]}, "plain"),
                      served=("light-only", "plain"))
     now = time.time()

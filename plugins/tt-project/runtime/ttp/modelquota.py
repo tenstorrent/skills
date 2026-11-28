@@ -135,12 +135,13 @@ def until(model: str, now: float | None = None, st: dict | None = None) -> float
 def alternates(tier: str | None = None) -> list[tuple[int, str]]:
     """(place from 1, model id) of each listed alternate that serves a run of `tier`, in list order: one with
     "tiers" serves only those, so never a run of unknown tier (a watcher call); an empty list, as in a route
-    rule, serves every tier."""
+    rule, serves every tier. One with another key or tiers not a list of names is ignored: a typo lifts no limit."""
     from . import project
     ok = []
     for e in v if isinstance(v := project.account_value(ALT_KEY), list) else []:
-        m, tiers = (e, None) if isinstance(e, str) else (e.get("model"), e.get("tiers")) if isinstance(e, dict) else (None, None)
-        if isinstance(m, str) and m and (tiers is None or isinstance(tiers, list) and all(isinstance(t, str) for t in tiers)):
+        m, tiers = (e, []) if isinstance(e, str) else (e.get("model"), e.get("tiers", [])) \
+            if isinstance(e, dict) and set(e) <= {"model", "tiers"} else (None, None)
+        if isinstance(m, str) and m and isinstance(tiers, list) and all(isinstance(t, str) for t in tiers):
             ok.append((m, tiers))
     return [(n, m) for n, (m, tiers) in enumerate(ok, 1) if not tiers or tier in tiers]
 
@@ -189,4 +190,4 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
     if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
-    return {**rec, "why": f"{rec['why']}: no alternate has room, fallback to the core provider"}
+    return {**rec, "why": f"{rec['why']}: no alternate for its tier has room, fallback to the core provider"}
