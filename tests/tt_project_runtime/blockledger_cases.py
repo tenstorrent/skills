@@ -178,12 +178,9 @@ def test_block_ledger_a_wait_on_the_tasks_own_detached_job_is_work_not_blocked_t
     from ttp import blockledger as bl, queuewait
     p = make(env)
     now = time.time()
-    t = _bl_wait(p, "runs its suite", now, 3600, "ttp detach --check /r/runs/9/suite2.rc && ttp detach --check /r/x.rc")
-    o = _bl_wait(p, "waits on a box", now, 3600, "ssh box true")
-    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?)", (now - 7200, t, o))
-    d = _bl_wait(p, "waits on a landing", now, 3600, "")
+    t, o, d = (_bl_task(p, title, "queued", now, priority=1) for title in ("runs its suite", "waits on a box", "waits on a landing"))
+    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?,?)", (now - 7200, t, o, d))
     job = "ttp detach --check /r/runs/9/suite2.rc && ttp detach --check /r/x.rc"
-    p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 7200, d))
     p.db.set_kv(queuewait.KV, {"hist": [{"task": t, "queue": "own", "since": now - 3590, "end": now - 600, "probe": job}],
                                "open": {"k": {"task": o, "queue": "own", "since": now - 3590, "probe": "ssh box true"},
                                         "l": {"task": d, "queue": "own", "since": now - 3590, "probe": "landed:#4244"}}})
@@ -294,6 +291,67 @@ def test_block_ledger_a_fixed_date_clock_gate_is_a_planned_window_and_raises_no_
         got = [w for w in queuewait.collect(p, {"coordinator": {}, "budget": {}}, now, {"limit": 0, "running": [], "queued": []})
                if w["task"] == t]
         assert bool(got) is raised and all(w["queue"] == "own" for w in got), (probe, got)
+
+
+STANDARD_TIME_PROBES = ('test "$(date +%s)" -ge "$(date -d \'2026-11-29 14:45 UTC\' +%s)" || exit 1',
+                        'test "$(date +%s)" -ge "$(date -d \'2026-11-29 23:30 UTC\' +%s)" || exit 1')
+
+
+def _bl_event(p, tid, kind, ts, data):
+    p.db.x("INSERT INTO events(ts,source,kind,text,data,status,task) VALUES(?,?,?,?,?,?,?)",
+           (ts, "t", kind, f"#{tid} {kind}", json.dumps(data), "handled", tid))
+
+
+@pytest.mark.parametrize("probe", STANDARD_TIME_PROBES)
+def test_block_ledger_the_standard_start_when_time_probe_is_a_planned_window_in_every_view(env, probe):
+    """The start_when time probe the coordinator writes (nested `date -d '<date> UTC'`, `|| exit 1`) is a planned
+    window: no queue-wait episode opens for it, and an episode stored for it (one opened before the scan skipped
+    it, with or without the probe kept) is a planned window in the ledger, never queue:own."""
+    from ttp import blockledger as bl, queuewait, unblock, unstarted
+    p = make(env)
+    now = time.time()
+    assert unstarted.TIME_ONLY.match(probe) and unblock.classify_wait({"retry_when": probe}) == ("self", "planned window")
+    t = p.db.add_task("waits for its start time", "urgent: user asked", kind="code")
+    p.db.update_task(t, not_before=now + 300, blocked_reason="waiting",
+                     result=json.dumps({"status": "waiting", "retry_when": probe, "waiting_since": now - 3600}))
+    assert not [w for w in queuewait.collect(p, {"coordinator": {}, "budget": {}}, now, {"limit": 0, "running": [], "queued": []})
+                if w["task"] == t]
+    kept, legacy = _bl_task(p, "kept its probe", "queued", now), _bl_task(p, "stored no probe", "queued", now)
+    _bl_event(p, legacy, "start_when_passed", now - 60, {"since": now - 3600, "when": probe})
+    p.db.set_kv(queuewait.KV, {"open": {"k": {"task": kept, "queue": "own", "since": now - 3600, "probe": probe},
+                                        "l": {"task": legacy, "queue": "own", "since": now - 3600}}})
+    rs = {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
+    assert rs == {kept: "planned window", legacy: "planned window"}
+
+
+def test_block_ledger_an_episode_stored_without_its_probe_is_classed_from_the_wait_the_task_had(env):
+    """Episodes kept before the probe was stored (7 days of history) read the start_when the task passed as the
+    wait ended (a landing is a dependency), else the waiting hand-off in force: a self-wait is the task's own
+    job however its probe was written; one with neither stays a real queue wait."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    dep, own, ext = (_bl_task(p, title, "queued", now, priority=1) for title in ("after a landing", "polls its jobs", "outside"))
+    _bl_event(p, dep, "start_when_passed", now - 60, {"since": now - 3600, "when": "landed:#4244"})
+    _bl_event(p, own, "task_waiting", now - 3700, {"wait": "self", "why": "suite running", "probe": "sh poll-jobs.sh"})
+    p.db.set_kv(queuewait.KV, {"open": {str(t): {"task": t, "queue": "own", "since": now - 3600} for t in (dep, own, ext)}})
+    rs = {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
+    assert rs == {dep: "dependency", own: "own job", ext: "queue:own"}
+
+
+def test_block_ledger_an_urgent_episode_inside_the_tasks_own_blocked_row_is_counted_once(env):
+    """A task's blocked or waiting row already holds the time: a queue-wait episode over the same minutes
+    adds no second row (it showed the same minutes again under queue:own), while one over a time the task's
+    rows do not hold stays."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    both = _bl_task(p, "held and queued", "blocked", now, priority=1, blocked_ago=3600)
+    only = _bl_task(p, "only queued", "queued", now, priority=1)
+    p.db.set_kv(queuewait.KV, {"open": {str(t): {"task": t, "queue": "own", "since": now - 3500, "probe": "sh x.sh"}
+                                        for t in (both, only)}})
+    rows = [r for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"]
+    assert [(r["task"], r["rule"]) for r in rows] == [(only, "queue:own")]
 
 
 def test_block_ledger_worker_role_and_pyaudit_refusals_without_a_class_are_redirects(env):

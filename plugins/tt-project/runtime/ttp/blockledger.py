@@ -120,6 +120,25 @@ def _wait_rule(data: dict, reason: str, db: DB | None = None, task: int | None =
     return ("outside fact", reason) if unstarted.OUTSIDE.search(probe) else None
 
 
+def _episode_wait(db: DB, e: dict, why: str) -> tuple[str, str] | None:
+    """(rule, reason) of an urgent queue episode's wait, from its probe: the one it kept, else (an episode
+    stored before they kept it) the start_when the task passed as the wait ended. A probe that names nothing
+    falls back to the task's waiting hand-off in force then: a self-wait is its own job, as a planned
+    window is, however the worker wrote the probe (a script polling its jobs)."""
+    tid, since, end = e.get("task"), float(e["since"]), float(e.get("end") or time.time())
+    probe = e.get("probe")
+    if probe is None and tid is not None and (ev := db.one(
+            "SELECT data FROM events WHERE task=? AND kind='start_when_passed' AND ts>=? AND ts<=? ORDER BY ts LIMIT 1",
+            (tid, since, end + 600))):
+        probe = loads_dict(ev["data"]).get("when")
+    ev = tid is not None and db.one("SELECT data FROM events WHERE task=? AND kind='task_waiting' "
+                                    "AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1", (tid, since - 600, end))
+    data = unblock.wait_data(ev and ev["data"])
+    if not probe:
+        probe = data.get("probe")
+    return _wait_rule({**data, "probe": probe}, why, db, tid) or (("own job", why) if data.get("wait") == "self" else None)
+
+
 def _row(rule, task, kind, start, end, reason, source, **extra) -> dict:
     return {"rule": rule, "task": task, "kind": kind, "start": start, "end": end,
             "minutes": round(max(0.0, end - start) / 60, 1), "safety": safety_of(f"{rule} {reason}", kind),
@@ -184,12 +203,16 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
         out.append(_row(rule, seg["task"], seg["kind"], max(start, since), end, why, "task"))
     out += _refusals(db, since, until)
     st = db.kv(queuewait.KV) or {}
+    held = [(r["task"], r["start"], r["end"]) for r in out if r["source"] == "task"]
     for e in [*(st.get("hist") or []), *(st.get("open") or {}).values()]:
         end = min(float(e.get("end") or until), until)
         if end >= since and float(e["since"]) <= until:
             rule, why = f"queue:{e['queue']}", e["queue"]
             if e["queue"] in queuewait.URGENT_QUEUES:   # an urgent task's probe: its detached job, a landing, a clock
-                rule, why = _wait_rule({"probe": e.get("probe")}, why, db, e.get("task")) or (rule, why)
+                s0 = max(float(e["since"]), since)
+                if sum(max(0.0, min(end, b) - max(s0, a)) for t, a, b in held if t == e.get("task")) >= (end - s0) / 2:
+                    continue   # the task's own blocked or waiting row holds this time: one wait, counted once
+                rule, why = _episode_wait(db, e, why) or (rule, why)
             out.append(_row(rule, e.get("task"), "queue", max(float(e["since"]), since), end, why, "queue"))
     log = Path(db.path).parent / LOG
     for line in (log.read_text(errors="replace").splitlines() if log.is_file() else ()):
