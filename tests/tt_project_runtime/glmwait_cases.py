@@ -148,3 +148,31 @@ def test_a_wait_that_gets_glm_records_its_minutes_and_block_ledger_line(env, mon
     assert rec["tier"] == "standard" and 299 <= rec["waited_s"] < 400 and rec["started"] >= rec["since"]
     log = (Path(p.db.path).parent / blockledger.LOG).read_text().splitlines()
     assert any(json.loads(x)["rule"] == glmwait.RULE and json.loads(x)["task"] == int(k) for x in log)
+
+
+def test_a_busy_wait_rechecks_its_bound_each_pass_with_the_real_slot_wait(env, monkeypatch):
+    # cells: wait-busy
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "busy")
+    monkeypatch.setattr(d, "_route_wait", type(d)._route_wait.__get__(d))
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == [] and glmwait.waits(p.db) == {}
+    (tid,) = d._route_waits
+    d._route_waits[tid] -= 100   # the routed slot wait (route.wait_s) is over: the GLM wait takes over
+    assert _gw_dispatch(p, d, monkeypatch)[0] == []
+    waits = glmwait.waits(p.db)
+    (k,) = waits
+    assert waits[k]["reason"] == "busy_wait_expired"
+    waits[k]["since"] -= 31 * 60
+    p.db.set_kv(glmwait.KV, waits)
+    running, started = _gw_dispatch(p, d, monkeypatch)
+    assert running == ["sum the logs"] and started["sum the logs"] == "claude", "the bound is checked on the next pass"
+    (rec,) = _gw_record(p)
+    assert rec["outcome"] == "sonnet" and rec["end"] == "busy_wait_expired"
+
+
+def test_status_hides_a_kept_wait_whose_window_has_passed(env, monkeypatch):
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})
+    assert len(glmwait.shown(p.db)) == 1
+    assert glmwait.shown(p.db, time.time() + 31 * 60) == []

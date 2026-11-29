@@ -14478,8 +14478,11 @@ class Daemon:
         if not glmwait.picked(routed):
             return None
         try:
-            return glmwait.gate(self.p.db, self.cfg, self.p.name, task, routed, now, self._priority_task(task, ctx),
-                                glmwait.on(self.p.name, self.p.raw_config()))
+            w = glmwait.gate(self.p.db, self.cfg, self.p.name, task, routed, now, self._priority_task(task, ctx),
+                             glmwait.on(self.p.name, self.p.raw_config()))
+            if w and "waited_s" in routed:   # its slot wait stays over, so each pass rechecks the bound
+                self._route_waits[task["id"]] = now - routed["waited_s"]
+            return w
         except Exception as e:   # the wait must never hold a task back
             log(self.p, f"task {task.get('id')}: GLM window wait not checked: {type(e).__name__}: {e}"[:300])
             return None

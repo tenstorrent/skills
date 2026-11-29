@@ -127,9 +127,12 @@ def words(w: dict, when: Callable[[float], str]) -> str:
 
 
 def shown(db, now: float | None = None) -> list[tuple[dict, dict]]:
-    """(queued task, its wait) for each kept wait."""
+    """(queued task, its wait) for each kept wait whose window is still ahead."""
+    now = time.time() if now is None else now
     out = []
     for k, w in waits(db, now).items():
+        if float(w.get("until") or 0) <= now:
+            continue
         t = db.task(int(k)) if k.isdigit() else None
         if t and t["status"] == "queued":
             out.append((t, w))
