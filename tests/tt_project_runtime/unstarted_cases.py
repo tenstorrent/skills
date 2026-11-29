@@ -1061,3 +1061,21 @@ def test_a_ready_task_in_a_kept_glm_window_wait_raises_nothing_before_its_bound(
     assert check(start + 1000) == []   # free of the hold: ready from this check on
     got = check(start + 1200)
     assert [e["task"] for e in got] == [tid] and "nothing dispatch records as a hold" in got[0]["text"]
+
+
+def test_ready_not_started_counts_a_glm_window_wait_inside_its_bound_as_a_hold_and_pages_a_past_one(env, monkeypatch):
+    """check_unstarted: a queued task keeping a bounded wait for GLM's window is held by that wait, named in its
+    hold record and never paged; once the window has passed with the task still not started, nothing holds it."""
+    from ttp import glmwait
+    p, d, check = _ready_setup(env, monkeypatch)
+    d.settling = lambda: False
+    start = time.time()
+    tid = p.db.add_task("waits for glm", "s", kind="work", tier="light", origin="coordinator", priority=3)
+    p.db.set_kv(glmwait.KV, {str(tid): {"since": start, "until": start + 25 * 60, "reason": "quota", "tier": "light",
+                                        "max_min": 30, "then": "Sonnet"}})
+    check(start + 60)
+    assert check(start + 20 * 60) == [] and tid in d._unstarted_held
+    assert check(start + 24 * 60) == []
+    check(start + 40 * 60)   # the window has passed: nothing holds it now, so it counts from this check
+    got = check(start + 52 * 60)
+    assert [e["task"] for e in got] == [tid], got

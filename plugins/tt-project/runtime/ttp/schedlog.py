@@ -31,7 +31,8 @@ REASONS = ("start_when", "start_after", "retry_when", "lock", "hold", "provider_
 # readywait's cause of a start hold (daemon._start_hold's answer) as a reason above: the one classifier
 # is readywait.cause; this only renames its answer.
 FROM_CAUSE = {"project_cap": "slot_cap", "machine_limit": "hold", "checks": "hold", "budget_gate": "budget_gate",
-              "resource": "lock", "logged_out": "provider_gate", "other": "other"}
+              "resource": "lock", "logged_out": "provider_gate", "glm_window": "other",
+              "other": "other"}
 
 
 def path(p) -> Path:

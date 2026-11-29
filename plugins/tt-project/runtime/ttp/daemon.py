@@ -11692,7 +11692,7 @@ class Daemon:
                 t, prov, dict(ctx, busy={}, holds={}, full={}, branch={}, full_why={}, cut=set())) is None
             pre = t["kind"] == "review" and self._precheck_holds(t, now)   # its own pre-review checks run
             if ((why in self.SKIP_HOLDS or not free) and not (hot and (slots_only or why is None))) \
-                    or pre or (why is None and (why := self._own_checks_wait(t))):
+                    or pre or (why is None and (why := self._own_checks_wait(t) or self._glm_window_hold(t, now))):
                 self._ready_note(acc, t, readywait.cause(why, ctx.get("held_by", {}).get(tid), gate, free, held=True,
                                                          precheck=pre, cut=tid in ctx.get("cut", ())), now, was_ready, last)
                 self._unstarted_held.add(tid)
@@ -11928,6 +11928,12 @@ class Daemon:
         except Exception as e:   # the test only saves pages: a failure leaves the alarm as it was
             log(self.p, f"task {task['id']}: own checks wait unreadable: {type(e).__name__}: {e}")
             return None
+
+    def _glm_window_hold(self, task: dict, now: float) -> str | None:
+        """"glm_window" while the task keeps a GLM window wait whose window is still ahead (glmwait.gate bounds it
+        to the setting's total), the hold dispatch records for it; a wait past its window is no hold."""
+        w = glmwait.waits(self.p.db, now).get(str(task["id"]))
+        return "glm_window" if w and float(w.get("until") or 0) > now else None
 
     # Holds with an alert of their own, or no free slot: ready_not_started leaves them out.
     def _ready_note(self, acc: dict, t: dict, c: str, now: float, was_ready, last: float) -> None:
@@ -20927,7 +20933,8 @@ class Daemon:
 
     def _count_unreviewed(self, todo: list[dict]) -> None:
         """Once per runtime version (KV_UNREVIEWED_COUNTED), log how many of sweep_unreviewed's tasks are done
-        with no landing, push-queue entry or superseded record: the backlog its passes work through."""
+        with no landing, push-queue entry or superseded record of their own or of a task carrying them on
+        (landed.recorded: a review's queue landing, a batch member's own commit): the backlog its passes work through."""
         from . import __version__
         db = self.p.db
         if db.kv(KV_UNREVIEWED_COUNTED) == __version__:
@@ -20937,7 +20944,9 @@ class Daemon:
             "SELECT task FROM task_superseded WHERE task IN ({0}) UNION SELECT task FROM task_landings WHERE task IN ({0}) "
             "UNION SELECT task FROM push_queue WHERE task IN ({0})".format(",".join("?" * len(ids[i:i + 500]))),
             ids[i:i + 500] * 3)}
-        log(self.p, f"unreviewed sweep, first pass at {__version__}: {len(set(ids) - held)} done code task(s) in the "
+        rows = landed.Rows(db, ids) if ids else None
+        lacking = [i for i in set(ids) - held if not landed.recorded(db, i, rows=rows)[0]]
+        log(self.p, f"unreviewed sweep, first pass at {__version__}: {len(lacking)} done code task(s) in the "
                     f"window have no landing, push-queue entry or superseded record; each without a review gets "
                     f"one, review.unreviewed_per_pass per pass")
         db.set_kv(KV_UNREVIEWED_COUNTED, __version__)

@@ -11,6 +11,7 @@ wait ends when its run starts. Hold causes:
 - dispatch: nothing held it and a place was free: the time until dispatch started it;
 - logged_out: the provider was logged out (a login only the user can do);
 - daemon_gap: no ready check ran (the daemon stopped or restarted, the host asleep);
+- glm_window: the bounded wait for GLM's next window (glmwait.py), inside its bound;
 - other: a branch clash, the disk guard, the network, optional work held;
 - unrecorded: a wait whose cause no record names.
 
@@ -35,10 +36,11 @@ import time
 from .db import dependency_ids
 
 CAUSES = ("project_cap", "machine_limit", "checks", "budget_gate", "resource", "dispatch", "logged_out", "daemon_gap",
-          "other", "unrecorded")
+          "glm_window", "other", "unrecorded")
 LABELS = {"project_cap": "project cap", "machine_limit": "machine-wide limit", "checks": "own checks",
           "budget_gate": "budget gate", "resource": "resource", "dispatch": "dispatch (free place)",
-          "logged_out": "logged out", "daemon_gap": "no ready check", "other": "other hold", "unrecorded": "unrecorded"}
+          "logged_out": "logged out", "daemon_gap": "no ready check",
+          "glm_window": "GLM window wait", "other": "other hold", "unrecorded": "unrecorded"}
 GAP_S = 180.0   # a gap between ready checks longer than this (daemon stopped, host asleep): no cause seen
 SAVED_KV = "ready_wait_acc"   # kv: {"at": ts of the last check, "acc": {task id: sightings}}
 SAVED_S = 3600.0   # sightings older than this are not carried across a daemon restart
@@ -92,6 +94,8 @@ def cause(why, held_by: str | None, gate, free: bool, held: bool = False, preche
         return "resource"
     if why == "logged_out":
         return "logged_out"
+    if why == "glm_window":
+        return "glm_window"
     if why in ("net", "optional"):
         return "other"
     return "checks"   # _own_checks_wait's words: its own checks or push run is queued or running

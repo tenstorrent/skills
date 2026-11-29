@@ -4,23 +4,26 @@ A GLM-picked run (its route entry carries codearm.KEY or glmwork.KEY 'glm') that
 fallback model because GLM's quota bucket is empty (quota), the endpoint's pacing sheds it (paced) or its
 routed slots stayed full past route.wait_s (busy_wait_expired) waits model-free for GLM's next window
 instead, but only while that window opens within providers.chat.glm_wait_max_min (default 30) of now, and
-never longer than that from the wait's start; then it falls back as before. Urgent and user-ordered work
+never longer than that in total for the task: the minutes of its earlier waits (kv `glm_waited`, kept across
+restarts) count, so a task held, fallen back and held again waits only what is left; then it falls back as before. Urgent and user-ordered work
 never waits (the caller's `exempt`). The quota alternate (modelquota.route) comes first: a run it takes
 routes with fallback 'none' and never waits here. No in-flight cap is raised.
 
 The wait shows: kv `glm_wait` ({task id: {since, until, reason, tier, max_min, then}}) feeds `ttp status`
 (words) and is cleared once the task starts. Each wait that ends appends one line to state/glmwait.jsonl
-(task, project, tier, since, started, waited_s, reason, outcome glm|alternate|sonnet, end) and its
-seconds to the block ledger (rule glm_wait)."""
+(task, project, tier, since, started, waited_s, total_s (all the task's waits so far), reason, outcome
+glm|alternate|sonnet, end) and its seconds to the block ledger (rule glm_wait)."""
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 from typing import Callable
 
 FLAG = "glm_quota_wait"
 KV = "glm_wait"
+KV_TOTAL = "glm_waited"                        # {task id: {"s": seconds waited in all its ended waits, "ts": last end}}
 FILE = "glmwait.jsonl"
 RULE = "glm_wait"                              # its block ledger rule (blockledger.append)
 REASONS = ("quota", "paced", "busy_wait_expired")   # route fallbacks a GLM-picked run waits out
@@ -81,6 +84,13 @@ def waits(db, now: float | None = None) -> dict:
     return {k: w for k, w in got.items() if isinstance(w, dict) and now - float(w.get("since") or 0) < STALE_S}
 
 
+def totals(db, now: float | None = None) -> dict:
+    """{task id: seconds the task has waited in its ended waits}; one not extended for STALE_S is dropped."""
+    now = time.time() if now is None else now
+    got, _ = db.kv_dict(KV_TOTAL)
+    return {k: v for k, v in got.items() if isinstance(v, dict) and now - float(v.get("ts") or 0) < STALE_S}
+
+
 def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exempt: bool, enabled: bool) -> dict | None:
     """The wait `task` keeps now (its kv entry), or None: it starts as routed, and a wait it kept ends
     (recorded). It waits only with the flag `enabled`, not `exempt`, GLM-picked and a REASONS fallback."""
@@ -88,11 +98,14 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
     tid = str(task["id"])
     w = all_w.get(tid)
     if enabled and not exempt and picked(routed) and routed["fallback"] in REASONS:
-        since, bound = (float(w["since"]) if w else now), max_s(cfg)
+        since = float(w["since"]) if w else now
+        left = max_s(cfg) - float(totals(db, now).get(tid, {}).get("s") or 0) - (now - since)
         until = window(cfg, routed, since, now)
-        if now < until <= now + bound and now - since < bound:
-            all_w[tid] = {"since": since, "until": min(until, since + bound), "reason": routed["fallback"],
-                          "tier": routed.get("tier"), "max_min": round(bound / 60), "then": _then(cfg)}
+        if routed["fallback"] == "busy_wait_expired":
+            until = min(until, now + left)   # no window is known: it waits what is left of the bound
+        if left > 0 and now < until <= now + left:
+            all_w[tid] = {"since": since, "until": until, "reason": routed["fallback"], "tier": routed.get("tier"),
+                          "max_min": max(1, math.ceil((now + left - since) / 60)), "then": _then(cfg)}
             db.set_kv(KV, all_w)
             return all_w[tid]
     if w:
@@ -112,8 +125,13 @@ def outcome(routed: dict) -> str:
 def _record(db, project: str, task: dict, routed: dict, w: dict, now: float, end: str) -> None:
     from . import blockledger
     waited = round(now - float(w["since"]), 1)
+    tot = totals(db, now)
+    total = round(float(tot.get(str(task["id"]), {}).get("s") or 0) + waited, 1)
+    tot[str(task["id"])] = {"s": total, "ts": now}
+    db.set_kv(KV_TOTAL, tot)
     line = {"ts": now, "project": project, "task": task["id"], "tier": w.get("tier"), "since": w["since"],
-            "started": now, "waited_s": waited, "reason": w.get("reason"), "outcome": outcome(routed), "end": end}
+            "started": now, "waited_s": waited, "total_s": total, "reason": w.get("reason"),
+            "outcome": outcome(routed), "end": end}
     with open(Path(db.path).parent / FILE, "a") as f:
         f.write(json.dumps(line) + "\n")
     blockledger.append(db, RULE, task["id"], waited, f"GLM window wait ({w.get('reason')}): {line['outcome']}",

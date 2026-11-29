@@ -7,7 +7,8 @@ the worker runs' trees, never the daemon's own, so a loop inside a tick step (a 
 tick) loaded the host for hours with nobody told. check() raises one `spawn_rate` event to the
 coordinator once the rate stays at or above config spawnwatch.per_min (default PER_MIN, 0: off) for
 spawnwatch.sustain_min minutes (default SUSTAIN_MIN), naming the steps and programs behind it; a window
-below the limit ends the episode, so the next one raises again.
+below the limit ends the episode, so the next one raises again, and so does a stop of the daemon longer than the
+sustain time (an episode not yet raised starts over).
 """
 from __future__ import annotations
 
@@ -33,8 +34,10 @@ def check(db, cfg: dict, rec: dict, now: float) -> bool:
         if state:
             db.set_kv(KEY, {})
         return False
-    since = state.get("since") or now - rec["window_s"]
     sustain = _setting(cfg, "sustain_min", SUSTAIN_MIN) * 60
+    since = state.get("since") or now - rec["window_s"]
+    if not state.get("raised") and now - since > sustain + rec["window_s"]:
+        since = now - rec["window_s"]   # unraised yet no check for longer than that: the daemon was stopped, the episode starts over
     raised = bool(state.get("raised"))
     if not raised and now - since >= sustain - 1:
         say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"

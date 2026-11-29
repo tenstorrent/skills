@@ -176,3 +176,45 @@ def test_status_hides_a_kept_wait_whose_window_has_passed(env, monkeypatch):
     _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})
     assert len(glmwait.shown(p.db)) == 1
     assert glmwait.shown(p.db, time.time() + 31 * 60) == []
+
+
+def _gw_routed(fallback, until=None):
+    from ttp import glmwork, modelquota
+    r = {glmwork.KEY: "glm", "fallback": fallback, "tier": "standard"}
+    if until:
+        r[modelquota.KEY] = {"until": until}
+    return r
+
+
+def test_a_task_held_fallen_back_and_held_again_waits_30_minutes_in_total(env, monkeypatch):
+    # cells: wait-total-bound
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    task, now, cfg = {"id": 7}, 1_000_000.0, d.cfg
+    kept = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 600), now, False, True)
+    assert kept and kept["max_min"] == 30
+    # GLM's window opened 20 minutes in and the run started there: it took a 429 whose reset is later.
+    now += 20 * 60
+    assert glmwait.gate(p.db, cfg, p.name, task, _gw_routed("none"), now, False, True) is None
+    now += 60
+    assert glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 15 * 60), now, False, True) is None, \
+        "15 minutes more would make 36 minutes in total"
+    assert glmwait.waits(p.db, now) == {}
+    left = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 8 * 60), now, False, True)
+    assert left and left["max_min"] <= 10, "only the minutes left of the 30 are shown"
+    # the bound survives a daemon restart: the total is in the project database
+    from ttp import daemon as dmod
+    dmod.Daemon(p.base)
+    later = now + 9 * 60
+    assert glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", later + 5 * 60), later, False, True) is None
+    rec = _gw_record(p)
+    assert [r["outcome"] for r in rec] == ["glm", "sonnet"] and rec[-1]["total_s"] >= 29 * 60
+
+
+def test_a_busy_wait_after_earlier_wait_minutes_waits_what_is_left_of_the_bound(env, monkeypatch):
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "busy")
+    task, now = {"id": 8}, 1_000_000.0
+    p.db.set_kv(glmwait.KV_TOTAL, {"8": {"s": 20 * 60, "ts": now}})
+    kept = glmwait.gate(p.db, d.cfg, p.name, task, _gw_routed("busy_wait_expired"), now, False, True)
+    assert kept and kept["max_min"] == 10 and kept["until"] == now + 10 * 60

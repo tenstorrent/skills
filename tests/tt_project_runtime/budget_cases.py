@@ -5415,6 +5415,7 @@ def test_ready_wait_cause_maps_each_start_hold():
     assert rw.cause("held", "a branch clash", open_, True) == "other"
     assert rw.cause("device", None, open_, True) == rw.cause("resource", None, open_, True) == "resource"
     assert rw.cause("net", None, open_, True) == "other"
+    assert rw.cause("glm_window", None, open_, True) == "glm_window" and "glm_window" in rw.CAUSES   # its own cause
     assert rw.cause("logged_out", None, open_, True) == "logged_out"   # a login only the user can do
     assert rw.cause("its own ttp checks run is queued", None, open_, True) == "checks"
     # A review held by its own pre-review checks: _start_hold answers "held" with the precheck words.

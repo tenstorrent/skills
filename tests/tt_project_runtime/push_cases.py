@@ -23862,3 +23862,16 @@ def test_a_daemon_that_keeps_starting_too_many_processes_raises_one_event(env):
     assert "reconcile_tasks 9000" in ev["text"] and "git 9000" in ev["text"] and ev["severity"] == "high"
     assert not spawnwatch.check(p.db, cfg, rec(1100), now + 2400) and len(events()) == 1, "once per episode"
     assert not spawnwatch.check(p.db, {"spawnwatch": {"per_min": 0}}, rec(5000), now + 3000), "0 is off"
+
+
+def test_a_spawn_episode_not_yet_raised_starts_over_after_a_daemon_stop(env):
+    """The episode's start is kept in the project database, so a stop of hours between two over-limit windows
+    raised the alarm at once on the first window after it, though that rate had held for one window only."""
+    from ttp import spawnwatch
+    p = make(env)
+    cfg, now = {}, time.time()
+    rec = {"ts": now, "window_s": 600, "per_min": 1100, "steps": {"reconcile_tasks": 9000}, "programs": {"git": 9000}}
+    assert not spawnwatch.check(p.db, cfg, rec, now)
+    assert not spawnwatch.check(p.db, cfg, rec, now + 4 * 3600), "the first window after a stop is not sustained"
+    assert p.db.q("SELECT * FROM events WHERE kind=?", (spawnwatch.KIND,)) == []
+    assert spawnwatch.check(p.db, cfg, rec, now + 4 * 3600 + 1200), "two windows in a row since the restart raise it"

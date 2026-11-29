@@ -69,6 +69,22 @@ def test_the_first_unreviewed_sweep_after_an_upgrade_logs_its_backlog_once(env):
     assert log().count("unreviewed sweep, first pass") == 2, "an upgrade did not count"
 
 
+def test_the_unreviewed_backlog_count_skips_a_task_whose_change_landed_through_a_task_that_carries_it(env):
+    """A done code task has no push-queue row of its own when a task that continues it landed the change:
+    the logged backlog counts it only without any record `ttp landed --task` judges by."""
+    from ttp import daemon as dm
+    p = make(env)
+    p.set_config("review.unreviewed_per_pass", 1)
+    tid, _, _ = _unreviewed(env, p, "the change")
+    succ, sbranch, shead = _unreviewed(env, p, "its successor", labels=[f"continues:{tid}"])
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, created, updated, pushed_sha, landed_sha) "
+           "VALUES(?,?,?,?,?,?,?,?,?)", (succ, sbranch, shead, "origin/main", "pushed", now, now, shead, shead))
+    dm.Daemon(p.base).sweep_unreviewed(force=True)
+    (counted,) = [ln for ln in (p.logs / "daemon.log").read_text().splitlines() if "unreviewed sweep, first pass" in ln]
+    assert ": 0 done code task(s)" in counted, counted
+
+
 def test_device_max_tasks_is_derived_from_the_projects_devices_and_worker_slots(env):
     from ttp import loadcaps
     from ttp.daemon import Daemon
