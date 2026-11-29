@@ -582,6 +582,7 @@ def test_inline_review_pins_and_reviews_in_the_repo_of_the_head_when_the_project
     assert _git_out(other, "rev-parse", carry.pin_ref(tid, 1)).strip() == head, "pinned where the head is"
     path = pathlib.Path(carry.review_tree(p, task, s))
     assert _git_out(path, "rev-parse", "HEAD").strip() == head
+    assert "moved during" not in str(carry.check_approval(d, task, "reviewer-session", [], {})), "the branch is read in its repo"
     carry.drop_tree(p, task)
     assert not path.exists() and p.db.task(tid)["status"] != "failed"
 
