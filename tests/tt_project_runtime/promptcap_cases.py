@@ -134,3 +134,14 @@ def test_a_forked_run_is_not_counted_and_the_size_line_gives_the_median_per_role
     assert "over" in promptdrift.size_line(p, time.time())
     assert promptdrift.size_line(p, time.time() + 3 * 86400) == ""
 
+
+def test_a_system_prompt_inlined_into_the_prompt_counts_once(env):
+    from ttp import promptdrift, prompts
+    p = _capped_project(env)
+    restrictions = prompts.restrictions_block(p)
+    system = "s" * 20000 + restrictions
+    task = "# YOUR TASK #5: t\n" + "t" * 500
+    own = _add_sized_run(p, "worker", "w" * 3000 + "\n\n" + task, system=system)
+    inline = _add_sized_run(p, "worker", system + "\n\n" + "w" * 3000 + "\n\n" + task, system=system)
+    assert promptdrift.counted_bytes(p, inline) - promptdrift.counted_bytes(p, own) == len("\n\n")
+

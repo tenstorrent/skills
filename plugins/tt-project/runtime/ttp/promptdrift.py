@@ -140,7 +140,8 @@ def check(p: Project, now: float | None = None) -> str:
 
 def counted_bytes(p: Project, run_dir: Path) -> int | None:
     """What a finished run's prompt weighed against worker.prompt_max_bytes: system.md and prompt.md less the
-    binding restrictions block and the task's own section; None for a forked run or without both files."""
+    binding restrictions block and the task's own section, the system prompt once where a provider inlines it
+    into prompt.md; None for a forked run or without both files."""
     from . import ctxfork, prompts
     try:
         system, prompt = (run_dir / "system.md").read_text(), (run_dir / "prompt.md").read_text()
@@ -149,7 +150,8 @@ def counted_bytes(p: Project, run_dir: Path) -> int | None:
     if prompt.startswith(ctxfork.FORK_HEAD):
         return None
     task = prompt[prompt.find("# YOUR TASK #"):].split("\n# ", 1)[0] if "# YOUR TASK #" in prompt else ""
-    return len((system + prompt).encode()) - len(prompts.restrictions_block(p).encode()) - len(task.encode())
+    sent = prompt if system.strip() in prompt else system + prompt
+    return len(sent.encode()) - len(prompts.restrictions_block(p).encode()) - len(task.encode())
 
 
 def sizes(p: Project, now: float | None = None, days: float = 1) -> dict[str, dict]:
