@@ -11767,6 +11767,30 @@ def test_a_busy_check_scratch_leaves_a_push_queue_batch_to_the_next_tick(env, mo
     pushq._children[bid].wait(timeout=30)
 
 
+def test_a_busy_check_scratch_leaves_a_daemon_queued_push_queued(env, monkeypatch, capsys):
+    """The daemon starting a queued push whose check scratch another process holds leaves it queued
+    for its next tick, never failed; once free, the next tick starts it."""
+    from ttp import push
+    if not push.pid_ns():
+        pytest.skip("no /proc/self/ns/pid")
+    p, repo, origin, other = _push_setup(env, monkeypatch, ['true'])
+    _commit(repo, 'mine.txt', 'mine\n')
+    monkeypatch.setenv('TTP_PIDNS', 'pid:[1]')   # queued for the daemon
+    holders = _scratch_held_by_another_process(monkeypatch, 3600)
+    try:
+        rc, marker, probe = _detach(capsys)
+        monkeypatch.delenv('TTP_PIDNS')
+        push.tend(p)
+        assert rc == 0 and json.loads(marker.read_text())['status'] == 'queued'
+    finally:
+        for h in holders:
+            h.kill()
+            h.wait()
+    push.tend(p)
+    r = _probe_until_done(p, probe)
+    assert r.returncode == 0 and 'pushed' in r.stdout, r
+
+
 def test_recovery_never_probes_the_lock_of_a_scratch_its_live_owner_reserves(env, tmp_path, monkeypatch):
     """Recovery skips an allocation a live owner still reserves without touching its lifetime lock, so
     the owner taking that lock just after new() never finds it busy."""

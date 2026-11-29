@@ -2166,7 +2166,7 @@ def _spawn(p: Project, bid: str, marker: Path, lock, guard=None) -> subprocess.P
     (runner.nice), checks and after_push commands included. `guard` is its check scratch's lock when
     the caller holds it already."""
     output = checkdirs.restore(p.state, read_dict(marker).get("check_run_dir"))
-    guard = guard or checkdirs.hold(output)
+    guard = guard or checkdirs.take_waiting(output)
     try:
         env = _child_env(p, str(output))
         env["TTP_BATCH_LOCK_FD"] = str(lock.fileno())
@@ -2221,7 +2221,7 @@ def start(p: Project, rows: list[dict], name: str, now: float | None = None, ext
         m["check_run_dir"] = str(checkdirs.new(p.state, marker, push.scratch_need(p, p.root)))
         m["check_report_dir"] = str(checkdirs.reports(Path(m["check_run_dir"])))
         write_json(marker, m)
-        guard = checkdirs.hold(Path(m["check_run_dir"]))   # busy: the rows stay approved for the next tick
+        guard = checkdirs.take_waiting(Path(m["check_run_dir"]))   # busy: the rows stay approved for the next tick
         ids = [r["id"] for r in rows]
         with db.tx():
             took = db.conn.execute(f"UPDATE push_queue SET status='batched', batch=?, detail=NULL, updated=? "
@@ -3503,7 +3503,14 @@ def _resume_after_push(p: Project, b: dict, marker: Path, now: float, free: bool
     lock = locks.try_take([lock_path], f"push batch {b['id']} after_push (resumed)", "the push queue")
     if lock is None:
         return False
+    guard = None
     try:
+        try:
+            guard = checkdirs.take_waiting(checkdirs.restore(p.state, read_dict(marker).get("check_run_dir")))
+        except checkdirs.Busy:
+            return False   # the next tick tries again, no resume spent
+        except OSError:
+            pass   # _spawn raises it once the resume is counted
         # One the batch itself held for a power-cycle notice (`free`) spends no resume.
         if not db.conn.execute("UPDATE push_batches SET after_tries=after_tries+? WHERE id=? AND (after_tries<? OR ?) "
                                "AND after_finalized IS NULL", (0 if free else 1, b["id"], MAX_RESUMES,
@@ -3516,12 +3523,14 @@ def _resume_after_push(p: Project, b: dict, marker: Path, now: float, free: bool
             m.pop("after_push", None)
         m.update(lock=str(lock_path), phase="after_push", resumed=now)
         write_json(marker, m)
-        child = _spawn(p, b["id"], marker, lock)
+        child, guard = _spawn(p, b["id"], marker, lock, guard), None
         child.stdin.close()
         if not deferred:    # a deferral's retries make no event each: its episode has one (_tell_deferral)
             _event(db, None, "after_push_resumed", f"push batch {b['id']}: its after_push stopped before it finished "
                                                    f"(a reboot?); running it once more", queued=False)
     finally:
+        if guard:
+            guard.close()
         lock.close()
     return True
 

@@ -286,7 +286,7 @@ class Busy(OSError):
     """A check scratch's lifetime lock stayed held: a retry, never a failure."""
 
 
-def hold(path: Path, wait_s: float = 0.0):
+def take_waiting(path: Path, wait_s: float = 0.0):
     """take(path), polling up to `wait_s` seconds while another process holds the lock; Busy,
     naming the holder, when it is still held then."""
     deadline = time.monotonic() + wait_s

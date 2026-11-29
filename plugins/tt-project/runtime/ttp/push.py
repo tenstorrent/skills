@@ -5339,7 +5339,7 @@ def in_check_scratch(p: Project, fn: Callable[[], int], what: str = "ttp push", 
     previous = dict(os.environ)
     try:
         output = checkdirs.new(p.state, need=scratch_need(p, repo) if repo else None)
-        guard = checkdirs.hold(output, SCRATCH_WAIT_S)
+        guard = checkdirs.take_waiting(output, SCRATCH_WAIT_S)
         env = checkdirs.environment(output, previous)
         if previous.get("TTP_RUN_DIR"):
             # Foreground bookkeeping belongs to the worker; only check subprocesses
@@ -5746,7 +5746,7 @@ def _start(p: Project, marker: Path, m: dict, lock, env: dict, nice: int = 0, wa
     env = {k: v for k, v in env.items() if k not in ("TTP_RUN_DIR", "TTP_PIDNS", "TTP_CGROUP")}   # the run ends first
     env = machines.mask_devices(env)   # its checks run as the worker's would: no direct device opens
     output = checkdirs.restore(p.state, m.get("check_run_dir"))
-    guard = checkdirs.hold(output, wait_s)
+    guard = checkdirs.take_waiting(output, wait_s)
     try:
         # A push queued from a worker's sandbox recorded a short scratch that may exist only in there.
         tmp, how = checkdirs.short(output, lambda: scratch_need(p, Path(m["repo"])))
