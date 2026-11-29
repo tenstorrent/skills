@@ -14131,7 +14131,8 @@ class Daemon:
             held["carry" if why == "depends_on" and r["id"] in carrying else why] += 1
             if why in ("start_when", "retry_when"):
                 if why == "start_when":
-                    probe, cite = deferral(r)["when"], deferral(r).get("why")
+                    d = deferral(r)
+                    probe, cite = d["when"], d.get("why")
                 else:
                     res = load_result(r["result"])
                     probe, cite = res["retry_when"], res.get("waiting_for")

@@ -131,10 +131,7 @@ def _names_down(probe: str, down: dict, known: dict | None) -> bool:
         return False
     if known is None:
         from . import machines
-        try:
-            known = machines.load()
-        except Exception:   # an unreadable list only loses the alias match
-            known = {}
+        known = machines.load()
 
     def names(n: str) -> set:   # n and every alias or host name of the machine(s) it names
         out = {n, n.split(".")[0]}
