@@ -249,6 +249,9 @@ def test_an_unparseable_read_only_heredoc_classifies_records_paths_mentioned_not
     cmd = "python3 - <<'EOF'\n" + code + "EOF"
     got = {p: c for p, (c, w) in sidefx.classify_paths(cmd, "/home/u", "/wt", "/rd").items()}
     assert got == {"/home/u/p/tt-project/state/scheduler.jsonl": "mentioned"}, got
+    joined = ("python3 - <<'EOF'\nimport os\nx = (\nf = open(os.path.join('/home/u/p/tt-project', 'state', "
+              "'scheduler.jsonl'))\nEOF")   # a quoted 'state' holds an `a`, yet is no mode string
+    assert "write" not in {c for c, _ in sidefx.classify_paths(joined, "/home/u", "/wt", "/rd").values()}
     wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/home/u/p/tt-project/state/scheduler.jsonl')\""
     assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/home/u", "/wt", "/rd").values()}
 
