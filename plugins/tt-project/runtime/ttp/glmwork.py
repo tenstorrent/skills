@@ -72,6 +72,10 @@ PUBLISH = re.compile(
     r"|\bpush\s+(?:[\w-]+\s+){0,3}?(?:to|onto)\s+(?:the\s+)?(?:same|pr|pull\s+request|contributor'?s|fork'?s?|"
     r"external|upstream|their)\b[^\n.]{0,20}?\bbranch\b")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
+# An ssh or scp call, or a write to the machine ledger: work on another box (a spec's own words; with glm_device off
+# the guard refuses ssh options and remote writes, so such a run bounces).
+REMOTE_CMD = re.compile(r"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:-\w|[\w.-]+@|[a-z][\w.-]*\d[\w.-]*(?![\w=]))"
+                        r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]|\bttp\s+machines\s+(?:change|outage|set)\b")
 
 # A spec that has the run commit into the project's harness tree, outside its worktree: the guard refuses
 # every such write, so Opus does that work.
@@ -324,6 +328,11 @@ def infra_failed(db, task: dict) -> bool:
     return bool(row) and str(row["status"] or "") in INFRA_ENDS
 
 
+def _said(rx: re.Pattern, text: str) -> bool:
+    """`rx` matches in `text` other than after a never, no or not (NEGATED)."""
+    return any(not NEGATED.search(text[max(0, m.start() - 40):m.start()]) for m in rx.finditer(text))
+
+
 def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, picked: dict | None = None) -> str:
     """Why a run of `task` stays on the core provider on a covered project ('' when GLM may take it). Model-free,
     in order: coordinator, plan and review runs, deep, a provider or model pin, outside text
@@ -332,8 +341,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     person_writeup off, or an instruction to post, comment or notify with the outward-drafts redirect off: with
     them on, Opus writes the words and GLM does the work), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes), a commit in the harness tree (HARNESS_COMMIT: the
-    guard refuses every such write), device work (a broker job or a smoke on a named host too; with glm_device
-    on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
+    guard refuses every such write), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
+    command too, REMOTE_CMD; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
     besides its resources."""
@@ -369,10 +378,9 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     if publishes(f"{task.get('title') or ''}\n{own['spec']}"):
         return "publish: pushes to an outside branch (GLM never publishes)"
     text = f"{task.get('title') or ''}\n{own['spec']}"
-    if any(not NEGATED.search(text[max(0, m.start() - 40):m.start()]) for m in HARNESS_COMMIT.finditer(text)):
+    if _said(HARNESS_COMMIT, text):
         return "harness: the run commits in the harness tree, which its worktree does not hold"
-    if (deviceplan.device(own, cfg) or BROKER_JOB.search(f"{task.get('title') or ''}\n{own['spec']}")) \
-            and not deviceplan.on(cfg):
+    if (deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _said(REMOTE_CMD, text)) and not deviceplan.on(cfg):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     s = settings(cfg) or {}
     if s.get("keep_urgent") and urgent.is_urgent(task):

@@ -510,6 +510,19 @@ def test_glm_work_keeps_a_broker_job_or_a_smoke_on_a_named_host_on_core(env):
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_device_is_off(env):
+    """A goal that runs ssh or scp to a box or records a machine change keeps core (the guard refuses remote writes,
+    local-command ssh options and ledger writes); ssh named as a topic, a negated call or one in Context does not."""
+    p = make(env)
+    for goal in ("Copy the stats script with `scp vmstats.sh box06:/tmp/` and read its output.",
+                 "Check the boxes with ssh -o BatchMode=yes box06 uptime.", "Read the log over ssh admin@box-a.",
+                 "Roll it out, then record it with `ttp machines change add box06 \"...\" --undo \"...\"`."):
+        assert _gw9846_kc(p, goal) == "device", goal
+    for goal in ("Explain why the ssh relay failed.", "Fix the hang in its ssh reads.", "Never ssh box06 for this.",
+                 "Stub the ssh to the bridge in tests.", "Fix the parser.\nContext:\n- earlier runs used ssh box06 uptime"):
+        assert _gw9846_kc(p, goal) == "", goal
+
+
 def test_glm_work_keeps_a_publish_to_an_outside_branch_on_core_from_the_goal_only(env):
     """`git push`, a push to the PR's branch and the review-fix spec's publish keep core; the same words in Context,
     a negated push or a spec about push code do not."""
