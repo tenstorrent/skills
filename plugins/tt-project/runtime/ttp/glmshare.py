@@ -665,7 +665,7 @@ def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float, own: boo
                 kind = "rollback" if off_here(r["to"]) else "arm"
             if kind in ("rollback", "arm") or kind in ("project_rollback", "project_arm") and rollout._key(r) == key:
                 ev.append((float(r["ts"]), kind))
-    ev.sort()
+    ev.sort(key=lambda e: e[0])   # stable: records of one timestamp keep their ledger order
     spans, start, down = [], t0, set()
     for ts, op in ev:
         was_on = not down
