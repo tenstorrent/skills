@@ -211,8 +211,7 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
             gaps = [(max(float(e["since"]), since), end)]
             if e["queue"] in queuewait.URGENT_QUEUES:   # an urgent task's probe: its detached job, a landing, a clock
                 for t, a, b in sorted(h for h in held if h[0] == e.get("task")):
-                    gaps = [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi))]   # cut out the held part
-                gaps = [(lo, hi) for lo, hi in gaps if hi > lo]   # the task's own blocked or waiting row counts that time
+                    gaps = [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi)) if g[1] > g[0]]   # cut out the held part: the task's own blocked or waiting row counts that time
                 rule, why = _episode_wait(db, e, why) or (rule, why) if gaps else (rule, why)
             out += [_row(rule, e.get("task"), "queue", lo, hi, why, "queue") for lo, hi in gaps]
     log = Path(db.path).parent / LOG
