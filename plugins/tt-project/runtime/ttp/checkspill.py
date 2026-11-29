@@ -2133,11 +2133,30 @@ def status_lines(project_name: str, now: float | None = None) -> list[str]:
     for r in holders(project_name):
         who = f"task #{r['task']}" if r.get("task") else f"pid {r.get('pid')}"
         mins = max(0, int((now - float(r.get("since") or now)) // 60))
+        if r.get("here"):   # moved_here: the run left the host, its claim stays until the run ends
+            out.append(f"checks of {who} running on the project host for {mins} min, not on spill host "
+                       f"{r['host']} (it could not run them: {r['here']}); its claim there is held until they end")
+            continue
         out.append(f"checks of {who} running on spill host {r['host']} for {mins} min"
                    + (f": {r['what']}" if r.get("what") else "")
                    + (f" (beside a device job, checks.{BESIDE_KEY}: {r['beside']})" if r.get("beside") else "")
                    + (f" (claim's pid {r.get('pid')}: {FOREIGN})" if pid_state(r.get("pid")) == UNKNOWN else ""))
     return out
+
+
+def moved_here(why: str) -> None:
+    """Mark this process's live claims as left: its checks now run on the project host, so status_lines names
+    that, not the spill host that could not run them. The claim itself is kept until the run ends."""
+    for f in sorted(claim_dir().glob("*.json")) if claim_dir().is_dir() else []:
+        try:
+            with open(f, "r+") as h:
+                r = json.loads(h.read() or "{}")
+                if isinstance(r, dict) and r.get("host") and r.get("pid") == os.getpid() and _held(f):
+                    h.seek(0)
+                    h.truncate(0)
+                    h.write(json.dumps({**r, "here": why[:200]}))
+        except (OSError, ValueError):
+            continue
 
 
 def here_dir() -> Path:

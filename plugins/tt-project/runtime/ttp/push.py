@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote
 
-from . import (checkcap, checkdirs, checkspill, checkwait, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
+from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
                settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
@@ -1218,6 +1218,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         else f"spill host {remote_host(cmd)} could not run {was}: {where_to}")
     if here is None:
         return cmd, BUSY
+    checkspill.moved_here(f"it could not run {was}")
     seen.clear()
     token = _LANDING_FIRST.set(True)   # a landing check sent back here never queues behind other full checks
     try:
@@ -4932,6 +4933,19 @@ def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
     return None, stretched
 
 
+def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collect: workerloss.Collector | None,
+            quiet_from: float, now: float) -> bool:
+    """End check `proc` (said) when it has printed no line for its silence limit (checkwall.silent_limit) since
+    `quiet_from`, the end of its last wait for a grant or a pool slot; True when ended (_timed_wait)."""
+    limit = checkwall.silent_limit(cmd)
+    if collect is None or limit <= 0 or now - max(collect.at, quiet_from) < limit:
+        return False
+    _kill_check(proc)
+    say(f"check printed no output line for {limit:g} s (its silence limit, silent_s) and was ended: a hang, "
+        f"timed out, not a pass: {cmd}{where(cmd)}")
+    return True
+
+
 def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[str], None],
                 collect: workerloss.Collector | None = None) -> int:
     """Wait for check `proc`; its exit code. Its time limit (check_limit_s) counts its run time: its wall time
@@ -4941,7 +4955,8 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     within a poll (CHECK_POLL_S): 124, timed out, with its elapsed time. Except while it progresses: running, not
     waiting for a pool slot, its output (`collect`, the lines it streams) gained a line in the last
     CHECK_PROGRESS_S; then it runs on until its output stops that long or its run time reaches CHECK_STRETCH
-    times the limit. Still waiting for a pool slot once its
+    times the limit. Printing no line for its silence limit (silent_s, checkwall.SILENT_S by default, 0: off;
+    a wait for a grant or a pool slot is not silence) it is ended too: 124. Still waiting for a pool slot once its
     wall time less its grant waits reached the limit, it is ended: POOL_BUSY, busy, never a failure (a pool that
     stayed full, not the change), so a push never waits on a full pool much past the limit. Still waiting for a
     grant once its limit plus the push's own wait bound
@@ -4953,6 +4968,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     started = time.time()
     pool_s, pooling, told = 0.0, False, None
     stretched = False   # said once that it runs on past its limit while progressing
+    quiet_from = started   # silence counts from here: a wait for a grant or a pool slot is quiet by design
     seen_grants, seen_pool = checkwait.Seen(), checkwait.Seen()   # a wait once counted stays counted
     try:
         while True:
@@ -4968,6 +4984,10 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
                     f"{cmd}{where(cmd)}")
             elif not pooling:
                 told = None
+            if queued or pooling:
+                quiet_from = now
+            if _silent(proc, cmd, say, collect, quiet_from, now):
+                return checkwall.RC
             if check_limit_s is None:
                 try:
                     return proc.wait(timeout=CHECK_POLL_S)

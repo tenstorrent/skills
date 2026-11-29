@@ -23910,3 +23910,56 @@ def test_a_spawn_episode_not_yet_raised_starts_over_after_a_daemon_stop(env):
     assert not spawnwatch.check(p.db, cfg, rec, now + 4 * 3600), "the first window after a stop is not sustained"
     assert p.db.q("SELECT * FROM events WHERE kind=?", (spawnwatch.KIND,)) == []
     assert spawnwatch.check(p.db, cfg, rec, now + 4 * 3600 + 1200), "two windows in a row since the restart raise it"
+
+
+def test_a_push_check_that_prints_no_line_for_its_silence_limit_is_ended_as_a_hang(tmp_path, monkeypatch):
+    """A check that stops printing is ended once it has been silent for its silent_s, as `ttp checks` ends one
+    (checkwall.wait), not left to run to its time limit or forever; one that keeps printing runs on."""
+    from ttp import push
+    monkeypatch.setattr(push, "CHECK_POLL_S", 0.05)
+    monkeypatch.setattr(push, "check_limit_s", None)
+    quiet = push.check_list([{"run": "sh -c 'echo started; sleep 20'", "silent_s": 0.4}])[0]
+    said, t0 = [], time.monotonic()
+    assert push._run_one(quiet, tmp_path, dict(os.environ), said.append) == push.CHECKS_FAILED, said
+    assert time.monotonic() - t0 < 15, "ended by its silence limit, not by the sleep"
+    assert any("printed no output line for 0.4 s (its silence limit, silent_s)" in x for x in said), said
+    chatty = push.check_list([{"run": "sh -c 'for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done'",
+                               "silent_s": 0.8}])[0]
+    assert push._run_one(chatty, tmp_path, dict(os.environ), [].append) == 0
+
+
+def test_a_check_a_spill_host_could_not_run_shows_in_slot_status_as_running_on_the_project_host(env, tmp_path,
+                                                                                                monkeypatch):
+    """The fallback of a push check whose spill host could not run it onto the project host marks the run's
+    spill claim, so `ttp checks --slot-status` names the project host, not the spill host, while it runs there."""
+    from ttp import checkspill, push
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    p = make(env)
+    claim = checkspill._claim("check-host-a", 1, {"host": "check-host-a", "project": p.name, "pid": os.getpid(),
+                                                  "since": time.time() - 600, "what": "push checks"})
+    assert claim is not None and "running on spill host check-host-a for 10 min" in checkspill.status_lines(p.name)[0]
+    cmd = push.check_list(["exit 75"])[0]   # its spill host's own fault: BUSY
+    cmd.spilled, cmd.was = True, push.check_list(["true"])[0]
+    seen_status = []
+
+    class Slot:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def env(self):
+            return {}
+
+    def here():
+        seen_status.extend(checkspill.status_lines(p.name))
+        return Slot()
+
+    try:
+        assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, here)[1] == 0
+    finally:
+        claim.close()
+    assert len(seen_status) == 1, seen_status
+    assert "running on the project host for 10 min, not on spill host check-host-a" in seen_status[0], seen_status
+    assert "running on spill host" not in seen_status[0]
