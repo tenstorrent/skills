@@ -2956,6 +2956,28 @@ def test_a_task_at_its_run_cap_is_blocked_and_the_coordinator_told_once(env, mon
     assert runcap.check(p, p.config(), p.db.task(tid)) == "", "0 turns the cap off"
 
 
+def test_a_capped_waiting_task_whose_probe_passed_tells_the_coordinator_once(env):
+    from ttp import probewake, runcap
+    p = make(env)
+    tid = p.db.add_task("waits on a file")
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "retry_when": "test -e ready"})
+    woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
+    p.db.update_task(tid, status="queued", result=json.dumps(woke))
+    assert runcap.check(p, p.config(), p.db.task(tid))
+    told = p.db.q("SELECT * FROM events WHERE kind=? AND status='queued'", (runcap.RUN_CAP_EVENT,))
+    assert len(told) == 1 and "probe `test -e ready` passed (exit 0)" in told[0]["text"] and f"#{tid} " in told[0]["text"]
+    assert p.db.task(tid)["status"] == "blocked", "no run past the cap"
+    p.db.update_task(tid, status="queued")
+    runcap.check(p, p.config(), p.db.task(tid))
+    assert len(p.db.q("SELECT 1 FROM events WHERE kind=? AND text LIKE '%probe%'", (runcap.RUN_CAP_EVENT,))) == 1
+    failed = p.db.add_task("still failing")
+    _ended_runs(p, failed, 4)
+    p.db.update_task(failed, status="queued",
+                     result=json.dumps({probewake.KEY: probewake.record("test -e ready", 1, "", time.time())}))
+    runcap.check(p, p.config(), p.db.task(failed))
+    assert not p.db.q("SELECT 1 FROM events WHERE task=? AND text LIKE '%probe%'", (failed,))
+
+
 def test_the_daemons_and_push_queues_own_requeues_never_restart_the_run_count(env):
     """Review #8098: only an explicit requeue (the coordinator, the user, a chain continue) restarts the
     run count. The daemon's requeue of a lost run and the push queue's rework requeue write the same

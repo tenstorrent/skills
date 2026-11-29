@@ -253,3 +253,35 @@ def test_a_why_on_a_started_task_with_an_old_start_after_label_is_not_refused(en
            (json.dumps([f"start_after:{time.time() - 3600:.0f}"]), t))
     coord.apply(p, [{"type": "task_update", "id": t, "why": "steer it", "spec": "more"}])
     assert "more" in p.db.task(t)["spec"]
+
+
+def _he_ran(p, tid, ended, n=1):
+    for _ in range(n):
+        p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd) VALUES(?,?,?,?,?,?,?)",
+               (tid, "worker", "claude", "error", ended - 60, ended, 0.5))
+
+
+def test_hold_escalate_leaves_a_task_its_run_cap_would_refuse_to_the_run_cap_event(env):
+    from ttp import blockledger as bl, holdescalate as he
+    p = make(env)
+    now = time.time()
+    t = _he_hold(p, now, 6, "waiting for the shipping window to open")
+    _he_ran(p, t, now - 7200, n=4)   # chains.max_task_runs 4: dispatch would block it again at once
+    for step in (0, 301, 900):
+        assert he.run(p.db, {}, now + step) == []
+    assert p.db.task(t)["status"] == "blocked" and _he_events(p) == []
+    assert not any(r["rule"] == "auto-proceed" for r in bl.rows(p.db, now - 86400, now + 1000))
+    p.set_config("chains.max_task_runs", 0)
+    p.set_config("chains.max_idle_runs", 0)   # no cap: the hold escalates as before
+    assert [d["did"] for d in he.run(p.db, {}, now + 960)] == ["escalated"]
+
+
+def test_hold_escalate_counts_the_held_age_from_the_tasks_last_run(env):
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    t = _bl_task(p, "ordered work", "waiting", now, priority=1, blocked_ago=600 * 60, kind="task_waiting",
+                 reason="waiting for the shipping window to open")
+    _he_ran(p, t, now - 8 * 60)   # woken and run since its first wait: the hold it is in began when that run ended
+    assert [d["minutes"] for d in he.run(p.db, {}, now)] == [8]
+    assert "held 8 min" in _he_events(p)[0]["text"]

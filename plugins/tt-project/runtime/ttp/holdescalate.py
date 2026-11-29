@@ -8,14 +8,16 @@ the rule and the minutes, and, `coordinator.hold_proceed_min` (default 5; 0 esca
 cleared unless a safety cite was added meanwhile. A deferral is an outside wait when it starts
 itself: a `start_when` probe, or a start_after whose why or probe names a safety class by the same
 classifier the deferral check uses (convgate.stored_class). It is shown, never raised. A hold escalates once, though it is recorded again. A hold on an open task, an ask or a resource is left
-alone: the root blocker is the thing to name. selfblock.raise_due runs this once a minute."""
+alone: the root blocker is the thing to name. A task a hard run cap would refuse (runcap.why) is neither
+escalated nor proceeded: its run_cap event is the one signal. A blocked or waiting hold starts no earlier than
+the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute."""
 from __future__ import annotations
 
 import json
 import re
 import time
 
-from . import blockledger, convgate, unblock
+from . import blockledger, convgate, runcap, unblock
 from .db import DB, deferral, without_deferral
 from .project import DEFAULT_CONFIG
 
@@ -42,7 +44,9 @@ def _hold(db: DB, t: dict, now: float) -> dict | None:
         ev = db.one("SELECT text FROM events WHERE task=? AND kind=? ORDER BY ts DESC, id DESC LIMIT 1",
                     (t["id"], f"task_{t['status']}"))
         reason = t["blocked_reason"] or blockledger._why((ev and ev["text"]) or "", t["id"], t["title"])
-        return {"kind": t["status"], "start": seg["start"] if seg else float(t["updated"] or now), "reason": reason}
+        start = seg["start"] if seg else float(t["updated"] or now)
+        ran = db.one("SELECT MAX(ended) m FROM runs WHERE task=? AND role!='coordinator'", (t["id"],))
+        return {"kind": t["status"], "start": max(start, float((ran and ran["m"]) or 0)), "reason": reason}
     if t["status"] == "queued" and (d := deferral(t)):
         reason = " ".join(str(d.get(k) or "") for k in ("why", "when")).strip() or "start_after"
         return {"kind": "deferred", "start": d.get("since") or float(t["created"] or now), "reason": reason,
@@ -96,6 +100,8 @@ def _prior(db: DB, state: dict, t: dict, rule: str) -> str | None:
 
 def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     """Escalate and clear due holds; returns what it did: {task, rule, minutes, safety, did}."""
+    from . import selfblock
+    raw = selfblock._raw_config(db) or {}
     cfg = {**DEFAULTS, **(cfg if cfg is not None else _cfg(db))}
     esc_s, proceed_s = float(cfg["hold_escalate_min"]) * 60, float(cfg["hold_proceed_min"]) * 60
     if esc_s <= 0:
@@ -118,6 +124,8 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
         seen = state.get(ep)
         if safety == "convenience" and seen is None and _again(db, t, rule):
             continue   # it proceeded past this rule and the rule put it straight back: one try per run, no loop
+        if safety == "convenience" and runcap.why(None, raw, t, runcap.runs(db, t["id"])[0]):
+            continue   # dispatch would refuse it at once: its run_cap event already asks the coordinator
         if safety != "convenience":
             if seen is None and safety not in QUIET:
                 _event(db, now, t, f"#{t['id']} {t['title'][:80]} held {mins} min by {rule} (safety: {safety})",

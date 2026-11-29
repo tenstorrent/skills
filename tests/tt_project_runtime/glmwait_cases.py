@@ -218,3 +218,18 @@ def test_a_busy_wait_after_earlier_wait_minutes_waits_what_is_left_of_the_bound(
     p.db.set_kv(glmwait.KV_TOTAL, {"8": {"s": 20 * 60, "ts": now}})
     kept = glmwait.gate(p.db, d.cfg, p.name, task, _gw_routed("busy_wait_expired"), now, False, True)
     assert kept and kept["max_min"] == 10 and kept["until"] == now + 10 * 60
+
+
+def test_a_paced_wait_ends_no_earlier_than_the_reset_the_quota_reports(env, monkeypatch):
+    from ttp import glmquota, glmwait, glmwork
+    p = make(env)
+    hour = (time.time() // glmquota.HOUR_S + 1) * glmquota.HOUR_S
+    now = hour - 600
+    routed = {"fallback": "paced", glmwork.KEY: "glm"}
+    reset = {"at": hour + 60}
+    monkeypatch.setattr(glmquota, "view", lambda cfg, now=None: {"exhausted": False, "reset": reset["at"]})
+    a, b = p.db.add_task("paced"), p.db.add_task("paced, reset past the bound")
+    w = glmwait.gate(p.db, {}, "proj", p.db.task(a), routed, now, False, True)
+    assert w and w["until"] == hour + 60, "a reset a minute past the hour: the wait ends at the reset"
+    reset["at"] = now + 1900   # past the 30 min bound: it falls back now
+    assert glmwait.gate(p.db, {}, "proj", p.db.task(b), routed, now, False, True) is None

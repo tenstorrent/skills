@@ -15,14 +15,15 @@ The task is blocked, and the coordinator gets one RUN_CAP_EVENT per requeue with
 each run's tier, end, spend and what it handed off, and the last error. The coordinator decides (a new
 approach, a narrower spec, cancel); its requeue starts the count again. 0 turns a cap off.
 Routine default (routinedefault.py): a task's first cap is only held and listed in the next digest, no
-wake; the same task at its cap again wakes the coordinator."""
+wake; the same task at its cap again wakes the coordinator. A waiting task its retry_when probe woke
+(probewake: exit 0) wakes it once per pass even so: its wait is over and only the coordinator can start it."""
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
 
-from . import chaincap, routinedefault, unblock
+from . import chaincap, probewake, routinedefault, unblock
 from .db import load_result
 from .carry import ROLE as CARRY_ROLE
 from .dispatchguard import EXPLICIT_SOURCES, REQUEUED
@@ -153,4 +154,19 @@ def check(p, cfg: dict, task: dict) -> str:
                 routinedefault.record(db, RUN_CAP_EVENT, f"#{task['id']}",
                                       f"held {task['title'][:80]}: {reason}. {text}"[:300],
                                       "requeue it with a new approach or narrower spec, or cancel it")
+        if (pr := passed(task)) and not db.one("SELECT 1 FROM events WHERE fingerprint=?",
+                                               (pfp := f"{fp}:probe:{pr['at']:.0f}",)):
+            db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) "
+                 "VALUES(?,?,?,?,?,?,?,?,?)",
+                 (time.time(), f"task:{task['id']}", RUN_CAP_EVENT, pfp, "normal",
+                  f"{TRIGGER}: #{task['id']} {task['title']}: its retry_when probe `{pr['cmd']}` passed "
+                  f"(exit {pr['rc']}), so its wait is over, but {reason}; the daemon started no run. "
+                  "Decide: requeue it with a new approach or narrower spec, or cancel it.",
+                  json.dumps({"reason": reason, "probe": pr["cmd"], "rc": pr["rc"]}), "queued", task["id"]))
     return reason
+
+
+def passed(task: dict) -> dict | None:
+    """The probe run that woke this waiting task when it passed (exit 0), else None."""
+    rec = load_result(task.get("result")).get(probewake.KEY)
+    return rec if probewake.valid(rec) and rec.get("rc") == 0 else None

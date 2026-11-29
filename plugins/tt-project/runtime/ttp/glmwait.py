@@ -60,7 +60,8 @@ def picked(routed: dict | None) -> bool:
 
 def window(cfg: dict, routed: dict, since: float, now: float) -> float:
     """When GLM's next window opens for this fallback: the empty bucket's refill (quota); the quota's reset
-    when it is exhausted, else the next UTC hour (paced); unknown, so the bound (busy_wait_expired)."""
+    when it is exhausted, else the next UTC hour but never before a reset the quota reports (paced);
+    unknown, so the bound (busy_wait_expired)."""
     from . import glmquota, modelquota
     if routed["fallback"] == "quota":
         return float((routed.get(modelquota.KEY) or {}).get("until") or 0)
@@ -68,7 +69,7 @@ def window(cfg: dict, routed: dict, since: float, now: float) -> float:
         v = glmquota.view(cfg, now)
         if v.get("exhausted") and v.get("reset"):
             return float(v["reset"])
-        return (now // glmquota.HOUR_S + 1) * glmquota.HOUR_S
+        return max((now // glmquota.HOUR_S + 1) * glmquota.HOUR_S, float(v.get("reset") or 0))
     return since + max_s(cfg)
 
 
