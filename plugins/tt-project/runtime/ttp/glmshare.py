@@ -669,7 +669,8 @@ def _named_tasks(db, rows: list[dict]) -> list[set[int]]:
         m = db.one("SELECT ts, chat, text FROM messages WHERE id=?", (int(c["msg"]),)) if str(c.get("msg")).isdigit() else None
         prev = m and db.one("SELECT text FROM messages WHERE direction='out' AND ts<? AND (chat=? OR chat IS NULL) "
                             "ORDER BY ts DESC, id DESC LIMIT 1", (m["ts"], m["chat"]))
-        out.append({int(a[1:]) for a in correction.anchors(f"{m['text']} {(prev or {}).get('text', '')}")
+        cited = correction._cited(db, [m, prev or {}]).get(m["chat"], ()) if m else ()   # a bare #N that is a message
+        out.append({int(a[1:]) for a in correction.anchors(f"{m['text']} {(prev or {}).get('text', '')}", cited)
                     if a.startswith("#")} if m else set())
     return out
 
@@ -686,12 +687,12 @@ def corrections_split(db, spans: list, lo: float, now: float) -> dict:
     tasks, runs = _tasks(db, started), _worker_runs(db, started | set().union(*named))
     work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
     arm = lambda t: arm_of(t, runs[t], work, code)   # noqa: E731
-    arms = [{arm(t) for t in ids if t in runs} for ids in named]
-    arms = ["glm" if "glm" in a else "claude" if a else None for a in arms]
+    arms = [{arm(t) for t in ids if t in runs} or {None} for ids in named]   # a correction naming both counts for each
     began = Counter(arm(t) for t in started if t in runs and (tasks.get(t) or {}).get("kind") != "review")
     on = [a for c, a in zip(rows, arms) if any(x <= float(c["ts"]) < y for x, y in spans)]
-    return {"on": on.count("glm"), "unattributed": on.count(None), "glm_rate": on.count("glm") / max(began["glm"], 1),
-            "claude_rate": arms.count("claude") / max(began["claude"], 1)}
+    n = lambda who, of: sum(who in a for a in of)   # noqa: E731
+    return {"on": n("glm", on), "unattributed": n(None, on), "glm_rate": n("glm", on) / max(began["glm"], 1),
+            "claude_rate": n("claude", arms) / max(began["claude"], 1)}
 
 
 def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: dict) -> list[dict]:

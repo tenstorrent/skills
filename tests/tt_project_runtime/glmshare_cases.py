@@ -314,6 +314,33 @@ def test_a_correction_of_a_reply_that_names_a_glm_task_counts_against_glm(env):
     assert _gs_verdict(v, "user corrections") == "hold"
 
 
+def test_a_correction_naming_a_message_id_of_its_chat_is_not_read_as_a_task(env):
+    from ttp import correction, glmshare
+    p = make(env)
+    _gs_long_ids(p)
+    now = time.time()
+    _, glm = _gs_waved(p, now)
+    p.db.x("INSERT INTO messages(id,ts,direction,chat,text) VALUES(?,?,?,?,?)", (glm[0], now - 9 * 86400, "out", "c1", "an old reply"))
+    kept = [{"msg": p.db.x("INSERT INTO messages(ts,direction,chat,text) VALUES(?,?,?,?)",
+                           (now - 86400, "in", "c1", f"wrong, see #{glm[0]}")), "ts": now - 86400}] * 4
+    p.db.set_kv(correction.KEY, kept)
+    assert glmshare.corrections_split(p.db, [(now - 5 * 86400, now)], now - 7 * 86400, now)["on"] == 0
+
+
+def test_a_correction_naming_a_glm_and_a_claude_task_counts_for_each_arm(env):
+    from ttp import glmshare
+    p = make(env)
+    _gs_long_ids(p)
+    now = time.time()
+    _, glm = _gs_waved(p, now)
+    claude = _gs_task(p)
+    _gs_run(p, claude, now - 6 * 86400, 1, provider="claude", model="opus")
+    _gs_corrections(p, [(1.0, glm[0])] * 2, now)
+    p.db.x("UPDATE messages SET text=text||' and #'||?", (claude,))
+    got = glmshare.corrections_split(p.db, [(now - 5 * 86400, now)], now - 7 * 86400, now)
+    assert got["on"] == 2 and got["glm_rate"] == 0.5 and got["claude_rate"] == 2.0
+
+
 def test_a_whole_flag_rollback_ends_the_on_stretch_as_a_project_rollback_does(env):
     v = _gs_corr_judge(env, [1.0] * 10, whole=True)     # 10 after the flag was rolled back for every project
     assert _gs_verdict(v, "user corrections") == "ok" and "while on 0 in 7 days" in v["why"]
