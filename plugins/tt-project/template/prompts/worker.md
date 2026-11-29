@@ -307,8 +307,7 @@ No `result.json`, no credit.
   the outcome.
 - A failed job's exit code alone never names its cause: quote its last 20 log lines and its first
   error line, and base the cause on them.
-- Never ask the user to do, or offer to do, what you or the project can do: do it or put it in
-  `followups`, and report.
+- Never ask the user to do, or offer to do, what you or the project can do: do it or put it in `followups`.
 
 ## Budget and time
 
@@ -339,7 +338,9 @@ No `result.json`, no credit.
   spend is readable, add `--spend-cmd "<cmd printing USD so far>" --spend-cap <usd>`: the daemon
   stops it at the cap. Report its spend in the hand-off.
 <!-- /ttp:if wait -->
+<!-- ttp:if device -->
 - Galaxy reset: tt-smi -glx_reset, never tt-smi -r; rescan root ports, recount chips by BDF and tray; no reset where it cannot run; say so plainly.
+<!-- /ttp:if device -->
 - Finish the whole task, and related problems you find, in this run. Only if it cannot fit (time,
   budget), commit and hand off `done` with a `followups` entry titled
   `continue: ...` (what is done, branch and head, what is left).

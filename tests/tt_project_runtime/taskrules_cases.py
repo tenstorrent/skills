@@ -201,28 +201,31 @@ def _reset_charter(p):
     return p
 
 
-def test_a_cluster_named_only_in_goals_turns_on_no_cluster_rules_but_a_slurm_task_gets_them(env, monkeypatch):
-    """Cluster rules follow the machines a project may use (Resources, Restrictions) and the task's
-    own words; a goal that mentions a cluster or a slurm machine turns on nothing for every task."""
+def test_cluster_rules_follow_the_slurm_setting_or_a_tagged_machine_never_prose(env, monkeypatch):
+    """Cluster rules turn on with guards.slurm or a used machine tagged slurm or cluster; a charter or
+    task that only names a cluster or Slurm turns on nothing."""
     from ttp import machines
-    from ttp.prompts import worker_rules, worker_system
+    from ttp.prompts import coordinator_features, worker_features, worker_rules, worker_system
     p = _rules_project(env, monkeypatch)
-    monkeypatch.setattr(machines, "load", lambda: {"hpc-a": {"tags": ["slurm"]}})
     head = "## Shared clusters"
-    charter = _BIG_CHARTER.replace("Success: the widget's", "Later: try hpc-a and the Slurm cluster.\n\nSuccess: the widget's")
-    p.charter_path.write_text(charter)
-    plain = p.db.task(p.db.add_task("fix the parser", "Fix it.", kind="code", tier="standard", origin="user"))
-    slurm = p.db.task(p.db.add_task("run on the cluster", "Submit the benchmark with sbatch on Slurm.",
+    p.charter_path.write_text(_BIG_CHARTER.replace(
+        "Success: the widget's", "Later: try hpc-a and the Slurm cluster.\n\nSuccess: the widget's"))
+    slurm = p.db.task(p.db.add_task("run on hpc-a", "Submit the benchmark with sbatch on Slurm on hpc-a.",
                                     kind="work", tier="standard", origin="user"))
-    on_hpc = p.db.task(p.db.add_task("bench", "Run the benchmark on hpc-a.", kind="work", tier="standard",
-                                     origin="user"))
-    assert head not in worker_system(p)
-    assert head not in worker_rules(p, plain)
-    assert head in worker_rules(p, slurm)
-    assert head in worker_rules(p, on_hpc)
-    for where in ("## Resources\n- Box A (alias box-a): the only machine for benchmark jobs.\n- hpc-a: Slurm.\n",
-                  "## Resources\n- Box A (alias box-a): the only machine for benchmark jobs.\n- the lab cluster.\n"):
-        p.charter_path.write_text(charter.split("## Resources")[0] + where)
-        assert head in worker_system(p), where
-    p.charter_path.write_text(charter.replace("(user msg #2)", "Use only partition p1 of the Slurm cluster. (user msg #2)"))
-    assert head in worker_system(p)
+    plain = p.db.task(p.db.add_task("fix the parser", "Fix it.", kind="code", tier="standard", origin="user"))
+    assert head not in worker_system(p) and head not in worker_rules(p, slurm)
+    assert "clusters" not in worker_features(p, slurm) and "clusters" not in coordinator_features(p)
+    monkeypatch.setattr(machines, "load", lambda: {"hpc-a": {"tags": ["slurm"]}})
+    assert head in worker_rules(p, slurm) and head not in worker_rules(p, plain)
+    assert "clusters" in coordinator_features(p)
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p.set_config("guards.slurm", True)
+    assert head in worker_system(p) and "clusters" in worker_features(p, plain)
+    assert "clusters" in coordinator_features(p)
+
+def test_the_galaxy_reset_rule_is_in_the_worker_prompt_only_with_device_rules(env, monkeypatch):
+    from ttp.prompts import worker_system
+    p = _rules_project(env, monkeypatch)
+    assert "tt-smi -glx_reset" not in worker_system(p)
+    p.set_config("device", {"locks": ["box-device"]})
+    assert "tt-smi -glx_reset" in worker_system(p)

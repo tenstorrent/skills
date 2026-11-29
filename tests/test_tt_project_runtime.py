@@ -29512,12 +29512,15 @@ def test_the_worker_system_prompt_carries_only_the_rules_its_task_needs_and_stay
     named = {"kind": "code", "title": "run the suite on box1"}
     assert "ttp detach --remote" in rendered(named)
     assert "ttp detach --remote" not in rendered({**named, "kind": "question"})
-    # A Slurm machine named in the charter, or Resources mentioning a cluster, brings the cluster rules.
+    # A Slurm-tagged machine the charter names, or guards.slurm, brings the cluster rules; prose alone does not.
     p.charter_path.write_text(charter + "\n## Resources\n- hpc1 nodes n1, n2.\n")
     assert "## Shared clusters" in rendered(code)
     p.charter_path.write_text(charter + "\n## Resources\n- The lab's Slurm cluster, nodes n1 and n2.\n")
     monkeypatch.setattr(machines, "load", lambda: {})
-    assert "## Shared clusters" in rendered(code) and "TTP_NO_DEVICE=1" not in rendered(code)
+    assert "## Shared clusters" not in rendered(code) and "TTP_NO_DEVICE=1" not in rendered(code)
+    p.set_config("guards.slurm", True)
+    assert "## Shared clusters" in rendered(code)
+    p.set_config("guards.slurm", False)
     p.charter_path.write_text(charter)
     assert "## Shared clusters" not in rendered(code)
     # Device runners bring the device, devq and (for a runner on another host) remote rules.
@@ -29556,10 +29559,11 @@ def test_the_worker_system_prompt_carries_only_the_rules_its_task_needs_and_stay
     assert all(m in s for m in safe), [m for m in safe if m not in s]
     monkeypatch.undo()
     monkeypatch.setattr(machines, "load", lambda: {})
-    p.charter_path.write_text(charter + "\n## Resources\n- The lab's Slurm cluster.\n")
+    p.set_config("guards.slurm", True)
     p.set_config("device", {"runners": ["r1"]})
     s = rendered(code)
     assert all(m in s for m in safe), [m for m in safe if m not in s]
+    p.set_config("guards.slurm", False)
     p.set_config("device", {})
     p.charter_path.write_text(charter)
     # The system prompt is the same for every task; the task's prompt carries its own rules.

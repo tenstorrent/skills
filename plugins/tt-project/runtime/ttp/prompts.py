@@ -101,13 +101,11 @@ def coordinator_features(p: Project) -> set[str]:
         known = {}
     if known:
         on.add("machines")
-    # Shared-cluster rules: a machine tagged as one, or a cluster in the charter's Resources (its
-    # template's standing Policies line about clusters says nothing about this project's own).
-    charter = p.charter_path.read_text() if p.charter_path.exists() else ""
-    resources = re.search(r"(?ms)^## Resources\b.*?(?=^## |\Z)", charter)
-    tags = " ".join(str(m.get("tags") or "") for m in known.values())
-    if re.search(r"\b(slurm|cluster)", f"{tags} {resources.group(0) if resources else ''}", re.I):
+    # Shared-cluster rules: guards.slurm is set or a machine is tagged slurm or cluster (never charter prose).
+    if (cfg.get("guards") or {}).get("slurm") or any(
+            re.search(r"\b(slurm|cluster)", str(m.get("tags") or ""), re.I) for m in known.values()):
         on.add("clusters")
+    charter = p.charter_path.read_text() if p.charter_path.exists() else ""
     if change_windows(charter):
         on.add("change_windows")
     # Pointer rule for projects that keep their data out of git: on once any forbidden-data pattern is declared.
@@ -675,8 +673,7 @@ def worker_features(p: Project, task: dict | None = None) -> set[str]:
             on.add("occupancy")
     except Exception:
         unsure.add("occupancy")
-    if re.search(r"\b(slurm|cluster)", scope + " " + task_text, re.I) or any(
-            {"slurm", "cluster"} & set(t) for t in tags.values()):
+    if (cfg.get("guards") or {}).get("slurm") or any({"slurm", "cluster"} & set(t) for t in tags.values()):
         on.add("clusters")
     from .hostmap import table
     if table(cfg):

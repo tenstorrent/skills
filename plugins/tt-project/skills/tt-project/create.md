@@ -46,7 +46,8 @@ The user's machines are listed once per user and shared by all their projects:
 
 Shared clusters (Slurm, other people's machines): record in the "Machines this project may use:"
 line the clusters the user names and any nodes, partitions or limits they set for this project;
-add none of your own. The project gets nodes through the scheduler, never takes one allocated,
+add none of your own. For a Slurm cluster also set `guards.slurm` true (or tag its machine `slurm`):
+that turns on the worker prompt's cluster rules. The project gets nodes through the scheduler, never takes one allocated,
 drained or reserved for others, runs each test as one self-ending batch job and never holds a node
 idle (the worker prompt's "Shared clusters" rules).
 
