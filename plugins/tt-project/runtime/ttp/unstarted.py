@@ -74,10 +74,9 @@ _AT = r'(?:"?\d+"?|"?\$\(\s*date\s+(?:-d\s*|--date[=\s])(?:\'[^\'$`\\]*\'|"[^"$`
 TIME_ONLY = re.compile(rf'^\s*(?:test\s+{_NOW}\s+-ge\s+{_AT}|\[\s+{_NOW}\s+-ge\s+{_AT}\s+\])'
                        r'(?:\s*\|\|\s*exit\s+1)?\s*$')
 # A probe that waits on a fact outside the task: another repo's fetch or gh query, a marker file a watcher writes
-# (a path under the project's state folder but not its run folders, where a worker leaves its own; never on
-# a box, through ssh), another project's note or deployed version.
+# (not under a run folder, where a worker leaves its own), another project's note or deployed version.
 OUTSIDE = re.compile(r"\bgit\b[^;&|]*\b(?:fetch|ls-remote)\b|\bgh\s+(?:pr|api|run|issue)\b|"
-                     r"(?:^|[;&|])\s*(?:test|\[)\s+-[efs]\s+[\"']?[^\s;&|]*/state/(?!runs/)|"
+                     r"(?:\btest|\[)\s+-[efs]\s+(?![^\s;&|]*/runs/)\S|"
                      r"\bttp\s+(?:note\s+--status|deployed|rollout\s+status)\b")
 
 
