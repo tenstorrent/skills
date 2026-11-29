@@ -334,11 +334,11 @@ def test_a_new_price_table_rebooks_the_windows_runs_priced_per_call_once(env, mo
 def test_a_batch_leads_re_priced_run_moves_its_members_shares_too(env, monkeypatch):
     """A batch lead's run is split pro rata onto its members when booked (batchrun.book): its re-price moves
     the members' shares of the difference too, so neither the lead nor a member keeps the guessed share, even
-    when the drop is larger than the lead's own share."""
-    from ttp import batchrun
+    when the change is larger than the lead's own share, down or up."""
+    from ttp import batchrun, localspend as ls
     p, d, _ = _price_daemon(env, monkeypatch)
     db = p.db
-    lead, _ = _booked_run(d, [1_000_000], 75.0, {"cost_calls": 1, "cost_logged": 0})
+    lead, lead_run = _booked_run(d, [1_000_000], 75.0, {"cost_calls": 1, "cost_logged": 0})
     members = [db.add_task(f"fix {i}", "", kind="code", tier="standard", priority=1, budget_usd=200.0, labels=[])
                for i in range(3)]
     batchrun.record(db, db.task(lead), [db.task(m) for m in members], "ttp/t-lead", p.config())
@@ -346,3 +346,6 @@ def test_a_batch_leads_re_priced_run_moves_its_members_shares_too(env, monkeypat
     assert [db.task(t)["spent_usd"] for t in (lead, *members)] == [18.75] * 4
     assert len(d.reprice_table_runs()) == 1
     assert [db.task(t)["spent_usd"] for t in (lead, *members)] == [10.0] * 4, "the lead's floor ate the drop"
+    monkeypatch.setattr(ls, "overrides", lambda: {"claude-fable-5-2": [8.0, 110.0, 0.2, 10.0, 16.0]})
+    assert d.reprice_table_runs() == [(lead_run, 40.0, 110.0)]
+    assert [db.task(t)["spent_usd"] for t in (lead, *members)] == [27.5] * 4, "the lead's floor ate the rise"

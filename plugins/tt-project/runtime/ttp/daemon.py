@@ -6369,10 +6369,13 @@ class Daemon:
                 continue
             with db.tx():
                 db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
-                if r["task"]:   # a batch lead's members' shares first: the lead's floor at 0 sees its own share
-                    batchrun.book(db, r["task"], after - before)
+                if r["task"]:   # a batch lead's members' shares moved where the lead's floor at 0 cuts none
+                    if after < before:
+                        batchrun.book(db, r["task"], after - before)
                     db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?",
                          (after - before, r["task"]))
+                    if after > before:
+                        batchrun.book(db, r["task"], after - before)
                 db.spend(r["provider"], after - before, self._source_for(r), account=r["account"] or "",
                          estimated=bool(r["cost_estimated"]), ts=float(r["ended"] or r["started"] or time.time()))
             changed.append((r["id"], before, after))
