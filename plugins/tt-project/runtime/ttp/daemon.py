@@ -5289,14 +5289,17 @@ class Daemon:
         from . import spillhealth
         if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("TTP_TEST_SPILL_HEALTH"):
             return
-        if time.time() - getattr(self, "_spill_health_at", 0.0) < 60 or not (t := spillhealth.targets(self.cfg, self.p)):
+        if time.time() - getattr(self, "_spill_health_at", 0.0) < 60:
             return
         self._spill_health_at = time.time()
+        if not (t := spillhealth.targets(self.cfg, self.p)):
+            return
+        box = self.__dict__.setdefault("_spill_box", {"skip": frozenset()})
         job = getattr(self, "_spill_health", None)
         if not (job and job.is_alive()):
-            self._spill_health = threading.Thread(target=spillhealth.probe, args=(t,), daemon=True, name="spill-health")
+            self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
-        spillhealth.apply(self.p, self.cfg)
+        spillhealth.apply(self.p, self.cfg, tg=[x for x in t if x[0] not in box["skip"]])
 
     def check_relay_lag(self) -> None:
         """How far the real upstream is behind a push relay (relaylag; off without delivery.push_upstream)."""

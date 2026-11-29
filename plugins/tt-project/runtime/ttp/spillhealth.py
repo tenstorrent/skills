@@ -127,9 +127,16 @@ def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) 
 
 def targets(cfg: dict | None, p=None) -> list[tuple[str, list[str], bool]]:
     """(host, wrap, build: checkspill.may_install) for each spill host; given project `p`, only those checkspill.allowed lets it use (not
-    paused, held, retired, banned or missing from the machines list), so none of those is probed."""
+    paused, held, retired, banned or missing from the machines list). Cheap: the pre-run hook is asked in `cycle`."""
     wrap, build = wrap_words(cfg), checkspill.may_install(cfg)
     return [(h, wrap, build) for h in checkspill.hosts(cfg) if p is None or not checkspill.allowed(p, cfg or {}, h)]
+
+
+def cycle(p, cfg: dict | None, tg: list[tuple[str, list[str], bool]], box: dict) -> None:
+    """Thread body: ask checks.spill_pre_cmd about each host (checkspill.pre_check: a skip or a hook error is no failure and no
+    strike), keep the hosts it holds out in box["skip"] (the daemon leaves them out of `apply`), probe the rest."""
+    box["skip"] = frozenset(h for h, _, _ in tg if checkspill.pre_check(p, cfg, h))
+    probe([t for t in tg if t[0] not in box["skip"]])
 
 
 def _loopback(host: str, why: str) -> bool:
@@ -150,10 +157,10 @@ def _told(db, fp: str, now: float) -> bool:
     return bool(db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>?", (fp, now - DEDUPE_S)))
 
 
-def apply(p, cfg: dict | None, now: float | None = None) -> list[str]:
-    """Act on the shared results for project `p`: hosts it took out (quarantined) or brought back."""
+def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None) -> list[str]:
+    """Act on the shared results for project `p`'s `tg` (default: targets): hosts it took out (quarantined) or brought back."""
     now = time.time() if now is None else now
-    tg = targets(cfg, p)
+    tg = targets(cfg, p) if tg is None else tg
     res = {h: read(h, w, b) for h, w, b in tg}
     res = {h: r for h, r in res.items() if r.get("state") in ("ok", "fail", "busy") and now - float(r.get("at") or 0) < 3 * EVERY_S}
     # Until every host has a fresh result, a few failures cannot be told from a config fault: take none out yet.

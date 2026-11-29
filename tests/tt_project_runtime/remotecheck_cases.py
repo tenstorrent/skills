@@ -5425,6 +5425,30 @@ def test_a_spill_host_failing_its_health_check_leaves_pick_until_it_passes_with_
     assert spillhealth.apply(p, cfg, t) == [] and "spilled runs in a row" in checkspill.quarantined(p, "check-host-a")
 
 
+def test_the_spill_health_probe_honours_the_pre_run_hook_and_a_skip_is_no_strike(env, tmp_path, monkeypatch):
+    """checks.spill_pre_cmd skipping (75) or failing a host keeps it out of the health cycle: it is not probed
+    and is neither a quarantine nor a strike; a hook that lets it go probes it again."""
+    from ttp import checkspill, spillhealth
+    p = _health_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    hook, rc = tmp_path / "hook.sh", tmp_path / "hook.rc"
+    hook.write_text(f'#!/bin/sh\n[ "$TTP_SPILL_HOST" = check-host-a ] && exit "$(cat {rc})"\nexit 0\n')
+    hook.chmod(0o755)
+    rc.write_text("75")
+    p.set_config("checks.spill_pre_cmd", str(hook))
+    cfg = p.config()
+    probed, box = [], {}
+    monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: (probed.append(h), {"state": "fail", "why": "boom"})[1])
+    for code in ("75", "3"):
+        rc.write_text(code)
+        spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
+        assert box["skip"] == {"check-host-a"} and "check-host-a" not in probed, code
+    assert probed == ["check-host-b"]
+    assert not checkspill.quarantined(p, "check-host-a")
+    rc.write_text("0")
+    spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
+    assert box["skip"] == frozenset() and "check-host-a" in probed
+
+
 def test_every_spill_host_failing_its_health_check_is_one_config_event_and_takes_none_out(
         env, tmp_path, monkeypatch):
     """The spill setup broken for every host at once (the same import error everywhere): one high event, no

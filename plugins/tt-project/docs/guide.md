@@ -3294,7 +3294,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   run holds the machine's lock; single-host entries work as before. `checks.spill_pre_cmd` (user-set, no default)
   is the project's own read-only pre-run hook, run here before a run spills to a host, with the host as its last
   argument and `TTP_SPILL_HOST`, `TTP_SPILL_MACHINE`, `TTP_PROJECT` set (30 s bound): exit 0 goes, exit 75 skips
-  the host for now, any other exit is reported as a hook error and the host is skipped. It also runs on
+  the host for now, any other exit is reported as a hook error and the host is skipped; the spill health probe
+  runs it too (in its own thread), so a skipped host is neither probed nor struck. It also runs on
   `checks.spill_beside_device` hosts, so there the hook decides; tt-project ships no neighbour, serving-state or
   site check (`ttp config <project> checks.spill_pre_cmd './tools/may-spill.sh'`). The account's pool, `checks.spill_hosts`
   (`ttp config --account checks.spill_hosts '["pool-a", "pool-b"]'`; only the user sets it, a run may only
