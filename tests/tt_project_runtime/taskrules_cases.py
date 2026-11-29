@@ -225,6 +225,17 @@ def test_cluster_rules_follow_the_slurm_setting_or_a_tagged_machine_never_prose(
     assert head in worker_system(p) and "clusters" in worker_features(p, plain)
     assert "clusters" in coordinator_features(p)
 
+def test_cluster_rules_survive_a_machine_with_a_bad_tag(env, monkeypatch):
+    """A non-plain tag on one machine (machines.json is not validated) must not break the
+    coordinator's feature check: the bad machine is skipped, the good tag still counts."""
+    from ttp import machines
+    from ttp.prompts import coordinator_features
+    p = _rules_project(env, monkeypatch)
+    monkeypatch.setattr(machines, "load", lambda: {"a": {"tags": ["gpu:4"]}, "b": {"tags": ["slurm"]}})
+    assert "clusters" in coordinator_features(p)
+    monkeypatch.setattr(machines, "load", lambda: {"a": {"tags": ["gpu:4"]}})
+    assert "clusters" not in coordinator_features(p)
+
 def test_the_galaxy_reset_rule_is_in_the_worker_prompt_only_with_device_rules(env, monkeypatch):
     from ttp.prompts import worker_system
     p = _rules_project(env, monkeypatch)
