@@ -6120,8 +6120,8 @@ class Daemon:
     def _subagent_cost(self, r: dict, usage) -> float:
         """The list price of a Claude run's subagent calls (claude.subagent_calls: the stream and the
         session's subagent transcripts, in the run's own config directory too), each at the model it
-        names; 0 for another provider or none found. A model no price row names books at the dearest
-        row and is told (_unpriced_model)."""
+        names; 0 for another provider or none found. A model no price row names is priced from its own
+        family's top row, marked estimated, and told once (_unpriced_model)."""
         if (r["provider"] or "") != "claude":
             return 0.0
         from . import localspend
@@ -6246,6 +6246,27 @@ class Daemon:
                                     "usd_after": round(sum(c[2] for c in changed), 6)})
         return changed
 
+    def _rebook_run(self, r: dict, after: float, estimated: bool, note: dict | None = None,
+                    members: bool = False) -> None:
+        """Re-book run `r` (its booked cost_usd, and its note when given) at `after`: the difference goes
+        onto its task's spend and the ledger at the run's own time, since the dollar caps and the global
+        daily total sum the ledger, not runs, and the day it was misbooked is the day it comes off. With
+        `members`, a batch lead's members' shares move too, where the lead's floor at 0 cuts none."""
+        db, delta = self.p.db, after - float(r["cost_usd"])
+        with db.tx():
+            if note is None:
+                db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
+            else:
+                db.x("UPDATE runs SET cost_usd=?, note=? WHERE id=?", (after, json.dumps(note), r["id"]))
+            if r["task"]:
+                if members and delta < 0:
+                    batchrun.book(db, r["task"], delta)
+                db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?", (delta, r["task"]))
+                if members and delta > 0:
+                    batchrun.book(db, r["task"], delta)
+            db.spend(r["provider"], delta, self._source_for(r), account=r["account"] or "", estimated=estimated,
+                     ts=float(r["ended"] or r["started"] or time.time()))
+
     def renet_fork_runs(self) -> list[tuple[int, float, float]]:
         """Once per project (kv FORK_RENET_KEY): worker and review runs that started as a fork of the
         coordinator's session, booked before _net_of_session covered forks, carry the parent session's
@@ -6274,13 +6295,7 @@ class Daemon:
                 continue
             note["session_cost_usd"] = usage.extra["session_cost_usd"]
             note["fork_base_usd"] = usage.extra["fork_base_usd"]
-            db.x("UPDATE runs SET cost_usd=?, note=? WHERE id=?", (usage.cost_usd, json.dumps(note), r["id"]))
-            db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)-?,0) WHERE id=?",
-                 (before - usage.cost_usd, r["task"]))
-            # The dollar caps and the global daily total sum the ledger, not runs: book the correction
-            # there too, at the run's own time, so the day it was overbooked is the day it comes off.
-            db.spend(r["provider"], -(before - usage.cost_usd), self._source_for(r), account=r["account"] or "",
-                     estimated=usage.estimated, ts=float(r["ended"] or r["started"] or time.time()))
+            self._rebook_run(r, usage.cost_usd, usage.estimated, note)
             changed.append((r["id"], before, usage.cost_usd))
         db.set_kv(FORK_RENET_KEY, {"at": time.time(), "runs": len(changed),
                                    "usd_before": round(sum(c[1] for c in changed), 6),
@@ -6322,10 +6337,7 @@ class Daemon:
                 continue
             note.update(session_cost_usd=usage.extra["session_cost_usd"], fork_base_usd=usage.extra["fork_base_usd"],
                         repriced_model=_priced_model(r, usage))
-            db.x("UPDATE runs SET cost_usd=?, note=? WHERE id=?", (after, json.dumps(note), r["id"]))
-            db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)-?,0) WHERE id=?", (before - after, r["task"]))
-            db.spend(r["provider"], -(before - after), self._source_for(r), account=r["account"] or "",
-                     estimated=usage.estimated, ts=float(r["ended"] or r["started"] or time.time()))
+            self._rebook_run(r, after, usage.estimated, note)
             changed.append((r["id"], before, after))
         db.set_kv(MODEL_REPRICE_KEY, {"at": time.time(), "runs": len(changed),
                                       "usd_before": round(sum(c[1] for c in changed), 6),
@@ -6367,17 +6379,7 @@ class Daemon:
             if usage.extra.get(CALLS_NOTE) != calls or usage.extra.get(LOGGED_NOTE, 0) < note.get(LOGGED_NOTE, calls) \
                     or abs(after - before) < 1e-6:
                 continue
-            with db.tx():
-                db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
-                if r["task"]:   # a batch lead's members' shares moved where the lead's floor at 0 cuts none
-                    if after < before:
-                        batchrun.book(db, r["task"], after - before)
-                    db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?",
-                         (after - before, r["task"]))
-                    if after > before:
-                        batchrun.book(db, r["task"], after - before)
-                db.spend(r["provider"], after - before, self._source_for(r), account=r["account"] or "",
-                         estimated=bool(r["cost_estimated"]), ts=float(r["ended"] or r["started"] or time.time()))
+            self._rebook_run(r, after, bool(r["cost_estimated"]), members=True)
             changed.append((r["id"], before, after))
         db.set_kv(PRICE_REPRICE_KEY, {"prices": prices, "at": time.time(), "runs": len(changed),
                                       "usd_before": round(sum(c[1] for c in changed), 6),
@@ -6393,8 +6395,8 @@ class Daemon:
         return {k: v for k, v in (("model_usage", ids), ("model", init)) if v}
 
     def _unpriced_model(self, model: str) -> None:
-        """A Claude model id no price row names: its spend books at a guessed row (localspend.guess_key). Told
-        once per machine (localspend.first_guess), at normal severity: a low alert stays out of the chat."""
+        """A Claude model id no price row names: its spend is priced from its own family's top row, marked
+        estimated (localspend.guess_key). Told once per model per machine (localspend.first_guess), at normal severity: a low alert stays out of the chat."""
         told = self.__dict__.setdefault("_guess_told", set())
         if model in told:
             return
@@ -23951,8 +23953,8 @@ def _priced_model(r: dict, usage) -> str:
 
 def _list_cost(r: dict, usage, on_unknown=None) -> float:
     """A Claude run's own tokens at list price (localspend's table, at _priced_model; an unknown model gets
-    a guessed row, its family's dearest, else the table's, so it over-books, and `on_unknown` is called
-    with its id), or 0 for another provider or no tokens."""
+    its own family's top row (else the table's), marked estimated, so it over-books, and `on_unknown` is
+    called with its id), or 0 for another provider or no tokens."""
     if (r["provider"] or "") != "claude" or not _has_tokens(usage):
         return 0.0
     from . import localspend
