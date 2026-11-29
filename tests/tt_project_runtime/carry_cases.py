@@ -574,7 +574,9 @@ def test_inline_review_pins_and_reviews_in_the_repo_of_the_head_when_the_project
     head = _git_out(other, "rev-parse", "HEAD").strip()
     shutil.move(str(p.root / ".git"), str(tmp_path / "root.git"))   # the project root is no repository, as in a project whose code lives elsewhere
     got = {"head": head, "title": "t", "spec": "s", "tier": "standard", "labels": []}
-    d = types.SimpleNamespace(p=p, _auto_review=lambda t, s, spec_only=False: got)
+    from ttp.daemon import Daemon
+    d = types.SimpleNamespace(p=p, _auto_review=lambda t, s, spec_only=False: got,
+                              _branch_head=Daemon(p.base)._branch_head)
     task = p.db.task(tid)
     assert carry.inline_review(d, task, "works") is True
     s = carry.state(p.db, tid)
@@ -597,3 +599,59 @@ def test_an_error_in_the_inline_review_step_keeps_the_hand_off_and_queues_the_or
     assert done and [r["title"] for r in reviews] == [f"Review #{tid}: carried"], "the old review path"
     assert carry.state(p.db, tid)["phase"] == carry.PLAIN and p.db.task(tid)["status"] == "done"
     assert (p.logs / "daemon.log").read_text().count("carry inline review") == 1
+
+
+def test_an_inline_review_error_writes_one_carry_fallback_event(env, monkeypatch):
+    from ttp import carry
+    def boom(*a, **k):
+        raise RuntimeError("fatal: not a git repository")
+    monkeypatch.setattr(carry, "begin_review", boom)
+    p = make(env)
+    tid, _, done, reviews = _carry_finish(env, p)
+    rows = p.db.q("SELECT * FROM events WHERE kind='carry_fallback'")
+    assert [(r["severity"], r["status"]) for r in rows] == [("low", "handled")]
+    assert rows[0]["text"].startswith(f"#{tid} ") and "inline review errored" in rows[0]["text"]
+    assert p.db.task(tid)["status"] == "done" and carry.state(p.db, tid)["phase"] == carry.PLAIN
+
+
+def test_an_inline_review_error_whose_fallback_queues_nothing_marks_the_review_pending(env, monkeypatch):
+    from ttp import carry
+    from ttp.daemon import Daemon, KV_REVIEW_UNREAD
+    def boom(*a, **k):
+        raise RuntimeError("git read timed out")
+    monkeypatch.setattr(carry, "begin_review", boom)
+
+    def no_fallback(self, task, summary, add=True, spec_only=False):
+        if spec_only:
+            return {"head": "a" * 40, "title": "t", "spec": "s", "tier": "standard", "labels": None}
+        return None   # the fallback found nothing to queue and marked nothing itself
+    monkeypatch.setattr(Daemon, "_auto_review", no_fallback)
+    p = make(env)
+    tid, _, done, reviews = _carry_finish(env, p)
+    assert not reviews and not p.db.q("SELECT id FROM tasks WHERE kind='review'"), "no review was queued"
+    assert p.db.kv(KV_REVIEW_UNREAD, []) == [tid], "the review is marked pending for a later tick"
+    assert "marked pending" in (p.logs / "daemon.log").read_text()
+
+
+def test_the_daemon_reads_a_task_head_in_its_own_repo_when_the_project_root_is_no_git_repo(env, tmp_path):
+    from ttp import topup
+    from ttp.daemon import Daemon
+    p = make(env)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    _git_out(other, "init", "-q")
+    _commit(other, "a.txt", "a\n")
+    tid = p.db.add_task("elsewhere", "urgent: s", kind="code", origin="user")
+    _git_out(other, "branch", f"ttp/t{tid}-elsewhere")
+    p.db.update_task(tid, branch=f"ttp/t{tid}-elsewhere")
+    run_dir = tmp_path / "run-elsewhere"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text(json.dumps({"cwd": str(other)}))
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "done", str(run_dir)))
+    head = _git_out(other, "rev-parse", "HEAD").strip()
+    shutil.move(str(p.root / ".git"), str(tmp_path / "root.git"))   # the project root is no repository
+    task = p.db.task(tid)
+    assert Daemon(p.base)._branch_head(task) == head, "the head is read in the repo holding the branch"
+    topup.top_up(p.db, p.config(), task, head=Daemon(p.base)._branch_head(task), now=1.0)   # the top-up caller
+    assert json.loads(p.db.one("SELECT data FROM events WHERE kind=? AND task=?", (topup.KIND, tid))["data"])["head"] == head

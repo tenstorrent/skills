@@ -14,7 +14,6 @@ import datetime as dt
 import json
 import re
 import statistics
-import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,7 +150,11 @@ def inline_review(daemon, task: dict, summary: str) -> bool | None:
         begin_review(daemon.p, task, got["head"], note=json.dumps({k: got[k] for k in ("title", "spec", "tier", "labels")}))
         return True
     except Exception as e:
+        from . import pushq
         daemon._log_step_error(f"carry inline review of #{task['id']} (its Review task is queued instead)", e)
+        pushq._event(daemon.p.db, task, "carry_fallback",
+                     f"#{task['id']} {task['title']}: its inline review errored ({e}); it goes to the standard review",
+                     queued=False, severity="low")
         advance(daemon.p.db, task, PLAIN)   # enabled() is off in this phase: _auto_review now queues the ordinary review
         return None
 
@@ -177,16 +180,13 @@ def check_approval(daemon, task: dict, session: str, entries, cfg: dict) -> dict
     """pushq.check_approval for the push list of carry `task`'s inline review (run in `session`), once the review
     is independent: its session is none of the author's runs' and the branch is still at the pinned head (the
     reviewer committed nothing, nobody else did). {"invalid": why} otherwise: the review runs again."""
-    from . import pushq, worktree
+    from . import pushq
     s = state(daemon.p.db, task["id"])
     if not s or s["phase"] != REVIEW:
         return {"invalid": "its task is no longer in review"}
     if not session or session in {session_of(a) for a in _authors(daemon.p.db, task["id"])}:
         return {"invalid": "its review ran in the author's own session (or has none), not an independent one"}
-    try:
-        now = worktree._git(head_repo(daemon.p, task), "rev-parse", "--verify", "-q", f"refs/heads/{task['branch']}^{{commit}}", check=False)
-    except (OSError, subprocess.SubprocessError):
-        now = ""
+    now = daemon._branch_head(task)
     if now != s["head"]:
         return {"invalid": f"the branch is at {str(now)[:12] or 'no commit'}, not the reviewed {str(s['head'])[:12]}: "
                            "it moved during the review"}

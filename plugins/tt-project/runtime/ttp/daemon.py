@@ -9105,6 +9105,12 @@ class Daemon:
                 review = None
             else:
                 review = self._auto_review(dict(task, **upd), summary) if changed and (not inline or piped is None) else None
+                if inline and piped is None:   # the inline review errored: its review is queued or pending, never neither
+                    if review:
+                        log(self.p, f"task {task['id']}: its fallback review is queued as Review #{review[0]}")
+                    else:
+                        self._review_pending(task["id"])
+                        log(self.p, f"task {task['id']}: its review is marked pending; queued on a later tick")
         # A fix of a failed review that adds no commit to the head that review saw leaves its re-review
         # nothing new to check: the re-review is blocked, never run on the same head, and the coordinator
         # decides.
@@ -17705,8 +17711,8 @@ class Daemon:
         if not task["branch"] or not worktree.own_worktree(task):
             return ""
         try:
-            return worktree._git(self.p.root, "rev-parse", "--verify", "-q", f"refs/heads/{task['branch']}^{{commit}}",
-                                 check=False)
+            return worktree._git(carry.head_repo(self.p, task), "rev-parse", "--verify", "-q",
+                                 f"refs/heads/{task['branch']}^{{commit}}", check=False)
         except (OSError, subprocess.SubprocessError):
             return ""
 
