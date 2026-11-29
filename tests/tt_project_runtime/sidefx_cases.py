@@ -225,6 +225,7 @@ def test_inline_code_writing_only_its_own_files_leaves_other_paths_in_its_text_m
                  f"import os; open('a', 'w'); os.replace('a', '{loc}/t')", f"open('../t', 'w'); s = '{loc}'",
                  f"import os as o; open('a', 'w'); o.replace('a', '{loc}/t')",
                  f"from pathlib import Path; p = Path('a'); p.write_text('x'); p.replace('{loc}/t')",
+                 f"from pathlib import Path; Path('a').replace('{loc}/t')",
                  f"import sys; open(sys.argv[1], 'w').write('{loc}')"):   # a target the prover cannot place
         assert "write" in found(f'python3 -c "{code}"').values(), code
 

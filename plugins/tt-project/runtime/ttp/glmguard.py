@@ -399,9 +399,9 @@ def _own_tree(q: Path, run_dir: str) -> bool:
     runs = Path(os.path.realpath(run_dir)) if run_dir else None
     if not runs or runs.parent.name != "runs" or runs.parents[1].name != "state":
         return False
-    root = runs.parents[3]
-    rel = Path(os.path.realpath(q) if not re.search(r"[$*?\[]", str(q)) else q)
-    return root in rel.parents and rel.relative_to(root).parts[0] != "tt-project"
+    root, rel = runs.parents[3], Path(os.path.realpath(q))
+    own = next((a for a in rel.parents if (a / "tt-project" / "state").is_dir()), None)   # a nested project is not
+    return own == root and rel.relative_to(root).parts[0] != "tt-project"
 
 
 def _local_rule(why: str, run_dir: str = "") -> str:
@@ -1232,13 +1232,13 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
-    # every command a reader (`rm $F` can't hide one) or a `cd`, or a python the run-time judge watches (pyaudit
-    # refuses its writes to these files as it runs: `| python3 -m json.tool`, `python3 - <<'EOF'`, judged -c code)
+    # every command a reader (`rm $F` can't hide one) or a `cd`, or inline python the run-time judge watches (pyaudit
+    # refuses its writes to these files as it runs: `python3 - <<'EOF'`, judged -c code) or a stdin-only `json.tool`
     judged = _judge_loads(same, e)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0]) and pyproof._keeps_site(w)
-                and "$(" not in " ".join(w))
+                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:] == ["-m", "json.tool"]) and "$(" not in " ".join(w))
             for w in hook._all_segments(hook._split(same)[0]) if w):
         return GUARD_WHY
     if STATE_DB.search(named):

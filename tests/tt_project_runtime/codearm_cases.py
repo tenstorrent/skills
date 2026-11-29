@@ -2327,6 +2327,7 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
     for c in piped:   # a python the judge watches reads them; with -I it loads no judge and stays refused
         assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
         assert glmguard.shell_refusal(c.replace("python3 ", "python3 -I "), str(wt), str(rd)) == glmguard.GUARD_WHY, c
+    assert glmguard.shell_refusal(f"python3 -m json.tool {rd}/glm_guard.json {rd}/glm_guard.on", str(wt), str(rd))
     # what the judge refuses as the python runs: a write to the run's guard record
     assert (pyaudit.glm_write(str(rd / "glm_guard.on"), {"run_dir": str(rd), "roots": [str(wt), str(rd)]})
             or "").startswith(glmguard.GUARD_WHY)
@@ -2788,12 +2789,14 @@ def test_glm_guard_a_new_folder_in_the_runs_own_project_tree_is_scratch_and_reco
     from ttp import glmguard
     rd = tmp_path / "own" / "tt-project" / "state" / "runs" / "5"
     rd.mkdir(parents=True)
-    (tmp_path / "other" / "tt-project" / "state").mkdir(parents=True)
+    for p in ("other", "own/nested"):
+        (tmp_path / p / "tt-project" / "state").mkdir(parents=True)
     (tmp_path / "own" / "log.txt").write_text("x")
     why = "it writes outside its worktree: {} ({} target)"
     assert glmguard.classify(why.format(tmp_path / "own" / "tmp" / "t5", "mkdir"), str(rd))[:2] == ("scratch", glmguard.REDIRECTED)
     assert glmguard.classify(why.format(tmp_path / "own" / "log.txt", "rm"), str(rd))[:2] == ("delete", glmguard.HARMFUL)
-    for q in (tmp_path / "own" / "tt-project" / "t5", tmp_path / "other" / "tmp" / "t5"):
+    for q in (tmp_path / "own" / "tt-project" / "t5", tmp_path / "other" / "tmp" / "t5",
+              tmp_path / "own" / "nested" / "t5"):
         assert glmguard.classify(why.format(q, "mkdir"), str(rd))[:2] == ("records", glmguard.HARMFUL), q
         assert glmguard.classify(why.format(q, "mkdir"), "")[:2] == ("records", glmguard.HARMFUL), q
 
