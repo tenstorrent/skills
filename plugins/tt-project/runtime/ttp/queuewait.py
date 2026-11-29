@@ -135,7 +135,17 @@ def landing_gate(db, t: dict, now: float) -> str | None:
             return f"producer #{x} is {row['status']} with no expected finish"
         if e.get("overrun"):   # estimates count forward from now: only the overrun flag says a run is late
             return f"producer #{x} is {row['status']} past its expected finish"
+        # shortcut: a queued producer never flags overrun (its estimate counts forward from now), so one starved
+        # behind other work is not paged here
     return ""
+
+
+def owns_landing_gate(db, cfg: dict, t: dict, now: float) -> bool:
+    """True when queue-wait owns task `t`'s start-gate hold, so the daemon's own start-gate pages skip it: its
+    gate is a landing gate on a producer on schedule (nothing to page), or a stalled one this scan pages
+    (unless queue-wait pages are off, when the daemon's page stays)."""
+    gate = landing_gate(db, t, now)
+    return gate == "" or bool(gate) and threshold_s(cfg) > 0
 
 
 def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | None = None,
@@ -742,6 +752,8 @@ def _cause_owner(db, st: dict, w: dict, now: float) -> int | None:
         if tid := next((t for t in ids if t != w["task"] and _open(db, t)), None):
             return tid
     for rec in [*(st.get("open") or {}).values(), *(st.get("hist") or [])]:
+        if w["queue"] == "producer":
+            break   # each producer is its own cause: a fix on one is no fix of another
         if (rec.get("queue"), rec.get("res", "")) == (w["queue"], w["res"]) and rec.get("owner") != w["task"] \
                 and _open(db, rec.get("owner")):
             return rec["owner"]

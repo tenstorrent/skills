@@ -1008,3 +1008,31 @@ def test_queue_wait_a_landing_gate_pages_once_when_its_producer_ran_past_its_con
     d.check_urgent_start()
     d.check_slot_wait()
     assert not p.db.q("SELECT id FROM events WHERE task=? AND (fingerprint LIKE 'urgent_start:%' OR fingerprint LIKE 'slot_wait:%')", (tid,))
+
+
+def test_queue_wait_a_stalled_landing_gate_keeps_the_daemons_page_when_queue_wait_pages_are_off(env, monkeypatch):
+    """cells: landed-dep-page. The daemon's start-gate checks leave a stalled landing gate to queue-wait only while
+    queue-wait pages; with them off the daemon's own page stays."""
+    from ttp import queuewait
+    p = make(env)
+    now = time.time()
+    prod, tid = _qw_landing(p, now, "failed", None, monkeypatch)
+    t = p.db.task(tid)
+    assert queuewait.owns_landing_gate(p.db, {"coordinator": {}}, t, now)
+    assert not queuewait.owns_landing_gate(p.db, {"coordinator": {"queue_wait_escalate_min": 0}}, t, now)
+    p.db.x("UPDATE tasks SET status='running' WHERE id=?", (prod,))
+    monkeypatch.setattr("ttp.eta.estimate", lambda db, x, now=None, **kw: {"end": now + 60, "p90_end": now + 60, "overrun": False})
+    assert queuewait.owns_landing_gate(p.db, {"coordinator": {"queue_wait_escalate_min": 0}}, p.db.task(tid), now)
+
+
+def test_queue_wait_a_fix_on_one_producer_does_not_hold_back_the_page_of_another(env, monkeypatch):
+    """cells: landed-dep-page. A page handled by acting on one producer is no fix of another urgent task's stalled
+    producer; two stalled waits of the same queue and resource still share a cause."""
+    from ttp import queuewait
+    p = make(env)
+    now = time.time()
+    fixer = p.db.add_task("fixer", "s", kind="code")
+    for queue, owned in (("producer", False), ("own", True)):
+        st = {"open": {"k": {"queue": queue, "res": "", "owner": fixer}}, "hist": []}
+        w = {"task": 99999, "queue": queue, "res": ""}
+        assert (queuewait._cause_owner(p.db, st, w, now) == fixer) is owned, queue

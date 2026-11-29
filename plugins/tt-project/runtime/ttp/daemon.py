@@ -11136,8 +11136,8 @@ class Daemon:
         full, other = {}, {}   # held only by the slots; an urgent task held by anything else (its words)
         spend = {}   # an urgent task held by the spend gate allowing no new work: no wake (docstring)
         for t in gated:   # dependencies met, a worker slot free and nothing else holds it: only its kept gate
-            if queuewait.landing_gate(db, t, now) is not None:
-                continue   # a landing gate is a dependency on its producer: queuewait pages it once, when it stalls
+            if queuewait.owns_landing_gate(db, self.cfg, t, now):
+                continue   # a landing gate is a dependency on its producer: queuewait owns it: it pages once, when the producer stalls
             if self._start_hold(t, t["provider"] or core, ctx) is None:
                 labels, d = convgate.stored(t)
                 kept = convgate.gate_class(d.get("why"), d.get("when"), labels)
@@ -11450,8 +11450,8 @@ class Daemon:
                         since = min(since, prev[1])   # its earliest not_before: a later backoff never resets it
                     self._urgent_woke_from[tid] = (res["woke"], since)
                     waited = min(waited, max(now - since, 0.0))
-                if not unmet.get(tid) and queuewait.landing_gate(db, t, now) is not None:
-                    continue   # a landing gate is a dependency on its producer: queuewait pages it once, when it stalls
+                if not unmet.get(tid) and queuewait.owns_landing_gate(db, self.cfg, t, now):
+                    continue   # a landing gate is a dependency on its producer: queuewait owns it: it pages once, when the producer stalls
                 fp = f"urgent_start:{tid}:{rid}"
                 if waited < mins * 60 or db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)) \
                         or self._stuck_raised(tid, rid, unstarted.READY_KIND, "slot_wait"):
