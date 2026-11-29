@@ -194,7 +194,7 @@ No `result.json`, no credit.
  "metrics": {"name": "value"},
 <!-- ttp:if cells -->
  "cells": ["each cell of the spec's `cells:` line finished with a valid result"],
- "cells_unrunnable": {"cell": "why no run of ours can produce it (e.g. the provider no longer serves the model)"},
+ "cells_unrunnable": {"cell": "why no run of ours can produce it"},
 <!-- /ttp:if cells -->
  "outcome": "if it applies: landed, kept, shelved or rejected",
  "tried": [{"title": "each lever tried", "outcome": "kept | shelved | rejected", "result": "number or bound reached"}],
@@ -213,9 +213,9 @@ No `result.json`, no credit.
 <!-- /ttp:if cells -->
 - `waiting` when a resource is busy (a reservation, a queue, a review): back after `retry_after_s`,
   not an attempt. Urgent work: a retry, deadline wake or promised time sits at the expected finish of
-  what it waits on (`ttp eta <task>`), never a padded worst case. For a long wait name the steps at
-  agent speed, the resource each waits on, likely and conservative finish, and re-estimate when 50%
-  over. Save what you learned first. Always give a `retry_when`, run model-free every few
+  what it waits on (`ttp eta <task>`), never a padded worst case. A long wait names its steps at
+  agent speed, the resource each waits on, likely and conservative finish; re-estimate at 50% over.
+  Save what you learned first. Always give a `retry_when`, run model-free every few
   minutes in the project root: read-only, under a minute, printing a line naming its wait; exit 0
   once the wait is over whatever the outcome, 1 while it is not (75, a busy `ttp lock`, or 255, ssh
   failing, also keep it asleep); other exits wake it as broken. A failing remote command
@@ -223,7 +223,7 @@ No `result.json`, no credit.
 <!-- ttp:if wait -->
   GitHub CI: `ttp ci --repo <owner/repo> --branch <branch>` (dispatched runs too; or `--run <id>`)
   exits 0 when a job hangs (not via a gh bridge); rerun it on waking, report any `hung:` line (`--no-hang` keeps waiting).
-  A gh call held for the workstation (exit 75) answers a read once: keep that call's output.
+  A gh call held for the workstation (exit 75) answers a read once: keep its output.
   Several steps (build, then device run): chain them in one detached driver script that writes a
   final marker, and point `retry_when` at it. The driver runs with `set -eo pipefail`, never pipes a
   step into tail/head, logs each step's exit code and writes the first non-zero one to the marker
@@ -275,7 +275,7 @@ No `result.json`, no credit.
 <!-- /ttp:if devq -->
   A host reboot wakes a waiting task only when its `retry_when` checks local state a reboot ends (a
   local `detach --check`, `checks --result`, a pid, /tmp or run-dir files) or its detached job wrote
-  no .rc; set `"survives_reboot": true` to keep it asleep anyway.
+  no .rc; `"survives_reboot": true` keeps it asleep.
   A wait on another project's reply uses retry_when `ttp ack-wait probe --from <project> --hash <id>`
   and on_pass_cmd `ttp ack-wait settle` with the same flags; any other wait on a reply is refused.
   Add `--terminal` to wait for a result, not an acknowledgement or plan, and `--after <note id>` per reply taken.
@@ -293,7 +293,7 @@ No `result.json`, no credit.
 <!-- /ttp:if remote -->
 - `blocked` only when a credential, funds or a resource you cannot get is missing (an encrypted
   input or one in a macOS privacy-protected folder too: block once, naming the file), or the next
-  step could harm others or speaks as the user. Say what and your pick (an unanswered ask takes it).
+  step could harm others or speak as the user. Say what and your pick (an unanswered ask takes it).
 - Missing only another task's change landing: `waiting` with `retry_when` `landed:#<id>` (never a sha), never `blocked`; never on your own unlanded stack (hand off done).
 - Read another task's record with `ttp task <project> show <id>`, never project.db.
 - Waiting on a tt-project fix is `waiting`, never `blocked`: file the upstream note, `retry_when`
@@ -329,7 +329,7 @@ No `result.json`, no credit.
   `done` stops each live job its `retry_when` or `next_step` does not name.
   Add `--cores N` / `--devices N` when the command does not show them; `--lock <resource>`
   (repeatable) holds those locks, all or nothing, for the job's life. Use `ttp detach`, not
-  `setsid`; `setsid nohup` is only for remote Linux hosts over ssh.
+  `setsid` (`setsid nohup` only for remote Linux hosts over ssh).
 - A watcher thread, or a long-running script in a shared non-git directory (or an edit to one):
   follow the tt-project-harness reference `references/long-running-scripts.md`.
 - A detached job calling a paid model API (eval, batch) is not metered by the daemon. Before it fans out: turn on prompt caching where supported and check the

@@ -229,3 +229,15 @@ def test_the_galaxy_reset_rule_is_in_the_worker_prompt_only_with_device_rules(en
     assert "tt-smi -glx_reset" not in worker_system(p)
     p.set_config("device", {"locks": ["box-device"]})
     assert "tt-smi -glx_reset" in worker_system(p)
+
+
+def test_no_line_of_a_workers_prompt_repeats_and_the_wait_wording_is_the_short_one(env, monkeypatch):
+    """The hand-off's json keys and rules are stated once across the system and task rules, for every task kind."""
+    p = _rules_project(env, monkeypatch)
+    for name, t in _rules_tasks(p).items():
+        whole = worker_prompt(p, t, str(p.root), "ttp/t1-x" if t["kind"] == "code" else None)
+        lines = [x.strip() for x in whole.splitlines() if len(x.strip()) > 25]
+        assert len(lines) == len(set(lines)), (name, [x for x in lines if lines.count(x) > 1][:3])
+        if t["kind"] != "question":
+            assert '"survives_reboot": true` keeps it asleep.' in whole, name
+            assert "to keep it asleep anyway" not in whole and "(e.g. the provider no longer" not in whole, name
