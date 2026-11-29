@@ -1291,19 +1291,25 @@ def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_
     notes. A ledger write as a user's order (`--user-msg`), any other `ttp machines` write, a note to another
     project, and the same ledger write in a GLM run that is no device run stay refused. So does an option that acts
     later outside the guard or for someone else (an auto-undo, an end probe, a power cycle, another owner), and a
-    close of a row another task added or a user ordered."""
+    close of a row another task added, another project's task of the same id added (the ledger is shared, task ids
+    are per project), or a user ordered; with no project of its own to match, a close is refused."""
     from ttp import deviceplan, glmguard, machine_ledger
     run, _ = _dp_run(tmp_path)
     monkeypatch.setenv("TTP_TASK", "41")
+    monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj-a"))   # no project.json: its name is its folder's
     monkeypatch.setattr(machine_ledger, "changes", lambda *a, **k: [
-        {"id": 7, "task": 41}, {"id": 8, "task": 40}, {"id": 9, "task": 41, "user_msg": 3}])
+        {"id": 7, "task": 41, "by": "proj-a"}, {"id": 8, "task": 40, "by": "proj-a"},
+        {"id": 9, "task": 41, "user_msg": 3, "by": "proj-a"}, {"id": 10, "task": 41, "by": "other-project"}])
     add = ["machines", "change", "add", "box-a", "fan curve raised"]
     close = lambda cid, flags=(): glmguard.cli_refusal("machines", "change", list(flags),
                                                        ["machines", "change", "close", cid], ledger=True)
     assert glmguard.cli_refusal("machines", "change", ["--undo", "--expires", "--und"], add, ledger=True) is None
     assert close("7") is None and close("7", ["--why=done"]) is None and close("12") is None
-    for cid, flags in (("8", ()), ("9", ()), ("7", ["--by"])):
+    for cid, flags in (("8", ()), ("9", ()), ("10", ()), ("7", ["--by"])):
         assert close(cid, flags), (cid, flags)
+    monkeypatch.delenv("TTP_PROJECT")
+    assert close("7"), "no project of its own"
+    monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj-a"))
     for flags in (["--user-msg"], ["--user-msg=5"], ["--user"], ["--auto-undo"], ["--auto"], ["--until-probe"],
                   ["--until"], ["--un"], ["--power-cycle-at"], ["--by=other"], ["--allow-met-probe"], ["--why"]):
         assert glmguard.cli_refusal("machines", "change", ["--undo"] + flags, add, ledger=True), flags
@@ -1314,7 +1320,7 @@ def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_
     for c in (rec, "ttp machines change close 7", 'ttp note "step 3 passed on box-a"'):
         assert deviceplan._static(c, s, ws, str(run)) is None, c
     for c in (rec + " --user-msg 5", rec + " --auto-undo", rec + " --by other", "ttp machines change close 8",
-              "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
+              "ttp machines change close 10", "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
         assert deviceplan._static(c, s, ws, str(run)), c
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -1326,7 +1332,8 @@ def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_
     parse = lambda *w: cli.ttp_parser()[0].parse_args(["machines", "change", *w])
     cli.glm_gate(parse("add", "box-a", "fan curve raised", "--undo", "fanctl reset", "--expires", "2h"), "machines")
     cli.glm_gate(parse("close", "7", "--why", "reset back"), "machines")
-    for argv in (("add", "box-a", "x", "--undo", "tt-smi -r 0", "--expires", "1m", "--auto"), ("close", "8")):
+    for argv in (("add", "box-a", "x", "--undo", "tt-smi -r 0", "--expires", "1m", "--auto"), ("close", "8"),
+                 ("close", "10")):
         with _pytest.raises(SystemExit) as e:   # the parsed options and row are what the gate reads
             cli.glm_gate(parse(*argv), "machines")
         assert e.value.code == 2, argv
@@ -1387,6 +1394,7 @@ def test_the_replayed_device_plan_bounces_by_cause_pass_or_stay_as_designed(tmp_
     from ttp import deviceplan
     cur, script = _src_project(tmp_path)
     monkeypatch.setenv("TTP_TASK", "41")
+    monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj" / "tt-project"))
     s = deviceplan.settings({})
     rec = 'ttp machines change add box1 "fan curve raised" --undo "fanctl reset box1" --expires 2h'
     own = _src_plan((_SRC_HEALTH, "run 101"), (rec, "task"), ('ttp note "health ok on box1"', "task"),
