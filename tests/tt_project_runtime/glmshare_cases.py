@@ -601,6 +601,23 @@ def test_glm_share_held_reads_the_core_reason_and_an_old_lineage_s_root(env):
     assert by == {"untrusted": 1.0, "design or optimization": 2.0}, by
 
 
+def test_glm_share_names_a_glm_picked_run_that_fell_back_for_room_a_capacity_fallback_not_holdout(env):
+    """cells: keeper-label"""
+    from ttp import glmshare, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t, cl = now - 5 * 3600, {"provider": "claude", "model": "sonnet"}
+    for fb in ("paced", "quota", "busy_wait_expired"):
+        _gs_run(p, _gs_task(p), t, 1, note={"code_arm": {"arm": "glm", "why": "coin at holdout 0.1"},
+                                            route.KEY: {"to": "claude", "fallback": fb}}, **cl)
+    work = _gs_task(p, kind="work")
+    p.db.set_kv(f"{glmshare.ARM_KV}{work}", {"arm": "glm"})
+    _gs_run(p, work, t, 0.5, note={route.KEY: {"to": "claude", "fallback": "quota"}}, **cl)
+    _gs_run(p, _gs_task(p), t, 2, note={"code_arm": {"arm": "holdout", "why": "coin at holdout 0.1"}}, **cl)
+    by = {k: (v["hours"], v["user_rule"]) for k, v in glmshare.held(p, now - 86400, now).items()}
+    assert by == {"GLM capacity fallback": (3.5, False), "holdout": (2.0, True)}, by
+
+
 def _gs_outcome(p, start, passed, reviewed_at, provider="chat", arm=None, ts=None):
     """A decided task whose first auto review was queued at `reviewed_at`."""
     tid = _gs_decided(p, start, passed, provider=provider, arm=arm, ts=ts)

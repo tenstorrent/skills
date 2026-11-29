@@ -131,6 +131,8 @@ OWN_CAUSE_WORDS = ("timed out", "stalled", "exited without", "result.json", "exi
 # escalated: an urgent, user-ordered or fix start, or a lineage's, kept on the core provider (escalation).
 # paced: the endpoint's token quota is short (glmquota.py): this start goes to core, no fault, no cool-down.
 # flash: the route's model id says flash and its refusal rule fails (modelquota.flash_ok): core, no fault.
+# A flash model reachable only through a tier never gets refusals counted, so it stays on the core provider
+# until it is benched (user rule #1924: no silent Flash substitution).
 ESCALATED = "escalated"
 REASONS = ("none", *FAULTS, *RUN_CAUSES, "busy", "busy_wait_expired", "rerun", ESCALATED, "paced", "flash")
 

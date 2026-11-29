@@ -329,7 +329,8 @@ KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True,
            "person:conclusion": True, "holdout": True, "untrusted": True, "pin": True,
            "bounced": True, "device": True, "policy files": False, "lineage misses": False, "rerun after a fallback": False,
            "conclusion floor": False, "verdict wording": False, "retry": False, "urgent": False, "kind off the list": False,
-           "unrecorded": False}
+           "unrecorded": False, "GLM capacity fallback": False}
+CAPACITY = ("quota", "paced", "busy_wait_expired")   # route fallbacks for GLM having no room, not a rule keeping it off
 _WHY = (("policy", "policy files"), ("lineage", "lineage misses"), ("needs opus", "needs_opus bounce"),
         ("needs_opus", "needs_opus bounce"), ("person", "person"), ("untrusted", "untrusted"),
         ("conclusion", "conclusion floor"), ("design", "design or optimization"), ("optim", "design or optimization"),
@@ -367,6 +368,8 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
     arm = note.get("code_arm") if isinstance(note.get("code_arm"), dict) else {}
     ent = note.get(route.KEY) if isinstance(note.get(route.KEY), dict) else {}
     why = str(arm.get("why") or "").lower()
+    if ent.get("fallback") in CAPACITY and "glm" in (arm.get("arm"), (p.db.kv(f"{ARM_KV}{task['id']}") or {}).get("arm")):
+        return "GLM capacity fallback"   # picked for GLM ("coin at holdout 0.1" names the coin, not the holdout arm)
     if not why and ent.get("fallback"):
         why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback"}.get(
             str(ent["fallback"]), "")
