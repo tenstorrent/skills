@@ -921,13 +921,13 @@ def test_queue_wait_skips_a_push_whose_own_run_holds_the_push_lock(env):
 
 def _qw_landing(p, now, status, ends, monkeypatch):
     """An urgent task gated by `landed:#<producer>` that has waited 20 min, and its producer in `status` whose
-    estimated finish is `ends` seconds from now (the estimate is pinned: it is not what these tests cover)."""
+    estimated finish is `ends` seconds from now, or already overrun when negative (the estimate is pinned: it is not
+    what these tests cover; a real one never ends before now, it flags `overrun`)."""
     from ttp import eta, progress
     prod = p.db.add_task("producer", "s", kind="code")
     p.db.x("UPDATE tasks SET status=? WHERE id=?", (status, prod))
-    monkeypatch.setattr(eta, "estimate", lambda db, tid, now=None, **kw: {"end": now_ + ends, "p90_end": now_ + ends}
+    monkeypatch.setattr(eta, "estimate", lambda db, tid, now=None, **kw: {"end": now + max(ends, 0), "p90_end": now + max(ends, 0), "overrun": ends < 0}
                         if ends is not None else {"why": "no estimate"})
-    now_ = now
     tid = p.db.add_task("consumer", "urgent: user asked", kind="code")
     p.db.update_task(tid, labels=json.dumps([f"start_when:landed:#{prod}"]))
     progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 20 * 60)

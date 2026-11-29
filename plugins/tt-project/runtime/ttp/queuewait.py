@@ -55,6 +55,7 @@ HIST_MAX = 300
 MAX_RAISE = 3   # new items per scan, so a long queue never floods the coordinator with wakes
 COVER_X = 3   # a covered wait past this many times the answered one is raised on its own
 FOLD = "fold"   # in event data: {"group", "item", "ctx", "opts"} (coordinator.fold_events)
+URGENT_QUEUES = ("own", "producer")   # an urgent task's own probe, and the producer its landing gate waits on
 NAMES = {"checks": "checks queue", "push": "push queue", "workers": "worker slots", "device": "device queue",
          "lock": "lock", "pool": "outside batch pool", "cpu": "CPU admission",
          "spill": "busy spill hosts", "own": "its own wait", "producer": "its producer"}
@@ -117,7 +118,7 @@ def landing_gate(db, t: dict, now: float) -> str | None:
     """How task `t`'s landing-only start gate (`landed:#<id>`) stands: None when its gate is anything else;
     '' when every producer is on schedule (queued, running or in review within its conservative finish: a
     dependency, nobody to page); else the stopped or overdue producer with its state."""
-    from . import eta
+    from . import deadwait, eta
     ids = eta.landing_waits(t)
     if not ids:
         return None
@@ -125,15 +126,14 @@ def landing_gate(db, t: dict, now: float) -> str | None:
         row = db.one("SELECT status FROM tasks WHERE id=?", (x,))
         if not row:
             return f"producer #{x} is missing"
-        if row["status"] == "done":
+        if row["status"] == "done" and not deadwait.path(db, x, {t["id"]}):
             continue   # deadwait owns a done producer nothing can land
         if row["status"] in ("failed", "cancelled", "blocked"):
             return f"producer #{x} is {row['status']}"
         e = eta.estimate(db, x, now)
-        end = e.get("p90_end") or e.get("end")
-        if not end:
+        if not (e.get("p90_end") or e.get("end")):
             return f"producer #{x} is {row['status']} with no expected finish"
-        if now > float(end):
+        if e.get("overrun"):   # estimates count forward from now: only the overrun flag says a run is late
             return f"producer #{x} is {row['status']} past its expected finish"
     return ""
 
@@ -296,7 +296,7 @@ def _began(p, rec: dict, host: dict) -> bool:
     not after GRACE_S."""
     from . import cli
     db, tid, q, since = p.db, rec["task"], rec.get("queue"), float(rec.get("since") or 0)
-    if q in ("workers", "own", "producer"):
+    if q in ("workers",) + URGENT_QUEUES:
         return bool(db.one("SELECT 1 FROM runs WHERE task=? AND role!='coordinator' AND started>=?", (tid, since)))
     if q == "checks":
         held = list(host["held"]) if "held" in host else [
@@ -489,7 +489,7 @@ def _parts(w: dict, now: float, note: str = "") -> tuple[str, str, str]:
     run, que = list(w.get("running") or []), list(w.get("queued") or [])
     some = lambda xs: "; ".join(xs[:4]) + ("; ..." if len(xs) > 4 else "") or "none seen"   # noqa: E731
     name = f"{NAMES.get(w['queue'], w['queue'])}{' ' + w['res'] if w.get('res') else ''}"
-    if w["queue"] in ("own", "producer"):
+    if w["queue"] in URGENT_QUEUES:
         return name, f"{key(w)}: urgent #{w['task']} has waited {(now - w['since']) / 60:.0f} min", (
             f"Its probe last said: {w.get('says') or 'nothing yet'}. Its resources: {w.get('res') or 'none'}"
             + (f" ({w['held']})" if w.get("held") else "") + "." + (f" {note}" if note else ""))
@@ -567,10 +567,10 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             if parked := rec.pop("parked", None):   # back within the grace: its unread item is queued again
                 db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
             w = {**w, "since": rec["since"]}
-        if w["queue"] in ("own", "producer"):   # urgent: after URGENT_OWN_S, at once on a resource a user pause holds
+        if w["queue"] in URGENT_QUEUES:   # urgent: after URGENT_OWN_S, at once on a resource a user pause holds
             held = [r for r in w["res"].split(",") if (paused.get(r) or {}).get("by") == "user"]
             w["held"] = f"held by a user pause: {', '.join(held)}" if held else ""
-        if now - w["since"] >= (thr if w["queue"] not in ("own", "producer") else 0 if w["held"] else min(thr, URGENT_OWN_S)):
+        if now - w["since"] >= (thr if w["queue"] not in URGENT_QUEUES else 0 if w["held"] else min(thr, URGENT_OWN_S)):
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
     raised, spill = [], None
@@ -580,7 +580,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
                                      "opened": int(now), "seen": now, "acted": None,
                                      **({"dir": w["dir"]} if w.get("dir") else {})})
-        if w["queue"] in ("own", "producer"):
+        if w["queue"] in URGENT_QUEUES:
             rec["probe"] = w.get("probe") or ""   # its current probe: the blocked-time ledger's rule for it
             if unstarted.OUTSIDE.search(rec["probe"]):
                 _settle(db, ep)
