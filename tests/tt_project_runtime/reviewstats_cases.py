@@ -31,7 +31,8 @@ def test_review_stats_bucket_reviews_by_non_test_lines_too(env):
     row = p.db.one("SELECT * FROM review_stats WHERE task=?", (rev["id"],))
     assert (row["lines"], row["code_lines"]) == (310, 40), row
     p.db.x("UPDATE review_stats SET code_lines=NULL WHERE task=?", (rev["id"],))   # a row from before the field
-    _, _, _, (rev2,) = _finish_code(env, p, "big", {"big.py": 230})
+    _, _, _, (rev2,) = _finish_code(env, p, "big", {"big.py": 230},
+                                    result={"status": "done", "summary": "big works", "no_split": "one unit"})
     _fail_review(env, p, rev2["id"], status="done", summary="fine")
     s = reviewstats.summary(p.db, 0)
     assert {k: (g["n"], g["failed"]) for k, g in s["by_size"].items()} == {">200": (2, 1)}, s

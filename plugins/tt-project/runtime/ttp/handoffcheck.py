@@ -183,11 +183,10 @@ def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | Non
     is a stacked part (its spec says so, or it depends on a code task) or says why on its own line
     (ponytail.WHY in the spec or summary, or `no_split` in the hand-off): large changes fail review more often,
     so the first self-contained part goes now and the rest as a `continue:` follow-up."""
-    from . import ponytail
+    from . import ponytail, prsize, splitgate
     cap = int((p.config().get("review") or {}).get("stack_lines") or 0)
-    added = sum(1 for path, _ in _added(diff_text)
-                if not TEST_FILE.search(path) and not path.startswith(".changeset/"))
-    if not cap or added <= cap or handoff.get("no_split") or STACKED.search(task.get("spec") or ""):
+    added = sum(1 for path, _ in _added(diff_text) if prsize.file_bucket(path) == "code")
+    if not cap or added <= cap or splitgate.reason(handoff) or STACKED.search(task.get("spec") or ""):
         return None
     if ponytail.WHY.search(task.get("spec") or "") or ponytail.WHY.search(str(handoff.get("summary") or "")):
         return None

@@ -31296,7 +31296,8 @@ def test_the_daemon_queues_the_review_of_a_finished_code_task(env):
     # Big or risky diffs get a standard review; push delivery and the project's notes go in its spec.
     p.set_config("delivery.push_branch", "work")
     p.set_config("review.auto_notes", "After the push, upgrade the staging copy.")
-    _, _, _, (big,) = _finish_code(env, p, "big change", {"app.py": 200})
+    _, _, _, (big,) = _finish_code(env, p, "big change", {"app.py": 200},
+                                   result={"status": "done", "summary": "big change works", "no_split": "one unit"})
     assert big["tier"] == "standard" and "ttp push" in big["spec"] and "work" in big["spec"]
     assert big["spec"].rstrip().endswith("the pushed commit.") and "upgrade the staging copy" in big["spec"]
     p.set_config("review.risky_paths", ["state/*"])
