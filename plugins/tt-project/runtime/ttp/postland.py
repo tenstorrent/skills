@@ -122,7 +122,7 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
             db.set_kv(KEY, {**st, "job": again, "busy": busy})
             return f"post-landing checks on {job['sha'][:10]}: busy, retried"
         if busy:
-            got = {"outcome": "unattributed", "why": f"the test lock stayed busy for {busy} passes"}
+            got = {"outcome": "unattributed", "why": f"the test lock or every spill host stayed busy for {busy} passes"}
         db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
@@ -352,7 +352,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
     push.check_cfg = p.config()
 
     def run(at: str, cmd, sel: list[str] | None = None) -> tuple[int | None, str]:
-        """One run, again after gatejudge's bounded backoff while the test lock is busy (it ran nothing)."""
+        """One run, again after gatejudge's bounded backoff while the test lock is busy or no spill host could run it (it ran nothing)."""
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
         if got[0] == gatejudge.BUSY:
             raise Busy(f"`{cmd}` at {at[:10]}")
@@ -367,7 +367,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
             claim, sent = (None, cmd) if sel else _spill(p, cmd, at, say)
             try:
                 ran, rc = push._run_or_here(sent, tree.path, {**env, "PWD": str(tree.path), **sel_env}, say, got,
-                                            checkcap.Slot)
+                                            None)   # a failed spill is retried, never run here as one process
                 run.hosts.append(push.remote_host(ran) or "this host")
             finally:
                 if claim is not None:
@@ -380,7 +380,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
     try:
         return _drive(p, job, checks, run)
     except Busy as ex:
-        return {"outcome": "busy", "why": f"the test lock stayed busy: {ex}"}
+        return {"outcome": "busy", "why": f"the test lock or every spill host stayed busy: {ex}"}
     finally:
         push.check_limit_s, push.check_queue_s, push.pool_wait_s, push.check_cfg = held
 
@@ -417,7 +417,7 @@ def _spill(p: Project, cmd, sha: str, say) -> tuple:
 
 
 class Busy(Exception):
-    """A run the test lock admitted nowhere after its backoff: nothing ran, nothing is known."""
+    """A run the test lock or the spill hosts admitted nowhere after its backoff: nothing ran, nothing is known."""
 
 
 class Undecided(Exception):

@@ -1187,12 +1187,13 @@ _LANDING_FIRST: contextvars.ContextVar[bool] = contextvars.ContextVar("ttp_landi
 
 
 def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict,
-                 here: Callable[[], Any]) -> tuple[Any, int]:
+                 here: Callable[[], Any] | None) -> tuple[Any, int]:
     """_run_one, and a check spill_slot sent to a spill host that could not run it (BUSY: ssh, the host or
     its pool, never the change) once more here, in the slot `here()` takes: (the check that ran last, its
     exit code). A spill host's fault never holds the push. One whose spill wrapper declined the run (a busy
     host, _run_one's wrap_busy) goes to the next spill host with room first, and comes here only when none
-    can take it, ahead of the project's other full checks (_LANDING_FIRST)."""
+    can take it, ahead of the project's other full checks (_LANDING_FIRST). With no `here` it never runs
+    here (a suite sized for a spill host would run as one slow process on this one): (the check, BUSY)."""
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
@@ -1212,8 +1213,11 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         if rc != BUSY:
             return nxt, rc
         cmd = nxt
-    say(f"no spill host could take {was} (busy: {', '.join(busy)}): running it here" if getattr(cmd, "wrap_busy", "")
-        else f"spill host {remote_host(cmd)} could not run {was}: running it here")
+    where_to = "running it here" if here else "not running it here"
+    say(f"no spill host could take {was} (busy: {', '.join(busy)}): {where_to}" if getattr(cmd, "wrap_busy", "")
+        else f"spill host {remote_host(cmd)} could not run {was}: {where_to}")
+    if here is None:
+        return cmd, BUSY
     seen.clear()
     token = _LANDING_FIRST.set(True)   # a landing check sent back here never queues behind other full checks
     try:

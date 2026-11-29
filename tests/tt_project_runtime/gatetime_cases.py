@@ -690,6 +690,34 @@ def test_post_land_first_full_run_spills_and_its_reruns_bisect_and_revert_run_he
     assert got[0] is None and str(got[1]) == "true" and "the checks run here" in said[0]
 
 
+def test_post_land_run_a_spill_host_could_not_run_is_retried_never_run_here_as_one_process(env, tmp_path, monkeypatch):
+    """A post-landing check sent to a spill host that could not run it (an ssh fault: BUSY) never falls back to
+    a local run (the suite is sized for the spill host's workers): it is retried like a busy run, ends
+    unattributed with the reason after its passes, and reverts nothing."""
+    from ttp import checkspill, postland, push
+    local, closed = tmp_path / "local", []
+
+    class Claim:
+        host = "check-host-a"
+
+        def close(self):
+            closed.append(1)
+
+    def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
+        c = push.check_list(["exit 75"])[0]   # the spill host's own fault, as an ssh drop reports it
+        c.spilled, c.was = True, cmds[0]
+        return Claim(), [c]
+
+    monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}\"")
+    p.set_config("checks.judge_busy_wait_s", 0.05)
+    results = [postland.tend(p, p.config()) for _ in range(postland.BUSY_PASSES + 1)]
+    assert results[-1] == "unattributed", results
+    assert not local.exists(), "the check ran here as one process"
+    assert closed and "every spill host stayed busy" in p.db.kv(postland.KEY)["last"]["why"]
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+
+
 def test_push_checks_running_only_a_marked_subset_with_no_post_land_checks_raise_one_observation_a_day(env):
     """Push checks that run a pytest `-m`/`-k` subset while delivery.post_land_checks is empty leave the rest of
     the suite unrun: one model-free observation a day names the fix (the full suite as post_land_checks, as an
