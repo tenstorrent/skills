@@ -438,6 +438,26 @@ def test_a_failed_cleanup_of_the_review_tree_keeps_the_passed_verdict_and_its_ap
     assert tree.exists() and not s.p.db.q("SELECT id FROM events WHERE kind='task_failed'")
 
 
+def test_the_review_tree_is_removed_after_the_finish_transaction_commits(env, monkeypatch):
+    from ttp import worktree
+    s = _inline(env, monkeypatch)
+    (s.p.worktrees / f"t{s.code}-review").mkdir(parents=True)
+    dropped = []
+    monkeypatch.setattr(worktree, "remove_path", lambda *a, **k: dropped.append(a))
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage
+    d = Daemon(s.p.base)
+    run_dir = env["tmp"] / "after-commit-run"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps(_REVIEW_PASS(s)))
+    d.p.db.update_task(s.code, status="running")
+    with d.p.db.tx():
+        d._finish_worker({"task": s.code, "id": 9, "role": "reviewer", "note": "{}"},
+                         RunUsage(cost_usd=0.5, session_id="reviewer"), "ok", run_dir)
+        assert dropped == [], "a slow removal never runs inside the transaction"
+    assert len(dropped) == 1
+
+
 def test_an_inline_pass_is_refused_from_the_authors_own_session_or_a_moved_branch(env, monkeypatch):
     from ttp import carry
     s = _inline(env, monkeypatch)

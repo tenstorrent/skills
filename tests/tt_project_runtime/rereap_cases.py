@@ -134,3 +134,16 @@ def test_an_abandoned_reap_names_the_status_and_head_its_result_says(env, tmp_pa
     d._abandon_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)))
     text = json.dumps([dict(e) for e in p.db.q("SELECT * FROM events WHERE kind='task_failed' AND task=?", (tid,))])
     assert "its result says done at head ca7e92bec6a8" in text
+
+
+def test_an_abandoned_reap_survives_a_result_of_an_unexpected_shape(env, tmp_path):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    tid = p.db.add_task("job", "s", kind="work", tier="light", origin="user")
+    p.db.update_task(tid, status="running")
+    (tmp_path / "result.json").write_text(json.dumps({"status": "done", "push": {"head": "abc"}, "metrics": "x"}))
+    rid = p.db.x("INSERT INTO runs(task,role,provider,started,status,dir,boot_id) VALUES(?,?,?,?,?,?,?)",
+                 (tid, "worker", "fake", time.time(), "running", str(tmp_path), d.boot))
+    d._abandon_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)))
+    assert p.db.one("SELECT status FROM runs WHERE id=?", (rid,))["status"] == "failed" and p.db.task(tid)["status"] == "failed"

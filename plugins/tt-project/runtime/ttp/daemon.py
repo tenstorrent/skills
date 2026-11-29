@@ -5446,8 +5446,9 @@ class Daemon:
         res = _read_result(self._run_dir(r) / RESULT_FILE)
         if not res or not res.get("status"):
             return ""
-        push = res.get("push")
-        head = (res.get("metrics") or {}).get("reviewed_head") or (push[0].get("head") if push and isinstance(push[0], dict) else "")
+        push, metrics = res.get("push"), res.get("metrics")
+        first = push[0] if isinstance(push, list) and push and isinstance(push[0], dict) else {}
+        head = (metrics.get("reviewed_head") if isinstance(metrics, dict) else "") or first.get("head") or ""
         return f"; its result says {res['status']}" + (f" at head {str(head)[:12]}" if head else "") + f" ({RESULT_FILE} in its run dir)"
 
     def _abandon_run(self, r: dict, why: str = "") -> None:
@@ -8064,7 +8065,9 @@ class Daemon:
         if not task:
             return
         if r.get("role") == carry.ROLE and task["kind"] == "code":
-            carry.drop_tree(self.p, task)   # an inline review's own worktree ends with its run
+            # An inline review's own worktree ends with its run, once this transaction has committed: the removal
+            # is slow on a loaded host and neither holds the write lock nor spends the transaction's git budget.
+            db.after_commit(lambda: carry.drop_tree(self.p, task))
         landed.reconcile_pushes(self.p, task["id"])
         relay_worker_notifies(self.p, task, run_dir, handoff)
         relay_glm_drafts(self.p, task, run_dir)
