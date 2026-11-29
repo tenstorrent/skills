@@ -577,8 +577,8 @@ def test_glm_work_keeps_filing_a_push_request_or_moving_a_release_tag_on_core(en
 
 
 def test_glm_work_a_follows_continuation_of_device_work_and_a_branch_push_keep_core(env):
-    """A `follows:<id>` continuation of a device task starts on core though its own spec names no device (replayed
-    tasks 6987, 7056), up a chain of follow-ups; a goal that pushes a branch to an owner/repo or lands by a
+    """A `follows:<id>` continuation of a device task starts on core though its own spec names no device, up a
+    chain of follow-ups; a goal that pushes a branch to an owner/repo or lands by a
     fast-forward push is a publish; a review run (carry's review_view) stays on Opus."""
     from ttp import carry, glmwork
     p = make(env)

@@ -1301,7 +1301,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
         # only a script's text names them (`cat > f.py <<'EOF'` then `python3 -I f.py`): say why it is not judged
-        line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], hook._split(cmd)[0]))
+        line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], words))
         why = "" if TAMPER.search(line) or GUARD_FILE.search(line) else _no_judge(line, e)
         return f"{GUARD_WHY}: {why}" if why else GUARD_WHY
     if STATE_DB.search(named):
