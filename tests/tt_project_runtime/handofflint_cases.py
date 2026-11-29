@@ -182,3 +182,20 @@ def test_the_result_reader_merges_follow_ups_spellings_into_followups(tmp_path):
     assert got["followups"] == [fix, other] and "follow_ups" not in got and "follow-ups" not in got
     path.write_text(json.dumps({"status": "done", "followups": [other], "follow_ups": [fix, other]}))
     assert dmod._read_result(path)["followups"] == [other, fix]
+
+
+def test_a_follow_up_written_as_a_bare_string_is_read_as_a_spec(tmp_path):
+    from ttp import daemon as dmod
+    spec = "Fix the size gate on branch ttp/t1-x\npr_branch: ttp/t1-x\nmore detail"
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"status": "failed", "followups": [spec, "  ", {"title": "kept", "spec": "s"}]}))
+    assert dmod._read_result(path)["followups"] == [
+        {"title": "Fix the size gate on branch ttp/t1-x", "spec": spec}, "  ", {"title": "kept", "spec": "s"}]
+
+
+def test_a_failed_review_whose_fix_follow_up_is_a_bare_string_still_gets_the_daemon_fix(env):
+    p = make(env)
+    _, _, _, (rev,) = _finish_code(env, p, "feature", {"app.py": 40})
+    _fail_review(env, p, rev["id"], ["Fix the missing test: test_x must fail without the change"])
+    (fix,) = p.db.q("SELECT * FROM tasks WHERE kind='code' AND origin='daemon'")
+    assert "test_x must fail" in fix["spec"]

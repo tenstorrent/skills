@@ -24334,7 +24334,8 @@ FOLLOWUP_ALIASES = ("follow_ups", "follow-ups")   # spellings a hand-off may use
 
 def _read_result(path: Path) -> dict | None:
     """A run's JSON file as a dict, or None; a hand-off's `follow_ups` or `follow-ups` list is merged into
-    `followups` (no duplicates), so a fix written under another spelling is not lost."""
+    `followups` (no duplicates), and a follow-up written as a bare string becomes {title, spec}, so a fix
+    written another way is not lost."""
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -24348,6 +24349,9 @@ def _read_result(path: Path) -> dict | None:
             for f in extra:
                 if f not in got:
                     got.append(f)
+    if isinstance(data.get("followups"), list):   # a bare string is a spec: its first line is the title
+        data["followups"] = [{"title": coord.clip(f.strip().splitlines()[0], 120), "spec": f}
+                             if isinstance(f, str) and f.strip() else f for f in data["followups"]]
     return data
 
 
