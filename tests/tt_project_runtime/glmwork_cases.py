@@ -528,7 +528,7 @@ def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_
 
 def test_glm_work_an_ssh_option_with_no_host_after_it_is_no_remote_call(env):
     """ssh options start core only with a host after them: `ssh -F/-o` or `ssh -R fails` named as a topic and
-    `ssh -G` (it prints the config, connecting nowhere) leave the goal on GLM (#10373: 22 of 29 matches were these)."""
+    `ssh -G` (it prints the config, connecting nowhere) leave the goal on GLM."""
     p = make(env)
     for goal in ("Run `ssh -p 22 box06 uptime`.", "Probe it with `ssh -o 'ConnectTimeout 5' -o BatchMode=yes box06 true`.",
                  "Read it with ssh -J jump admin@box-a cat /x."):

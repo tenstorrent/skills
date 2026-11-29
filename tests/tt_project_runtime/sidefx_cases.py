@@ -712,7 +712,9 @@ def test_outside_writes_reads_a_literal_joined_onto_a_value_and_a_relative_path_
 def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_resolves(tmp_path):
     """`touch -d '1 hour ago' f` wrote no file named `1 hour ago` (-d, -t, --date; -r reads its file; truncate -s,
     mkdir -m too), and `W=/t/w; mkdir -p "$W/bin"` writes /t/w/bin; a variable a subshell, a branch, a loop, a
-    sourced file, an append or a second assignment may change stays unresolved."""
+    sourced file, an append or a second assignment may change stays unresolved. `mkdir --context` takes its value
+    only as `--context=CTX`, so its next word is a target; after the `--` marker every word is an operand, even
+    one that looks like an option."""
     from ttp import sidefx
     wt = str(tmp_path / "wt")
 
@@ -723,6 +725,9 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_reso
     assert got("cd /q; touch -r /etc/x f") == {"/etc/x": "read", "/q/f": "write"}
     assert got("cd /q; touch -dmidnight /etc/zz; touch -dlast /etc/zy") == {"/etc/zz": "write", "/etc/zy": "write"}
     assert got("cd /q; truncate -s 0 f; mkdir -m 700 d") == {"/q/f": "write", "/q/d": "write"}
+    assert got("cd /q; mkdir --context /t/d") == {"/t/d": "write"}
+    assert got("cd /q; touch -- -d /t/f") == {"/q/-d": "write", "/t/f": "write"}
+    assert got("cd /q; truncate -- -s /t/f") == {"/q/-s": "write", "/t/f": "write"}
     assert got('cd /q; W="/t/w"; mkdir -p "$W/bin"') == {"/t/w/bin": "write"}
     for cmd in ('cd /q; (W=/t/w); mkdir "$W/b"', 'cd /q; false && W=/t/w; mkdir "$W/b"', 'cd /q; . ./s.sh; W=/t/w; mkdir "$W/b"',
                 'cd /q; W=/t/w; W+=x; mkdir "$W/b"', 'cd /q; W=/t/w; W=/u; mkdir "$W/b"', 'cd /q; W=$(pwd); mkdir "$W/b"',

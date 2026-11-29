@@ -3473,7 +3473,7 @@ def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypat
 
 
 def test_glm_guard_a_heredoc_python_naming_the_guards_files_is_refused_without_the_judge_and_says_why(monkeypatch, tmp_path):
-    """A quoted heredoc python body that removes glm_guard.on passed with no run-time judge (#10363's leftover); it
+    """A quoted heredoc python body that removes glm_guard.on passed with no run-time judge; it
     is refused then, and under -I, with the reason naming the missing judge; with the judge on a
     plain python is judged as it runs. A script file named only by its text says why it is read up front."""
     from ttp import glmguard

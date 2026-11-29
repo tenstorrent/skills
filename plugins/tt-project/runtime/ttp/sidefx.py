@@ -507,7 +507,7 @@ OUTPUT_OPTS = {"-o", "--output", "--output-file", "--output-document", "--out"}
 # a writing verb's options that take a value (short letters, long names): the value is no target
 # (`touch -d '1 hour ago' f`); a -r/--reference file is read
 WRITER_VALUE_OPTS = {"touch": ("dtr", {"--date", "--reference"}), "truncate": ("sr", {"--size", "--reference"}),
-                     "mkdir": ("m", {"--mode", "--context"}), "shred": ("ns", {"--iterations", "--size",
+                     "mkdir": ("m", {"--mode"}), "shred": ("ns", {"--iterations", "--size",
                                                                                "--random-source"})}
 NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp"}   # their -o: a format or an option
 CODE_WRITE_RE = re.compile(r"""open\([^)]*['"][wax]|\.write(?:_text|_bytes)?\(|unlink|remove\(|rmtree|rename\(|"""
@@ -649,6 +649,7 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
         return {}
     punct = [bool(t) and all(c in "();<>|&\n" for c in t) for t in toks]   # an empty argument ('') is a word
     out: dict[str, tuple[str, str]] = {}
+    operands: set[str] = set()   # the words after a `--`, which no option parsing may touch
     base: str | None = None
     names = _leading_vars(toks, punct)
 
@@ -659,8 +660,8 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
     def put(word: str, cls: str, why: str, target: bool = False) -> None:
         word = sub(word)
         found = _path_words(word)
-        if not found and target and word and not word.startswith("-"):
-            found = [word]   # a relative target, under the last cd
+        if not found and target and word and (not word.startswith("-") or word in operands):
+            found = [word]   # a relative target, under the last cd (an operand may look like an option)
         for w in found:
             p = _expand(w, home, cwd, run_dir, base)
             if p not in out or _use_rank(cls, why) > _use_rank(*out[p]):
@@ -694,9 +695,13 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
                             out[p] = (cls, f"{why} (inner command of {name} {a})")
                     break
             continue
-        k, paths, tdir = 0, [], None
+        k, paths, tdir, operands = 0, [], None, set()
         while k < len(args):
             a = args[k]
+            if a == "--" and name != "dd":   # dd has no options, only assignment operands (of=, if=)
+                operands.update(args[k + 1:])
+                paths.extend(args[k + 1:])   # every word after the marker is an operand
+                break
             flag, _, val = a.partition("=")
             if flag in OUTPUT_OPTS and name not in NO_OUTPUT_OPTS:
                 put(val if val else args[k + 1] if k + 1 < len(args) else "", "write", f"{name} {flag}", True)
