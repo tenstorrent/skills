@@ -152,10 +152,10 @@ def inline_review(daemon, task: dict, summary: str) -> bool | None:
     except Exception as e:
         from . import pushq
         daemon._log_step_error(f"carry inline review of #{task['id']} (its Review task is queued instead)", e)
+        advance(daemon.p.db, task, PLAIN)   # enabled() is off in this phase: _auto_review now queues the ordinary review
         pushq._event(daemon.p.db, task, "carry_fallback",
                      f"#{task['id']} {task['title']}: its inline review errored ({e}); it goes to the standard review",
                      queued=False, severity="low")
-        advance(daemon.p.db, task, PLAIN)   # enabled() is off in this phase: _auto_review now queues the ordinary review
         return None
 
 
