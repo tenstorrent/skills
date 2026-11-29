@@ -74,6 +74,9 @@ SUBST_DOLLAR = re.compile(r"(?<!\\)(?:\\\\)*\$\(")   # `$(` after an even run of
 PROSE = re.compile(r"[A-Z][a-z]+(?:,?\s+[a-z][a-z'-]*){2,}[.:]?$")   # "Check the holder first." is no command
 IPMI_POWER = re.compile(r"(?:chassis\s+)?power\s+(?!status\b)\S+|raw\b|mc\s+reset\b|chassis\s+bootdev\b")
 RISKY = re.compile(r"(?i)\b(?:reboot|shutdown|poweroff|tt-flash|tt-topology|glx_reset|reset|power[ _-]?cycle|firmware|flash)\b")
+# A `ttp audit why` with nothing after it (a planner's way to show the call's form) only prints usage: parse_why reads
+# it as `--help`, which does so with exit 0, so it neither fails the plan nor stops the step's chain
+BARE_WHY = re.compile(r"\bttp audit why(?=\s*(?:;|&&|\|\||\||\)|$))")
 PLAN_RULES = (
     "Before any step that changes a device, a box or a machine, the plan checks, read-only: who holds it now "
     "(the node, the box, the project's lock or the broker's job list) and stops if someone else does; the "
@@ -89,7 +92,10 @@ SOURCE_RULES = (
     "<placeholders>; give each step's source, the run id or script path you copied it from. Never put a push, "
     "publish or git step in a device plan, never `git push`: the task's own delivery publishes a change. If a needed check or "
     "submit command has no source, write the step with source \"unsourced: <why>\"; such a plan goes back to you "
-    "once and, still unsourced, never reaches the run.")
+    "once and, still unsourced, never reaches the run. Bookkeeping needs no source: `ttp audit why \"<why>\" "
+    "--serves task<id> --undo \"<how>\"` (or `--serves o<n>` or `msg<n>`) and a plain `ttp note \"<text>\"`; a "
+    "note for another project or a person is never a step: name its text and who it is for in the hand-off, and "
+    "the coordinator sends it.")
 DEVICE_PLAN = (
     "Write the plan for the device task below: your reasoning first, as short prose. " + PLAN_RULES + " End with "
     "one fenced ```json block, nothing after it: "
@@ -458,7 +464,8 @@ def parse_why(text: str) -> tuple[list[dict], str]:
         return [], 'its JSON block has no "steps" list'
     out = []
     for i, r in enumerate(rows, 1):
-        c = " ".join(str(r.get("command") or "").split()) if isinstance(r, dict) else ""
+        c = BARE_WHY.sub("ttp audit why --help", " ".join(str(r.get("command") or "").split())) \
+            if isinstance(r, dict) else ""
         if c and not PROSE.fullmatch(c):
             out.append({"n": i, "host": str(r.get("host") or "local"), "command": c,
                         "check": r.get("check") is True, "source": str(r.get("source") or "")[:300]})
@@ -987,14 +994,21 @@ def unsourced(steps: list[dict], srcs: list[dict], task: str = "", root=None) ->
 
 def plan_why(run_dir, text: str, cwd: str = "", s: dict | None = None) -> str:
     """Why the plan `text` fails its checks ("" when it passes): its block, then each step's static checks
-    (`_static`), then its sources (`source_why`). The planner gets this once to fix (glmassist.ask); store hands
-    back a plan that still fails."""
+    (`_static`), then its sources (`source_why`). A step's note to another project or a person passes, its other
+    commands still checked: the run's guard redirects it to the hand-off (glmguard.RULES `note_out`). The planner
+    gets this once to fix (glmassist.ask); store hands back a plan that still fails."""
+    from . import glmguard
     s = s if s is not None else settings(_cfg())
     steps, why = parse_why(text)
     for st in steps:
         if why:
             break
         why = _static(st["command"], s, cwd, str(run_dir)) or ""
+        if why and glmguard.classify(why, str(run_dir))[0] == "note_out":
+            # the run's guard turns the note into a hand-off line and the run goes on (glmguard.RULES); the rest
+            # of the step is still checked
+            rest = "; ".join(shlex.join(w) for w in _segs(st["command"]) or [] if w[:2] != ["ttp", "note"])
+            why = rest and _static(rest, s, cwd, str(run_dir)) or ""
         why = f"step {st['n']}: {why}" if why else ""
     return why or source_why(run_dir, text, s)
 

@@ -559,6 +559,23 @@ def test_glm_work_keeps_a_publish_to_an_outside_branch_on_core_from_the_goal_onl
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_keeps_merging_landing_or_promoting_a_branch_on_core(env):
+    """cells: merge-route
+    Work that merges, lands or promotes a branch (onto main, a release or rollout branch, or a canary's promote)
+    starts on core: the GLM guard refuses the publish, so the run would always bounce. A title `<branch> onto main:`
+    counts. A negated one, a spec about merge code and a land on the push branch with `ttp push` do not."""
+    p = make(env)
+    assert _gw9846_kc(p, "Make the merge commit, watch the canary.", kind="work",
+                      title="rollout-3 onto main: merge commit with main's tree, canary watch, promote").startswith(
+        "publish")
+    for goal in ("Merge the fix branch into main once its checks pass.", "Promote rollout-3-canary to rollout-3.",
+                 "Watch the canary for an hour, then promote it."):
+        assert _gw9846_kc(p, goal, kind="work").startswith("publish"), goal
+    for goal in ("Fix the merge commit parser.", "Fix it; never merge it into main.",
+                 "Fix how the canary promotes builds.", "Land it on the push branch with `ttp push`."):
+        assert _gw9846_kc(p, goal) == "", goal
+
+
 def test_glm_work_keeps_filing_a_push_request_or_moving_a_release_tag_on_core(env):
     """Filing a branch as a push request (a push into a shared mirror) or moving a release or channel tag keeps core:
     the guard refuses the push, so a GLM run bounces. A negated one, or a spec about push-request or tag code, does

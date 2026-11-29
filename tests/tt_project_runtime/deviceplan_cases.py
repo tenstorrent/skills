@@ -908,7 +908,7 @@ def test_replayed_bare_bookkeeping_plan_step_is_not_offered_to_copy_and_the_full
     reads = "; ttp said power cycle backstop; ttp memory proj --search backstop; grep -n backstop /srv/notes | head -40"
     one = lambda c: [{"n": 2, "command": c, "check": False, "source": "run 98"}]
     srcs = deviceplan.copy_sources(cur, {})
-    assert "say why" in deviceplan.unsourced(one("ttp audit why" + reads), srcs), "a bare call still goes back"
+    assert "say why" in deviceplan.unsourced(one("ttp audit why" + reads), srcs), "never offered: unsourced refuses it"
     assert not deviceplan.unsourced(one(full.replace("98", "103") + reads), srcs)
     ws = str(tmp_path)
     plan = _src_plan((_SRC_HEALTH, "run 101"), (full.replace("98", "103") + reads, "run 98"))
@@ -937,8 +937,8 @@ def test_replayed_gate_cut_off_by_the_tool_time_limit_runs_once_more_and_a_faile
         (run / "glm_guard.json").unlink(missing_ok=True)
         assert "a gate failed" in post(c, err), (c, err)
     (run / "glm_guard.json").unlink()
-    assert "timed out" in post("broker status box-a", cut) and not (run / "glm_guard.json").exists(), \
-        "another gate cut off ends the run as a wait (test_a_gate_that_could_not_reach_its_host_waits_...)"
+    assert "a gate failed (exit 143)" in post("broker status box-a", cut) and (run / "glm_guard.json").exists(), \
+        "another gate cut off goes back to Opus (test_a_gate_that_ran_on_its_host_and_timed_out_...)"
     assert "longer tool timeout; cut off again, it hands back" in deviceplan.glm_lines()
 
 
@@ -957,7 +957,7 @@ def test_a_gate_that_could_not_reach_its_host_waits_and_is_no_bounce_and_one_tha
     gate = "ttp lock --shared box-a-readonly -- ssh box-a '/srv/app/idle-check; echo rc=$?'"
     unreached = ("Exit code 255\nssh: Could not resolve hostname box-a: Temporary failure in name resolution",
                  "Exit code 255\nkex_exchange_identification: read: Connection reset by peer",
-                 "Exit code 124\n")
+                 "Exit code 124\nssh: connect to host box-a port 22: Connection timed out")
     cfg = {"route": {"glm_work": {"bounce": True}}}
     for err in unreached:
         for f in ("result.json", glmguard.RETRY):
@@ -979,6 +979,57 @@ def test_a_gate_that_could_not_reach_its_host_waits_and_is_no_bounce_and_one_tha
         (run / glmguard.HIT).unlink()
     import inspect
     assert "glmguard.hit_reason(run_dir, glmguard.RETRY)" in inspect.getsource(runner), "the runner stops the agent"
+
+
+def test_a_gate_whose_host_alias_does_not_resolve_hands_back_as_a_broken_route_and_a_dropped_connection_waits(
+        tmp_path, monkeypatch):
+    """cells: ssh-unresolved
+    Replay: the gate's own reach check matched any line starting `ssh: ` or `Connection refused`, so an alias
+    the resolver says does not exist waited and retried forever, and a remote command that ran and printed
+    `Connection refused` read as a host that never answered. After: the gate reads ssh's errors as the host
+    probes do (netwait.ssh_failed): a dropped connection from a reachable host still waits, an alias that
+    does not resolve hands back naming the broken route, and a command that ran hands back."""
+    from ttp import glmguard, hook
+    run, _ = _dp_run(tmp_path)
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    post = lambda c, err: hook._gate_stop({"tool_name": "Bash", "tool_input": {"command": c}, "error": err}, str(run))
+    gate = "ttp lock --shared box-a-readonly -- ssh box-a '/srv/app/idle-check; echo rc=$?'"
+    dropped = "Exit code 255\nkex_exchange_identification: read: Connection reset by peer\n" \
+              "Connection reset by 192.0.2.7 port 22"
+    said = post(gate, dropped)
+    assert "waits 15 min, then runs again" in said and json.loads((run / "result.json").read_text())["status"] == "waiting"
+    (run / glmguard.RETRY).unlink()
+    (run / "result.json").unlink()
+    gone = "Exit code 255\nssh: Could not resolve hostname box-a: Name or service not known"
+    said = post(gate, gone)
+    assert "`box-a` does not resolve, a broken route" in said and "the task goes back to Opus" in said, said
+    assert not (run / glmguard.RETRY).exists() and glmguard.hit_reason(run)
+    (run / glmguard.HIT).unlink()
+    ran = "Exit code 255\ncurl: (7) Failed to connect\nConnection refused"
+    assert "a gate failed (exit 255)" in post(gate, ran) and not (run / glmguard.RETRY).exists()
+
+
+def test_a_gate_that_ran_on_its_host_and_timed_out_goes_back_to_opus_and_one_that_never_connected_waits(
+        tmp_path, monkeypatch):
+    """cells: gate-timeout
+    Replay: a device check that ran on its box and hung past its time limit (exit 124, or the tool's cut-off) ended
+    the run as a 15-minute wait, so a hung box was retried on the chat model instead of going to Opus, who checks
+    risky device steps. After: only a gate whose ssh never reached its host waits; one that ran and timed out
+    hands back."""
+    from ttp import glmguard, hook
+    run, _ = _dp_run(tmp_path)
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    post = lambda c, err: hook._gate_stop({"tool_name": "Bash", "tool_input": {"command": c}, "error": err}, str(run))
+    gate = "ttp lock --shared box-a-readonly -- ssh box-a '/srv/app/idle-check; echo rc=$?'"
+    for err in ("Exit code 124\n", "Exit code 143\nCommand timed out after 2m 0s",
+                "Exit code 124\nidle-check: waiting for the device"):
+        said = post(gate, err)
+        assert "a gate failed" in said and "the task goes back to Opus" in said, (err, said)
+        assert not (run / glmguard.RETRY).exists() and glmguard.hit_reason(run)
+        (run / glmguard.HIT).unlink()
+    said = post(gate, "Exit code 124\nssh: connect to host box-a port 22: Connection timed out")
+    assert "could not reach its host" in said and "waits 15 min" in said, said
+    assert (run / glmguard.RETRY).exists() and not glmguard.hit_reason(run)
 
 
 def test_a_gate_cut_off_that_cannot_record_its_retry_stops_the_run_at_once(tmp_path, monkeypatch):
@@ -1391,9 +1442,10 @@ def test_the_replayed_device_plan_bounces_by_cause_pass_or_stay_as_designed(tmp_
     """cells: replay-24
     Replay, read-only, of one project's GLM device runs through the plan checks and the guard. Before: about half
     went back to Opus, the largest causes the run's own machine-ledger rows, a publish step read as harmful and a
-    re-plan whose JSON broke. After: a plan whose only fault was its own bookkeeping stores; what stays refused is
-    real device risk or policy: a note to another project, an unsourced install on a shared host and a script the
-    project never ran. Each of those goes back to the planner once, at plan time."""
+    re-plan whose JSON broke. After: a plan whose only fault was its own bookkeeping stores, and a note to another
+    project passes the plan (the run's guard turns it into a hand-off line); what stays refused is real device
+    risk: an unsourced install on a shared host and a script the project never ran. Each of those goes back to the
+    planner once, at plan time."""
     from ttp import deviceplan
     cur, script = _src_project(tmp_path)
     monkeypatch.setenv("TTP_TASK", "41")
@@ -1403,8 +1455,52 @@ def test_the_replayed_device_plan_bounces_by_cause_pass_or_stay_as_designed(tmp_
     own = _src_plan((_SRC_HEALTH, "run 101"), (rec, "task"), ('ttp note "health ok on box1"', "task"),
                     ("ttp machines change close 12 --why 'fan curve back'", "task"))
     assert deviceplan.plan_why(cur, own, str(tmp_path), s) == ""
-    for step, why in (('ttp note --to other "box1 is free"', "is not allowed"),
-                      ("sudo pip install some-tool", "matches no listed command"),
+    note = _src_plan((_SRC_HEALTH, "run 101"), ('ttp note --to other "box1 is free"', "task"))
+    assert deviceplan.plan_why(cur, note, str(tmp_path), s) == ""
+    order = 'ttp machines change add box1 "fan up" --undo "fanctl reset" --expires 2h --user-msg 5'
+    mixed = _src_plan((_SRC_HEALTH, "run 101"), (f'ttp note --to other "box1 is free" && {order}', "task"))
+    got = deviceplan.plan_why(cur, mixed, str(tmp_path), s)
+    assert got.startswith("step 2") and "machine" in got, ("the rest of the step is checked", got)
+    for step, why in (("sudo pip install some-tool", "matches no listed command"),
                       (f"{script}2 box1", "matches no listed command")):
         got = deviceplan.plan_why(cur, _src_plan((_SRC_HEALTH, "run 101"), (step, "task")), str(tmp_path), s)
         assert got.startswith("step 2") and why in got, (step, got)
+
+
+def test_a_device_plan_step_with_a_short_task_ref_or_a_bare_audit_why_passes_and_a_vague_ref_goes_back(tmp_path):
+    """cells: audit-why-form
+    `ttp audit why` is bookkeeping: a step naming its task as `--serves t<id>` passes the plan check, and a bare
+    `ttp audit why` among reads is read as its help, which prints and exits 0. A `--serves` naming no obligation,
+    task or message still goes back to the planner."""
+    from ttp import coordfix, deviceplan
+    cur, _ = _src_project(tmp_path)
+    s = deviceplan.settings({})
+    assert coordfix.serves("t3904") == coordfix.serves("task3904")
+    reads = "; ttp said power cycle backstop; ttp memory proj --search backstop"
+    for step in ('ttp audit why "read the backstop rules" --serves t103 --undo "none: read-only"' + reads,
+                 "ttp audit why" + reads, "ttp audit why"):
+        got = deviceplan.plan_why(cur, _src_plan((_SRC_HEALTH, "run 101"), (step, "task")), str(tmp_path), s)
+        assert got == "", (step, got)
+    vague = 'ttp audit why "x" --serves "a read" --undo "none"'
+    got = deviceplan.plan_why(cur, _src_plan((_SRC_HEALTH, "run 101"), (vague, "task")), str(tmp_path), s)
+    assert got.startswith("step 2") and "--serves" in got, got
+
+
+def test_a_glm_runs_note_to_another_project_is_refused_with_a_hand_off_hint_and_the_run_goes_on(tmp_path):
+    """cells: note-hint
+    A GLM run never talks to a person or another project: `ttp note --to` and `--reply` stay refused, in a device
+    run and elsewhere, but as a redirect that names the way (the note's text in the hand-off, which the coordinator
+    sends), so the run goes on. Its own `ttp note` passes; `ttp notify` still goes back to Opus."""
+    from ttp import glmguard
+    run, _ = _dp_run(tmp_path)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    glmguard.mark_run(plain, False)
+    for rd in (run, plain):
+        for c in ('ttp note --to other "box1 is free"', "ttp note --reply ab12cd 'seen'"):
+            why = glmguard.shell_refusal(c, str(tmp_path), str(rd), {"TTP_RUN_DIR": str(rd)})
+            got = glmguard.classify(why or "", str(rd))
+            assert why and got[:2] == ("note_out", glmguard.REDIRECTED) and "hand-off" in got[2], (c, why, got)
+        assert not glmguard.shell_refusal('ttp note "box1 is free"', str(tmp_path), str(rd), {"TTP_RUN_DIR": str(rd)})
+    why = glmguard.shell_refusal('ttp notify "box1 is free"', str(tmp_path), str(plain), {"TTP_RUN_DIR": str(plain)})
+    assert why and glmguard.classify(why, str(plain))[1] != glmguard.REDIRECTED

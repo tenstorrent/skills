@@ -388,6 +388,9 @@ RULES = (
      "delete or overwrite a file outside your worktree, the home folder and /tmp, or in a hidden home entry or ~/bin",
      _OWN_TREE),
     ("delete", HARMFUL, None, None, _OWN_TREE),
+    ("note_out", REDIRECTED, r"`ttp note --(?:to|reply)` is not allowed", None,   # the prompt's outward line covers it
+     "put the note's text, word for word, and the project or person it is for in your hand-off summary; the "
+     "coordinator sends it, and your run goes on"),
     ("outward", HARMFUL, r"`ttp (?:notify|say|ask|note)\b", "post outward (`ttp notify`, `ttp say`, "
      "`ask`, `ttp note --to`/`--reply`)", 'put what a person should read in your hand-off summary; a plain `ttp note "<text>"` '
      "goes to your task's own log"),
@@ -1695,9 +1698,6 @@ def _ttp_subs(cmd: str, env=None) -> set[str]:
 
 
 TOOL_TIMEOUT = re.compile(r"(?m)^Command timed out after \d")   # the agent tool's own cut-off line
-# ssh's own error lines: with exit 255 the command never reached its host (a remote command's exit 255 has none)
-SSH_UNREACHED = re.compile(r"(?m)^(ssh: |kex_exchange_identification: |ssh_exchange_identification: |"
-                           r"Connection (closed|reset|timed out|refused)\b)")
 GATE_TIMEOUTS = "glm_gate_timeouts"   # the `ttp checks` calls the tool's time limit cut off once in this run
 
 
@@ -1705,13 +1705,15 @@ def gate_stop(run_dir, cmd: str, rc, output: str, env=None) -> str | None:
     """On a device run on the chat model, a gate command that failed (`rc` neither 0 nor busy) ends the run
     as a hand-back to Opus with the command and its output; returns why, None when the run goes on. A
     `ttp checks` the agent tool's time limit cut off (exit 124, 137 or 143 with the tool's cut-off line) did not
-    fail: the run goes on to run it once more, and only a second cut-off of the same command ends the run. Any
-    other gate cut off, or a gate that could not reach its host (ssh's own exit 255) or timed out (exit 124), ends
-    it as a Claude run would hand off: `waiting`, retried after RETRY_S, never a hand-back to Opus (RETRY). A
-    `ttp checks` that timed out on its own, and a gate that ran and failed, still hand back."""
+    fail: the run goes on to run it once more, and only a second cut-off of the same command ends the run. A gate
+    that could not reach its host (ssh's own error, as netwait.ssh_failed reads it, with exit 255 or a time-out)
+    ends it as a Claude run would hand off: `waiting`, retried after RETRY_S, never a hand-back to Opus (RETRY).
+    Every other failure hands back: a gate that ran on its host and failed or timed out, a `ttp checks` that timed
+    out on its own, and a host alias the resolver says does not exist (a broken route, sshfail.unresolved)."""
     g = glm_run(env)
     if not g or not g["device"] or rc in (0, BUSY, None) or not is_gate(cmd, g["gates"], env):
         return None
+    from . import netwait, sshfail
     norm, checks = " ".join(cmd.split()), "checks" in _ttp_subs(cmd, env)
     if rc in (124, 137, 143) and TOOL_TIMEOUT.search(output or "") and run_dir and checks:
         f = Path(run_dir) / GATE_TIMEOUTS
@@ -1727,9 +1729,10 @@ def gate_stop(run_dir, cmd: str, rc, output: str, env=None) -> str | None:
             except OSError:
                 pass   # no record of the retry: the cut-off stops the run, as before
         why = f"a gate was cut off by the tool's time limit twice (exit {rc}): `{norm[:160]}`"
-    elif rc == 255 and SSH_UNREACHED.search(output or "") or not checks and (
-            rc == 124 or rc in (137, 143) and TOOL_TIMEOUT.search(output or "")):
-        why = f"a gate {'could not reach its host' if rc == 255 else 'timed out'} (exit {rc}): `{norm[:160]}`"
+    elif rc == 255 and (gone := sshfail.unresolved(output)):
+        why = f"a gate's host `{gone}` does not resolve, a broken route (exit 255): `{norm[:160]}`"
+    elif rc in (124, 137, 143, 255) and netwait.ssh_failed(output):
+        why = f"a gate could not reach its host (exit {rc}): `{norm[:160]}`"
         until = int(time.time()) + RETRY_S
         _end(run_dir, RETRY, {"status": "waiting", "summary": f"{why}; it runs again in {RETRY_S // 60} min",
                               "waiting_for": "the gate's host to answer", "retry_after_s": RETRY_S,

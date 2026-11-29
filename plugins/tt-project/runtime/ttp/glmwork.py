@@ -79,6 +79,14 @@ PUBLISH = re.compile(
     r"|\b(?:with|by|as|through)\s+(?:a\s+|one\s+)?fast[\s-]forward(?:[\s-]only)?\s+push(?:es)?\b"
     rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
     rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
+# Merging, landing or promoting a branch: a merge or land onto main, master, a release or rollout branch, a title
+# `<branch> onto main:`, or a promote (a canary's or to a branch). The run publishes, which the GLM guard
+# refuses, so it would always bounce; not after a never, no or not (NEGATED).
+_BRANCH = r"(?:the\s+)?(?:main|master|release[\w./-]*|rollout[\w./-]*|stable|production)\b"
+MERGES = re.compile(
+    rf"(?im)\b(?:merge|land|promote)\s+{_WORDS}{{0,3}}?(?:onto|into|to)\s+{_BRANCH}"
+    r"|^[\w./-]+\s+onto\s+(?:main|master)\s*:"
+    r"|\bcanary\b[^\n.;]{0,40}?\bpromote\b")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
 # An ssh or scp call: work on another box (a spec's own words; with glm_device off the guard refuses ssh options and
 # remote writes, so such a run bounces). A host must follow the options: `ssh -F/-o` or `ssh -R fails` named as a
@@ -390,9 +398,9 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     retries on GLM), a GLM bounce (needs Opus or deep), a run that talks to a person (`reply_chat` with
     person_writeup off, or an instruction to post, comment or notify with the outward-drafts redirect off: with
     them on, Opus writes the words and GLM does the work), a task titled as a review of another, optimization or
-    design work, a publish to an outside branch (publishes), a commit in the harness tree (HARNESS_COMMIT: the
-    guard refuses every such write), the GLM guard's own files (glmguard.GUARD_FILE: a run that works on them meets
-    the guard's tamper rule), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
+    design work, a publish to an outside branch (publishes) or a merge, land or promote of one (MERGES), a commit
+    in the harness tree (HARNESS_COMMIT: the guard refuses every such write), the GLM guard's own files
+    (glmguard.GUARD_FILE: a run that works on them meets the guard's tamper rule), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
     command too, REMOTE_CMD and MACHINES_CALL; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
@@ -428,6 +436,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     own = {**task, "spec": own_spec(task.get("spec"), words=True)}
     if publishes(f"{task.get('title') or ''}\n{own['spec']}"):
         return "publish: pushes to an outside branch (GLM never publishes)"
+    if _unnegated(MERGES, f"{task.get('title') or ''}\n{own['spec']}"):
+        return "publish: merges, lands or promotes a branch (GLM never publishes)"
     text = f"{task.get('title') or ''}\n{own['spec']}"
     if _unnegated(HARNESS_COMMIT, text):
         return "harness: the run commits in the harness tree, which its worktree does not hold"

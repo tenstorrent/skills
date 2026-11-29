@@ -35,13 +35,13 @@ SHOWN = 8   # entries per group in one line
 
 def serves(raw: str) -> str:
     """The order or task a fix serves, normalised: `o171` (an obligation), `user msg #N` or
-    `task #N`. ValueError for anything else."""
+    `task #N` (`task6302`, `t6302` or `#6302`). ValueError for anything else."""
     s = re.sub(r"\s+", "", str(raw or "")).lower()
     if m := re.fullmatch(r"o(\d+)", s):
         return f"o{int(m[1])}"
     if m := re.fullmatch(r"(?:user)?(?:msg|message|m)#?(\d+)", s):
         return f"user msg #{int(m[1])}"
-    if m := re.fullmatch(r"(?:task)?#?(\d+)", s):
+    if m := re.fullmatch(r"(?:task|t)?#?(\d+)", s):
         return f"task #{int(m[1])}"
     raise ValueError(f"--serves {raw!r}: name an obligation (o171), a user message (msg1776) or a task (task6302)")
 
