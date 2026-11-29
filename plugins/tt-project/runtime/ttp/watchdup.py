@@ -93,7 +93,7 @@ def episodes(db: DB, source: str, now: float, window_s: float = WINDOW_S
     except ValueError:
         keyed_since = 0.0
     for r in db.q("SELECT id, COALESCE(subject,'') AS subject, COALESCE(watch_key,'') AS k, first_seen, reopens, "
-                  "episode, closed FROM issues WHERE source=? AND (first_seen>? OR COALESCE(opened,0)>?) "
+                  "episode, closed, opened FROM issues WHERE source=? AND (first_seen>? OR COALESCE(opened,0)>?) "
                   "ORDER BY first_seen, id", (source, since, since)):
         first = float(r["first_seen"] or 0)
         opens = [first] if first > since and not _real_episode(db, source, r) else []
@@ -101,8 +101,10 @@ def episodes(db: DB, source: str, now: float, window_s: float = WINDOW_S
             opens += [t for t in reopen_times(r["reopens"]) if t > since]
         elif first < keyed_since:
             continue
-        if opens:   # the last open counted is the issue's latest, the only one whose close time is kept
-            ends = [0.0] * (len(opens) - 1) + [None if r["closed"] is None else float(r["closed"])]
+        if opens:   # only the issue's latest open (a keyless one is counted once, though it may reopen) has its close kept
+            latest = max([first, float(r["opened"] or 0), *reopen_times(r["reopens"])])
+            ends = [0.0] * (len(opens) - 1) + [
+                0.0 if opens[-1] < latest else None if r["closed"] is None else float(r["closed"])]
             out.setdefault((r["subject"], key_kind(r["k"], r["subject"])), []).extend(
                 (r["k"], t, e) for t, e in zip(opens, ends))
     return [(subject, kind, eps) for (subject, kind), eps in out.items()]
@@ -204,7 +206,8 @@ def spans(w: dict) -> str:
     def at(t: float) -> str:
         return datetime.fromtimestamp(t, tz).strftime("%a %H:%M" if latest - t >= 20 * 3600 else "%H:%M")
     shown = [f"{at(t)}-{'open' if e is None else '?' if not e else at(e)}" for t, e in eps[-SHOWN_KEYS:]]
-    more = f"+{len(eps) - SHOWN_KEYS} earlier, " if len(eps) > SHOWN_KEYS else ""
+    hidden = max(len(eps), int(w.get("n") or 0)) - SHOWN_KEYS   # episodes past STORED_KEYS too
+    more = f"+{hidden} earlier, " if hidden > 0 else ""
     return f"; episodes ({timefmt.abbrev(tz, latest)}): {more}{', '.join(shown)}"
 
 

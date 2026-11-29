@@ -2906,8 +2906,15 @@ def test_watcher_same_subject_warning_shows_each_episode_open_and_close_in_the_h
     assert spans in watchdup.describe(w)
     assert any(spans in line for line in watchdup.digest_lines(p.db, 0, now))
     # Only the latest episodes are shown; the rest are counted.
-    many = watchdup.spans({**w, "episodes": [[start + 60 * i, start + 60 * i + 30] for i in range(9)]})
-    assert many.startswith("; episodes (JST): +3 earlier, ") and many.count("-") == watchdup.SHOWN_KEYS
+    many = watchdup.spans({**w, "n": 30, "episodes": [[start + 60 * i, start + 60 * i + 30] for i in range(9)]})
+    assert many.startswith("; episodes (JST): +24 earlier, ") and many.count("-") == watchdup.SHOWN_KEYS
+    # A keyless issue counts its first open only; once it reopened, that open's close time is not kept.
+    for why in ["ssh refused", "timed out", "no route", "host key changed"]:
+        run("keyless", {"text": f"box-b: unreachable ({why})", "severity": "high", "whole": True})
+    p.db.x("UPDATE issues SET opened=first_seen+1, closed=first_seen+2 "
+           "WHERE source='watcher:keyless' AND title LIKE '%ssh refused%'")
+    watchdup.check(p.db, {}, ["watcher:keyless"])
+    assert "-?, " in watchdup.describe(p.db.kv(watchdup.KEY)["watcher:keyless\nbox-b"])
 
 
 def test_watcher_same_subject_warning_ignores_keyless_issues_from_before_issues_had_keys(env, monkeypatch):
