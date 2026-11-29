@@ -12734,6 +12734,10 @@ def cmd_schedules(a) -> None:
                                                   "description", "payload")}
         state["recent_skips"] = [{"at": timefmt.short(float(x["ts"]), p), "reason": x["reason"]}
                                  for x in sched.skips(p.db, a.schedule)]
+        from . import schedrun
+        state["recent_runs"] = [{**x, "at": timefmt.short(float(x.get("at") or 0), p),
+                                 "out": str(x.get("out") or "").splitlines()}
+                                for x in schedrun.recent_runs(p.state, a.schedule)]
         if hint := sched.suggest_cap(p.db, r):
             state["suggested_budget_usd_day"] = {**hint, "text": sched.cap_text(hint)}
         print(json.dumps({**e, "state": state}, indent=2, default=str))

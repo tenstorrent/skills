@@ -16,14 +16,17 @@ tick records its timeout once, and the kill's -9 is no second result.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import signal
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
-from . import probespawn
+from . import probespawn, schedjobs
 from .runner import proc_start
 
 GROUPS_KEY = "schedule_groups"   # kv: pgid -> {schedule, start}: live process groups of schedule runs
@@ -215,8 +218,44 @@ def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subpro
                 proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:   # a child that left the group still holds the pipes
                 pass
+            keep_run(env, f"timed out after {timeout:g} s", "", "")
             raise
     finally:
         ended(proc.pid)
         check_stopped()
+    keep_run(env, proc.returncode, out, err)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+RUNS_KEPT = 20        # runs kept per command schedule
+RUN_OUT_CHARS = 4000  # the tail of each run's stdout kept (stderr: a quarter of it)
+
+
+def runs_file(state: Path, name: str) -> Path:
+    return state / "schedule-runs" / (re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".json")
+
+
+def keep_run(env: dict | None, rc, out: str | None, err: str | None) -> None:
+    """Keep what a command schedule's run printed (env names the schedule and the project) with the last
+    RUNS_KEPT runs of that schedule, so a blip's start and end can be read back. Never raises."""
+    name, base = (env or {}).get(schedjobs.ENV), (env or {}).get("TTP_PROJECT")
+    if not name or not base:
+        return
+    try:
+        from .project import Project, durable_write
+        f = runs_file(Project(base).state, name)
+        run = {"at": time.time(), "rc": rc, "out": (out or "")[-RUN_OUT_CHARS:],
+               "err": (err or "")[-RUN_OUT_CHARS // 4:]}
+        f.parent.mkdir(parents=True, exist_ok=True)
+        durable_write(f, json.dumps((recent_runs(f.parent.parent, name) + [run])[-RUNS_KEPT:]), sync=False)
+    except Exception:
+        pass
+
+
+def recent_runs(state: Path, name: str) -> list[dict]:
+    """The kept runs of command schedule `name`, oldest first: {at, rc, out, err}; [] when none or unreadable."""
+    try:
+        got = json.loads(runs_file(state, name).read_text())
+        return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []

@@ -2880,6 +2880,36 @@ def test_watcher_same_subject_warning_counts_only_one_key_kind_and_lists_the_key
     assert f"+{watchdup.STORED_KEYS + 5 - watchdup.SHOWN_KEYS} more)" in watchdup.describe(w)
 
 
+def test_watcher_same_subject_warning_shows_each_episode_open_and_close_in_the_home_zone(env, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from ttp import watchdup
+    run, issues, p = _json_watcher(env, monkeypatch)
+    for n in range(1, 5):
+        run("blips", {"text": f"box-a: hold episode {n}", "severity": "high", "key": f"hold:{n}"})
+    now = time.time() // 3600 * 3600
+    start = now - 3 * 3600
+    # hold:1 opened, closed, reopened and closed again (the first close time is not kept); hold:4 is still open.
+    rows = {"hold:1": (start, [start + 1200], start + 1500), "hold:2": (start + 1800, [], start + 2400),
+            "hold:3": (start + 3600, [], start + 4200), "hold:4": (start + 5400, [], None)}
+    for key, (first, reopens, closed) in rows.items():
+        p.db.x("UPDATE issues SET first_seen=?, opened=?, reopens=?, closed=? WHERE source='watcher:blips' "
+               "AND watch_key=?", (first, first, json.dumps(reopens), closed, key))
+    watchdup.check(p.db, {"home_timezone": "Asia/Tokyo"}, ["watcher:blips"], now)
+    w = p.db.kv(watchdup.KEY)["watcher:blips\nbox-a"]
+    assert w["n"] == 5 and w["tz"] == "Asia/Tokyo"
+
+    def at(t):
+        return datetime.fromtimestamp(t, ZoneInfo("Asia/Tokyo")).strftime("%H:%M")
+    spans = (f"; episodes (JST): {at(start)}-?, {at(start + 1200)}-{at(start + 1500)}, "
+             f"{at(start + 1800)}-{at(start + 2400)}, {at(start + 3600)}-{at(start + 4200)}, {at(start + 5400)}-open")
+    assert spans in watchdup.describe(w)
+    assert any(spans in line for line in watchdup.digest_lines(p.db, 0, now))
+    # Only the latest episodes are shown; the rest are counted.
+    many = watchdup.spans({**w, "episodes": [[start + 60 * i, start + 60 * i + 30] for i in range(9)]})
+    assert many.startswith("; episodes (JST): +3 earlier, ") and many.count("-") == watchdup.SHOWN_KEYS
+
+
 def test_watcher_same_subject_warning_ignores_keyless_issues_from_before_issues_had_keys(env, monkeypatch):
     from ttp import watchdup
     from ttp.db import DB, WATCH_KEY_SINCE
@@ -2936,7 +2966,7 @@ def test_watcher_same_subject_warning_counts_reopen_churn_per_key_not_distinct_k
         run("flap", {"text": "box-d: cleared: rebooted", "severity": "high", "key": "box-d:reboot"})
     assert len(issues("flap")) == 1
     assert ("watcher:flap opened 4 issues on subject 'box-d' within 24 h under key kind 'reboot' "
-            f"(keys: box-d:reboot x4): {watchdup.CHURN_FIX}") in log()
+            "(keys: box-d:reboot x4); episodes (UTC): ") in log() and f": {watchdup.CHURN_FIX}" in log()
     # Reopens older than 24 h drop out, and an issue first seen earlier still counts its recent ones.
     now = time.time()
     p.db.x("UPDATE issues SET first_seen=first_seen-?, reopens=? WHERE source='watcher:flap'",

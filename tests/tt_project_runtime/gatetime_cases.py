@@ -798,6 +798,21 @@ def test_post_land_limits_keep_the_default_grant_wait_on_a_malformed_push_wait_s
     assert postland._limits(p)[1] == push.default_wait(push.last_check_s(p))
 
 
+def test_post_land_limits_read_each_setting_on_its_own(env):
+    """A malformed push_checks_timeout_s keeps only the time limit's default: a valid push_pool_wait_s still
+    applies, and the other way round."""
+    from ttp import checkwall, postland, push
+    p = make(env)
+    p.set_config("delivery.push_checks_timeout_s", "soon")
+    p.set_config("delivery.push_pool_wait_s", 77)
+    limit, _wait, pool = postland._limits(p)
+    assert limit == (checkwall.cap(p)[0] or None) and pool == 77
+    p.set_config("delivery.push_checks_timeout_s", 99)
+    p.set_config("delivery.push_pool_wait_s", "later")
+    limit, _wait, pool = postland._limits(p)
+    assert limit == 99 and pool == float(push.POOL_WAIT_S)
+
+
 def test_post_land_drive_imports_only_what_it_uses():
     """postland.drive no longer imports checkcap (its spill retry left that path)."""
     import ast

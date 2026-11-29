@@ -1065,6 +1065,34 @@ def test_schedule_and_heal_commands_read_eof_not_the_daemons_open_stdin_pipe(tmp
             os.close(fd)
 
 
+def test_a_command_schedules_last_runs_printed_lines_are_kept_bounded_and_shown(env, capsys, monkeypatch):
+    from ttp import cli, schedrun
+    from ttp import daemon as dm
+    from ttp import schedule as sched
+    p = make(env)
+    sched.upsert(p.db, "blip", "command", "30m",
+                 payload={"command": "echo run $(cat n 2>/dev/null); echo oops >&2", "timeout_s": 30})
+    d = dm.Daemon(p.base)
+    d.gates = {}
+    monkeypatch.setattr(schedrun, "RUNS_KEPT", 3)
+    for n in range(5):
+        (p.root / "n").write_text(str(n))
+        p.db.x("UPDATE schedules SET next_run=? WHERE name='blip'", (time.time() - 1,))
+        _run_precheck_schedule(d)
+    runs = schedrun.recent_runs(p.state, "blip")
+    assert [r["out"] for r in runs] == ["run 2\n", "run 3\n", "run 4\n"] and runs[-1]["err"] == "oops\n"
+    capsys.readouterr()
+    cli.main(["schedules", p.name, "show", "blip"])
+    shown = json.loads(capsys.readouterr().out)["state"]["recent_runs"]
+    assert [r["out"] for r in shown] == [["run 2"], ["run 3"], ["run 4"]] and shown[-1]["rc"] == 0
+    # A run's output is cut to its tail; a precheck (no schedule in its env) keeps nothing.
+    schedrun.keep_run({"TTP_PROJECT": str(p.base), "TTP_SCHEDULE": "blip"}, 0, "x" * 9000 + "end", "")
+    assert schedrun.recent_runs(p.state, "blip")[-1]["out"].endswith("end")
+    assert len(schedrun.recent_runs(p.state, "blip")[-1]["out"]) == schedrun.RUN_OUT_CHARS
+    schedrun.keep_run({"TTP_PROJECT": str(p.base)}, 0, "pre", "")
+    assert len(schedrun.recent_runs(p.state, "blip")) == 3 and not schedrun.recent_runs(p.state, "other")
+
+
 def _run_now(p, args, serve=True, monkeypatch=None):
     """`ttp schedules <p> run ...` in a thread, the daemon's schedule step serving it (or not) meanwhile:
     (exit code, stdout, stderr)."""

@@ -2151,8 +2151,8 @@ def here_dir() -> Path:
 def note_here(project_name: str, why: str, what: str = "", host: str = "", check: str = "") -> None:
     """Record why this process's check `what` runs on the project host, not a spill host (here_lines shows it
     while the process lives); "" clears it. One record per process, or per `check` when given, so two checks of
-    one run falling back at once keep their own. `host`: the spill host it left (status_lines then no longer
-    shows its claim there). Records of dead processes go at each write. Never raises."""
+    one run falling back at once keep their own. `host`: the first spill host whose claim stays held (status_lines
+    still shows that claim there). Records of dead processes go at each write. Never raises."""
     d = here_dir()
     try:
         for g in d.glob("*.json") if d.is_dir() else []:

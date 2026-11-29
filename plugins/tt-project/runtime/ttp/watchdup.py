@@ -32,13 +32,14 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 
 from .db import DB, WATCH_KEY_SINCE
-from . import screen   # a module, not its names: screen imports this module too
+from . import screen, timefmt   # modules, not their names: screen imports this module too
 
 WINDOW_S = 86400.0
 DEFAULT = 3
-KEY = "watcher_same_subject"   # kv: "<source>\n<subject>" -> {source, subject, n, at, kind, keys}
+KEY = "watcher_same_subject"   # kv: "<source>\n<subject>" -> {source, subject, n, at, kind, keys, episodes, tz}
 FIX = 'give its JSON lines a stable "key" (or "whole": true), see references/watchers.md in the tt-project-harness skill'
 KEYED_FIX = ('give each condition one stable "key", not one per value or occurrence (a new occurrence of one '
              'condition is a new "episode" of its key), see references/watchers.md in the tt-project-harness skill')
@@ -78,23 +79,33 @@ def key_kind(key: str | None, subject: str = "") -> str:
 def groups(db: DB, source: str, now: float, window_s: float = WINDOW_S) -> list[tuple[str, str, list[str]]]:
     """(subject, kind, keys) for each kind of issue `source` opened over the last `window_s`: an issue
     under no key once ('') when it is new, a keyed one once per open (new or reopened); no subject is ''."""
-    out: dict[tuple[str, str], list[str]] = {}
+    return [(subject, kind, [e[0] for e in eps]) for subject, kind, eps in episodes(db, source, now, window_s)]
+
+
+def episodes(db: DB, source: str, now: float, window_s: float = WINDOW_S
+             ) -> list[tuple[str, str, list[tuple[str, float, float | None]]]]:
+    """groups() with one (key, open time, close time) per open counted: the close time is None while the
+    issue is open, and 0 for an open a later reopen of the issue ended (its close time is not kept)."""
+    out: dict[tuple[str, str], list[tuple[str, float, float | None]]] = {}
     since = now - window_s
     try:   # a keyless issue opened before issues had keys says nothing about the watcher's keys
         keyed_since = float(db.meta(WATCH_KEY_SINCE) or 0)
     except ValueError:
         keyed_since = 0.0
     for r in db.q("SELECT id, COALESCE(subject,'') AS subject, COALESCE(watch_key,'') AS k, first_seen, reopens, "
-                  "episode FROM issues WHERE source=? AND (first_seen>? OR COALESCE(opened,0)>?) "
+                  "episode, closed FROM issues WHERE source=? AND (first_seen>? OR COALESCE(opened,0)>?) "
                   "ORDER BY first_seen, id", (source, since, since)):
-        opens = int(float(r["first_seen"] or 0) > since and not _real_episode(db, source, r))
+        first = float(r["first_seen"] or 0)
+        opens = [first] if first > since and not _real_episode(db, source, r) else []
         if r["k"]:
-            opens += sum(1 for t in reopen_times(r["reopens"]) if t > since)
-        elif float(r["first_seen"] or 0) < keyed_since:
+            opens += [t for t in reopen_times(r["reopens"]) if t > since]
+        elif first < keyed_since:
             continue
-        if opens:
-            out.setdefault((r["subject"], key_kind(r["k"], r["subject"])), []).extend([r["k"]] * opens)
-    return [(subject, kind, keys) for (subject, kind), keys in out.items()]
+        if opens:   # the last open counted is the issue's latest, the only one whose close time is kept
+            ends = [0.0] * (len(opens) - 1) + [None if r["closed"] is None else float(r["closed"])]
+            out.setdefault((r["subject"], key_kind(r["k"], r["subject"])), []).extend(
+                (r["k"], t, e) for t, e in zip(opens, ends))
+    return [(subject, kind, eps) for (subject, kind), eps in out.items()]
 
 
 def _real_episode(db: DB, source: str, r) -> bool:
@@ -143,18 +154,20 @@ def check(db: DB, cfg: dict, sources: list[str], now: float | None = None) -> li
     warned = {k: w for k, w in (db.kv(KEY, {}) or {}).items() if now - float(w.get("at") or 0) < WINDOW_S}
     new, changed = [], False
     for source in sources:
-        noisy: dict[str, tuple[str, list[str]]] = {}
-        for subject, kind, keys in groups(db, source, now):
-            if len(keys) > limit and len(keys) > len(noisy.get(subject, ("", []))[1]):
-                noisy[subject] = (kind, keys)
-        for subject, (kind, all_keys) in noisy.items():
-            k, keys = f"{source}\n{subject}", all_keys[:STORED_KEYS]
+        noisy: dict[str, tuple[str, list]] = {}
+        for subject, kind, eps in episodes(db, source, now):
+            if len(eps) > limit and len(eps) > len(noisy.get(subject, ("", []))[1]):
+                noisy[subject] = (kind, eps)
+        for subject, (kind, eps) in noisy.items():
+            k, keys = f"{source}\n{subject}", [e[0] for e in eps[:STORED_KEYS]]
+            spans = [[t, e] for _k, t, e in sorted(eps, key=lambda e: e[1])[-STORED_KEYS:]]   # the latest
+            seen = {"n": len(eps), "kind": kind, "keys": keys, "episodes": spans, "tz": timefmt.zone_name(cfg)}
             if k in warned:
-                if warned[k]["n"] != len(all_keys) or warned[k].get("keys") != keys:
-                    warned[k].update(n=len(all_keys), kind=kind, keys=keys)
+                if any(warned[k].get(f) != v for f, v in seen.items()):
+                    warned[k].update(seen)
                     changed = True
                 continue
-            warned[k] = {"source": source, "subject": subject, "n": len(all_keys), "at": now, "kind": kind, "keys": keys}
+            warned[k] = {"source": source, "subject": subject, "at": now, **seen}
             new.append(describe(warned[k]))
     if new or changed or len(warned) != len(db.kv(KEY, {}) or {}):
         db.set_kv(KEY, warned)
@@ -172,12 +185,27 @@ def describe(w: dict) -> str:
         more = len(names) - SHOWN_KEYS + max(0, int(w.get("n") or 0) - len(keys))   # + issues past STORED_KEYS
         shown = ", ".join(names[:SHOWN_KEYS]) + (f", +{more} more" if more > 0 else "")
         return f"{w['source']} opened {w['n']} issues on {subject} within 24 h under key kind " \
-               f"'{w.get('kind') or ''}' (keys: {shown}): {CHURN_FIX if len(seen) == 1 else KEYED_FIX}"
+               f"'{w.get('kind') or ''}' (keys: {shown}){spans(w)}: {CHURN_FIX if len(seen) == 1 else KEYED_FIX}"
     if "keys" in w:
         how = " under no key (changing text)"
     else:   # recorded before keys were
         how = ""
-    return f"{w['source']} opened {w['n']} issues on {subject} within 24 h{how}: {FIX}"
+    return f"{w['source']} opened {w['n']} issues on {subject} within 24 h{how}{spans(w)}: {FIX}"
+
+
+def spans(w: dict) -> str:
+    """'; episodes (PST): Fri 23:50-00:10, 05:10-?, 06:00-open': the latest SHOWN_KEYS episodes' open and close
+    times in the project's home zone (the warning's `tz`); '?' is a close a reopen replaced. '' before kept."""
+    eps = w.get("episodes") or []
+    if not eps:
+        return ""
+    tz, latest = timefmt.tzinfo(w.get("tz") or "UTC"), max(t for t, _e in eps)
+
+    def at(t: float) -> str:
+        return datetime.fromtimestamp(t, tz).strftime("%a %H:%M" if latest - t >= 20 * 3600 else "%H:%M")
+    shown = [f"{at(t)}-{'open' if e is None else '?' if not e else at(e)}" for t, e in eps[-SHOWN_KEYS:]]
+    more = f"+{len(eps) - SHOWN_KEYS} earlier, " if len(eps) > SHOWN_KEYS else ""
+    return f"; episodes ({timefmt.abbrev(tz, latest)}): {more}{', '.join(shown)}"
 
 
 def recent(db: DB, since: float, now: float | None = None) -> list[dict]:

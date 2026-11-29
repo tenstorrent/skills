@@ -407,11 +407,14 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
     from . import checkwall, push
     d = p.config().get("delivery") or {}
     limit, pool = checkwall.cap(p)[0] or None, float(push.POOL_WAIT_S)
-    try:
+    try:   # push.run refuses a bad setting; the post-landing run keeps that one's default
         if d.get("push_checks_timeout_s") not in (None, ""):
             limit = push.check_limit_of(d["push_checks_timeout_s"], None)
+    except ValueError:
+        pass
+    try:
         pool = push.pool_wait_of(d.get("push_pool_wait_s"))
-    except ValueError:   # push.run refuses a bad setting; the post-landing run keeps the defaults
+    except ValueError:
         pass
     try:
         wait = push.push_wait(p, d)
