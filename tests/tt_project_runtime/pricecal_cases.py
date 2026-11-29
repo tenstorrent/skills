@@ -333,14 +333,16 @@ def test_a_new_price_table_rebooks_the_windows_runs_priced_per_call_once(env, mo
 
 def test_a_batch_leads_re_priced_run_moves_its_members_shares_too(env, monkeypatch):
     """A batch lead's run is split pro rata onto its members when booked (batchrun.book): its re-price moves
-    the members' shares of the difference too, so neither the lead nor a member keeps the guessed share."""
+    the members' shares of the difference too, so neither the lead nor a member keeps the guessed share, even
+    when the drop is larger than the lead's own share."""
     from ttp import batchrun
     p, d, _ = _price_daemon(env, monkeypatch)
     db = p.db
     lead, _ = _booked_run(d, [1_000_000], 75.0, {"cost_calls": 1, "cost_logged": 0})
-    member = db.add_task("fix too", "", kind="code", tier="standard", priority=1, budget_usd=200.0, labels=[])
-    batchrun.record(db, db.task(lead), [db.task(member)], "ttp/t-lead", p.config())
+    members = [db.add_task(f"fix {i}", "", kind="code", tier="standard", priority=1, budget_usd=200.0, labels=[])
+               for i in range(3)]
+    batchrun.record(db, db.task(lead), [db.task(m) for m in members], "ttp/t-lead", p.config())
     batchrun.book(db, lead, 75.0)
-    assert (db.task(lead)["spent_usd"], db.task(member)["spent_usd"]) == (37.5, 37.5)
+    assert [db.task(t)["spent_usd"] for t in (lead, *members)] == [18.75] * 4
     assert len(d.reprice_table_runs()) == 1
-    assert (db.task(lead)["spent_usd"], db.task(member)["spent_usd"]) == (20.0, 20.0)
+    assert [db.task(t)["spent_usd"] for t in (lead, *members)] == [10.0] * 4, "the lead's floor ate the drop"
