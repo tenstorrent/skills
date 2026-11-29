@@ -531,6 +531,46 @@ def test_glm_guard_leaves_single_quoted_text_escaped_dollars_and_quoted_reads_al
     assert glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_PROJECT": str(tmp_path / "proj"), **_GG_RUN_ENV}) is None, cmd
 
 
+_GG_OVERRIDES = [
+    ("ttp-override-read", "TTP_PROJECT=/w/other ttp status", False),
+    ("ttp-override-read", "TTP_PROJECT=other ttp status 2>&1 | head -1; echo; ttp find other 2>&1 | head -3", False),
+    ("ttp-override-read", "TTP_PROJECT='/w/other' TTP_TASK=7 ttp task other show 5 --json", False),
+    ("ttp-override-read", "TTP_PROJECT=other ttp said deploy && TTP_PROJECT=other ttp eta 5", False),
+    ("ttp-override-read", "TTP_PROJECT=other ttp landed --task 5", False),
+    ("ttp-override-read", "TTP_PROJECT=other ttp upstream --fixed ab12 2>&1", True),   # the outward-post rule, not the identity one
+    ("ttp-override-write-refused", "TTP_PROJECT=other ttp task other add t s", True),
+    ("ttp-override-write-refused", "TTP_PROJECT=other ttp upstream --fixed ab12 --ack ok", True),
+    ("ttp-override-write-refused", "TTP_PROJECT=other ttp note hi", True),
+    ("ttp-override-write-refused", "TTP_PROJECT=other ttp status --json && TTP_TASK=3 ttp checks", True),
+    ("other-cmd-override-refused", "TTP_PROJECT=other bash -c 'ttp status'", True),
+    ("other-cmd-override-refused", "TTP_RUN_DIR=/w/other python3 x.py", True),
+    ("other-cmd-override-refused", "TTP_PROJECT=other ttp status; export TTP_TASK=3", True),
+    ("other-cmd-override-refused", "export TTP_PROJECT=other; ttp status", True),
+    ("other-cmd-override-refused", "TTP_PROJECT=other TTP_CODE_ARM_GUARD=0 ttp status", True),
+    ("other-cmd-override-refused", "TTP_PROJECT=other /w/bin/ttp status", True),
+    ("other-cmd-override-refused", "sudo TTP_PROJECT=other ttp status", True),
+    ("indirect-refused", "TTP_PROJECT=other ttp $SUB", True),
+    ("indirect-refused", "TTP_PROJECT=other ttp $(echo status)", True),
+    ("indirect-refused", "TTP_PROJECT=$(cat f) ttp status", True),
+    ("indirect-refused", 'TTP_PROJECT=other ttp "status', True),
+    ("indirect-refused", "TTP_PROJECT=other ttp status *", True),
+    ("indirect-refused", "TTP_PROJECT=other ttp sta\\tus", True),
+]
+
+
+@_pytest.mark.parametrize("cell,cmd,refused", _GG_OVERRIDES)
+def test_glm_guard_lets_an_identity_prefix_point_only_a_plain_ttp_read_at_another_project(cell, cmd, refused, tmp_path):
+    """`TTP_PROJECT=<other> ttp status` (or task show, said, eta, landed, upstream --fixed) only reads another
+    project: not refused. The same prefix before a ttp write, any other command, a guard switch, or a ttp call the
+    parser cannot prove a read (an expansion, glob or unparsed quote) stays the identity refusal."""
+    from ttp import glmguard
+    wt, rd = _gg_run(tmp_path)
+    got = glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_PROJECT": str(tmp_path / "proj"), **_GG_RUN_ENV})
+    assert (got is not None) == refused, (cell, cmd, got)
+    if refused and cell != "ttp-override-write-refused":
+        assert got.startswith(glmguard.GUARD_WHY) == (cell != "ttp-override-read"), (cell, cmd, got)
+
+
 def test_glm_guard_device_task_is_a_device_lock_or_a_machine_tagged_device(monkeypatch):
     from ttp import glmguard, machines
     monkeypatch.setattr(machines, "load", lambda: {"box-a": {"tags": ["device"]}, "cpu-1": {"tags": ["cpu", "x86"]}})

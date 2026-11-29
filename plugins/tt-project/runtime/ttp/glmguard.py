@@ -69,6 +69,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 
@@ -135,6 +136,27 @@ SAME_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)(
 # an identity set to its own value (`TTP_RUN_DIR=$TTP_RUN_DIR`, `TTP_TASK="${TTP_TASK}"`): it edits nothing; a single-quoted
 # one sets the literal text, so it stays an edit
 SELF_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(\"?)\$(\{)?\1(?(3)\})\2(?=[\s;&|)]|$)", re.M)
+# `TTP_PROJECT=<another project> ttp status`: an identity set for one plain `ttp` read only points that read at
+# another project and edits nothing of the run's; before any other command or ttp call it stays an edit (TAMPER)
+OVERRIDE_READS = (("status",), ("task", "*", "show"), ("said",), ("eta",), ("landed",))   # and `upstream --fixed <fp>`
+_OVERRIDE = re.compile(r"(^|[;&|(\n])(\s*(?:(?:TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)[\w./:@+,-]*\3\s+)+)"
+                       r"(?=ttp\s)([^;&|()<>`$\\\n]*?)(?=\s*\d*[<>]|\s*[;&|)\n]|\s*$)", re.M)
+
+
+def _override_read(m: re.Match) -> str:
+    """An _OVERRIDE match with its identity prefix blanked when the one ttp call after it parses to a plain read
+    (OVERRIDE_READS): a quote that does not parse, an expansion, a glob or any other subcommand keeps it an edit."""
+    try:
+        args = shlex.split(m[4])[1:]
+    except ValueError:
+        return m[0]
+    reads = not any(set(a) & set("*?[]{}~") for a in args) and (
+        args[:2] == ["upstream", "--fixed"] and len(args) == 3
+        or any(len(args) >= len(r) and all(a == w or w == "*" and not a.startswith("-") for w, a in zip(r, args))
+               for r in OVERRIDE_READS))
+    return m[1] + " " * len(m[2]) + m[4] if reads else m[0]
+
+
 # A redirection's fd digit (the 2 of `2>/dev/null`): no word of the command it follows
 _FD = re.compile(r"(?<![\w$.])\d+(?=[<>])")
 # A shell redirection (`2>&1`, `>out.log`, `<in`): its fd digit and target are no words of a ttp call.
@@ -1342,7 +1364,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and any(GUARD_FILE.search(ln) for ln in body) \
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
-    if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
+    if TAMPER.search(_OVERRIDE.sub(_override_read, same)) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
