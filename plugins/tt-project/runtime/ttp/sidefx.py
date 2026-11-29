@@ -513,10 +513,11 @@ NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl
 # a write inline code makes: an open() whose mode string writes (w, a, x or `+`, also `r+`; a Path's
 # .open takes it first), a write method, a copy or a move, or a replace call other than a string's
 # replace of two literals that name no path, or a keyword call like a datetime's replace(tzinfo=...)
-# (os.replace's src=/dst= keywords still write)
-CODE_WRITE_RE = re.compile(r"""open\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][rwaxbt+]*['"]|"""
-                           r"""\.open\(\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][rwaxbt+]*['"]|\.write(?:_text|_bytes)?\(|"""
-                           r"""replace\s*\((?!\s*(?!src\b|dst\b)\w+\s*=)(?!\s*['"][^'"/~.]*['"]\s*,\s*['"][^'"/~]*['"]\s*\))|"""
+# (os.replace's src=/dst= and Path.replace's target= keywords still write); a conditional mode
+# ('r' if x else 'w') counts by its else branch
+CODE_WRITE_RE = re.compile(r"""open\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?(?:['"][^'"]*['"]\s+if\s+[^,()]*?\s+else\s+)?['"][rbt]*[wax+][rwaxbt+]*['"]|"""
+                           r"""\.open\(\s*(?:mode\s*=\s*)?(?:['"][^'"]*['"]\s+if\s+[^,()]*?\s+else\s+)?['"][rbt]*[wax+][rwaxbt+]*['"]|\.write(?:_text|_bytes)?\(|"""
+                           r"""replace\s*\((?!\s*(?!src\b|dst\b|target\b)\w+\s*=)(?!\s*['"][^'"/~.]*['"]\s*,\s*['"][^'"/~]*['"]\s*\))|"""
                            r"""unlink|remove\(|rmtree|rename\(|"""
                            r"""mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 
