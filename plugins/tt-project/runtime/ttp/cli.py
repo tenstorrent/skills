@@ -4817,7 +4817,8 @@ def _cmd_checks(a) -> None:
     # The python a bare pytest runs with (push.venv_cmd): an extra spelled with it runs the same tests.
     vpy = str(push.venv_python(top, {**os.environ, **venv_vars}) or "")
     mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top)
-    if purpose == "candidate" and mine:   # the slow suite runs once, after landing (postland), never before it
+    if purpose == "candidate" and mine and source == "delivery.push_checks":   # postland runs in this repo
+        # the slow suite runs once, after landing, never before it
         later = push.check_list(d.get("post_land_checks"))
         for c in [c for c in mine if _covered_by(c, later, vpy, top) or _check_covering(c, later, vpy, top)]:
             print(f"ttp checks: not running {c!r} after `--`: it runs once after landing (delivery.post_land_checks)")

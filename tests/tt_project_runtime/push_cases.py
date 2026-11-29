@@ -9519,6 +9519,11 @@ def test_ttp_checks_before_landing_skips_an_extra_that_post_land_checks_run(env,
     assert "after landing" not in capsys.readouterr().out
     cli.main(["checks", "--fresh", "--purpose", "harness", "--", full])
     assert full in commands() and "after landing" not in capsys.readouterr().out
+    # A repo with its own checks is not the one the post-landing checks run in: its extra stays.
+    p.set_config("delivery.push_checks_by_repo", {str(repo): ["true"]})
+    cli.main(["checks", "--fresh", "--", full])
+    assert commands() == ["true", full] and "after landing" not in capsys.readouterr().out
+    p.set_config("delivery.push_checks_by_repo", {})
     # A project with no post-landing checks runs the extra as before.
     p.set_config("delivery.post_land_checks", [])
     cli.main(["checks", "--fresh", "--", full])

@@ -4923,7 +4923,7 @@ def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
         say(f"check ran past its limit of {check_limit_s:.0f} s and was ended: timed out after "
             f"{now - started:.0f} s: {cmd}{where(cmd)} ({run_s:.0f} s counted; {pool_s:.0f} s waiting for a "
             f"test-pool slot and {granted:.0f} s waiting for a grant not counted; "
-            f"delivery.push_checks_timeout_s; unset: 4x the last measured check run, at least 4 h{why})")
+            f"delivery.push_checks_timeout_s; unset: 4x the last measured check run, at least 4 h; post-landing runs: the checks wall cap{why})")
         return 124, stretched
     return None, stretched
 
