@@ -111,6 +111,33 @@ def _task_of(label: str, project: str) -> int | None:
     return int(m[1]) if m else None
 
 
+def landing_gate(db, t: dict, now: float) -> str | None:
+    """How task `t`'s landing-only start gate (`landed:#<id>`) stands: None when its gate is anything else;
+    '' when every producer is on schedule (queued, running, in review or waiting within its conservative
+    finish: a dependency, nobody to page); else the stopped or overdue producer with its state."""
+    from . import eta
+    ids = eta.landing_waits(t)
+    if not ids:
+        return None
+    for x in ids:
+        row = db.one("SELECT status FROM tasks WHERE id=?", (x,))
+        if not row:
+            return f"producer #{x} is missing"
+        if row["status"] == "done":
+            continue   # deadwait owns a done producer nothing can land
+        if row["status"] in ("failed", "cancelled", "blocked"):
+            return f"producer #{x} is {row['status']}"
+        e = eta.estimate(db, x, now)
+        end = e.get("p90_end") or e.get("end")
+        if not end:
+            if row["status"] == "waiting":
+                return f"producer #{x} is waiting with no end"
+            continue
+        if now > float(end):
+            return f"producer #{x} is {row['status']} past its expected finish"
+    return ""
+
+
 def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | None = None,
             hold=None) -> list[dict]:
     """The project's queue waits now: {task, queue, res, since, cap, running, queued}, one per task and queue.
@@ -159,9 +186,12 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
     def own(t, since, probe):   # an urgent task's wait no queue explains: its probe, its last words and its resources
         if unstarted.TIME_ONLY.match(str(probe or "")):
             return   # a bare clock gate: a planned window, no queue to unblock
+        stalled = landing_gate(db, t, now)
+        if stalled == "":
+            return   # a dependency on a producer on schedule: it lands by itself
         add(t["id"], "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
-             "says": str((probes.get(str(t["id"])) or {}).get("reason") or "")[:200]})
+             "says": stalled or str((probes.get(str(t["id"])) or {}).get("reason") or "")[:200]})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])

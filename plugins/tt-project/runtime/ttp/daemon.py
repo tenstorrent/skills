@@ -11111,6 +11111,7 @@ class Daemon:
         it. It is kept in urgent.SPEND_HELD_KEY, with when the hold is expected to clear
         (budget.hold_clears), for the next turn's digest. None for a task already raised for the same
         run and hold as ready_not_started or urgent_start (_stuck_raised): one stuck task, one wake."""
+        from . import queuewait
         now = time.time()
         last = getattr(self, "_slot_wait_checked", 0.0)
         if now - last < every_s:
@@ -11135,6 +11136,8 @@ class Daemon:
         full, other = {}, {}   # held only by the slots; an urgent task held by anything else (its words)
         spend = {}   # an urgent task held by the spend gate allowing no new work: no wake (docstring)
         for t in gated:   # dependencies met, a worker slot free and nothing else holds it: only its kept gate
+            if queuewait.landing_gate(db, t, now) is not None:
+                continue   # a landing gate is a dependency on its producer: queuewait pages it once, when it stalls
             if self._start_hold(t, t["provider"] or core, ctx) is None:
                 labels, d = convgate.stored(t)
                 kept = convgate.gate_class(d.get("why"), d.get("when"), labels)
@@ -11403,6 +11406,7 @@ class Daemon:
         and hold (_stuck_raised), nor for one asleep on its own wait (_own_wait: a retry_when, its own
         checks or detached job, a retry timer), which is only logged, once per run, as held by its own
         wait; a woken wait counts from when it was woken (its earliest not_before since that wake)."""
+        from . import queuewait
         now = time.time()
         if now - getattr(self, "_urgent_start_checked", 0.0) < every_s:
             return
@@ -11446,6 +11450,8 @@ class Daemon:
                         since = min(since, prev[1])   # its earliest not_before: a later backoff never resets it
                     self._urgent_woke_from[tid] = (res["woke"], since)
                     waited = min(waited, max(now - since, 0.0))
+                if not unmet.get(tid) and queuewait.landing_gate(db, t, now) is not None:
+                    continue   # a landing gate is a dependency on its producer: queuewait pages it once, when it stalls
                 fp = f"urgent_start:{tid}:{rid}"
                 if waited < mins * 60 or db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)) \
                         or self._stuck_raised(tid, rid, unstarted.READY_KIND, "slot_wait"):

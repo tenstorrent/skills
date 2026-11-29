@@ -917,3 +917,91 @@ def test_queue_wait_skips_a_push_whose_own_run_holds_the_push_lock(env):
         assert got == [ids[1]], got
     finally:
         f.close()
+
+
+def _qw_landing(p, now, status, ends, monkeypatch):
+    """An urgent task gated by `landed:#<producer>` that has waited 20 min, and its producer in `status` whose
+    estimated finish is `ends` seconds from now (the estimate is pinned: it is not what these tests cover)."""
+    from ttp import eta, progress
+    prod = p.db.add_task("producer", "s", kind="code")
+    p.db.x("UPDATE tasks SET status=? WHERE id=?", (status, prod))
+    monkeypatch.setattr(eta, "estimate", lambda db, tid, now=None, **kw: {"end": now_ + ends, "p90_end": now_ + ends}
+                        if ends is not None else {"why": "no estimate"})
+    now_ = now
+    tid = p.db.add_task("consumer", "urgent: user asked", kind="code")
+    p.db.update_task(tid, labels=json.dumps([f"start_when:landed:#{prod}"]))
+    progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 20 * 60)
+    progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 60)
+    return prod, tid
+
+
+def _qw_landing_waits(p, now, tid):
+    from ttp import queuewait
+    return [w for w in queuewait.collect(p, {"coordinator": {}, "budget": {}}, now, {"limit": 0, "running": [], "queued": []})
+            if w["task"] == tid]
+
+
+def test_queue_wait_a_landing_gate_on_a_producer_on_schedule_is_a_dependency_not_an_own_wait(env, monkeypatch):
+    """cells: landed-dep-class. A `landed:#<id>` start gate on a producer that is queued, running or in review
+    within its conservative finish is a dependency in the blocked-time ledger and raises no own wait; any other
+    probe of the same task keeps its own wait."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    for status in ("running", "queued", "review"):
+        prod, tid = _qw_landing(p, now, status, 3600, monkeypatch)
+        assert queuewait.landing_gate(p.db, p.db.task(tid), now) == "", status
+        assert not _qw_landing_waits(p, now, tid), status
+        assert bl._wait_rule({"probe": f"landed:#{prod}"}, "x") == ("dependency", f"needs #{prod}")
+        assert not queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []}) and not _qw_events(p)
+    other = p.db.add_task("other probe", "urgent: user asked", kind="code")
+    p.db.update_task(other, labels=json.dumps(["start_when:sh probe.sh"]))
+    from ttp import progress
+    progress.note_probe(p.db, other, "sh probe.sh", 1, "not yet", now=now - 20 * 60)
+    progress.note_probe(p.db, other, "sh probe.sh", 1, "not yet", now=now - 60)
+    assert queuewait.landing_gate(p.db, p.db.task(other), now) is None
+    assert [w["queue"] for w in _qw_landing_waits(p, now, other)] == ["own"]
+
+
+def _qw_landing_pages_once(p, now, monkeypatch, cases):
+    from ttp import queuewait
+    for status, ends, word in cases:
+        p.db.x("DELETE FROM events")
+        prod, tid = _qw_landing(p, now, status, ends, monkeypatch)
+        host = {"limit": 0, "running": [], "queued": []}
+        assert len(queuewait.scan(p, QW_CFG, now, host)) == 1, status
+        ev = [e for e in _qw_events(p) if f"qwait-{tid}-own" in e["text"]]
+        assert len(ev) == 1 and f"producer #{prod}" in ev[0]["text"] and word in ev[0]["text"], (status, ev)
+        assert not queuewait.scan(p, QW_CFG, now + 1, host), status
+        assert len([e for e in _qw_events(p) if f"qwait-{tid}-own" in e["text"]]) == 1, status
+        p.db.x("UPDATE tasks SET status='cancelled' WHERE id IN (?,?)", (prod, tid))
+
+
+def test_queue_wait_a_landing_gate_pages_once_when_its_producer_stopped(env, monkeypatch):
+    """cells: landed-dep-page. A failed, cancelled or blocked producer, or a waiting one with no end, raises one
+    page naming the producer and its state; a rescan raises no second."""
+    p = make(env)
+    _qw_landing_pages_once(p, time.time(), monkeypatch, (("failed", 3600, "failed"), ("cancelled", 3600, "cancelled"),
+                                                         ("blocked", 3600, "blocked"), ("waiting", None, "no end")))
+
+
+def test_queue_wait_a_landing_gate_pages_once_when_its_producer_ran_past_its_conservative_finish(env, monkeypatch):
+    """cells: landed-dep-stalled. A producer still running past its conservative finish raises one page naming
+    it; the daemon's urgent-start and urgent-wait checks raise nothing for a landing gate on a producer on schedule."""
+    from ttp.daemon import Daemon
+    p = make(env)
+    now = time.time()
+    _qw_landing_pages_once(p, now, monkeypatch, (("running", -60, "past its expected finish"),))
+    p.db.x("DELETE FROM events")
+    prod, tid = _qw_landing(p, now, "running", 3600, monkeypatch)
+    p.db.update_task(tid, labels=json.dumps([f"start_when:landed:#{prod}", "resource:box-a"]))
+    p.db.x("UPDATE tasks SET created=?, status='queued' WHERE id=?", (now - 3600, tid))
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    d.update_gates()
+    d.settling = lambda: False
+    monkeypatch.setattr(time, "time", lambda: now)
+    d._urgent_start_checked, d._slot_wait_checked = now - 60, now - 30
+    d.check_urgent_start()
+    d.check_slot_wait()
+    assert not p.db.q("SELECT id FROM events WHERE task=? AND (fingerprint LIKE 'urgent_start:%' OR fingerprint LIKE 'slot_wait:%')", (tid,))
