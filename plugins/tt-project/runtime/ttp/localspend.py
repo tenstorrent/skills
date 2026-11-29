@@ -195,6 +195,13 @@ def price(model: str, usage: dict, overrides: dict | None = None, rows=None) -> 
     return usd, est
 
 
+def price_hash(rows) -> str:
+    """A short hash of everything `price` reads beside a call's usage (the rows `table` gave): a figure
+    priced under another hash was priced at other rates."""
+    return hashlib.sha256(json.dumps([rows, LONG_PROMPT, FAST_X, US_GEO_X], sort_keys=True,
+                                     default=str).encode()).hexdigest()[:12]
+
+
 def overrides() -> dict:
     return ((project.load_account_settings().get("pricing") or {}).get("claude")) or {}
 
@@ -455,7 +462,7 @@ def scan(budget: dict, now: float | None = None, root: Path | None = None, kind:
             return load(kind)
         cache = load(kind)
         rows = codex_rows() if codex else table(overrides())
-        prices = hashlib.sha256(json.dumps([rows, LONG_PROMPT], sort_keys=True, default=str).encode()).hexdigest()[:12]
+        prices = price_hash(rows)
         fresh = {"v": 2, "mode": mode(budget), "root": str(root), "prices": prices, "files": {}, "buckets": {}}
         if not (cache.get("v") == 2 and cache.get("mode") == fresh["mode"] and cache.get("root") == str(root)
                 and cache.get("prices") == prices

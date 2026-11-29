@@ -799,6 +799,7 @@ SESSION_NET_SLACK_USD = 0.05
 COORD_RENET_KEY = "coord_session_renet"   # Daemon.renet_coord_sessions ran (once per project)
 FORK_RENET_KEY = "fork_run_renet"   # Daemon.renet_fork_runs ran (once per project)
 MODEL_REPRICE_KEY = "model_alias_reprice"   # Daemon.reprice_alias_runs ran (once per project)
+PRICE_REPRICE_KEY = "price_table_reprice"   # Daemon.reprice_table_runs: the price table it last re-priced at
 CALLS_NOTE = "cost_calls"   # a Claude run's note: booked at its calls' list price (how many calls)
 NO_CALL_KEY = "no_call_streak:"   # + provider: its runs that ended failed in a row with no model call
 NO_CALL_STREAK = 3   # this many in a row open the provider's breaker until a model-free check passes
@@ -1698,6 +1699,14 @@ class Daemon:
                             + ", ".join(f"run {i} ${a:.2f}->${b:.2f}" for i, a, b in changed[:40]) + ")")
         except Exception:   # a spend correction must never keep the daemon from starting
             log(self.p, "alias re-price error: " + traceback.format_exc().replace("\n", " | ")[:2000])
+        try:   # the budget window's runs booked at their calls' list price, once per price table
+            changed = self.reprice_table_runs()
+            if changed is not None:
+                log(self.p, f"re-booked {len(changed)} run(s) at the new price table: "
+                            f"${sum(c[1] for c in changed):.2f} booked -> ${sum(c[2] for c in changed):.2f} ("
+                            + ", ".join(f"run {i} ${a:.2f}->${b:.2f}" for i, a, b in changed[:40]) + ")")
+        except Exception:   # a spend correction must never keep the daemon from starting
+            log(self.p, "price table re-price error: " + traceback.format_exc().replace("\n", " | ")[:2000])
         try:   # push batch files left `running` by a batch whose row is final (pushq.close_strays)
             if closed := pushq.close_strays(self.p):
                 log(self.p, f"closed {len(closed)} stray push batch file(s)")
@@ -6317,6 +6326,45 @@ class Daemon:
                      estimated=usage.estimated, ts=float(r["ended"] or r["started"] or time.time()))
             changed.append((r["id"], before, after))
         db.set_kv(MODEL_REPRICE_KEY, {"at": time.time(), "runs": len(changed),
+                                      "usd_before": round(sum(c[1] for c in changed), 6),
+                                      "usd_after": round(sum(c[2] for c in changed), 6)})
+        return changed
+
+    def reprice_table_runs(self, now: float | None = None) -> list[tuple[int, float, float]] | None:
+        """Once per price table (localspend.price_hash, kept in kv PRICE_REPRICE_KEY): a release or a pricing
+        setting that changes a row (a model that had none and booked at a guessed one) re-books the finished
+        Claude runs of the global cap's window (globalcap.window) that were booked at their calls' list price
+        (note CALLS_NOTE), the way finish_run books them (_book_cost on the run's output). A run whose calls
+        are not all found again keeps its booking; one booked from Claude Code's own report has no calls note
+        and is never touched, nor is the report kept beside a per-call booking (note reported_usd). The
+        difference goes onto its task's spend and the ledger at the run's time, so the dollar caps and the
+        global daily total follow. Returns (run id, booked before, booked after) of each row changed, or None
+        when the table is the one it last re-priced at."""
+        db = self.p.db
+        prices = localspend.price_hash(localspend.table(localspend.overrides()))
+        if (db.kv(PRICE_REPRICE_KEY) or {}).get("prices") == prices:
+            return None
+        start, _, _ = gcap.window(localspend.account_budget(), now or time.time())
+        prov = get_provider("claude")
+        changed = []
+        for r in db.q("SELECT * FROM runs WHERE provider='claude' AND status!='running' AND cost_usd>0 "
+                      "AND COALESCE(ended, started)>=? AND note LIKE ? ORDER BY id", (start, f'%"{CALLS_NOTE}"%')):
+            calls = json.loads(r["note"] or "{}").get(CALLS_NOTE)
+            out = self._run_dir(r) / "output.jsonl"
+            if not calls or not out.is_file():
+                continue
+            usage = prov.use(r["model"] or "", (self.cfg.get("pricing") or {}).get("claude")).parse(
+                out, out.parent / "stderr.log")
+            before, after = float(r["cost_usd"]), self._book_cost(r, usage, out)
+            if usage.extra.get(CALLS_NOTE) != calls or abs(after - before) < 1e-6:
+                continue
+            db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
+            if r["task"]:
+                db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?", (after - before, r["task"]))
+            db.spend(r["provider"], after - before, self._source_for(r), account=r["account"] or "",
+                     estimated=bool(r["cost_estimated"]), ts=float(r["ended"] or r["started"] or time.time()))
+            changed.append((r["id"], before, after))
+        db.set_kv(PRICE_REPRICE_KEY, {"prices": prices, "at": time.time(), "runs": len(changed),
                                       "usd_before": round(sum(c[1] for c in changed), 6),
                                       "usd_after": round(sum(c[2] for c in changed), 6)})
         return changed

@@ -269,3 +269,56 @@ def test_the_global_cap_still_trips_on_the_calibrated_estimate(env, tmp_path, mo
         budget._global(p.db, g, {**b, "global_daily_usd": cap}, "claude", None, now)
         assert (g.level == "red") is red, (cap, g.level, g.numbers)
         assert g.numbers["global_today"] == pytest.approx(172.85, abs=0.01), g.numbers
+
+
+def _booked_run(d, calls, booked, note, ended=None):
+    """A finished worker run whose output.jsonl streams one claude-fable-5-2 call per entry of `calls` (its
+    output tokens) and a $9 report; booked at `booked` (task spend and ledger too) with `note`."""
+    db = d.p.db
+    tid = db.add_task("fix", "", kind="code", tier="standard", priority=1, budget_usd=200.0, labels=[])
+    ended = ended or time.time() - 60
+    rid = db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,cost_basis,session_id,note) "
+               "VALUES(?,'worker','claude','claude-fable-5-2',?,?,'ok',?,'reported','S',?)",
+               (tid, ended - 60, ended, booked, json.dumps(note)))
+    run_dir = d.p.runs / str(rid)
+    run_dir.mkdir(parents=True)
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    (run_dir / "output.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+        {"type": "system", "subtype": "init", "session_id": "S", "model": "claude-fable-5-2"},
+        *({"type": "assistant", "parent_tool_use_id": None, "session_id": "S",
+           "message": {"id": f"m{i}", "model": "claude-fable-5-2", "role": "assistant",
+                       "content": [{"type": "text", "text": "."}], "usage": {**zero, "output_tokens": n}}}
+          for i, n in enumerate(calls)),
+        {"type": "result", "subtype": "success", "session_id": "S", "total_cost_usd": 9.0,
+         "usage": {**zero, "output_tokens": sum(calls)}})))
+    db.x("UPDATE tasks SET spent_usd=? WHERE id=?", (booked, tid))
+    db.spend("claude", booked, f"task:{tid}", ts=ended)
+    return tid, rid
+
+
+def test_a_new_price_table_rebooks_the_windows_runs_priced_per_call_once(env, monkeypatch):
+    """A run booked per call while claude-fable-5-2 had no row ($75 per M output, the claude-opus-4 row) is
+    booked again at its own row ($40) once the table has it: its task's spend and the ledger (so the global
+    cap's runs line) at the run's own time. A run booked from Claude Code's report, one whose calls are not
+    all found again and one before the budget window keep theirs; the report kept beside a per-call booking
+    stays. Once per price table: a second start changes nothing, a new pricing setting re-books again."""
+    from ttp import daemon as dmod, localspend as ls
+    p, d, _ = _price_daemon(env, monkeypatch)
+    db, M = p.db, 1_000_000
+    tid, guessed = _booked_run(d, [M // 2, M // 2], 75.0, {"cost_calls": 2, "reported_usd": 9.0})
+    _, reported = _booked_run(d, [M], 9.0, {})
+    _, lost = _booked_run(d, [M], 75.0, {"cost_calls": 2, "reported_usd": 9.0})
+    _, old = _booked_run(d, [M], 75.0, {"cost_calls": 1, "reported_usd": 9.0}, ended=time.time() - 3 * 86400)
+    at = db.one("SELECT ended FROM runs WHERE id=?", (guessed,))["ended"]
+    assert d.reprice_table_runs() == [(guessed, 75.0, 40.0)]
+    row = db.one("SELECT cost_usd, note FROM runs WHERE id=?", (guessed,))
+    assert row["cost_usd"] == 40.0 and json.loads(row["note"])["reported_usd"] == 9.0
+    assert db.task(tid)["spent_usd"] == 40.0
+    assert [(f["ts"], f["usd"]) for f in db.q("SELECT ts, usd FROM ledger WHERE source=? ORDER BY id",
+                                              (f"task:{tid}",))] == [(at, 75.0), (at, -35.0)]
+    for rid, kept in ((reported, 9.0), (lost, 75.0), (old, 75.0)):
+        assert db.one("SELECT cost_usd FROM runs WHERE id=?", (rid,))["cost_usd"] == kept
+    assert d.reprice_table_runs() is None, "re-priced again at the same table"
+    monkeypatch.setattr(ls, "overrides", lambda: {"claude-fable-5-2": [8.0, 20.0, 0.2, 10.0, 16.0]})
+    assert d.reprice_table_runs() == [(guessed, 40.0, 20.0)]
+    assert db.kv(dmod.PRICE_REPRICE_KEY)["runs"] == 1 and d.reprice_table_runs() is None
