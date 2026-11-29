@@ -468,7 +468,7 @@ def test_block_ledger_probe_class_reads_the_wait_why_box_aliases_and_outside_fac
     ("own-job-retry", "test -e /s/runs/41/job.done", "own_job"),
     ("own-job-retry", 'test -e "/s/runs/41/a;b"', "own_job"),
     ("own-job-retry", 'test -e "/s/runs/41/a;b" && /w/bin/poll.sh', "other"),
-    ("own-job-retry", 'test -e "/s/runs/41/a', "other"),
+    ("own-job-retry", "test -e /s/runs/41/job.done'", "other"),   # unparseable quoting
     ("own-job-retry", "ttp checks --result /s/runs/41", "own_job"),
     ("own-job-retry", "ttp detach --check --host box-b /s/runs/41/soak", "own_job"),
     ("own-job-retry", "/s/runs/42/waitall.sh", "other"),
