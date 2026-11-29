@@ -379,6 +379,8 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
         why = str(note.get(route.CORE_WHY) or "").lower()
     if m := re.match(r"lineage of #(\d+)", why):   # an older follow-up: the rule that put its root on Claude
         why = str((p.db.kv(f"{CODE_ARM_KV}{m.group(1)}") or {}).get("why") or why).lower()
+    if why.startswith("holdout:"):   # the work arm's "holdout: lineage of #N" is the holdout, not a lineage miss
+        why = "holdout"
     if not why and (p.db.kv(f"{ARM_KV}{task['id']}") or {}).get("arm") == "holdout":
         why = "holdout"
     if not why and "conclusion_floor" in note:

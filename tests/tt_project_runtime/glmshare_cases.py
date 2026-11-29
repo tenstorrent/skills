@@ -601,6 +601,19 @@ def test_glm_share_held_reads_the_core_reason_and_an_old_lineage_s_root(env):
     assert by == {"untrusted": 1.0, "design or optimization": 2.0}, by
 
 
+def test_glm_share_names_a_work_follow_up_in_the_holdout_arm_holdout_not_lineage_misses(env):
+    """cells: keeper-label"""
+    from ttp import glmshare, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t, cl = now - 5 * 3600, {"provider": "claude", "model": "opus"}
+    _gs_run(p, _gs_task(p, kind="work"), t, 1.5, note={route.CORE_WHY: "holdout: lineage of #5"}, **cl)
+    _gs_run(p, _gs_task(p, kind="work"), t, 0.5, note={route.KEY: {"to": "claude", "fallback": "escalated",
+                                                                      "escalated": "lineage"}}, **cl)
+    by = {k: (v["hours"], v["user_rule"]) for k, v in glmshare.held(p, now - 86400, now).items()}
+    assert by == {"holdout": (1.5, True), "lineage misses": (0.5, False)}, by
+
+
 def test_glm_share_names_a_glm_picked_run_that_fell_back_for_room_a_capacity_fallback_not_holdout(env):
     """cells: keeper-label"""
     from ttp import glmshare, route
