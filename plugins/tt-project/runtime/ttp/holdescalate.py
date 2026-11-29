@@ -30,9 +30,8 @@ QUIET = ("held resource", "a pause or hold the user set", OUTSIDE)   # shown in 
 OPEN = re.compile(r"\bask:\d+|\blanded\b", re.I)   # waits on a user answer or another task's landing
 
 
-def _cfg(db: DB) -> dict:
-    from . import selfblock
-    coord = (selfblock._raw_config(db) or {}).get("coordinator")
+def _cfg(raw: dict) -> dict:
+    coord = raw.get("coordinator")
     return {**DEFAULTS, **{k: v for k, v in (coord if isinstance(coord, dict) else {}).items() if k in DEFAULTS}}
 
 
@@ -102,7 +101,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     """Escalate and clear due holds; returns what it did: {task, rule, minutes, safety, did}."""
     from . import selfblock
     raw = selfblock._raw_config(db) or {}
-    cfg = {**DEFAULTS, **(cfg if cfg is not None else _cfg(db))}
+    cfg = {**DEFAULTS, **(cfg if cfg is not None else _cfg(raw))}
     esc_s, proceed_s = float(cfg["hold_escalate_min"]) * 60, float(cfg["hold_proceed_min"]) * 60
     if esc_s <= 0:
         return []
