@@ -1540,7 +1540,7 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
                          + (f" ({end})" if (end := pauseends.describe(v, p, pauseends.passed_at(db, name, v), now))
                             else ""))
     # unchanged but for a pause's running age: one line, as a rollout section is
-    section("paused", lines, re.sub(r"paused \d+\.\dh ago", "paused", "\n".join(lines)),
+    section("paused", lines, re.sub(r"paused \d+\.\dh ago|\(\d+\.\d h\)", "paused", "\n".join(lines)),
             f"## Paused resources: {max(len(lines) - 1, 0)} lines (as last turn)")
     section("urgent_spend_held", urgent.spend_held_lines(p, db, now))
     section("resources", machines.digest_lines(db, paused, now))

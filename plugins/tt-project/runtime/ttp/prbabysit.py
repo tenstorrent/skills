@@ -312,7 +312,8 @@ def _not_run(daemon, pr: dict, key: str, gh, now: float, pending: bool) -> tuple
     reported = {c.get("name") or c.get("context") for c in checks}
     missing = [n for n in (rules or {}).get("required", []) if n not in reported and not pending]
     if missing and sha:   # a context with a record on the head is never missing, whatever the rollup lists
-        known = _head_records(gh, repo, sha, str(daemon.p.root)) or ()
+        if (known := _head_records(gh, repo, sha, str(daemon.p.root))) is None:
+            return None   # what the head reported is unknown
         missing = [n for n in missing if n not in known]
     # todo is keyed by name: a required check and a skipped-run workflow of the same name share one entry
     todo = {n: (f"required by {pr['baseRefName']}'s rules, not reported on the head", "required") for n in missing}

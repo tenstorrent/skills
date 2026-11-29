@@ -790,6 +790,8 @@ def _pb_rules_gh(monkeypatch, branch=None, rules=None):
         if args[:1] == ["api"] and args[1] in ("repos/acme/widgets/branches/main", "repos/acme/widgets/rules/branches/main"):
             calls.append(args)
             return branch if "/rules/" not in args[1] else rules
+        if args[:1] == ["api"] and "/commits/" in args[1]:   # the head's check runs and statuses: none recorded
+            return [{"check_runs": []}] if "/check-runs" in args[1] else [[]]
         return inner(args, cwd)
     monkeypatch.setattr(watchers, "_gh", gh)
     return calls
@@ -1023,3 +1025,14 @@ def test_prbabysit_a_required_context_the_rollup_omits_but_the_head_reported_is_
     p.db.set_kv("pr_babysit", {})
     watchers.watch_prs(d)
     assert [t for k, t in _pb_events(p) if k == "pr_ci_not_run"] == [], "every context has a record on the head"
+
+
+def test_prbabysit_unreadable_head_records_raise_no_required_context_as_not_run(env, monkeypatch):
+    from ttp import watchers
+    branch = {"commit": {"sha": "f" * 40}, "protection": {"required_status_checks": {"contexts": ["e2e"]}}}
+    _pb_rules_gh(monkeypatch, branch, [])
+    inner = watchers._gh
+    monkeypatch.setattr(watchers, "_gh", lambda a, c: None if "/commits/" in a[1] else inner(a, c))
+    p, d, _ = _pb_run(env, monkeypatch, _pb_pr())
+    watchers.watch_prs(d)
+    assert [t for k, t in _pb_events(p) if k == "pr_ci_not_run"] == [], "unknown is not missing"
