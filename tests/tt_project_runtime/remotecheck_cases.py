@@ -5443,10 +5443,14 @@ def test_the_spill_health_probe_honours_the_pre_run_hook_and_a_skip_is_no_strike
         spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
         assert box["skip"] == {"check-host-a"} and "check-host-a" not in probed, code
     assert probed == ["check-host-b"]
-    assert not checkspill.quarantined(p, "check-host-a")
+    spillhealth.probe(spillhealth.targets(cfg), time.time())   # check-host-a now has a fresh failing result too
+    rc.write_text("75")
+    spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
+    assert spillhealth.apply(p, cfg, tg=spillhealth.targets(cfg, p), skip=box["skip"]) == ["check-host-b"]
+    assert not checkspill.quarantined(p, "check-host-a") and checkspill.quarantined(p, "check-host-b")
     rc.write_text("0")
     spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
-    assert box["skip"] == frozenset() and "check-host-a" in probed
+    assert box["skip"] == frozenset()
 
 
 def test_every_spill_host_failing_its_health_check_is_one_config_event_and_takes_none_out(

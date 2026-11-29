@@ -157,10 +157,11 @@ def _told(db, fp: str, now: float) -> bool:
     return bool(db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>?", (fp, now - DEDUPE_S)))
 
 
-def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None) -> list[str]:
-    """Act on the shared results for project `p`'s `tg` (default: targets): hosts it took out (quarantined) or brought back."""
+def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None, skip=frozenset()) -> list[str]:
+    """Act on the shared results for project `p`'s `tg` (default: targets) but the hosts in `skip` (held out by the pre-run hook,
+    see `cycle`): hosts it took out (quarantined) or brought back."""
     now = time.time() if now is None else now
-    tg = targets(cfg, p) if tg is None else tg
+    tg = [t for t in (targets(cfg, p) if tg is None else tg) if t[0] not in skip]
     res = {h: read(h, w, b) for h, w, b in tg}
     res = {h: r for h, r in res.items() if r.get("state") in ("ok", "fail", "busy") and now - float(r.get("at") or 0) < 3 * EVERY_S}
     # Until every host has a fresh result, a few failures cannot be told from a config fault: take none out yet.

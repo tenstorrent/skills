@@ -5294,12 +5294,14 @@ class Daemon:
         self._spill_health_at = time.time()
         if not (t := spillhealth.targets(self.cfg, self.p)):
             return
-        box = self.__dict__.setdefault("_spill_box", {"skip": frozenset()})
+        box = self.__dict__.setdefault("_spill_box", {})
         job = getattr(self, "_spill_health", None)
-        if not (job and job.is_alive()):
+        if time.time() - getattr(self, "_spill_cycle_at", 0.0) >= spillhealth.EVERY_S and not (job and job.is_alive()):
+            self._spill_cycle_at = time.time()   # the hook is asked as often as a host is probed, not every minute
             self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
-        spillhealth.apply(self.p, self.cfg, tg=[x for x in t if x[0] not in box["skip"]])
+        if "skip" in box:   # until the hook has answered, a host it may skip is not acted on
+            spillhealth.apply(self.p, self.cfg, tg=t, skip=box["skip"])
 
     def check_relay_lag(self) -> None:
         """How far the real upstream is behind a push relay (relaylag; off without delivery.push_upstream)."""
