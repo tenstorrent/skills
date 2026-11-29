@@ -451,6 +451,21 @@ def test_glm_guard_cli_gate_ends_the_run_as_a_bounce_to_opus_and_a_normal_run_is
     assert glmguard.hit_reason(rd).startswith("`ttp land`")
 
 
+def test_glm_guard_cli_gate_reads_push_options_as_the_parser_does(env, monkeypatch, tmp_path, capsys):
+    """The CLI gate refuses `ttp push`'s landing and tag options by what the parser read, a prefix spelling too."""
+    from ttp import cli, glmguard
+    p = make(env)
+    wt, rd = _gg_run(tmp_path, arm=False)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setenv("TTP_RUN_DIR", str(rd))
+    glmguard.mark(rd)
+    monkeypatch.setenv("TTP_CODE_ARM_GUARD", "1")
+    for argv, why in ((["push", "--lan"], "lands a head"), (["push", "--lan", "--mo", "v1", "abc"], "moves a channel tag")):
+        with _pytest.raises(SystemExit) as e:
+            cli.glm_gate(cli.ttp_parser()[0].parse_args(argv), "push")
+        assert e.value.code == 2 and why in capsys.readouterr().err, argv
+
+
 @_pytest.mark.parametrize("argv", [["checks"], ["checks", "--dry-run"], ["checks", "--fresh", "--", "true"],
                                     ["checks", "--result", "x"]])
 def test_glm_guard_lets_a_glm_run_run_its_checks_in_every_form(argv, env, monkeypatch, tmp_path):
@@ -2821,6 +2836,7 @@ def test_glm_guard_a_publish_a_review_lands_is_a_redirect_to_the_done_hand_off_a
     assert "lands a head" in land and "never `git push`" in raw
     tags = [glmguard.cli_refusal("push", "", f) for f in (["--move-tag"], ["--land", "--move-tag"])] + [
         glmguard.shell_refusal(c, str(wt), str(rd)) for c in ("git push --follow-tags origin HEAD:feat",
+                                                              "git push --tag origin", "git push --mi origin",
                                                               "git push origin tag v1", "git push origin refs/tags/v1")]
     for tag in tags:   # a tag move publishes too, and no review moves one: it hands back
         assert tag and glmguard.classify(tag, str(rd), {})[:2] == ("publish", glmguard.HARMFUL), tag

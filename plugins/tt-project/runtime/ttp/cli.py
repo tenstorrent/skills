@@ -18852,6 +18852,8 @@ def glm_gate(a, name: str | None = None) -> None:
     if cmd == "machines" and action == "outage":
         words = [cmd, action] + [str(w) for w in (a.alias, a.why) if w]
         flags += [f"--{k}" for k in ("owner", "expires", "by", "covers", "clear") if getattr(a, k, None)]
+    if cmd == "push":   # the parsed options, so a prefix (`--lan`, `--mo`) reads as the parser reads it
+        flags += [f"--{k.replace('_', '-')}" for k in ("land", "move_tag") if getattr(a, k, None)]
     why = glmguard.cli_refusal(cmd, action, flags, words)
     if why:
         die(glmguard.refused(os.environ.get("TTP_RUN_DIR"), why))

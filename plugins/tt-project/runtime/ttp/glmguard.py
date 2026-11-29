@@ -1305,7 +1305,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         if _ttp_args(seg, project) is not None:
             continue   # read above, without its redirections
         elif name == "git" and _git_word(seg[1:]) == "push" and not _dry_push(seg):
-            tags = any(w in ("--tags", "--follow-tags", "--mirror", "tag") or "refs/tags/" in w for w in seg[1:])
+            tags = any(w == "tag" or "refs/tags/" in w or len(w) > 2 and any(  # git reads a long option's prefix
+                o.startswith(w) for o in ("--tags", "--follow-tags", "--mirror")) for w in seg[1:])
             return ("a run on the GLM arm publishes only with `ttp push` (after its checks), never `git push`"
                     + ("; a tag push moves a tag, which no review does" if tags else ""))
         elif name == "gh" and _gh_posts(seg):
