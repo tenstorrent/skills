@@ -6330,11 +6330,25 @@ class Daemon:
         return {k: v for k, v in (("model_usage", ids), ("model", init)) if v}
 
     def _unpriced_model(self, model: str) -> None:
-        """A Claude model id no price row names: told once (low); its runs book at the dearest row."""
-        self.alert(f"unpriced-model:{model[:80]}",
-                   f"Claude model {model[:80]!r} has no row in the price table: its runs book at the dearest row "
-                   "(over-counted) until the table or a pricing.claude override names it.",
-                   severity="low", every_s=30 * 86400)
+        """A Claude model id no price row names: its spend books at a guessed row (localspend.guess_key). Told
+        once per machine (localspend.first_guess), at normal severity: a low alert stays out of the chat."""
+        told = self.__dict__.setdefault("_guess_told", set())
+        if model in told:
+            return
+        told.add(model)
+        if localspend.first_guess([model]):
+            self.alert(f"unpriced-model:{model[:80]}", localspend.guess_text(model), severity="normal", every_s=0)
+
+    def _tell_guessed_others(self, now: float) -> None:
+        """_unpriced_model for each model this machine's other Claude Code sessions used today that the price
+        table does not list (scan prices those at a guess), checked once per scan."""
+        if now - getattr(self, "_guess_round", 0.0) < localspend.SCAN_S:
+            return
+        self._guess_round = now
+        b = localspend.account_budget()
+        day = gcap.day_bounds(b, now)
+        for model in ((localspend.estimate(b, *day, now=now) or {}).get("unknown") or []) if day else []:
+            self._unpriced_model(model)
 
     def _policy_bounce(self, r: dict) -> str:
         """After a run on the code arm: 'policy files touched: <paths>' when its task's branch changes a file of the
@@ -6935,7 +6949,8 @@ class Daemon:
         """Price a finished Claude run's session log with the table that estimates other local
         sessions and let localspend.calibrate correct that estimate by itself toward the cost Claude
         Code reported. A low alert says what it did, once per model and price-table row: a drift past
-        localspend.ALERT_DRIFT, a factor out of bounds (not applied) or a model with no price. A
+        localspend.ALERT_DRIFT or a factor out of bounds (not applied); a model with no price is
+        _unpriced_model's. A
         resumed run is skipped: its session log also holds the calls of the run it resumed, and so is
         a run on plan windows, where the global cap that table serves never applies."""
         if (r["provider"] != "claude" or usage.estimated or not usage.cost_usd or not usage.session_id
@@ -6952,6 +6967,8 @@ class Daemon:
         except Exception as e:  # noqa: BLE001 - a price check never breaks finishing a run
             log(self.p, f"price table check failed: {e}")
             return
+        for model in (got or {}).get("unpriced") or []:
+            self._unpriced_model(model)
         text = localspend.alert_text(got)
         if text:
             self.alert(f"claude_price_table:{got['key']}", text, "low", every_s=0)
@@ -9551,6 +9568,7 @@ class Daemon:
         if any(g.regime == "caps" for g in gates.values()):
             gcap.refresh_async(self.cfg.get("budget") or {})   # other machines' totals, in the background
             localspend.scan_async(self.cfg.get("budget") or {})   # other local Claude Code sessions
+            self._tell_guessed_others(time.time())
         # One transaction: saved gates without their alert would hide the change from every later
         # tick and restart. Gates first: a relay reading an alert before the gates show red would
         # count it as cleared.
@@ -23864,8 +23882,8 @@ def _priced_model(r: dict, usage) -> str:
 
 def _list_cost(r: dict, usage, on_unknown=None) -> float:
     """A Claude run's own tokens at list price (localspend's table, at _priced_model; an unknown model gets
-    the dearest row, so it over-books, and `on_unknown` is called with its id), or 0 for another provider
-    or no tokens."""
+    a guessed row, its family's dearest, else the table's, so it over-books, and `on_unknown` is called
+    with its id), or 0 for another provider or no tokens."""
     if (r["provider"] or "") != "claude" or not _has_tokens(usage):
         return 0.0
     from . import localspend

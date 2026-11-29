@@ -98,7 +98,7 @@ def _new_rates(monkeypatch, ls, scale):
     monkeypatch.setitem(ls.PRICES, "claude-sonnet-4-5", tuple(rates))
 
 
-def test_an_unpriced_model_alerts_once_and_is_not_calibrated(env, tmp_path, monkeypatch):
+def test_an_unpriced_model_is_told_once_per_machine_in_the_chat_and_is_not_calibrated(env, tmp_path, monkeypatch):
     from ttp import localspend as ls
     _priced_runs(tmp_path, monkeypatch, model="claude-newmodel-9")
     p, d, sent = _price_daemon(env, monkeypatch)
@@ -106,15 +106,90 @@ def test_an_unpriced_model_alerts_once_and_is_not_calibrated(env, tmp_path, monk
         for i in range(4):
             _finish(d, f"r{i}", 5.0)
     assert len(sent) == 1, sent
-    key, text, _ = sent[0]
-    assert key.startswith("claude_price_table:unpriced:") and "claude-newmodel-9" in text, sent
+    key, text, severity = sent[0]
+    # Normal, not low: a low alert never reaches the chat, so a guessed price stayed unseen.
+    assert key == "unpriced-model:claude-newmodel-9" and severity == "normal", sent
+    assert "claude-newmodel-9" in text and "guessed" in text and "claude-opus-4" in text, text
     assert "edit" not in text.lower() and "update" not in text.lower()
-    assert ls.load_calibration()["models"] == {} and not ls.load().get("calibration")
-    # Another release with the same table does not tell it again.
+    assert not ls.load_calibration().get("models") and not ls.load().get("calibration")
+    # Another daemon on this machine (a restart, another project) or another release does not tell it again.
     import ttp
+    from ttp.daemon import Daemon
     monkeypatch.setattr(ttp, "__version__", ttp.__version__ + ".1")
+    d2 = Daemon(p.base)
+    d2.cfg["budget"]["global_daily_usd"] = 100
+    monkeypatch.setattr(d2, "alert", lambda *a, **k: sent.append(a))
+    _finish(d2, "r0", 5.0)
     _finish(d, "r0", 5.0)
     assert len(sent) == 1, sent
+
+
+def test_another_sessions_unpriced_model_is_told_once(env, tmp_path, monkeypatch):
+    from ttp import localspend as ls
+    logs = _claude_logs(tmp_path, monkeypatch)
+    now = time.time()
+    _log(logs, "other", [_call("other", "o1", now - 60, model="claude-fable-9-1", output_tokens=1_000_000)])
+    p, d, sent = _price_daemon(env, monkeypatch)
+    d.cfg["budget"] = _far_day(now)
+    monkeypatch.setattr(ls, "account_budget", lambda: d.cfg["budget"])
+    ls.scan(d.cfg["budget"], now)
+    d._tell_guessed_others(now)
+    assert [(k, s) for k, _, s in sent] == [("unpriced-model:claude-fable-9-1", "normal")], sent
+    assert "the most expensive row of its family (claude-fable-5)" in sent[0][1], sent
+    d._guess_round = 0.0
+    d._tell_guessed_others(now + 1)
+    assert len(sent) == 1, sent
+
+
+def test_fable_5_2_has_its_own_list_price():
+    from ttp import localspend as ls
+    M = 1_000_000
+    assert ls.price("claude-fable-5-2", {"cache_read_input_tokens": M}) == (0.2, False)
+    assert ls.price("claude-fable-5-2-20261101", {"input_tokens": M, "output_tokens": M}) == (48.0, False)
+    assert ls.price("claude-fable-5-2", {"cache_creation": {"ephemeral_5m_input_tokens": M,
+                                                            "ephemeral_1h_input_tokens": M}}) == (26.0, False)
+    assert ls.PRICES["claude-mythos-5-2"] == ls.PRICES["claude-fable-5-2"]
+    assert ls.price("claude-sonnet-5-5", {"cache_read_input_tokens": M}) == (0.1, False)
+
+
+def test_an_unlisted_model_is_priced_at_its_own_familys_dearest_row():
+    from ttp import localspend as ls
+    M = 1_000_000
+    rows = ls.table()[0]
+    assert ls.guess_key("claude-fable-5-3", rows) == "claude-fable-5"
+    assert ls.price("claude-fable-5-3", {"output_tokens": M}) == (rows["claude-fable-5"][1], True)
+    assert ls.price("us.anthropic.claude-sonnet-9-1@20270101", {"input_tokens": M}) == (
+        rows[ls.guess_key("claude-sonnet-9", rows)][0], True)
+    assert ls.guess_key("claude-sonnet-9", rows).startswith("claude-sonnet-")
+
+
+def test_a_model_with_no_family_row_takes_the_tables_dearest_row():
+    from ttp import localspend as ls
+    M = 1_000_000
+    rows = ls.table()[0]
+    top = max(rows.values(), key=lambda r: (r[1], r[0], r))
+    for model in ("claude-newmodel-9", "claude-3-7-sonnet", ""):
+        assert ls.price(model, {"output_tokens": M}) == (top[1], True), model
+
+
+def test_a_new_price_table_reprices_the_days_a_scan_keeps(env, tmp_path, monkeypatch):
+    from ttp import globalcap as gcap
+    from ttp import localspend as ls
+    logs = _claude_logs(tmp_path, monkeypatch)
+    now = time.time()
+    _log(logs, "other", [_call("other", "o1", now - 60, model="claude-fable-5-2", cache_read_input_tokens=10_000_000)])
+    b = _far_day(now)
+    monkeypatch.setitem(ls.PRICES, "claude-fable-5-2", (15.0, 75.0, 1.5, 18.75, 30.0))   # the old guess
+    ls.scan(b, now)
+    start, end = gcap.day_bounds(b, now)
+    assert ls.estimate(b, start, end, now)["usd"] == pytest.approx(15.0)
+    monkeypatch.setitem(ls.PRICES, "claude-fable-5-2", (8.0, 40.0, 0.2, 10.0, 16.0))   # a release with the row
+    ls.scan(b, now + 1)
+    ls._MEMO.clear()
+    assert ls.estimate(b, start, end, now + 2)["usd"] == pytest.approx(2.0)
+    ls.scan(b, now + 3)   # an unchanged table reads only what the logs added
+    ls._MEMO.clear()
+    assert ls.estimate(b, start, end, now + 4)["usd"] == pytest.approx(2.0)
 
 
 def test_a_factor_out_of_bounds_is_not_applied_and_alerts_once(env, tmp_path, monkeypatch):

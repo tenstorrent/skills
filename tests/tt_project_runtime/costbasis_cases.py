@@ -254,7 +254,7 @@ def test_an_opus_alias_fork_books_the_rates_of_the_model_its_result_names(env):
         u.extra.update(model_usage=["claude-unheard-9"])
         d._net_of_session(r, u)
     told = d.p.db.q("SELECT * FROM messages WHERE kind='alert' AND text LIKE '%claude-unheard-9%'")
-    assert len(told) == 1 and told[0]["severity"] == "low"
+    assert len(told) == 1 and told[0]["severity"] == "normal"
 
 
 def test_alias_priced_fork_rows_are_re_booked_once_at_their_runs_time(env):
@@ -490,7 +490,7 @@ def test_a_haiku_5_5_call_over_100k_prompt_tokens_is_priced_at_its_long_prompt_t
     assert localspend.price("claude-haiku-5-5", split, overrides={})[0] == \
         pytest.approx(5 * (60_000 * 0.1 + 40_000 * 0.01 + 1 * 0.2 + 1_000 * 0.5) / 1e6)
     assert localspend.price("claude-sonnet-5-5", long, overrides={})[0] == \
-        pytest.approx((60_000 * 2.0 + 40_000 * 0.2 + 1 * 2.5 + 1_000 * 10.0) / 1e6), "no tier on other rows"
+        pytest.approx((60_000 * 2.0 + 40_000 * 0.1 + 1 * 2.5 + 1_000 * 10.0) / 1e6), "no tier on other rows"
 
 
 def test_a_haiku_5_5_runs_list_cost_books_the_long_prompt_tier_on_its_total_prompt(monkeypatch):

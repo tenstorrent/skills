@@ -64,6 +64,8 @@ from .util import read_dict
 # published list (platform.claude.com/docs/en/about-claude/pricing). Keys are model ids without a
 # date suffix.
 PRICES: dict[str, tuple[float, float, float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
+    "claude-mythos-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
     "claude-fable-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
     "claude-mythos-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
     "claude-fable-5": (10.0, 50.0, 1.0, 12.5, 20.0),
@@ -76,7 +78,7 @@ PRICES: dict[str, tuple[float, float, float, float, float]] = {
     "claude-opus-4-5": (5.0, 25.0, 0.5, 6.25, 10.0),
     "claude-opus-4-1": (15.0, 75.0, 1.5, 18.75, 30.0),
     "claude-opus-4": (15.0, 75.0, 1.5, 18.75, 30.0),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.2, 2.5, 4.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.1, 2.5, 4.0),
     "claude-sonnet-5": (2.0, 10.0, 0.2, 2.5, 4.0),
     "claude-sonnet-4-6": (3.0, 15.0, 0.3, 3.75, 6.0),
     "claude-sonnet-4-5": (3.0, 15.0, 0.3, 3.75, 6.0),
@@ -105,6 +107,8 @@ ALERTED_KEEP = 50
 CALIBRATION_KEEP = 10
 CALIBRATION_WAIT_S = 2.0     # calibrate() waits at most this long for the cache lock
 _SUFFIX = re.compile(r"^(-\d{8})?(\[[^\]]*\])?$")
+_FAMILY = re.compile(r"^(claude-[a-z]+-)")   # a family is a name, never a number ('claude-3-')
+GUESSED_KEEP = 200
 
 
 # prices -----------------------------------------------------------------------------------------
@@ -123,24 +127,37 @@ def table(overrides: dict | None = None) -> tuple[dict, float]:
     return rows, fee
 
 
-def row_key(model: str, rows: dict) -> str | None:
-    """The id of `model`'s row (a date or '[1m]' suffix and a cloud prefix ignored), or None."""
+def _bare(model: str) -> str:
+    """`model` lower-cased, without a cloud prefix or an '@' version."""
     m = (model or "").lower()
     m = m[m.find("claude-"):] if "claude-" in m else m
-    m = m.split("@", 1)[0]
+    return m.split("@", 1)[0]
+
+
+def row_key(model: str, rows: dict) -> str | None:
+    """The id of `model`'s row (a date or '[1m]' suffix and a cloud prefix ignored), or None."""
+    m = _bare(model)
     for k in sorted(rows, key=len, reverse=True):
         if m.startswith(k) and _SUFFIX.match(m[len(k):]):
             return k
     return None
 
 
+def guess_key(model: str, rows: dict) -> str:
+    """The row a model the table does not list is priced at: the most expensive row of its own family
+    ('claude-fable-' for claude-fable-5-3), else the table's most expensive row."""
+    fam = _FAMILY.match(_bare(model))
+    keys = [k for k in rows if fam and k.startswith(fam.group(1))] or list(rows)
+    return max(keys, key=lambda k: (rows[k][1], rows[k][0], rows[k]))
+
+
 def row_for(model: str, rows: dict) -> tuple[tuple, bool]:
-    """(rates, estimated) of `model`: its row; a model not in the table gets the most expensive row
-    and is estimated."""
+    """(rates, estimated) of `model`: its row; a model not in the table gets guess_key's row and is
+    estimated."""
     k = row_key(model, rows)
     if k is not None:
         return rows[k], False
-    return max(rows.values(), key=lambda r: (r[1], r[0])), True
+    return rows[guess_key(model, rows)], True
 
 
 # A row whose prompts over a token count bill at a multiple of every rate: {row key: (tokens, multiple)}.
@@ -424,8 +441,9 @@ def load(kind: str = "claude") -> dict:
 def scan(budget: dict, now: float | None = None, root: Path | None = None, kind: str = "claude") -> dict:
     """Read what the logs of `kind` (Claude Code's, or Codex's rollouts) added since the last scan
     into its cache, and return it. One process at a time (a lock beside the cache); a scan already
-    running elsewhere returns the cache as it is. A corrupt cache, other day settings or another logs
-    folder start over from scratch."""
+    running elsewhere returns the cache as it is. A corrupt cache, other day settings, another logs
+    folder or a changed price table (a release that adds or fixes a row) start over from scratch, so
+    the days it keeps are priced again at the new rows."""
     now = now or time.time()
     codex = kind == "codex"
     root = Path(root or (codex_root() if codex else logs_root()))
@@ -436,8 +454,11 @@ def scan(budget: dict, now: float | None = None, root: Path | None = None, kind:
         except OSError:
             return load(kind)
         cache = load(kind)
-        fresh = {"v": 2, "mode": mode(budget), "root": str(root), "files": {}, "buckets": {}}
+        rows = codex_rows() if codex else table(overrides())
+        prices = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:12]
+        fresh = {"v": 2, "mode": mode(budget), "root": str(root), "prices": prices, "files": {}, "buckets": {}}
         if not (cache.get("v") == 2 and cache.get("mode") == fresh["mode"] and cache.get("root") == str(root)
+                and cache.get("prices") == prices
                 and isinstance(cache.get("files"), dict) and isinstance(cache.get("buckets"), dict)):
             cache = {**fresh, "calibration": cache.get("calibration") or []}
         keep_from = bucket(budget, now) - KEEP_S
@@ -450,7 +471,6 @@ def scan(budget: dict, now: float | None = None, root: Path | None = None, kind:
             project.write_json(cache_path(kind), cache, mode=0o600)
             return cache
         files = {}
-        rows = codex_rows() if codex else table(overrides())
         scale, keys = ({}, {}) if codex else (factors(rows[0]), {})
         totals = cache.get("totals") if isinstance(cache.get("totals"), dict) else {}
         for path, st in found:
@@ -742,11 +762,11 @@ def calibrate(session_id: str, reported_usd: float, now: float | None = None,
     estimate toward the cost Claude Code measured, never past it, and it is bounded, so a bad
     measurement can at most halve or double the estimate the global daily cap counts.
     Returns {model, drift, factor, samples, applied, release, unpriced, alert, key}, with `alert` the
-    one thing worth telling this time ('unpriced', 'bound' or 'drift' past ALERT_DRIFT), or None: a run
-    too cheap to compare, no log, or a cache lock still busy (a scan) after CALIBRATION_WAIT_S. Each is
-    told at most once across this machine's projects per `key`: what a release must change to end it
-    (the model's rates for 'drift' and 'bound', the model's name for 'unpriced'), never the release
-    itself, which moves many times a day."""
+    one thing worth telling this time ('bound' or 'drift' past ALERT_DRIFT), or None: a run too cheap
+    to compare, no log, or a cache lock still busy (a scan) after CALIBRATION_WAIT_S. Each is told at
+    most once across this machine's projects per `key`: what a release must change to end it (the
+    model's rates), never the release itself, which moves many times a day. `unpriced` lists the
+    models the table does not list; first_guess tells them."""
     if reported_usd < 0.05:
         return None
     got = _session_priced(session_id, root)
@@ -793,29 +813,56 @@ def calibrate(session_id: str, reported_usd: float, now: float | None = None,
             kind = "drift" if out["applied"] and abs(drift) > ALERT_DRIFT else "" if within else "bound"
         else:
             kind = ""
-        if unknown:   # only a table that lists the model ends it
-            kind, tags = "unpriced", [f"unpriced:{m}" for m in sorted(unknown)]
-        elif not kind:
+        if not kind:   # an unpriced model is told by the daemon (first_guess), once per machine
             tags = []
         else:    # only new rates for the model end it
             rates = hashlib.sha256(json.dumps(pair[4]).encode()).hexdigest()[:10]
             tags = [f"{kind}:{model}:{rates}"]
         new = [t for t in tags if t not in alerted]
         if new:
-            out.update(alert=kind, key=f"unpriced:{', '.join(sorted(unknown))}" if unknown else tags[0])
+            out.update(alert=kind, key=tags[0])
             alerted = (alerted + new)[-ALERTED_KEEP:]
         if out["alert"] or out["samples"]:
             project.write_json(calibration_path(), {"v": 1, "models": models, "alerted": alerted}, mode=0o600)
     return out
 
 
+def guessed_path() -> Path:
+    return project.HOME_DIR / "price-guessed.json"
+
+
+def first_guess(models) -> list[str]:
+    """Of `models` (ids the price table does not list), those no project on this machine has told the
+    user about yet, marked told now: each model is told once per machine, never again."""
+    want = sorted({str(m)[:80] for m in models if m})
+    if not want:
+        return []
+    project.HOME_DIR.mkdir(parents=True, exist_ok=True)
+    with open(project.HOME_DIR / "price-guessed.lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        told = read_dict(guessed_path()).get("told")
+        told = [str(m) for m in told] if isinstance(told, list) else []
+        new = [m for m in want if m not in told]
+        if new:
+            project.write_json(guessed_path(), {"v": 1, "told": (told + new)[-GUESSED_KEEP:]}, mode=0o600)
+    return new
+
+
+def guess_text(model: str) -> str:
+    """What the alert on `model`, a model the price table does not list, tells the user."""
+    rows = table(overrides())[0]
+    k = guess_key(model, rows)
+    fam = _FAMILY.match(_bare(model))
+    which = (f"the most expensive row of its family ({k})" if fam and k.startswith(fam.group(1))
+             else f"the table's most expensive row ({k})")
+    return (f"Claude model {model[:80]!r} is not in tt-project's price table, so its spend is booked at a guessed "
+            f"price: {which}, likely over-counted and marked 'some at a guessed price'. A tt-project release "
+            f"or a pricing.claude override that lists it ends this.")
+
+
 def alert_text(got: dict | None) -> str:
     """What a calibrate() result with an alert tells the user: what the project did, never a chore."""
     kind = (got or {}).get("alert")
-    if kind == "unpriced":
-        return (f"Claude Code used {', '.join(got['unpriced'])}, which tt-project's price table does not list. "
-                f"tt-project prices it at the table's most expensive row, an over-estimate on the safe side of the "
-                f"global daily cap, and leaves it out of calibration. A tt-project release that lists it ends this.")
     if kind not in ("drift", "bound"):
         return ""
     off = (f"The price table prices {got['model']} {abs(got['drift']) * 100:.0f}% "

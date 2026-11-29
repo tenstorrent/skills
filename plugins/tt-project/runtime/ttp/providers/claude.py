@@ -687,7 +687,7 @@ class CallsCost(NamedTuple):
     usd: float           # the run's Anthropic calls at list price
     calls: int           # how many calls (message ids) that is
     models: list[str]    # their model ids
-    unknown: list[str]   # those no price row names: priced at the dearest row (over-counted)
+    unknown: list[str]   # those no price row names: priced at a guessed row (over-counted)
     logged: int = 0      # calls whose final usage the session transcript gave
 
 
