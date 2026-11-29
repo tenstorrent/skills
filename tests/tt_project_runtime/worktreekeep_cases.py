@@ -434,7 +434,7 @@ def test_a_removal_cut_off_by_its_timeout_midway_finishes_in_the_same_call(env, 
             raise subprocess.TimeoutExpired(["git", *args], kw.get("timeout"))
         return real(cwd, *args, **kw)
     monkeypatch.setattr(worktree, "_git", git)
-    worktree.remove_path(p.root, wt, force=True, timeout=5)
+    worktree.remove_path(p.root, wt, force=True)
     assert not wt.exists() and str(wt) not in _git_out(p.root, "worktree", "list", "--porcelain")
 
 
