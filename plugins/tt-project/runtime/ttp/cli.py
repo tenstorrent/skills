@@ -2047,6 +2047,9 @@ def status_text(p: Project, verbose: bool = False) -> str:
     from . import glmquota
     if quota_line := glmquota.line(p.config(), now, lambda ts: at(ts, now, tz)):   # used, size, reset, pacing
         lines.append(quota_line)
+    from . import modelquota
+    if tally := modelquota.tally_line(p.name, now):   # started, ok, ended limit and held by admission today
+        lines.append(tally)
     from . import loadcaps, pushq
     # Routine diagnostics print only with --verbose; a line that reports an anomaly always prints.
     from . import checkcap, checkjoin, checklane, checkspill, heal, locks, shared, testslots

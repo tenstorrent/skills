@@ -1452,6 +1452,7 @@ class Daemon:
         self._urgent_woke_from: dict[int, tuple] = {}   # task -> (its woke text, when that wake made it due); pruned by check_urgent_start
         self._wake_directs: dict[int, dict] = {}   # task id -> its wake's direct decision (_wake_direct), until a run starts
         self._route_waits: dict[int, float] = {}   # task id -> since when it waits for a routed slot (route.wait_s)
+        self._quota_held: set[int] = set()   # tasks admission has held off their model (counted once: modelquota.tally)
         self._preempted: dict[int, tuple[int, float]] = {}   # preempted task id -> (its urgent task, hold until)
         self._stall_probes: dict[str, list] = {}   # probe (or a caller's key) -> its re-check: [Pending, started, answer or None]
         self._writeups: dict[int, dict] = {}   # task -> the Opus write-up made before its finish transaction (_prewrite)
@@ -4225,6 +4226,8 @@ class Daemon:
                       (task["id"] if task else None, role, provider, model, effort, prov.account(), time.time(),
                        self.boot, "running", json.dumps(note or {}), session_id or None))
         run_dir = self.p.runs / str(run_id)
+        if provider == route.TO:
+            modelquota.tally(self.p.name, "started")
         prompt = prompt.replace(RUN_DIR_MARK, str(run_dir))
         if prefix_now is not None:   # acknowledged once the wake ends ok (coordsession.ack_prefix)
             try:
@@ -6587,6 +6590,9 @@ class Daemon:
             # The endpoint's token quota is used up (chatbridge.quota_until): the provider's limit pause
             # holds new runs off it to the window's end (below), and the route entry and alert say so.
             usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
+            if self._quota_on():   # the cut marks the model's bucket for every project even if the bridge's mark missed
+                modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
+                                                      if k in ("used", "limit")}, "reset": quota}, cut=True)
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
         # while a listed alternate has room for runs of some tier (each run's dispatch picks for its own)
         q_alt = bool(quota) and self._quota_on() and any(
@@ -6771,6 +6777,8 @@ class Daemon:
         swapped = ""   # the stand-in a mid-run swap finished on: runs.model, never the asked-for model's run
         if mid := (exit_info.get("bridge") or {}).get("mid_run"):
             swapped = self._rank_mid_run(r, note, mid, str((exit_info.get("bridge") or {}).get("model") or ""))
+        if r["provider"] == route.TO and status in ("ok", "limit"):
+            modelquota.tally(p.name, status)
         if r["provider"] == route.TO and (b := codearm.run_summary(exit_info.get("bridge"))):
             try:   # the model's calls and server refusals, account-wide (modelquota.count: the flash rule)
                 modelquota.count(swapped or r["model"] or "", b["calls"], b["refusals"])
@@ -14631,8 +14639,12 @@ class Daemon:
         if not self._quota_on():
             return None
         try:
-            return modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
-                                    lambda t: timefmt.long(t, self.p), self.p.name, tier)
+            got = modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
+                                   lambda t: timefmt.long(t, self.p), self.p.name, tier)
+            if got and task.get("id") and task["id"] not in self._quota_held:   # held by admission: once per task
+                self._quota_held.add(task["id"])
+                modelquota.tally(self.p.name, "held")
+            return got
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: model quota not checked: {type(e).__name__}: {e}")
             return None

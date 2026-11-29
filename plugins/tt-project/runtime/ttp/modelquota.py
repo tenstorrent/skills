@@ -18,6 +18,15 @@ The x-quota-remaining-llm_* headers give the lowest amount left across the endpo
 windows, with no reset: an empty one marks the bucket to the end of the hour. When a longer window ran out, the
 next run there takes one 429, whose reset then marks the real end (accepted: one refused call an hour at most).
 
+Admission: each answer's reading is kept (`remaining`, `read_at`). A run starts on a model only when that reading,
+less the expected size of this project's runs already in flight there, covers the run's own expected size
+(expected(): the p75 of tokens, cached included, of the project's finished runs of its kind and tier on the model,
+DEFAULT_NEED with fewer than MIN_RUNS). One that does not fit is routed like an empty bucket (alternate, then the
+bounded wait, then the core provider) until the reading is READ_S old, when one run may probe and read it again;
+a model never read is not held. A 429's reset can be seconds away, and the bucket then reopens nearly empty: a cut
+(`cut`) holds it at least BACKOFF_S, doubling per cut in a row up to BACKOFF_MAX_S, until an answer shows tokens
+left. In-flight runs of other projects are not counted: their databases are theirs, their readings are shared.
+
 Each mark also keeps the bucket's empty windows (`empty`: [start, end] pairs, kept EMPTY_S): empty_minutes()
 gives the minutes per UTC hour each model's bucket was empty, for the daily GLM-share lines (glmshare.report).
 The glm_quota_alt wave judge (glmshare.judge_quota) judges each alternate's tasks in a project against its own
@@ -34,10 +43,14 @@ from . import glmquota
 FLAG = "glm_quota_alt"
 KEY = "quota_alt"              # the route entry's {"from", "until", "why", "to"?, "n"?}
 FILE = "_models"               # glmquota's file key: quota/_models.json
+TALLY = "_tally"               # quota/_tally.json: today's chat run counts per project
 ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alternates list
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
+READ_S = 300                   # a remaining-tokens reading is trusted this long
+BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
+DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
 _DUR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:(\d+)ms)?$")
 
 
@@ -66,9 +79,9 @@ def _reset(headers, now: float, kind: str = "tokens") -> float:
     return _hour_end(now)
 
 
-def mark(model: str, got: dict | None = None, now: float | None = None) -> None:
+def mark(model: str, got: dict | None = None, now: float | None = None, cut: bool = False) -> None:
     """`model`'s bucket is empty until got['reset'] (else the end of this UTC hour; a later mark already there
-    stays), with the 429's used/limit."""
+    stays), with the 429's used/limit. `cut`: a run's 429 (its reset may be seconds away): held at least the backoff."""
     if not model:
         return
     now = time.time() if now is None else now
@@ -77,13 +90,18 @@ def mark(model: str, got: dict | None = None, now: float | None = None) -> None:
     with glmquota._locked(FILE) as path:
         st = glmquota._read(path)
         m = st.get(model) or {}
-        end = max(reset if reset > now else _hour_end(now), float(m.get("until") or 0))
+        prev = float(m.get("until") or 0)
+        streak = int(m.get("streak") or 0) if now - prev < BACKOFF_MAX_S else 0
+        end = max(reset if reset > now else _hour_end(now), prev)
+        if cut and reset > now:
+            end = max(end, now + min(BACKOFF_S << streak, BACKOFF_MAX_S))
         empty = [w for w in m.get("empty") or [] if w[1] > now - EMPTY_S]
         if empty and empty[-1][1] >= now:
             empty[-1][1] = end   # still empty: the window grows
         else:
             empty.append([now, end])
         st[model] = {**m, "until": end, "at": now, "empty": empty,
+                     **({"streak": streak + (now >= prev)} if cut else {}),   # a start the hold let through, cut again
                      **{k: int(got[k]) for k in ("used", "limit") if isinstance(got.get(k), (int, float))}}
         glmquota._write(path, st)
 
@@ -103,7 +121,7 @@ def empty_minutes(since: float, now: float, st: dict | None = None) -> dict[str,
 
 def note(model: str, headers, now: float | None = None) -> None:
     """An answer's per-model rate-limit headers (x-ratelimit-remaining-* or the endpoint's x-quota-remaining-llm_*):
-    none left marks `model`'s bucket empty until their reset."""
+    none left marks `model`'s bucket empty until their reset; any reading is kept for admission."""
     if headers is None or not model:
         return
     h = {str(k).lower(): str(v).strip() for k, v in headers.items()}
@@ -112,6 +130,15 @@ def note(model: str, headers, now: float | None = None) -> None:
                      (h.get(f"x-ratelimit-remaining-{kind}", ""), h.get(f"x-quota-remaining-llm_{kind}", "")))]
     if resets:
         mark(model, {"reset": max(resets)}, now)
+    left = [int(v) for v in (h.get("x-ratelimit-remaining-tokens", ""), h.get("x-quota-remaining-llm_tokens", ""))
+            if re.fullmatch(r"-?\d+", v)]
+    if left:
+        with glmquota._locked(FILE) as path:
+            st = glmquota._read(path)
+            m = st.get(model) or {}
+            st[model] = {**m, "remaining": min(left), "read_at": time.time() if now is None else now,
+                         **({"streak": 0} if min(left) > 0 else {})}   # tokens left: the backoff starts over
+            glmquota._write(path, st)
 
 
 def count(model: str, calls: int, refusals: int, now: float | None = None) -> None:
@@ -128,6 +155,25 @@ def count(model: str, calls: int, refusals: int, now: float | None = None) -> No
         glmquota._write(path, st)
 
 
+def tally(project: str, what: str, now: float | None = None) -> None:
+    """Count one of `project`'s chat runs today (UTC): started, ok, limit (ended by the quota) or held (kept off its model
+    by admission), account-wide in quota/_tally.json."""
+    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
+    with glmquota._locked(TALLY) as path:
+        st = glmquota._read(path)
+        st = st if st.get("day") == day else {"day": day}
+        st[project] = {**st.get(project, {}), what: st.get(project, {}).get(what, 0) + 1}
+        glmquota._write(path, st)
+
+
+def tally_line(project: str, now: float | None = None) -> str:
+    """The status line of `project`'s counts today, else ''."""
+    st = glmquota._read(glmquota._file(TALLY))
+    c = st.get(project) if st.get("day") == time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now)) else None
+    return "GLM runs today: " + ", ".join(f"{(c or {}).get(k, 0)} {t}" for k, t in (
+        ("started", "started"), ("ok", "ok"), ("limit", "ended limit"), ("held", "held by admission"))) if c else ""
+
+
 def _state() -> dict:
     return glmquota._read(glmquota._file(FILE))
 
@@ -137,6 +183,37 @@ def until(model: str, now: float | None = None, st: dict | None = None) -> float
     now = time.time() if now is None else now
     t = float(((_state() if st is None else st).get(model) or {}).get("until") or 0)
     return t if t > now else 0.0
+
+
+def expected(db, model: str, kind: str, tier: str) -> int:
+    """The p75 of tokens (input, cached and output) of this project's last finished runs of `kind` and `tier` on
+    `model`; DEFAULT_NEED with fewer than MIN_RUNS."""
+    n = sorted(r["n"] for r in db.q(
+        "SELECT COALESCE(r.input_tokens,0)+COALESCE(r.cache_read_tokens,0)+COALESCE(r.output_tokens,0) AS n FROM runs r "
+        "JOIN tasks t ON t.id=r.task WHERE r.model=? AND r.status='ok' AND t.kind=? AND t.tier=? "
+        "ORDER BY r.id DESC LIMIT ?", (model, kind, tier, HISTORY)))
+    return n[min(len(n) - 1, len(n) * 3 // 4)] if len(n) >= MIN_RUNS else DEFAULT_NEED
+
+
+def inflight(db, model: str) -> int:
+    """The expected tokens of this project's runs now running on `model`."""
+    return sum(expected(db, model, r["kind"], r["tier"]) for r in db.q(
+        "SELECT t.kind, t.tier FROM runs r JOIN tasks t ON t.id=r.task WHERE r.model=? AND r.status='running'", (model,)))
+
+
+def fit_until(db, model: str, kind: str, tier: str, now: float, st: dict | None = None) -> float:
+    """0 when a run of `kind` and `tier` may start on `model`: no reading yet, or the reading less the runs in
+    flight covers its expected size, or the reading is stale with none in flight (one run may probe). Else when
+    to look again: the reading's expiry."""
+    m = (_state() if st is None else st).get(model) or {}
+    if m.get("remaining") is None:
+        return 0.0
+    busy, stale = inflight(db, model), now - float(m.get("read_at") or 0) > READ_S
+    if stale and not busy:
+        return 0.0
+    if not stale and int(m["remaining"]) - busy >= expected(db, model, kind, tier):
+        return 0.0
+    return max(float(m.get("read_at") or 0) + READ_S, now + 60)
 
 
 def alternates(tier: str | None = None) -> list[tuple[int, str]]:
@@ -205,30 +282,33 @@ def rolled_back_models(project: str) -> set[str]:
 
 
 def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "",
-         tier: str | None = None) -> tuple[int, str] | None:
+         tier: str | None = None, kind: str = "") -> tuple[int, str] | None:
     """(place from 1, model) of the first listed alternate other than `model` that is served, not down, not
-    rolled back in `project`, has room and serves `tier` (a tier-limited one needs a known tier), else None."""
+    rolled back in `project`, has room (a run of `kind` fits its remaining tokens) and serves `tier` (a
+    tier-limited one needs a known tier), else None."""
     from . import modelrank
     st = _state() if st is None else st
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
     for n, m in alternates(tier):
         if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
-                and flash_ok(m, st):
+                and flash_ok(m, st) and not fit_until(db, m, kind, tier or "", now, st):
             return n, m
     return None
 
 
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
           project: str = "", tier: str | None = None) -> dict | None:
-    """None while `model`'s bucket has room; else the route entry's KEY record: {"from", "until", "why"} plus
-    "to" and "n" (its place in the list, from 1) when an alternate has room. `fmt` shows a time."""
-    st = _state()
-    t = until(model, now, st)
-    if not t:
+    """None while `model`'s bucket has room and the run fits its remaining tokens; else the route entry's KEY record:
+    {"from", "until", "why"} plus "to" and "n" (its place in the list, from 1) when an alternate has room. `fmt`
+    shows a time."""
+    st, kind = _state(), str(task.get("kind") or "")
+    t, fit = until(model, now, st), 0.0
+    if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
         return None
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
-    rec = {"from": model, "until": t, "why": f"{model} quota bucket empty until {fmt(t)}"}
-    if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier)):
+    rec = {"from": model, "until": t or fit, "why": f"{model} quota bucket empty until {fmt(t)}" if t else
+           f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}"}
+    if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
     return {**rec, "why": f"{rec['why']}: no alternate for its tier has room, fallback to the core provider"}
