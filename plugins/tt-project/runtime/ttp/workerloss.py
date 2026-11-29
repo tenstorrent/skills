@@ -44,9 +44,10 @@ class Collector:
         self.tail: deque[str] = deque(maxlen=5)
         self.setup = setupfault.Scan()
         self.at = 0.0   # when the last line came (0: none yet), for a push check's progress past its limit
+        self.grew = 0.0   # when output last came, a partial line too (0: none yet), for its silence limit
 
     def feed(self, line: str) -> None:
-        self.at = time.time()
+        self.at = self.grew = time.time()
         line = line.rstrip("\r\n")
         if _MESSAGE.match(line) and len(self.sections) < KEPT:
             self.sections.append(f"{self.prev}\n{line}")

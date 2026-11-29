@@ -406,7 +406,7 @@ def _spill(p: Project, cmd, sha: str, say) -> tuple:
     """(claim, check) for a check's first full run on the landed sha: sent to a spill host checkspill.spill_run
     picks (the project's own spill hosts, as the push batch's first full runs go), else (None, `cmd`) here. Every
     rerun of its failing tests runs here on `cmd` itself, never spilled (as the push batch's reruns). The spill
-    hosts are a speed-up: an error trying them, or a host that cannot run it (push._run_or_here), keeps it here."""
+    hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried, never run here (push._run_or_here)."""
     from . import checkspill
     try:
         claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}")

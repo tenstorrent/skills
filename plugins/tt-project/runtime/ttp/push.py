@@ -1197,7 +1197,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
-    off, busy = "", []
+    off, busy, first = "", [], remote_host(cmd)
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))
         off = checkspill.spill_off_add(off, host, False, busy=True)
@@ -1218,7 +1218,6 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         else f"spill host {remote_host(cmd)} could not run {was}: {where_to}")
     if here is None:
         return cmd, BUSY
-    checkspill.moved_here(f"it could not run {was}")
     seen.clear()
     token = _LANDING_FIRST.set(True)   # a landing check sent back here never queues behind other full checks
     try:
@@ -1228,8 +1227,14 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         return was, CHECKS_FAILED
     finally:
         _LANDING_FIRST.reset(token)
+    name = Project(os.environ["TTP_PROJECT"]).name if os.environ.get("TTP_PROJECT") else ""
     with slot:
-        return was, _run_one(was, repo, {**env, **slot.env()}, say, seen)
+        checkspill.note_here(name, f"spill host {first} could not run it; its claim there is held until they end",
+                             str(was))   # slot status: the run is here now, not on `first`
+        try:
+            return was, _run_one(was, repo, {**env, **slot.env()}, say, seen)
+        finally:
+            checkspill.note_here(name, "")
 
 
 def _respill(was: Any, off: str, say: Callable[[str], None], why_here: str) -> tuple[Any, Any]:
@@ -4884,19 +4889,31 @@ def _end_check_group(pgid: int) -> None:
 def _copy_out(stream, collect: workerloss.Collector, keep: deque | None = None) -> None:
     """A check's output into this process's output (the push log), each line also to `collect` (and its
     last lines to `keep`, for the tests gate: _tests_gate)."""
+    buf = b""
     try:
-        for raw in iter(stream.readline, b""):
-            line = raw.decode(errors="replace")
-            collect.feed(line)
-            if keep is not None:
-                keep.append(line)
-            try:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            except (OSError, ValueError):
-                pass
+        for chunk in iter(lambda: stream.read1(65536), b""):   # not readline: output without a newline is growth too
+            collect.grew = time.time()
+            buf += chunk
+            while b"\n" in buf:
+                raw, _, buf = buf.partition(b"\n")
+                _put_line(raw + b"\n", collect, keep)
+        if buf:
+            _put_line(buf, collect, keep)
     finally:
         stream.close()
+
+
+def _put_line(raw: bytes, collect: workerloss.Collector, keep: deque | None) -> None:
+    """One line of a check's output (_copy_out) to `collect`, `keep` and this process's output."""
+    line = raw.decode(errors="replace")
+    collect.feed(line)
+    if keep is not None:
+        keep.append(line)
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def _kill_check(proc: subprocess.Popen) -> None:
@@ -4938,7 +4955,7 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
     """End check `proc` (said) when it has printed no line for its silence limit (checkwall.silent_limit) since
     `quiet_from`, the end of its last wait for a grant or a pool slot; True when ended (_timed_wait)."""
     limit = checkwall.silent_limit(cmd)
-    if collect is None or limit <= 0 or now - max(collect.at, quiet_from) < limit:
+    if collect is None or limit <= 0 or now - max(collect.grew, quiet_from) < limit:
         return False
     _kill_check(proc)
     say(f"check printed no output line for {limit:g} s (its silence limit, silent_s) and was ended: a hang, "

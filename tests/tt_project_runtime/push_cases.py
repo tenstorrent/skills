@@ -23926,20 +23926,27 @@ def test_a_push_check_that_prints_no_line_for_its_silence_limit_is_ended_as_a_ha
     chatty = push.check_list([{"run": "sh -c 'for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done'",
                                "silent_s": 0.8}])[0]
     assert push._run_one(chatty, tmp_path, dict(os.environ), [].append) == 0
+    # output with no newline (a progress line of dots) is growth too
+    dots = push.check_list([{"run": "sh -c 'for i in 1 2 3 4 5 6; do printf .; sleep 0.2; done; echo'",
+                             "silent_s": 0.8}])[0]
+    assert push._run_one(dots, tmp_path, dict(os.environ), [].append) == 0
 
 
 def test_a_check_a_spill_host_could_not_run_shows_in_slot_status_as_running_on_the_project_host(env, tmp_path,
                                                                                                 monkeypatch):
-    """The fallback of a push check whose spill host could not run it onto the project host marks the run's
-    spill claim, so `ttp checks --slot-status` names the project host, not the spill host, while it runs there."""
+    """The fallback of a push check whose spill host could not run it onto the project host is shown in slot
+    status as running there, not on the spill host, only while it runs there."""
     from ttp import checkspill, push
     monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
     p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
     claim = checkspill._claim("check-host-a", 1, {"host": "check-host-a", "project": p.name, "pid": os.getpid(),
                                                   "since": time.time() - 600, "what": "push checks"})
     assert claim is not None and "running on spill host check-host-a for 10 min" in checkspill.status_lines(p.name)[0]
     cmd = push.check_list(["exit 75"])[0]   # its spill host's own fault: BUSY
     cmd.spilled, cmd.was = True, push.check_list(["true"])[0]
+    cmd.spill_host = "check-host-a"
     seen_status = []
 
     class Slot:
@@ -23949,17 +23956,15 @@ def test_a_check_a_spill_host_could_not_run_shows_in_slot_status_as_running_on_t
         def __exit__(self, *a):
             return False
 
-        def env(self):
+        def env(self):   # read as the check starts here
+            seen_status.extend([*checkspill.status_lines(p.name), *checkspill.here_lines(p.name)])
             return {}
 
-    def here():
-        seen_status.extend(checkspill.status_lines(p.name))
-        return Slot()
-
     try:
-        assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, here)[1] == 0
+        assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, Slot)[1] == 0
+        after = [*checkspill.status_lines(p.name), *checkspill.here_lines(p.name)]
     finally:
         claim.close()
-    assert len(seen_status) == 1, seen_status
-    assert "running on the project host for 10 min, not on spill host check-host-a" in seen_status[0], seen_status
+    assert len(seen_status) == 1 and "run on the project host: spill host check-host-a could not run it" in seen_status[0], seen_status
     assert "running on spill host" not in seen_status[0]
+    assert len(after) == 1 and "running on spill host check-host-a" in after[0], "later checks of its claim: on the host again"
