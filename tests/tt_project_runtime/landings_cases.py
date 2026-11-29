@@ -246,20 +246,20 @@ def test_eta_factor_is_bounded_needs_samples_and_has_an_off_switch(env):
         rows.append({"ts": now - 10, "ref": f"t{100 + i}", "delivered": now - 5000 - i + 1000})
     etaledger._append(p.db, rows)
     f = etaledger.factors(p.db, p, now)
-    assert f["factors"]["code"] == 3.0                    # clamped to the upper bound
+    assert f["factors"]["code"] == 6.0                    # clamped to the upper bound
     p.db.set_kv("eta_factors", f)
     e = {"end": now + 1000, "path": []}
     got = etaledger.shown(p.db, e, now, "code")
-    assert got["end"] == pytest.approx(now + 3000) and got["raw_end"] == e["end"] and got["factor"] == 3.0
+    assert got["end"] == pytest.approx(now + 6000) and got["raw_end"] == e["end"] and got["factor"] == 6.0
     assert got["conservative"] > got["end"]
-    # A long outside-work leg whose p90 walk ends before the x3 likely time: neither conservative time
+    # A long outside-work leg whose p90 walk ends before the x6 likely time: neither conservative time
     # is earlier than the likely one, in `ttp eta`, its --json, STATE's line or the ledger row.
     leg = {"end": now + 10.4 * 3600, "p90_end": now + 18.8 * 3600, "why": None, "overrun": False,
            "path": [7], "legs": [("outside work", 10.35 * 3600)]}
     got = etaledger.shown(p.db, leg, now, "code")
-    assert got["end"] == pytest.approx(now + 31.2 * 3600) and got["raw_p90_end"] == leg["p90_end"]
+    assert got["end"] == pytest.approx(now + 62.4 * 3600) and got["raw_p90_end"] == leg["p90_end"]
     assert got["conservative"] >= got["end"] and got["p90_end"] >= got["end"]
-    assert "conservative" in eta.field(got, p, now) and "corrected x3" in eta.text(got, p, now)
+    assert "conservative" in eta.field(got, p, now) and "corrected x6" in eta.text(got, p, now)
     etaledger.record(p.db, p, [("t7", "code", got), ("t8", "code", {**got, "conservative": now})], now, src="cli")
     rows = [r for r in etaledger.read(p.db) if r.get("ref") in ("t7", "t8")]
     assert len(rows) == 2 and all(r["conservative"] >= r["shown"] for r in rows), rows
@@ -269,6 +269,20 @@ def test_eta_factor_is_bounded_needs_samples_and_has_an_off_switch(env):
     assert etaledger.factor(p.db, "code") == 1.0 and eta.corrected(p.db, e, now)["end"] == e["end"]
     few = etaledger.factors(p.db, {"eta": {"min_samples": 50}}, now)
     assert few["factors"] == {}
+
+
+def test_eta_factor_follows_a_measured_miss_up_to_the_clamp(env):
+    """Code deliveries that take 5x the raw estimate get a x5 correction, not one capped below it."""
+    from ttp import etaledger
+    p = make(env)
+    now = time.time()
+    rows = []
+    for i in range(11):
+        rows.append({"ts": now - 5000 - i, "ref": f"t{300 + i}", "kind": "code", "src": "state", "likely": now - 5000 - i + 100,
+                     "shown": now - 5000 - i + 100, "conservative": now - 5000 - i + 200})
+        rows.append({"ts": now - 10, "ref": f"t{300 + i}", "delivered": now - 5000 - i + 500})
+    etaledger._append(p.db, rows)
+    assert etaledger.factors(p.db, p, now)["factors"]["code"] == 5.0
 
 
 def test_eta_factor_is_per_kind_holds_under_its_own_correction_and_needs_ten(env):

@@ -37,7 +37,7 @@ from pathlib import Path
 
 NAME = "eta-ledger.jsonl"
 KEY = "eta_factors"
-CLAMP = (0.7, 3.0)
+CLAMP = (0.7, 6.0)   # the high end is above the usual measured miss, so the factor tracks it instead of sitting at the cap
 MIN_SAMPLES = 10
 CONSERVATIVE_X = 2.0
 WEEK_S = 7 * 86400
