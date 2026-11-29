@@ -214,11 +214,12 @@ def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subpro
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
+            out = err = ""
             try:
-                proc.communicate(timeout=5)
+                out, err = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:   # a child that left the group still holds the pipes
                 pass
-            keep_run(env, f"timed out after {timeout:g} s", "", "")
+            keep_run(env, f"timed out after {timeout:g} s", out, err)
             raise
     finally:
         ended(proc.pid)
