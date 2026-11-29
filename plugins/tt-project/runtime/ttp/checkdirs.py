@@ -282,6 +282,24 @@ def take(path: Path):
         return _take_fd(fd)
 
 
+class Busy(OSError):
+    """A check scratch's lifetime lock stayed held: a retry, never a failure."""
+
+
+def hold(path: Path, wait_s: float = 0.0):
+    """take(path), polling up to `wait_s` seconds while another process holds the lock; Busy,
+    naming the holder, when it is still held then."""
+    deadline = time.monotonic() + wait_s
+    with directory(path) as fd:
+        while (f := _take_fd(fd)) is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        holder = None if f else _holder(fd)
+    if f is None:
+        raise Busy(f'check scratch {path.name} is busy: pid {holder or "(unknown)"} holds it '
+                   f'after {wait_s:g} s; retry in a minute')
+    return f
+
+
 @contextmanager
 def _catalogue(fd: int, bound: float, where=LOCK):
     """The folder-wide lock, waited for at most `bound` seconds (none for 0); yields None when it
@@ -470,8 +488,8 @@ def cleanup(path: Path, *, whole=False, wait=False) -> None:
                 if catalogue is None:
                     return
                 with directory(path) as fd:
-                    if not _read(fd, OWNER):
-                        return
+                    if not _read(fd, OWNER) or _reserved(fd, path):
+                        return   # a reserved one's lock is never probed: its owner may be taking it
                     guard = _take_fd(fd)
                     if guard is None:
                         return

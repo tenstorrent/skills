@@ -2159,15 +2159,14 @@ def _child_env(p: Project, output: str) -> dict:
     return checkdirs.environment(Path(output), env)
 
 
-def _spawn(p: Project, bid: str, marker: Path, lock) -> subprocess.Popen:
+def _spawn(p: Project, bid: str, marker: Path, lock, guard=None) -> subprocess.Popen:
     """Start the batch process on `marker`, holding `lock` from its first instant (inherited, as
     push.detach does), in a session of its own so a daemon restart leaves it running. It starts once
     its stdin closes: the go, given after the marker is complete. It runs niced like the workers
-    (runner.nice), checks and after_push commands included."""
+    (runner.nice), checks and after_push commands included. `guard` is its check scratch's lock when
+    the caller holds it already."""
     output = checkdirs.restore(p.state, read_dict(marker).get("check_run_dir"))
-    guard = checkdirs.take(output)
-    if guard is None:
-        raise OSError("check scratch is busy")
+    guard = guard or checkdirs.hold(output)
     try:
         env = _child_env(p, str(output))
         env["TTP_BATCH_LOCK_FD"] = str(lock.fileno())
@@ -2209,6 +2208,7 @@ def start(p: Project, rows: list[dict], name: str, now: float | None = None, ext
     lock = locks.try_take([lock_path], f"push batch {bid}", "the push queue")
     if lock is None:
         return None
+    guard = None
     try:
         m = {"v": 1, "kind": "batch", "id": bid, "status": "running", "phase": "push", "pid": None, "started": now,
              "repo": str(p.root), "target": name, "log": str(marker.with_suffix(".log")), "lock": str(lock_path),
@@ -2221,6 +2221,7 @@ def start(p: Project, rows: list[dict], name: str, now: float | None = None, ext
         m["check_run_dir"] = str(checkdirs.new(p.state, marker, push.scratch_need(p, p.root)))
         m["check_report_dir"] = str(checkdirs.reports(Path(m["check_run_dir"])))
         write_json(marker, m)
+        guard = checkdirs.hold(Path(m["check_run_dir"]))   # busy: the rows stay approved for the next tick
         ids = [r["id"] for r in rows]
         with db.tx():
             took = db.conn.execute(f"UPDATE push_queue SET status='batched', batch=?, detail=NULL, updated=? "
@@ -2233,7 +2234,7 @@ def start(p: Project, rows: list[dict], name: str, now: float | None = None, ext
         # A step-budget stop waits until its pid is on the marker: one landing in between would leave
         # the batch running with no pid finalize can see, and its dropped stdin pipe would give the go.
         with stepclock.critical():
-            child = _spawn(p, bid, marker, lock)
+            child = _spawn(p, bid, marker, lock, guard)
             m["pid"] = child.pid
             write_json(marker, m)
             child.stdin.close()      # the go
@@ -2241,11 +2242,15 @@ def start(p: Project, rows: list[dict], name: str, now: float | None = None, ext
                       (bid,))
         if prev and read_dict(Path(prev["marker"])).get("rerun_by") is None:
             _close_marker(prev, {"rerun_by": bid})
-    except _Changed:
+    except (_Changed, checkdirs.Busy):
+        if guard:
+            guard.close()
         marker.unlink(missing_ok=True)
         checkdirs.finish(Path(m["check_run_dir"]))
         return None
     finally:
+        if guard:
+            guard.close()
         lock.close()             # the child holds the run lock from here on
     return bid
 

@@ -11698,6 +11698,89 @@ def test_check_scratch_git_discovery_stops_before_project(env, tmp_path, monkeyp
         assert r.returncode == 0, r.stderr
 
 
+def _scratch_held_by_another_process(monkeypatch, seconds):
+    """Each new check scratch has its lifetime lock held by a process of its own for `seconds`, as
+    another process's brief probe of it would; the holders, to stop."""
+    from ttp import checkdirs
+    holders, made = [], checkdirs.new
+    code = ("import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+            "print('held', flush=True); time.sleep(float(sys.argv[2]))")
+
+    def new(*a, **kw):
+        out = made(*a, **kw)
+        proc = subprocess.Popen([sys.executable, '-c', code, str(out / checkdirs.LOCK), str(seconds)],
+                                stdout=subprocess.PIPE, text=True)
+        holders.append(proc)
+        assert proc.stdout.readline().strip() == 'held'
+        return out
+    monkeypatch.setattr(checkdirs, 'new', new)
+    return holders
+
+
+@pytest.mark.parametrize('held_s', [1, 3600])
+def test_a_detached_push_waits_a_moment_for_a_busy_check_scratch_then_exits_75(env, monkeypatch, capsys, held_s):
+    """`ttp push --detach` whose check scratch another process holds waits for it a bounded time:
+    released within the wait it starts; held past it, it exits 75 with one plain line naming the
+    holder, and no traceback."""
+    from ttp import push
+    p, repo, origin, other = _push_setup(env, monkeypatch, ['true'])
+    _commit(repo, 'mine.txt', 'mine\n')
+    monkeypatch.setattr(push, 'SCRATCH_WAIT_S', 1.5 if held_s > 1 else 30)
+    holders = _scratch_held_by_another_process(monkeypatch, held_s)
+    try:
+        rc = _ttp('push', '--detach')
+        out, err = capsys.readouterr()
+        if held_s > 1:
+            assert rc == push.BUSY and 'Traceback' not in out + err, (out, err)
+            assert f'is busy: pid {holders[0].pid} holds it' in err and 'retry' in err, err
+            assert 'marker: ' not in out
+        else:
+            assert rc == 0, (out, err)
+            marker = pathlib.Path(next(ln.split(': ', 1)[1] for ln in out.splitlines() if ln.startswith('marker: ')))
+            r = _probe_until_done(p, push.result_probe(marker, p))
+            assert 'pushed' in r.stdout, r.stdout
+    finally:
+        for h in holders:
+            h.kill()
+            h.wait()
+
+
+def test_a_busy_check_scratch_leaves_a_push_queue_batch_to_the_next_tick(env, monkeypatch):
+    """The push queue finding a new batch's check scratch busy starts nothing and fails nothing: its
+    rows stay approved, and the next try starts the batch."""
+    from ttp import checkdirs, pushq
+    s = _pq(env, monkeypatch)
+    row = _pq_review(s)[1]
+    rows = s.p.db.q("SELECT * FROM push_queue WHERE id=?", (row,))
+    made = checkdirs.new
+    holders = _scratch_held_by_another_process(monkeypatch, 3600)
+    try:
+        assert pushq.start(s.p, rows, "origin/proj") is None
+        assert s.p.db.one("SELECT status FROM push_queue WHERE id=?", (row,))["status"] == "approved"
+        assert not s.p.db.q("SELECT id FROM push_batches")
+    finally:
+        holders[0].kill()
+        holders[0].wait()
+    monkeypatch.setattr(checkdirs, 'new', made)
+    bid = pushq.start(s.p, rows, "origin/proj")
+    assert bid and s.p.db.one("SELECT status FROM push_queue WHERE id=?", (row,))["status"] == "batched"
+    pushq._children[bid].wait(timeout=30)
+
+
+def test_recovery_never_probes_the_lock_of_a_scratch_its_live_owner_reserves(env, tmp_path, monkeypatch):
+    """Recovery skips an allocation a live owner still reserves without touching its lifetime lock, so
+    the owner taking that lock just after new() never finds it busy."""
+    from ttp import checkdirs
+    output = checkdirs.new(tmp_path)
+    probed, take_fd = [], checkdirs._take_fd
+
+    def spy(fd, **kw):
+        probed.append(os.readlink(f'/proc/self/fd/{fd}'))
+        return take_fd(fd, **kw)
+    monkeypatch.setattr(checkdirs, '_take_fd', spy)
+    checkdirs.recover(tmp_path, tmp_path / 'runs')
+    assert output.exists() and str(output) not in probed, probed
+
 @pytest.mark.parametrize('kind', ['push', 'batch'])
 def test_check_scratch_push_and_batch_live_across_recovery(env, tmp_path, monkeypatch, capsys, kind):
     from ttp import checkdirs, push, pushq

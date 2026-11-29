@@ -66,6 +66,7 @@ from .util import read_dict, task_labels
 # Exit codes, distinct so a worker can say why it did not push. BUSY: another push to the same
 # branch kept the lock past `delivery.push_wait_s`; the task hands back `waiting`.
 REFUSED, CONFLICT, CHECKS_FAILED, KEPT_MOVING, REJECTED, BUSY = 2, 3, 4, 5, 6, 75
+SCRATCH_WAIT_S = 30.0   # longest wait of a foreground or detached push for its check scratch's lock
 DEFERRED_RC = 75   # delivery.after_push's exit for 'deploy deferred' (a box it must keep off is busy): retried
 DEFAULT_ROUNDS = 3
 DEFAULT_WAIT_S = 900       # the lock wait with no measured check run, and its floor otherwise
@@ -5338,9 +5339,7 @@ def in_check_scratch(p: Project, fn: Callable[[], int], what: str = "ttp push", 
     previous = dict(os.environ)
     try:
         output = checkdirs.new(p.state, need=scratch_need(p, repo) if repo else None)
-        guard = checkdirs.take(output)
-        if guard is None:
-            raise OSError("check scratch is busy")
+        guard = checkdirs.hold(output, SCRATCH_WAIT_S)
         env = checkdirs.environment(output, previous)
         if previous.get("TTP_RUN_DIR"):
             # Foreground bookkeeping belongs to the worker; only check subprocesses
@@ -5350,6 +5349,9 @@ def in_check_scratch(p: Project, fn: Callable[[], int], what: str = "ttp push", 
         os.environ.update(env)
         os.environ['TTP_CHECKS_TMP_FD'] = str(guard.fileno())
         return fn()
+    except checkdirs.Busy as e:
+        print(f"{what}: {e}", file=sys.stderr)
+        return BUSY
     except OSError as e:
         print(f"{what}: {e}", file=sys.stderr)
         return CHECKS_FAILED
@@ -5736,16 +5738,15 @@ SCRATCH_HOW = {"reused": "the short temp dir recorded when it was queued",
                "long": "long fallback: no short temp dir could be made"}
 
 
-def _start(p: Project, marker: Path, m: dict, lock, env: dict, nice: int = 0) -> int:
+def _start(p: Project, marker: Path, m: dict, lock, env: dict, nice: int = 0, wait_s: float = 0) -> int:
     """Start the push process of `marker`, holding `lock` (its run lock, taken by the caller), `nice`
-    levels below this process, write the marker as running, then give the go. Returns the pid."""
+    levels below this process, write the marker as running, then give the go. Returns the pid.
+    checkdirs.Busy when its check scratch stays held for `wait_s` seconds."""
     log = Path(m["log"])
     env = {k: v for k, v in env.items() if k not in ("TTP_RUN_DIR", "TTP_PIDNS", "TTP_CGROUP")}   # the run ends first
     env = machines.mask_devices(env)   # its checks run as the worker's would: no direct device opens
     output = checkdirs.restore(p.state, m.get("check_run_dir"))
-    guard = checkdirs.take(output)
-    if guard is None:
-        raise OSError("check scratch is busy")
+    guard = checkdirs.hold(output, wait_s)
     try:
         # A push queued from a worker's sandbox recorded a short scratch that may exist only in there.
         tmp, how = checkdirs.short(output, lambda: scratch_need(p, Path(m["repo"])))
@@ -5850,7 +5851,11 @@ def detach(p: Project, repo: Path, own: bool = False) -> int:
             print(f"ttp push: the run lock of {rid} is taken", file=sys.stderr)
             return REFUSED
         try:
-            pid = _start(p, marker, m, lock, dict(os.environ))
+            pid = _start(p, marker, m, lock, dict(os.environ), wait_s=SCRATCH_WAIT_S)
+        except checkdirs.Busy as e:
+            checkdirs.finish(Path(m["check_run_dir"]))
+            print(f"ttp push: {e}", file=sys.stderr)
+            return BUSY
         finally:
             lock.close()             # the child holds the run lock from here on
         print(f"ttp push: started in the background (pid {pid}), pushing {top} to {remote}/{branch}")
@@ -6228,6 +6233,8 @@ def _tend_one(p: Project, marker: Path) -> dict:
         try:
             # A worker's push runs niced like the worker it came from (one started there inherits it).
             _start(p, marker, m, lock, env, nice_level(p.config().get("runner"))[0])
+        except checkdirs.Busy:
+            pass   # it stays queued: the next tick tries again
         except OSError as e:   # its worktree went, say: recorded, never retried each tick
             m.update(status="failed", exit=None, ended=time.time(),
                      reason=f"the daemon could not start the push: {e}")
