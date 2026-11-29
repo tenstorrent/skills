@@ -9495,6 +9495,36 @@ def _recording_venv(path, ran):
 
 
 @pytest.mark.away_from_tmp
+def test_ttp_checks_before_landing_skips_an_extra_that_post_land_checks_run(env, tmp_path, monkeypatch, capsys):
+    from ttp import cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "tests"], check=True)
+    full = "python3 -m pytest -q tests"
+    p.set_config("delivery.push_checks", ["true"])
+    p.set_config("delivery.post_land_checks", [full])
+    commands = lambda: json.loads((run / "checks.json").read_text())["commands"]
+    # The same command, and a pytest run of paths inside it, run once after landing: not here.
+    for extra in (full, "python3 -m pytest -q tests/test_a.py"):
+        cli.main(["checks", "--fresh", "--", extra])
+        out = capsys.readouterr().out
+        assert commands() == ["true"], extra
+        assert "it runs once after landing (delivery.post_land_checks)" in out and repr(extra) in out
+    # A narrower selection, an unrelated command, and the other purpose keep their extras.
+    narrow = "python3 -m pytest -q -k a tests/test_a.py"
+    cli.main(["checks", "--fresh", "--", narrow, "test -f a.txt"])
+    assert commands() == ["true", narrow, "test -f a.txt"]
+    assert "after landing" not in capsys.readouterr().out
+    cli.main(["checks", "--fresh", "--purpose", "harness", "--", full])
+    assert full in commands() and "after landing" not in capsys.readouterr().out
+    # A project with no post-landing checks runs the extra as before.
+    p.set_config("delivery.post_land_checks", [])
+    cli.main(["checks", "--fresh", "--", full])
+    assert commands() == ["true", full] and "after landing" not in capsys.readouterr().out
+
+
 def test_ttp_checks_runs_an_extra_pytest_once_and_in_the_projects_venv(own_tempdir, env, tmp_path, monkeypatch, capsys):
     """Replays `ttp checks -- 'pytest -q --no-device-tests'` beside a project check that already runs
     it: it ran twice, the second time with the pytest on PATH, whose python lacked the project's

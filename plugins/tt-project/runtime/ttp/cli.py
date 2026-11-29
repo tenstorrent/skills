@@ -4817,6 +4817,11 @@ def _cmd_checks(a) -> None:
     # The python a bare pytest runs with (push.venv_cmd): an extra spelled with it runs the same tests.
     vpy = str(push.venv_python(top, {**os.environ, **venv_vars}) or "")
     mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top)
+    if purpose == "candidate" and mine:   # the slow suite runs once, after landing (postland), never before it
+        later = push.check_list(d.get("post_land_checks"))
+        for c in [c for c in mine if _covered_by(c, later, vpy, top) or _check_covering(c, later, vpy, top)]:
+            print(f"ttp checks: not running {c!r} after `--`: it runs once after landing (delivery.post_land_checks)")
+            mine.remove(c)
     # An extra dropped as inside a project check's paths (_check_covering) is held, ready to run: it stands only
     # when that check runs in full here, never when testpick narrows it or the fast path skips it.
     held_at = {}   # each held run's key: its first place in `dropped`
@@ -17324,7 +17329,8 @@ def ttp_parser():
                         "(ttp checks -- 'FOO=1 pytest -q && ruff check'); several quoted strings run as "
                         "one check each (-- 'pytest -q' 'ruff check .'); plain words run as argv "
                         "(-- pytest -q tests/a.py). One that delivery.push_checks already runs is dropped, as is a plain "
-                        "pytest run of paths inside a push_checks pytest path")
+                        "pytest run of paths inside a push_checks pytest path; before landing, so is one that "
+                        "delivery.post_land_checks runs, which runs once after landing")
     s.set_defaults(fn=cmd_checks)
 
     s = sub.add_parser("stats", help="context re-read (cache-read) tokens per run and per $, by kind and tier")

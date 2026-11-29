@@ -10,9 +10,9 @@
 - Reproduce first, then fix. Add or update a test that fails without the fix (in its area's case file, if any).
   Run each new test on the base commit too: its command and failing result go in your self_check, or the
   hand-off check refuses. Fixing review findings: test each class of bug found, not only the reported case.
-- Run the full checks through `ttp checks`: the project's checks,
-  plus after `--` only the repository's test and lint commands they do not already run, each
-  command quoted as one word (`-- 'pytest -q tests/a.py' 'ruff check .'`).
+- Run the full checks through plain `ttp checks`, with no extra test suite after `--`: the project's
+  checks are its smoke suite, and a slower suite runs once after landing. After `--` go only lint
+  commands they do not already run, each command quoted as one word (`-- 'ruff check .'`).
   If they outlast a tool call, run `ttp checks --detach -- <cmds>`: its output and exit code go to the run dir, never
   the worktree. Hand off `waiting` with the `retry_when` it prints (`ttp checks --result <run dir>`)
   and no `wake_tier`; failed or killed checks wake you. A foreground `ttp checks` ends with its
