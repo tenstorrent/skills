@@ -34,7 +34,7 @@ FALLBACK = {"provider": "claude", "model": "sonnet", "effort": "high"}
 # is short (paced, glmquota.py). A rerun after the endpoint refused the task's model mid-run takes it too; a rerun
 # after the task's own routed run failed and an escalation keep their core model.
 FALLBACK_ON = ("down", "error", "rate_limit", "quota", "auth", "malformed", "model_missing", "busy", "slots",
-               "busy_wait_expired", "paced")
+               "busy_wait_expired", "paced", "flash")
 
 # A run told to talk to a person (GLM never does): an instruction to post, comment, reply, send or notify (a
 # sentence or list item that opens with the verb, `then`/`also`/`please` and the like aside) to a person or a channel,

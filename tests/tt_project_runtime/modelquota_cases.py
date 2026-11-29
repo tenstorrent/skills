@@ -388,3 +388,56 @@ def test_model_quota_a_light_only_alternate_with_room_keeps_the_provider_unpause
     tid = p.db.add_task("build 2", "", kind="work", tier="standard", priority=3, budget_usd=8.0, labels=[])
     _route_finish(p, d, tid, stop, routed=standard)
     assert p.db.kv("limited:chat")["until"] == end
+
+
+def test_model_quota_a_light_run_takes_the_alternate_and_a_standard_run_falls_to_core(env, monkeypatch):
+    """alt-fires: the alternate is limited to its listed tiers, so on an empty bucket a light run starts on it
+    and a standard run, whose tier no alternate serves, starts on the core provider with fallback quota."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]},), served=("light-only",))
+    p.set_config("providers.chat", {"endpoint": "placeholder", "base_url": "https://example.invalid/v1",
+                                    "tiers": {"light": {"model": _RT_MODEL, "route": True},
+                                              "standard": {"model": _RT_MODEL, "route": True}}})
+    d._load_config()
+    modelquota.mark(_RT_MODEL)
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="light run")
+    assert prov == "chat" and note[route.KEY]["model"] == "light-only", note
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="standard run", tier="standard")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "quota", note
+    assert note[route.KEY][modelquota.KEY]["why"].endswith(": no alternate for its tier has room, fallback to the core provider")
+
+
+def test_model_quota_a_light_run_refused_midrun_restarts_on_the_alternate(env, monkeypatch):
+    """alt-midrun: the chat provider cannot swap a model inside one session, so a quota 429 ends the run, which
+    is requeued with no attempt spent and starts again on the alternate, the provider unpaused."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch, alternates=({"model": "light-only", "tiers": ["light"]},), served=("light-only",))
+    tid = p.db.add_task("build", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 2400
+    modelquota.mark(_RT_MODEL, {"reset": end})
+    run, task = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "quota_until": end, "upstream": {"status": 429, "code": "quota_exceeded"}}})
+    assert run["status"] == "limit" and task["status"] == "queued" and p.db.kv("limited:chat") is None
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="again")
+    assert prov == "chat" and note[route.KEY]["model"] == "light-only"
+    assert note[route.KEY][modelquota.KEY]["from"] == _RT_MODEL
+
+
+def test_model_quota_a_flash_tier_model_is_used_only_while_its_refusal_rule_passes(env, monkeypatch):
+    """flash-tier: a tier whose model id says flash takes the next route (the core provider) until the refusal
+    rule passes, as an alternate does."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch, alternates=(), served=())
+    p.set_config("providers.chat", {"endpoint": "placeholder", "base_url": "https://example.invalid/v1",
+                                    "tiers": {"light": {"model": "x-flash", "route": True}}})
+    d._load_config()
+    route.write_served(p.state, "chat", True, "HTTP 200", ["x-flash"], time.time())
+    assert not modelquota.flash_ok("x-flash") and modelquota.flash_ok("plain-model")
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="unmeasured")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "flash" and "flash" in route.REASONS
+    modelquota.count("x-flash", 100, 5)   # 5%: not under
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="refused")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "flash"
+    modelquota.count("x-flash", 100, 4)   # 9 of 200
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="measured")
+    assert prov == "chat" and note[route.KEY]["model"] == "x-flash" and note[route.KEY]["fallback"] == "none"

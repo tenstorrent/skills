@@ -14443,6 +14443,8 @@ class Daemon:
             model = alt["to"]
         elif alt:
             why = "quota"
+        if not why and name == route.TO and self._quota_on() and not modelquota.flash_ok(model):
+            why = "flash"   # a flash model is used only while its refusal rule passes: the next route, as for a down model
         if not why and name == route.TO and not alt:   # the endpoint's quota is short: this run starts on core (glmquota.py)
             why = glmquota.paced(self.cfg, task, cls, now)
         where, key = (f"tier {tier}", tier) if rule_i is None else (f"tier {tier} rule {rule_i}", f"{tier}:rule{rule_i}")

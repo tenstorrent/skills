@@ -185,6 +185,12 @@ def _flash_ok(m: dict) -> bool:
     return int(c.get("n") or 0) >= FLASH_MIN_CALLS and int(c.get("refused") or 0) < FLASH_MAX * int(c["n"])
 
 
+def flash_ok(model: str, st: dict | None = None) -> bool:
+    """False for a model whose id says flash until its own refusal rule passes (FLASH_MAX of at least
+    FLASH_MIN_CALLS calls): a tier, route or alternate takes such a model only then."""
+    return "flash" not in model.lower() or _flash_ok((_state() if st is None else st).get(model) or {})
+
+
 def rolled_back_models(project: str) -> set[str]:
     """The alternates the wave gate rolled back in `project` (rollout key `<project>:<model>`)."""
     from . import rollout
@@ -200,7 +206,7 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
     for n, m in alternates(tier):
         if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
-                and ("flash" not in m.lower() or _flash_ok(st.get(m) or {})):
+                and flash_ok(m, st):
             return n, m
     return None
 
