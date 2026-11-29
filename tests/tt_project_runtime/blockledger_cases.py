@@ -450,6 +450,7 @@ def test_block_ledger_probe_class_names_what_a_held_wait_is_on(env):
     ("plain-other", "/w/bin/broker_ready.sh box-c || exit 1", "waiting for the soak", {"box-a": {}}, "other"),
     ("plain-other", "test -e /tmp/box-a-done", "", {"box-a": {}}, "other"),
     ("plain-other", "/w/bin/broker_ready.sh 10.9.9.9", "", {"box-a": {"hostname": "10.1.2.3"}}, "other"),
+    ("plain-other", "/usr/bin/grep -q box-a /tmp/log", "", {}, "other"),
 ])
 def test_block_ledger_probe_class_reads_the_wait_why_box_aliases_and_outside_facts(env, cell, probe, why, known, want):
     """A held wait's why citing a safety rule or a user message, a probe script's argument naming a down machine

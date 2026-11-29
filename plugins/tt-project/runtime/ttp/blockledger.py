@@ -87,7 +87,7 @@ STUCK = "stuck landing"   # a wait on a done change nothing open can land: block
 
 
 CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a safety rule (lock, device hold, cap...)
-SCRIPT = re.compile(r"^(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a builtin like `test`
+SCRIPT = re.compile(r"^(?!/(?:usr/)?s?bin/)(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a tool like `test`
 WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
 SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
 
