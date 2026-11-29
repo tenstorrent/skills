@@ -14,7 +14,8 @@ call:
   named only in a quoted heredoc's text (a script's test string) is a redirect, not a hand-back.
 
 An outward post (glmguard.outward_shell) is not run but recorded as a draft for an Opus step, and the run goes on;
-on a device task a failed gate command ends the run as a hand-back to Opus with its output (glmguard.gate_stop).
+on a device task a failed gate command ends the run as a hand-back to Opus with its output, or as a wait when it
+could not reach its host (glmguard.gate_stop).
 
 It is also the run's update hook: the coordinator's unread update (hook.take_update, steer.md) follows each
 command's output, marked read, so it reaches the model at its next tool call as Claude Code's PostToolUse hook

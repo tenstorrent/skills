@@ -61,7 +61,8 @@ routine coordinator lane), also gets these rules; the daemon sets RUN_ENV and wr
   coordinator's Opus session, which reviews each and sends or drops it (daemon.relay_glm_drafts);
 - on a device task (its resources name a device or machine), the first failed gate command (a `check:` or
   `gate:` line of the spec, `ttp checks`, `ttp lock`, a broker status or preflight) ends the run as a hand-back
-  to Opus with the command and its output (gate_stop); any other failed command does not."""
+  to Opus with the command and its output, or as a wait when it could not reach its host (gate_stop); any other
+  failed command does not."""
 from __future__ import annotations
 
 import glob

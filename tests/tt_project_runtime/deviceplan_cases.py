@@ -977,6 +977,8 @@ def test_a_gate_that_could_not_reach_its_host_waits_and_is_no_bounce_and_one_tha
         assert res["status"] == "blocked" and codearm.bounce_reason(res).startswith("gate: a gate failed")
         assert not (run / glmguard.RETRY).exists()
         (run / glmguard.HIT).unlink()
+    import inspect
+    assert "glmguard.hit_reason(run_dir, glmguard.RETRY)" in inspect.getsource(runner), "the runner stops the agent"
 
 
 def test_a_gate_cut_off_that_cannot_record_its_retry_stops_the_run_at_once(tmp_path, monkeypatch):
