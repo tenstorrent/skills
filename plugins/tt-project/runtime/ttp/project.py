@@ -860,7 +860,7 @@ EXTRA_KEYS = {
     # lines, carrying the approval (batch.settle_union; default batch.MECHANICAL_PATHS, empty: off).
     # landed_probe: with no push_branch, the read-only command (`{id}`: the task id) that answers
     # `landed:#<id>` (landed.landed_probe); unset there, the harness chains with depends_on instead.
-    # push_checks_timeout_s: the run-time limit of each `ttp push` check, grant and test-pool waits left out (push.check_limit_of; 0: none).
+    # push_checks_timeout_s: the run-time limit of each `ttp push` check and, unset, of each post-landing run its checks wall cap (postland._limits), grant and test-pool waits left out (push.check_limit_of; 0: none).
     # push_pool_wait_s: how long one push check may wait for test-pool slots in all (push.pool_wait_of; 0: no bound).
     # max_open_branches, max_work_threads: soft caps on open code branches (task branches with commits not on
     # the push branch) and running workers; over one, the Course check and `ttp status` raise one alarm line

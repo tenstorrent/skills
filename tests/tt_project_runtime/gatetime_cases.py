@@ -421,6 +421,35 @@ def test_post_land_run_cut_short_without_a_list_of_failing_tests_is_rerun_then_r
     assert p.db.kv(postland.KEY)["last"]["outcome"] == "pass"
 
 
+def test_post_land_check_that_outlives_its_time_limit_is_ended_and_reported_interrupted_never_failed(
+        env, tmp_path, monkeypatch):
+    """The post-landing run has its own time limit (delivery.push_checks_timeout_s, else the checks wall cap):
+    a check that runs past it is ended, rerun once, and reported interrupted, with no revert and no fix task,
+    instead of running on without a bound."""
+    from ttp import postland, push
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "sleep 30")
+    p.set_config("delivery.push_checks_timeout_s", 1)
+    monkeypatch.setattr(push, "CHECK_POLL_S", 0.2)
+    started = time.time()
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "interrupted"
+    assert time.time() - started < 20, "ended at its limit, not run to its end"
+    assert "exited 124" in p.db.kv(postland.KEY)["last"]["why"]
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+    assert push.check_limit_s is None, "the limit is the post-landing run's own, put back after it"
+
+
+def test_post_land_time_limit_defaults_to_the_checks_wall_cap(env, monkeypatch):
+    from ttp import checkwall, postland
+    p = make(env)
+    p.set_config("checks.wall_cap_s", 4321)
+    assert postland._limits(p)[0] == 4321 and checkwall.cap(p)[0] == 4321
+    p.set_config("delivery.push_checks_timeout_s", 99)
+    assert postland._limits(p)[0] == 99
+    p.set_config("delivery.push_checks_timeout_s", 0)
+    assert postland._limits(p)[0] is None
+
+
 def test_post_land_run_cut_short_twice_is_reported_interrupted_never_failed_nor_reverted(env, tmp_path, monkeypatch):
     from ttp import postland
     p2, g2, pushed2, _ = _pl_land(env, tmp_path, monkeypatch, "sh -c \"echo 'collecting ...'; exit 2\"")

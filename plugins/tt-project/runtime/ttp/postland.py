@@ -347,6 +347,9 @@ def drive(p: Project, job: dict, say=print) -> dict:
         env = dict(os.environ)
 
     busy = gatejudge.settings(p.config())
+    held = push.check_limit_s, push.check_queue_s, push.pool_wait_s, push.check_cfg
+    push.check_limit_s, push.check_queue_s, push.pool_wait_s = _limits(p)   # as push.run sets them: a run ends
+    push.check_cfg = p.config()
 
     def run(at: str, cmd, sel: list[str] | None = None) -> tuple[int | None, str]:
         """One run, again after gatejudge's bounded backoff while the test lock is busy (it ran nothing)."""
@@ -378,6 +381,25 @@ def drive(p: Project, job: dict, say=print) -> dict:
         return _drive(p, job, checks, run)
     except Busy as ex:
         return {"outcome": "busy", "why": f"the test lock stayed busy: {ex}"}
+    finally:
+        push.check_limit_s, push.check_queue_s, push.pool_wait_s, push.check_cfg = held
+
+
+def _limits(p: Project) -> tuple[float | None, float, float | None]:
+    """(run-time limit, grant wait, test-pool wait) in seconds of each post-landing check run (push._timed_wait):
+    `delivery.push_checks_timeout_s` when set (0: none), else the checks wall cap (checkwall.cap), so a run that
+    outlives what the project's runs take ends like a `ttp checks` run does. A timed-out run is cut short, not a
+    failure: _judge reruns it once and then reports it interrupted, reverting nothing."""
+    from . import checkwall, push
+    d = p.config().get("delivery") or {}
+    limit, pool = checkwall.cap(p)[0] or None, float(push.POOL_WAIT_S)
+    try:
+        if d.get("push_checks_timeout_s") not in (None, ""):
+            limit = push.check_limit_of(d["push_checks_timeout_s"], None)
+        pool = push.pool_wait_of(d.get("push_pool_wait_s"))
+    except ValueError:   # push.run refuses a bad setting; the post-landing run keeps the defaults
+        pass
+    return limit, push.push_wait(p, d), pool
 
 
 def _spill(p: Project, cmd, sha: str, say) -> tuple:
