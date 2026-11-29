@@ -321,8 +321,8 @@ def builtin_check(p: Project, task: dict, handoff) -> dict | None:
         return None
     root, head, diff, fork = got
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
-    if not _glm_run(p, task):   # a blocked or failed hand-off may owe no run: it could not run the test
-        done = handoff.get("status") in ("done", "needs_review")
+    done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
+    if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
         return {"name": CODE_CHECK, "output": "\n".join(gaps)} if gaps else None
     from . import slop
@@ -335,7 +335,7 @@ def builtin_check(p: Project, task: dict, handoff) -> dict | None:
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
-        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff)] if gap]
+        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff) if done else None] if gap]
     return {"name": GLM_CHECK, "output": "\n".join(out)} if out else None
 
 

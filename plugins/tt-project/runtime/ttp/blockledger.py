@@ -208,12 +208,13 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
         end = min(float(e.get("end") or until), until)
         if end >= since and float(e["since"]) <= until:
             rule, why = f"queue:{e['queue']}", e["queue"]
+            gaps = [(max(float(e["since"]), since), end)]
             if e["queue"] in queuewait.URGENT_QUEUES:   # an urgent task's probe: its detached job, a landing, a clock
-                s0 = max(float(e["since"]), since)
-                if sum(max(0.0, min(end, b) - max(s0, a)) for t, a, b in held if t == e.get("task")) >= (end - s0) / 2:
-                    continue   # the task's own blocked or waiting row holds this time: one wait, counted once
-                rule, why = _episode_wait(db, e, why) or (rule, why)
-            out.append(_row(rule, e.get("task"), "queue", max(float(e["since"]), since), end, why, "queue"))
+                for t, a, b in sorted(h for h in held if h[0] == e.get("task")):
+                    gaps = [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi))]   # cut out the held part
+                gaps = [(lo, hi) for lo, hi in gaps if hi > lo]   # the task's own blocked or waiting row counts that time
+                rule, why = _episode_wait(db, e, why) or (rule, why) if gaps else (rule, why)
+            out += [_row(rule, e.get("task"), "queue", lo, hi, why, "queue") for lo, hi in gaps]
     log = Path(db.path).parent / LOG
     for line in (log.read_text(errors="replace").splitlines() if log.is_file() else ()):
         try:

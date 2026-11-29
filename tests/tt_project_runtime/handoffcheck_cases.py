@@ -948,6 +948,18 @@ def _big_branch(p, branch, lines):
     git("checkout", "-q", "-")
 
 
+def test_a_glm_run_hand_off_that_is_not_done_owes_no_size_split(env):
+    """The size split is owed by a done or needs_review hand-off on every route, as on the Claude route."""
+    from ttp import handoffcheck, route
+    p = make(env)
+    _big_branch(p, "ttp/big2", 200)
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/big2")
+    got = handoffcheck.verdict(p, {}, glm, {"status": "done"}, None)
+    assert "adds 200 non-test lines" in got["failed"]["output"], got
+    blocked = handoffcheck.verdict(p, {}, glm, {"status": "blocked"}, None)
+    assert "non-test lines" not in json.dumps(blocked), blocked
+
+
 def test_a_code_hand_off_over_the_stack_size_is_sent_back_unless_stacked_or_reasoned(env):
     """More than review.stack_lines non-test added lines (tests do not count) must be a stacked part or say why
     on its own line; the cap is a setting and 0 turns it off."""

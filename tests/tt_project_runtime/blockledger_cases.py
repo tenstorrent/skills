@@ -354,6 +354,18 @@ def test_block_ledger_an_urgent_episode_inside_the_tasks_own_blocked_row_is_coun
     assert [(r["task"], r["rule"]) for r in rows] == [(only, "queue:own")]
 
 
+def test_block_ledger_an_urgent_episode_counts_only_the_part_no_blocked_row_holds(env):
+    """An episode that starts before the task's own blocked row and runs into it keeps its uncovered minutes,
+    even when the blocked row holds most of it; the covered minutes are counted once."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    t = _bl_task(p, "queued then blocked", "blocked", now, priority=1, blocked_ago=3600)
+    p.db.set_kv(queuewait.KV, {"open": {str(t): {"task": t, "queue": "own", "since": now - 5400, "probe": "sh x.sh"}}})
+    rows = [r for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"]
+    assert [(r["task"], r["minutes"]) for r in rows] == [(t, 30.0)]
+
+
 def test_block_ledger_worker_role_and_pyaudit_refusals_without_a_class_are_redirects(env):
     """Worker-role, provenance and pyaudit refusals logged with no class showed the allowed way and the run went
     on: 0 minutes, count kept, a safety guard, even when the run later hands off waiting for a planned retry.
