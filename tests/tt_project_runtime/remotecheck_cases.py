@@ -5441,16 +5441,51 @@ def test_the_spill_health_probe_honours_the_pre_run_hook_and_a_skip_is_no_strike
     for code in ("75", "3"):
         rc.write_text(code)
         spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
-        assert box["skip"] == {"check-host-a"} and "check-host-a" not in probed, code
+        assert box["go"] == {"check-host-b"} and "check-host-a" not in probed, code
     assert probed == ["check-host-b"]
     spillhealth.probe(spillhealth.targets(cfg), time.time())   # check-host-a now has a fresh failing result too
     rc.write_text("75")
     spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
-    assert spillhealth.apply(p, cfg, tg=spillhealth.targets(cfg, p), skip=box["skip"]) == ["check-host-b"]
+    assert spillhealth.apply(p, cfg, tg=[x for x in spillhealth.targets(cfg, p) if x[0] in box["go"]]) == ["check-host-b"]
     assert not checkspill.quarantined(p, "check-host-a") and checkspill.quarantined(p, "check-host-b")
     rc.write_text("0")
     spillhealth.cycle(p, cfg, spillhealth.targets(cfg, p), box)
-    assert box["skip"] == frozenset()
+    assert box["go"] == {"check-host-a", "check-host-b"}
+
+
+def test_the_daemon_acts_on_a_spill_host_only_after_the_pre_run_hook_let_it_go(env, tmp_path, monkeypatch):
+    """Daemon.check_spill_health: nothing is applied before the hook's first answer, and a host that joins the
+    targets between cycles (its pause lifts) is not struck from another project's failing result until a cycle's
+    hook let it go."""
+    from ttp import checkspill, db as dbm, spillhealth
+    from ttp import daemon as dm
+    p = _health_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    hook = tmp_path / "hook.sh"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    p.set_config("checks.spill_pre_cmd", str(hook))
+    p.db.set_kv(dbm.PAUSED_RESOURCES_KEY, {"check-host-a": {"reason": "lent", "by": "user"}})
+    monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: {"state": "fail" if h == "check-host-a" else "ok", "why": "boom"})
+    spillhealth.probe(spillhealth.targets(p.config()), time.time())   # another project's probe: check-host-a fails
+    monkeypatch.setenv("TTP_TEST_SPILL_HEALTH", "1")
+    applied = []
+    real = spillhealth.apply
+    monkeypatch.setattr(spillhealth, "apply", lambda *a, **k: (applied.append(k["tg"]), real(*a, **k))[1])
+    d = dm.Daemon(p.base)
+    real_cycle = spillhealth.cycle
+    monkeypatch.setattr(spillhealth, "cycle", lambda *a: None)   # the hook has not answered yet
+    d.check_spill_health()
+    d._spill_health.join(10)
+    assert applied == []
+    monkeypatch.setattr(spillhealth, "cycle", real_cycle)
+    d._spill_health_at = d._spill_cycle_at = 0.0
+    d.check_spill_health()
+    d._spill_health.join(10)
+    p.db.set_kv(dbm.PAUSED_RESOURCES_KEY, {})   # the pause lifts: check-host-a is a target before the next cycle
+    d._spill_health_at, d._spill_cycle_at = 0.0, time.time()
+    d.check_spill_health()
+    assert [[h for h, *_ in tg] for tg in applied[-1:]] == [["check-host-b"]]
+    assert not checkspill.quarantined(p, "check-host-a"), "the hook was not asked about it yet"
 
 
 def test_every_spill_host_failing_its_health_check_is_one_config_event_and_takes_none_out(

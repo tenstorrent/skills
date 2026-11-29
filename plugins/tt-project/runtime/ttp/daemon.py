@@ -5300,8 +5300,8 @@ class Daemon:
             self._spill_cycle_at = time.time()   # the hook is asked as often as a host is probed, not every minute
             self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
-        if "skip" in box:   # until the hook has answered, a host it may skip is not acted on
-            spillhealth.apply(self.p, self.cfg, tg=t, skip=box["skip"])
+        if "go" in box:   # only a host the hook let go is acted on: none before its first answer
+            spillhealth.apply(self.p, self.cfg, tg=[x for x in t if x[0] in box["go"]])
 
     def check_relay_lag(self) -> None:
         """How far the real upstream is behind a push relay (relaylag; off without delivery.push_upstream)."""
