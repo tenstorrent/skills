@@ -184,17 +184,16 @@ def counted_wait(ev: Any, older: Any = (), live_max: int = LIVE_WAITS_MAX) -> bo
     return not is_self_wait(ev["data"])
 
 
-def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
-    """The rc paths of `ttp detach --check` and the resources of `ttp lock --probe` in a retry_when,
-    when every command in it is one of these two; None otherwise."""
+def wait_commands(retry_when: Any) -> list[list[str]] | None:
+    """The commands of a retry_when as shell words, redirections dropped and the `$NAME` of earlier `NAME=value;`
+    commands put in (those commands themselves left out); None when its quoting does not parse."""
     try:
         lex = shlex.shlex(glmguard.REDIRECT.sub(" ", str(retry_when or "")), posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
         return None
-    rcs: list[str] = []
-    res: list[str] = []
+    cmds: list[list[str]] = []
     cmd: list[str] = []
     env: dict[str, str] = {}   # `NAME=value;` commands, whose $NAME the later commands use
     for tok in toks + [";"]:
@@ -203,8 +202,18 @@ def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
             continue
         if len(cmd) == 1 and (m := re.fullmatch(r"(\w+)=([^\s$]*)", cmd[0])):
             env[m[1]] = m[2]
-            cmd = []
-            continue
+        elif cmd:
+            cmds.append(cmd)
+        cmd = []
+    return cmds
+
+
+def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
+    """The rc paths of `ttp detach --check` and the resources of `ttp lock --probe` in a retry_when,
+    when every command in it is one of these two; None otherwise."""
+    rcs: list[str] = []
+    res: list[str] = []
+    for cmd in wait_commands(retry_when) or []:
         at = next((i for i, t in enumerate(cmd[1:], 1) if os.path.basename(cmd[i - 1]) == "ttp"
                    and t in ("detach", "lock")), None)   # `ttp`, a path to it or `python3 -m ttp`
         args = [x for x in cmd[at:] if not (x == "--shared" and cmd[at] == "lock")] if at else []
@@ -212,9 +221,8 @@ def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
             rcs += args[2:]
         elif len(args) == 3 and args[:2] == ["lock", "--probe"]:
             res.append(args[2])
-        elif cmd:
+        else:
             return None
-        cmd = []
     return (rcs, res) if rcs or res else None
 
 

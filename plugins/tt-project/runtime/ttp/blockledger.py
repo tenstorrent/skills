@@ -122,19 +122,14 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
 def _own_run_wait(probe: str, runs) -> bool:
     """Whether every command of `probe` waits on the task's own work: its detached jobs, checks or push
     (unblock.SELF_PROBES), or a script or `test` of a file in one of its run folders `runs` (`NAME=value;`
-    variables resolved). A probe that also waits on other work (unblock.OTHER_WORK_PROBE) is not."""
+    variables resolved: unblock.wait_commands). A probe that also waits on other work (unblock.OTHER_WORK_PROBE)
+    or whose quoting does not parse is not."""
     if not runs or unblock.OTHER_WORK_PROBE.search(probe):
         return False
     homes = tuple(os.path.normpath(str(d)) + "/" for d in runs)
     mine = lambda t: os.path.normpath(t).startswith(homes)
-    env: dict = {}
     seen = False
-    for part in re.split(r"&&|\|\||[;|&]", probe):
-        toks = part.split()
-        if len(toks) == 1 and (m := re.fullmatch(r"(\w+)=([^\s$]+)", toks[0])):
-            env[m[1]] = m[2]
-            continue
-        toks = [re.sub(r"\$\{?(\w+)\}?", lambda m: env.get(m[1], m[0]), t) for t in toks]
+    for toks in unblock.wait_commands(probe) or []:
         while toks and (toks[0] in SHELLS or toks[0].startswith("-") or toks[0].isdigit()):
             toks = toks[1:]
         if not toks or toks[0] == "exit":
