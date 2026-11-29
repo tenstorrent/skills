@@ -20,9 +20,9 @@ retire items; `listed` leaves out NOT_TOP and 0-minute rows); `digest_lines` sho
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
-import os
 from pathlib import Path
 
 from . import convgate, deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause

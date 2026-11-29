@@ -1361,7 +1361,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # a quoted body an interpreter reads left the view above as code, not shell, and so did a data body (`cat > r.py
     # <<'EOF'`) a python later in the command may run: with no run-time judge to refuse its writes as they run, a body
     # naming the guard's own files (`os.remove(... 'glm_guard.on')`) is refused here
-    words = hook._split(cmd)[0]
+    words = py_words = hook._split(cmd)[0]
     runs_py = any(a and re.fullmatch(r"python[\d.]*", os.path.basename(a[0])) for a in hook._all_segments(words))
     for i, body, pos in bodies:
         piece = hook._piece_at(lines[i], pos)[0]
@@ -1444,7 +1444,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         got = remote_writes(cmd)
         return f"{REMOTE_WHY}: {got[0][0]} ({got[0][1]})" if got else None
     got = writes_outside(cmd, cwd, run_dir, e)
-    if judged:   # the run-time judge watches the command's python and refuses its writes as they run
+    # the judge loads in every python here (no -I, -E, -S or -X: _no_judge) and refuses its writes as they run
+    if judged and not _no_judge(py_words, e):
         got = [g for g in got if not PY_INLINE_CODE.match(g[1])]
     if rec := next((p for p, _ in got if _run_record(p, run_dir)), None):
         return f"{GUARD_WHY}: {rec}"

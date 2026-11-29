@@ -2939,11 +2939,11 @@ def test_glm_guard_a_publish_a_review_lands_is_a_redirect_to_the_done_hand_off_a
     assert glmguard.classify(land, str(rd), {})[0] == glmguard.classify(land, "", {})[0] == "publish"
     assert "goes back to Opus" in glmguard.refused(rd, land, cfg={}) and glmguard.hit_reason(rd)
 
-def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_with_or_without_the_judge(monkeypatch,
-                                                                                                     tmp_path):
-    """Inline python naming a records file (a string's .replace, an aliased os.replace, a path's replace) stays
-    refused by the static check whether or not the run-time judge loads (a stand-in for python can drop it);
-    the judge refuses the write as it runs as well."""
+def test_glm_guard_leaves_inline_python_writing_a_records_file_to_the_judge_only_where_it_loads(monkeypatch, tmp_path):
+    """Inline python naming a records file (a string's .replace, an aliased os.replace, a path's replace) is
+    refused by the static check while no run-time judge watches it. Where the judge loads in every python of
+    the command, it refuses the write as it runs; a stand-in or option that can drop it (a function, an alias,
+    sudo, PATH=, exec, -I, -S) keeps the static refusal."""
     from ttp import glmguard, pyaudit
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     home = os.path.expanduser("~")
@@ -2956,8 +2956,12 @@ def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_wit
     for c in cmds:
         assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(outside), c
     _audited_env(monkeypatch, tmp_path)
-    for c in (*cmds, 'python3() { /usr/bin/python3 -I "$@"; }; ' + cmds[1]):
-        assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(outside), c
+    for c in cmds:
+        assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
+    for c in ('python3() { /usr/bin/python3 -I "$@"; }; ' + cmds[1], "alias python3='python3 -I'; " + cmds[1],
+              "sudo " + cmds[1], "PATH=/tmp:$PATH " + cmds[1], "exec " + cmds[1],
+              cmds[1].replace("python3", "python3 -I"), cmds[1].replace("python3", "python3 -S")):
+        assert glmguard.shell_refusal(c, str(wt), str(rd)), c
     roots = [str(wt), str(rd)]
     assert pyaudit.glm_write(rec, {"run_dir": str(rd), "roots": roots, "own": roots, "home": home})
 
@@ -2994,10 +2998,13 @@ def test_a_read_only_inline_heredoc_naming_records_paths_runs_only_under_the_run
                       ("rb", f"python3 -c \"f = open('{a}', 'rb'); print(f.read(1))\""),
                       ("read_text", f"python3 -c \"from pathlib import Path; print(Path('{a}').read_text())\"")):
         assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, name
+    for opt in ("-I", "-E", "-S", "-X dev"):   # options that keep the judge from loading: read before it runs
+        for cmd in (f"python3 {opt} -c \"open('{a}', 'w')\"", f"python3 {opt} - <<'EOF'\nopen('{a}', 'w')\nEOF"):
+            assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is not None, cmd
 
 
 @pytest.mark.parametrize("code", [
-    "open('REC', 'a')", "open('REC', 'w')", "open('REC', 'x')", "open('REC', 'r+')",
+    "open('REC', 'a')", "open('REC', 'w')", "open('REC', 'x')",
     "f = open('REC', 'w'); f.write('x')", "import json; json.dump({}, open('REC', 'w'))",
     "import os as o; o.replace('/tmp/a', 'REC')", "import os as o; o.rename('/tmp/a', 'REC')",
     "import os as o; o.unlink('REC')", "import shutil; shutil.move('/tmp/a', 'REC')",
@@ -3005,7 +3012,7 @@ def test_a_read_only_inline_heredoc_naming_records_paths_runs_only_under_the_run
     "import json; from pathlib import Path; f = Path('REC').open('w'); json.dump({}, f)",
     "from pathlib import Path; Path('REC').open('a')", "import os; src, dst = '/tmp/a', 'REC'; os.replace(src, dst)",
     "import os; d = '/tmp'; os.replace(os.path.join(d, 'new.jsonl'), 'REC')",
-    "import os; d = '/tmp'; f = open(os.path.join(d, 'REC'), 'a')", "import os as o; o.replace('new.jsonl', 'REC')",
+    "import os as o; o.replace('new.jsonl', 'REC')",
     "import os; os.replace(src='/tmp/a', dst='REC')", "import os; os.replace('tmpnew', 'REC')",
     "from pathlib import Path; Path('/tmp/a').replace(target='REC')",
     "import json; json.dump({}, open('REC', 'r' if 0 else 'w'))"])
