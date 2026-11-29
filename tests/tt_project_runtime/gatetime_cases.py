@@ -690,32 +690,122 @@ def test_post_land_first_full_run_spills_and_its_reruns_bisect_and_revert_run_he
     assert got[0] is None and str(got[1]) == "true" and "the checks run here" in said[0]
 
 
-def test_post_land_run_a_spill_host_could_not_run_is_retried_never_run_here_as_one_process(env, tmp_path, monkeypatch):
-    """A post-landing check sent to a spill host that could not run it (an ssh fault: BUSY) never falls back to
-    a local run (the suite is sized for the spill host's workers): it is retried like a busy run, ends
-    unattributed with the reason after its passes, and reverts nothing."""
+class _PlClaim:
+    def __init__(self, host, closed, workers=0):
+        self.host, self.closed, self.workers = host, closed, workers
+
+    def close(self):
+        self.closed.append(self.host)
+
+
+def test_post_land_retry_after_a_spill_host_fault_keeps_that_host_off(env, tmp_path, monkeypatch):
+    """A post-landing check a spill host could not run (its own fault: exit 75) is retried with that host
+    passed as `off`, so another spill host runs it; it passes and nothing ran here."""
     from ttp import checkspill, postland, push
-    local, closed = tmp_path / "local", []
-
-    class Claim:
-        host = "check-host-a"
-
-        def close(self):
-            closed.append(1)
+    local, closed, offs = tmp_path / "local", [], []
 
     def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
-        c = push.check_list(["exit 75"])[0]   # the spill host's own fault, as an ssh drop reports it
+        offs.append(off)
+        host = "check-host-b" if "check-host-a" in off else "check-host-a"
+        c = push.check_list(["exit 75" if host == "check-host-a" else f"sh -c \"{_PL_PASS}\""])[0]
         c.spilled, c.was = True, cmds[0]
-        return Claim(), [c]
+        return _PlClaim(host, closed), [c]
 
     monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
     p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}\"")
     p.set_config("checks.judge_busy_wait_s", 0.05)
-    results = [postland.tend(p, p.config()) for _ in range(postland.BUSY_PASSES + 1)]
-    assert results[-1] == "unattributed", results
-    assert not local.exists(), "the check ran here as one process"
-    assert closed and "every spill host stayed busy" in p.db.kv(postland.KEY)["last"]["why"]
-    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert offs[0] == "" and offs[1].startswith("check-host-a:fault."), offs
+    assert closed == ["check-host-a", "check-host-b"] and not local.exists()
+
+
+def test_post_land_check_its_only_spill_host_cannot_run_runs_here_in_a_checks_slot_on_the_spill_workers(
+        env, tmp_path, monkeypatch):
+    """With one spill host that cannot run the check, it is retried on that same host after the backoff, then
+    run here through the checks slot pool (an ordinary turn, never one bare process) with the spill run's test
+    workers (capped by the slot's grant): a post-landing suite never ends without running."""
+    from ttp import checkspill, postland, push, testslots
+    local, closed, offs, slots = tmp_path / "local", [], [], []
+
+    def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
+        offs.append(off)
+        if "check-host-a" in checkspill.kept_off(off, cfg):
+            return None, cmds
+        c = push.check_list(["exit 75"])[0]
+        c.spilled, c.was = True, cmds[0]
+        return _PlClaim("check-host-a", closed, workers=4), [c]
+
+    class Slot:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            slots.append("freed")
+
+        def env(self):
+            return {testslots.SLOTS_ENV: "8", testslots.XDIST_ENV: "8"}
+
+    def fake_check_slot(head, say, who="", priority="", proj=None, repo=None):
+        slots.append((priority, proj.name))
+        return Slot()
+
+    monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
+    monkeypatch.setattr(push, "check_slot", fake_check_slot)
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch,
+                               f"sh -c \"echo ${testslots.XDIST_ENV} >> {local}; {_PL_PASS}\"")
+    p.set_config("checks.judge_busy_wait_s", 0.05)
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert closed == ["check-host-a", "check-host-a"], "the same host is retried once after the backoff"
+    assert slots == [("", p.name), "freed"], "one ordinary turn in the checks slot pool"
+    assert local.read_text().split() == ["4"], "here on the spill run's 4 workers"
+    assert not p.db.q("SELECT id FROM events WHERE kind='observation'")
+
+
+def test_post_land_check_that_runs_nowhere_still_runs_here_once_the_backoff_is_spent(env, tmp_path, monkeypatch):
+    """With the reruns spent (checks.judge_busy_tries 1) while its only spill host still could take it, the
+    check runs here once rather than ending unattributed."""
+    from ttp import checkspill, postland, push
+    local, closed = tmp_path / "local", []
+
+    def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
+        c = push.check_list(["exit 75"])[0]
+        c.spilled, c.was = True, cmds[0]
+        return _PlClaim("check-host-a", closed), [c]
+
+    class Slot:
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: None
+        env = lambda self: {}
+
+    monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: Slot())
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}; {_PL_PASS}\"")
+    p.set_config("checks.judge_busy_wait_s", 0.05)
+    p.set_config("checks.judge_busy_tries", 0)
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert set(closed) == {"check-host-a"} and local.read_text().split() == ["x"]
+
+
+def test_post_land_limits_keep_the_default_grant_wait_on_a_malformed_push_wait_setting(env):
+    """A malformed delivery.push_wait_s (push.run refuses it) never crashes the post-landing driver: its grant
+    wait keeps the default."""
+    from ttp import postland, push
+    p = make(env)
+    p.set_config("delivery.push_wait_s", "soon")
+    assert postland._limits(p)[1] == push.default_wait(push.last_check_s(p))
+
+
+def test_post_land_drive_imports_only_what_it_uses():
+    """postland.drive no longer imports checkcap (its spill retry left that path)."""
+    import ast
+    import inspect
+    from ttp import postland
+    names = {a.name for n in ast.walk(ast.parse(inspect.getsource(postland.drive)))
+             if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert "checkcap" not in names and "push" in names
 
 
 def test_push_checks_running_only_a_marked_subset_with_no_post_land_checks_raise_one_observation_a_day(env):

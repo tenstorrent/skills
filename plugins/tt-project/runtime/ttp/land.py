@@ -184,7 +184,7 @@ def _checks(p: Project, wt: Path, new: str, base: str, say: Callable[[str], None
         env = {**env, **slot.env()}
         for cmd in todo:
             cmd, rc = push._run_or_here(cmd, wt, env, say, {},
-                                        lambda: push.check_slot(new, say, proj=p, priority=_slot_key(wt, branch)))
+                                        lambda: push.check_slot(new, say, proj=p, priority=_slot_key(wt, branch)), p)
             if rc != 0:
                 if rc != BUSY:
                     say(f"check failed on {new[:10]}: {cmd}{push.where(cmd)}; not landing")

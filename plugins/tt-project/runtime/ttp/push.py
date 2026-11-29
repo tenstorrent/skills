@@ -1187,21 +1187,24 @@ _LANDING_FIRST: contextvars.ContextVar[bool] = contextvars.ContextVar("ttp_landi
 
 
 def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict,
-                 here: Callable[[], Any] | None) -> tuple[Any, int]:
+                 here: Callable[[], Any] | None, proj: Project | None = None) -> tuple[Any, int]:
     """_run_one, and a check spill_slot sent to a spill host that could not run it (BUSY: ssh, the host or
     its pool, never the change) once more here, in the slot `here()` takes: (the check that ran last, its
     exit code). A spill host's fault never holds the push. One whose spill wrapper declined the run (a busy
     host, _run_one's wrap_busy) goes to the next spill host with room first, and comes here only when none
     can take it, ahead of the project's other full checks (_LANDING_FIRST). With no `here` it never runs
-    here (a suite sized for a spill host would run as one slow process on this one): (the check, BUSY)."""
+    here (a suite sized for a spill host would run as one slow process on this one): (the check, BUSY).
+    `proj`: the project the checks run for (default: TTP_PROJECT's), named in the slot status record."""
+    if proj is None and (base := os.environ.get("TTP_PROJECT")):
+        proj = Project(base)
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
-    off, busy, first = "", [], remote_host(cmd)
+    off, busy = "", []
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))
         off = checkspill.spill_off_add(off, host, False, busy=True)
-        claim, nxt = _respill(was, off, say, f"spill host {host} is busy")
+        claim, nxt = _respill(was, off, say, f"spill host {host} is busy", proj)
         if claim is None:
             break
         say(f"spill host {host} is busy: running {was} on spill host {claim.host}")
@@ -1227,20 +1230,22 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         return was, CHECKS_FAILED
     finally:
         _LANDING_FIRST.reset(token)
-    name = Project(os.environ["TTP_PROJECT"]).name if os.environ.get("TTP_PROJECT") else ""
+    name, left = proj.name if proj else "", remote_host(cmd)
     with slot:
-        checkspill.note_here(name, f"spill host {first} could not run it; its claim there is held until they end",
-                             str(was))   # slot status: the run is here now, not on `first`
+        checkspill.note_here(name, f"spill host {left} could not run it; its claim there is held until they end",
+                             str(was), left, str(was))   # slot status: the run is here now, not on `left`
         try:
             return was, _run_one(was, repo, {**env, **slot.env()}, say, seen)
         finally:
-            checkspill.note_here(name, "")
+            checkspill.note_here(name, "", check=str(was))
 
 
-def _respill(was: Any, off: str, say: Callable[[str], None], why_here: str) -> tuple[Any, Any]:
-    """Check `was` sent to the next spill host checkspill.spill_run picks with the hosts in `off` kept off:
-    (its claim, the check sent there), else (None, None): no spill host can take it, or trying them failed."""
-    if not (base := os.environ.get("TTP_PROJECT")) or not (proj := Project(base)).exists():
+def _respill(was: Any, off: str, say: Callable[[str], None], why_here: str,
+             proj: Project | None) -> tuple[Any, Any]:
+    """Check `was` sent to the next spill host checkspill.spill_run picks for project `proj` with the hosts in
+    `off` kept off: (its claim, the check sent there), else (None, None): no spill host can take it, or trying
+    them failed."""
+    if proj is None or not proj.exists():
         return None, None
     try:
         claim, got = checkspill.spill_run(proj, proj.config(), [was], say, "push checks", off=off, why_here=why_here)
@@ -4433,7 +4438,7 @@ def _own_checks(repo: Path, remote: str, branch: str, head: str, base: str | Non
         excused = False
         for cmd in todo:
             cmd, rc = _run_or_here(cmd, repo, env, say, seen := {},
-                                   lambda: check_slot(head, say, priority=own_lane_key(repo, remote, cfg), repo=repo))
+                                   lambda: check_slot(head, say, priority=own_lane_key(repo, remote, cfg), repo=repo), p)
             if rc != 0:
                 if rc == CHECKS_FAILED:
                     rc = _gate_here(cmd, repo, env, say, head, base or "", seen, p,

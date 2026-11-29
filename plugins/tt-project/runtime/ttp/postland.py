@@ -336,7 +336,7 @@ def apply(p: Project, job: dict, got: dict) -> str:
 
 def drive(p: Project, job: dict, say=print) -> dict:
     """Run the checks on job['sha'] and, on a new failure, find and revert its change (see the module)."""
-    from . import checkcap, cleantree, gatejudge, push, sharedchecks, worktree
+    from . import checkspill, cleantree, gatejudge, push, sharedchecks, worktree
     repo = Path(job["repo"])
     base = str(Path(job["path"]).parent)
     checks = push.check_list(job["checks"] if "checks" in job else
@@ -352,8 +352,15 @@ def drive(p: Project, job: dict, say=print) -> dict:
     push.check_cfg = p.config()
 
     def run(at: str, cmd, sel: list[str] | None = None) -> tuple[int | None, str]:
-        """One run, again after gatejudge's bounded backoff while the test lock is busy or no spill host could run it (it ran nothing)."""
+        """One run, again after gatejudge's bounded backoff while the test lock is busy or no spill host could
+        run it (it ran nothing). A spill host that could not run it goes last on the next try, then off
+        (checkspill.kept_off): another spill host, else the same one after the backoff, else here (_here_run),
+        also once the backoff is spent, so a check the spill hosts could not run still runs."""
+        run.off, run.here = "", False
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
+        if got[0] == gatejudge.BUSY and run.off and not sel:
+            run.here = True
+            got = run_once(at, cmd, sel)
         if got[0] == gatejudge.BUSY:
             raise Busy(f"`{cmd}` at {at[:10]}")
         return got
@@ -364,10 +371,17 @@ def drive(p: Project, job: dict, say=print) -> dict:
             worktree.prepare(p, tree.path)
             got: dict = {}
             sel_env = gatejudge.select_env(sel, env) if sel else {}
-            claim, sent = (None, cmd) if sel else _spill(p, cmd, at, say)
+            claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
             try:
-                ran, rc = push._run_or_here(sent, tree.path, {**env, "PWD": str(tree.path), **sel_env}, say, got,
-                                            None)   # a failed spill is retried, never run here as one process
+                if claim is None and run.off and not sel:   # the spill hosts could not run it: here, in a checks slot
+                    ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
+                                             run.workers)
+                else:
+                    run.workers = getattr(claim, "workers", 0) or run.workers
+                    ran, rc = push._run_or_here(sent, tree.path, {**env, "PWD": str(tree.path), **sel_env}, say,
+                                                got, None, p)
+                    if rc == gatejudge.BUSY and (host := push.remote_host(ran) or getattr(claim, "host", "")):
+                        run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
                 run.hosts.append(push.remote_host(ran) or "this host")
             finally:
                 if claim is not None:
@@ -376,7 +390,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         finally:
             tree.close()
 
-    run.hosts = []   # where each run ran, for _judge's report
+    run.hosts, run.off, run.here, run.workers = [], "", False, 0   # where each run ran, for _judge's report
     try:
         return _drive(p, job, checks, run)
     except Busy as ex:
@@ -397,23 +411,47 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
         if d.get("push_checks_timeout_s") not in (None, ""):
             limit = push.check_limit_of(d["push_checks_timeout_s"], None)
         pool = push.pool_wait_of(d.get("push_pool_wait_s"))
+        wait = push.push_wait(p, d)
     except ValueError:   # push.run refuses a bad setting; the post-landing run keeps the defaults
-        pass
-    return limit, push.push_wait(p, d), pool
+        wait = push.default_wait(push.last_check_s(p))
+    return limit, wait, pool
 
 
-def _spill(p: Project, cmd, sha: str, say) -> tuple:
+def _spill(p: Project, cmd, sha: str, say, off: str = "") -> tuple:
     """(claim, check) for a check's first full run on the landed sha: sent to a spill host checkspill.spill_run
     picks (the project's own spill hosts, as the push batch's first full runs go), else (None, `cmd`) here. Every
     rerun of its failing tests runs here on `cmd` itself, never spilled (as the push batch's reruns). The spill
-    hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried, never run here (push._run_or_here)."""
+    hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried, never run here (push._run_or_here).
+    `off`: the spill hosts that could not run it on an earlier try (checkspill.pick)."""
     from . import checkspill
     try:
-        claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}")
+        claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}", off=off)
     except Exception as e:   # noqa: BLE001
         say(f"spill hosts not tried ({e}): the checks run here")
         return None, cmd
     return claim, (out[0] if claim is not None and out else cmd)
+
+
+def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int) -> int:
+    """Run `cmd` (the spill hosts could not) here in a host-wide checks slot, an ordinary turn (push.check_slot),
+    on its test-worker grant, at most `workers` (the spill run's; 0: the grant's), never as one bare process:
+    its exit code, BUSY when no slot could be taken."""
+    from . import checkcap, checkspill, gatejudge, push, testslots
+    say(f"no spill host could run {cmd}: running it here in a checks slot")
+    try:
+        slot = push.check_slot(sha, say, proj=p, repo=repo)
+    except checkcap.Unavailable as e:
+        say(f"{e}: not run here")
+        return gatejudge.BUSY
+    with slot:
+        grant = slot.env()
+        n = str(grant.get(testslots.SLOTS_ENV) or "")
+        n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else workers
+        checkspill.note_here(p.name, "no spill host could run it", str(cmd), check=str(cmd))
+        try:
+            return push._run_one(cmd, repo, {**env, **grant, **checkspill.workers_env(n)}, say, got)
+        finally:
+            checkspill.note_here(p.name, "", check=str(cmd))
 
 
 class Busy(Exception):

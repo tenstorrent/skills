@@ -2130,9 +2130,9 @@ def status_lines(project_name: str, now: float | None = None) -> list[str]:
     from .liveness import pid_state, UNKNOWN, FOREIGN
     now = time.time() if now is None else now
     out = []
-    here = {h.get("pid") for h in here_records(project_name)}   # a run that left its claimed host: here_lines says so
+    here = {(h.get("pid"), h.get("host")) for h in here_records(project_name)}   # a run that left its claimed host: here_lines says so
     for r in holders(project_name):
-        if r.get("pid") in here:
+        if (r.get("pid"), r.get("host")) in here:
             continue
         who = f"task #{r['task']}" if r.get("task") else f"pid {r.get('pid')}"
         mins = max(0, int((now - float(r.get("since") or now)) // 60))
@@ -2148,15 +2148,18 @@ def here_dir() -> Path:
     return checkcap.slot_dir() / "spill-here"
 
 
-def note_here(project_name: str, why: str, what: str = "") -> None:
-    """Record why this process's checks run on the project host, not a spill host (here_lines shows it while
-    the process lives); "" clears it. Records of dead processes go at each write. Never raises."""
+def note_here(project_name: str, why: str, what: str = "", host: str = "", check: str = "") -> None:
+    """Record why this process's check `what` runs on the project host, not a spill host (here_lines shows it
+    while the process lives); "" clears it. One record per process, or per `check` when given, so two checks of
+    one run falling back at once keep their own. `host`: the spill host it left (status_lines then no longer
+    shows its claim there). Records of dead processes go at each write. Never raises."""
     d = here_dir()
     try:
         for g in d.glob("*.json") if d.is_dir() else []:
-            if g.stem != str(os.getpid()) and g.stem.isdigit() and not _alive(int(g.stem)):
+            pid = g.stem.split("-", 1)[0]
+            if pid != str(os.getpid()) and pid.isdigit() and not _alive(int(pid)):
                 g.unlink(missing_ok=True)
-        f = d / f"{os.getpid()}.json"
+        f = d / (f"{os.getpid()}-{hashlib.sha1(check.encode()).hexdigest()[:12]}.json" if check else f"{os.getpid()}.json")
         if not why:
             f.unlink(missing_ok=True)
             return
@@ -2164,7 +2167,7 @@ def note_here(project_name: str, why: str, what: str = "") -> None:
         from . import project
         project.durable_write(f, json.dumps({"project": project_name, "task": os.environ.get("TTP_TASK") or "",
                                              "pid": os.getpid(), "why": why[:300], "what": what[:200],
-                                             "at": time.time()}), sync=False)
+                                             "host": host, "at": time.time()}), sync=False)
     except OSError:
         pass
 

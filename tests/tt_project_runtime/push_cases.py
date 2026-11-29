@@ -23968,3 +23968,56 @@ def test_a_check_a_spill_host_could_not_run_shows_in_slot_status_as_running_on_t
     assert len(seen_status) == 1 and "run on the project host: spill host check-host-a could not run it" in seen_status[0], seen_status
     assert "running on spill host" not in seen_status[0]
     assert len(after) == 1 and "running on spill host check-host-a" in after[0], "later checks of its claim: on the host again"
+
+
+def test_two_checks_of_one_run_back_here_at_once_keep_their_own_here_records_and_hosts(env, tmp_path, monkeypatch):
+    """note_here keeps one record per check: two checks of one push batch falling back from two spill hosts at
+    once each show here, the first to finish clears only its own, and slot status hides only the claim on the
+    host each one left."""
+    from ttp import checkspill
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
+    p = make(env)
+    claims = [checkspill._claim(h, 1, {"host": h, "project": p.name, "pid": os.getpid(), "since": time.time(),
+                                       "what": "push checks"}) for h in ("check-host-a", "check-host-b")]
+    try:
+        checkspill.note_here(p.name, "spill host check-host-a could not run it", "check one", "check-host-a", "check one")
+        checkspill.note_here(p.name, "spill host check-host-b could not run it", "check two", "check-host-b", "check two")
+        assert len(checkspill.here_lines(p.name)) == 2
+        assert checkspill.status_lines(p.name) == []
+        checkspill.note_here(p.name, "", check="check one")
+        lines = checkspill.here_lines(p.name)
+        assert len(lines) == 1 and "check-host-b" in lines[0], lines
+        st = checkspill.status_lines(p.name)
+        assert len(st) == 1 and "running on spill host check-host-a" in st[0], st
+    finally:
+        for c in claims:
+            c.close()
+
+
+def test_run_or_here_names_the_project_it_is_given_in_its_here_record_with_no_project_in_the_environment(
+        env, tmp_path, monkeypatch):
+    """_run_or_here takes the project from its caller: with TTP_PROJECT unset, the check it runs here still
+    shows in that project's slot status."""
+    from ttp import checkspill, push
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    p = make(env)
+    cmd = push.check_list(["exit 75"])[0]
+    cmd.spilled, cmd.was = True, push.check_list(["true"])[0]
+    cmd.spill_host = "check-host-a"
+    seen = []
+
+    class Slot:
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: False
+
+        def env(self):
+            seen.extend(checkspill.here_lines(p.name))
+            return {}
+
+    real = push._run_one
+    monkeypatch.setattr(push, "_run_one", lambda c, *a, **k: push.BUSY if c is cmd else real(c, *a, **k))
+    assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, Slot, p)[1] == 0
+    assert len(seen) == 1 and "spill host check-host-a could not run it" in seen[0], seen
