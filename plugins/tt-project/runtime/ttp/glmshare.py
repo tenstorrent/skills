@@ -22,8 +22,8 @@ code_arm:<id>: glm, else claude), else glm when its first worker run was on GLM,
 done, failed, reopened (an explicit requeue after it ended), the first auto review's pass rate, fix rounds
 (review fix hops) per reviewed task, bounces (a needs_opus fallback or a needs_deep hand-off), device incidents
 on the arm's GLM runs (deviceab.incident_event) and tasks done per day. Beside them: Claude $/day (the ledger's
-claude spend) and user corrections (correction.py's kv, kept 7 days): a correction names no task, so it is a
-project count, not per arm.
+claude spend) and user corrections (correction.py's kv, kept 7 days): a correction names no task itself, so it
+is a project count here, not per arm (the wave gate attributes it, below).
 
 Wave gate (judge): the project's GLM arm (kv glm_work_arm arm glm, armed since its last re-arm) against its own
 Claude baseline from the same period: its holdout tasks and the tasks off GLM whose first worker run started since
@@ -47,9 +47,11 @@ setting is under `route.glm_work` (settings()); a signal is "worse by" the gap i
   margins). Worse by more than the rollback margin: "worse"; by more than the tighter advance margin: "wait".
 - Advance only (HOLD_ONLY): the project's tasks done per day since the first arm record against the BASE_DAYS
   before it (a percent drop, `hold_done_pct` HOLD_DONE_PCT; needs `min_base` tasks before) and user corrections
-  made while the flag was on (the rollout ledger's arm and rollback records) in the last CORR_DAYS days: more
-  than `hold_corrections` HOLD_CORRECTIONS and a higher per-day rate than the project's own corrections while it
-  was off (no baseline under MIN_OFF_DAYS off: the count alone). Both are per project and move with the user's
+  of GLM-arm work made while the flag was on (the rollout ledger's arm and rollback records, whole-flag ones
+  too) in the last CORR_DAYS days: a correction counts only when its text or the reply before it names a task
+  of the GLM arm (_corrected_arms); one naming no task is the coordinator's own reading, which runs on Claude:
+  reported as unattributed, never held on. More than `hold_corrections` HOLD_CORRECTIONS and a higher per-day
+  rate than the project's own corrections of Claude-arm work. Both are per project and move with the user's
   own workload, so they hold a wave but never roll one back.
 - glm_code (judge_code): the same judge over the code arm's own records (codearm.ARM_KV), on its three
   metrics alone: first review pass rate, bounce rate and tasks done per day.
@@ -84,7 +86,6 @@ ADVANCE_PTS, ROLLBACK_PTS = 5.0, 15.0
 ADVANCE_ROUNDS, ROLLBACK_ROUNDS = 0.25, 0.5
 ADVANCE_BOUNCE_PTS, ROLLBACK_BOUNCE_PTS = 10.0, 25.0
 HOLD_DONE_PCT, HOLD_CORRECTIONS, CORR_DAYS = 25.0, 3, 7
-MIN_OFF_DAYS = 1.0   # an off-rate over a shorter stretch is noise: the on-count alone decides
 # The wave gate's signals: (name, quality() key, higher is worse, advance setting, rollback setting).
 GATED = (("first review pass rate", "first_pass_pct", False, "advance_pts", "rollback_pts"),
          ("failed or reopened rate", "bad_pct", True, "advance_pts", "rollback_pts"),
@@ -640,31 +641,52 @@ def base_window(cand, tasks: dict, runs: dict, reviews: dict, w0: float, floor: 
 
 def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float) -> list[tuple[float, float]]:
     """The stretches of [lo, now] the flag was on for `key` (a project, or project:model): from the first arm
-    record `t0` to each project rollback in the rollout ledger, and again from each re-arm."""
+    record `t0` to a rollback of this project or of the whole flag in the rollout ledger, and again from the
+    re-arm that ends it (the project's own, or the whole flag's unfreeze)."""
     from . import rollout
-    ev = sorted((float(r["ts"]), r["op"]) for f in flags for r in rollout.ledger(f)
-                if r.get("op") in ("project_rollback", "project_arm") and r.get("ts") and rollout._key(r) == key)
-    spans, start = [], t0
+    ev = sorted((float(r["ts"]), r["kind"]) for f in flags for r in rollout.ledger(f)
+                if r.get("ts") and (r.get("kind") in ("rollback", "arm")
+                                    or r.get("kind") in ("project_rollback", "project_arm") and rollout._key(r) == key))
+    spans, start, down = [], t0, set()
     for ts, op in ev:
-        if op == "project_rollback" and start is not None:
-            spans, start = spans + [(start, ts)], None
-        elif op == "project_arm" and start is None:
+        was_on = not down
+        who = "project" if op.startswith("project") else "flag"
+        down = down | {who} if op.endswith("rollback") else down - {who}
+        if was_on and down:
+            spans.append((start, ts))
+        elif not was_on and not down:
             start = ts
-    spans = spans + [(start, now)] if start is not None else spans
+    spans = spans + [(start, now)] if not down else spans
     return [(max(a, lo), min(b, now)) for a, b in spans if min(b, now) > max(a, lo)]
 
 
+def _corrected_arms(db, rows: list[dict]) -> list[str | None]:
+    """Per correction, the arm of the work it corrects: glm when its text or the reply before it names a task of
+    the GLM arm, else claude when it names a Claude-arm task, else None (it names no task: the coordinator's own
+    reading, which runs on Claude, so it says nothing about GLM)."""
+    named = []
+    for c in rows:
+        m = db.one("SELECT ts, text FROM messages WHERE id=?", (int(c["msg"]),)) if str(c.get("msg")).isdigit() else None
+        prev = m and db.one("SELECT text FROM messages WHERE direction='out' AND ts<? ORDER BY ts DESC, id DESC LIMIT 1",
+                            (m["ts"],))
+        named.append({int(i) for i in re.findall(r"#(\d{3,6})\b", f"{m['text']} {(prev or {}).get('text', '')}" if m else "")})
+    runs = _worker_runs(db, set().union(*named))
+    work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
+    arms = [{arm_of(t, runs[t], work, code) for t in ids if t in runs} for ids in named]
+    return ["glm" if "glm" in a else "claude" if a else None for a in arms]
+
+
 def corrections_split(db, spans: list, lo: float, now: float) -> dict:
-    """The user corrections in [lo, now) made while the flag was on (`spans`, _on_spans) and, beside them, the
-    per-day rate of those made while it was off (None: under MIN_OFF_DAYS off, so no baseline). A correction made
-    while no GLM work ran cannot be GLM's."""
+    """The user corrections of GLM-arm work made in [lo, now) while the flag was on (`spans`, _on_spans), beside
+    the project's own corrections of Claude-arm work per day over the window (the baseline). A correction that
+    names no task is the coordinator's own reading: counted apart as `unattributed`, never held on."""
     from . import correction
-    at = [float(c.get("ts") or 0) for c in (db.kv(correction.KEY, []) or []) if isinstance(c, dict)]
-    at = [t for t in at if lo <= t < now]
-    on = sum(1 for t in at if any(a <= t < b for a, b in spans))
-    on_days = sum(b - a for a, b in spans) / 86400
-    off_days = (now - lo) / 86400 - on_days
-    return {"on": on, "on_days": on_days, "off_rate": (len(at) - on) / off_days if off_days >= MIN_OFF_DAYS else None}
+    rows = sorted((c for c in (db.kv(correction.KEY, []) or []) if isinstance(c, dict) and lo <= float(c.get("ts") or 0) < now),
+                  key=lambda c: float(c["ts"]))
+    arms = _corrected_arms(db, rows)
+    on = [a for c, a in zip(rows, arms) if any(x <= float(c["ts"]) < y for x, y in spans)]
+    return {"on": on.count("glm"), "unattributed": on.count(None), "on_days": sum(y - x for x, y in spans) / 86400,
+            "claude_rate": arms.count("claude") / ((now - lo) / 86400)}
 
 
 def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: dict) -> list[dict]:
@@ -688,9 +710,10 @@ def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: 
         by = round(100.0 * (bd - ad) / bd, 1)
         out.append({"signal": "tasks done per day", "glm": ad, "base": bd, "worse_by": by, "advance": st["hold_done_pct"],
                     "verdict": "hold" if by > st["hold_done_pct"] else "ok"})
-    c, off = corrections["on"], corrections["off_rate"]
-    out.append({"signal": "user corrections", "glm": c, "base": off, "worse_by": None, "advance": st["hold_corrections"],
-                "verdict": "hold" if c > st["hold_corrections"] and (off is None or c / corrections["on_days"] > off)
+    c = corrections["on"]
+    out.append({"signal": "user corrections", "glm": c, "base": corrections["claude_rate"], "worse_by": None,
+                "unattributed": corrections["unattributed"], "advance": st["hold_corrections"],
+                "verdict": "hold" if c > st["hold_corrections"] and c / corrections["on_days"] > corrections["claude_rate"]
                 else "ok"})
     return out
 
@@ -704,8 +727,8 @@ def _says(s: dict) -> str:
     """One signal for a why line: GLM's value, the baseline's and the margin it is held to; a signal past a margin
     names that margin, a passing one says so plainly (never "worse by -20.6")."""
     if s["signal"] == "user corrections":
-        rate = "" if s["base"] is None else f"off-rate {s['base']:.1f}/day; "
-        return f"user corrections while on {s['glm']} in {CORR_DAYS} days ({rate}holds above {_rate_txt(s['advance'])})"
+        return (f"user corrections of GLM work while on {s['glm']} in {CORR_DAYS} days (Claude work {s['base']:.1f}/day; "
+                f"{s['unattributed']} name no task and never hold; holds above {_rate_txt(s['advance'])})")
     head = f"{s['signal']} GLM {_rate_txt(s['glm'])} vs Claude {_rate_txt(s['base'])}"
     by, v = s["worse_by"], s["verdict"]
     if by is None:

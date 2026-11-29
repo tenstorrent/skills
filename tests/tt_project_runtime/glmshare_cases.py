@@ -161,8 +161,9 @@ def _gs_verdict(v, name):
 @pytest.mark.parametrize("signal", ["fix rounds per reviewed task", "bounce rate", "tasks done per day",
                                     "user corrections"])
 def test_glm_share_judge_each_new_signal_past_its_advance_margin_holds_the_wave(env, signal):
-    from ttp import correction, glmshare, route
+    from ttp import glmshare, route
     p = make(env)
+    _gs_long_ids(p)
     now = 1_000_000_000.0 + 60 * 86400
     t0, glm = _gs_waved(p, now)
     assert glmshare.judge(p, _GS_CFG, now)["state"] == "ok"
@@ -176,7 +177,7 @@ def test_glm_share_judge_each_new_signal_past_its_advance_margin_holds_the_wave(
         for _ in range(16):
             _gs_decided(p, t0 - 2 * 86400, 1, provider="claude")
     else:                                              # 4 user corrections in the last 7 days
-        p.db.set_kv(correction.KEY, [{"msg": f"m{i}", "ts": now - 86400} for i in range(4)])
+        _gs_corrections(p, [(1.0, glm[0])] * 4, now)
     v = glmshare.judge(p, _GS_CFG, now)
     assert (v["state"], _gs_verdict(v, signal)) == ("wait", "hold"), v
     assert f"holding the wave: {signal}" in v["why"]
@@ -217,48 +218,95 @@ def test_glm_share_judge_says_not_enough_data_below_the_minimum_sample_in_either
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 4, "min_base": 5}}}, now)   # 4 of 5 baseline
     assert v["state"] == "wait" and "4 of 5 baseline tasks" in v["why"], v
 
-def _gs_corr_judge(env, on_at, off_at, rolled_at=3.0, later=0.0, code_rearm=False):
+
+def _gs_long_ids(p):
+    """Move the project's task ids past 1000, as a long-running project's are."""
+    p.db.x("INSERT INTO tasks(id,title) VALUES(1000,'x')")
+    p.db.x("DELETE FROM tasks WHERE id=1000")
+
+
+def _gs_corrections(p, rows, now, reply_first=False):
+    """Record user corrections `(days before now, task it names or None)`, each a real inbound message
+    (`reply_first`: the task is named by the outbound reply just before it, not by the correction's text).
+    Call _gs_long_ids first: a correction names a task by a number of 3 to 6 digits."""
+    from ttp import correction
+    kept = []
+    for days, task in rows:
+        ts, named = now - days * 86400, f"#{task}" if task else "nothing"
+        if reply_first and task:
+            p.db.x("INSERT INTO messages(ts,direction,text) VALUES(?,?,?)", (ts - 1, "out", f"Task {named} is done."))
+            named = "that is wrong"
+        kept.append({"msg": p.db.x("INSERT INTO messages(ts,direction,text) VALUES(?,?,?)", (ts, "in", f"you missed {named}")),
+                     "ts": ts})
+    p.db.set_kv(correction.KEY, kept)
+
+
+def _gs_corr_judge(env, glm_at, claude_at=(), unnamed_at=(), rolled_at=3.0, later=0.0, code_rearm=False, whole=False,
+                   via_reply=False):
     """Judge a wave-gate project armed 5 days ago, rolled back through the rollout ledger `rolled_at` days before
-    `now` (None: still on), with corrections `on_at` / `off_at` days before it (`later`: days past the wave's clock;
-    `code_rearm`: glm_code stopped and re-armed after glm_work's rollback)."""
-    from ttp import correction, glmshare, rollout
+    `now` (None: still on; `whole`: the whole flag, not this project), with user corrections `glm_at`, `claude_at`
+    and `unnamed_at` days before it that name a GLM-arm task, a Claude-arm task and no task (`via_reply`: the GLM
+    task is named by the reply before the correction, not by its text), `later` days past the wave's clock;
+    `code_rearm`: glm_code stopped and re-armed after glm_work's rollback."""
+    from ttp import glmshare, rollout
     p = make(env)
+    _gs_long_ids(p)
     now = time.time() + (rolled_at or 0.0) * 86400
-    _gs_waved(p, now)
+    _, glm = _gs_waved(p, now)
+    claude = _gs_task(p)
+    _gs_run(p, claude, now - 6 * 86400, 1, provider="claude", model="opus")
     if rolled_at is not None:
-        assert rollout.stop_project("glm_work", p.name, "worse")
+        assert (rollout.rollback("glm_work", "worse", by="user") if whole else rollout.stop_project("glm_work", p.name, "worse"))
     if code_rearm:
         assert rollout.stop_project("glm_code", p.name, "worse") and "re-armed" in rollout.arm("glm_code", project=p.name)
     now += later * 86400
-    p.db.set_kv(correction.KEY, [{"msg": f"m{i}", "ts": now - d * 86400} for i, d in enumerate(on_at + off_at)])
+    _gs_corrections(p, [(d, glm[0]) for d in glm_at] + [(d, claude) for d in claude_at] + [(d, None) for d in unnamed_at],
+                    now, reply_first=via_reply)
     return glmshare.judge(p, _GS_CFG, now)
 
 
 def test_user_corrections_made_only_while_the_flag_was_off_never_hold_the_project(env):
-    v = _gs_corr_judge(env, [], [1.0] * 10)        # 10 after the rollback: none are GLM's
+    v = _gs_corr_judge(env, [1.0] * 10)            # 10 after the rollback: none are GLM's
     assert _gs_verdict(v, "user corrections") == "ok" and "holding the wave: user corrections" not in v["why"]
 
 
-def test_user_corrections_while_on_above_the_limit_and_the_off_rate_hold_the_project(env):
-    v = _gs_corr_judge(env, [4.0] * 4, [1.0])      # 4 in 2 on-days (2/day) against 1 in 5 off-days
+def test_user_corrections_of_glm_work_above_the_limit_and_the_claude_rate_hold_the_project(env):
+    v = _gs_corr_judge(env, [4.0] * 4, [1.0])      # 4 in 2 on-days (2/day) against 1 Claude-work correction in 7 days
     assert _gs_verdict(v, "user corrections") == "hold"
-    assert "user corrections while on 4 in 7 days (off-rate 0.2/day; holds above 3)" in v["why"]
+    assert ("user corrections of GLM work while on 4 in 7 days (Claude work 0.1/day; 0 name no task and never hold; "
+            "holds above 3)") in v["why"]
 
 
-def test_user_corrections_while_on_above_the_limit_but_at_or_below_the_off_rate_do_not_hold(env):
-    v = _gs_corr_judge(env, [4.0] * 4, [1.0] * 12)  # about 2/day on, 12 in 5 off-days = 2.4/day: no worse than before
+def test_user_corrections_of_glm_work_at_or_below_the_claude_rate_do_not_hold(env):
+    v = _gs_corr_judge(env, [4.0] * 4, [1.0] * 15)  # about 2/day on, 15 Claude-work corrections in 7 days = 2.1/day
     assert _gs_verdict(v, "user corrections") == "ok"
+
+
+def test_user_corrections_naming_no_task_or_a_claude_task_never_hold_the_project(env):
+    v = _gs_corr_judge(env, [], [4.0] * 5, [4.0] * 5)   # the coordinator's own reading and Claude runs: not GLM's
+    assert _gs_verdict(v, "user corrections") == "ok" and "holding the wave: user corrections" not in v["why"]
+    assert "user corrections of GLM work while on 0 in 7 days" in v["why"] and "5 name no task and never hold" in v["why"]
+
+
+def test_a_correction_of_a_reply_that_names_a_glm_task_counts_against_glm(env):
+    v = _gs_corr_judge(env, [4.0] * 4, via_reply=True)   # the corrections' own text names no task
+    assert _gs_verdict(v, "user corrections") == "hold"
+
+
+def test_a_whole_flag_rollback_ends_the_on_stretch_as_a_project_rollback_does(env):
+    v = _gs_corr_judge(env, [1.0] * 10, whole=True)     # 10 after the flag was rolled back for every project
+    assert _gs_verdict(v, "user corrections") == "ok" and "while on 0 in 7 days" in v["why"]
 
 
 def test_a_glm_code_re_arm_does_not_turn_glm_work_s_corrections_back_on(env):
-    v = _gs_corr_judge(env, [], [1.0] * 10, code_rearm=True)   # glm_work stays off since its rollback
+    v = _gs_corr_judge(env, [1.0] * 10, code_rearm=True)   # glm_work stays off since its rollback
     assert _gs_verdict(v, "user corrections") == "ok"
 
 
-def test_user_corrections_with_no_off_days_in_the_window_keep_the_on_count_rule(env):
-    held = _gs_corr_judge(env, [1.0] * 4, [], rolled_at=None, later=3.0)   # armed 8 days ago: always on
-    assert _gs_verdict(held, "user corrections") == "hold" and "off-rate" not in held["why"]
-    assert _gs_verdict(_gs_corr_judge(env, [1.0] * 3, [], rolled_at=None, later=3.0), "user corrections") == "ok"
+def test_user_corrections_of_glm_work_with_no_claude_work_corrections_keep_the_on_count_rule(env):
+    held = _gs_corr_judge(env, [1.0] * 4, rolled_at=None, later=3.0)   # armed 8 days ago: always on
+    assert _gs_verdict(held, "user corrections") == "hold" and "Claude work 0.0/day" in held["why"]
+    assert _gs_verdict(_gs_corr_judge(env, [1.0] * 3, rolled_at=None, later=3.0), "user corrections") == "ok"
 
 
 def test_a_re_arm_starts_a_new_window_and_a_rolled_back_project_waits_for_new_outcomes(env):

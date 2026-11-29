@@ -5525,9 +5525,12 @@ reviewed tasks in each arm) the verdict is `wait` with "not enough data". A devi
 noise holds a wave but only a clear gap rolls a project back: first review pass rate and failed or reopened rate
 (5 / 15 points, `advance_pts` / `rollback_pts`), fix rounds per reviewed task (0.25 / 0.5, `advance_rounds` /
 `rollback_rounds`) and bounce rate (10 / 25 points, `advance_bounce_pts` / `rollback_bounce_pts`). Two only hold
-the next wave, because they are project-wide and not tied to the GLM arm alone: tasks done per day down more than
-25% from the 14 days before GLM (`hold_done_pct`) and more than 3 user corrections in 7 days made while the flag was on (and a higher rate than while it was off)
-(`hold_corrections`). Claude $/day and bad output are reported, never gating. `glm_code` is judged the same way on
+the next wave, because they follow the project's own workload: tasks done per day down more
+than 25% from the 14 days before GLM (`hold_done_pct`) and more than 3 user corrections in 7 days of work of the
+GLM arm, made while the flag was on and at a higher rate than the project's own corrections of Claude-arm work
+(`hold_corrections`). A correction counts as GLM's when its text, or the reply before it, names a task whose arm
+was GLM; one that names no task is the coordinator's own reading and is only reported. Claude $/day and bad
+output are reported, never gating. `glm_code` is judged the same way on
 its code-arm records against the project's Claude code tasks, on first review pass rate, bounce rate and tasks
 done per day alone, and waits where `glm_work` is on (that route decides the code tasks there). At a ring level
 instead of auto the gate judges `glm_code` alone (the one flag marked `ring_judge`), for this host's projects in
