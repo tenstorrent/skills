@@ -3355,14 +3355,18 @@ def test_the_scheduler_log_splits_held_start_when_and_retry_when_by_probe_class_
     tid = _sched_held(p, "retrying")
     p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": "landed:#6"}))
     p.db.x("UPDATE tasks SET not_before=? WHERE id=?", (time.time() + 3600, tid))
+    tid = _sched_held(p, "retry cited")
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": "test -e /tmp/z",
+                                             "waiting_for": "safety: device hold"}))
+    p.db.x("UPDATE tasks SET not_before=? WHERE id=?", (time.time() + 3600, tid))
     d = dm.Daemon(p.base)
     d.cfg = p.config()
     d._log_slot_fill(0, [], {}, {"now": time.time()}, "claude")
     line = _sched_lines(p)[-1]
-    assert (line["held"]["start_when"], line["held"]["retry_when"]) == (6, 1)
+    assert (line["held"]["start_when"], line["held"]["retry_when"]) == (6, 2)
     assert line["held_class"] == {"start_when": {"user_hold": 1, "own_job": 1, "landing": 1, "outage": 1, "other": 1,
                                                  "safety": 1},
-                                  "retry_when": {"landing": 1}}
+                                  "retry_when": {"landing": 1, "safety": 1}}
     p.db.x("UPDATE tasks SET status='done' WHERE title='misc'")
     d._log_slot_fill(0, [], {}, {"now": time.time()}, "claude")
     assert "other" not in _sched_lines(p)[-1]["held_class"]["start_when"]
