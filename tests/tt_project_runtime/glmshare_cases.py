@@ -217,49 +217,48 @@ def test_glm_share_judge_says_not_enough_data_below_the_minimum_sample_in_either
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 4, "min_base": 5}}}, now)   # 4 of 5 baseline
     assert v["state"] == "wait" and "4 of 5 baseline tasks" in v["why"], v
 
-def _gs_corr_judge(env, monkeypatch, on_at, off_at, rolled_at=3.0, later=0.0, code_arm_at=None):
-    """Judge a wave-gate project armed 5 days ago, rolled back `rolled_at` days before `now` (None: still on), with
-    corrections `on_at` / `off_at` days before it (`later`: days past the wave's own clock)."""
+def _gs_corr_judge(env, on_at, off_at, rolled_at=3.0, later=0.0, code_rearm=False):
+    """Judge a wave-gate project armed 5 days ago, rolled back through the rollout ledger `rolled_at` days before
+    `now` (None: still on), with corrections `on_at` / `off_at` days before it (`later`: days past the wave's clock;
+    `code_rearm`: glm_code stopped and re-armed after glm_work's rollback)."""
     from ttp import correction, glmshare, rollout
     p = make(env)
-    now = 1_000_000_000.0 + 60 * 86400
+    now = time.time() + (rolled_at or 0.0) * 86400
     _gs_waved(p, now)
-    recs = [] if rolled_at is None else [{"ts": now - rolled_at * 86400, "op": "project_rollback", "kind": "project_rollback",
-                                          "flag": "glm_work", "project": p.name}]
-    monkeypatch.setattr(rollout, "ledger", lambda flag=None: [r for r in recs if flag in (None, r["flag"])])
-    if code_arm_at is not None:   # glm_code re-armed after glm_work's rollback: glm_work is still off
-        recs.append({"ts": now - code_arm_at * 86400, "op": "project_arm", "kind": "project_arm", "flag": "glm_code",
-                     "project": p.name})
+    if rolled_at is not None:
+        assert rollout.stop_project("glm_work", p.name, "worse")
+    if code_rearm:
+        assert rollout.stop_project("glm_code", p.name, "worse") and "re-armed" in rollout.arm("glm_code", project=p.name)
     now += later * 86400
     p.db.set_kv(correction.KEY, [{"msg": f"m{i}", "ts": now - d * 86400} for i, d in enumerate(on_at + off_at)])
     return glmshare.judge(p, _GS_CFG, now)
 
 
-def test_user_corrections_made_only_while_the_flag_was_off_never_hold_the_project(env, monkeypatch):
-    v = _gs_corr_judge(env, monkeypatch, [], [1.0] * 10)        # 10 after the rollback: none are GLM's
+def test_user_corrections_made_only_while_the_flag_was_off_never_hold_the_project(env):
+    v = _gs_corr_judge(env, [], [1.0] * 10)        # 10 after the rollback: none are GLM's
     assert _gs_verdict(v, "user corrections") == "ok" and "holding the wave: user corrections" not in v["why"]
 
 
-def test_user_corrections_while_on_above_the_limit_and_the_off_rate_hold_the_project(env, monkeypatch):
-    v = _gs_corr_judge(env, monkeypatch, [4.0] * 4, [1.0])      # 4 in 2 on-days (2/day) against 1 in 5 off-days
+def test_user_corrections_while_on_above_the_limit_and_the_off_rate_hold_the_project(env):
+    v = _gs_corr_judge(env, [4.0] * 4, [1.0])      # 4 in 2 on-days (2/day) against 1 in 5 off-days
     assert _gs_verdict(v, "user corrections") == "hold"
     assert "user corrections while on 4 in 7 days (off-rate 0.2/day; holds above 3)" in v["why"]
 
 
-def test_user_corrections_while_on_above_the_limit_but_at_the_off_rate_do_not_hold(env, monkeypatch):
-    v = _gs_corr_judge(env, monkeypatch, [4.0] * 4, [1.0] * 12)  # about 2/day on, 12 in 5 off-days = 2.4/day: no worse than before
+def test_user_corrections_while_on_above_the_limit_but_at_the_off_rate_do_not_hold(env):
+    v = _gs_corr_judge(env, [4.0] * 4, [1.0] * 12)  # about 2/day on, 12 in 5 off-days = 2.4/day: no worse than before
     assert _gs_verdict(v, "user corrections") == "ok"
 
 
-def test_a_glm_code_re_arm_does_not_turn_glm_work_s_corrections_back_on(env, monkeypatch):
-    v = _gs_corr_judge(env, monkeypatch, [], [1.0] * 10, code_arm_at=2.0)   # glm_work stays off since its rollback
+def test_a_glm_code_re_arm_does_not_turn_glm_work_s_corrections_back_on(env):
+    v = _gs_corr_judge(env, [], [1.0] * 10, code_rearm=True)   # glm_work stays off since its rollback
     assert _gs_verdict(v, "user corrections") == "ok"
 
 
-def test_user_corrections_with_no_off_days_in_the_window_keep_the_on_count_rule(env, monkeypatch):
-    held = _gs_corr_judge(env, monkeypatch, [1.0] * 4, [], rolled_at=None, later=3.0)   # armed 8 days ago: always on
+def test_user_corrections_with_no_off_days_in_the_window_keep_the_on_count_rule(env):
+    held = _gs_corr_judge(env, [1.0] * 4, [], rolled_at=None, later=3.0)   # armed 8 days ago: always on
     assert _gs_verdict(held, "user corrections") == "hold" and "off-rate" not in held["why"]
-    assert _gs_verdict(_gs_corr_judge(env, monkeypatch, [1.0] * 3, [], rolled_at=None, later=3.0), "user corrections") == "ok"
+    assert _gs_verdict(_gs_corr_judge(env, [1.0] * 3, [], rolled_at=None, later=3.0), "user corrections") == "ok"
 
 
 def test_a_re_arm_starts_a_new_window_and_a_rolled_back_project_waits_for_new_outcomes(env):
