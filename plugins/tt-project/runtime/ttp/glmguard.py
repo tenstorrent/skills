@@ -570,8 +570,9 @@ def read_only(words: list[str], flags=()) -> bool:
 
 def _own_ledger(words: list, flags) -> bool:
     """True when `ttp <words>` is a ledger call a device run makes for itself (OWN_LEDGER): each option, or the
-    prefix argparse reads as one, is one it may give, and a close names a row its own task of its own project
-    added that no user ordered (task ids are per project and the ledger is shared; an unknown id closes nothing)."""
+    prefix argparse reads as one, is one it may give, and each row a close may name (any word after `close`: an
+    option's value reads as a word here) is one its own task of its own project added that no user ordered (task
+    ids are per project and the ledger is shared; an unknown id closes nothing)."""
     ok = OWN_LEDGER.get(tuple(words[:3]))
     opts = [str(f).split("=", 1)[0] for f in flags]
     if ok is None or not all(len(o) > 2 and (m := [x for x in _LEDGER_OPTS if x.startswith(o)]) and set(m) <= ok
@@ -579,8 +580,8 @@ def _own_ledger(words: list, flags) -> bool:
         return False
     if words[2] == "close":
         from . import machine_ledger
-        task, name = os.environ.get("TTP_TASK", ""), _own_name(os.environ)
-        rows = [c for c in machine_ledger.changes() if str(c.get("id")) == str((words[3:4] or [""])[0])]
+        task, name, ids = os.environ.get("TTP_TASK", ""), _own_name(os.environ), {str(w) for w in words[3:]}
+        rows = [c for c in machine_ledger.changes() if str(c.get("id")) in ids]
         return bool(task and name) and all(str(c.get("task") or "") == task and c.get("by") == name
                                            and not c.get("user_msg") for c in rows)
     return True

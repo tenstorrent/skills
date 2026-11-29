@@ -1307,6 +1307,8 @@ def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_
     assert close("7") is None and close("7", ["--why=done"]) is None and close("12") is None
     for cid, flags in (("8", ()), ("9", ()), ("10", ()), ("7", ["--by"])):
         assert close(cid, flags), (cid, flags)
+    assert glmguard.cli_refusal("machines", "change", ["--why"], ["machines", "change", "close", "x", "10"],
+                                ledger=True), "an option's value before the id"
     monkeypatch.delenv("TTP_PROJECT")
     assert close("7"), "no project of its own"
     monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj-a"))
@@ -1320,7 +1322,8 @@ def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_
     for c in (rec, "ttp machines change close 7", 'ttp note "step 3 passed on box-a"'):
         assert deviceplan._static(c, s, ws, str(run)) is None, c
     for c in (rec + " --user-msg 5", rec + " --auto-undo", rec + " --by other", "ttp machines change close 8",
-              "ttp machines change close 10", "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
+              "ttp machines change close 10", "ttp machines change close --why x 10",
+              "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
         assert deviceplan._static(c, s, ws, str(run)), c
     plain = tmp_path / "plain"
     plain.mkdir()
