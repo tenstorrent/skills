@@ -2041,6 +2041,8 @@ def reader_hold(p: Project, task: dict, users: list[dict], path: Path, memo: dic
     from .tried import landed_tasks
     gd = _gitdir(path)
 
+    # The push branch tip is not in the key: commits that reach it with no landing record keep the hold
+    # up to READER_RECHECK_S longer, which only keeps the worktree.
     def key() -> tuple:   # read after the git reads too: `git status` may rewrite the index
         stats = []
         for name in ("HEAD", "index", "logs/HEAD"):
@@ -2316,7 +2318,7 @@ def _forget_gone(p: Project, dry_run: bool) -> list[dict]:
 HARNESS_LOCKS = ("initializing",)   # worktree lock reasons git or the harness sets; cleared once stale
 # The daemon's sweep (full_view) runs within its tick: each git read it makes (inspect's too) ends
 # within SWEEP_GIT_S, and none starts on another worktree past SWEEP_BUDGET_S; the rest are deferred
-# to the next tick. A git read that times out keeps its worktree (`why` 'error: ...'), never removes it.
+# to the next timed sweep (the next tick for a forced one). A git read that times out keeps its worktree (`why` 'error: ...'), never removes it.
 SWEEP_GIT_S = 5.0
 SWEEP_BUDGET_S = 5.0
 BUDGET_SPENT = "the sweep's time budget is spent: checked at the next sweep"

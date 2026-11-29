@@ -107,8 +107,8 @@ def test_may_work_in_reads_the_dependent_kind_and_spec(env):
 def test_timed_sweeps_with_nothing_changed_run_no_git_in_a_held_worktree(env, monkeypatch):
     """The daemon checks a worktree a reading task holds with git once, not again at every timed sweep
     while neither it, its task nor the tasks needing it change; a sweep cut short by its time budget waits
-    for the next timed sweep instead of running again at the next tick; once the reader ends, the
-    worktree still goes."""
+    for the next timed sweep instead of running again at the next tick (a forced one still does); once
+    the reader ends, the worktree still goes."""
     p = make(env)
     _no_grace(monkeypatch)
     from ttp import gitmemo, worktree
@@ -135,6 +135,9 @@ def test_timed_sweeps_with_nothing_changed_run_no_git_in_a_held_worktree(env, mo
     real_sweep = worktree.sweep
     monkeypatch.setattr(worktree, "sweep", lambda *a, **k: swept.append(1) or real_sweep(*a, **k))
     assert d.tick_prune_worktrees() == [] and not swept
+    d.prune_worktrees(every_s=0, force=True)   # the disk guard's forced sweep still carries on at the next tick
+    assert d._prune_more == "force"
+    d._prune_more = None
     monkeypatch.setattr(worktree, "SWEEP_BUDGET_S", 5.0)
     # The reader ends: the hold is checked again and the worktree goes (its branch keeps the commits).
     p.db.update_task(reader, status="done")

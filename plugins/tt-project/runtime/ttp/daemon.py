@@ -15936,7 +15936,9 @@ class Daemon:
         (`why` 'error: ...'), so a forced re-sweep does not retry it every tick. This sweep deletes no branch (branch_cap does, once landed).
         Removals are cheap and all done at once; archiving (worktree.sweep's costly part) is done for
         at most one worktree per call, and the sweep runs again at the next tick (forced again after a
-        forced one) until none is left deferred. Returns the sweep's results."""
+        forced one) until none is left deferred; a plain sweep cut short by its time budget leaves the rest
+        to the next timed sweep. A held worktree's git reads are remembered across sweeps while nothing
+        they depend on changed (worktree.reader_hold's memo). Returns the sweep's results."""
         now = time.time()
         cfg = self.cfg.get("disk", {})
         days = cfg.get("worktree_retention_days")
@@ -15979,9 +15981,10 @@ class Daemon:
                                  reader_memo=self._reader_memo)
         for k in [k for k in self._reader_memo if not os.path.isdir(k)]:
             del self._reader_memo[k]
-        # Archiving left for later runs at the next tick; a sweep that ran out of time (slow git, a loaded
-        # host) waits for the next timed one, or it sweeps at every tick and feeds the load that slowed it.
-        if any(r.get("deferred") and r["why"] != worktree.BUDGET_SPENT for r in results):
+        # Archiving left for later runs at the next tick, and so does a forced sweep's rest; a plain sweep
+        # that ran out of time (slow git, a loaded host) waits for the next timed one, or it sweeps at
+        # every tick and feeds the load that slowed it.
+        if any(r.get("deferred") and (force or r["why"] != worktree.BUDGET_SPENT) for r in results):
             self._prune_more = "force" if force else "plain"
         for r in results:
             if "run" in r:
