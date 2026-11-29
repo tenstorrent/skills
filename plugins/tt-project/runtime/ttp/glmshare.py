@@ -368,8 +368,10 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
     arm = note.get("code_arm") if isinstance(note.get("code_arm"), dict) else {}
     ent = note.get(route.KEY) if isinstance(note.get(route.KEY), dict) else {}
     why = str(arm.get("why") or "").lower()
-    if ent.get("fallback") in CAPACITY and "glm" in (arm.get("arm"), (p.db.kv(f"{ARM_KV}{task['id']}") or {}).get("arm")):
-        return "GLM capacity fallback"   # picked for GLM ("coin at holdout 0.1" names the coin, not the holdout arm)
+    if arm.get("arm") == "glm" and why.startswith("coin at"):
+        why = ""   # picked for GLM: "coin at holdout 0.1" names the coin, not the holdout arm; its route says why not
+    if not why and ent.get("fallback") in CAPACITY:
+        return "GLM capacity fallback"
     if not why and ent.get("fallback"):
         why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback"}.get(
             str(ent["fallback"]), "")

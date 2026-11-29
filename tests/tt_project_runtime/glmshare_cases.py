@@ -613,9 +613,12 @@ def test_glm_share_names_a_glm_picked_run_that_fell_back_for_room_a_capacity_fal
     work = _gs_task(p, kind="work")
     p.db.set_kv(f"{glmshare.ARM_KV}{work}", {"arm": "glm"})
     _gs_run(p, work, t, 0.5, note={route.KEY: {"to": "claude", "fallback": "quota"}}, **cl)
-    _gs_run(p, _gs_task(p), t, 2, note={"code_arm": {"arm": "holdout", "why": "coin at holdout 0.1"}}, **cl)
+    _gs_run(p, _gs_task(p), t, 0.25, note={"code_arm": {"arm": "glm", "why": "coin at holdout 0.1"},
+                                           route.KEY: {"to": "claude", "fallback": "rerun"}}, **cl)
+    _gs_run(p, _gs_task(p), t, 2, note={"code_arm": {"arm": "claude", "why": "holdout: coin at holdout 0.1"}}, **cl)
     by = {k: (v["hours"], v["user_rule"]) for k, v in glmshare.held(p, now - 86400, now).items()}
-    assert by == {"GLM capacity fallback": (3.5, False), "holdout": (2.0, True)}, by
+    assert by == {"GLM capacity fallback": (3.5, False), "holdout": (2.0, True),
+                  "rerun after a fallback": (0.25, False)}, by
 
 
 def _gs_outcome(p, start, passed, reviewed_at, provider="chat", arm=None, ts=None):
