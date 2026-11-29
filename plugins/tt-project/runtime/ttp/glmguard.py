@@ -92,7 +92,12 @@ GH_READS = frozenset({"view", "list", "diff", "status", "checks"})
 # read-only ttp queries, by word prefix: the coordinator's reads and the machine ledger's list
 READS = READ_COMMANDS + (("machines", "change", "list"), ("machines", "change", "show"), ("occupancy",))
 # the machine-ledger writes a device run under Opus's plan makes itself: recording a change it made, closing it
-OWN_LEDGER = (("machines", "change", "add"), ("machines", "change", "close"))
+# The machine-ledger calls a device run makes for itself, each with the only options it may give: no auto-undo, probe,
+# power cycle, other owner or user's order, which act later outside the guard or speak for someone else.
+OWN_LEDGER = {("machines", "change", "add"): {"--undo", "--expires", "--expect", "--test", "--since"},
+              ("machines", "change", "close"): {"--why"}}
+_LEDGER_OPTS = ("--undo", "--expires", "--until-probe", "--until-task", "--power-cycle-at", "--by", "--user-msg",
+                "--expect", "--test", "--auto-undo", "--allow-met-probe", "--since", "--why")
 NET = frozenset({"nc", "ncat", "netcat", "telnet"})
 COPIERS = frozenset({"scp", "rsync", "sftp"})
 REMOTE_WHY = "it writes on another host"   # a device plan's own step may (deviceplan.refusal)
@@ -564,10 +569,27 @@ def read_only(words: list[str], flags=()) -> bool:
     return any(words[:len(r)] == list(r) for r in READS)
 
 
+def _own_ledger(words: list, flags) -> bool:
+    """True when `ttp <words>` is a ledger call a device run makes for itself (OWN_LEDGER): each option, or the
+    prefix argparse reads as one, is one it may give, and a close names a row its own task added that no user
+    ordered (an unknown id closes nothing)."""
+    ok = OWN_LEDGER.get(tuple(words[:3]))
+    opts = [str(f).split("=", 1)[0] for f in flags]
+    if ok is None or not all(len(o) > 2 and (m := [x for x in _LEDGER_OPTS if x.startswith(o)]) and set(m) <= ok
+                             for o in opts):
+        return False
+    if words[2] == "close":
+        from . import machine_ledger
+        task = os.environ.get("TTP_TASK", "")
+        rows = [c for c in machine_ledger.changes() if str(c.get("id")) == str((words[3:4] or [""])[0])]
+        return bool(task) and all(str(c.get("task") or "") == task and not c.get("user_msg") for c in rows)
+    return True
+
+
 def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = False) -> str | None:
     """Why a GLM-arm run may not run `ttp <cmd> [<action>]` with option words `flags` (and the call's positional
     `words` from the command on, where known), else None: the denylist's ttp kinds only. `ledger`: a device run
-    under Opus's plan, which records and closes its own machine changes (OWN_LEDGER), not as a user's order."""
+    under Opus's plan, which records and closes its own machine changes (`_own_ledger`)."""
     if cmd in OUT_TTP or cmd == "note" and note_route(flags):
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
@@ -585,8 +607,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = F
                 "`waiting` instead")
     if cmd == "remove" and not {"-h", "--help"} & set(flags):
         return "`ttp remove` deletes a project, outside the run's worktree and run folder: not for a run on the GLM arm"
-    if ledger and tuple(list(words)[:3]) in OWN_LEDGER and not any(   # `--user-msg` and its prefixes: a user's order
-            len(o) > 2 and "--user-msg".startswith(o) for o in (str(f).split("=", 1)[0] for f in flags)):
+    if ledger and _own_ledger(list(words), flags):
         return None
     if cmd == "machines" and not {"-h", "--help"} & set(flags) and not read_only(list(words) or [cmd, action], flags):
         return ("a run on the GLM arm does not write the machine ledger (`ttp machines` writes): say in the "

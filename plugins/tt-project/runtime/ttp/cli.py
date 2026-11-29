@@ -18857,8 +18857,11 @@ def glm_gate(a, name: str | None = None) -> None:
         flags += [f"--{k}" for k in ("owner", "expires", "by", "covers", "clear") if getattr(a, k, None)]
     if cmd == "push":   # the parsed options, so a prefix (`--lan`, `--mo`) reads as the parser reads it
         flags += [f"--{k.replace('_', '-')}" for k in ("land", "move_tag") if getattr(a, k, None)]
-    if cmd == "machines" and getattr(a, "user_msg", None):
-        flags.append("--user-msg")
+    if cmd == "machines" and action == "change":   # the parsed options a device run's own ledger call is read by
+        flags += [f"--{k.replace('_', '-')}" for k in ("undo", "expires", "until_probe", "until_task", "power_cycle_at",
+                                                        "by", "user_msg", "expect", "test", "auto_undo",
+                                                        "allow_met_probe", "since", "why") if getattr(a, k, None)]
+        words += [str(a.id)] if getattr(a, "id", None) is not None else []
     why = glmguard.cli_refusal(cmd, action, flags, words, deviceplan.marked(os.environ.get("TTP_RUN_DIR")))
     if why:
         die(glmguard.refused(os.environ.get("TTP_RUN_DIR"), why))

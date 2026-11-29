@@ -1284,31 +1284,52 @@ def test_a_device_tool_hidden_in_a_backquoted_or_piped_remote_shell_is_refused_i
         assert deviceplan.direct_tool(c) is None, c
 
 
-def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_own_notes(tmp_path):
+def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_own_notes(tmp_path, monkeypatch):
     """cells: own-ledger
     Replay: device plans that record the change they make (`ttp machines change add`, later `close`) were refused
     at plan time and went back to Opus. A device run now writes those two ledger rows itself, and its own task
     notes. A ledger write as a user's order (`--user-msg`), any other `ttp machines` write, a note to another
-    project, and the same ledger write in a GLM run that is no device run stay refused."""
-    from ttp import deviceplan, glmguard
+    project, and the same ledger write in a GLM run that is no device run stay refused. So does an option that acts
+    later outside the guard or for someone else (an auto-undo, an end probe, a power cycle, another owner), and a
+    close of a row another task added or a user ordered."""
+    from ttp import deviceplan, glmguard, machine_ledger
     run, _ = _dp_run(tmp_path)
+    monkeypatch.setenv("TTP_TASK", "41")
+    monkeypatch.setattr(machine_ledger, "changes", lambda *a, **k: [
+        {"id": 7, "task": 41}, {"id": 8, "task": 40}, {"id": 9, "task": 41, "user_msg": 3}])
     add = ["machines", "change", "add", "box-a", "fan curve raised"]
-    assert glmguard.cli_refusal("machines", "change", ["--undo", "--expires"], add, ledger=True) is None
-    assert glmguard.cli_refusal("machines", "change", [], ["machines", "change", "close", "7"], ledger=True) is None
-    for flags in (["--user-msg"], ["--user-msg=5"], ["--user"]):
-        assert glmguard.cli_refusal("machines", "change", flags, add, ledger=True), flags
+    close = lambda cid, flags=(): glmguard.cli_refusal("machines", "change", list(flags),
+                                                       ["machines", "change", "close", cid], ledger=True)
+    assert glmguard.cli_refusal("machines", "change", ["--undo", "--expires", "--und"], add, ledger=True) is None
+    assert close("7") is None and close("7", ["--why=done"]) is None and close("12") is None
+    for cid, flags in (("8", ()), ("9", ()), ("7", ["--by"])):
+        assert close(cid, flags), (cid, flags)
+    for flags in (["--user-msg"], ["--user-msg=5"], ["--user"], ["--auto-undo"], ["--auto"], ["--until-probe"],
+                  ["--until"], ["--un"], ["--power-cycle-at"], ["--by=other"], ["--allow-met-probe"], ["--why"]):
+        assert glmguard.cli_refusal("machines", "change", ["--undo"] + flags, add, ledger=True), flags
     assert glmguard.cli_refusal("machines", "set", ["--owner"], ["machines", "set", "box-a"], ledger=True)
     assert glmguard.cli_refusal("machines", "change", [], add), "not a device run"
     s, ws = deviceplan.settings({}), str(tmp_path)
     rec = 'ttp machines change add box-a "fan curve raised" --undo "fanctl reset box-a" --expires 2h'
     for c in (rec, "ttp machines change close 7", 'ttp note "step 3 passed on box-a"'):
         assert deviceplan._static(c, s, ws, str(run)) is None, c
-    for c in (rec + " --user-msg 5", "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
+    for c in (rec + " --user-msg 5", rec + " --auto-undo", rec + " --by other", "ttp machines change close 8",
+              "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
         assert deviceplan._static(c, s, ws, str(run)), c
     plain = tmp_path / "plain"
     plain.mkdir()
     glmguard.mark_run(plain, False)
     assert glmguard.shell_refusal(rec, ws, str(plain), {"TTP_RUN_DIR": str(plain)})
+    from ttp import cli
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    glmguard.mark(run)
+    parse = lambda *w: cli.ttp_parser()[0].parse_args(["machines", "change", *w])
+    cli.glm_gate(parse("add", "box-a", "fan curve raised", "--undo", "fanctl reset", "--expires", "2h"), "machines")
+    cli.glm_gate(parse("close", "7", "--why", "reset back"), "machines")
+    for argv in (("add", "box-a", "x", "--undo", "tt-smi -r 0", "--expires", "1m", "--auto"), ("close", "8")):
+        with _pytest.raises(SystemExit) as e:   # the parsed options and row are what the gate reads
+            cli.glm_gate(parse(*argv), "machines")
+        assert e.value.code == 2, argv
 
 
 def test_a_publish_step_in_a_device_run_is_redirected_to_ttp_push_not_handed_back(tmp_path):
@@ -1354,3 +1375,25 @@ def test_a_plan_step_spelled_another_way_matches_its_source_and_a_refused_step_g
     row = glmassist.ask(cur, "check box1", cwd=str(tmp_path), plan=True, run=call, binary="claude")
     assert len(seen) == 2 and "fails its checks" in seen[1] and "step 2" in seen[1], seen[-1][:300]
     assert row["ok"] and "step 2" in row["source_error"] and deviceplan.plan(cur) and not row.get("handed_back")
+
+
+def test_the_replayed_device_plan_bounces_by_cause_pass_or_stay_as_designed(tmp_path, monkeypatch):
+    """cells: replay-24
+    Replay, read-only, of one project's GLM device runs through the plan checks and the guard. Before: about half
+    went back to Opus, the largest causes the run's own machine-ledger rows, a publish step read as harmful and a
+    re-plan whose JSON broke. After: a plan whose only fault was its own bookkeeping stores; what stays refused is
+    real device risk or policy: a note to another project, an unsourced install on a shared host and a script the
+    project never ran. Each of those goes back to the planner once, at plan time."""
+    from ttp import deviceplan
+    cur, script = _src_project(tmp_path)
+    monkeypatch.setenv("TTP_TASK", "41")
+    s = deviceplan.settings({})
+    rec = 'ttp machines change add box1 "fan curve raised" --undo "fanctl reset box1" --expires 2h'
+    own = _src_plan((_SRC_HEALTH, "run 101"), (rec, "task"), ('ttp note "health ok on box1"', "task"),
+                    ("ttp machines change close 12 --why 'fan curve back'", "task"))
+    assert deviceplan.plan_why(cur, own, str(tmp_path), s) == ""
+    for step, why in (('ttp note --to other "box1 is free"', "is not allowed"),
+                      ("sudo pip install some-tool", "matches no listed command"),
+                      (f"{script}2 box1", "matches no listed command")):
+        got = deviceplan.plan_why(cur, _src_plan((_SRC_HEALTH, "run 101"), (step, "task")), str(tmp_path), s)
+        assert got.startswith("step 2") and why in got, (step, got)
