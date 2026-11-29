@@ -1048,3 +1048,16 @@ def test_ready_not_started_skips_a_task_on_its_own_live_or_queued_checks_and_pag
     assert [e["task"] for e in check(start + 31 * 60)] == [dead]
     assert live in [e["task"] for e in check(start + 42 * 60)]
     assert queued not in [e["task"] for e in check(start + 42 * 60)]
+
+
+def test_a_ready_task_in_a_kept_glm_window_wait_raises_nothing_before_its_bound(env, monkeypatch):
+    """The wait for GLM's window is a known, bounded hold: no "held by nothing" event while it lasts;
+    one whose bound passed is raised as before."""
+    p, d, check = _ready_setup(env, monkeypatch)
+    tid = p.db.add_task("urgent work", "s", kind="work", tier="light", origin="coordinator", priority=1)
+    start = time.time()
+    p.db.set_kv("glm_wait", {str(tid): {"since": start, "until": start + 900, "reason": "quota", "max_min": 15}})
+    assert check(start + 150) == [] and check(start + 600) == []
+    assert check(start + 1000) == []   # free of the hold: ready from this check on
+    got = check(start + 1200)
+    assert [e["task"] for e in got] == [tid] and "nothing dispatch records as a hold" in got[0]["text"]

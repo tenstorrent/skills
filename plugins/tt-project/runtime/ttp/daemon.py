@@ -11669,11 +11669,17 @@ class Daemon:
             "SELECT provider, MAX(started) s FROM runs WHERE role!='coordinator' AND started>=? GROUP BY provider",
             (now - max(unstarted.READY_S, unstarted.READY_P1_S),))} if backlog else {}
         wait_s = 60 * float(self.cfg["coordinator"].get("urgent_slot_wait_min", 10) or 0)
+        glm_waits = glmwait.waits(db, now)   # a kept, bounded wait for GLM's window (glmwait.gate)
         for t in ready:
             tid, prov = t["id"], t["provider"] or core
             why = self._start_hold(t, prov, ctx)
             ran = db.one("SELECT MAX(id) id FROM runs WHERE task=?", (tid,))
             fp = f"{unstarted.READY_KIND}:{tid}:{(ran or {}).get('id') or 0}"
+            if float((glm_waits.get(str(tid)) or {}).get("until") or 0) > now:   # a known wait: nothing raised before its bound
+                self._ready_note(acc, t, "other", now, was_ready, last)
+                self._unstarted_held.add(tid)
+                obligations._retire(db, now, "held: GLM window wait", fp)
+                continue
             gate = self.gates.get(prov)
             gate = gate and bud.for_task(gate, bool(getattr(gate, "lane", None)) and self._priority_task(t, ctx))
             free = (gate.allow_new_work and busy.get(prov, 0) < gate.max_parallel) if gate else \
