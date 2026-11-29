@@ -607,38 +607,6 @@ def _sed_operands(args: list[str]) -> tuple[bool, list[str], list[str], list[str
     return inplace, scripts, sfiles, files
 
 
-def _leading_vars(toks: list[str], punct: list[bool]) -> dict[str, str]:
-    """{NAME: value} for the variables a command sets before anything else runs, so `W=/tmp/w; mkdir "$W/b"` names
-    /tmp/w/b: each set by a top-level assignment that always runs (first, or after `;` or a newline, among only `cd`
-    and assignments), to a plain value (no `$`, quote, glob or space but a leading $HOME or $TTP_RUN_DIR), and named
-    nowhere else but as `$NAME` or `${NAME}`. A command that sources, evals or sets IFS resolves none: an unknown
-    value stays unresolved, so the guard reads the path as before."""
-    if any(not punct[i] and (t in ("source", ".", "eval") or t.startswith("IFS=")) for i, t in enumerate(toks)):
-        return {}
-    got, sep, stmt = {}, ";", []
-    for i, t in enumerate(toks + [";"]):
-        if i < len(toks) and not punct[i]:
-            stmt.append(t)
-            continue
-        if stmt and stmt[0] != "cd" and not all(ASSIGN_RE.fullmatch(w) for w in stmt):
-            break   # the first command that is no cd or assignment ends the lead
-        if stmt and stmt[0] != "cd" and sep in (";", "\n"):
-            for w in stmt:
-                n, _, v = w.partition("=")
-                if re.fullmatch(r"(?:\$\{?(?:HOME|TTP_RUN_DIR)\}?|~)?[^$`'\"\\\s*?\[\]{}()<>|&;]*", v):
-                    got[n] = v
-        if t not in (";", "\n", "&&"):
-            break   # a subshell, group, pipe or `||`: what follows may not run
-        sep, stmt = t, []
-    for n in list(got):
-        bare = re.compile(rf"(?<!\w){n}(?!\w)")
-        if sum(bool(re.match(rf"{n}\+?=|{n}\[", t)) for t in toks) != 1 or any(
-                bare.search(re.sub(rf"\$(?:\{{{n}\}}|{n}(?!\w))", "", t)) for t in toks
-                if not re.match(rf"{n}=", t)):
-            del got[n]   # set again, read, exported, unset, looped over or a nameref's target: no single value
-    return got
-
-
 def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) -> dict[str, tuple[str, str]]:
     """{path: (class, why)} for the paths a shell command names: `write` (a redirect, tee or output-flag
     target, a writing verb's target, a copy's destination, inline code that writes), `executed` (the
@@ -651,14 +619,8 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
     out: dict[str, tuple[str, str]] = {}
     operands: set[str] = set()   # the words after a `--`, which no option parsing may touch
     base: str | None = None
-    names = _leading_vars(toks, punct)
-
-    def sub(word: str) -> str:
-        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: names.get(m.group(1) or m.group(2), m.group(0)), word) \
-            if names and "$" in word else word
 
     def put(word: str, cls: str, why: str, target: bool = False) -> None:
-        word = sub(word)
         found = _path_words(word)
         if not found and target and word and (not word.startswith("-") or word in operands):
             found = [word]   # a relative target, under the last cd (an operand may look like an option)
@@ -685,7 +647,7 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
             j += 1
         put(toks[i], "executed", "run as a command")
         if name == "cd":
-            base = _expand(sub(args[0]), home, cwd, run_dir) if args else None
+            base = _expand(args[0], home, cwd, run_dir) if args else None
             continue
         if name in SHELLS:
             for k, a in enumerate(args[:-1]):

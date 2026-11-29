@@ -709,17 +709,17 @@ def test_outside_writes_reads_a_literal_joined_onto_a_value_and_a_relative_path_
     assert {f["path"] for f in sidefx.scan(rd, "", str(scratch_home))} == {"/etc/x"}
 
 
-def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_resolves(tmp_path):
+def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_stays_unresolved(monkeypatch, tmp_path):
     """`touch -d '1 hour ago' f` wrote no file named `1 hour ago` (-d, -t, --date; -r reads its file; truncate -s,
-    mkdir -m too), and `W=/t/w; mkdir -p "$W/bin"` writes /t/w/bin; a variable a subshell, a branch, a loop, a
-    sourced file, an append or a second assignment may change stays unresolved. `mkdir --context` takes its value
-    only as `--context=CTX`, so its next word is a target; after the `--` marker every word is an operand, even
-    one that looks like an option."""
-    from ttp import sidefx
+    mkdir -m too). `mkdir --context` takes its value only as `--context=CTX`, so its next word is a target; after
+    the `--` marker every word is an operand, even one that looks like an option. A variable set earlier on the
+    same line is not resolved: an assignment before `|` or `&` runs in a subshell and one after a `cd` changes
+    nothing the cd read, so `$HOME` stays the real home and the write outside the worktree is refused."""
+    from ttp import glmguard, sidefx
     wt = str(tmp_path / "wt")
 
-    def got(cmd):
-        return {k: v[0] for k, v in sidefx.classify_paths(cmd, "/home/u", wt, "").items() if not k.startswith(wt + "/")}
+    def got(cmd, home="/home/u"):
+        return {k: v[0] for k, v in sidefx.classify_paths(cmd, home, wt, "").items() if not k.startswith(wt + "/")}
     assert got("cd /q; touch -d '1 hour ago' f") == {"/q/f": "write"}
     assert got("cd /q; touch -t 202601010000 f; touch --date=now g") == {"/q/f": "write", "/q/g": "write"}
     assert got("cd /q; touch -r /etc/x f") == {"/etc/x": "read", "/q/f": "write"}
@@ -729,8 +729,12 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_reso
     assert got("cd /q; touch -- -d /t/f") == {"/q/-d": "write", "/t/f": "write"}
     assert got("cd /q; truncate -- -s /t/f") == {"/q/-s": "write", "/t/f": "write"}
     assert got("cd /q; cargo run -- -o /t/x") == {"/t/x": "write"}
-    assert got('cd /q; W="/t/w"; mkdir -p "$W/bin"') == {"/t/w/bin": "write"}
-    for cmd in ('cd /q; (W=/t/w); mkdir "$W/b"', 'cd /q; false && W=/t/w; mkdir "$W/b"', 'cd /q; . ./s.sh; W=/t/w; mkdir "$W/b"',
-                'cd /q; W=/t/w; W+=x; mkdir "$W/b"', 'cd /q; W=/t/w; W=/u; mkdir "$W/b"', 'cd /q; W=$(pwd); mkdir "$W/b"',
-                'cd /q; for W in a; do :; done; mkdir "$W/b"', 'cd /q; IFS=/; W=/t/w; mkdir "$W/b"'):
-        assert "/t/w/b" not in got(cmd), cmd
+    assert got('cd /q; W="/t/w"; mkdir -p "$W/bin"') == {"/q/$W/bin": "write"}
+    home = tmp_path / "home"
+    (tmp_path / "rd").mkdir()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for cmd in (f'HOME={wt} | touch "$HOME/.bashrc"', f'HOME={wt} & touch "$HOME/.bashrc"',
+                f'cd "$HOME"; HOME={wt}; touch .bashrc'):
+        assert got(cmd, str(home)) == {f"{home}/.bashrc": "write"}, cmd
+        assert "outside its worktree" in (glmguard.shell_refusal(cmd, wt, str(tmp_path / "rd"), {}) or ""), cmd

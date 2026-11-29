@@ -1264,7 +1264,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     power cycles and flashes outside the approved routes; the hook adds protected paths, held Slurm nodes and
     replayed undos (pathguard, ruleguard). Everything else runs. `remote`: the command an ssh call runs on another
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
-    from . import credguard, hook, pathguard, pyproof
+    from . import credguard, hook, pathguard
     e = os.environ if env is None else env
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
