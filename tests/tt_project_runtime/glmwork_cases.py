@@ -523,6 +523,14 @@ def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_keeps_a_goal_on_the_guards_own_files_on_core(env):
+    """A goal that reads or changes a run's glm_guard.json or glm_guard.on starts on core; a negated mention does not."""
+    p = make(env)
+    for goal in ("Read each bounced run's glm_guard.json and list its rule.", "Replay the refusals in glm_guard.on."):
+        assert _gw9846_kc(p, goal).startswith("guard"), goal
+    assert _gw9846_kc(p, "Fix the parser; never touch glm_guard.json.") == ""
+
+
 def test_glm_work_keeps_a_publish_to_an_outside_branch_on_core_from_the_goal_only(env):
     """`git push`, a push to the PR's branch and the review-fix spec's publish keep core; the same words in Context,
     a negated push or a spec about push code do not."""

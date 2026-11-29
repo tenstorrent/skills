@@ -341,12 +341,13 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     person_writeup off, or an instruction to post, comment or notify with the outward-drafts redirect off: with
     them on, Opus writes the words and GLM does the work), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes), a commit in the harness tree (HARNESS_COMMIT: the
-    guard refuses every such write), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
+    guard refuses every such write), the GLM guard's own files (glmguard.GUARD_FILE: a run that works on them meets
+    the guard's tamper rule), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
     command too, REMOTE_CMD; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
     besides its resources."""
-    from . import codearm, deviceplan, effort, modelpick, untrusted, urgent
+    from . import codearm, deviceplan, effort, glmguard, modelpick, untrusted, urgent
     kind = str(task.get("kind") or "")
     text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
     if cls == "coordinator" or kind in ("plan", "review"):
@@ -380,6 +381,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     text = f"{task.get('title') or ''}\n{own['spec']}"
     if _said(HARNESS_COMMIT, text):
         return "harness: the run commits in the harness tree, which its worktree does not hold"
+    if _said(glmguard.GUARD_FILE, text):
+        return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
     if (deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _said(REMOTE_CMD, text)) and not deviceplan.on(cfg):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     s = settings(cfg) or {}
