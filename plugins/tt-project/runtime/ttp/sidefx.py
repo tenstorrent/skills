@@ -511,11 +511,11 @@ WRITER_VALUE_OPTS = {"touch": ("dtr", {"--date", "--reference"}), "truncate": ("
                                                                                "--random-source"})}
 NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp"}   # their -o: a format or an option
 # a write inline code makes: an open() whose mode string writes (w, a, x or `+`, also `r+`; a Path's
-# .open takes it first), a write method, a copy or a move, or a replace call on a path literal, a Path or a
-# plain name (a string's .replace of literals and a datetime's .replace(tzinfo=...) take neither)
-CODE_WRITE_RE = re.compile(r"""open\([^)]*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][rwaxbt+]*['"]|"""
+# .open takes it first), a write method, a copy or a move, or a replace call other than a string's
+# replace of a non-path literal or a datetime's replace(tzinfo=...), which change no file
+CODE_WRITE_RE = re.compile(r"""open\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][rwaxbt+]*['"]|"""
                            r"""\.open\(\s*(?:mode\s*=\s*)?['"][rbt]*[wax+][rwaxbt+]*['"]|\.write(?:_text|_bytes)?\(|"""
-                           r"""\.replace\s*\(\s*(?:[^)]*['"][/~.]|Path\(|[A-Za-z_][\w.]*\s*[,)])|"""
+                           r"""replace\s*\((?!\s*\w+\s*=)(?!\s*['"][^'"/~.][^'"]*['"]\s*,)|"""
                            r"""unlink|remove\(|rmtree|rename\(|"""
                            r"""mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 

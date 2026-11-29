@@ -2961,7 +2961,9 @@ def test_glm_guard_lets_a_read_only_inline_heredoc_naming_records_paths_run(monk
     "import os as o; o.unlink('REC')", "import shutil; shutil.move('/tmp/a', 'REC')",
     "from pathlib import Path; Path('REC').write_text('x')",
     "import json; from pathlib import Path; f = Path('REC').open('w'); json.dump({}, f)",
-    "from pathlib import Path; Path('REC').open('a')", "import os; src, dst = '/tmp/a', 'REC'; os.replace(src, dst)"])
+    "from pathlib import Path; Path('REC').open('a')", "import os; src, dst = '/tmp/a', 'REC'; os.replace(src, dst)",
+    "import os; d = '/tmp'; os.replace(os.path.join(d, 'new.jsonl'), 'REC')",
+    "import os; d = '/tmp'; f = open(os.path.join(d, 'REC'), 'a')"])
 def test_glm_guard_still_refuses_real_inline_writes_to_a_records_file(code, monkeypatch, tmp_path):
     """Every write shape (a writing open() mode, .write, json.dump into an open-for-writing file,
     replace/rename/unlink/shutil/move and Path.write_text on a records path) stays a refusal."""
