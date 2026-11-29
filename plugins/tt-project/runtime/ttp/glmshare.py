@@ -49,9 +49,9 @@ setting is under `route.glm_work` (settings()); a signal is "worse by" the gap i
   before it (a percent drop, `hold_done_pct` HOLD_DONE_PCT; needs `min_base` tasks before) and user corrections
   of GLM-arm work made while the flag was on (the rollout ledger's arm and rollback records, whole-flag ones
   too) in the last CORR_DAYS days: a correction counts only when its text or the reply before it names a task
-  of the GLM arm (_corrected_arms); one naming no task is the coordinator's own reading, which runs on Claude:
-  reported as unattributed, never held on. More than `hold_corrections` HOLD_CORRECTIONS and a higher per-day
-  rate than the project's own corrections of Claude-arm work. Both are per project and move with the user's
+  of the GLM arm (_named_tasks); one naming no task is the coordinator's own reading, which runs on Claude:
+  reported as unattributed, never held on. More than `hold_corrections` HOLD_CORRECTIONS and a higher rate per
+  task started than the project's own corrections of Claude-arm work. Both are per project and move with the user's
   own workload, so they hold a wave but never roll one back.
 - glm_code (judge_code): the same judge over the code arm's own records (codearm.ARM_KV), on its three
   metrics alone: first review pass rate, bounce rate and tasks done per day.
@@ -70,6 +70,7 @@ import bisect
 import datetime
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from . import codearm, costlevers, glmassist, modelquota, route, runclass
@@ -660,33 +661,37 @@ def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float) -> list[
     return [(max(a, lo), min(b, now)) for a, b in spans if min(b, now) > max(a, lo)]
 
 
-def _corrected_arms(db, rows: list[dict]) -> list[str | None]:
-    """Per correction, the arm of the work it corrects: glm when its text or the reply before it names a task of
-    the GLM arm, else claude when it names a Claude-arm task, else None (it names no task: the coordinator's own
-    reading, which runs on Claude, so it says nothing about GLM)."""
-    named = []
+def _named_tasks(db, rows: list[dict]) -> list[set[int]]:
+    """Per correction, the task ids its text or the reply before it (the last outbound message of its chat) names."""
+    from . import correction
+    out = []
     for c in rows:
-        m = db.one("SELECT ts, text FROM messages WHERE id=?", (int(c["msg"]),)) if str(c.get("msg")).isdigit() else None
-        prev = m and db.one("SELECT text FROM messages WHERE direction='out' AND ts<? ORDER BY ts DESC, id DESC LIMIT 1",
-                            (m["ts"],))
-        named.append({int(i) for i in re.findall(r"#(\d{3,6})\b", f"{m['text']} {(prev or {}).get('text', '')}" if m else "")})
-    runs = _worker_runs(db, set().union(*named))
-    work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
-    arms = [{arm_of(t, runs[t], work, code) for t in ids if t in runs} for ids in named]
-    return ["glm" if "glm" in a else "claude" if a else None for a in arms]
+        m = db.one("SELECT ts, chat, text FROM messages WHERE id=?", (int(c["msg"]),)) if str(c.get("msg")).isdigit() else None
+        prev = m and db.one("SELECT text FROM messages WHERE direction='out' AND ts<? AND (chat=? OR chat IS NULL) "
+                            "ORDER BY ts DESC, id DESC LIMIT 1", (m["ts"], m["chat"]))
+        out.append({int(a[1:]) for a in correction.anchors(f"{m['text']} {(prev or {}).get('text', '')}")
+                    if a.startswith("#")} if m else set())
+    return out
 
 
 def corrections_split(db, spans: list, lo: float, now: float) -> dict:
-    """The user corrections of GLM-arm work made in [lo, now) while the flag was on (`spans`, _on_spans), beside
-    the project's own corrections of Claude-arm work per day over the window (the baseline). A correction that
+    """The user corrections made in [lo, now) of the GLM arm's work while the flag was on (`spans`, _on_spans) and
+    of the Claude arm's, each per task the arm started in that window. A correction is of GLM's work when its text
+    or the reply before it names a task of the GLM arm, else of Claude's when it names a Claude-arm task; one that
     names no task is the coordinator's own reading: counted apart as `unattributed`, never held on."""
     from . import correction
     rows = sorted((c for c in (db.kv(correction.KEY, []) or []) if isinstance(c, dict) and lo <= float(c.get("ts") or 0) < now),
                   key=lambda c: float(c["ts"]))
-    arms = _corrected_arms(db, rows)
+    named, started = _named_tasks(db, rows), _first_runs(db, lo, now)
+    tasks, runs = _tasks(db, started), _worker_runs(db, started | set().union(*named))
+    work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
+    arm = lambda t: arm_of(t, runs[t], work, code)   # noqa: E731
+    arms = [{arm(t) for t in ids if t in runs} for ids in named]
+    arms = ["glm" if "glm" in a else "claude" if a else None for a in arms]
+    began = Counter(arm(t) for t in started if t in runs and (tasks.get(t) or {}).get("kind") != "review")
     on = [a for c, a in zip(rows, arms) if any(x <= float(c["ts"]) < y for x, y in spans)]
-    return {"on": on.count("glm"), "unattributed": on.count(None), "on_days": sum(y - x for x, y in spans) / 86400,
-            "claude_rate": arms.count("claude") / ((now - lo) / 86400)}
+    return {"on": on.count("glm"), "unattributed": on.count(None), "glm_rate": on.count("glm") / max(began["glm"], 1),
+            "claude_rate": arms.count("claude") / max(began["claude"], 1)}
 
 
 def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: dict) -> list[dict]:
@@ -713,7 +718,8 @@ def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: 
     c = corrections["on"]
     out.append({"signal": "user corrections", "glm": c, "base": corrections["claude_rate"], "worse_by": None,
                 "unattributed": corrections["unattributed"], "advance": st["hold_corrections"],
-                "verdict": "hold" if c > st["hold_corrections"] and c / corrections["on_days"] > corrections["claude_rate"]
+                "glm_rate": corrections["glm_rate"],
+                "verdict": "hold" if c > st["hold_corrections"] and corrections["glm_rate"] > corrections["claude_rate"]
                 else "ok"})
     return out
 
@@ -727,8 +733,9 @@ def _says(s: dict) -> str:
     """One signal for a why line: GLM's value, the baseline's and the margin it is held to; a signal past a margin
     names that margin, a passing one says so plainly (never "worse by -20.6")."""
     if s["signal"] == "user corrections":
-        return (f"user corrections of GLM work while on {s['glm']} in {CORR_DAYS} days (Claude work {s['base']:.1f}/day; "
-                f"{s['unattributed']} name no task and never hold; holds above {_rate_txt(s['advance'])})")
+        return (f"user corrections of GLM work while on {s['glm']} in {CORR_DAYS} days ({s['glm_rate']:.2f} per GLM task, "
+                f"Claude work {s['base']:.2f} per task; {s['unattributed']} name no task and never hold; "
+                f"holds above {_rate_txt(s['advance'])})")
     head = f"{s['signal']} GLM {_rate_txt(s['glm'])} vs Claude {_rate_txt(s['base'])}"
     by, v = s["worse_by"], s["verdict"]
     if by is None:

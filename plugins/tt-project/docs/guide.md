@@ -5527,8 +5527,8 @@ noise holds a wave but only a clear gap rolls a project back: first review pass 
 `rollback_rounds`) and bounce rate (10 / 25 points, `advance_bounce_pts` / `rollback_bounce_pts`). Two only hold
 the next wave, because they follow the project's own workload: tasks done per day down more
 than 25% from the 14 days before GLM (`hold_done_pct`) and more than 3 user corrections in 7 days of work of the
-GLM arm, made while the flag was on and at a higher rate than the project's own corrections of Claude-arm work
-(`hold_corrections`). A correction counts as GLM's when its text, or the reply before it, names a task whose arm
+GLM arm, made while the flag was on and at a higher rate per task than the project's own corrections of Claude-arm
+work (`hold_corrections`). A correction counts as GLM's when its text, or the reply before it, names a task whose arm
 was GLM; one that names no task is the coordinator's own reading and is only reported. Claude $/day and bad
 output are reported, never gating. `glm_code` is judged the same way on
 its code-arm records against the project's Claude code tasks, on first review pass rate, bounce rate and tasks
