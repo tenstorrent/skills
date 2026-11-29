@@ -91,7 +91,7 @@ CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a 
 SCRIPT = re.compile(r"^(?!/(?:usr/)?s?bin/)(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a tool like `test`
 WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
 SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
-TASK_SHOW = re.compile(r"\bttp\s+task\s+(?:[\w.-]+\s+)?show\s+#?\d+")   # a wait on another task's record
+TASK_SHOW = re.compile(r"\bttp\s+task\s+(?:[\w.-]+\s+)?show\s+#?(\d+)")   # a wait on another task's record
 
 
 def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, why: str = "",
@@ -198,6 +198,8 @@ def _wait_rule(data: dict, reason: str, db: DB | None = None, task: int | None =
                 and not deadwait.path(db, x, {task}):
             return STUCK, f"#{x} is done, not landed, and nothing open can land it"
         return "dependency", f"needs #{x}"
+    if m := TASK_SHOW.search(probe):
+        return "dependency", f"waits on #{m[1]}"
     window = unstarted.TIME_ONLY.match(probe) or data.get("why") == "planned window"
     if window:
         return "planned window", reason
@@ -359,7 +361,8 @@ def window_share(db: DB, start: float, end: float, rs: list[dict] | None = None)
     return {"share": share(blocked), "blocked_min": round(blocked, 1), "ordered_min": round(wall, 1),
             "safety_share": share(held), "non_safety_share": share(blocked - held),
             # waits on another task stay inside non_safety_share; only their part of it is shown apart
-            "dependency_share": share(min(sum(_union_min(v) for v in dep.values()), blocked - held))}
+            "dependency_share": share(sum(_union_min(v + safe.get(t, [])) - _union_min(safe.get(t, []))
+                                          for t, v in dep.items()))}
 
 
 def key_of(rule: str) -> str:

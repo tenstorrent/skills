@@ -473,7 +473,7 @@ def test_block_ledger_probe_class_reads_the_wait_why_box_aliases_and_outside_fac
     ("own-job-retry", "test -e /s/runs/41/a.rc -a -e /tmp/x", "other"),
     ("own-job-retry", "ttp push --result /s/pushes/a.js && curl -sf https://example.invalid/x", "other"),
     ("dependency-task-show", "ttp task proj show 12 | grep -q 'status: done'", "dependency"),
-    ("dependency-task-show", "ttp task show #12 | grep -q done", "dependency"),
+    ("dependency-task-show", "ttp task proj show #12 | grep -q done", "dependency"),
     ("landing-unchanged", "landed:#12", "landing"),
     ("landing-unchanged", "ttp landed --task 12", "landing"),
 ])
@@ -495,14 +495,20 @@ def test_block_ledger_a_dependency_wait_stays_inside_non_safety_blocked_time_wit
     now = time.time()
     a = _bl_wait(p, "after the fix", now, 3600, "ttp landed --task 4242", reason="for landing of task on relay")
     b = _bl_task(p, "held by a rule", "blocked", now, priority=1, blocked_ago=3600, reason="held by R-ab12 until later")
-    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?)", (now - 7200, a, b))
+    c = _bl_wait(p, "after the review", now, 3600, "ttp task p show 4243 | grep -q done", reason="until the review ends")
+    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?,?)", (now - 7200, a, b, c))
     s = bl.window_share(p.db, now - 7200, now)
-    assert s["share"] == pytest.approx(0.5, abs=0.01) and s["safety_share"] == pytest.approx(0.25, abs=0.01)
-    assert s["non_safety_share"] == pytest.approx(0.25, abs=0.01) and s["dependency_share"] == pytest.approx(0.25, abs=0.01)
+    assert s["share"] == pytest.approx(0.5, abs=0.01) and s["safety_share"] == pytest.approx(1 / 6, abs=0.01)
+    assert s["non_safety_share"] == pytest.approx(1 / 3, abs=0.01) and s["dependency_share"] == pytest.approx(1 / 3, abs=0.01)
     cli.cmd_blocked(types.SimpleNamespace(days=1.0, json=False, done=None, how=None))
-    assert "of the other, waits on other tasks 25.0%" in capsys.readouterr().out
-    assert "waits on other tasks 25.0% (inside the share)" in bl.daily_line(p.db, now)
-    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?)", (now - 300, a, b))
+    assert "of the other, waits on other tasks 33.3%" in capsys.readouterr().out
+    assert "waits on other tasks 33.3% (inside the share)" in bl.daily_line(p.db, now)
+    # a dependency wait a safety gate of the same task also held is safety time, never counted again
+    rs = [{"task": a, "minutes": 60, "rule": "dependency", "safety": "convenience", "start": now - 3600, "end": now},
+          {"task": a, "minutes": 60, "rule": "R-ab12", "safety": "guard", "start": now - 3600, "end": now},
+          {"task": b, "minutes": 60, "rule": "other", "safety": "convenience", "start": now - 3600, "end": now}]
+    assert bl.window_share(p.db, now - 7200, now, rs)["dependency_share"] == 0
+    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?,?)", (now - 300, a, b, c))
     s = bl.window_share(p.db, now - 7200, now)
     assert s["dependency_share"] <= s["non_safety_share"]
 

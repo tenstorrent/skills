@@ -138,7 +138,8 @@ SAME_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)(
 SELF_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(\"?)\$(\{)?\1(?(3)\})\2(?=[\s;&|)]|$)", re.M)
 # `TTP_PROJECT=<another project> ttp status`: an identity set for one plain `ttp` read only points that read at
 # another project and edits nothing of the run's; before any other command or ttp call it stays an edit (TAMPER)
-OVERRIDE_READS = (("status",), ("task", "*", "show"), ("said",), ("eta",), ("landed",))   # and `upstream --fixed <fp>`
+OVERRIDE_READS = (("status",), ("task", "*", "show"), ("said",), ("eta",), ("landed",))   # and `upstream --fixed <fp>`,
+# which OUT_TTP still refuses on this arm: the prefix only stops naming it an identity edit
 _OVERRIDE = re.compile(r"(^|[;&|(\n])(\s*(?:(?:TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)[\w./:@+,-]*\3\s+)+)"
                        r"(?=ttp\s)([^;&|()<>`$\\\n]*?)(?=\s*\d*[<>]|\s*[;&|)\n]|\s*$)", re.M)
 
