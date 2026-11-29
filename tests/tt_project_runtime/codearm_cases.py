@@ -2819,8 +2819,11 @@ def test_glm_guard_a_publish_a_review_lands_is_a_redirect_to_the_done_hand_off_a
     land = glmguard.cli_refusal("push", "", ["--land"])
     raw = glmguard.shell_refusal("git push origin HEAD:feat", str(wt), str(rd))
     assert "lands a head" in land and "never `git push`" in raw
-    tag = glmguard.cli_refusal("push", "", ["--move-tag"])   # a channel tag move publishes too; no review moves one
-    assert tag and glmguard.classify(tag, str(rd), {})[:2] == ("publish", glmguard.HARMFUL)
+    tags = [glmguard.cli_refusal("push", "", f) for f in (["--move-tag"], ["--land", "--move-tag"])] + [
+        glmguard.shell_refusal(c, str(wt), str(rd)) for c in ("git push --follow-tags origin HEAD:feat",
+                                                              "git push origin tag v1", "git push origin refs/tags/v1")]
+    for tag in tags:   # a tag move publishes too, and no review moves one: it hands back
+        assert tag and glmguard.classify(tag, str(rd), {})[:2] == ("publish", glmguard.HARMFUL), tag
     text = glmguard.refused(rd, land, cfg={})
     assert "Instead: commit on your branch and hand off done" in text and "goes back to Opus" not in text
     assert not glmguard.hit_reason(rd) and [(r["rule"], r["back"]) for r in glmguard.refusals(rd)] == [("land", False)]

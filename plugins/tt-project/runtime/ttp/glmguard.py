@@ -455,14 +455,14 @@ def _lands_by_review(run_dir: str, cfg: dict | None = None) -> bool:
 def classify(why: str, run_dir: str | None = None, cfg: dict | None = None) -> tuple[str, str, str]:
     """(rule, class, allowed way) of a refusal's reason, from RULES; `run_dir` (default: the run's TTP_RUN_DIR) is the
     run that was refused. A publish (`git push`, `ttp push --land`) where a review publishes the run's head
-    (_lands_by_review) is the land redirect to that hand-off: the push still never runs. A channel tag move is not
-    (no review or push queue moves one): it goes back to Opus."""
+    (_lands_by_review) is the land redirect to that hand-off: the push still never runs. A tag move (`ttp push
+    --move-tag`, a `git push` of tags) is not (no review or push queue moves one): it goes back to Opus."""
     by = {r[0]: r for r in RULES}
     key = next(r[0] for r in RULES if r[2] is not None and re.search(r[2], why or ""))
     rd = os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir
     if key == "scratch":
         key = _local_rule(why, rd)
-    elif key == "publish" and "moves a channel tag" not in why and _lands_by_review(rd, cfg):
+    elif key == "publish" and not re.search(r"moves a (channel )?tag", why) and _lands_by_review(rd, cfg):
         key = "land"
     return key, by[key][1], by[key][4]
 
@@ -553,11 +553,11 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
                 f"and the coordinator decides what reaches a person, a chat or another project")
+    if cmd == "push" and any(str(f).split("=", 1)[0] == "--move-tag" for f in flags) and not {"-h", "--help"} & set(flags):
+        return "`ttp push --move-tag` moves a channel tag: not for a run on the GLM arm"
     if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags)) \
             and not {"-h", "--help"} & set(flags):
         return f"`ttp {cmd}` lands a head: a run on the GLM arm publishes only with `ttp push`, after review"
-    if cmd == "push" and any(str(f).split("=", 1)[0] == "--move-tag" for f in flags) and not {"-h", "--help"} & set(flags):
-        return "`ttp push --move-tag` moves a channel tag: not for a run on the GLM arm"
     if cmd == "rollout" and action not in ("", "status") and not {"-h", "--help"} & set(flags):
         return ("`ttp rollout " + action + "` changes a rollout: not for a run on the GLM arm; read it with "
                 "`ttp rollout status`")
@@ -1305,7 +1305,9 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         if _ttp_args(seg, project) is not None:
             continue   # read above, without its redirections
         elif name == "git" and _git_word(seg[1:]) == "push" and not _dry_push(seg):
-            return "a run on the GLM arm publishes only with `ttp push` (after its checks), never `git push`"
+            tags = any(w in ("--tags", "--follow-tags", "--mirror", "tag") or "refs/tags/" in w for w in seg[1:])
+            return ("a run on the GLM arm publishes only with `ttp push` (after its checks), never `git push`"
+                    + ("; a tag push moves a tag, which no review does" if tags else ""))
         elif name == "gh" and _gh_posts(seg):
             return "a run on the GLM arm does not post to GitHub (comments, reviews, PRs, issues)"
         elif name in HTTP and HTTP_DATA.search(" ".join(seg[1:])) and not any(
