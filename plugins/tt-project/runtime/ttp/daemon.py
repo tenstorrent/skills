@@ -6330,7 +6330,7 @@ class Daemon:
                                       "usd_after": round(sum(c[2] for c in changed), 6)})
         return changed
 
-    def reprice_table_runs(self, now: float | None = None) -> list[tuple[int, float, float]] | None:
+    def reprice_table_runs(self) -> list[tuple[int, float, float]] | None:
         """Once per price table (localspend.price_hash, kept in kv PRICE_REPRICE_KEY): a release or a pricing
         setting that changes a row (a model that had none and booked at a guessed one) re-books the finished
         Claude runs of the global cap's window (globalcap.window) that were booked at their calls' list price
@@ -6344,7 +6344,7 @@ class Daemon:
         prices = localspend.price_hash(localspend.table(localspend.overrides()))
         if (db.kv(PRICE_REPRICE_KEY) or {}).get("prices") == prices:
             return None
-        start, _, _ = gcap.window(localspend.account_budget(), now or time.time())
+        start, _, _ = gcap.window(localspend.account_budget(), time.time())
         prov = get_provider("claude")
         changed = []
         for r in db.q("SELECT * FROM runs WHERE provider='claude' AND status!='running' AND cost_usd>0 "
@@ -6353,9 +6353,13 @@ class Daemon:
             out = self._run_dir(r) / "output.jsonl"
             if not calls or not out.is_file():
                 continue
-            usage = prov.use(r["model"] or "", (self.cfg.get("pricing") or {}).get("claude")).parse(
-                out, out.parent / "stderr.log")
-            before, after = float(r["cost_usd"]), self._book_cost(r, usage, out)
+            try:   # one unreadable output keeps its booking, never the others'
+                usage = prov.use(r["model"] or "", (self.cfg.get("pricing") or {}).get("claude")).parse(
+                    out, out.parent / "stderr.log")
+                before, after = float(r["cost_usd"]), self._book_cost(r, usage, out)
+            except Exception as e:
+                log(self.p, f"run {r['id']}: not re-priced: {type(e).__name__}: {e}"[:300])
+                continue
             if usage.extra.get(CALLS_NOTE) != calls or abs(after - before) < 1e-6:
                 continue
             db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
