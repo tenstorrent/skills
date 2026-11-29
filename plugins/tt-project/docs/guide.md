@@ -489,7 +489,9 @@ coordinator with that evidence.
   `no_split` hand-off field) and a passed lane. The push queue checks every approval of a code change
   the same way, labelled or not: it measures each approved head against the change's own base and
   needs the lane's pass on that head; a refused review without the lane is labelled and runs it on its
-  rerun. The defaults come from this repository's landed commits (5643 at the time of writing: 90%
+  rerun. Earlier, at the hand-off, a code change adding more than `review.stack_lines` (150) non-test lines that
+  is neither a stacked part (its spec says so, or it depends on a code task) nor carries a `why this size:` line
+  is sent back to hand off its first self-contained part and the rest as a `continue:` follow-up. The defaults come from this repository's landed commits (5643 at the time of writing: 90%
   added at most 288 lines, 95% at most 383); 0 turns the gate off. A change that delivers onto an
   open PR's branch is also judged on the PR's cumulative diff: its review prompt carries the PR's whole
   diffstat (lines added and removed, split into code, tests, docs and generated files) next to the

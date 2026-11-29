@@ -934,3 +934,48 @@ def test_only_a_treatment_arm_glm_code_prompt_asks_for_probes(env):
     assert not ask(even, route.TO), "the flag is off"
     p.set_config("glm.probes", True)
     assert ask(even, route.TO) and not ask(odd, route.TO) and not ask(even, "claude")
+
+
+def _big_branch(p, branch, lines):
+    git = lambda *a: subprocess.run(["git", "-C", str(p.root), *a], check=True, capture_output=True)   # noqa: E731
+    git("checkout", "-q", "-b", branch)
+    (p.root / "src").mkdir(exist_ok=True)
+    (p.root / "src" / "big.py").write_text("".join(f"x{i} = {i}\n" for i in range(lines)))
+    (p.root / "tests").mkdir(exist_ok=True)
+    (p.root / "tests" / "test_big.py").write_text("".join(f"y{i} = {i}\n" for i in range(400)))
+    git("add", "-A")
+    git("commit", "-qm", "a big change")
+    git("checkout", "-q", "-")
+
+
+def test_a_code_hand_off_over_the_stack_size_is_sent_back_unless_stacked_or_reasoned(env):
+    """More than review.stack_lines non-test added lines (tests do not count) must be a stacked part or say why
+    on its own line; the cap is a setting and 0 turns it off."""
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big1", 200)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big1")
+    done = {"status": "done"}
+    got = handoffcheck.verdict(p, {}, task, done, None)
+    assert got["failed"]["name"] == handoffcheck.CODE_CHECK, got
+    assert "adds 200 non-test lines" in got["failed"]["output"] and "continue:" in got["failed"]["output"], got
+    assert handoffcheck.verdict(p, {}, task, {"status": "blocked"}, None) == {}
+    assert handoffcheck.verdict(p, {}, task, {**done, "summary": "ok\nwhy this size: one indivisible rule"}, None) == {}
+    assert handoffcheck.verdict(p, {}, task, {**done, "no_split": "one rule"}, None) == {}
+    p.db.update_task(task["id"], spec="Part 2 of 3: the daemon hook")
+    assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}
+    first = p.db.add_task("part 1", "spec", kind="code", tier="standard", origin="coordinator")
+    p.db.update_task(task["id"], spec="spec", depends_on=json.dumps([first]))
+    assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}   # it stacks on a code task
+    p.db.update_task(task["id"], depends_on="[]")
+    p.set_config("review.stack_lines", 250)
+    assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}
+    p.set_config("review.stack_lines", 0)
+    assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}
+
+
+def test_a_code_hand_off_under_the_stack_size_passes(env):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big2", 150)
+    assert handoffcheck.verdict(p, {}, _gw9846_task(p, "claude", "opus", "ttp/big2"), {"status": "done"}, None) == {}

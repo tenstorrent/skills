@@ -501,6 +501,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                # p90 288, p95 383): landing about p95 (400), PRs under p90 (200).
                "ponytail_lane": True, "ponytail_model": "opus", "ponytail_land_lines": 400,
                "ponytail_pr_lines": 200,
+               # handoffcheck.size_gap: a code hand-off adding more non-test lines than this, neither a
+               # stacked part nor saying `why this size:`, is sent back to split (reviews of 150+ line changes
+               # failed 57% against 19% under 50); 0 turns it off.
+               "stack_lines": 150,
                # prsize.py: a PR's cumulative non-test added lines past this budget refuses further
                # commits to its branch (a recorded plan lifts the gate): None keeps the repo norm's
                # p90, else 800 (about twice the landing cap); 0 turns the gate off.

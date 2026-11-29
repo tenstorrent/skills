@@ -36,6 +36,9 @@
   that reads skill `tt-ponytail-review` at `{ponytail_skill}` and applies it,
   searching the repository (`git grep`) for an existing function that already decides each rule or helper
   the diff adds. Fix every `block` finding, commit, and say in `self_check` what it found.
+- Split: a change adding more than 150 non-test lines (review.stack_lines) goes as stacked parts: hand off the
+  first self-contained part with its own tests and the rest as a `continue:` follow-up; the hand-off check
+  sends back one that is neither a part nor carries a `why this size:` line.
 - Size: if your diff adds more than 400 lines (`git diff --numstat <base>..HEAD`, review.ponytail_land_lines),
   make it smaller or put the reason on its own line of the hand-off `summary`, starting
   `why this size:`.

@@ -26,7 +26,8 @@ STOP_BUDGET_S in all) or any fault of the hook lets the run end: the daemon's ch
 gate. A check sees AT_ENV=stop there, with the run's own variables (RUN_VARS) left out.
 
 A code task's hand-off also meets one built-in check (builtin_check, no setting): it must show a run line
-of its new tests failing on the base commit (new_test_gap), whatever ran it, counting only the tests its own
+of its new tests failing on the base commit (new_test_gap), whatever ran it, and, adding more non-test lines than
+review.stack_lines, either be a stacked part or say `why this size:` (size_gap); the tests count only the tests its own
 commits add (_own_tests: never those a known base or the accepted head it continues already reaches); a run on the GLM model is checked
 further: its branch's added test lines must not name the real /tmp, /home, ~ or Path.home()
 (glm_test_hygiene), its added comments and docstrings must state the rule and never tell what happened
@@ -77,6 +78,7 @@ NEW_TEST = re.compile(r"^\+\s*(?:async\s+)?def (test_\w+)|^\+\s*(?:it|test)\(\s*
 # A run line: the new tests fail on the base, however it is named (main, the old code, a revert, a sha).
 _BEFORE = r"\b(?:base|main|master|old|before|parent|revert\w*|[0-9a-f]{7,40})\b"
 BASE_FAILS = re.compile(rf"(?i){_BEFORE}.{{0,120}}\bfail|\bfail.{{0,120}}{_BEFORE}")
+STACKED = re.compile(r"(?i)\bstacked parts?\b|\bpart \w+ of \w+\b")   # a spec that is itself one part of a stack
 RANGE = re.compile(r"\(?\b([a-z]|\d{1,2})\)?\s*(?:-|–|to)\s*\(?([a-z]|\d{1,2})\)")
 STEP = re.compile(r"^\s*(?:\(([a-z]|\d{1,2})\)|(\d{1,2})[.)])\s+\S")   # a spec's numbered step: (a), (1), 1. or 1)
 
@@ -174,6 +176,31 @@ def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str |
         return ("New tests (" + ", ".join(tests[:5]) + ") with no line showing them fail on the base commit: "
                 "run them there and put the command and its failing result in your self_check.")
     return None
+
+
+def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
+    """The line a code hand-off adding more non-test lines than review.stack_lines (0 turns it off) owes unless it
+    is a stacked part (its spec says so, or it depends on a code task) or says why on its own line
+    (ponytail.WHY in the spec or summary, or `no_split` in the hand-off): large changes fail review more often,
+    so the first self-contained part goes now and the rest as a `continue:` follow-up."""
+    from . import ponytail
+    cap = int((p.config().get("review") or {}).get("stack_lines") or 0)
+    added = sum(1 for path, _ in _added(diff_text)
+                if not TEST_FILE.search(path) and not path.startswith(".changeset/"))
+    if not cap or added <= cap or handoff.get("no_split") or STACKED.search(task.get("spec") or ""):
+        return None
+    if ponytail.WHY.search(task.get("spec") or "") or ponytail.WHY.search(str(handoff.get("summary") or "")):
+        return None
+    try:
+        deps = json.loads(task.get("depends_on") or "[]")
+    except ValueError:
+        deps = []
+    if any((d := p.db.task(i)) and d.get("kind") == "code" for i in deps if isinstance(i, int)):
+        return None
+    return (f"The change adds {added} non-test lines, over review.stack_lines ({cap}): hand off only the first "
+            f"self-contained part (its own tests, under {cap} lines) and the rest as a `continue:` follow-up for the "
+            "next stacked part, or, if it cannot be split, put the reason on its own line of the summary, "
+            "starting `why this size:`.")
 
 
 def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = None) -> list[str]:
@@ -294,8 +321,9 @@ def builtin_check(p: Project, task: dict, handoff) -> dict | None:
     root, head, diff, fork = got
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     if not _glm_run(p, task):   # a blocked or failed hand-off may owe no run: it could not run the test
-        gap = new_test_gap(diff, handoff, own) if handoff.get("status") in ("done", "needs_review") else None
-        return {"name": CODE_CHECK, "output": gap} if gap else None
+        done = handoff.get("status") in ("done", "needs_review")
+        gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
+        return {"name": CODE_CHECK, "output": "\n".join(gaps)} if gaps else None
     from . import slop
     try:
         noisy = slop.new_noisy(root, fork, head)
@@ -306,7 +334,7 @@ def builtin_check(p: Project, task: dict, handoff) -> dict | None:
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
-        + [gap for gap in [probe_gap(p, task, handoff, diff)] if gap]
+        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff)] if gap]
     return {"name": GLM_CHECK, "output": "\n".join(out)} if out else None
 
 
