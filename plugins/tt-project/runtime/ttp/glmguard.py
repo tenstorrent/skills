@@ -1204,6 +1204,21 @@ def _judge_loads(view: str, env) -> bool:
     return pyproof._audited(env) and not re.search(r"PYTHON\w*|(?<![\w./-])(?:env|unset)\s", view)
 
 
+def _no_judge(view: str, env) -> str:
+    """Why the run-time judge does not watch a python the command words `view` (hook._split's, bodies out) start, so
+    its script's text is read before it runs: '' where it does."""
+    from . import hook, pyproof
+    if not pyproof._audited(env):
+        return "the run-time judge is off in this run, so a script naming them is read as editing them"
+    if not _judge_loads(view, env):
+        return "a PYTHON* setting, `env` or `unset` can drop the run-time judge, so the script is read before it runs"
+    if any(re.fullmatch(r"python[\d.]*", os.path.basename(a[0])) and not pyproof._keeps_site(a)
+           for a in hook._all_segments(view) if a):
+        return ("python's -I, -E, -S or -X drops the run-time judge, so the script is read before it runs (a plain "
+                "`python3 <file>` keeps it)")
+    return ""
+
+
 def _audited_code(view: str, env) -> str:
     """`view` with each such python code blanked while the run-time judge loads in a python started with `env`."""
     if not _judge_loads(view, env):
@@ -1249,7 +1264,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     power cycles and flashes outside the approved routes; the hook adds protected paths, held Slurm nodes and
     replayed undos (pathguard, ruleguard). Everything else runs. `remote`: the command an ssh call runs on another
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
-    from . import credguard, hook, pathguard
+    from . import credguard, hook, pathguard, pyproof
     e = os.environ if env is None else env
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
@@ -1269,12 +1284,26 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # refuses its writes to these files as it runs: `python3 - <<'EOF'`, judged -c code) or a stdin-only `json.tool`,
     # with nothing outside the judged code that could stand in for that python (_STAND_IN: `sudo`, `PATH=`, `exec`)
     judged = _judge_loads(same, e) and not _STAND_IN.search(_audited_code(same, e))
+    # a quoted body an interpreter reads left the view above as code, not shell, and so did a data body (`cat > r.py
+    # <<'EOF'`) a python later in the command may run: with no run-time judge to refuse its writes as they run, a body
+    # naming the guard's own files (`os.remove(... 'glm_guard.on')`) is refused here
+    words = hook._split(cmd)[0]
+    runs_py = any(a and re.fullmatch(r"python[\d.]*", os.path.basename(a[0])) for a in hook._all_segments(words))
+    for i, body, pos in bodies:
+        piece = hook._piece_at(lines[i], pos)[0]
+        if (runs_py or hook.HEREDOC_RE.match(lines[i], pos)[2] and pathguard.INTERPRETER_RE.match(hook._first_word(piece))) \
+                and any(GUARD_FILE.search(ln) for ln in body) \
+                and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
+            return f"{GUARD_WHY}: {why}"
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
-                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:] == ["-m", "json.tool"]))
+                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
-        return GUARD_WHY
+        # only a script's text names them (`cat > f.py <<'EOF'` then `python3 -I f.py`): say why it is not judged
+        line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], hook._split(cmd)[0]))
+        why = "" if TAMPER.search(line) or GUARD_FILE.search(line) else _no_judge(line, e)
+        return f"{GUARD_WHY}: {why}" if why else GUARD_WHY
     if STATE_DB.search(named):
         return STATE_DB_WHY
     if services and (svc := SERVICE_RE.search(view)):

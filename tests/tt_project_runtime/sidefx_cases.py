@@ -707,3 +707,24 @@ def test_outside_writes_reads_a_literal_joined_onto_a_value_and_a_relative_path_
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(
         ("Bash", {"command": inline}), ("Bash", {"command": heredoc}))))
     assert {f["path"] for f in sidefx.scan(rd, "", str(scratch_home))} == {"/etc/x"}
+
+
+def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_resolves(tmp_path):
+    """`touch -d '1 hour ago' f` wrote no file named `1 hour ago` (-d, -t, --date; -r reads its file; truncate -s,
+    mkdir -m too), and `W=/t/w; mkdir -p "$W/bin"` writes /t/w/bin; a variable a subshell, a branch, a loop, a
+    sourced file, an append or a second assignment may change stays unresolved."""
+    from ttp import sidefx
+    wt = str(tmp_path / "wt")
+
+    def got(cmd):
+        return {k: v[0] for k, v in sidefx.classify_paths(cmd, "/home/u", wt, "").items() if not k.startswith(wt + "/")}
+    assert got("cd /q; touch -d '1 hour ago' f") == {"/q/f": "write"}
+    assert got("cd /q; touch -t 202601010000 f; touch --date=now g") == {"/q/f": "write", "/q/g": "write"}
+    assert got("cd /q; touch -r /etc/x f") == {"/etc/x": "read", "/q/f": "write"}
+    assert got("cd /q; touch -dmidnight /etc/zz; touch -dlast /etc/zy") == {"/etc/zz": "write", "/etc/zy": "write"}
+    assert got("cd /q; truncate -s 0 f; mkdir -m 700 d") == {"/q/f": "write", "/q/d": "write"}
+    assert got('cd /q; W="/t/w"; mkdir -p "$W/bin"') == {"/t/w/bin": "write"}
+    for cmd in ('cd /q; (W=/t/w); mkdir "$W/b"', 'cd /q; false && W=/t/w; mkdir "$W/b"', 'cd /q; . ./s.sh; W=/t/w; mkdir "$W/b"',
+                'cd /q; W=/t/w; W+=x; mkdir "$W/b"', 'cd /q; W=/t/w; W=/u; mkdir "$W/b"', 'cd /q; W=$(pwd); mkdir "$W/b"',
+                'cd /q; for W in a; do :; done; mkdir "$W/b"', 'cd /q; IFS=/; W=/t/w; mkdir "$W/b"'):
+        assert "/t/w/b" not in got(cmd), cmd

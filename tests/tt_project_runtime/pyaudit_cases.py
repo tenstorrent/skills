@@ -295,3 +295,20 @@ assert not os.path.exists({str(down)!r})"""
     _pa_run(e, "from ttp import checkspill, remotecheck; checkspill.down_add('box1', 'x'); remotecheck.upload_slot('box1', 0)",
             cred_home.work)   # the package swallows the refusal: nothing is written
     assert not down.exists() and not (checkcap.slot_dir() / "uploads" / "box1.0.lock").exists()
+
+
+def test_pyaudit_glm_run_an_aliased_replace_outside_its_roots_stays_a_write(env, cred_home):
+    """The judge reads a rename as it runs, not the code's words: os.replace or Path.replace under another name
+    onto a file outside the worktree is still refused (a replayed run's `.replace(` stays judged at run time)."""
+    e = _pa_env(cred_home, glm=True)
+    out = cred_home.home / ".elsewhere"
+    out.mkdir()
+    (cred_home.work / "f").write_text("x")
+    for code in (f"import os; mv = os.replace; mv('f', {str(out / 'a')!r})",
+                 f"from os import replace as mv; mv('f', {str(out / 'b')!r})",
+                 f"from pathlib import Path as P; r = P.replace; r(P('f'), {str(out / 'c')!r})"):
+        r = _pa_run(e, code, cred_home.work)
+        assert r.returncode != 0 and "outside its worktree" in r.stderr, (code, r.stderr[-400:])
+    assert (cred_home.work / "f").exists() and not list(out.iterdir())
+    r = _pa_run(e, "from os import replace as mv; mv('f', 'g')", cred_home.work)
+    assert r.returncode == 0 and (cred_home.work / "g").exists()

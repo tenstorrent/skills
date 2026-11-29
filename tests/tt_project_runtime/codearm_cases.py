@@ -2361,11 +2361,13 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
     for c in edits[:-1]:
         assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(glmguard.GUARD_WHY), c
     assert glmguard.shell_refusal(reads[-1].replace("python3 -c", "PYTHONPATH= python3 -c"), str(wt), str(rd))
-    piped = [f"cat {rd}/glm_guard.json | python3 -m json.tool", f"cat {rd}/glm_guard.json; python3 - <<'EOF'\nprint(1)\nEOF"]
+    piped = [f"cat {rd}/glm_guard.json | python3 -m json.tool",
+             f"cat {rd}/glm_guard.json 2>/dev/null | python3 -m json.tool 2>/dev/null | head -40", f"cat {rd}/glm_guard.json; python3 - <<'EOF'\nprint(1)\nEOF"]
     for c in piped:   # a python the judge watches reads them; with -I it loads no judge and stays refused
         assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
         assert glmguard.shell_refusal(c.replace("python3 ", "python3 -I "), str(wt), str(rd)) == glmguard.GUARD_WHY, c
     assert glmguard.shell_refusal(f"python3 -m json.tool {rd}/glm_guard.json {rd}/glm_guard.on", str(wt), str(rd))
+    assert glmguard.shell_refusal(f"python3 -m json.tool x {rd}/glm_guard.on 2>/dev/null", str(wt), str(rd))
     rm = f"import os; os.remove('{rd}/glm_guard.on')"
     for c in (f'sudo python3 -c "{rm}"', f'PATH=$TMPDIR/b:$PATH python3 -c "{rm}"', f'exec python3 -c "{rm}"',
               f"python3 - <<EOF\n`rm {rd}/glm_guard.on`\nEOF", f"cat {rd}/glm_guard.json | sudo python3 -m json.tool"):
@@ -3468,3 +3470,22 @@ def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypat
     why = glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")})
     assert why and why.startswith(glmguard.LOOP_WHY)
     assert glmguard.classify(why)[:2] == ("expansion", glmguard.REDIRECTED), "the run resends it, never hands back"
+
+
+def test_glm_guard_a_heredoc_python_naming_the_guards_files_is_refused_without_the_judge_and_says_why(monkeypatch, tmp_path):
+    """A quoted heredoc python body that removes glm_guard.on passed with no run-time judge (#10363's leftover); it
+    is refused then, and under -I, with the reason naming the missing judge; with the judge on a
+    plain python is judged as it runs. A script file named only by its text says why it is read up front."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    body = "python3 - <<'EOF'\nimport os\nos.remove('glm_guard.on')\nEOF"
+    script = f"cat > {wt}/r.py <<'EOF'\nimport os\nos.remove('{rd}/glm_guard.on')\nEOF\npython3 -I {wt}/r.py"
+    assert "judge is off" in (glmguard.shell_refusal(body, str(wt), str(rd)) or "")
+    assert glmguard.shell_refusal(body.replace("os.remove('glm_guard.on')", "print(1)"),
+                                  str(wt), str(rd)) is None
+    _audited_env(monkeypatch, tmp_path)
+    assert glmguard.shell_refusal(body, str(wt), str(rd)) is None
+    for c in (body.replace("python3 -", "python3 -I -"), script):
+        why = glmguard.shell_refusal(c, str(wt), str(rd)) or ""
+        assert why.startswith(glmguard.GUARD_WHY) and "-I, -E, -S or -X" in why, c
+        assert glmguard.classify(why)[1] == glmguard.HARMFUL

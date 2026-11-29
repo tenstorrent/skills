@@ -526,6 +526,18 @@ def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_an_ssh_option_with_no_host_after_it_is_no_remote_call(env):
+    """ssh options start core only with a host after them: `ssh -F/-o` or `ssh -R fails` named as a topic and
+    `ssh -G` (it prints the config, connecting nowhere) leave the goal on GLM (#10373: 22 of 29 matches were these)."""
+    p = make(env)
+    for goal in ("Run `ssh -p 22 box06 uptime`.", "Probe it with `ssh -o 'ConnectTimeout 5' -o BatchMode=yes box06 true`.",
+                 "Read it with ssh -J jump admin@box-a cat /x."):
+        assert _gw9846_kc(p, goal) == "device", goal
+    for goal in ("Fix the ssh -F/-o guard rule.", "Find out why the new ssh -R fails with ExitOnForwardFailure.",
+                 "Resolve each alias with `ssh -G box06` (hostname, port).", "Use a forward instead of a raw ssh -R that resolves."):
+        assert _gw9846_kc(p, goal) == "", goal
+
+
 def test_glm_work_keeps_a_goal_on_the_guards_own_files_on_core(env):
     """A goal that reads or changes a run's glm_guard.json or glm_guard.on starts on core; a negated mention does not."""
     p = make(env)
@@ -562,3 +574,28 @@ def test_glm_work_keeps_filing_a_push_request_or_moving_a_release_tag_on_core(en
                  "Fix it. Push no other release tag."):
         assert _gw9846_kc(p, goal) == "", goal
 
+
+
+def test_glm_work_a_follows_continuation_of_device_work_and_a_branch_push_keep_core(env):
+    """A `follows:<id>` continuation of a device task starts on core though its own spec names no device (replayed
+    tasks 6987, 7056), up a chain of follow-ups; a goal that pushes a branch to an owner/repo or lands by a
+    fast-forward push is a publish; a review run (carry's review_view) stays on Opus."""
+    from ttp import carry, glmwork
+    p = make(env)
+    dev = p.db.add_task("soak", "Run `ssh -p 22 box06 uptime` and log it.", kind="work", tier="standard", priority=3,
+                        budget_usd=1.0)
+    mid = p.db.add_task("next", "Finish the table.", kind="work", tier="standard", priority=3, budget_usd=1.0,
+                        labels=[f"follows:{dev}"])
+    kid = p.db.add_task("last", "Write the summary.", kind="work", tier="standard", priority=3, budget_usd=1.0,
+                        labels=[f"follows:{mid}"])
+    plain = p.db.add_task("plain", "Write the summary.", kind="work", tier="standard", priority=3, budget_usd=1.0,
+                          labels=[f"follows:{p.db.add_task('doc', 'Tidy the docs.', kind='work', budget_usd=1.0)}"])
+    for t in (mid, kid):
+        assert glmwork.keeps_core(p.db, _gw_cfg(), p.db.task(t), "standard") == "device", t
+    assert glmwork.keeps_core(p.db, _gw_cfg(), p.db.task(plain), "standard") == ""
+    for goal in ("Then push the fix branch to acme/widgets.", "Land it with a fast-forward push."):
+        assert _gw9846_kc(p, goal).startswith("publish"), goal
+    for goal in ("Never push the branch to acme/widgets.", "Read why the push of the branch failed."):
+        assert _gw9846_kc(p, goal) == "", goal
+    seen = carry.review_view(p.db.task(plain), {"note": json.dumps({"spec": "Review the change."})})
+    assert glmwork.keeps_core(p.db, _gw_cfg(), seen, "standard") == "review"

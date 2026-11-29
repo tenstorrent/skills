@@ -65,7 +65,8 @@ BROKER_JOB = re.compile(
     r"(?:host\s+[\w.-]+|[a-z][a-z-]*\d[\w.-]*\b)")
 # A publish to an outside branch (the GLM guard refuses it, so such a run always bounces): an instruction to `git
 # push` (not a spec about push code), a push to the PR's or the same branch, the review-fix spec's "publish the
-# fix to the same branch", filing a branch as a push request (a push into a shared mirror) or moving a release or
+# fix to the same branch", a push of a branch or commit to an owner/repo or a fast-forward push,
+# filing a branch as a push request (a push into a shared mirror) or moving a release or
 # channel tag (or a tag forward); not after a never, no or not (NEGATED), nor with one among its words.
 _WORDS = r"(?:(?!(?:no|not|never)\b)[\w./-]+\s+)"
 PUBLISH = re.compile(
@@ -73,12 +74,17 @@ PUBLISH = re.compile(
     r"|\bpublish\s+(?:the\s+|your\s+|this\s+)?(?:fix|change|commit)e?s?\s+(?:to|onto)\s+the\s+same\s+branch\b"
     r"|\bpush\s+(?:[\w-]+\s+){0,3}?(?:to|onto)\s+(?:the\s+)?(?:same|pr|pull\s+request|contributor'?s|fork'?s?|"
     r"external|upstream|their)\b[^\n.]{0,20}?\bbranch\b"
+    r"|\bpush\s+(?:(?:a|an|the|its|this|that|our)\s+)?(?:[\w-]+\s+){0,2}?(?:branch|commit|change|fix|head)e?s?\s+"
+    r"(?:to|onto)\s+(?:the\s+)?[\w.-]+/[\w.-]+"
+    r"|\b(?:with|by|as|through)\s+(?:a\s+|one\s+)?fast[\s-]forward(?:[\s-]only)?\s+push(?:es)?\b"
     rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
     rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
 # An ssh or scp call: work on another box (a spec's own words; with glm_device off the guard refuses ssh options and
-# remote writes, so such a run bounces).
-REMOTE_CMD = re.compile(r"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:-\w|[\w.-]+@|[a-z][\w.-]*\d[\w.-]*(?![\w=]))"
+# remote writes, so such a run bounces). A host must follow the options: `ssh -F/-o` or `ssh -R fails` named as a
+# topic is no call, nor is `ssh -G` (it prints the config and connects nowhere).
+_SSH_OPT = r"-(?!G\b)\w+(?:=[^\s`]*)?(?:[ \t]+(?:'[^'\n]*'|\"[^\"\n]*\"|(?![-<])[^\s`'\"]+))??[ \t]+"
+REMOTE_CMD = re.compile(rf"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:{_SSH_OPT})*(?:[\w.-]+@|[a-z][\w.-]*\d[\w.-]*(?![\w=]))"
                         r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]")
 # A `ttp machines` call a spec names, to the end of its code span, clause or line: the guard refuses each one that
 # glmguard.read_only does not call a read (a machine-ledger write), so such a run bounces too (_ledger_write).
@@ -341,6 +347,35 @@ def _unnegated(rx: re.Pattern, text: str, keep=None) -> bool:
                for m in rx.finditer(text))
 
 
+def _device(task: dict, cfg: dict) -> bool:
+    """keeps_core's device keeper: `task`'s resources, or its title and own_spec with quoted words kept, name a
+    device, a broker job, an ssh or scp call or a machine-ledger write."""
+    from . import deviceplan
+    own = {**task, "spec": own_spec(task.get("spec"), words=True)}
+    text = f"{task.get('title') or ''}\n{own['spec']}"
+    return bool(deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _unnegated(REMOTE_CMD, text)
+                or _unnegated(MACHINES_CALL, text, _ledger_write))
+
+
+def _follows_device(db, task: dict, cfg: dict, hops: int = 3) -> bool:
+    """A `follows:<id>` continuation runs under the task it finishes ("under #N's spec"), whose resources and steps
+    its own spec drops: that task's device work keeps it on core too, up the chain to `hops` tasks."""
+    seen = {task.get("id")}
+    while db is not None and hops > 0:
+        ids = [lb[8:] for lb in task_labels(task) if lb.startswith("follows:") and lb[8:].isdigit()]
+        try:
+            task = db.task(int(ids[0])) if ids and int(ids[0]) not in seen else None
+        except Exception:   # an unreadable chain: the task's own words decide, as before
+            return False
+        if not task:
+            return False
+        if _device(task, cfg):
+            return True
+        seen.add(task.get("id"))
+        hops -= 1
+    return False
+
+
 def _ledger_write(m: re.Match) -> bool:
     """A MACHINES_CALL match the guard refuses: glmguard.read_only does not call its words a read."""
     from . import glmguard
@@ -398,8 +433,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
         return "harness: the run commits in the harness tree, which its worktree does not hold"
     if _unnegated(glmguard.GUARD_FILE, text):
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
-    if (deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _unnegated(REMOTE_CMD, text)
-            or _unnegated(MACHINES_CALL, text, _ledger_write)) and not deviceplan.on(cfg):
+    if not deviceplan.on(cfg) and (_device(task, cfg) or _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     s = settings(cfg) or {}
     if s.get("keep_urgent") and urgent.is_urgent(task):
