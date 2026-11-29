@@ -743,9 +743,9 @@ SENT_CHARS = 100
 MUTE_CHARS = 200
 # Every wake resumes the project's one persistent session (compacted in place), so each wake's digest
 # adds to the context it already holds. Every turn, at any effort, sees these background sections as one line while they are as the
-# previous turn saw them (`digest_seen`). The budget gate, open asks and tasks, new events, paused
-# resources and memory changes are always shown whole; the machine ledger collapses per line
-# (LEDGER_SEEN_KEY).
+# previous turn saw them (`digest_seen`). The budget gate, open asks and tasks, new events and
+# memory changes are always shown whole; paused resources collapse too (COLLAPSIBLE), but only
+# while unchanged apart from their age; the machine ledger collapses per line (LEDGER_SEEN_KEY).
 DIGEST_SEEN_KEY = "digest_seen"   # kv: {section: hash of what the previous turn's digest showed}
 COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", "settled_areas", "course_check",
                "progress", "user_words", "machine_reach", "rollout", "paused")

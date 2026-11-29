@@ -366,6 +366,23 @@ def test_block_ledger_an_urgent_episode_counts_only_the_part_no_blocked_row_hold
     assert [(r["task"], r["minutes"]) for r in rows] == [(t, 30.0)]
 
 
+def test_block_ledger_an_urgent_episode_split_into_gaps_counts_once_in_its_rule(env):
+    """A blocked row inside an urgent episode splits it into two gap rows; the rule's count is episodes,
+    so the first gap counts 1 and the other 0, while the minutes of both stay."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    t = _bl_task(p, "queued, blocked, queued", "queued", now, priority=1, blocked_ago=4000)
+    p.db.x("INSERT INTO events(ts,source,kind,text,data,status,task) VALUES(?,?,?,?,?,?,?)",
+           (now - 2000, "t", "task_queued", "requeued", None, "handled", t))
+    p.db.set_kv(queuewait.KV, {"hist": [{"task": t, "queue": "own", "since": now - 7000, "end": now - 600,
+                                         "probe": "sh x.sh"}]})
+    rows = [r for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"]
+    assert len(rows) == 2
+    got = [r for r in bl.by_rule(rows) if r["rule"] == "queue:own"]
+    assert [r["count"] for r in got] == [1] and got[0]["minutes"] == round(sum(r["minutes"] for r in rows), 1)
+
+
 def test_block_ledger_worker_role_and_pyaudit_refusals_without_a_class_are_redirects(env):
     """Worker-role, provenance and pyaudit refusals logged with no class showed the allowed way and the run went
     on: 0 minutes, count kept, a safety guard, even when the run later hands off waiting for a planned retry.
