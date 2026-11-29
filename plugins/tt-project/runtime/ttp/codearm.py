@@ -329,15 +329,17 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
         from . import chaincap
         ch = chaincap.chain(db, tid) or [task]
         parent = next((a for t in reversed(ch[:-1]) if (a := recorded(db, t["id"]))), None)
+        if not parent and len(ch) > 1:   # no code arm in the lineage: a GLM pick the work route made for its root counts
+            from . import glmwork
+            parent = {**got, "arm": "glm"} if (got := glmwork.recorded(db, ch[0]["id"])) and got["arm"] == "glm" else None
         mid, ignored = user_arm(db, task)
         if mid and not stays(db, cfg, task, tier, picked, policy):   # the user's order: no coin, no lineage
             got = {"arm": "glm", "why": f"user msg #{mid}", "seed": s["seed"], "ts": time.time()}
-        elif len(ch) > 1 and not (s.get("glm_work") and parent and parent["arm"] == "claude" and not str(
+        elif parent and not (s.get("glm_work") and parent["arm"] == "claude" and not str(
                 (recorded(db, ch[0]["id"]) or {}).get("why") or "").startswith("holdout")):
             # a covered project's follow-up of a Claude-arm change is decided afresh (its own stays, then the coin):
-            # only the Claude holdout keeps a whole lineage on Claude
-            got = {"arm": parent["arm"] if parent else "claude", "why": lineage_why(db, ch[0]["id"], parent),
-                   "seed": s["seed"], "ts": time.time()}
+            # only the Claude holdout keeps a whole lineage on Claude; a lineage with no arm recorded tosses afresh
+            got = {"arm": parent["arm"], "why": lineage_why(db, ch[0]["id"], parent), "seed": s["seed"], "ts": time.time()}
         elif s.get("glm_work"):   # covered: a kept task stays on Claude; else the work route's holdout coin
             from . import glmwork
             why = stays(db, cfg, task, tier, picked, policy)

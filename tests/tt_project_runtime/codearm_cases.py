@@ -1994,6 +1994,29 @@ def test_a_covered_follow_up_of_a_claude_arm_change_is_decided_afresh_except_in_
     assert follow(again, plain)["arm"] == "claude"
 
 
+def test_a_follow_up_whose_root_has_no_code_arm_record_takes_the_roots_glm_pick_or_tosses_again(env):
+    from ttp import chaincap, codearm, glmwork
+    p = make(env)
+    covered, plain = _ua_cfgs()
+    covered["route"]["glm_work"]["holdout"] = 0
+    plain["route"]["code_sonnet"]["glm_share"] = 1.0   # the project's coin lands on GLM
+    def follow(root, cfg):
+        fix = p.db.add_task("Fix review #9: tidy", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+        p.db.x("UPDATE tasks SET labels=? WHERE id=?", (json.dumps([f"{chaincap.FOLLOWS}{root['id']}"]), fix))
+        return codearm.choose(p.db, cfg, p.db.task(fix), "standard", policy=_PF_LIST)
+    work = p.db.task(p.db.add_task("draft the plan notes", "", kind="work", tier="standard", priority=3, budget_usd=1.0))
+    for root, cfg in ((work, covered), (_ca_task(p), covered), (_ca_task(p), plain)):   # no arm recorded anywhere: a fresh coin
+        got = follow(root, cfg)
+        assert got["arm"] == "glm" and "no arm" not in got["why"], got
+    picked = _ca_task(p)   # only the work route recorded the root: its GLM pick carries over
+    p.db.set_kv(f"{glmwork.ARM_KV}{picked['id']}", {"arm": "glm", "why": "coin at holdout 0.1", "share": 0.1, "ts": 1.0})
+    got = follow(picked, plain)
+    assert got["arm"] == "glm" and got["why"] == f"coin at holdout 0.1 (follows #{picked['id']})"
+    held = _ca_task(p)   # a root the work route held out still decides afresh outside it
+    p.db.set_kv(f"{glmwork.ARM_KV}{held['id']}", {"arm": "holdout", "why": "coin at holdout 0.9", "share": 0.9, "ts": 1.0})
+    assert follow(held, plain)["arm"] == "glm"
+
+
 def test_a_review_of_a_change_touching_a_listed_file_names_it_on_a_covered_project_only(env):
     from ttp import configwho, policyfiles
     p = make(env)
