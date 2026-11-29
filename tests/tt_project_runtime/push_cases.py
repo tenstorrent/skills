@@ -23770,3 +23770,95 @@ def test_landed_equivalent_past_its_time_budget_has_no_answer(env, monkeypatch):
     p, branch, head, relanded = _relanded_change(env, monkeypatch, 2)
     monkeypatch.setattr(landed, "EQUIV_BUDGET_S", -1.0)
     assert landed.equivalent(p, branch, None) is None
+
+
+def _kept_sweep_setup(env, monkeypatch):
+    """The dropped-landing setup plus two done tasks whose landing the push queue recorded; the tasks the
+    sweep judges (landed._carried) are collected in the returned list."""
+    from ttp import integrate, landed
+    p, repo, other, tid, path, branch, head = _landed_setup(env, monkeypatch)
+    batch, now, tasks = _git_out(repo, "rev-parse", "origin/proj"), time.time(), []
+    for name in ("first", "second"):
+        t, tpath, tbranch = _code_task(p, name)
+        _commit(tpath, f"{name}.txt", f"{name}\n")
+        thead = _git_out(tpath, "rev-parse", "HEAD")
+        integrate.record_member_head(repo, t, thead)
+        p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+               "VALUES(?, ?, ?, 'origin/proj', 'landed', ?, ?, ?)", (t, tbranch, thead, batch, now, now))
+        tasks.append(t)
+    judged, real = [], landed._carried
+
+    def counting(p_, repo_, tid_, *a):
+        judged.append(tid_)
+        return real(p_, repo_, tid_, *a)
+    monkeypatch.setattr(landed, "_carried", counting)
+    return p, tasks, judged
+
+
+def test_a_restarted_daemon_does_not_judge_the_landed_tasks_again_while_the_push_tip_is_unchanged(env, monkeypatch):
+    """The dropped-landing sweep read git for every done code task on each daemon start, and each deploy
+    restarts the daemon: reconcile_tasks spawned about a thousand git calls a minute. A task found carried
+    is kept in kv, so a daemon started on the same tip makes no per-task git call in reconcile_tasks."""
+    from ttp.daemon import Daemon
+    p, tasks, judged = _kept_sweep_setup(env, monkeypatch)
+    Daemon(p.base).reconcile_tasks()
+    assert sorted(set(judged)) == tasks, "the first daemon judges every landed task"
+    judged.clear()
+    d2 = Daemon(p.base)   # a restart: no memory of its own
+    d2.reconcile_tasks()
+    d2.reconcile_tasks()
+    assert judged == [], f"the restarted daemon judged {judged} again with the push tip unchanged"
+
+
+def test_the_kept_sweep_answers_expire_and_a_cut_short_sweep_goes_on_next_tick(env, monkeypatch):
+    """A kept answer is trusted for landed.drops_recheck_h only (a later revert is still found), 0 keeps
+    none; a sweep a tick budget stopped goes on with the tasks not judged, without waiting for a new tip."""
+    from ttp import landkeep, landed, stepclock
+    from ttp.daemon import Daemon
+    p, (first, second), judged = _kept_sweep_setup(env, monkeypatch)
+    d = Daemon(p.base)
+    real, calls = landed._carried, []
+
+    def stop_at_second(*a):
+        calls.append(a[2])
+        if len(calls) == 2:
+            raise stepclock.StepBudgetSpent("reconcile_tasks")
+        return real(*a)
+    monkeypatch.setattr(landed, "_carried", stop_at_second)
+    with pytest.raises(stepclock.StepBudgetSpent):
+        d._landing_drops()
+    assert calls == [first, second] and d._drop_tip == "", "cut short: the tip is not marked judged"
+    monkeypatch.setattr(landed, "_carried", real)
+    monkeypatch.setattr(landed, "_carried", lambda p_, r_, t_, *a: judged.append(t_) or real(p_, r_, t_, *a))
+    judged.clear()
+    d._landing_drops()
+    assert set(judged) == {second}, "the next tick judges only the task the first one did not reach"
+    judged.clear()
+    Daemon(p.base)._landing_drops()   # and a restart after it judges none
+    assert judged == []
+    now = time.time()
+    ok, since = landkeep.load(p.db, d.cfg, now)
+    assert ok == {first, second} and since <= now
+    assert landkeep.load(p.db, d.cfg, now + 7 * 3600)[0] == set(), "past the trust time the sweep starts over"
+    d.cfg["landed"] = {"drops_recheck_h": 0}
+    assert landkeep.load(p.db, d.cfg, now)[0] == set(), "0 keeps nothing"
+
+
+def test_a_daemon_that_keeps_starting_too_many_processes_raises_one_event(env):
+    """Daemon._log_spawns measured the daemon's own process starts but nothing judged them, so a loop
+    that held the shared host at load 50 raised nothing. Two windows (20 min) at or above
+    spawnwatch.per_min raise one spawn_rate event naming the steps; a window below ends the episode."""
+    from ttp import spawnwatch
+    p = make(env)
+    cfg, now = {}, time.time()
+    rec = lambda per_min: {"ts": now, "window_s": 600, "per_min": per_min, "steps": {"reconcile_tasks": 9000},
+                           "programs": {"git": 9000}}
+    events = lambda: p.db.q("SELECT * FROM events WHERE kind=?", (spawnwatch.KIND,))
+    assert not spawnwatch.check(p.db, cfg, rec(1100), now) and events() == [], "one window is not sustained"
+    assert not spawnwatch.check(p.db, cfg, rec(170), now + 600) and events() == [], "a quiet window ends it"
+    assert not spawnwatch.check(p.db, cfg, rec(1100), now + 1200)
+    assert spawnwatch.check(p.db, cfg, rec(1100), now + 1800), "the second window in a row raises it"
+    (ev,) = events()
+    assert "reconcile_tasks 9000" in ev["text"] and "git 9000" in ev["text"] and ev["severity"] == "high"
+    assert not spawnwatch.check(p.db, cfg, rec(1100), now + 2400) and len(events()) == 1, "once per episode"
+    assert not spawnwatch.check(p.db, {"spawnwatch": {"per_min": 0}}, rec(5000), now + 3000), "0 is off"

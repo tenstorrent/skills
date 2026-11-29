@@ -51,7 +51,9 @@ from . import (   # one name per line: two changes adding names merge without a 
     precheckbind,
     rereap,
 )
+from . import landkeep
 from . import rolerestore
+from . import spawnwatch
 from . import stalegates
 from . import blockledger
 from . import eta
@@ -1461,6 +1463,7 @@ class Daemon:
         self._premise_ok: dict[int, tuple[float, str]] = {}   # task -> when its premise command last exited 0, cmd
         self._carry_seen: dict[int, str] = {}   # task -> the push-branch tip _landed_carries last judged it at
         self._drop_tip, self._drop_ok = "", set()   # _landing_drops: the tip it last judged, tasks found carried
+        self._drop_since: float | None = None   # when _drop_ok was first judged; None: not loaded from kv yet (landkeep)
         self._checks_gone_at: dict[int, tuple[str, float]] = {}   # task -> probe on gone checks, first seen (checksgone)
         self._host_up: dict[str, tuple[bool, float]] = {}   # host a probe's 255 named -> ssh reached it, when
         self._down_n: dict[int, int] = {}   # task -> its probe's confirmed-down answers in a row (downwait.gap)
@@ -1597,6 +1600,7 @@ class Daemon:
         rec = {"ts": time.time(), "window_s": round(window), "per_min": round(per_min, 1),
                "steps": top(steps), "programs": top(progs), "git_kept": kept}
         self.p.db.set_kv(SPAWN_KV, rec)
+        spawnwatch.check(self.p.db, self.cfg, rec, time.time())
         say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"
         log(self.p, f"spawns: {per_min:.1f}/min over {window / 60:.0f} min; steps: {say(rec['steps'])}; "
                     f"programs: {say(rec['programs'])}; git reads answered from memory: {kept}")
@@ -5581,9 +5585,17 @@ class Daemon:
         tip = landed._commit(self.p.root, landed._push_ref(self.p, self.p.root))
         if not tip or tip == self._drop_tip:
             return
+        if self._drop_since is None:   # first judgement of this daemon: what the last one kept (landkeep.py)
+            self._drop_ok, self._drop_since = landkeep.load(self.p.db, self.cfg, time.time())
         self._drop_tip = tip
-        for tid, why in landed.drops(self.p, skip=self._drop_ok):
-            log(self.p, f"task {tid}: recorded as landed but dropped: {why}")
+        try:
+            for tid, why in landed.drops(self.p, skip=self._drop_ok):
+                log(self.p, f"task {tid}: recorded as landed but dropped: {why}")
+        except stepclock.StepBudgetSpent:
+            self._drop_tip = ""   # cut short: the next tick goes on with the tasks not judged yet
+            raise
+        finally:
+            landkeep.save(self.p.db, self.cfg, self._drop_ok, self._drop_since)
 
     def _landed_carries(self, now: float) -> None:
         """premise.landed_carry, model-free: close each ready rebase or carry code task that never ran and
