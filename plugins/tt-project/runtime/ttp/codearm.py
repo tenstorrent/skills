@@ -326,11 +326,10 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
     tid = int(task["id"])
     got = recorded(db, tid)
     if not got:
-        from . import chaincap
+        from . import chaincap, glmwork
         ch = chaincap.chain(db, tid) or [task]
         parent = next((a for t in reversed(ch[:-1]) if (a := recorded(db, t["id"]))), None)
         if not parent:   # no code arm in the lineage: the work route's nearest pick counts when it is GLM
-            from . import glmwork
             w = next((a for t in reversed(ch[:-1]) if (a := glmwork.recorded(db, t["id"]))), None)
             parent = w if w and w["arm"] == "glm" else None
         mid, ignored = user_arm(db, task)
@@ -342,7 +341,6 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
             # only the Claude holdout keeps a whole lineage on Claude; a lineage with no arm recorded tosses afresh
             got = {"arm": parent["arm"], "why": lineage_why(db, ch[0]["id"], parent), "seed": s["seed"], "ts": time.time()}
         elif s.get("glm_work"):   # covered: a kept task stays on Claude; else the work route's holdout coin
-            from . import glmwork
             why = stays(db, cfg, task, tier, picked, policy)
             w = None if why else glmwork.arm(db, cfg, task, peek=peek)
             arm = "glm" if w and w["arm"] == "glm" else "claude"
