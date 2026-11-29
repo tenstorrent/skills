@@ -133,11 +133,14 @@ def _names_down(probe: str, down: dict, known: dict | None) -> bool:
         from . import machines
         known = machines.load()
 
+    def short(h: str) -> str:   # a host name's first label; an IP address stays whole
+        return h if re.fullmatch(r"[\d.]+", h) else h.split(".")[0]
+
     def names(n: str) -> set:   # n and every alias or host name of the machine(s) it names
-        out = {n, n.split(".")[0]}
+        out = {n, short(n)}
         for a, m in known.items():
             host = str((m or {}).get("hostname") or "")
-            same = {a, host, host.split(".")[0]} - {""}
+            same = {a, host, short(host)} - {""}
             if out & same:
                 out |= same
         return out
