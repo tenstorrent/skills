@@ -165,18 +165,23 @@ def named_base(p: Project) -> str:
     return _git(p.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
 
 
+def load_timeout(base: float = 120, cap: float = 900, scale: float = 1.0) -> float:
+    """`base` seconds scaled by the host's load per CPU when above 1 (a loaded host runs git slower) and by
+    `scale`, at most `cap`."""
+    try:
+        load = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (OSError, AttributeError):
+        load = 0.0
+    return min(cap, base * max(1.0, load) * scale)
+
+
 def git_timeout(p: Project, scale: float = 1.0) -> float:
     """The timeout for the git commands that make a task's workspace: `worktree.git_timeout_s`
     (default 120 s) scaled by the host's load per CPU when above 1 (a loaded host checks out
     slower) and by `scale` (a later attempt waits longer), at most `worktree.git_timeout_max_s`
     (default 900 s)."""
     w = p.config().get("worktree") or {}
-    base = float(w.get("git_timeout_s") or 120)
-    try:
-        load = os.getloadavg()[0] / (os.cpu_count() or 1)
-    except (OSError, AttributeError):
-        load = 0.0
-    return min(float(w.get("git_timeout_max_s") or 900), base * max(1.0, load) * scale)
+    return load_timeout(float(w.get("git_timeout_s") or 120), float(w.get("git_timeout_max_s") or 900), scale)
 
 
 def _records(p: Project, repo: Path | None = None) -> dict[str, dict]:
@@ -1355,15 +1360,21 @@ def remove(p: Project, task_id: int, force: bool = False) -> None:
 
 def remove_path(repo: Path, path: Path, force: bool = False) -> None:
     """remove() for the worktree at `path` of the repository `repo`, then `git worktree prune` there.
-    The harness's own keep lock (keep) is lifted just before; any other lock makes git refuse."""
+    The harness's own keep lock (keep) is lifted just before; any other lock makes git refuse.
+    git waits as long as other long git calls do on a loaded host (load_timeout). A worktree whose `.git`
+    file is gone (a removal cut off midway) is never left half removed: its folder goes and its entry is pruned."""
     if path.exists():
         unkeep(path)
+        t = load_timeout()
         try:
-            _git(repo, "worktree", "remove", *(["--force"] if force else []), str(path))
-        except RuntimeError as e:   # git refuses any worktree with submodules: inspect found theirs safe to lose
-            if force or "submodules" not in str(e) or inspect(path)["why"]:
-                raise
-            _git(repo, "worktree", "remove", "--force", str(path))
+            _git(repo, "worktree", "remove", *(["--force"] if force else []), str(path), timeout=t)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            if force and (not _has_git_entry(path, file=True) or "is not a working tree" in str(e)):
+                shutil.rmtree(path, ignore_errors=True)   # half removed: git can no longer see it as a worktree
+            elif isinstance(e, subprocess.TimeoutExpired) or force or "submodules" not in str(e) or inspect(path)["why"]:
+                raise   # git refuses any worktree with submodules: inspect found theirs safe to lose
+            else:
+                _git(repo, "worktree", "remove", "--force", str(path), timeout=t)
     _git(repo, "worktree", "prune", check=False)
 
 

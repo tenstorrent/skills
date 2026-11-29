@@ -398,3 +398,24 @@ def test_a_worktree_whose_submodule_git_dir_cannot_be_read_stays_naming_it(tmp_p
     with pytest.raises(RuntimeError, match="submodules"):
         worktree.remove_path(top, wt)
     assert (wt / "lib" / "f.txt").exists()
+
+
+def test_a_worktree_whose_git_file_is_gone_is_removed_and_pruned(env):
+    from ttp import worktree
+    p = make(env)
+    wt = env["tmp"] / "half"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt))
+    (wt / "f.txt").write_text("x")
+    (wt / ".git").unlink()   # a removal cut off midway
+    worktree.remove_path(p.root, wt, force=True)
+    assert not wt.exists() and str(wt) not in _git_out(p.root, "worktree", "list", "--porcelain")
+
+
+def test_removing_a_path_git_no_longer_lists_does_not_raise(env):
+    from ttp import worktree
+    p = make(env)
+    wt = env["tmp"] / "unlisted"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt))
+    shutil.rmtree(p.root / ".git" / "worktrees")   # the entry is gone; the folder and its .git file stay
+    worktree.remove_path(p.root, wt, force=True)
+    assert not wt.exists()

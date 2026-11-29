@@ -119,3 +119,18 @@ def test_ttp_task_reread_puts_a_quarantined_run_back_and_says_why_it_cannot(env,
     for bad in (str(rid), "x"):   # already re-read once; not a run id
         with pytest.raises(SystemExit):
             cli.main(["task", p.name, "reread", bad])
+
+
+def test_an_abandoned_reap_names_the_status_and_head_its_result_says(env, tmp_path):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    tid = p.db.add_task("job", "s", kind="work", tier="light", origin="user")
+    p.db.update_task(tid, status="running")
+    (tmp_path / "result.json").write_text(json.dumps(
+        {"status": "done", "summary": "ok", "push": [{"branch": "b", "head": "ca7e92bec6a8ffff"}]}))
+    rid = p.db.x("INSERT INTO runs(task,role,provider,started,status,dir,boot_id) VALUES(?,?,?,?,?,?,?)",
+                 (tid, "worker", "fake", time.time(), "running", str(tmp_path), d.boot))
+    d._abandon_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)))
+    text = json.dumps([dict(e) for e in p.db.q("SELECT * FROM events WHERE kind='task_failed' AND task=?", (tid,))])
+    assert "its result says done at head ca7e92bec6a8" in text

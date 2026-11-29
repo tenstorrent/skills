@@ -423,6 +423,21 @@ def test_an_independent_inline_pass_approves_the_push_row_for_the_owner_and_adva
     assert int(t["attempts"]) == 1, "a review run is no attempt"
 
 
+def test_a_failed_cleanup_of_the_review_tree_keeps_the_passed_verdict_and_its_approval(env, monkeypatch):
+    from ttp import worktree
+    s = _inline(env, monkeypatch)
+    tree = s.p.worktrees / f"t{s.code}-review"
+    tree.mkdir(parents=True)
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("git worktree remove", 120)
+    monkeypatch.setattr(worktree, "remove_path", boom)
+    t, _ = _verdict(env, s, _REVIEW_PASS(s))
+    assert t["status"] == "pushing" and [(r["head"], r["status"]) for r in s.p.db.q("SELECT * FROM push_queue")] == [
+        (s.head, "approved")], "the verdict and its approval are recorded as if the cleanup had worked"
+    assert tree.exists() and not s.p.db.q("SELECT id FROM events WHERE kind='task_failed'")
+
+
 def test_an_inline_pass_is_refused_from_the_authors_own_session_or_a_moved_branch(env, monkeypatch):
     from ttp import carry
     s = _inline(env, monkeypatch)

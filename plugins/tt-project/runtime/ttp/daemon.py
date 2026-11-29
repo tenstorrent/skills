@@ -5441,11 +5441,21 @@ class Daemon:
             log(self.p, f"run {r['id']} lost its supervisor and its agent; ending the agent's tools (group {pid})")
             _end_group(pid, ORPHAN_GRACE_S)
 
+    def _result_said(self, r: dict) -> str:
+        """What the run's own result.json says, for an abandoned reap's reason: its status and the head it names."""
+        res = _read_result(self._run_dir(r) / RESULT_FILE)
+        if not res or not res.get("status"):
+            return ""
+        push = res.get("push")
+        head = (res.get("metrics") or {}).get("reviewed_head") or (push[0].get("head") if push and isinstance(push[0], dict) else "")
+        return f"; its result says {res['status']}" + (f" at head {str(head)[:12]}" if head else "") + f" ({RESULT_FILE} in its run dir)"
+
     def _abandon_run(self, r: dict, why: str = "") -> None:
         """Last resort for a run whose end keeps failing to process: close it so it cannot block the
         loop. Its task fails with the reason and the coordinator decides; a coordinator turn backs off."""
         db, now = self.p.db, time.time()
-        why = why or f"run {r['id']} ended but its result could not be processed (details in the daemon log)"
+        why = why or (f"run {r['id']} ended but its result could not be processed (details in the daemon log)"
+                      + self._result_said(r))
         try:
             source = self._source_for(r)
         except Exception:

@@ -130,9 +130,15 @@ def review_tree(p, task: dict, s: dict) -> str:
 
 
 def drop_tree(p, task: dict) -> None:
+    """Remove the review's own worktree. A failure is logged, never raised: the run's verdict is processed as if it
+    had worked, and the stray-worktree sweep removes what is left."""
     from . import worktree
+    from .daemon import log
     if (path := p.worktrees / f"t{task['id']}-review").exists():
-        worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True)
+        try:
+            worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True)
+        except Exception as e:
+            log(p, f"inline review tree of #{task['id']} not removed (the sweep retries): {e}")
 
 
 def inline_review(daemon, task: dict, summary: str) -> bool | None:
