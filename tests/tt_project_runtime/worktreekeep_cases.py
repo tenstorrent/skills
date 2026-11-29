@@ -419,3 +419,50 @@ def test_removing_a_path_git_no_longer_lists_does_not_raise(env):
     shutil.rmtree(p.root / ".git" / "worktrees")   # the entry is gone; the folder and its .git file stay
     worktree.remove_path(p.root, wt, force=True)
     assert not wt.exists()
+
+
+def test_a_removal_cut_off_by_its_timeout_midway_finishes_in_the_same_call(env, monkeypatch):
+    from ttp import worktree
+    p = make(env)
+    wt = env["tmp"] / "cut"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt))
+    real = worktree._git
+
+    def git(cwd, *args, **kw):
+        if args[:2] == ("worktree", "remove"):   # git got as far as the .git file before its timeout killed it
+            (wt / ".git").unlink()
+            raise subprocess.TimeoutExpired(["git", *args], kw.get("timeout"))
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(worktree, "_git", git)
+    worktree.remove_path(p.root, wt, force=True, timeout=5)
+    assert not wt.exists() and str(wt) not in _git_out(p.root, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["clone", "another-repositorys-worktree"])
+def test_a_forced_removal_keeps_a_clone_and_another_repositorys_worktree(env, linked):
+    from ttp import worktree
+    p = make(env)
+    other = env["tmp"] / "other"
+    _git_out(env["tmp"], "clone", "-q", str(p.root), str(other))
+    path = env["tmp"] / "theirs" if linked else other
+    if linked:
+        _git_out(other, "worktree", "add", "-q", "--detach", str(path))
+    (path / "only-here.txt").write_text("x")
+    _git_out(path, "add", "only-here.txt")
+    _git_out(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unpushed")
+    head = _git_out(path, "rev-parse", "HEAD")
+    (path / "untracked.txt").write_text("y")
+    with pytest.raises(RuntimeError, match="is not a working tree"):
+        worktree.remove_path(p.root, path, force=True)
+    assert _git_out(path, "rev-parse", "HEAD") == head and (path / "untracked.txt").exists()
+
+
+def test_a_half_removed_worktree_whose_rest_cannot_be_deleted_raises(env, monkeypatch):
+    from ttp import worktree
+    p = make(env)
+    wt = env["tmp"] / "stuck"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt))
+    (wt / ".git").unlink()
+    monkeypatch.setattr(worktree.shutil, "rmtree", lambda *a, **k: None)   # the deletion fails without a word
+    with pytest.raises(RuntimeError, match="half removed"):
+        worktree.remove_path(p.root, wt, force=True)

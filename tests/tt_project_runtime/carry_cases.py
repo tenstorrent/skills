@@ -442,8 +442,10 @@ def test_the_review_tree_is_removed_after_the_finish_transaction_commits(env, mo
     from ttp import worktree
     s = _inline(env, monkeypatch)
     (s.p.worktrees / f"t{s.code}-review").mkdir(parents=True)
+    s.p.set_config("worktree.git_timeout_s", 777)
+    s.p.set_config("worktree.git_timeout_max_s", 777)
     dropped = []
-    monkeypatch.setattr(worktree, "remove_path", lambda *a, **k: dropped.append(a))
+    monkeypatch.setattr(worktree, "remove_path", lambda *a, **k: dropped.append(k.get("timeout")))
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage
     d = Daemon(s.p.base)
@@ -455,7 +457,7 @@ def test_the_review_tree_is_removed_after_the_finish_transaction_commits(env, mo
         d._finish_worker({"task": s.code, "id": 9, "role": "reviewer", "note": "{}"},
                          RunUsage(cost_usd=0.5, session_id="reviewer"), "ok", run_dir)
         assert dropped == [], "a slow removal never runs inside the transaction"
-    assert len(dropped) == 1
+    assert dropped == [777], "the removal waits as long as the project's other long git calls"
 
 
 def test_an_inline_pass_is_refused_from_the_authors_own_session_or_a_moved_branch(env, monkeypatch):

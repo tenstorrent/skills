@@ -136,7 +136,7 @@ def drop_tree(p, task: dict) -> None:
     from .daemon import log
     if (path := p.worktrees / f"t{task['id']}-review").exists():
         try:
-            worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True)
+            worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True, timeout=worktree.git_timeout(p))
         except Exception as e:
             log(p, f"inline review tree of #{task['id']} not removed (the sweep retries): {e}")
 
