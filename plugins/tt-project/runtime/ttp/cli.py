@@ -2141,6 +2141,7 @@ def status_text(p: Project, verbose: bool = False) -> str:
     for d in h.get("drivers_stalled") or []:
         lines.append(f"  {d}")
     # Waiting: each task once, in lane order (urgent, waiting, deferred, logged out, network-held).
+    from . import glmwait
     from . import urgent
     from .coordinator import BROKEN_START, handoff_wait
     rows: dict[int, dict] = {}
@@ -2181,6 +2182,8 @@ def status_text(p: Project, verbose: bool = False) -> str:
     for t in shown:
         broken = t["starts"].startswith(BROKEN_START + ":")
         row(t, t["starts"] if broken else "deferred, " + t["starts"], t["gate"]["text"] if t.get("gate") else "")
+    for t, w in glmwait.shown(db, now)[:5]:
+        row(t, "queued, " + glmwait.words(w, lambda ts: at(ts, now, tz)))
     for t in h.get("dep_held", [])[:5]:
         row(t, "queued, waits on " + ", ".join(f"#{d['id']} ({d['status']})" for d in t["on"][:3]))
     for t in h["logged_out"][:5]:

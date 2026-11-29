@@ -57,6 +57,7 @@ from . import blockledger
 from . import eta
 from . import codearm
 from . import glmwork
+from . import glmwait
 from . import coordroute
 from . import glmguard
 from . import glmharness, policyfiles
@@ -13681,6 +13682,10 @@ class Daemon:
                 if task["id"] in self._route_waits:
                     routed["waited_s"] = round(now - self._route_waits.pop(task["id"]), 1)
                 routed["fallback"] = why or "none"
+            if routed and self._glm_wait(task, routed, now, ctx):   # GLM's window opens soon: it waits (glmwait.py)
+                fate[task["id"]] = "full"
+                reached.discard(task["id"])
+                continue
             run_prov = routed["to"] if routed and routed["fallback"] == "none" else provider
             if run_prov != provider and (limit := route.timeout_s(self.cfg, tier, routed.get("rule"))):
                 routed["timeout_s"] = limit   # the tier's routed run time limit, in place of its run_timeout_s
@@ -14467,6 +14472,17 @@ class Daemon:
             return rollout.on(modelquota.FLAG, self.p.name, self.p.raw_config())
         except Exception:
             return False
+
+    def _glm_wait(self, task: dict, routed: dict, now: float, ctx: dict) -> dict | None:
+        """The bounded wait for GLM's window a GLM-picked start keeps now (glmwait.gate), else None."""
+        if not glmwait.picked(routed):
+            return None
+        try:
+            return glmwait.gate(self.p.db, self.cfg, self.p.name, task, routed, now, self._priority_task(task, ctx),
+                                glmwait.on(self.p.name, self.p.raw_config()))
+        except Exception as e:   # the wait must never hold a task back
+            log(self.p, f"task {task.get('id')}: GLM window wait not checked: {type(e).__name__}: {e}"[:300])
+            return None
 
     def _quota_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
         """With the glm_quota_alt flag on, the route entry's modelquota record while `model`'s bucket is empty."""

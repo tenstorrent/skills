@@ -86,6 +86,8 @@ FLAGS: dict[str, dict[str, Any]] = {
     # worse one is rolled back as `<project>:<model>`, the flag stays on there
     "glm_quota_alt": {"key": "route.glm_work.quota_alt", "area": "route", "arm": "glm", "judge": "quota",
                       "own_judge": True, "code": _code("modelquota.py", "daemon.py", "chatbridge.py")},
+    "glm_quota_wait": {"key": "route.glm_work.quota_wait", "area": "route", "arm": "glm",
+                       "code": _code("glmwait.py", "daemon.py")},
     "eta_history": {"key": "eta.history", "area": "eta", "shadow": True,
                     "code": _code("etaledger.py", "costlevers.py", "cli.py")},
     "deslop": {"key": "deslop.enabled", "area": "review", "code": _code("deslop.py")},

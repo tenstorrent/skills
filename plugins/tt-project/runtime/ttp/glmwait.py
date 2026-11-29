@@ -1,0 +1,136 @@
+"""A bounded, visible wait for GLM's window (release flag `glm_quota_wait`, rollout.py; off by default).
+
+A GLM-picked run (its route entry carries codearm.KEY or glmwork.KEY 'glm') that would start on its core
+fallback model because GLM's quota bucket is empty (quota), the endpoint's pacing sheds it (paced) or its
+routed slots stayed full past route.wait_s (busy_wait_expired) waits model-free for GLM's next window
+instead, but only while that window opens within providers.chat.glm_wait_max_min (default 30) of now, and
+never longer than that from the wait's start; then it falls back as before. Urgent and user-ordered work
+never waits (the caller's `exempt`). The quota alternate (modelquota.route) comes first: a run it takes
+routes with fallback 'none' and never waits here. No in-flight cap is raised.
+
+The wait shows: kv `glm_wait` ({task id: {since, until, reason, tier, max_min, then}}) feeds `ttp status`
+(words) and is cleared once the task starts. Each wait that ends appends one line to state/glmwait.jsonl
+(task, project, tier, since, started, waited_s, reason, outcome glm|alternate|sonnet, end) and its
+seconds to the block ledger (rule glm_wait)."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Callable
+
+FLAG = "glm_quota_wait"
+KV = "glm_wait"
+FILE = "glmwait.jsonl"
+RULE = "glm_wait"                              # its block ledger rule (blockledger.append)
+REASONS = ("quota", "paced", "busy_wait_expired")   # route fallbacks a GLM-picked run waits out
+MAX_KEY = "glm_wait_max_min"                   # providers.chat setting
+MAX_MIN = 30.0
+STALE_S = 86400                                # a kept wait whose task never started again is dropped
+
+
+def on(project: str, raw: dict | None) -> bool:
+    """Whether the flag is on: the project's own `route.glm_work.quota_wait` value wins, else the rollout."""
+    from . import rollout
+    try:
+        key = rollout.FLAGS[FLAG]["key"]
+        if rollout.own_setting(raw, key):
+            node = raw
+            for part in key.split("."):
+                node = node[part]
+            return bool(node)
+        return rollout.by_rollout(FLAG, project)[0]
+    except Exception:
+        return False
+
+
+def max_s(cfg: dict) -> float:
+    v = ((cfg.get("providers") or {}).get("chat") or {}).get(MAX_KEY)
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    return 60.0 * (float(v) if ok else MAX_MIN)
+
+
+def picked(routed: dict | None) -> bool:
+    from . import codearm, glmwork
+    return bool(routed) and "glm" in (routed.get(codearm.KEY), routed.get(glmwork.KEY))
+
+
+def window(cfg: dict, routed: dict, since: float, now: float) -> float:
+    """When GLM's next window opens for this fallback: the empty bucket's refill (quota); the quota's reset
+    when it is exhausted, else the next UTC hour (paced); unknown, so the bound (busy_wait_expired)."""
+    from . import glmquota, modelquota
+    if routed["fallback"] == "quota":
+        return float((routed.get(modelquota.KEY) or {}).get("until") or 0)
+    if routed["fallback"] == "paced":
+        v = glmquota.view(cfg, now)
+        if v.get("exhausted") and v.get("reset"):
+            return float(v["reset"])
+        return (now // glmquota.HOUR_S + 1) * glmquota.HOUR_S
+    return since + max_s(cfg)
+
+
+def _then(cfg: dict) -> str:
+    from . import glmwork
+    fb = (((cfg.get("route") or {}).get(glmwork.KEY) or {}).get("fallback") or {})
+    return str(fb.get("model") or glmwork.FALLBACK["model"]).capitalize()
+
+
+def waits(db, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    got, _ = db.kv_dict(KV)
+    return {k: w for k, w in got.items() if isinstance(w, dict) and now - float(w.get("since") or 0) < STALE_S}
+
+
+def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exempt: bool, enabled: bool) -> dict | None:
+    """The wait `task` keeps now (its kv entry), or None: it starts as routed, and a wait it kept ends
+    (recorded). It waits only with the flag `enabled`, not `exempt`, GLM-picked and a REASONS fallback."""
+    all_w = waits(db, now)
+    tid = str(task["id"])
+    w = all_w.get(tid)
+    if enabled and not exempt and picked(routed) and routed["fallback"] in REASONS:
+        since, bound = (float(w["since"]) if w else now), max_s(cfg)
+        until = window(cfg, routed, since, now)
+        if now < until <= now + bound and now - since < bound:
+            all_w[tid] = {"since": since, "until": min(until, since + bound), "reason": routed["fallback"],
+                          "tier": routed.get("tier"), "max_min": round(bound / 60), "then": _then(cfg)}
+            db.set_kv(KV, all_w)
+            return all_w[tid]
+    if w:
+        all_w.pop(tid)
+        db.set_kv(KV, all_w)
+        _record(db, project, task, routed, w, now, "exempt" if exempt else routed["fallback"])
+    return None
+
+
+def outcome(routed: dict) -> str:
+    from . import modelquota
+    if routed["fallback"] != "none":
+        return "sonnet"
+    return "alternate" if (routed.get(modelquota.KEY) or {}).get("to") else "glm"
+
+
+def _record(db, project: str, task: dict, routed: dict, w: dict, now: float, end: str) -> None:
+    from . import blockledger
+    waited = round(now - float(w["since"]), 1)
+    line = {"ts": now, "project": project, "task": task["id"], "tier": w.get("tier"), "since": w["since"],
+            "started": now, "waited_s": waited, "reason": w.get("reason"), "outcome": outcome(routed), "end": end}
+    with open(Path(db.path).parent / FILE, "a") as f:
+        f.write(json.dumps(line) + "\n")
+    blockledger.append(db, RULE, task["id"], waited, f"GLM window wait ({w.get('reason')}): {line['outcome']}",
+                       source="daemon")
+
+
+def words(w: dict, when: Callable[[float], str]) -> str:
+    """The status words of a kept wait; `when` formats a time in the home zone."""
+    return f"waiting for GLM's window at {when(float(w['until']))} (at most {w.get('max_min', round(MAX_MIN))} min), " \
+           f"then {w.get('then') or 'its fallback model'}"
+
+
+def shown(db, now: float | None = None) -> list[tuple[dict, dict]]:
+    """(queued task, its wait) for each kept wait."""
+    out = []
+    for k, w in waits(db, now).items():
+        t = db.task(int(k)) if k.isdigit() else None
+        if t and t["status"] == "queued":
+            out.append((t, w))
+    return out

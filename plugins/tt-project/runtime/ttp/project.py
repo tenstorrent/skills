@@ -930,6 +930,9 @@ PROVIDER_KEYS = {"billing", "tiers", "plugin_dirs", "worker_isolation", "mcp_ser
                  # rank_exclude: model ids kept off every ranking, stand-in list and fallback pick
                  # (modelrank.excluded), e.g. a small variant that must never take work.
                  "rank_exclude",
+                 # glm_wait_max_min: how long a GLM-picked start waits for GLM's next window before it starts
+                 # on its fallback model, and how near that window must be (glmwait.max_s; flag glm_quota_wait).
+                 "glm_wait_max_min",
                  # busy_retries, busy_wait_s: how often and how long in all a call to a model at capacity
                  # (HTTP 429) is waited out and sent again (chatbridge.busy_wait).
                  "busy_retries", "busy_wait_s",

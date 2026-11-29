@@ -1,0 +1,150 @@
+# GLM window wait tests (glmwait.py, release flag glm_quota_wait) of tests/test_tt_project_runtime.py, which runs
+# this file in its own namespace (see _include_cases there): a GLM-picked start that would fall back on quota,
+# pacing or full slots waits a bounded, shown time for GLM's next window. Add new GLM wait tests here.
+from __future__ import annotations
+
+
+def _gw_setup(env, monkeypatch, cause="quota", until_s=600, on=True, max_min=None):
+    """A project with the GLM work route on (no holdout) and the wait flag set; each start's route falls back
+    for `cause`: quota (the bucket refills `until_s` from now; `until_s` may be a {title: s} map), paced
+    (the quota is exhausted and resets `until_s` from now) or busy (the routed slots stayed full)."""
+    from ttp import configwho
+    from ttp import daemon as dmod
+    p = make(env)
+    p.set_config("core_provider", "claude")
+    _route_config(p, route=None)
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "holdout": 0, "quota_wait": on},
+                 by=configwho.by("user", via="cli"))
+    if max_min is not None:
+        p.set_config("providers.chat.glm_wait_max_min", max_min)
+    monkeypatch.setattr(dmod.route, "cooling", lambda db, name, now: "")
+    d = dmod.Daemon(p.base)
+    if cause == "quota":
+        def alt(task, model, cls, now, tier):
+            s = until_s.get(task.get("title"), 600) if isinstance(until_s, dict) else until_s
+            return {"from": model, "until": now + s, "why": "bucket empty"}
+        monkeypatch.setattr(d, "_quota_alt", alt)
+    elif cause == "paced":
+        monkeypatch.setattr(dmod.glmquota, "paced", lambda cfg, task, cls=None, now=None: dmod.glmquota.REASON)
+        monkeypatch.setattr(dmod.glmquota, "view", lambda cfg, now=None: {
+            "exhausted": True, "reset": (now or time.time()) + until_s, "short": True})
+    elif cause == "busy":
+        real = d._no_room
+        monkeypatch.setattr(d, "_no_room", lambda prov, ctx: "slots" if prov == "chat" else real(prov, ctx))
+        monkeypatch.setattr(d, "_route_wait", lambda task, now: None)
+    return p, d
+
+
+def _gw_dispatch(p, d, monkeypatch, *tasks):
+    """Add `tasks` (dicts of task_add fields) when given, dispatch once; returns {title: provider} of the starts."""
+    from ttp import budget as bud
+    from ttp import coordinator as coord
+    started = {}
+    monkeypatch.setattr(d, "start_run", lambda role, prompt, provider, tier, cwd, **k: started.update(
+        {k["task"]["title"]: provider}) or 0)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.root), None))
+    for prov in ("claude", "chat"):
+        d.gates[prov] = bud.Gate(prov, regime="windows", max_parallel=6)
+    for t in tasks:
+        assert coord.apply(p, [{"type": "task_add", "spec": "s", "kind": "work", "tier": "standard",
+                                "priority": 3, **t}]) == []
+    d.dispatch()
+    return list(started), started
+
+
+def _gw_record(p):
+    from ttp import glmwait
+    f = p.state / glmwait.FILE
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+@pytest.mark.parametrize("cause,reason", [("quota", "quota"), ("paced", "paced"), ("busy", "busy_wait_expired")])
+def test_a_glm_picked_start_waits_for_a_near_glm_window_instead_of_starting_on_sonnet(env, monkeypatch, cause, reason):
+    # cells: wait-quota, wait-paced, wait-busy
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, cause, until_s=600)
+    running, started = _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})
+    assert running == [] and started == {}, "it waits, it does not start on the fallback model"
+    (w,) = glmwait.waits(p.db).values()
+    assert w["reason"] == reason and w["then"] == "Sonnet" and w["max_min"] == 30
+    assert w["until"] - w["since"] <= 30 * 60 + 1
+
+
+def test_with_the_flag_off_a_glm_picked_start_falls_back_at_once(env, monkeypatch):
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota", on=False)
+    running, _ = _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})
+    assert running == ["sum the logs"] and glmwait.waits(p.db) == {}
+
+
+def test_the_quota_alternate_comes_first_and_ends_a_kept_wait(env, monkeypatch):
+    # cells: alternate-first
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []
+    monkeypatch.setattr(d, "_quota_alt", lambda task, model, cls, now, tier: {
+        "from": model, "until": now + 600, "why": "bucket empty", "to": "alt-model"})
+    running, started = _gw_dispatch(p, d, monkeypatch)
+    assert running == ["sum the logs"] and started["sum the logs"] == "chat"
+    (rec,) = _gw_record(p)
+    assert rec["outcome"] == "alternate" and rec["reason"] == "quota"
+
+
+def test_urgent_work_falls_back_at_once_while_other_work_waits(env, monkeypatch):
+    # cells: urgent-falls-back
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    running, started = _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"},
+                                    {"title": "fix the outage", "priority": 1}, {"title": "answer", "reply_chat": "c1"})
+    assert sorted(running) == ["answer", "fix the outage"] and set(started.values()) == {"claude"}
+
+
+def test_a_wait_past_its_bound_falls_back_and_is_recorded(env, monkeypatch):
+    # cells: maxwait-falls-back
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []
+    waits = glmwait.waits(p.db)
+    (k,) = waits
+    waits[k]["since"] -= 31 * 60
+    p.db.set_kv(glmwait.KV, waits)
+    running, _ = _gw_dispatch(p, d, monkeypatch)
+    assert running == ["sum the logs"] and glmwait.waits(p.db) == {}
+    (rec,) = _gw_record(p)
+    assert rec["outcome"] == "sonnet" and rec["waited_s"] >= 31 * 60 and rec["end"] == "quota"
+
+
+def test_a_glm_window_further_off_than_the_bound_falls_back_at_once(env, monkeypatch):
+    # cells: far-reset-falls-back
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota", until_s={"far": 45 * 60, "near": 10 * 60})
+    running, started = _gw_dispatch(p, d, monkeypatch, {"title": "far"}, {"title": "near"})
+    assert running == ["far"] and started["far"] == "claude" and len(glmwait.waits(p.db)) == 1
+
+
+def test_a_kept_wait_shows_in_status_with_its_window_bound_and_fallback(env, monkeypatch):
+    # cells: wait-shown-in-status
+    from ttp import cli
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})
+    text = cli.status_text(p)
+    assert re.search(r"queued, waiting for GLM's window at .+ \(at most 30 min\), then Sonnet: sum the logs", text), text
+
+
+def test_a_wait_that_gets_glm_records_its_minutes_and_block_ledger_line(env, monkeypatch):
+    # cells: wait-minutes-recorded
+    from ttp import blockledger, glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota", max_min=20)
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []
+    d = type(d)(p.base)   # a daemon restart keeps the wait
+    waits = glmwait.waits(p.db)
+    (k,) = waits
+    assert waits[k]["max_min"] == 20
+    waits[k]["since"] -= 300
+    p.db.set_kv(glmwait.KV, waits)
+    monkeypatch.setattr(d, "_quota_alt", lambda task, model, cls, now, tier: None)   # GLM has room again
+    running, _ = _gw_dispatch(p, d, monkeypatch)
+    assert running == ["sum the logs"]
+    (rec,) = _gw_record(p)
+    assert rec["outcome"] == "glm" and rec["task"] == int(k) and rec["project"] == p.name
+    assert rec["tier"] == "standard" and 299 <= rec["waited_s"] < 400 and rec["started"] >= rec["since"]
+    log = (Path(p.db.path).parent / blockledger.LOG).read_text().splitlines()
+    assert any(json.loads(x)["rule"] == glmwait.RULE and json.loads(x)["task"] == int(k) for x in log)
