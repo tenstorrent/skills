@@ -238,7 +238,7 @@ def test_rulematch_a_shared_alias_or_setting_name_still_flags_and_shows_it(env):
     p = make(env)
     p.add_memory("rig04 link drops: reset the board, logged 2026-11-24.", kind="decision")
     p.add_memory("Keep worker.slots at 3 while soak tests run.", kind="decision")
-    got = rm.older(p, p.db, "rig04 link resets need a reboot now")
+    got = rm.older(p, p.db, "rig04 link resets need a reboot now, replacing the board reset")
     assert [g["value"] for g in got if g["where"] == "memory"] == ["rig04"], got
     assert rm.remaining(p, items=got)   # the shown term is what rule-gone looks for
     got = rm.older(p, p.db, "lower worker.slots for the soak runs")
@@ -257,8 +257,48 @@ def test_rulematch_a_machine_alias_with_a_letter_after_its_digit_still_flags(env
     from ttp import rulematch as rm
     p = make(env)
     p.add_memory("t3k reboots: use the remote reset first.", kind="decision")
-    got = rm.older(p, p.db, "t3k reboots now need a full power cycle; the remote reset leaves stale links and hangs every chip")
+    got = rm.older(p, p.db, "t3k reboots now need a full power cycle instead of the remote reset; it leaves stale links and hangs every chip")
     assert [g["value"] for g in got if g["where"] == "memory"], got
+
+
+def _rm_older(p, text):
+    from ttp import rulematch as rm
+    return rm.older(p, p.db, text)
+
+
+@pytest.mark.parametrize("said", ["box01 needs the nightly report moved to the afternoon",
+                                  "box01 and proj0 share the nightly report, keep that",
+                                  "run the nightly report for MODEL-5.3 beside MODEL-90",
+                                  "the nightly report on box01 for proj0 uses MODEL-5.3"])
+def test_rulematch_naming_the_same_host_project_or_model_is_no_change(env, said):
+    p = make(env)
+    p.add_memory("box01 runs the nightly report for proj0 on MODEL-5.3 and MODEL-90.", kind="decision")
+    p.charter_path.write_text("# Charter\n\n## Resources\n- box01 runs the nightly report for proj0 on MODEL-5.3.\n")
+    assert _rm_older(p, said) == []
+
+
+@pytest.mark.parametrize("said", ["the nightly report on box01 now runs every 6 h instead of daily",
+                                  "box01 no longer runs the nightly report",
+                                  "the nightly report is dropped from box01; MODEL-5.3 stays",
+                                  "box01 was handed back, stop the nightly report there"])
+def test_rulematch_a_changed_value_or_an_end_word_for_the_same_host_flags(env, said):
+    p = make(env)
+    p.add_memory("box01 runs the nightly report every 24 h.", kind="decision")
+    assert [g["value"] for g in _rm_older(p, said) if g["where"] == "memory"] == ["box01"]
+
+
+def test_rulematch_a_stored_record_for_a_named_host_or_a_number_is_dropped_at_digest_read(env):
+    """A stored record whose items only name the same host (value 'box01') or hold a number ('83M') shows nothing."""
+    from ttp import rulematch as rm
+    p = make(env)
+    p.add_memory("box01 runs the nightly report for proj0 on MODEL-5.3.", kind="decision")
+    a = _rm_flag(p, "box01 needs the nightly report for proj0 moved to the afternoon")
+    items = [{"where": "memory", "name": e["name"], "line": e["body"], "value": v}
+             for e in p._memory_entries() for v in ("box01", "83M")]
+    p.db.x("UPDATE kv SET value=?, ts=? WHERE key=?",
+           (json.dumps({"msg": a, "items": items, "matcher": 2}), time.time() - 3600, rm.KV + str(a)))
+    assert rm.digest_lines(p.db, time.time()) == []
+    assert p.db.kv(rm.KV + str(a))["items"] == [] and p.db.kv(rm.KV + str(a))["matcher"] == rm.MATCHER
 
 
 def test_rulematch_a_shared_short_setting_name_alone_flags(env):

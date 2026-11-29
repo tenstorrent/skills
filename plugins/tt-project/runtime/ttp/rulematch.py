@@ -6,6 +6,8 @@ Topic words are the message's subject words (correction.ask_words, stemmed, the 
 dropped); a memory entry or charter item matches by half the topic words (two at least) or a shared anchor, a
 config key or an UPPER_SNAKE constant by sharing two topic words or one beside a value equal to a
 duration in the message (a constant also beside a name a matched memory entry gives); a value alone never matches.
+A shared host, project or model alias (`alias:` anchor) flags only when a sentence naming it uses a change or end
+word or gives a new duration (`_names_change`).
 A number, date, time, size, amount or id ('2026', '24 h', '100M', 'msg-12', '#7') is no topic term or anchor, an
 alias alone does not match, and a memory or charter row shows the shared term as its value. Durations are normalised to seconds (`durations`), so 'an hour', '60 min' and '3600 s'
 name one value. `note` runs where correction.flag reads a message and stores kv `rulematch:<msg id>`;
@@ -27,7 +29,7 @@ KV = "rulematch:"   # + message id: {"msg", "items": [older()'s rows]}
 GONE = ":gone"   # kv rulematch:<msg id>:gone {"ts"}: the rule is gone
 CHECKED = "rulematch-checked:"   # + message id: {"at", "left"}: the last overdue check of a message's rules
 CHECK_S = 3600
-MATCHER = 2   # bump when older() changes: each stored record is re-matched once by the new matcher
+MATCHER = 3   # bump when older() changes: each stored record is re-matched once by the new matcher
 MAX = 5
 OPEN_S = 48 * 3600
 OVERDUE_S = 24 * 3600
@@ -104,6 +106,28 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
     return rulecite._clip(text, 60)
 
 
+_CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
+                     r"|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+
+
+def _names_change(text: str, value: str, item: str) -> bool:
+    """Whether `text` changes what `item` holds for `value`: a sentence naming it uses a change or end word, or gives
+    a duration the item lacks. Naming the same host, project or model again changes nothing."""
+    for s in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
+        if value.casefold() in s.casefold() and (_CHANGE.search(s) or durations(s) - durations(item)):
+            return True
+    return False
+
+
+def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[int, str]:
+    """(`_same_topic` count, shared term) of `item` for the message `text`; 0 when the term is a machine, project or
+    model alias (`alias:` anchor) that `text` does not change."""
+    n, words, both = _same_topic(said, anc, item)
+    value = _value(item, words, both)
+    named = bool(both) and all(a.startswith("alias:") for a in both) and value.casefold() in {a[6:] for a in both}
+    return (0 if n and named and not _names_change(text, value, item) else n), value
+
+
 def _seconds(v) -> int | None:
     """A config value or constant's number as seconds, None when it is not a plain number."""
     try:
@@ -141,10 +165,9 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
         return []
     cfg, found, named = p.config(), [], set()
     for e in p._memory_entries():
-        n, words, both = _same_topic(said, anc, e["body"])
+        n, value = _alias_match(text, said, anc, e["body"])
         if n:
-            found.append((n, {"where": "memory", "name": e["name"], "line": rulecite._clip(e["body"]),
-                              "value": _value(e["body"], words, both)}))
+            found.append((n, {"where": "memory", "name": e["name"], "line": rulecite._clip(e["body"]), "value": value}))
             named |= set(_NAME_IN_TEXT.findall(e["body"]))
     try:
         charter = p.charter_path.read_text()
@@ -153,11 +176,11 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     for head, body in prompts.charter_sections(charter):
         user_only = head[3:].strip().lower().startswith("restriction")
         for item in rulecite._items(body) if head else []:
-            n, words, both = _same_topic(said, anc, item)
+            n, value = _alias_match(text, said, anc, item)
             if n:
                 found.append((n, {"where": "charter", "name": f"{head[3:].strip()}: {rulecite._clip(item, 40)}",
                                   "line": rulecite._clip(item) + (" (user-only: change only by the user's word)"
-                                                                  if user_only else ""), "value": _value(item, words, both)}))
+                                                                  if user_only else ""), "value": value}))
     for key, v in _flat(cfg):
         words = said & {reask._stem(w) for w in re.split(r"[._]", key)}
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
@@ -252,7 +275,7 @@ def _rematch(db, rec: dict) -> dict:
         if m is None:
             return rec
         found, had = older(p, db, m["text"] or "", cap=None), {(i["where"], i["name"]) for i in rec["items"]}
-        nowhere = [i for i in rec["items"] if not remaining(p, items=[i])]
+        nowhere = [i for i in rec["items"] if not _numeric(str(i["value"])) and not remaining(p, items=[i])]
         out = {(i["where"], i["name"]) for i in nowhere}
         keep = [i for i in found if (i["where"], i["name"]) in had - out] + nowhere
     except Exception:
