@@ -799,7 +799,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
     after = quality(db, cfg, work(post), tasks, runs, *ctx, days, now, arm="claude")
     key, flags = (f"{getattr(p, 'name', '')}:{alt[0]}", (modelquota.FLAG,)) if alt else (
-        getattr(p, "name", ""), ("glm_work", "glm_code"))
+        getattr(p, "name", ""), ("glm_work",))   # glm_code is rolled back and re-armed on its own
     cl = now - CORR_DAYS * 86400
     sig = signals(g, b, before, after, corrections_split(db, _on_spans(key, flags, t0, cl, now), cl, now), st)
     if code:
