@@ -76,10 +76,13 @@ PUBLISH = re.compile(
     rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
     rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
-# An ssh or scp call, or a write to the machine ledger: work on another box (a spec's own words; with glm_device off
-# the guard refuses ssh options and remote writes, so such a run bounces).
+# An ssh or scp call: work on another box (a spec's own words; with glm_device off the guard refuses ssh options and
+# remote writes, so such a run bounces).
 REMOTE_CMD = re.compile(r"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:-\w|[\w.-]+@|[a-z][\w.-]*\d[\w.-]*(?![\w=]))"
-                        r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]|\bttp\s+machines\s+(?:change(?!\s+(?:list|show)\b)|outage|set)\b")
+                        r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]")
+# A `ttp machines` call a spec names, to the end of its code span, clause or line: the guard refuses each one that
+# glmguard.read_only does not call a read (a machine-ledger write), so such a run bounces too (_ledger_write).
+MACHINES_CALL = re.compile(r"\bttp\s+(machines\b(?:[^\n`;|&),.]|\.(?=\S))*)")
 
 # A spec that has the run commit into the project's harness tree, outside its worktree: the guard refuses
 # every such write, so Opus does that work.
@@ -88,7 +91,7 @@ HARNESS_COMMIT = re.compile(r"(?i)\b(?:commit|deliver)\w*\b[^.\n]{0,40}\bin the 
 
 def publishes(text: str) -> bool:
     """Whether `text` tells the run to publish to an outside branch (PUBLISH, not after a never/no/not)."""
-    return _said(PUBLISH, text or "")
+    return _unnegated(PUBLISH, text or "")
 
 
 # Where a spec's own goal ends: its first `Context:` or `Restrictions:` line (`Restrictions (binding):` too).
@@ -332,9 +335,17 @@ def infra_failed(db, task: dict) -> bool:
     return bool(row) and str(row["status"] or "") in INFRA_ENDS
 
 
-def _said(rx: re.Pattern, text: str) -> bool:
-    """`rx` matches in `text` other than after a never, no or not (NEGATED)."""
-    return any(not NEGATED.search(text[max(0, m.start() - 40):m.start()]) for m in rx.finditer(text))
+def _unnegated(rx: re.Pattern, text: str, keep=None) -> bool:
+    """`rx` matches in `text` other than after a never, no or not (NEGATED), in a match `keep` passes if given."""
+    return any(not NEGATED.search(text[max(0, m.start() - 40):m.start()]) and (keep is None or keep(m))
+               for m in rx.finditer(text))
+
+
+def _ledger_write(m: re.Match) -> bool:
+    """A MACHINES_CALL match the guard refuses: glmguard.read_only does not call its words a read."""
+    from . import glmguard
+    words = m[1].split()
+    return not glmguard.read_only([w for w in words if w[:1] != "-"], [w for w in words if w[:1] == "-"])
 
 
 def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, picked: dict | None = None) -> str:
@@ -347,7 +358,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     design work, a publish to an outside branch (publishes), a commit in the harness tree (HARNESS_COMMIT: the
     guard refuses every such write), the GLM guard's own files (glmguard.GUARD_FILE: a run that works on them meets
     the guard's tamper rule), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
-    command too, REMOTE_CMD; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
+    command too, REMOTE_CMD and MACHINES_CALL; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
     besides its resources."""
@@ -383,11 +394,12 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     if publishes(f"{task.get('title') or ''}\n{own['spec']}"):
         return "publish: pushes to an outside branch (GLM never publishes)"
     text = f"{task.get('title') or ''}\n{own['spec']}"
-    if _said(HARNESS_COMMIT, text):
+    if _unnegated(HARNESS_COMMIT, text):
         return "harness: the run commits in the harness tree, which its worktree does not hold"
-    if _said(glmguard.GUARD_FILE, text):
+    if _unnegated(glmguard.GUARD_FILE, text):
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
-    if (deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _said(REMOTE_CMD, text)) and not deviceplan.on(cfg):
+    if (deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _unnegated(REMOTE_CMD, text)
+            or _unnegated(MACHINES_CALL, text, _ledger_write)) and not deviceplan.on(cfg):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     s = settings(cfg) or {}
     if s.get("keep_urgent") and urgent.is_urgent(task):

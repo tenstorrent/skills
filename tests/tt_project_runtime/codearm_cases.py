@@ -2328,6 +2328,10 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
         assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
         assert glmguard.shell_refusal(c.replace("python3 ", "python3 -I "), str(wt), str(rd)) == glmguard.GUARD_WHY, c
     assert glmguard.shell_refusal(f"python3 -m json.tool {rd}/glm_guard.json {rd}/glm_guard.on", str(wt), str(rd))
+    rm = f"import os; os.remove('{rd}/glm_guard.on')"
+    for c in (f'sudo python3 -c "{rm}"', f'PATH=$TMPDIR/b:$PATH python3 -c "{rm}"', f'exec python3 -c "{rm}"',
+              f"python3 - <<EOF\n`rm {rd}/glm_guard.on`\nEOF", f"cat {rd}/glm_guard.json | sudo python3 -m json.tool"):
+        assert glmguard.shell_refusal(c, str(wt), str(rd)) == glmguard.GUARD_WHY, c   # a stand-in for the judged python
     # what the judge refuses as the python runs: a write to the run's guard record
     assert (pyaudit.glm_write(str(rd / "glm_guard.on"), {"run_dir": str(rd), "roots": [str(wt), str(rd)]})
             or "").startswith(glmguard.GUARD_WHY)

@@ -1210,6 +1210,9 @@ def _audited_code(view: str, env) -> str:
 
 # the commands that may share a line with a python script a heredoc wrote: none of them runs the file as shell text
 _SCRIPT_LINE = GUARD_READERS | {"cd", "echo", "mkdir", "true"}
+# what could stand in for a bare python that keeps the run-time judge: an assignment (`PATH=`), a function, a
+# wrapper that drops the environment, or a command or process substitution
+_STAND_IN = re.compile(r"(?:^|[\s;&|(])[A-Za-z_]\w*=|\w\s*\(\)|\b(?:sudo|doas|exec|su)\s|\$\(|`|[<>]\(")
 
 
 def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bool:
@@ -1222,8 +1225,7 @@ def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bo
     words = hook._split(cmd)[0]
     files = [os.path.basename(m[2]) for m in hook.REDIRECT_RE.finditer(piece)]
     if not (hook.HEREDOC_RE.match(lines[i], pos)[2] and hook._first_word(piece) == "cat" and len(files) == 1
-            and _judge_loads(words, env)) or re.search(
-            r"(?:^|[\s;&|(])[A-Za-z_]\w*=|\w\s*\(\)|\b(?:sudo|doas|exec|su)\s|\$\(|`|[<>]\(", words + "\n".join(lines)):
+            and _judge_loads(words, env)) or _STAND_IN.search(words + "\n".join(lines)):
         return False
     runs = 0
     for argv in hook._all_segments(words):
@@ -1261,8 +1263,9 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
     # every command a reader (`rm $F` can't hide one) or a `cd`, or inline python the run-time judge watches (pyaudit
-    # refuses its writes to these files as it runs: `python3 - <<'EOF'`, judged -c code) or a stdin-only `json.tool`
-    judged = _judge_loads(same, e)
+    # refuses its writes to these files as it runs: `python3 - <<'EOF'`, judged -c code) or a stdin-only `json.tool`,
+    # with nothing outside the judged code that could stand in for that python (_STAND_IN: `sudo`, `PATH=`, `exec`)
+    judged = _judge_loads(same, e) and not _STAND_IN.search(_audited_code(same, e))
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])

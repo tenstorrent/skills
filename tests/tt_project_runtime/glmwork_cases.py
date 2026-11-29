@@ -516,11 +516,13 @@ def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_
     p = make(env)
     for goal in ("Copy the stats script with `scp vmstats.sh box06:/tmp/` and read its output.",
                  "Check the boxes with ssh -o BatchMode=yes box06 uptime.", "Read the log over ssh admin@box-a.",
-                 "Roll it out, then record it with `ttp machines change add box06 \"...\" --undo \"...\"`."):
+                 "Roll it out, then record it with `ttp machines change add box06 \"...\" --undo \"...\"`.",
+                 "Register it with `ttp machines add box07`.", "Then run ttp machines tag-note box06 lent."):
         assert _gw9846_kc(p, goal) == "device", goal
     for goal in ("Explain why the ssh relay failed.", "Fix the hang in its ssh reads.", "Never ssh box06 for this.",
                  "Stub the ssh to the bridge in tests.", "Fix the parser.\nContext:\n- earlier runs used ssh box06 uptime",
-                 "First list the open entries with `ttp machines change list box06`."):
+                 "First list the open entries with `ttp machines change list box06`.",
+                 "Read the outages with `ttp machines outage`, then fix the parser."):
         assert _gw9846_kc(p, goal) == "", goal
 
 
