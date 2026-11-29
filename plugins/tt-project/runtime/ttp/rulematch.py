@@ -124,7 +124,7 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     model alias (`alias:` anchor) that `text` does not change."""
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
-    named = bool(both) and all(a.startswith("alias:") for a in both) and value.casefold() in {a[6:] for a in both}
+    named = bool(both) and all(a.startswith("alias:") for a in both)
     return (0 if n and named and not _names_change(text, value, item) else n), value
 
 
