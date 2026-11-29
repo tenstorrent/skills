@@ -231,6 +231,28 @@ def test_inline_code_writing_only_its_own_files_leaves_other_paths_in_its_text_m
         assert "write" in found(f'python3 -c "{code}"').values(), code
 
 
+def test_an_unparseable_read_only_heredoc_classifies_records_paths_mentioned_not_written(tmp_path):
+    """A heredoc whose code the prover cannot parse (a syntax error) and whose only `replace(` is a
+    datetime's marks its paths `mentioned`, not `write`: the write class needs a write call (an open
+    with a writing mode, a write method, a replace with a path literal), not a bare `replace(`."""
+    from ttp import sidefx
+    code = ("import json, datetime\n"
+            "CUTOFF_UTC = datetime.datetime(2026,11,28,16:15)if False else None\n"
+            "from datetime import datetime, timezone\n"
+            "for name, path in [(\"left\", \"/home/u/p/tt-project/state/scheduler.jsonl\")]:\n"
+            "    with open(path) as f:\n"          # no mode: read only
+            "        for line in f:\n"
+            "            d = json.loads(line)\n"
+            "            ts = datetime.strptime(d[\"ts\"], \"%Y-%m-%dT%H:%M:%SZ\").replace(tzinfo=timezone.utc)\n"
+            "            d[\"x\"] += 1\n"          # `+=` lines
+            "    print(name)\n")   # class -> minutes: a comment like the report script's
+    cmd = "python3 - <<'EOF'\n" + code + "EOF"
+    got = {p: c for p, (c, w) in sidefx.classify_paths(cmd, "/home/u", "/wt", "/rd").items()}
+    assert got == {"/home/u/p/tt-project/state/scheduler.jsonl": "mentioned"}, got
+    wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/home/u/p/tt-project/state/scheduler.jsonl')\""
+    assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/home/u", "/wt", "/rd").values()}
+
+
 def test_outside_writes_skips_regex_text_ssh_remote_commands_and_saved_tool_output(tmp_path, scratch_home):
     from ttp import sidefx
     wt, rd = tmp_path / "wt", tmp_path / "run"

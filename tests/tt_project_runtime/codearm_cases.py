@@ -2922,6 +2922,57 @@ def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_wit
     assert pyaudit.glm_write(rec, {"run_dir": str(rd), "roots": roots, "own": roots, "home": home})
 
 
+def test_glm_guard_lets_a_read_only_inline_heredoc_naming_records_paths_run(monkeypatch, tmp_path):
+    """An inline-python heredoc that only reads other projects' records (open with no mode, json.loads,
+    `+=` lines, a comment) runs: it is refused only when its code really writes, not for naming a
+    records path: an unparseable snippet whose `replace(` is a datetime's must not be marked a
+    write to every path it names."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HOME", str(home))
+    a, b = str(home / "otherproj/tt-project/state/scheduler.jsonl"), str(home / "other/tt-project/state/scheduler.jsonl")
+    heredoc = (
+        "python3 - <<'EOF'\n"
+        "import json, datetime\n"
+        "CUTOFF_UTC = datetime.datetime(2026,11,28,16:15)if False else None\n"
+        "# class -> minutes\n"
+        "from datetime import datetime, timedelta, timezone\n"
+        f'for name, path in [("left", "{a}"), ("right", "{b}")]:\n'
+        "    total = 0\n"
+        "    with open(path) as f:\n"
+        "        for line in f:\n"
+        "            d = json.loads(line)\n"
+        "            ts = datetime.strptime(d[\"ts\"], \"%Y-%m-%dT%H:%M:%SZ\").replace(tzinfo=timezone.utc)\n"
+        "            total += 1\n"
+        "    print(name, total)\n"
+        "EOF")
+    assert glmguard.shell_refusal(heredoc, str(wt), str(rd)) is None
+    for name, cmd in (("r", f"python3 -c \"f = open('{a}', 'r'); print(f.read())\""),
+                      ("rb", f"python3 -c \"f = open('{a}', 'rb'); print(f.read(1))\""),
+                      ("read_text", f"python3 -c \"from pathlib import Path; print(Path('{a}').read_text())\"")):
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, name
+
+
+@pytest.mark.parametrize("code", [
+    "open('REC', 'a')", "open('REC', 'w')", "open('REC', 'x')", "open('REC', 'r+')",
+    "f = open('REC', 'w'); f.write('x')", "import json; json.dump({}, open('REC', 'w'))",
+    "import os as o; o.replace('/tmp/a', 'REC')", "import os as o; o.rename('/tmp/a', 'REC')",
+    "import os as o; o.unlink('REC')", "import shutil; shutil.move('/tmp/a', 'REC')",
+    "from pathlib import Path; Path('REC').write_text('x')"])
+def test_glm_guard_still_refuses_real_inline_writes_to_a_records_file(code, monkeypatch, tmp_path):
+    """Every write shape (a writing open() mode, .write, json.dump into an open-for-writing file,
+    replace/rename/unlink/shutil/move and Path.write_text on a records path) stays a refusal."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HOME", str(home))
+    rec = str(home / "otherproj/tt-project/state/scheduler.jsonl")
+    cmd = "python3 -c " + repr(code).replace("'REC'", repr(rec))
+    why = glmguard.shell_refusal(cmd, str(wt), str(rd))
+    assert (why or "").startswith("it writes outside its worktree: " + rec), cmd
+
+
 def test_glm_guard_lets_a_run_write_its_own_worktree_by_a_linked_spelling(monkeypatch, tmp_path):
     deny, wt, _ = _gg9846_hook(monkeypatch, tmp_path)
     (tmp_path / "alias").symlink_to(tmp_path / "home/proj")

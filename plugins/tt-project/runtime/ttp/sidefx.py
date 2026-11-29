@@ -510,8 +510,12 @@ WRITER_VALUE_OPTS = {"touch": ("dtr", {"--date", "--reference"}), "truncate": ("
                      "mkdir": ("m", {"--mode"}), "shred": ("ns", {"--iterations", "--size",
                                                                                "--random-source"})}
 NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp"}   # their -o: a format or an option
-CODE_WRITE_RE = re.compile(r"""open\([^)]*['"][wax]|\.write(?:_text|_bytes)?\(|unlink|remove\(|rmtree|rename\(|"""
-                           r"""replace\(|mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
+# a write inline code makes: an open() whose mode argument writes (w, a, x or `+`, also `r+`), a write
+# method, a copy or a move, or a replace/rename/copy call whose argument is a path literal (a string's
+# and a datetime's .replace take no path, so a bare `replace(` never marks a read-only snippet)
+CODE_WRITE_RE = re.compile(r"""open\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]|\.write(?:_text|_bytes)?\(|"""
+                           r"""\.replace\s*\([^)]*['"][/~.]|unlink|remove\(|rmtree|rename\(|"""
+                           r"""mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 
 
 def _own_writes(name: str, code: str, home: str, cwd: str, run_dir: str, base: str | None) -> bool:
