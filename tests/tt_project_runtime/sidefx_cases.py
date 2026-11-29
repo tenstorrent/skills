@@ -253,9 +253,10 @@ def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_
     joined = ("python3 - <<'EOF'\nimport os\nx = (\nf = open(os.path.join('/home/u/p/tt-project', 'state', "
               "'scheduler.jsonl'))\nEOF")   # no quote in the open() is followed by a w, a or x
     assert "write" not in {c for c, _ in sidefx.classify_paths(joined, "/home/u", "/wt", "/rd").values()}
-    for code in ("open('REC', *['w'])", "open('REC', **{'mode': 'a'})"):   # a mode that is no plain literal
+    rec = "/home/u/p/tt-project/state/scheduler.jsonl"
+    for code in (f"open('{rec}', *['w'])", f"open('{rec}', **{{'mode': 'a'}})"):   # a mode that is no plain literal
         got = sidefx.classify_paths(f'python3 -c "{code}"', "/home/u", "/wt", "/rd")
-        assert got == {"/wt/REC": ("write", "python3 -c inline code that writes")}, (code, got)
+        assert got == {rec: ("write", "python3 -c inline code that writes")}, (code, got)
     wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/home/u/p/tt-project/state/scheduler.jsonl')\""
     assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/home/u", "/wt", "/rd").values()}
 
