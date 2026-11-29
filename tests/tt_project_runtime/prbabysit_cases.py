@@ -992,3 +992,34 @@ def test_prbabysit_reads_each_checks_run_through_the_real_batched_query(env, mon
     assert gh.batched == 1 and not any(c[:2] == ["pr", "view"] for c in gh.calls), gh.calls
     ev = [t for k, t in _pb_events(p) if k == "pr_ci_not_run"]
     assert len(ev) == 1 and "Heavy (heavy.yml" in ev[0] and "ci (" not in ev[0], ev
+
+
+def test_prbabysit_a_required_context_the_rollup_omits_but_the_head_reported_is_not_not_run(env, monkeypatch):
+    """The rollup lacks contexts that sit on page 2 of the head's check runs (or in its statuses): nothing is
+    raised or dispatched; a context with no record anywhere is still raised."""
+    from ttp import watchers
+    branch = {"commit": {"sha": "f" * 40}, "protection": {"required_status_checks": {
+        "contexts": ["unit", "lint", "license/cla", "e2e"]}}}
+    calls = _pb_rules_gh(monkeypatch, branch, [])
+    inner = watchers._gh
+    heads = {"check-runs": [{"check_runs": [{"name": "build"}]}, {"check_runs": [{"name": "unit"}, {"name": "lint"}]}],
+             "statuses": [[{"context": "license/cla"}], []]}
+
+    def gh(args, cwd):
+        part = args[1].split("/commits/" + "a" * 40 + "/")[-1].split("?")[0] if "/commits/" in args[1] else ""
+        if part in heads:
+            calls.append(args)
+            return heads[part]
+        return inner(args, cwd)
+    monkeypatch.setattr(watchers, "_gh", gh)
+    p, d, _ = _pb_run(env, monkeypatch, _pb_pr())
+    watchers.watch_prs(d)
+    ev = [t for k, t in _pb_events(p) if k == "pr_ci_not_run"]
+    assert len(ev) == 1 and "e2e (required" in ev[0] and "unit" not in ev[0] and "lint" not in ev[0] \
+        and "license/cla" not in ev[0], ev
+    assert all("--paginate" in c and "--slurp" in c for c in calls if "/commits/" in c[1])
+    heads["check-runs"].append({"check_runs": [{"name": "e2e"}]})
+    p.db.x("DELETE FROM events WHERE source='pr'")
+    p.db.set_kv("pr_babysit", {})
+    watchers.watch_prs(d)
+    assert [t for k, t in _pb_events(p) if k == "pr_ci_not_run"] == [], "every context has a record on the head"

@@ -2,7 +2,8 @@
 draft or not, beyond failed checks and unanswered comments (those stay in watchers._check_findings).
 
 Per PR, on each watcher run:
-- `pr_ci_not_run` event: checks the base branch's protection or rulesets require and the head does not report,
+- `pr_ci_not_run` event: checks the base branch's protection or rulesets require and the head does not report (no check run or commit
+  status of the head, every page, names it: the PR's rollup alone can omit contexts the head did report),
   workflow runs whose checks were all skipped, or workflows that need a manual or label trigger and never ran on
   the PR head and that `pr_babysit.dispatch` lists for the repo. Each workflow is listed with its trigger
   (workflow_dispatch, a label name, or none), read from the repo's .github/workflows at the head (REST, each file
@@ -284,6 +285,18 @@ def _base_rules(daemon, gh, repo: str, base: str, now: float) -> dict | None:
     return None if got.get("unread") else got
 
 
+def _head_records(gh, repo: str, sha: str, cwd: str) -> set | None:
+    """The names of the head commit's check runs and commit statuses, every page, read through the gh route;
+    None when either read gives no answer. The PR's rollup can omit contexts the head did report."""
+    pages = [gh(["api", f"repos/{repo}/commits/{sha}/{part}?per_page=100", "--paginate", "--slurp"], cwd)
+             for part in ("check-runs", "statuses")]
+    if not all(isinstance(x, list) for x in pages):
+        return None
+    runs = [r for pg in pages[0] if isinstance(pg, dict) for r in pg.get("check_runs") or []]
+    stats = [r for pg in pages[1] for r in (pg if isinstance(pg, list) else [pg])]
+    return {x.get("name") for x in runs if isinstance(x, dict)} | {x.get("context") for x in stats if isinstance(x, dict)}
+
+
 def _not_run(daemon, pr: dict, key: str, gh, now: float, pending: bool) -> tuple[str, str, list] | None:
     """The `pr_ci_not_run` text: checks the base branch's protection or rulesets require that the head does not
     report (once nothing is pending), workflows with a run whose checks were all skipped (per run: another run of
@@ -297,9 +310,12 @@ def _not_run(daemon, pr: dict, key: str, gh, now: float, pending: bool) -> tuple
     listed = settings(getattr(daemon, "cfg", None))["dispatch"].get(repo, [])
     rules = _base_rules(daemon, gh, repo, pr["baseRefName"], now) if sha and pr.get("baseRefName") else None
     reported = {c.get("name") or c.get("context") for c in checks}
+    missing = [n for n in (rules or {}).get("required", []) if n not in reported and not pending]
+    if missing and sha:   # a context with a record on the head is never missing, whatever the rollup lists
+        known = _head_records(gh, repo, sha, str(daemon.p.root)) or ()
+        missing = [n for n in missing if n not in known]
     # todo is keyed by name: a required check and a skipped-run workflow of the same name share one entry
-    todo = {n: (f"required by {pr['baseRefName']}'s rules, not reported on the head", "required")
-            for n in (rules or {}).get("required", []) if n not in reported and not pending}
+    todo = {n: (f"required by {pr['baseRefName']}'s rules, not reported on the head", "required") for n in missing}
     text = lambda held: "; ".join(f"{n} ({why})" for n, (why, f) in sorted(todo.items())
                                   if not held or f == "required" or _listed(f, listed))
     skip = any((c.get("conclusion") or "").upper() == "SKIPPED" for c in checks)
