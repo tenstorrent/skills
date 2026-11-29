@@ -538,6 +538,29 @@ def test_a_task_s_next_run_resumes_its_own_warm_session_and_code_runs_keep_it_wa
     assert note["cache_ttl"] == "1h", note
 
 
+def test_a_run_the_quota_cuts_is_carried_on_by_its_stand_in_whatever_its_age_or_model(env, monkeypatch, tmp_path):
+    """A run cut by its model's token quota (status limit) is carried on by the next run from
+    a copy of its session, even hours later and on another model, instead of starting over; an old ok run
+    of the same age stays cold."""
+    from ttp import coordsession, ctxfork
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    coord = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, coord)
+    p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
+    t = p.db.add_task("land the fix", "do it", kind="work", origin="coordinator")
+    s1 = str(uuid.uuid4())
+    _worker_session(cfg_dir, tmp_path / "wt-t", s1, "half way through")
+    r1 = _ok_run(p, t, s1, ended=time.time() - 6 * 3600)
+    p.db.x("UPDATE runs SET model='glm-5.3' WHERE id=?", (r1,))
+    assert ctxfork.own_source(p, d.cfg, t) is None, "an ok run six hours ago is cold"
+    p.db.x("UPDATE runs SET status='limit' WHERE id=?", (r1,))
+    assert ctxfork.own_source(p, d.cfg, t)["limit"] is True
+    rid, argv, prompt, got, session = _start(p, d, t)
+    assert got["how"] == "resume" and got["run"] == r1 and "cut by its model's quota" in got["why"], got
+    assert argv[argv.index("--resume") + 1] == session != s1
+    assert ctxfork.own_source(p, d.cfg, t) is None, "a later run of the task ends the carry-on of the cut one"
+
+
 def test_a_review_fix_resumes_the_code_tasks_session_and_counts_its_hops(env, monkeypatch, tmp_path):
     """#7754 (b): a daemon fix resumes the session of the task it fixes; a later round's fix resumes the
     earlier fix's session, one hop deeper, while within review.hop_max (default 2)."""

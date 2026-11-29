@@ -14823,7 +14823,7 @@ class Daemon:
 
     def _resumable(self, task: dict, provider: str) -> dict | None:
         """The task's last run, when the host took it away (reboot, sleep, lost supervisor) or its
-        provider logged out mid-run (status auth), after real progress and its agent session can be continued in the same working directory: a fresh
+        provider logged out (status auth) or its quota cut it (status limit) mid-run, after real progress and its agent session can be continued in the same working directory: a fresh
         start would pay again for everything that run read and did. None otherwise: failed,
         timed-out and finished runs never resume, nor does a run whose hand-off stands, except one
         handed back because its on_pass_cmd's dry run found it cannot run (onpassdry.KEY)."""
@@ -14859,11 +14859,12 @@ class Daemon:
         r = self.p.db.one("SELECT * FROM runs WHERE task=? AND role!='coordinator' ORDER BY id DESC LIMIT 1",
                           (task["id"],))
         # An auth end (its provider logged out mid-run) is held by the auth gate until a login check
-        # passes, then resumes its own session like a lost run: a fresh start would redo its work.
-        if not r or r["status"] not in ("lost", "auth") or r["provider"] != provider or not r["dir"]:
+        # passes, then resumes its own session like a lost run: a fresh start would redo its work. So does a
+        # limit end (the quota cut it): its next run, in the window or on a stand-in model of its provider.
+        if not r or r["status"] not in ("lost", "auth", "limit") or r["provider"] != provider or not r["dir"]:
             return None
         note = json.loads(r["note"] or "{}")
-        cut = r["status"] == "auth" or note.get("lost_to_reboot") or note.get("lost_to_crash")
+        cut = r["status"] in ("auth", "limit") or note.get("lost_to_reboot") or note.get("lost_to_crash")
         session = note.get("session_id")
         run_dir = Path(r["dir"])
         if not session or (_read_result(run_dir / RESULT_FILE) or {}).get("status") in HANDOFF_STATES:
@@ -14885,7 +14886,7 @@ class Daemon:
         if not cwd or not Path(cwd).is_dir() or not prov.resume_args(session) or \
                 not prov.session_saved(session, cwd, run_env):
             return None
-        cause = "auth" if r["status"] == "auth" else "reboot" if note.get("lost_to_reboot") \
+        cause = r["status"] if r["status"] in ("auth", "limit") else "reboot" if note.get("lost_to_reboot") \
             else "crash" if note.get("lost_to_crash") \
             else "sleep" if note.get("lost_to_sleep") else "network" if note.get("lost_to_network") else "lost"
         return {"run": r["id"], "session": session, "cwd": cwd, "dir": str(run_dir), "ended": r["ended"],

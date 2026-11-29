@@ -2211,6 +2211,44 @@ def test_a_resume_a_logout_refuses_before_it_names_a_session_keeps_that_session_
     assert p.db.task(tid)["status"] == "done"
 
 
+def test_a_run_the_quota_cuts_resumes_its_session_with_no_attempt_spent_and_again_after_a_second_cut(
+        env, tmp_path, monkeypatch):
+    # A limit end keeps the worktree and the task's attempts; the next run on that provider continues the
+    # run's own session (never a fresh start that pays for its reading again), and a resume the quota cuts
+    # again resumes the same way. A limit run that never named a session starts fresh.
+    p = make(env)
+    from ttp.daemon import Daemon
+    _sessions(env, monkeypatch, "q1")
+    d = Daemon(p.base)
+    tid = p.db.add_task("build", "build the thing", kind="work", tier="light", origin="user")
+    p.db.update_task(tid, attempts=1)
+    run_dir = _lost_with_session(p, d, tmp_path, tid, name="r1", session="q1", cost=0.2, took=120, status="limit")
+    p.db.x("UPDATE runs SET note=?, cost_usd=0.2, ended=? WHERE dir=?",
+           (json.dumps({"session_id": "q1"}), time.time(), str(run_dir)))
+    p.db.update_task(tid, status="queued")
+    got = d._resumable(p.db.task(tid), "fake")
+    assert got["session"] == "q1" and got["cause"] == "limit", got
+    d.dispatch()
+    run = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+    assert json.loads(run["note"])["resumes"]["session"] == "q1", run["note"]
+    spec = pathlib.Path(run["dir"])
+    assert json.loads((spec / "run.json").read_text())["argv"][-2:] == ["--resume", "q1"]
+    prompt = (spec / "prompt.md").read_text()
+    assert "quota" in prompt and "does not count as an attempt" in prompt and "## Spec" not in prompt, prompt
+    # The resume is cut again: the same session continues, still no attempt.
+    p.db.x("UPDATE runs SET status='limit', ended=?, note=? WHERE id=?",
+           (time.time(), json.dumps({"session_id": "q1", "resumes": {"run": got["run"], "session": "q1"}}), run["id"]))
+    p.db.update_task(tid, status="queued")
+    again = d._resumable(p.db.task(tid), "fake")
+    assert again["session"] == "q1" and again["run"] == run["id"] and again["cause"] == "limit", again
+    # No session named: nothing to continue.
+    bare = p.db.add_task("bare", "s", kind="work", tier="light", origin="user")
+    r2 = _lost_with_session(p, d, tmp_path, bare, name="r2", session="q1", cost=0.2, took=120, status="limit")
+    p.db.x("UPDATE runs SET note=?, ended=? WHERE dir=?", (json.dumps({}), time.time(), str(r2)))
+    p.db.update_task(bare, status="queued")
+    assert d._resumable(p.db.task(bare), "fake") is None
+
+
 def test_a_failed_resume_that_printed_events_but_no_tokens_is_free(env, monkeypatch):
     from ttp import budget as bud
     out = _codex_events({"type": "error", "message": f"no rollout found for thread id {THREAD}"})

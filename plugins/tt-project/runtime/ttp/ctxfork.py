@@ -212,7 +212,9 @@ LANE_REL = ("waits on it", "same parent", "spawned this task", "same branch", "s
 def own_source(p, cfg: dict, task: int | None, now: float | None = None) -> dict | None:
     """A task's own last ok worker run, when its session is still warm (cachettl.window_s by the lifetime it
     ran at): a wake of a waiting task (its probe passed, its job ended, its checks failed) resumes what that
-    run knew instead of starting over from a fresh prompt. A follow-up (continues:<id>) is follow_source's."""
+    run knew instead of starting over from a fresh prompt. A run the token quota cut (status limit) counts
+    however long ago, on any model: a stand-in provider of its session format carries on from it. A
+    follow-up (continues:<id>) is follow_source's."""
     from . import cachettl
     now = time.time() if now is None else now
     s = coordsession.settings(cfg)
@@ -221,8 +223,8 @@ def own_source(p, cfg: dict, task: int | None, now: float | None = None) -> dict
     t = p.db.task(task)
     if not t or t["kind"] == "review":
         return None
-    r = p.db.one("SELECT id, provider, model, ended, note, session_id FROM runs WHERE task=? AND role='worker' "
-                 "AND status='ok' AND ended IS NOT NULL ORDER BY id DESC LIMIT 1", (task,))
+    r = p.db.one("SELECT id, provider, model, ended, status, note, session_id FROM runs WHERE task=? AND role='worker' "
+                 "AND status IN ('ok', 'limit') AND ended IS NOT NULL ORDER BY id DESC LIMIT 1", (task,))
     if not r:
         return None
     try:
@@ -230,11 +232,15 @@ def own_source(p, cfg: dict, task: int | None, now: float | None = None) -> dict
     except ValueError:
         note = {}
     sid = r["session_id"] or note.get("session_id")
-    if not sid or now - float(r["ended"] or 0) > cachettl.window_s(note):
+    cut = r["status"] == "limit"
+    if cut and p.db.one("SELECT 1 FROM runs WHERE task=? AND role='worker' AND id>?", (task, r["id"])):
+        return None
+    if not sid or (not cut and now - float(r["ended"] or 0) > cachettl.window_s(note)):
         return None
     return {"run": r["id"], "task": task, "title": t["title"] or "", "session": str(sid),
             "provider": r["provider"] or "", "model": r["model"] or "", "ended": float(r["ended"] or 0),
-            "own": True, "why": f"its own run {r['id']}, still warm"}
+            "own": True, "why": f"its own run {r['id']}, cut by its model's quota" if cut
+            else f"its own run {r['id']}, still warm", **({"limit": True} if cut else {})}
 
 
 def own_lead(src: dict, delta: str) -> str:
@@ -500,7 +506,7 @@ def _cross_model(src: dict, model: str | None) -> str:
     prompt cache is per model, so the copied history was written again in full on its first call and
     never read. A run or source with no known model
     resumes as before."""
-    if model and src.get("model") and not same_model(model, src["model"]):
+    if model and src.get("model") and not same_model(model, src["model"]) and not src.get("limit"):
         return f"run {src['run']} ran on {src['model']}, this run on {model}, whose cache cannot read its history"
     return ""
 
