@@ -27518,6 +27518,7 @@ DURABLE_EXEMPT = {
     ("harborslice.py", 'f = open(d / f"{i}.lock", "w")'): "an empty flock file holding one of the host's trial slots; only the lock is used, its contents never read",
     ("poolshard.py", "open(d / LOG, \"a\")"): "the pool stall log, one line per stall or clear, read only by people; the marks and history it describes are written durably",
     ("localspend.py", 'session-spend.lock", "a")'): "a flock guard file, never written",
+    ("localspend.py", 'price-guessed.lock", "a")'): "a flock guard file, never written",
     ("hook.py", "OFFSET_FILE).write_text"): "a lost offset re-delivers messages, never drops one",
     ("hook.py", 'READS_FILE, "a")'): "the read times of updates, for reports: steer.offset decides what is read",
     ("hook.py", "CHECKED_FILE).write_text"): "the result.json version last checked: a lost one only repeats the check's notice",
