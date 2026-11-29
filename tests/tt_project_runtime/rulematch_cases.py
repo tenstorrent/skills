@@ -288,7 +288,7 @@ def test_rulematch_a_changed_value_or_an_end_word_for_the_same_host_flags(env, s
 
 
 def test_rulematch_a_stored_record_for_a_named_host_or_a_number_is_dropped_at_digest_read(env):
-    """A stored record whose items only name the same host (value 'box01') or hold a number ('83M') shows nothing."""
+    """Old-matcher items for a re-named host (box01) or a number (83M) drop on re-match."""
     from ttp import rulematch as rm
     p = make(env)
     p.add_memory("box01 runs the nightly report for proj0 on MODEL-5.3.", kind="decision")
