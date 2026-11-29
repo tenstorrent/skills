@@ -86,18 +86,67 @@ def safety_of(reason: str, kind: str = "") -> str:
 STUCK = "stuck landing"   # a wait on a done change nothing open can land: blocked time, not an ordinary dependency
 
 
-def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None) -> str:
+CITE_USER = re.compile(r"\buser msgs? #\d+", re.I)   # a wait its why ties to the user's own word
+CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a safety rule (lock, device hold, cap...)
+SCRIPT = re.compile(r"^(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a builtin like `test`
+WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
+SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
+
+
+def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, why: str = "",
+                known: dict | None = None) -> str:
     """The class of a held start_when or retry_when probe, for the scheduler log's split: user_hold (a user
-    pause), own_job (the task's own detached job), landing (another task's landing), outage (it names a machine
-    in `down`, machine_ledger.outages: only an ssh target or lock resource counts), else other."""
+    pause, or a wait whose `why` cites a user message), own_job (the task's own detached job), landing (another
+    task's landing), safety (a `why` citing `safety: <kind>`), outage (it names a machine in `down`,
+    machine_ledger.outages, as an ssh target, lock resource or plain argument of a probe script, under any of
+    the machine's aliases in `known`, machines.load), outside_fact (unstarted.OUTSIDE, as _wait_rule), else other."""
     if userpause.is_probe(probe, cfg):
         return "user_hold"
     if queuewait.own_job(probe):
         return "own_job"
     if LANDED.search(probe):
         return "landing"
-    from . import progress
-    return "outage" if down and progress._outage_hosts(probe, down) else "other"
+    if CITE_USER.search(why or ""):
+        return "user_hold"
+    if CITE_SAFETY.search(why or ""):
+        return "safety"
+    if down and _names_down(probe, down, known):
+        return "outage"
+    return "outside_fact" if unstarted.OUTSIDE.search(probe) else "other"
+
+
+def _names_down(probe: str, down: dict, known: dict | None) -> bool:
+    """Whether `probe` names a machine in `down`: progress._outage_hosts, or an ssh target or a probe script's
+    plain argument that is one of the down machine's aliases or its host name (machines.load)."""
+    from . import netwait, progress
+    if progress._outage_hosts(probe, down):
+        return True
+    words = {h.rsplit("@", 1)[-1] for h in netwait.hosts(probe)}
+    for part in re.split(r"[;&|()]+", probe):
+        toks = part.split()
+        while toks and (toks[0] in SHELLS or toks[0].startswith("-") or toks[0].isdigit()):
+            toks = toks[1:]
+        if toks and SCRIPT.match(toks[0]):
+            words |= {t for t in toks[1:] if WORD.match(t)}
+    if not words:
+        return False
+    if known is None:
+        from . import machines
+        try:
+            known = machines.load()
+        except Exception:   # an unreadable list only loses the alias match
+            known = {}
+
+    def names(n: str) -> set:   # n and every alias or host name of the machine(s) it names
+        out = {n, n.split(".")[0]}
+        for a, m in known.items():
+            host = str((m or {}).get("hostname") or "")
+            same = {a, host, host.split(".")[0]} - {""}
+            if out & same:
+                out |= same
+        return out
+    seen = set().union(*(names(w) for w in words))
+    return any(names(a) & seen for a in down)
 
 
 def _wait_rule(data: dict, reason: str, db: DB | None = None, task: int | None = None) -> tuple[str, str] | None:

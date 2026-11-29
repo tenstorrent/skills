@@ -14129,9 +14129,10 @@ class Daemon:
             why = _queued_held_by(r, ctx["now"], unmet.get(r["id"]))
             held["carry" if why == "depends_on" and r["id"] in carrying else why] += 1
             if why in ("start_when", "retry_when"):
-                probe = deferral(r)["when"] if why == "start_when" else load_result(r["result"])["retry_when"]
+                d, res = (deferral(r), {}) if why == "start_when" else ({}, load_result(r["result"]))
+                probe, cite = (d["when"], d.get("why")) if d else (res["retry_when"], res.get("waiting_for"))
                 by = classes.setdefault(why, {})
-                c = blockledger.probe_class(str(probe), self.cfg, down)
+                c = blockledger.probe_class(str(probe), self.cfg, down, str(cite or ""))
                 by[c] = by.get(c, 0) + 1
         schedlog.record(schedlog.path(self.p), schedlog.entry(free, runnable, held, picked, ctx["now"],
                                                                    schedlog.slot_users(db), classes),
