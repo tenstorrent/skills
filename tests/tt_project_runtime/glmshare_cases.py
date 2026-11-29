@@ -245,7 +245,7 @@ def test_user_corrections_while_on_above_the_limit_and_the_off_rate_hold_the_pro
     assert "user corrections while on 4 in 7 days (off-rate 0.2/day; holds above 3)" in v["why"]
 
 
-def test_user_corrections_while_on_above_the_limit_but_at_the_off_rate_do_not_hold(env):
+def test_user_corrections_while_on_above_the_limit_but_at_or_below_the_off_rate_do_not_hold(env):
     v = _gs_corr_judge(env, [4.0] * 4, [1.0] * 12)  # about 2/day on, 12 in 5 off-days = 2.4/day: no worse than before
     assert _gs_verdict(v, "user corrections") == "ok"
 
