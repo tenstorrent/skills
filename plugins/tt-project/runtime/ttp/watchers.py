@@ -669,7 +669,7 @@ def people(pr: dict) -> list[dict]:
             if not _is_bot(c.get("author")) and not _own(c, pr)]
 
 
-def _item_key(c: dict, review: bool) -> str:
+def _feedback_key(c: dict, review: bool) -> str:
     """A comment or review's stable key across reads: a review's id, a comment's url (the batched query
     reads no comment id, gh pr view no review url); without either, its author, time and text."""
     k = (c.get("id") or c.get("url")) if review else (c.get("url") or c.get("id"))
@@ -677,7 +677,7 @@ def _item_key(c: dict, review: bool) -> str:
                                              or c.get("submittedAt"), c.get("body"), c.get("state")]).encode()).hexdigest()[:12])
 
 
-def _item_fp(c: dict) -> str:
+def _feedback_fp(c: dict) -> str:
     return hashlib.sha1(f"{c.get('body') or ''}\0{c.get('state') or ''}".encode()).hexdigest()[:12]
 
 
@@ -688,9 +688,9 @@ def new_feedback(pr: dict, known: dict | None, unsure=frozenset()) -> tuple[list
     nor is a count that moved with the same items. A read that misses items forgets none. `known` None
     (the first read, or a record kept before items were) only seeds. `unsure` keys are neither news nor kept."""
     revs = {id(r) for r in pr.get("reviews") or []}
-    items = {_item_key(c, id(c) in revs): _item_fp(c) for c in (pr.get("comments") or []) + (pr.get("reviews") or [])}
+    items = {_feedback_key(c, id(c) in revs): _feedback_fp(c) for c in (pr.get("comments") or []) + (pr.get("reviews") or [])}
     items = {k: v for k, v in items.items() if k not in unsure}
-    fresh = [] if known is None else sorted({k for k in (_item_key(c, id(c) in revs) for c in people(pr))
+    fresh = [] if known is None else sorted({k for k in (_feedback_key(c, id(c) in revs) for c in people(pr))
                                              if k in items and known.get(k) != items[k]})
     return fresh, {**(known or {}), **items}
 
@@ -935,7 +935,7 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
         if old and sig["mergeable"] == "UNKNOWN" and old.get("mergeable") not in (None, "UNKNOWN"):
             sig = {**sig, "mergeable": old["mergeable"]}   # GitHub is recomputing: keep the last known value
         # The inline comments could not be read: empty COMMENTED reviews stay undecided until a good read.
-        unsure = {_item_key(r, True) for r in pr.get("reviews") or []
+        unsure = {_feedback_key(r, True) for r in pr.get("reviews") or []
                   if str(r.get("state") or "").upper() == "COMMENTED" and not str(r.get("body") or "").strip()} \
             if wrappers and data is None else set()
         fresh, sig["items"] = new_feedback(pr, (old or {}).get("items"), unsure)
