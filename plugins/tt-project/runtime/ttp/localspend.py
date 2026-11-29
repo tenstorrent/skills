@@ -455,7 +455,7 @@ def scan(budget: dict, now: float | None = None, root: Path | None = None, kind:
             return load(kind)
         cache = load(kind)
         rows = codex_rows() if codex else table(overrides())
-        prices = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:12]
+        prices = hashlib.sha256(json.dumps([rows, LONG_PROMPT], sort_keys=True, default=str).encode()).hexdigest()[:12]
         fresh = {"v": 2, "mode": mode(budget), "root": str(root), "prices": prices, "files": {}, "buckets": {}}
         if not (cache.get("v") == 2 and cache.get("mode") == fresh["mode"] and cache.get("root") == str(root)
                 and cache.get("prices") == prices

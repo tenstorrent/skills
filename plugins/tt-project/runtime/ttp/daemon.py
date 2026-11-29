@@ -6346,8 +6346,8 @@ class Daemon:
             return
         self._guess_round = now
         b = localspend.account_budget()
-        day = gcap.day_bounds(b, now)
-        for model in ((localspend.estimate(b, *day, now=now) or {}).get("unknown") or []) if day else []:
+        start, end, _ = gcap.window(b, now)
+        for model in (localspend.estimate(b, start, end, now=now) or {}).get("unknown") or []:
             self._unpriced_model(model)
 
     def _policy_bounce(self, r: dict) -> str:

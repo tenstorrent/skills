@@ -124,13 +124,14 @@ def test_an_unpriced_model_is_told_once_per_machine_in_the_chat_and_is_not_calib
     assert len(sent) == 1, sent
 
 
-def test_another_sessions_unpriced_model_is_told_once(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("rolling", [True, False])
+def test_another_sessions_unpriced_model_is_told_once(env, tmp_path, monkeypatch, rolling):
     from ttp import localspend as ls
     logs = _claude_logs(tmp_path, monkeypatch)
     now = time.time()
     _log(logs, "other", [_call("other", "o1", now - 60, model="claude-fable-9-1", output_tokens=1_000_000)])
     p, d, sent = _price_daemon(env, monkeypatch)
-    d.cfg["budget"] = _far_day(now)
+    d.cfg["budget"] = {**_far_day(now), **({"day_start": ""} if rolling else {})}   # "": the rolling 24 h default
     monkeypatch.setattr(ls, "account_budget", lambda: d.cfg["budget"])
     ls.scan(d.cfg["budget"], now)
     d._tell_guessed_others(now)
