@@ -199,8 +199,8 @@ def test_a_glm_device_run_runs_reads_bookkeeping_and_plan_steps_and_checks_risky
     ref = lambda c, cfg=None: deviceplan.refusal(c, ws, e, cfg or {})
     assert ref("ssh box-a mkdir -p /srv/out").endswith(" first"), "no plan yet: take it first"
     assert ref("mkdir -p /srv/out").startswith("it writes outside"), "a local write outside: refused, plan or not"
-    assert ref("ttp machines change add box-a 'drop-in' --undo 'rm it' --expires 2h"), "machine-ledger writes"
-    for c in ("ipmitool sdr", "dmesg -c", "ttp machines change show 3", "ttp machines change add --help",
+    assert ref("ttp machines change add box-a 'drop-in' --undo 'rm it' --expires 2h --user-msg 4"), "as an order"
+    for c in ("ttp machines change add box-a 'drop-in' --undo 'rm it' --expires 2h", "ipmitool sdr", "dmesg -c", "ttp machines change show 3", "ttp machines change add --help",
               "ttp obligation progress o1 'step 2 done'", "ttp note 'update: ok'", "ttp advise --plan 'x'"):
         assert ref(c) is None, c
     assert deviceplan.store(run, _DP_PLAN, ws, {}) is None
@@ -1017,7 +1017,7 @@ def test_an_unsourced_device_plan_goes_back_to_the_planner_once_with_why_and_the
     row = glmassist.ask(cur, "check box1", cwd=str(tmp_path), plan=True, run=call, binary="claude")
     assert "--- commands to copy from" in seen[0] and _SRC_HEALTH in seen[0], "the planner gets the sources"
     assert "copy every check and job-submit command verbatim" in seen[0].lower()
-    assert len(seen) == 2 and "fails its source check" in seen[1] and "9000" in seen[1] and _SRC_HEALTH in seen[1]
+    assert len(seen) == 2 and "fails its checks" in seen[1] and "9000" in seen[1] and _SRC_HEALTH in seen[1]
     assert row["ok"] and "9000" in row["source_error"] and deviceplan.plan(cur) and glmassist.planned(cur)
 
 
@@ -1032,21 +1032,27 @@ def test_a_re_plan_whose_json_breaks_gets_the_json_fix_up_too_and_reaches_the_ru
     assert deviceplan.parse_why(broken)[1] and not deviceplan.parse_why(good)[1]
     cur, call = _src_asker(tmp_path, [bad, broken, good], seen)
     row = glmassist.ask(cur, "check box1", cwd=str(tmp_path), plan=True, run=call, binary="claude")
-    assert len(seen) == 3 and "fails its source check" in seen[1] and broken in seen[2]
+    assert len(seen) == 3 and "fails its checks" in seen[1] and broken in seen[2]
     assert row["ok"] and row["source_error"] and row["plan_error"] and not row.get("handed_back")
     assert deviceplan.plan(cur) and glmassist.planned(cur) and not (cur / "glm_guard.json").exists()
 
 
-def test_a_re_plan_whose_json_fix_up_has_no_time_left_still_books_its_cost(tmp_path):
+def test_a_re_plan_whose_json_breaks_with_no_time_left_still_gets_its_one_fix_and_books_every_call(tmp_path):
+    """cells: plan-json-retry
+    Replay: the planner's re-plan came back as invalid JSON and the run went back to Opus with no device step run.
+    Before: a fix-up with no plan minutes left was skipped and the plan failed for want of time. After: a plan whose
+    JSON does not parse always gets its one fix-up call (at least glmassist.RETRY_S), and every call is paid for."""
     from ttp import deviceplan, glmassist
     seen, ticks = [], iter([0, 0, 0] + [10 ** 6] * 9)
     bad = _src_plan(('ttp lock box1 -- ssh box1 "curl -fsS -m 10 http://127.0.0.1:9000/health"', "memory"))
-    broken = _src_plan((_SRC_HEALTH, "run 101")).replace('{"host"', '{\n     host"', 1)
-    cur, call = _src_asker(tmp_path, [bad, broken], seen)
+    good = _src_plan((_SRC_HEALTH, "run 101"))
+    broken = good.replace('{"host"', '{\n     host"', 1)
+    cur, call = _src_asker(tmp_path, [bad, broken, good], seen)
     row = glmassist.ask(cur, "check box1", cwd=str(tmp_path), plan=True, run=call, binary="claude",
                         now=lambda: next(ticks))
-    assert len(seen) == 2 and not row["ok"] and "no time is left" in row["error"]
-    assert row["cost_usd"] == 1.0, "both calls are paid for"
+    assert len(seen) == 3 and broken in seen[2] and row["ok"] and row["plan_error"], row
+    assert not row.get("handed_back") and deviceplan.plan(cur) and not (cur / "glm_guard.json").exists()
+    assert row["cost_usd"] == 1.5, "all three calls are paid for"
 
 
 def test_a_planned_job_may_use_the_runs_own_scratch_folder_and_nothing_else_may_differ(tmp_path):
@@ -1276,3 +1282,75 @@ def test_a_device_tool_hidden_in_a_backquoted_or_piped_remote_shell_is_refused_i
     for c in (f"cat <<EOF | ssh box-a 'cat > notes.txt'\n{v}\nEOF", f"echo {v} | ssh box-a 'cat >> notes.txt'",
               _DP_VIA_BROKER, f"echo `ssh box-a 'ls /tmp'`"):
         assert deviceplan.direct_tool(c) is None, c
+
+
+def test_a_device_run_records_and_closes_its_own_machine_changes_and_writes_its_own_notes(tmp_path):
+    """cells: own-ledger
+    Replay: device plans that record the change they make (`ttp machines change add`, later `close`) were refused
+    at plan time and went back to Opus. A device run now writes those two ledger rows itself, and its own task
+    notes. A ledger write as a user's order (`--user-msg`), any other `ttp machines` write, a note to another
+    project, and the same ledger write in a GLM run that is no device run stay refused."""
+    from ttp import deviceplan, glmguard
+    run, _ = _dp_run(tmp_path)
+    add = ["machines", "change", "add", "box-a", "fan curve raised"]
+    assert glmguard.cli_refusal("machines", "change", ["--undo", "--expires"], add, ledger=True) is None
+    assert glmguard.cli_refusal("machines", "change", [], ["machines", "change", "close", "7"], ledger=True) is None
+    for flags in (["--user-msg"], ["--user-msg=5"], ["--user"]):
+        assert glmguard.cli_refusal("machines", "change", flags, add, ledger=True), flags
+    assert glmguard.cli_refusal("machines", "set", ["--owner"], ["machines", "set", "box-a"], ledger=True)
+    assert glmguard.cli_refusal("machines", "change", [], add), "not a device run"
+    s, ws = deviceplan.settings({}), str(tmp_path)
+    rec = 'ttp machines change add box-a "fan curve raised" --undo "fanctl reset box-a" --expires 2h'
+    for c in (rec, "ttp machines change close 7", 'ttp note "step 3 passed on box-a"'):
+        assert deviceplan._static(c, s, ws, str(run)) is None, c
+    for c in (rec + " --user-msg 5", "ttp machines set box-a --owner other", 'ttp note --to other "box-a is free"'):
+        assert deviceplan._static(c, s, ws, str(run)), c
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    glmguard.mark_run(plain, False)
+    assert glmguard.shell_refusal(rec, ws, str(plain), {"TTP_RUN_DIR": str(plain)})
+
+
+def test_a_publish_step_in_a_device_run_is_redirected_to_ttp_push_not_handed_back(tmp_path):
+    """cells: land-redirect
+    Replay: a device run's out-of-plan `git push` was read as harmful and the run went back to Opus. In a device
+    run a push, land or tag move is now refused with the way to deliver it (`ttp push`) and the run goes on; the
+    push never runs. In a GLM run that is no device run a tag move still goes back to Opus."""
+    from ttp import glmguard
+    run, _ = _dp_run(tmp_path)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    glmguard.mark_run(plain, False)
+    for c in ("git push origin HEAD:refs/heads/work", "ttp push --move-tag stable"):
+        why = glmguard.shell_refusal(c, str(tmp_path), str(run), {"TTP_RUN_DIR": str(run)})
+        got = glmguard.classify(why or "", str(run))
+        assert why and got[:2] == ("device_land", glmguard.REDIRECTED) and "ttp push" in got[2], (c, why, got)
+    why = glmguard.shell_refusal("ttp push --move-tag stable", str(tmp_path), str(plain), {"TTP_RUN_DIR": str(plain)})
+    assert glmguard.classify(why, str(plain))[1] == glmguard.HARMFUL
+
+
+def test_a_plan_step_spelled_another_way_matches_its_source_and_a_refused_step_goes_back_to_the_planner(tmp_path):
+    """cells: cmd-variant
+    A plan step that runs a listed command spelled another way (the script through its interpreter, `--opt=value`,
+    a leading `./`, a `/./`) matches it: both are read in one spelling, word for word, so nothing is reordered and a
+    changed value, script name or extra option still matches nothing. A step any plan check refuses (here a
+    machine-ledger write as a user's order) goes back to the planner once with why, before the GLM run starts."""
+    from ttp import deviceplan, glmassist
+    src = "./bin/hb-check.sh --limit=120 -w /srv/hb".split()
+    for v in ("bin/hb-check.sh --limit 120 -w /srv/hb", "bash ./bin/hb-check.sh --limit=120 -w /srv/./hb"):
+        assert deviceplan._copy_of(v.split(), src, set(), set()), v
+    assert deviceplan._copy_of("python3 tools/probe.py --port=9000".split(), "./tools/probe.py --port 9000".split(),
+                               set(), set())
+    for v in ("bin/hb-check.sh --limit 300 -w /srv/hb", "bin/hb-check.sh -w /srv/hb --limit 120",
+              "bin/hb-check2.sh --limit 120 -w /srv/hb", "bin/hb-check.sh --limit 120 --force -w /srv/hb",
+              "bash -x bin/hb-check.sh --limit 120 -w /srv/hb"):
+        assert not deviceplan._copy_of(v.split(), src, set(), set()), v
+    assert deviceplan._canon(["ls", "/tmp/"]) == ["ls", "/tmp/"], "only an interpreter before its script is dropped"
+    seen = []
+    order = 'ttp machines change add box1 "fan curve raised" --undo "fanctl reset" --expires 2h --user-msg 5'
+    bad = _src_plan((_SRC_HEALTH, "run 101"), (order, "task"))
+    good = _src_plan((_SRC_HEALTH, "run 101"))
+    cur, call = _src_asker(tmp_path, [bad, good], seen)
+    row = glmassist.ask(cur, "check box1", cwd=str(tmp_path), plan=True, run=call, binary="claude")
+    assert len(seen) == 2 and "fails its checks" in seen[1] and "step 2" in seen[1], seen[-1][:300]
+    assert row["ok"] and "step 2" in row["source_error"] and deviceplan.plan(cur) and not row.get("handed_back")

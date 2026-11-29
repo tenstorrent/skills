@@ -23,6 +23,7 @@ KEY = "glm_assist"        # the run note's field: the switches this run was laun
 FILE = "advisor.json"     # in the run folder: the run's limits, written by the daemon
 LOG = "advisor.jsonl"     # in the run folder: one line per call
 BIN_ENV = "TTP_ADVISOR_BIN"   # a stand-in for the claude binary (tests)
+RETRY_S = 120.0   # the least time a device plan's one fix-up call gets, past max_minutes if need be
 DEFAULTS = {"max_calls": 3, "max_minutes": 10.0, "model": "opus", "effort": "high", "max_usd": 3.0}
 SYSTEM = ("You advise an agent on another model that is doing a software task. Answer only what it asks, "
           "concretely: files, functions, the change to make, the risks. You may read the repository with your "
@@ -225,22 +226,22 @@ def ask(run_dir, question: str, *, cwd: str, plan: bool = False, db=None, source
         answer, usd = _opus_call(run or _run, argv, text, timeout, cwd, model, usage)
 
         def fix_json(answer, usd):
-            left = timeout - (now() - t0)   # the fix-up never runs past max_minutes
+            # the fix-up gets what is left of max_minutes, and at least RETRY_S: a plan that does not parse always
+            # gets its one fix, never a hand-back for want of time
+            left = max(RETRY_S, timeout - (now() - t0))
             if device and answer and not answer.lower().startswith("needs_opus:") \
                     and (why := deviceplan.parse_why(answer)[1]):
                 # A bad plan never reaches GLM: Opus fixes its own block once, in this plan step.
                 row.update(plan_error=why[:300])
-                if left < 30.0:
-                    raise RuntimeError(f"the plan does not parse ({why[:200]}) and no time is left to fix it")
                 got, more = _opus_call(run or _run, argv, deviceplan.FIX.format(why=why) + answer, left, cwd, model, usage)
                 return got or answer, usd + more
             return answer, usd
         answer, usd = fix_json(answer, usd)
-        left = timeout - (now() - t0)
-        if device and answer and not answer.lower().startswith("needs_opus:") and left >= 30.0 \
-                and (why := deviceplan.source_why(run_dir, answer)):
-            # A step not copied from the project's passing runs or scripts goes back to Opus once; store hands
-            # back a plan still unsourced.
+        left = max(RETRY_S, timeout - (now() - t0))   # a failed step check always goes back once
+        if device and answer and not answer.lower().startswith("needs_opus:") and not deviceplan.parse_why(answer)[1] \
+                and (why := deviceplan.plan_why(run_dir, answer, cwd)):
+            # A step the plan checks refuse (one not copied from the project's passing runs or scripts, one the
+            # guard refuses) goes back to Opus once; store hands back a plan that still fails.
             row.update(source_error=why[:300])
             got, more = _opus_call(run or _run, argv, deviceplan.SOURCE_FIX.format(why=why, sources=block) + answer,
                                    left, cwd, model, usage)

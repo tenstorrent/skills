@@ -110,7 +110,8 @@ DEVICE_PLAN = (
     "with one line starting 'needs_opus:' and why.")
 FIX = ("Your plan fails its format check: {why}. Answer with the whole plan again, the same steps, ending in "
        "one fenced ```json block of valid JSON (quotes and backslashes in commands escaped).\n\n--- your plan ---\n")
-SOURCE_FIX = ("Your plan fails its source check: {why}. Answer with the whole plan again: copy each check and "
+SOURCE_FIX = ("Your plan fails its checks: {why}. Answer with the whole plan again, fixing or dropping each step "
+              "named (a step the run may not take becomes a line for its hand-off): copy each check and "
               "submit command from the commands to copy from below or from a script they name, changing only the "
               "arguments the task names, cite each step's source, and put no push, publish or git step in it.\n\n"
               "{sources}--- your plan ---\n")
@@ -508,14 +509,8 @@ def store(run_dir, text: str, cwd: str = "", cfg: dict | None = None, task: str 
         glmguard.hit(run_dir, text[:280], kind="plan")
         return text
     s = settings(cfg if cfg is not None else _cfg())
-    steps, why = parse_why(text)
-    for st in steps:
-        if why:
-            break
-        why = _static(st["command"], s, cwd, str(run_dir)) or ""
-        why = f"step {st['n']}: {why}" if why else ""
-    why = why or source_why(run_dir, text, s)
-    if why:
+    steps, _ = parse_why(text)
+    if why := plan_why(run_dir, text, cwd, s):
         glmguard.hit(run_dir, f"the plan fails a check: {why}", kind="plan")
         return why
     from .project import durable_write
@@ -912,7 +907,9 @@ def _needs(st: dict, segs) -> list[list[str]]:
 def _copy_of(a: list[str], b: list[str], named: set, digits: set, own: str = "") -> bool:
     """Segment `a` of the plan is source segment `b` but for <placeholders>, words the task names, numbers
     the task names (a port or device id differs only when the task gives the new one; a scratch path is made
-    from its task id) and the run's own scratch folder `own` (_scratch_word)."""
+    from its task id) and the run's own scratch folder `own` (_scratch_word), both read in one spelling
+    (`_canon`)."""
+    a, b = _canon(a), _canon(b)
     if len(a) != len(b) or os.path.basename(a[0]) != os.path.basename(b[0]):
         return False
     for x, y in zip(a, b):
@@ -922,6 +919,23 @@ def _copy_of(a: list[str], b: list[str], named: set, digits: set, own: str = "")
             continue
         return False
     return True
+
+
+INTERP = {"bash": ".sh", "sh": ".sh", "python": ".py", "python3": ".py"}
+
+
+def _canon(w: list[str]) -> list[str]:
+    """One spelling of a simple command, for a plan step and its source alike: a script run through its
+    interpreter (`bash x.sh`, `python3 x.py`) is the script run itself, `--opt=value` is `--opt value`, and a
+    word loses a leading `./` and any `/./`. Nothing is reordered: words still match one for one."""
+    ext = INTERP.get(os.path.basename(w[0])) if w else None
+    if ext and len(w) > 1 and w[1].endswith(ext) and not w[1].startswith("-"):
+        w = w[1:]
+    out = []
+    for x in w:
+        m = re.fullmatch(r"(--[A-Za-z][\w-]*)=(.+)", x)
+        out += [m.group(1), m.group(2)] if m else [x]
+    return [re.sub(r"/(?:\./)+", "/", x[2:] if x.startswith("./") and len(x) > 2 else x) for x in out]
 
 
 TMP_DIR = re.compile(r"(?<![\w./-])/tmp/[\w.-]+")
@@ -969,6 +983,20 @@ def unsourced(steps: list[dict], srcs: list[dict], task: str = "", root=None) ->
         if miss:
             bad.append(f"step {st['n']} (`{' '.join(miss[0])[:120]}`) matches no listed command or cited script")
     return "; ".join(bad)
+
+
+def plan_why(run_dir, text: str, cwd: str = "", s: dict | None = None) -> str:
+    """Why the plan `text` fails its checks ("" when it passes): its block, then each step's static checks
+    (`_static`), then its sources (`source_why`). The planner gets this once to fix (glmassist.ask); store hands
+    back a plan that still fails."""
+    s = s if s is not None else settings(_cfg())
+    steps, why = parse_why(text)
+    for st in steps:
+        if why:
+            break
+        why = _static(st["command"], s, cwd, str(run_dir)) or ""
+        why = f"step {st['n']}: {why}" if why else ""
+    return why or source_why(run_dir, text, s)
 
 
 def source_why(run_dir, text: str, s: dict | None = None) -> str:

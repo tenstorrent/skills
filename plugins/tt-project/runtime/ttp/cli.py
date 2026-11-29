@@ -18835,7 +18835,7 @@ def glm_gate(a, name: str | None = None) -> None:
     allows; a refused one exits 2 with glmguard.refused's text: a redirect (the reason and the allowed way; the run
     goes on) or a hand-back to Opus. `name`: the command's name (main reads it from argv, since a.cmd is the
     commands after -- for `checks` and others)."""
-    from . import glmguard
+    from . import deviceplan, glmguard
     if glmguard.glm_run() is None:
         return
     cmd = name if name is not None else getattr(a, "cmd", "")
@@ -18857,7 +18857,9 @@ def glm_gate(a, name: str | None = None) -> None:
         flags += [f"--{k}" for k in ("owner", "expires", "by", "covers", "clear") if getattr(a, k, None)]
     if cmd == "push":   # the parsed options, so a prefix (`--lan`, `--mo`) reads as the parser reads it
         flags += [f"--{k.replace('_', '-')}" for k in ("land", "move_tag") if getattr(a, k, None)]
-    why = glmguard.cli_refusal(cmd, action, flags, words)
+    if cmd == "machines" and getattr(a, "user_msg", None):
+        flags.append("--user-msg")
+    why = glmguard.cli_refusal(cmd, action, flags, words, deviceplan.marked(os.environ.get("TTP_RUN_DIR")))
     if why:
         die(glmguard.refused(os.environ.get("TTP_RUN_DIR"), why))
 

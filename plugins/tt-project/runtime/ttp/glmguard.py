@@ -91,6 +91,8 @@ NOTE_ROUTES = ("--to", "--reply", "--urgent", "--severity", "--confirms")   # --
 GH_READS = frozenset({"view", "list", "diff", "status", "checks"})
 # read-only ttp queries, by word prefix: the coordinator's reads and the machine ledger's list
 READS = READ_COMMANDS + (("machines", "change", "list"), ("machines", "change", "show"), ("occupancy",))
+# the machine-ledger writes a device run under Opus's plan makes itself: recording a change it made, closing it
+OWN_LEDGER = (("machines", "change", "add"), ("machines", "change", "close"))
 NET = frozenset({"nc", "ncat", "netcat", "telnet"})
 COPIERS = frozenset({"scp", "rsync", "sftp"})
 REMOTE_WHY = "it writes on another host"   # a device plan's own step may (deviceplan.refusal)
@@ -361,6 +363,8 @@ HAND_BACK_AFTER = 3
 _OUTSIDE = "outside its worktree"
 _PUBLISH = ("commit on your branch and hand off done; the review publishes the head, so skip every publish, push or "
             "`published` step your spec or the publish rules above give")
+_DEVICE_PUBLISH = ("a device run publishes nothing itself: hand off done and name in the hand-off the commit to land or "
+                   "the tag to move; the task's delivery lands it with `ttp push` after its checks")
 _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your hand-off "
              "what else should change")
 RULES = (
@@ -385,6 +389,7 @@ RULES = (
      "goes to your task's own log"),
     ("publish", HARMFUL, r"lands a head|never `git push`|moves a channel tag", "run `git push`, `ttp land` or `ttp express`", _PUBLISH),
     ("land", REDIRECTED, None, None, _PUBLISH),   # a publish where a review lands the head (_lands_by_review)
+    ("device_land", REDIRECTED, None, None, _DEVICE_PUBLISH),   # a publish in a device run under Opus's plan
     ("post", HARMFUL, r"post to GitHub|send data to a service|reaches a person or another service|connector tool",
      "post to GitHub (`gh` writes), send HTTP posts or mail, or call a connector tool",
      "put the text in your hand-off summary; `gh pr view` and `gh pr diff` only read and run"),
@@ -465,15 +470,18 @@ def _lands_by_review(run_dir: str, cfg: dict | None = None) -> bool:
 def classify(why: str, run_dir: str | None = None, cfg: dict | None = None) -> tuple[str, str, str]:
     """(rule, class, allowed way) of a refusal's reason, from RULES; `run_dir` (default: the run's TTP_RUN_DIR) is the
     run that was refused. A publish (`git push`, `ttp push --land`) where a review publishes the run's head
-    (_lands_by_review) is the land redirect to that hand-off: the push still never runs. A tag move (`ttp push
+    (_lands_by_review) is the land redirect to that hand-off, and in a device run under Opus's plan (a tag move too)
+    the device_land redirect to its delivery: the push still never runs. Elsewhere a tag move (`ttp push
     --move-tag`, a `git push` of tags) is not (no review or push queue moves one): it goes back to Opus."""
     by = {r[0]: r for r in RULES}
     key = next(r[0] for r in RULES if r[2] is not None and re.search(r[2], why or ""))
     rd = os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir
     if key == "scratch":
         key = _local_rule(why, rd)
-    elif key == "publish" and not re.search(r"moves a (channel )?tag", why) and _lands_by_review(rd, cfg):
-        key = "land"
+    elif key == "publish":
+        from . import deviceplan
+        tag = re.search(r"moves a (channel )?tag", why)
+        key = "land" if not tag and _lands_by_review(rd, cfg) else "device_land" if deviceplan.marked(rd) else key
     return key, by[key][1], by[key][4]
 
 
@@ -556,9 +564,10 @@ def read_only(words: list[str], flags=()) -> bool:
     return any(words[:len(r)] == list(r) for r in READS)
 
 
-def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
+def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = False) -> str | None:
     """Why a GLM-arm run may not run `ttp <cmd> [<action>]` with option words `flags` (and the call's positional
-    `words` from the command on, where known), else None: the denylist's ttp kinds only."""
+    `words` from the command on, where known), else None: the denylist's ttp kinds only. `ledger`: a device run
+    under Opus's plan, which records and closes its own machine changes (OWN_LEDGER), not as a user's order."""
     if cmd in OUT_TTP or cmd == "note" and note_route(flags):
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
@@ -576,6 +585,9 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
                 "`waiting` instead")
     if cmd == "remove" and not {"-h", "--help"} & set(flags):
         return "`ttp remove` deletes a project, outside the run's worktree and run folder: not for a run on the GLM arm"
+    if ledger and tuple(list(words)[:3]) in OWN_LEDGER and not any(   # `--user-msg` and its prefixes: a user's order
+            len(o) > 2 and "--user-msg".startswith(o) for o in (str(f).split("=", 1)[0] for f in flags)):
+        return None
     if cmd == "machines" and not {"-h", "--help"} & set(flags) and not read_only(list(words) or [cmd, action], flags):
         return ("a run on the GLM arm does not write the machine ledger (`ttp machines` writes): say in the "
                 "hand-off what it changed on a machine, and Opus records it")
@@ -1274,7 +1286,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     power cycles and flashes outside the approved routes; the hook adds protected paths, held Slurm nodes and
     replayed undos (pathguard, ruleguard). Everything else runs. `remote`: the command an ssh call runs on another
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
-    from . import credguard, hook, pathguard
+    from . import credguard, deviceplan, hook, pathguard
     e = os.environ if env is None else env
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
@@ -1335,7 +1347,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     for seg in hook._all_segments(plain) + hook._segments(plain, strip=False):
         words = _ttp_args(seg, project)
         if words and (why := cli_refusal(words[0], (words[1:2] or [""])[0], [w for w in seg if w.startswith("-")],
-                                         words)):
+                                         words, deviceplan.marked(run_dir))):
             return why
     for seg in segs:
         if not seg:
