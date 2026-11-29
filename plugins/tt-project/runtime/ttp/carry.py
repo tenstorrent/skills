@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import re
 import statistics
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,13 +98,20 @@ def pin_ref(task_id: int, rnd: int) -> str:
     return f"refs/ttp/review/t{task_id}/r{rnd}"
 
 
+def head_repo(p, task: dict) -> Path:
+    """The repository holding the task's branch (handofflint's resolver): the project root when it has it, else the
+    repository the task's runs worked in. A project root need not be a git repo."""
+    from . import handofflint
+    return handofflint._repo_of(p, task, task.get("branch") or "")
+
+
 def begin_review(p, task: dict, head: str, note: str | None = None) -> None:
     """Pin `head` for round n+1 at its ref and put `task` in `review` with no run yet: the dispatcher starts
     that run next. The ref keeps the reviewed commit whatever the branch does meanwhile."""
     from . import worktree
     old = state(p.db, task["id"])
     rnd = int(old["round"] or 0) + 1 if old else 1
-    worktree._git(p.root, "update-ref", pin_ref(task["id"], rnd), head)
+    worktree._git(head_repo(p, task), "update-ref", pin_ref(task["id"], rnd), head)
     advance(p.db, task, REVIEW, round=rnd, head=head, review_run=None, note=note)
 
 
@@ -118,28 +126,34 @@ def review_tree(p, task: dict, s: dict) -> str:
     from . import worktree
     path = p.worktrees / f"t{task['id']}-review"
     drop_tree(p, task)
-    worktree._git(p.root, "worktree", "add", "--detach", str(path), pin_ref(task["id"], int(s["round"])))
+    worktree._git(head_repo(p, task), "worktree", "add", "--detach", str(path), pin_ref(task["id"], int(s["round"])))
     return str(path)
 
 
 def drop_tree(p, task: dict) -> None:
     from . import worktree
     if (path := p.worktrees / f"t{task['id']}-review").exists():
-        worktree.remove_path(p.root, path, force=True)
+        worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True)
 
 
-def inline_review(daemon, task: dict, summary: str) -> bool:
+def inline_review(daemon, task: dict, summary: str) -> bool | None:
     """Put `task` in `review` for a review run of its own, in place of a `Review #N` task: its prompt, from the builder
     every review uses (daemon._auto_review), is kept in the carry state and its head pinned. False when there is nothing
-    to review (the old flow's no-review cases)."""
-    got = daemon._auto_review(task, summary, spec_only=True)
-    if not isinstance(got, dict):
-        return False
-    earlier = re.findall(r"^" + re.escape(UPDATE) + r".*?(?=^## |\Z)", task.get("spec") or "", re.M | re.S)
-    if earlier:   # a re-review: the reviewer checks each earlier finding
-        got["spec"] += "\n\nEarlier findings of this change; check that each is fixed:\n" + "\n".join(x.strip() for x in earlier)
-    begin_review(daemon.p, task, got["head"], note=json.dumps({k: got[k] for k in ("title", "spec", "tier", "labels")}))
-    return True
+    to review (the old flow's no-review cases). An error never drops the hand-off: it is logged once and the task
+    goes to the standard review flow (phase plain); None is returned for the caller to queue that review."""
+    try:
+        got = daemon._auto_review(task, summary, spec_only=True)
+        if not isinstance(got, dict):
+            return False
+        earlier = re.findall(r"^" + re.escape(UPDATE) + r".*?(?=^## |\Z)", task.get("spec") or "", re.M | re.S)
+        if earlier:   # a re-review: the reviewer checks each earlier finding
+            got["spec"] += "\n\nEarlier findings of this change; check that each is fixed:\n" + "\n".join(x.strip() for x in earlier)
+        begin_review(daemon.p, task, got["head"], note=json.dumps({k: got[k] for k in ("title", "spec", "tier", "labels")}))
+        return True
+    except Exception as e:
+        daemon._log_step_error(f"carry inline review of #{task['id']} (its Review task is queued instead)", e)
+        advance(daemon.p.db, task, PLAIN)   # enabled() is off in this phase: _auto_review now queues the ordinary review
+        return None
 
 
 def review_view(task: dict, s: dict) -> dict:
@@ -163,13 +177,17 @@ def check_approval(daemon, task: dict, session: str, entries, cfg: dict) -> dict
     """pushq.check_approval for the push list of carry `task`'s inline review (run in `session`), once the review
     is independent: its session is none of the author's runs' and the branch is still at the pinned head (the
     reviewer committed nothing, nobody else did). {"invalid": why} otherwise: the review runs again."""
-    from . import pushq
+    from . import pushq, worktree
     s = state(daemon.p.db, task["id"])
     if not s or s["phase"] != REVIEW:
         return {"invalid": "its task is no longer in review"}
     if not session or session in {session_of(a) for a in _authors(daemon.p.db, task["id"])}:
         return {"invalid": "its review ran in the author's own session (or has none), not an independent one"}
-    if (now := daemon._branch_head(task)) != s["head"]:
+    try:
+        now = worktree._git(head_repo(daemon.p, task), "rev-parse", "--verify", "-q", f"refs/heads/{task['branch']}^{{commit}}", check=False)
+    except (OSError, subprocess.SubprocessError):
+        now = ""
+    if now != s["head"]:
         return {"invalid": f"the branch is at {str(now)[:12] or 'no commit'}, not the reviewed {str(s['head'])[:12]}: "
                            "it moved during the review"}
     # What the review's spec says it reviewed ("branch at head", as a Review task's does) is what pushq may approve.

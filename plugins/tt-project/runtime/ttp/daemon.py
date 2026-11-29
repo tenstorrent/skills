@@ -9012,12 +9012,13 @@ class Daemon:
         changed = reviewable and not split and not requeued and not carry_run and self._code_change(task)
         inline = changed and carry.enabled(self.cfg, task, db, self.p)
         with gitmemo.bounded(gitmemo.FINISH_REVIEW_GIT_S):
-            if inline and carry.inline_review(self, dict(task, **upd), summary):
+            piped = carry.inline_review(self, dict(task, **upd), summary) if inline else False
+            if piped:
                 db.update_task(task["id"], status="queued", not_before=None)
                 text += "\nIts review runs next as a run of this task (carry), not as a Review task."
                 review = None
             else:
-                review = self._auto_review(dict(task, **upd), summary) if changed and not inline else None
+                review = self._auto_review(dict(task, **upd), summary) if changed and (not inline or piped is None) else None
         # A fix of a failed review that adds no commit to the head that review saw leaves its re-review
         # nothing new to check: the re-review is blocked, never run on the same head, and the coordinator
         # decides.

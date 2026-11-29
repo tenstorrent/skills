@@ -553,3 +553,46 @@ def test_a_real_changes_needed_verdict_is_a_failed_review(env, monkeypatch):
     s = _inline(env, monkeypatch)
     _verdict(env, s, _REVIEW_FAIL)
     assert len(s.p.db.q("SELECT id FROM events WHERE kind='task_changes_needed'")) == 1
+
+
+def test_inline_review_pins_and_reviews_in_the_repo_of_the_head_when_the_project_root_is_no_git_repo(env, tmp_path):
+    from ttp import carry
+    p = make(env)
+    p.set_config("review.inline", "all")
+    other = tmp_path / "other"
+    other.mkdir()
+    _git_out(other, "init", "-q")
+    _commit(other, "a.txt", "a\n")
+    tid = p.db.add_task("elsewhere", "urgent: s", kind="code", origin="user")
+    _git_out(other, "branch", f"ttp/t{tid}-elsewhere")
+    p.db.update_task(tid, branch=f"ttp/t{tid}-elsewhere")
+    run_dir = tmp_path / "run-elsewhere"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text(json.dumps({"cwd": str(other)}))
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "done", str(run_dir)))
+    head = _git_out(other, "rev-parse", "HEAD").strip()
+    shutil.move(str(p.root / ".git"), str(tmp_path / "root.git"))   # the project root is no repository, as in a project whose code lives elsewhere
+    got = {"head": head, "title": "t", "spec": "s", "tier": "standard", "labels": []}
+    d = types.SimpleNamespace(p=p, _auto_review=lambda t, s, spec_only=False: got)
+    task = p.db.task(tid)
+    assert carry.inline_review(d, task, "works") is True
+    s = carry.state(p.db, tid)
+    assert (s["phase"], s["head"]) == ("review", head)
+    assert _git_out(other, "rev-parse", carry.pin_ref(tid, 1)).strip() == head, "pinned where the head is"
+    path = pathlib.Path(carry.review_tree(p, task, s))
+    assert _git_out(path, "rev-parse", "HEAD").strip() == head
+    carry.drop_tree(p, task)
+    assert not path.exists() and p.db.task(tid)["status"] != "failed"
+
+
+def test_an_error_in_the_inline_review_step_keeps_the_hand_off_and_queues_the_ordinary_review(env, monkeypatch):
+    from ttp import carry
+    def boom(*a, **k):
+        raise RuntimeError("fatal: not a git repository")
+    monkeypatch.setattr(carry, "begin_review", boom)
+    p = make(env)
+    tid, _, done, reviews = _carry_finish(env, p)
+    assert done and [r["title"] for r in reviews] == [f"Review #{tid}: carried"], "the old review path"
+    assert carry.state(p.db, tid)["phase"] == carry.PLAIN and p.db.task(tid)["status"] == "done"
+    assert (p.logs / "daemon.log").read_text().count("carry inline review") == 1
