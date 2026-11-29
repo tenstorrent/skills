@@ -2153,7 +2153,8 @@ class _BatchGh:
                 return boundedchild.Result(1, "", "GraphQL: Could not resolve to a PullRequest")
             view = {"state": pr["state"], "isDraft": pr["isDraft"], "mergeable": pr["mergeable"],
                     "reviewDecision": pr["reviewDecision"] or "", "statusCheckRollup": pr["checks"],
-                    "comments": [{"author": {"login": c["author"]["login"]}, "body": c["body"]} for c in pr["comments"]],
+                    "comments": [{"author": {"login": c["author"]["login"]}, "body": c["body"], "url": c["url"]}
+                                 for c in pr["comments"]],
                     "reviews": [{k: v for k, v in r.items() if k != "comments"} for r in pr["reviews"]],
                     **{k: pr[k] for k in ("url", "title", "author", "headRefOid", "headRefName", "baseRefName", "body",
                                           "createdAt", "updatedAt", "reviewRequests")}}

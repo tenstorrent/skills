@@ -13183,6 +13183,102 @@ def test_pr_watch_counts_a_bots_reposted_finding_once_and_skips_empty_review_wra
     assert len(events("pr_findings")) == n and "bot_keys" in p.db.kv(prguard.FINDINGS_KEY)["acme/widgets#9"]
 
 
+def _pr_feedback_watch(env, monkeypatch):
+    """A watched PR with four people's comments and three empty review wrappers of the runs' own inline
+    replies; run() polls once and returns the pr_changed events' (text, data)."""
+    from ttp import watchers
+    from ttp.daemon import Daemon
+    p = make(env)
+    url = "https://github.com/acme/widgets/pull/9"
+    p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES('t','code','running',?,?)",
+           (url, time.time()))
+    dev = {"__typename": "User", "login": "dev"}
+    pr = {"url": url, "state": "OPEN", "isDraft": True, "title": "t",
+          "comments": [{"id": f"c{i}", "url": f"{url}#c{i}", "author": dev, "body": f"note {i}"} for i in range(4)],
+          "reviews": [{"id": f"w{i}", "author": dev, "state": "COMMENTED", "body": ""} for i in range(3)],
+          "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
+    wraps = [{"id": f"w{i}", "author": dev, "state": "COMMENTED", "body": "",
+              "comments": {"totalCount": 1, "nodes": [{"author": dev, "body": "Done. <!-- ttp -->"}]}}
+             for i in range(3)]
+    graph = {"data": {"repository": {"pullRequest": {"comments": {"nodes": []}, "reviews": {"nodes": wraps},
+                                                     "reviewThreads": {"nodes": []}}}}}
+    reads = {"api": graph}
+    monkeypatch.setattr(watchers, "_gh", lambda args, cwd: reads["api"] if args[0] == "api" else pr)
+    d = Daemon(p.base)
+
+    def run():
+        watchers.watch_prs(d)
+        return [(e["text"], json.loads(e["data"] or "null"))
+                for e in p.db.q("SELECT text,data FROM events WHERE kind='pr_changed' ORDER BY id")]
+    return p, pr, reads, run
+
+
+def test_pr_watch_count_flip_with_the_same_items_is_no_activity(env, monkeypatch):
+    """The wrappers read as people's reviews (their inline replies missing from the read) and back again:
+    the human count goes 4 -> 7 -> 4 with the same items, and nothing is new."""
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    assert run() == []
+    sig = lambda: p.db.kv("pr_signatures")[pr["url"]]
+    assert sig()["n_human"] == 4
+    good = reads["api"]
+    reads["api"] = {"data": {"repository": {"pullRequest": {"comments": {"nodes": []}, "reviews": {"nodes": []},
+                                                            "reviewThreads": {"nodes": []}}}}}
+    assert run() == [] and sig()["n_human"] == 7
+    reads["api"] = good
+    assert run() == [] and sig()["n_human"] == 4
+
+
+def test_pr_watch_a_new_comment_is_one_activity_event_with_its_fingerprint(env, monkeypatch):
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    run()
+    pr["comments"].append({"id": "c9", "url": pr["url"] + "#c9", "author": {"login": "dev"}, "body": "Why?"})
+    got = run()
+    assert len(got) == 1 and "new review/comment activity (1 human item new or edited)" in got[0][0]
+    assert list(got[0][1]["feedback"]) == [pr["url"] + "#c9"]
+    assert run() == got
+
+
+def test_pr_watch_an_edited_comment_is_one_activity_event(env, monkeypatch):
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    run()
+    before = p.db.kv("pr_signatures")[pr["url"]]["items"][pr["url"] + "#c1"]
+    pr["comments"][1]["body"] = "note 1, and one more thing"
+    got = run()
+    assert len(got) == 1 and "(1 human item new or edited)" in got[0][0]
+    assert got[0][1]["feedback"] == {pr["url"] + "#c1": p.db.kv("pr_signatures")[pr["url"]]["items"][pr["url"] + "#c1"]}
+    assert got[0][1]["feedback"][pr["url"] + "#c1"] != before
+
+
+def test_pr_watch_a_partial_read_raises_nothing_and_forgets_nothing(env, monkeypatch):
+    """A read missing two comments, or one whose inline comments failed, then the full read again: no
+    activity, and the record keeps every item."""
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    run()
+    full, good = dict(p.db.kv("pr_signatures")[pr["url"]]["items"]), reads["api"]
+    kept = pr["comments"][2:]
+    del pr["comments"][2:]
+    assert run() == [] and p.db.kv("pr_signatures")[pr["url"]]["items"] == full
+    pr["comments"] += kept
+    reads["api"] = None
+    assert run() == [] and p.db.kv("pr_signatures")[pr["url"]]["items"] == full
+    reads["api"] = good
+    assert run() == []
+
+
+def test_pr_watch_first_run_after_upgrade_seeds_items_without_activity(env, monkeypatch):
+    """A record kept before items were (another activity hash and count): the first read seeds the items
+    and raises nothing; a new comment after it does."""
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    run()
+    seen = p.db.kv("pr_signatures")
+    seen[pr["url"]].pop("items")
+    seen[pr["url"]].update(activity="0" * 12, n_human=7)
+    p.db.set_kv("pr_signatures", seen)
+    assert run() == [] and len(p.db.kv("pr_signatures")[pr["url"]]["items"]) == 7
+    pr["comments"].append({"id": "c9", "url": pr["url"] + "#c9", "author": {"login": "dev"}, "body": "Why?"})
+    assert len(run()) == 1
+
+
 def test_pr_watch_reads_inline_comments_only_for_open_prs(env, monkeypatch):
     """A closed or merged PR with an empty COMMENTED wrapper makes no GraphQL call and keeps its
     recorded activity; an open one still does."""

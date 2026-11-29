@@ -669,6 +669,32 @@ def people(pr: dict) -> list[dict]:
             if not _is_bot(c.get("author")) and not _own(c, pr)]
 
 
+def _item_key(c: dict, review: bool) -> str:
+    """A comment or review's stable key across reads: a review's id, a comment's url (the batched query
+    reads no comment id, gh pr view no review url); without either, its author, time and text."""
+    k = (c.get("id") or c.get("url")) if review else (c.get("url") or c.get("id"))
+    return str(k or hashlib.sha1(json.dumps([(c.get("author") or {}).get("login"), c.get("createdAt")
+                                             or c.get("submittedAt"), c.get("body"), c.get("state")]).encode()).hexdigest()[:12])
+
+
+def _item_fp(c: dict) -> str:
+    return hashlib.sha1(f"{c.get('body') or ''}\0{c.get('state') or ''}".encode()).hexdigest()[:12]
+
+
+def new_feedback(pr: dict, known: dict | None, unsure=frozenset()) -> tuple[list, dict]:
+    """(keys of people's comments and reviews (people) that are new or edited since `known`, the items to
+    keep). Every comment and review is kept by key with a fingerprint of its text and state, people's or
+    not, so an item read as a person's only now (a wrapper whose inline comments went unread) is no news,
+    nor is a count that moved with the same items. A read that misses items forgets none. `known` None
+    (the first read, or a record kept before items were) only seeds. `unsure` keys are neither news nor kept."""
+    revs = {id(r) for r in pr.get("reviews") or []}
+    items = {_item_key(c, id(c) in revs): _item_fp(c) for c in (pr.get("comments") or []) + (pr.get("reviews") or [])}
+    items = {k: v for k, v in items.items() if k not in unsure}
+    fresh = [] if known is None else sorted({k for k in (_item_key(c, id(c) in revs) for c in people(pr))
+                                             if k in items and known.get(k) != items[k]})
+    return fresh, {**(known or {}), **items}
+
+
 def pr_signature(pr: dict) -> dict:
     checks = pr.get("statusCheckRollup") or []
     states = sorted({(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in checks})
@@ -908,30 +934,34 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
             continue
         if old and sig["mergeable"] == "UNKNOWN" and old.get("mergeable") not in (None, "UNKNOWN"):
             sig = {**sig, "mergeable": old["mergeable"]}   # GitHub is recomputing: keep the last known value
-        if old and wrappers and data is None:
-            # The inline comments could not be read: keep the last known activity, so a failed read and
-            # the next good one raise no pr_changed. A first sighting counts the unknown wrappers.
-            sig = {**sig, "activity": old.get("activity"), "n_human": old.get("n_human")}
+        # The inline comments could not be read: empty COMMENTED reviews stay undecided until a good read.
+        unsure = {_item_key(r, True) for r in pr.get("reviews") or []
+                  if str(r.get("state") or "").upper() == "COMMENTED" and not str(r.get("body") or "").strip()} \
+            if wrappers and data is None else set()
+        fresh, sig["items"] = new_feedback(pr, (old or {}).get("items"), unsure)
         if sig == old:
             continue
         seen[t["pr_url"]] = sig
-        if old is not None and {k for k, v in sig.items() if old.get(k) != v} == {"mergeable"} \
-                and "UNKNOWN" in (old.get("mergeable"), sig["mergeable"]):
-            continue   # only mergeable moved to or from UNKNOWN: not news
+        moved = {k for k, v in sig.items() if k not in ("activity", "n_human", "items") and (old or {}).get(k) != v}
+        if old is not None and not fresh and (not moved or moved == {"mergeable"}
+                                              and "UNKNOWN" in (old.get("mergeable"), sig["mergeable"])):
+            continue   # only the items' record, or mergeable to or from UNKNOWN, moved: not news
         changed += 1
         if old is None:
             continue   # first sighting records a baseline; nothing new has happened yet
-        if sig["state"] == "OPEN" and {k for k, v in sig.items() if old.get(k) != v} <= {"checks", "failing"}:
+        if sig["state"] == "OPEN" and not fresh and moved <= {"checks", "failing"}:
             continue   # only CI moved on an open PR: _check_findings reports each outcome once
-        what =[f"{k}: {old.get(k)} → {v}" for k, v in sig.items() if old.get(k) != v and k != "activity"]
-        if sig["activity"] != old.get("activity"):
-            what.append(f"new review/comment activity ({sig['n_human']} human items)")
+        what = [f"{k}: {old.get(k)} → {sig[k]}" for k in sig if k in moved]
+        if fresh:
+            what.append(f"new review/comment activity ({len(fresh)} human item{'s' * (len(fresh) > 1)} "
+                        "new or edited)")
         sev = "high" if sig["state"] == "MERGED" or sig["decision"] == "CHANGES_REQUESTED" else "normal"
         text = f"PR for task #{t['id']} ({pr.get('url')}): " + "; ".join(what)
         # An active 'pr' mute covering it: recorded and counted there, but it does not wake the coordinator.
         status = "muted" if scr.count_muted(db, "pr", text, sev) else "queued"
-        db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
-             (time.time(), "pr", "pr_changed", sev, text, status, t["id"]))
+        db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
+             (time.time(), "pr", "pr_changed", sev, text,
+              json.dumps({"feedback": {k: sig["items"][k] for k in fresh}}) if fresh else None, status, t["id"]))
     if prbabysit.settings(getattr(daemon, "cfg", None))["enabled"]:   # the sweep's run-level checks
         prbabysit.route_check(daemon)
         prbabysit.overlap_check(daemon, _gh)
