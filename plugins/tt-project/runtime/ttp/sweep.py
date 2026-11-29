@@ -85,12 +85,26 @@ RELAYED_KEY = "blocker_sweep_user_relayed"  # kv: when the user's words last cam
 SIGNAL_KEY = "blocker_sweep_signals"   # kv: [{"ts", "why", "rearm"}]: signal() requests not yet swept
 PAUSE_PROBES_KEY = "pause_probes"       # kv: {resource: {"probe", "rc", "at"}}: each end_when's last verdict (pauseends)
 OUTCOMES = ("unblocked", "rerouted", "retired", "closed", "still_blocked", "human_indispensable")
+HOUR_S = 3600
+DAY_S = 86400
 EVERY_H = 6.0
 MIN_GAP_H = 1.0
 REVIEW_BACKLOG_H = 6.0
 REVIEW_LONG_H = 6.0     # the daily review lists every item stuck longer than this
 LOOP = "loop: resolve, do not re-addend"
 REASON_CHARS = 200
+LINE_CHARS = 160         # a reason, probe or title quoted inside one sweep line
+NOTE_CHARS = 120         # a last-check probe, condition or why
+WHY_CHARS = 300          # a recorded outcome's until/why, and the signals text a sweep starts with
+PROBE_CHARS = 500        # a recorded outcome's probe
+WAS_CHARS = 80           # a value an edit note quotes as it was
+LABEL_CHARS = 70         # an item's label in a sweep line
+REVIEW_LABEL_CHARS = 60  # an item's label in the daily review
+AGE_ROOM = 32            # room for age counters changing before the digest is built
+UPDATE_GAP_S = 60        # an update this soon after the item's start is not shown apart
+STUCK_PAIR = 2           # the last stuck hand-offs loop() compares
+PROMPT_CHARS_MIN, PROMPT_CHARS, PROMPT_CHARS_MAX = 2048, 12000, 16000   # one sweep section's size bounds
+PROBE_LINES_H, PROBE_LINES_N = 24.0, 8   # the probe-stall dispositions the digest lists
 # An `until` that only restates the hold names no condition anyone could re-check.
 SELF_REF = re.compile(r"\b(retain|keep|keeps|remain|remains|stay|stays|leave|still)\s+(it\s+|status\s+)?"
                       r"(blocked|in review|waiting|paused|held)\b|\baddend(um|a)?\b|\bno change\b|\bas before\b|"
@@ -119,14 +133,14 @@ def _cfg(cfg: dict, key: str, default: float) -> float:
 
 
 def _dur(s: float | None) -> str:
-    return "unknown" if s is None else f"{max(0.0, s) / 3600:.1f}h"
+    return "unknown" if s is None else f"{max(0.0, s) / HOUR_S:.1f}h"
 
 
 def _updated(i: dict, now: float) -> str:
     """', last update 2.0h ago' for a stuck task updated (a reason, hold or addendum) after it got stuck:
     the item's age stays its episode's; '' when there is no later update."""
     upd, since = i.get("updated"), i.get("since")
-    if not isinstance(upd, (int, float)) or (isinstance(since, (int, float)) and upd - since < 60):
+    if not isinstance(upd, (int, float)) or (isinstance(since, (int, float)) and upd - since < UPDATE_GAP_S):
         return ""
     return f", last update {_dur(now - upd)} ago"
 
@@ -143,17 +157,17 @@ def signal(db: DB, why: str, rearm: bool = False) -> None:
     is such a hold."""
     sigs = db.kv(SIGNAL_KEY, []) or []
     sigs = [s for s in sigs if isinstance(s, dict)][-19:]
-    db.set_kv(SIGNAL_KEY, sigs + [{"ts": time.time(), "why": _clip(why, 200), "rearm": bool(rearm)}])
+    db.set_kv(SIGNAL_KEY, sigs + [{"ts": time.time(), "why": _clip(why, REASON_CHARS), "rearm": bool(rearm)}])
 
 
 def user_words_relayed(db: DB, now: float | None = None) -> None:
     """The user's verbatim words came relayed in another project's note: like a user message, it ends
     every pause cover recorded before it, so the sweep re-judges those items. It lifts nothing itself."""
     now = time.time() if now is None else now
-    db.set_kv(RELAYED_KEY, max(now, _num(db.kv(RELAYED_KEY, 0))))
+    db.set_kv(RELAYED_KEY, max(now, _as_float(db.kv(RELAYED_KEY, 0))))
 
 
-def _num(v: Any) -> float:
+def _as_float(v: Any) -> float:
     try:
         return float(v or 0)
     except (TypeError, ValueError):
@@ -183,7 +197,7 @@ def _pause_fp(row: dict) -> str:
     return hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _user_paused(rows: dict[str, dict]) -> dict[str, dict]:
+def _user_paused_rows(rows: dict[str, dict]) -> dict[str, dict]:
     return {k: v for k, v in rows.items() if isinstance(v, dict) and v.get("by") == "user"}
 
 
@@ -200,23 +214,23 @@ def pause_covers(db: DB, paused: dict[str, dict] | None = None) -> dict[str, flo
     """User-paused resources a recorded `human_indispensable` still covers: name -> when that outcome
     was recorded. Each holds while its pause row is unchanged and no user message came since, nor the
     user's words relayed in another project's note (user_words_relayed)."""
-    paused = _user_paused(db.paused_resources()) if paused is None else paused
+    paused = _user_paused_rows(db.paused_resources()) if paused is None else paused
     outs = [o for o in outcomes(db).values() if o.get("outcome") == "human_indispensable"
             and isinstance(o.get("pause"), dict) and o["pause"]] if paused else []
     if not outs:
         return {}
-    said = max(_num((db.one("SELECT MAX(ts) ts FROM messages WHERE direction='in' AND kind='user'") or {}).get("ts")),
-               _num(db.kv(RELAYED_KEY, 0)))
+    said = max(_as_float((db.one("SELECT MAX(ts) ts FROM messages WHERE direction='in' AND kind='user'") or {}).get("ts")),
+               _as_float(db.kv(RELAYED_KEY, 0)))
     out: dict[str, float] = {}
     for o in outs:
-        ts = _num(o.get("ts"))
+        ts = _as_float(o.get("ts"))
         for name, fp in o["pause"].items():
             if ts >= said and name in paused and fp == _pause_fp(paused[name]):
                 out[name] = min(out.get(name, ts), ts)
     return out
 
 
-def _last_stuck_events(db: DB, tid: int, n: int = 2) -> list[dict]:
+def _last_stuck_events(db: DB, tid: int, n: int = STUCK_PAIR) -> list[dict]:
     return db.q(f"SELECT ts, kind, text, data FROM events WHERE task=? AND kind IN ({','.join('?' * len(STUCK_EVENTS))}) "
                 f"ORDER BY ts DESC, id DESC LIMIT ?", (tid, *STUCK_EVENTS, n))
 
@@ -230,7 +244,7 @@ def _spec_sha(t: dict) -> str:
     return hashlib.sha256(failover.strip_notes(t["spec"] or "").encode()).hexdigest()[:16]
 
 
-def _moved_at(db: DB, tid: int) -> float:
+def _status_moved_at(db: DB, tid: int) -> float:
     """When the task last moved on (a requeue, a hand-off out of stuck, or a run started): 0 if never."""
     ev = db.one(f"SELECT MAX(ts) ts FROM events WHERE task=? AND kind IN ({','.join('?' * len(unblock.MOVED))})",
                 (tid, *sorted(unblock.MOVED)))
@@ -242,7 +256,7 @@ def _seen_since(db: DB, t: dict, seen: dict) -> float | None:
     """When the sweep first saw task `t` in its status (remember()), unless it moved on since: None if never."""
     prev = seen.get(f"task:{t['id']}") or {}
     start = prev.get("since") if prev.get("status") == t["status"] else None
-    return float(start) if isinstance(start, (int, float)) and start >= _moved_at(db, t["id"]) else None
+    return float(start) if isinstance(start, (int, float)) and start >= _status_moved_at(db, t["id"]) else None
 
 
 def entered(db: DB, t: dict, now: float, seen: dict | None = None) -> float | None:
@@ -271,60 +285,61 @@ def planned_deferrals(db: DB, now: float | None = None) -> int:
     return sum(1 for t in db.q("SELECT * FROM tasks WHERE status='queued'") if float(deferral(t).get("after") or 0) > now)
 
 
-def items(db: DB, now: float | None = None, where=None) -> list[dict]:
-    """Everything stuck now: {key, kind, task (or None), resource (or None), title, age_s (None when
-    unknown), since, reason, status, spec_sha, ends}. Kinds: blocked, setting-held, waiting (not a self-wait),
-    review, deferred, paused, user-pause (a task whose only hold is a user-pause probe), promise, outage (an open
-    outage task, outagetask.py: its age from the outage's start, its due time; no outcome needed until due). `ends` is "user"
-    or "time" for a hold no turn can lift (a user pause or user-set resource pause, a time-only deferral), else None. A task's age comes from its open stuck episode (unblock._task_episodes);
-    without that history (a block the coordinator set) from when its status turned stuck (entered()), never
-    from its last update (`updated`, shown apart), so a later update (an addendum) never resets it.
-    Times in reasons are in the home zone of `where` (a Project, its settings or a zone name; None is UTC)."""
-    now = time.time() if now is None else now
-    out: list[dict] = []
-    since_review = db.review_since()
-    seen = (db.kv(STATE_KEY, {}) or {}).get("seen") or {}
-    cfg = userpause.settings(where)
-    paused = db.paused_resources()
-    covers = pause_covers(db, _user_paused(paused))
-    for t in db.q("SELECT * FROM tasks WHERE status IN ('blocked','waiting','review','queued') ORDER BY id"):
-        kind, start, reason, ends = t["status"], None, _reason(t), None
-        if kind == "queued":
-            d = deferral(t)
-            if not d or (not d.get("when") and float(t["not_before"] or 0) <= now):
-                continue
-            if float(d.get("after") or 0) > now:   # a planned deferral, not stuck yet (planned_deferrals())
-                continue
-            kind, start = "deferred", d.get("after") or d.get("since")
-            reason = _clip(d.get("why") or d.get("when") or "") or (
-                f"starts after {timefmt.long(float(t['not_before']), where)}"
-                if t["not_before"] else "")
-            if userpause.time_only(t, now):
-                ends = "time"
-        else:
-            last = _last_stuck_events(db, t["id"], 1)
-            if kind == "waiting" and last and last[0]["kind"] == "task_waiting" and unblock.is_self_wait(last[0]["data"]):
-                continue
-            start = since_review.get(t["id"]) if kind == "review" else entered(db, t, now, seen)
-            if kind == "waiting" and last:
-                reason = _clip(unblock.wait_reason(last[0])) or reason
-            if kind == "blocked" and settinghold.held_key(t):
-                kind = "setting-held"
-        cover = None
-        if kind != "review" and (pause := userpause.probe_of(t, cfg)):
-            kind, ends, reason = "user-pause", "user", f"held by user pause until `{_clip(pause, 160)}` passes"
-        elif kind != "review" and not ends and (names := sorted(_task_resources(t) & covers.keys())):
-            # The user said only they can lift this pause: no turn re-judges what dispatch holds on it.
-            ends, cover = "user", min(covers[n] for n in names)
-            reason = _clip(f"held by user pause on {', '.join(names)}" + (f"; {reason}" if reason else ""))
-        if not isinstance(start, (int, float)):
-            start = _seen_since(db, t, seen)
-        out.append({"key": f"task:{t['id']}", "kind": kind, "task": t["id"], "resource": None,
-                    "title": t["title"], "age_s": None if start is None else max(0.0, now - float(start)),
-                    "since": start, "updated": t["updated"], "reason": reason, "status": t["status"], "spec_sha": _spec_sha(t),
-                    "ends": ends, **({"cover": cover} if cover is not None else {})})
+def _deferred_hold(t: dict, now: float, where) -> tuple[str, Any, str, str | None] | None:
+    """(kind, start, reason, ends) of queued task `t` when a deferral that is no planned one holds it."""
+    d = deferral(t)
+    if not d or (not d.get("when") and float(t["not_before"] or 0) <= now):
+        return None
+    if float(d.get("after") or 0) > now:   # a planned deferral, not stuck yet (planned_deferrals())
+        return None
+    reason = _clip(d.get("why") or d.get("when") or "") or (
+        f"starts after {timefmt.long(float(t['not_before']), where)}"
+        if t["not_before"] else "")
+    return "deferred", d.get("after") or d.get("since"), reason, "time" if userpause.time_only(t, now) else None
+
+
+def _stuck_hold(db: DB, t: dict, now: float, since_review: dict, seen: dict) -> tuple[str, Any, str, None] | None:
+    """(kind, start, reason, ends) of a blocked, waiting or review task `t`; None for a waiting task
+    that only waits on itself."""
+    kind, reason = t["status"], _reason(t)
+    last = _last_stuck_events(db, t["id"], 1)
+    if kind == "waiting" and last and last[0]["kind"] == "task_waiting" and unblock.is_self_wait(last[0]["data"]):
+        return None
+    start = since_review.get(t["id"]) if kind == "review" else entered(db, t, now, seen)
+    if kind == "waiting" and last:
+        reason = _clip(unblock.wait_reason(last[0])) or reason
+    if kind == "blocked" and settinghold.held_key(t):
+        kind = "setting-held"
+    return kind, start, reason, None
+
+
+def _task_item(db: DB, t: dict, now: float, where, seen: dict, since_review: dict, cfg: dict,
+               covers: dict[str, float]) -> dict | None:
+    """The stuck-item row of task `t`, or None when nothing holds it (see items())."""
+    hold = _deferred_hold(t, now, where) if t["status"] == "queued" else _stuck_hold(db, t, now, since_review, seen)
+    if hold is None:
+        return None
+    kind, start, reason, ends = hold
+    cover = None
+    if kind != "review" and (pause := userpause.probe_of(t, cfg)):
+        kind, ends, reason = "user-pause", "user", f"held by user pause until `{_clip(pause, LINE_CHARS)}` passes"
+    elif kind != "review" and not ends and (names := sorted(_task_resources(t) & covers.keys())):
+        # The user said only they can lift this pause: no turn re-judges what dispatch holds on it.
+        ends, cover = "user", min(covers[n] for n in names)
+        reason = _clip(f"held by user pause on {', '.join(names)}" + (f"; {reason}" if reason else ""))
+    if not isinstance(start, (int, float)):
+        start = _seen_since(db, t, seen)
+    return {"key": f"task:{t['id']}", "kind": kind, "task": t["id"], "resource": None,
+            "title": t["title"], "age_s": None if start is None else max(0.0, now - float(start)),
+            "since": start, "updated": t["updated"], "reason": reason, "status": t["status"], "spec_sha": _spec_sha(t),
+            "ends": ends, **({"cover": cover} if cover is not None else {})}
+
+
+def _paused_items(paused: dict[str, dict], now: float) -> list[dict]:
+    """One row per paused resource, except the user's pause of a retired machine."""
     from . import machines
     known = machines.load() if paused else {}
+    out = []
     for name, v in sorted(paused.items()):
         if machines.decommissioned_user_pause(name, v, known):
             continue   # the user's pause of a retired machine: it stays as set and is no stuck work
@@ -335,6 +350,12 @@ def items(db: DB, now: float | None = None, where=None) -> list[dict]:
                     "status": "paused", "spec_sha": "",
                     # A pause the user set is lifted on their word only; no turn needs to re-check it.
                     "ends": "user" if v.get("by") == "user" else None})
+    return out
+
+
+def _promise_items(db: DB, now: float, where) -> list[dict]:
+    """One row per open chat promise: listed while not due, an item like any other once overdue."""
+    out = []
     for o in obligations.open_promises(db):
         pr, late = o["promise"], now >= o["promise"]["due"]
         out.append({"key": f"promise:{o['id']}", "kind": "promise", "task": None, "resource": None,
@@ -345,7 +366,12 @@ def items(db: DB, now: float | None = None, where=None) -> list[dict]:
                               + (f", owner #{', #'.join(map(str, pr['tasks']))}" if pr["tasks"] else ""),
                     # Not due yet: listed, no outcome needed; overdue: an item like any other.
                     "ends": None if late else "due"})
-    # An open mitigation (mitigate.py) shows with its due time: not due yet, listed; overdue, an item.
+    return out
+
+
+def _add_mitigations(db: DB, out: list[dict], now: float, where) -> None:
+    """Add each open mitigation (mitigate.py) with its due time: not due yet, listed; overdue, an item.
+    A task already in `out` keeps its row and gains the due text."""
     keyed = {i["key"]: i for i in out}
     for t, rec in mitigate.open_ones(db):
         late, due = now >= float(rec.get("due") or 0), mitigate.due_text(rec, now, where)
@@ -356,6 +382,11 @@ def items(db: DB, now: float | None = None, where=None) -> list[dict]:
                     "title": t["title"], "age_s": max(0.0, now - float(rec.get("filed") or t["created"])),
                     "since": rec.get("filed") or t["created"], "status": t["status"], "spec_sha": _spec_sha(t),
                     "reason": _clip(f"{t['status']}, {due}, for {rec.get('resource')}"), "ends": None if late else "due"})
+
+
+def _add_machine_condition_tasks(db: DB, out: list[dict], now: float, where) -> None:
+    """Add each open machine-condition task (outagetask.py), its age from the condition's start; a task
+    already in `out` is one item, shown as the machine condition."""
     listed = {i["key"]: i for i in out}
     for t in outagetask.open_tasks(db):
         o, key = t["outage"], f"task:{t['id']}"
@@ -370,10 +401,34 @@ def items(db: DB, now: float | None = None, where=None) -> list[dict]:
                 # Not due yet: listed, no outcome needed; overdue (or stuck): an item like any other.
                 "ends": "due" if not late and key not in listed else None}
         if key in listed:
-            listed[key].update(item)   # a stuck outage task is one item, shown as the outage
+            listed[key].update(item)
         else:
             out.append(item)
-    _watch(db, out, paused, now)
+
+
+def items(db: DB, now: float | None = None, where=None) -> list[dict]:
+    """Everything stuck now: {key, kind, task (or None), resource (or None), title, age_s (None when
+    unknown), since, reason, status, spec_sha, ends}. Kinds: blocked, setting-held, waiting (not a self-wait),
+    review, deferred, paused, user-pause (a task whose only hold is a user-pause probe), promise, and the
+    machine-condition kind (an open task of outagetask.py: its age from the condition's start, its due time;
+    no outcome needed until due). `ends` is "user" or "time" for a hold no turn can lift (a user pause or
+    user-set resource pause, a time-only deferral), else None. A task's age comes from its open stuck episode
+    (unblock._task_episodes); without that history (a block the coordinator set) from when its status turned
+    stuck (entered()), never from its last update (`updated`, shown apart), so a later update (an addendum)
+    never resets it.
+    Times in reasons are in the home zone of `where` (a Project, its settings or a zone name; None is UTC)."""
+    now = time.time() if now is None else now
+    since_review = db.review_since()
+    seen = (db.kv(STATE_KEY, {}) or {}).get("seen") or {}
+    cfg = userpause.settings(where)
+    paused = db.paused_resources()
+    covers = pause_covers(db, _user_paused_rows(paused))
+    rows = db.q("SELECT * FROM tasks WHERE status IN ('blocked','waiting','review','queued') ORDER BY id")
+    out = [row for t in rows if (row := _task_item(db, t, now, where, seen, since_review, cfg, covers))]
+    out += _paused_items(paused, now) + _promise_items(db, now, where)
+    _add_mitigations(db, out, now, where)
+    _add_machine_condition_tasks(db, out, now, where)
+    _attach_watches(db, out, paused, now)
     _ask_holds(db, out, paused, cfg, now)
     return out
 
@@ -414,20 +469,20 @@ def _ask_holds(db: DB, live: list[dict], paused: dict[str, dict], cfg: dict, now
     if not asks:
         return
     outs, h = outcomes(db), askrethink.hours(cfg)
-    said = max(_num((db.one("SELECT MAX(ts) ts FROM messages WHERE direction='in' AND kind='user'") or {}).get("ts")),
-               _num(db.kv(RELAYED_KEY, 0)))
+    said = max(_as_float((db.one("SELECT MAX(ts) ts FROM messages WHERE direction='in' AND kind='user'") or {}).get("ts")),
+               _as_float(db.kv(RELAYED_KEY, 0)))
     for i in cand:
         ids, row = _named_asks(db, i["key"], outs.get(i["key"]), paused)
         if len(ids) != 1 or (aid := next(iter(ids))) not in asks:
             continue
         a = asks[aid]
         rethinks = h > 0 and (a["ref"] or "").removeprefix("blocking:") in askrethink.REASONS
-        i["ask"] = {"id": aid, "said": said, "rethink": float(a["ts"]) + h * 3600 if rethinks else None,
+        i["ask"] = {"id": aid, "said": said, "rethink": float(a["ts"]) + h * HOUR_S if rethinks else None,
                     "pause": _pause_fp(row) if row else None}
         i["ask"]["held"] = ask_held(outs.get(i["key"]), i, now)
 
 
-def _watch(db: DB, live: list[dict], paused: dict[str, dict], now: float) -> None:
+def _attach_watches(db: DB, live: list[dict], paused: dict[str, dict], now: float) -> None:
     """Give each hold a model-free probe watches its `watch` ({probe, rc, until, failing}), `fp` and
     `touched` (the last inbound message naming it within RECHECK_H): see the module doc."""
     from . import ends, machine_ledger, startgate
@@ -449,12 +504,12 @@ def _watch(db: DB, live: list[dict], paused: dict[str, dict], now: float) -> Non
             continue
         rc = v.get("rc") if said == probe else None
         i["watch"] = {"probe": probe, "rc": rc, "until": until,
-                      "failing": rc in ends.NOT_YET_RCS and now - _num(v.get("at")) <= PROBE_FRESH_S
-                      and (not until or _num(until) > now)}
+                      "failing": rc in ends.NOT_YET_RCS and now - _as_float(v.get("at")) <= PROBE_FRESH_S
+                      and (not until or _as_float(until) > now)}
         held.append((i, sorted(names), deps))
     if not held:
         return
-    msgs = db.q("SELECT ts, text FROM messages WHERE direction='in' AND ts>?", (now - RECHECK_H * 3600,))
+    msgs = db.q("SELECT ts, text FROM messages WHERE direction='in' AND ts>?", (now - RECHECK_H * HOUR_S,))
     try:
         ledger = machine_ledger.changes()
     except Exception:   # an unreadable ledger proves nothing unchanged
@@ -473,7 +528,7 @@ def _watch(db: DB, live: list[dict], paused: dict[str, dict], now: float) -> Non
             w["failing"] = False
 
 
-def _seen(state: dict, live: list[dict]) -> dict:
+def _seen_map(state: dict, live: list[dict]) -> dict:
     """The `seen` map for these live items: an entry kept while the item stays in the same status and
     items() still ages it from that entry (a requeue or run since makes items() reject it: replaced)."""
     old = state.get("seen") or {}
@@ -488,7 +543,7 @@ def _seen(state: dict, live: list[dict]) -> dict:
 def remember(db: DB, live: list[dict]) -> None:
     """Keep when each stuck item was first seen in its status (the age source for holds without history)."""
     state = db.kv(STATE_KEY, {}) or {}
-    seen = _seen(state, live)
+    seen = _seen_map(state, live)
     if seen != (state.get("seen") or {}):
         db.set_kv(STATE_KEY, {**state, "seen": seen})
 
@@ -498,8 +553,8 @@ def loop(db: DB, item: dict, prev: dict | None) -> str | None:
     twice in a row, or its spec changed since the last sweep while it stayed in the same stuck state."""
     if item["task"] is None or item["kind"] == "deferred" or item.get("ends") or (item.get("ask") or {}).get("held"):
         return None
-    last = _last_stuck_events(db, item["task"], 2)
-    if len(last) == 2 and last[0]["kind"] == last[1]["kind"]:
+    last = _last_stuck_events(db, item["task"], STUCK_PAIR)
+    if len(last) == STUCK_PAIR and last[0]["kind"] == last[1]["kind"]:
         a, b = unblock.wait_reason(last[0]), unblock.wait_reason(last[1])
         if a and a == b:
             return f"{LOOP} (handed off {unblock.STUCK[last[0]['kind']]} twice with the same reason)"
@@ -541,7 +596,7 @@ def review_diagnosis(db: DB, tid: int, now: float, hold_of: Callable[[dict], str
         return f"review #{r['id']} queued {_dur(now - float(r['created'] or now))}{started}, not dispatched: {why}"
     if r["status"] == "running":
         return f"review #{r['id']} running{started}"
-    summary = _clip(load_result(r["result"]).get("summary") or r["blocked_reason"] or "", 160)
+    summary = _clip(load_result(r["result"]).get("summary") or r["blocked_reason"] or "", LINE_CHARS)
     if r["status"] == "failed" and (sup := reviewsup.record_of(r)):
         return f"review #{r['id']} failed{started}, superseded {reviewsup.words(sup)}: its findings are covered"
     if r["status"] in ("failed", "cancelled", "blocked", "waiting"):
@@ -552,7 +607,7 @@ def review_diagnosis(db: DB, tid: int, now: float, hold_of: Callable[[dict], str
 
 def _clock(state: dict) -> float:
     """When the sweep last counted: its last turn, or a later model-free skip's receipt (sweepskip)."""
-    return max(_num(state.get("last")), _num(state.get("receipt")))
+    return max(_as_float(state.get("last")), _as_float(state.get("receipt")))
 
 
 def _signals(db: DB, state: dict, live: list[dict], now: float, rearm_only: bool = False) -> list[str]:
@@ -591,14 +646,14 @@ def _signals(db: DB, state: dict, live: list[dict], now: float, rearm_only: bool
             continue
         if watched(o, i, now) or ask_held(o, i, now):   # unchanged, as the turn judged it: no news
             continue
-        if _recheck_due(o, i, now) and last < _num(o.get("ts")) + RECHECK_H * 3600 <= now:
+        if _recheck_due(o, i, now) and last < _as_float(o.get("ts")) + RECHECK_H * HOUR_S <= now:
             out.append(f"daily re-check due: {i['key']}")
         elif o.get("next") and last < float(o["next"]) <= now:
             out.append(f"next check due: {i['key']}")
     return out
 
 
-def _quiet(db: DB, cfg: dict, state: dict, live: list[dict], now: float) -> bool:
+def _all_held(db: DB, cfg: dict, state: dict, live: list[dict], now: float) -> bool:
     """Every item is a watched or ask-held hold carried unchanged or a hold no turn can lift, at
     least one of the former: a sweep turn would only re-read them, so none starts, not even on a signal."""
     if holdloops.flagged(db) or all(i.get("ends") for i in live):
@@ -613,7 +668,7 @@ def due(db: DB, cfg: dict, now: float | None = None) -> str | None:
     """Why a sweep should start now, or None: nothing stuck, sweeps off, one queued already, or
     neither its interval nor a signal (past the minimum gap) calls for one."""
     now = time.time() if now is None else now
-    every = _cfg(cfg, "blocker_sweep_h", EVERY_H) * 3600
+    every = _cfg(cfg, "blocker_sweep_h", EVERY_H) * HOUR_S
     if every <= 0:
         return None
     live = items(db, now, cfg)
@@ -630,15 +685,15 @@ def due(db: DB, cfg: dict, now: float | None = None) -> str | None:
                                              and i["key"] not in rethought for i in live):
             # Every item keeps a valid, not-yet-due outcome: only a pending signal calls for a sweep.
             sigs = _signals(db, state, live, now)
-            return "; ".join(sigs)[:300] if sigs and not _quiet(db, cfg, state, live, now) else None
-        return f"every {every / 3600:g}h"
-    if since < min(every, _cfg(cfg, "blocker_sweep_min_gap_h", MIN_GAP_H) * 3600):
+            return "; ".join(sigs)[:WHY_CHARS] if sigs and not _all_held(db, cfg, state, live, now) else None
+        return f"every {every / HOUR_S:g}h"
+    if since < min(every, _cfg(cfg, "blocker_sweep_min_gap_h", MIN_GAP_H) * HOUR_S):
         return None
     # Every item ends without a turn, is probe-watched or waits on an open ask: only what may end one
     # brings the sweep forward, never a budget kind or account change.
     sigs = _signals(db, state, live, now, rearm_only=all(
         i.get("ends") or (i.get("watch") or {}).get("failing") or i.get("ask") for i in live))
-    return "; ".join(sigs)[:300] if sigs and not _quiet(db, cfg, state, live, now) else None
+    return "; ".join(sigs)[:WHY_CHARS] if sigs and not _all_held(db, cfg, state, live, now) else None
 
 
 def _snap(i: dict) -> dict:
@@ -664,15 +719,15 @@ def watched(o: dict | None, i: dict, now: float) -> bool:
     w = i.get("watch") or {}
     return bool(o and w.get("failing") and o.get("outcome") == "still_blocked" and o.get("fp")
                 and o["fp"] == i.get("fp") and o.get("item") == _snap(i)
-                and _num(i.get("touched")) <= _num(o.get("ts")) < now <= _num(o.get("ts")) + RECHECK_H * 3600)
+                and _as_float(i.get("touched")) <= _as_float(o.get("ts")) < now <= _as_float(o.get("ts")) + RECHECK_H * HOUR_S)
 
 
 def _recheck_due(o: dict | None, i: dict, now: float) -> bool:
     """A watched hold whose only change is that its daily re-check came due: an item, not a FLAG."""
     w = i.get("watch") or {}
     return bool(o and w.get("failing") and o.get("fp") and o["fp"] == i.get("fp") and o.get("item") == _snap(i)
-                and _num(i.get("touched")) <= _num(o.get("ts")) and now > _num(o.get("ts")) + RECHECK_H * 3600) \
-        or (_ask_ok(o, i, now) and now > _num(o["ts"]) + RECHECK_H * 3600)
+                and _as_float(i.get("touched")) <= _as_float(o.get("ts")) and now > _as_float(o.get("ts")) + RECHECK_H * HOUR_S) \
+        or (_ask_ok(o, i, now) and now > _as_float(o["ts"]) + RECHECK_H * HOUR_S)
 
 
 def _ask_ok(o: dict | None, i: dict, now: float) -> bool:
@@ -682,13 +737,13 @@ def _ask_ok(o: dict | None, i: dict, now: float) -> bool:
     a = i.get("ask") or {}
     return bool(o and a and o.get("ask") == a["id"] and o.get("outcome") in ("still_blocked", "human_indispensable")
                 and not o.get("probe") and o.get("item") == _snap(i) and o.get("ask_pause") == a.get("pause")
-                and _num(a.get("said")) <= _num(o.get("ts"))
-                and not (a.get("rethink") and _num(o.get("ts")) < a["rethink"] <= now))
+                and _as_float(a.get("said")) <= _as_float(o.get("ts"))
+                and not (a.get("rethink") and _as_float(o.get("ts")) < a["rethink"] <= now))
 
 
 def ask_held(o: dict | None, i: dict, now: float) -> bool:
     """An ask-held hold carried without a turn: _ask_ok, and a turn judged it within RECHECK_H."""
-    return _ask_ok(o, i, now) and _num(o["ts"]) <= now <= _num(o["ts"]) + RECHECK_H * 3600
+    return _ask_ok(o, i, now) and _as_float(o["ts"]) <= now <= _as_float(o["ts"]) + RECHECK_H * HOUR_S
 
 
 def flags(db: DB, state: dict, live: list[dict], now: float) -> dict[str, str]:
@@ -750,7 +805,7 @@ def start(db: DB, cfg: dict, why: str, now: float | None = None,
     for i in live:
         if i["task"] in stuck:
             loops[i["key"]] = "; ".join(filter(None, (loops.get(i["key"]), f"{LOOP} ({stuck[i['task']]})")))
-    backlog = _cfg(cfg, "review_backlog_h", REVIEW_BACKLOG_H) * 3600
+    backlog = _cfg(cfg, "review_backlog_h", REVIEW_BACKLOG_H) * HOUR_S
     reviews = {i["key"]: review_diagnosis(db, i["task"], now, hold_of) for i in live
                if i["kind"] == "review" and backlog > 0 and (i["age_s"] or 0) >= backlog}
     outs = outcomes(db)
@@ -762,7 +817,7 @@ def start(db: DB, cfg: dict, why: str, now: float | None = None,
             db.set_kv(OUTCOMES_KEY, kept)
         db.set_kv(STATE_KEY, {"last": now, "n": n, "why": why, "flags": flagged, "loops": loops, "reviews": reviews,
                               "carried": carry, "paused": [i["resource"] for i in live if i["kind"] == "paused"],
-                              "seen": _seen(state, live), "items": {i["key"]: _snap(i) for i in live},
+                              "seen": _seen_map(state, live), "items": {i["key"]: _snap(i) for i in live},
                               "fps": {i["key"]: i["fp"] for i in live if i.get("fp")}})
         db.x("DELETE FROM kv WHERE key=?", (SIGNAL_KEY,))
         eid = db.x("INSERT INTO events(ts,source,kind,severity,text,data,status) VALUES(?,?,?,?,?,?,?)",
@@ -799,7 +854,7 @@ def still_deferred(db: DB, tid: int, now: float, where=None) -> str:
     if float(d.get("after") or 0) > now:
         holds.append(f"start_after {timefmt.long(float(d['after']), where)}")
     if d.get("when"):
-        holds.append(f"start_when `{_clip(d['when'], 160)}`")
+        holds.append(f"start_when `{_clip(d['when'], LINE_CHARS)}`")
     return " and ".join(holds)
 
 
@@ -830,8 +885,8 @@ def record(db: DB, a: dict, next_at: float | None, now: float | None = None, whe
                                       "coordinator", now)
     o = {"outcome": outcome, "ts": now, "sweep": int((db.kv(STATE_KEY, {}) or {}).get("n") or 0)}
     if outcome == "still_blocked":
-        o.update(until=_clip(a.get("until") or a.get("reason") or "", 300),
-                 probe=_clip(a.get("until_probe") or "", 500))
+        o.update(until=_clip(a.get("until") or a.get("reason") or "", WHY_CHARS),
+                 probe=_clip(a.get("until_probe") or "", PROBE_CHARS))
         if not recheckable(o):
             raise ValueError(f"{key} still_blocked needs a re-checkable condition: `until_probe` (a shell probe) or "
                              f"`until` naming what must change (not 'keep it blocked')")
@@ -848,21 +903,21 @@ def record(db: DB, a: dict, next_at: float | None, now: float | None = None, whe
     elif outcome == "human_indispensable":
         if not str(a.get("why") or "").strip():
             raise ValueError(f"{key} human_indispensable needs `why` only a person can do it")
-        paused = _user_paused(db.paused_resources())
+        paused = _user_paused_rows(db.paused_resources())
         names = ({key[9:]} if key.startswith("resource:") else
                  _task_resources(db.task(int(key[5:])) or {}) if key.startswith("task:") else set()) & paused.keys()
         if names:   # held by the user's own pause: carries the items naming it until the row changes
             o["pause"] = {n: _pause_fp(paused[n]) for n in sorted(names)}
     if outcome == "human_indispensable" or (outcome == "still_blocked" and not o.get("probe")):
-        o["why"] = _clip(a.get("why") or a.get("reason") or a.get("text") or "", 300)
+        o["why"] = _clip(a.get("why") or a.get("reason") or a.get("text") or "", WHY_CHARS)
         ids, row = _named_asks(db, key, o, db.paused_resources())
         snap = ((db.kv(STATE_KEY, {}) or {}).get("items") or {}).get(key)
         if len(ids) == 1 and next(iter(ids)) in _open_asks(db) and snap:   # held only by that ask (ask_held)
             o.update(ask=next(iter(ids)), item=snap, **({"ask_pause": _pause_fp(row)} if row else {}))
-    o["why"] = _clip(a.get("why") or a.get("reason") or a.get("text") or "", 300)
+    o["why"] = _clip(a.get("why") or a.get("reason") or a.get("text") or "", WHY_CHARS)
     outs = _drop_finished(db, outcomes(db))
     outs[key] = o
-    db.set_kv(OUTCOMES_KEY, {k: v for k, v in outs.items() if now - _num(v.get("ts")) < KEPT_DAYS * 86400})
+    db.set_kv(OUTCOMES_KEY, {k: v for k, v in outs.items() if now - _as_float(v.get("ts")) < KEPT_DAYS * DAY_S})
     return key
 
 
@@ -876,15 +931,15 @@ def _own_wait(db: DB, key: str, now: float, where) -> tuple[list[float], dict]:
     dependencies, its hold (waits_on) or its planned start; a resource pause: its end_when."""
     kind, _, ident = key.partition(":")
     if kind == "promise":
-        return [_num(((obligations.get(db, ident) or {}).get("promise") or {}).get("due"))], {}
+        return [_as_float(((obligations.get(db, ident) or {}).get("promise") or {}).get("due"))], {}
     if kind == "resource":
         row = db.paused_resources().get(ident) or {}
         probe = str(row.get("end_when") or "").strip()
-        return [_num(row.get("until"))], {"until_probe": probe} if probe else {}
+        return [_as_float(row.get("until"))], {"until_probe": probe} if probe else {}
     t = db.task(int(ident)) or {}
     d, (hold, value) = deferral(t), anchors.anchor(t) or ("", "")
-    after = _num(d.get("after"))
-    wakes = [_num(t.get("not_before")), after, _num(value) if hold == "until" else 0.0]
+    after = _as_float(d.get("after"))
+    wakes = [_as_float(t.get("not_before")), after, _as_float(value) if hold == "until" else 0.0]
     probe = str(d.get("when") or waiting_handoff(t).get("retry_when") or (value if hold == "when" else "")).strip()
     if probe:
         return wakes, {"until_probe": probe}
@@ -903,7 +958,7 @@ def normal_form(p, a: dict, batch: list, home: str, now: float) -> tuple[dict, s
     on record it is re-checked at the next sweep (NEXT_SWEEP). None when nothing needs it."""
     from .coordinator import parse_start_after
     db, notes = p.db, []
-    was = lambda v: repr(_clip(v, 80)) if v not in (None, "") else "none"   # noqa: E731
+    was = lambda v: repr(_clip(v, WAS_CHARS)) if v not in (None, "") else "none"   # noqa: E731
     done = lambda: (a, "; ".join(notes)) if notes else None   # noqa: E731
     for f in ("id", "promise", "resource"):
         kind, _, val = a[f].partition(":") if isinstance(a.get(f), str) else ("", "", "")
@@ -932,7 +987,7 @@ def normal_form(p, a: dict, batch: list, home: str, now: float) -> tuple[dict, s
             # No wait of its own on record: the next blocker sweep re-checks it, with nothing awaited.
             wait = wait or {"until": NEXT_SWEEP}
             for f, v in wait.items():
-                notes.append(f"{f}={_clip(v, 160)} (was: {was(a.get(f) if f == 'until_probe' else sent)})")
+                notes.append(f"{f}={_clip(v, LINE_CHARS)} (was: {was(a.get(f) if f == 'until_probe' else sent)})")
                 a[f] = v
         try:
             at = parse_start_after(a.get("start_after") or "now", now, tz=home)
@@ -940,7 +995,7 @@ def normal_form(p, a: dict, batch: list, home: str, now: float) -> tuple[dict, s
             return done()
         if not at:
             at = min((w for w in wakes if w > now), default=0.0) or now + (
-                _cfg(p.config(), "blocker_sweep_h", EVERY_H) or EVERY_H) * 3600
+                _cfg(p.config(), "blocker_sweep_h", EVERY_H) or EVERY_H) * HOUR_S
             iso = datetime.fromtimestamp(at, timefmt.tzinfo(home)).isoformat(timespec="seconds")
             notes.append(f"start_after={iso} (was: {was(a.get('start_after'))})")
             a["start_after"] = iso
@@ -993,10 +1048,10 @@ def task_lines(view: dict, where=None) -> list[str]:
     """task_view as text for `ttp task show`."""
     out = []
     for o in view["outcomes"]:
-        parts = [f"blocker sweep: {o['outcome']} at {timefmt.long(_num(o['ts']), where)} (sweep {o['sweep']})"]
-        parts += [f"{f}: {_clip(o[f], 300)}" for f in ("until", "probe", "why") if o[f]]
+        parts = [f"blocker sweep: {o['outcome']} at {timefmt.long(_as_float(o['ts']), where)} (sweep {o['sweep']})"]
+        parts += [f"{f}: {_clip(o[f], WHY_CHARS)}" for f in ("until", "probe", "why") if o[f]]
         if o["next"]:
-            parts.append(f"next check: {timefmt.long(_num(o['next']), where)}")
+            parts.append(f"next check: {timefmt.long(_as_float(o['next']), where)}")
         if o["fp"]:
             parts.append(f"fingerprint: {o['fp']}")
         if o["ask"] is not None:
@@ -1017,11 +1072,11 @@ def _last_check(o: dict | None, now: float) -> str:
         return "never re-checked"
     s = f"last re-check {_dur(now - float(o['ts']))} ago: {o['outcome']}"
     if o["outcome"] == "still_blocked":
-        s += f" until {_clip(o.get('probe') or o.get('until'), 120)}"
+        s += f" until {_clip(o.get('probe') or o.get('until'), NOTE_CHARS)}"
         if o.get("next"):
             s += f", next check in {_dur(float(o['next']) - now)}" if float(o["next"]) > now else ", next check due"
     elif o.get("why"):
-        s += f" ({_clip(o['why'], 120)})"
+        s += f" ({_clip(o['why'], NOTE_CHARS)})"
     return s
 
 
@@ -1043,12 +1098,12 @@ def _carries(i: dict, state: dict, outs: dict, now: float) -> bool:
     o = outs.get(i["key"])
     if i.get("cover") is not None:
         marks = ("reviews",) if float(i["cover"]) >= float(state.get("last") or 0) else ("loops", "reviews")
-    elif ask_held(o, i, now) and _num(o["ts"]) >= _num(state.get("last")):   # it answers that sweep's marks
+    elif ask_held(o, i, now) and _as_float(o["ts"]) >= _as_float(state.get("last")):   # it answers that sweep's marks
         marks = ("reviews",)
     return not any(i["key"] in (state.get(f) or {}) for f in marks) and carried(outs.get(i["key"]), i, now)
 
 
-def _who(i: dict, n: int) -> str:
+def _item_label(i: dict, n: int) -> str:
     if i["task"]:
         return f"#{i['task']} {_clip(i['title'], n)}"
     if i.get("promise") or i["key"].startswith("promise:"):
@@ -1057,12 +1112,12 @@ def _who(i: dict, n: int) -> str:
 
 
 def _line(i: dict, state: dict, outs: dict, now: float) -> str:
-    who = _who(i, 70)
+    who = _item_label(i, LABEL_CHARS)
     if i.get("ends") and _carries(i, state, outs, now):
         what = {"user": "HELD BY USER PAUSE", "due": "MITIGATION, NOT DUE YET" if i["kind"] == "mitigation"
                 else "OUTAGE TASK, NOT DUE YET" if i["kind"] == "outage"
                 else "PROMISED, NOT DUE YET"}.get(i["ends"], "DEFERRED")
-        return f"- {who} | {what} (no action): {_clip(i['reason'], 160)}"
+        return f"- {who} | {what} (no action): {_clip(i['reason'], LINE_CHARS)}"
     if _carries(i, state, outs, now) and ask_held(outs.get(i["key"]), i, now):
         return f"- {who} | HELD BY OPEN ASK {i['ask']['id']} (no action): {_last_check(outs.get(i['key']), now)}"
     if _carries(i, state, outs, now):
@@ -1078,7 +1133,7 @@ def _line(i: dict, state: dict, outs: dict, now: float) -> str:
     return line
 
 
-def _settled(db: DB, key: str) -> dict:
+def _resolved_item(db: DB, key: str) -> dict:
     """A covered item that is no longer stuck, rebuilt from its durable identity (an event queued
     before snapshots existed has keys only), so the turn still records how it ended."""
     kind, _, ident = key.partition(":")
@@ -1099,11 +1154,11 @@ def _settled(db: DB, key: str) -> dict:
             "spec_sha": "", "ends": None}
 
 
-def _covered(db: DB, data: dict, now: float, where=None) -> list[dict]:
+def _covered_items(db: DB, data: dict, now: float, where=None) -> list[dict]:
     # Retain an identity even if an earlier batch unblocked it; the next batch can record closed.
     by_key = {i["key"]: i for i in data.get("snapshot", [])}
     by_key.update({i["key"]: i for i in items(db, now, where)})
-    return [by_key.get(k) or _settled(db, k) for k in data.get("items", []) if not _finished(db, k)]
+    return [by_key.get(k) or _resolved_item(db, k) for k in data.get("items", []) if not _finished(db, k)]
 
 
 def prepare(db: DB, event_id: int, cfg: dict, now: float | None = None) -> None:
@@ -1114,18 +1169,18 @@ def prepare(db: DB, event_id: int, cfg: dict, now: float | None = None) -> None:
     if not event:
         return
     data = json.loads(event["data"] or "{}")
-    live = _covered(db, data, now, cfg)
+    live = _covered_items(db, data, now, cfg)
     state, outs = db.kv(STATE_KEY, {}) or {}, outcomes(db)
-    budget = min(16000, max(2048, positive((cfg.get("coordinator") or {}).get("sweep_prompt_chars"), 12000)))
+    budget = min(PROMPT_CHARS_MAX, max(PROMPT_CHARS_MIN, positive((cfg.get("coordinator") or {}).get("sweep_prompt_chars"), PROMPT_CHARS)))
     flagged, loops = state.get("flags") or {}, state.get("loops") or {}
     live.sort(key=lambda i: (i["key"] not in flagged and i["key"] not in loops, -(i["age_s"] or 0)))
     batches, batch = [], []
-    size = len(_header(len(live))) + 32  # room for age counters changing before the digest is built
+    size = len(_header(len(live))) + AGE_ROOM  # room for age counters changing before the digest is built
     for i in live:
         cost = len(_line(i, state, outs, now)) + 1
         if batch and size + cost > budget:
             batches.append(batch)
-            batch, size = [], len(_header(len(live))) + 32
+            batch, size = [], len(_header(len(live))) + AGE_ROOM
         batch.append(i)
         size += cost
     batches.append(batch)
@@ -1160,6 +1215,61 @@ def _user_gated(db: DB, t: dict, probe: str, cfg: dict, asks: list[dict]) -> str
     return None
 
 
+def _finished_waits(db: DB, t: dict, probe: str, run_probe: Callable[[str], Any]) -> tuple[bool, list[int], bool]:
+    """(finished, named, unrun): whether every task the probe names (a `landed:#N` ref, a dependency) is done
+    and each `landed:` ref passes on a re-run, the tasks named, and whether a re-run has no answer yet."""
+    from . import landed
+    # A ref as written that is no task id ('$T', '0') names a task that is never done.
+    raw = landed.task_refs(probe)
+    good = [int(n) for n in raw if re.fullmatch(r"[0-9]+", n) and int(n) > 0]
+    refs = [n for n in good if n != t["id"]]
+    deps = dependency_ids(t)
+    named = sorted(set(refs) | {n for n in deps if n is not None and n != t["id"]})
+    rows = [db.task(n) for n in named]
+    finished = (bool(named) and len(good) == len(raw) and None not in deps
+                and all(x and x["status"] == "done" for x in rows))
+    unrun = False
+    for n in refs if finished else ():
+        got = run_probe(f"landed:#{n}")
+        if got is None:   # no answer yet: the rest start too, all judged on a later pass
+            unrun = True
+        elif got != 0:
+            finished = False
+            break
+    return finished, named, unrun
+
+
+def _stall_record(db: DB, t: dict, probe: str, cfg: dict, asks: list[dict], run_probe: Callable[[str], Any],
+                  now: float, hours: str) -> dict | None:
+    """The disposition record of task `t`'s stalled probe (see dispose_probe_stalls), or None when a
+    re-run has no answer yet and a later pass judges it."""
+    from . import landed
+    sha_lit = landed.literal_sha(probe)
+    rec = {"probe": _probe_sha(probe), "at": now, "hours": hours}
+    if why := _user_gated(db, t, probe, cfg, asks):
+        rec.update(disposition="user-gated-left", why=f"{why}: left for the user, no wake")
+        return rec
+    finished, named, unrun = _finished_waits(db, t, probe, run_probe)
+    if finished:
+        rc = run_probe(probe)
+        if rc is None or unrun:
+            return None
+        names = ", ".join(f"#{n}" for n in named)
+        if rc == 0:
+            rec.update(disposition="rechecked-passed", why=f"{names} done; the probe passes on a re-run")
+            return rec
+        rec.update(disposition="released-stale",
+                   why=f"{names} done but the probe still says not yet (exit {rc}): released once")
+        note = (f"[probe stall] your probe has said not yet for {hours} h while the task it waits on is "
+                f"done; check it still tests what you wait for ({names} done; probe: {_clip(probe, LINE_CHARS)}).")
+        rec["note"] = f"{note} {PROBE_SHA_NOTE}" if sha_lit else note
+    elif sha_lit:
+        rec.update(disposition="literal-sha-flagged", why=f"{PROBE_SHA_NOTE} ({sha_lit})")
+    else:
+        rec.update(disposition="listed", why="no finished task named and no literal sha: the stall item stands")
+    return rec
+
+
 def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[[dict], str | None],
                          run_probe: Callable[[str], Any], act: Callable[[dict, str, str], Any]) -> list[dict]:
     """Settle every probe stall (progress.probe_stalls' `stall:probe:#<id>`) open longer than
@@ -1170,7 +1280,7 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
     marks the probe stale and releases the task once with a spec note (act 'release'), at most once
     per task and probe text. A probe that greps a literal sha is flagged; one only the user can end is
     left. Each item records its disposition (PROBE_STALL_DISPOSITIONS) in PROBE_STALL_KEY."""
-    from . import landed, progress
+    from . import progress
     h = _cfg(cfg, "probe_stall_dispose_h", PROBE_STALL_H)
     if not h:
         return []
@@ -1182,7 +1292,7 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
         if not key.startswith("stall:probe:#") or not isinstance(r, dict):
             continue
         first = r.get("first") or r.get("since")
-        if not isinstance(first, (int, float)) or now - first < h * 3600:
+        if not isinstance(first, (int, float)) or now - first < h * HOUR_S:
             continue
         try:
             tid = int(key.rsplit("#", 1)[1])
@@ -1200,49 +1310,9 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
             asks = [{"id": int(a["id"]), "kind": a["kind"], "text": a["text"]}
                     for a in db.q("SELECT id, kind, text FROM messages WHERE direction='out' AND kind='ask' AND handled=0")]
         since = r.get("since") if isinstance(r.get("since"), (int, float)) else first
-        hours = f"{max(0.0, now - since) / 3600:.1f}"
-        sha_lit = landed.literal_sha(probe)
-        rec = {"probe": sha, "at": now, "hours": hours}
-        if why := _user_gated(db, t, probe, cfg, asks):
-            rec.update(disposition="user-gated-left", why=f"{why}: left for the user, no wake")
-        else:
-            # A ref as written that is no task id ('$T', '0') names a task that is never done.
-            raw = landed.task_refs(probe)
-            good = [int(n) for n in raw if re.fullmatch(r"[0-9]+", n) and int(n) > 0]
-            refs = [n for n in good if n != tid]
-            deps = dependency_ids(t)
-            named = sorted(set(refs) | {n for n in deps if n is not None and n != tid})
-            rows = [db.task(n) for n in named]
-            finished = (bool(named) and len(good) == len(raw) and None not in deps
-                        and all(x and x["status"] == "done" for x in rows))
-            unrun = False
-            for n in refs if finished else ():
-                got = run_probe(f"landed:#{n}")
-                if got is None:   # no answer yet: the rest start too, all judged on a later pass
-                    unrun = True
-                elif got != 0:
-                    finished = False
-                    break
-            if finished:
-                rc = run_probe(probe)
-                if rc is None or unrun:
-                    continue
-                names = ", ".join(f"#{n}" for n in named)
-                if rc == 0:
-                    rec.update(disposition="rechecked-passed", why=f"{names} done; the probe passes on a re-run")
-                else:
-                    rec.update(disposition="released-stale",
-                               why=f"{names} done but the probe still says not yet (exit {rc}): released once")
-                    note = (f"[probe stall] your probe has said not yet for {hours} h while the task it waits on is "
-                            f"done; check it still tests what you wait for ({names} done; probe: {_clip(probe, 160)}).")
-                    if sha_lit:
-                        note += f" {PROBE_SHA_NOTE}"
-                    rec["note"] = note
-            elif sha_lit:
-                rec.update(disposition="literal-sha-flagged", why=f"{PROBE_SHA_NOTE} ({sha_lit})")
-            else:
-                rec.update(disposition="listed",
-                           why="no finished task named and no literal sha: the stall item stands")
+        rec = _stall_record(db, t, probe, cfg, asks, run_probe, now, f"{max(0.0, now - since) / HOUR_S:.1f}")
+        if rec is None:
+            continue
         done[str(tid)] = rec
         db.set_kv(PROBE_STALL_KEY, done)   # before acting: a failed act never releases twice
         if rec["disposition"] == "rechecked-passed":
@@ -1253,12 +1323,12 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
     return out
 
 
-def probe_stall_lines(db: DB, now: float, hours: float = 24.0, n: int = 8) -> list[str]:
+def probe_stall_lines(db: DB, now: float, hours: float = PROBE_LINES_H, n: int = PROBE_LINES_N) -> list[str]:
     """One line per probe-stall disposition recorded in the last `hours` (newest first)."""
     recs = sorted(((int(k), v) for k, v in (db.kv(PROBE_STALL_KEY, {}) or {}).items()
-                   if isinstance(v, dict) and now - float(v.get("at") or 0) <= hours * 3600),
+                   if isinstance(v, dict) and now - float(v.get("at") or 0) <= hours * HOUR_S),
                   key=lambda kv: -float(kv[1].get("at") or 0))
-    return [f"- probe stall #{tid} ({v.get('hours', '?')} h not yet): {v.get('disposition')}: {_clip(v.get('why'), 160)}"
+    return [f"- probe stall #{tid} ({v.get('hours', '?')} h not yet): {v.get('disposition')}: {_clip(v.get('why'), LINE_CHARS)}"
             for tid, v in recs[:n]]
 
 
@@ -1274,7 +1344,7 @@ def digest_lines(db: DB, event_ids: list[int], now: float | None = None, cfg: di
         return []
     now = time.time() if now is None else now
     state, outs = db.kv(STATE_KEY, {}) or {}, outcomes(db)
-    live = {i["key"]: i for e in events for i in _covered(db, json.loads(e["data"] or "{}"), now, cfg)}
+    live = {i["key"]: i for e in events for i in _covered_items(db, json.loads(e["data"] or "{}"), now, cfg)}
     flagged, loops = state.get("flags") or {}, state.get("loops") or {}
     ordered = sorted(live.values(), key=lambda i: (i["key"] not in flagged and i["key"] not in loops,
                                                    -(i["age_s"] or 0)))
@@ -1283,7 +1353,7 @@ def digest_lines(db: DB, event_ids: list[int], now: float | None = None, cfg: di
     for prov, g in sorted((db.kv("gates", {}) or {}).items()):
         if isinstance(g, dict) and g.get("level") == "red":
             path = credits.unblock_path(db, cfg or {}, prov, now)
-            out.append(f"- provider {prov} held (no sweep action; {_clip('; '.join(g.get('reasons') or []), 160)}) | "
+            out.append(f"- provider {prov} held (no sweep action; {_clip('; '.join(g.get('reasons') or []), LINE_CHARS)}) | "
                        f"unblock path: {path or 'none reported (no free resets or paid credits)'}")
     out.extend(probe_stall_lines(db, now))
     if n := planned_deferrals(db, now):
@@ -1298,14 +1368,14 @@ def review_lines(db: DB, now: float | None = None, hours: float = REVIEW_LONG_H,
     outs = outcomes(db)
     state = db.kv(STATE_KEY, {}) or {}
     loops = state.get("loops") or {}
-    rows = [i for i in items(db, now, where) if i["age_s"] is not None and i["age_s"] >= hours * 3600]
+    rows = [i for i in items(db, now, where) if i["age_s"] is not None and i["age_s"] >= hours * HOUR_S]
     plan = planned_deferrals(db, now)
     tail = [f"planned deferrals: {plan}"] if plan else []
     if not rows:
         return [f"nothing stuck longer than {hours:g}h", *tail]
     out = []
     for i in sorted(rows, key=lambda x: -x["age_s"]):
-        who = _who(i, 60)
+        who = _item_label(i, REVIEW_LABEL_CHARS)
         o = outs.get(i["key"])
         out.append(f"{who}: {i['kind']} {_dur(i['age_s'])}{_updated(i, now)}: {i['reason'] or 'no reason given'}; sweep: "
                    + (f"{o['outcome']} {_dur(now - float(o['ts']))} ago" if o
