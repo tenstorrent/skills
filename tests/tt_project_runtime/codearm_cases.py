@@ -2614,8 +2614,7 @@ def test_a_follow_up_records_the_rule_that_put_its_root_on_its_arm(env):
     assert got["arm"] == "claude" and got["why"] == f"person: post to slack (follows #{root['id']})"
     again = codearm.choose(p.db, _ca_cfg(), follow(fix["id"]), "standard")   # a follow-up of the follow-up: no nesting
     assert again["why"] == f"person: post to slack (follows #{root['id']})"
-    bare = _ca_task(p)   # a root with no recorded arm keeps the old lineage reason
-    assert codearm.lineage_why(p.db, bare["id"], None) == f"lineage of #{bare['id']} (no arm)"
+    bare = _ca_task(p)   # a lineage that recorded no why names its root
     assert codearm.lineage_why(p.db, bare["id"], {"arm": "claude", "why": f"lineage of #{bare['id']}"}) \
         == f"lineage of #{bare['id']}"
 

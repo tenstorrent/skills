@@ -303,14 +303,14 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
     return ""
 
 
-def lineage_why(db, root: int, parent: dict | None) -> str:
+def lineage_why(db, root: int, parent: dict) -> str:
     """A follow-up's recorded why: the rule that put its lineage on its arm (its nearest recorded
     parent's why, else the root's), "(follows #root)" after it, so the share report names that rule and never a lineage miss;
     "lineage of #root" only when no task in it recorded a why."""
-    got = str((parent or {}).get("why") or (recorded(db, root) or {}).get("why") or "")
+    got = str(parent.get("why") or (recorded(db, root) or {}).get("why") or "")
     got = re.sub(r"\s*\(follows #\d+\)$", "", got)
     if not got or got.startswith("lineage of #"):
-        return f"lineage of #{root}" + ("" if parent else " (no arm)")
+        return f"lineage of #{root}"
     return f"{got} (follows #{root})"[:300]
 
 
@@ -318,8 +318,8 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
            policy: list | None = None) -> dict | None:
     """This run's arm: {"arm" (recorded, stable), "run" ("glm", "sonnet", "opus" or "claude": what this run
     takes), "why"}, or None when the arm is off or the task is not code. The first call for a task records its
-    arm (unless `peek`); a follow-up takes its lineage's recorded arm (on a covered project a Claude-arm lineage
-    other than the holdout's is decided afresh)."""
+    arm (unless `peek`); a follow-up takes its lineage's recorded arm, else the work route's GLM pick for it (on a
+    covered project a Claude-arm lineage other than the holdout's, and a lineage with neither, is decided afresh)."""
     s = settings(cfg, policy)
     if not s or not task or task.get("kind") != "code" or not task.get("id"):
         return None
@@ -329,9 +329,10 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
         from . import chaincap
         ch = chaincap.chain(db, tid) or [task]
         parent = next((a for t in reversed(ch[:-1]) if (a := recorded(db, t["id"]))), None)
-        if not parent and len(ch) > 1:   # no code arm in the lineage: a GLM pick the work route made for its root counts
+        if not parent:   # no code arm in the lineage: the work route's nearest pick counts when it is GLM
             from . import glmwork
-            parent = {**got, "arm": "glm"} if (got := glmwork.recorded(db, ch[0]["id"])) and got["arm"] == "glm" else None
+            w = next((a for t in reversed(ch[:-1]) if (a := glmwork.recorded(db, t["id"]))), None)
+            parent = w if w and w["arm"] == "glm" else None
         mid, ignored = user_arm(db, task)
         if mid and not stays(db, cfg, task, tier, picked, policy):   # the user's order: no coin, no lineage
             got = {"arm": "glm", "why": f"user msg #{mid}", "seed": s["seed"], "ts": time.time()}
