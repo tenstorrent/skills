@@ -751,9 +751,9 @@ def _cause_owner(db, st: dict, w: dict, now: float) -> int | None:
             int(x) for x in throughmute.PROBE_TASK_RE.findall(str(m.get("end_when") or ""))]
         if tid := next((t for t in ids if t != w["task"] and _open(db, t)), None):
             return tid
+    if w["queue"] == "producer":
+        return None   # each producer is its own cause: a fix on one is no fix of another
     for rec in [*(st.get("open") or {}).values(), *(st.get("hist") or [])]:
-        if w["queue"] == "producer":
-            break   # each producer is its own cause: a fix on one is no fix of another
         if (rec.get("queue"), rec.get("res", "")) == (w["queue"], w["res"]) and rec.get("owner") != w["task"] \
                 and _open(db, rec.get("owner")):
             return rec["owner"]
