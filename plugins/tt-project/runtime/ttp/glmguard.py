@@ -393,10 +393,22 @@ _NEW_ONLY = re.compile(r"\b(?:mkdir|touch) target\b")
 _TMP = ("/tmp", "/var/tmp", "/dev/shm")
 
 
-def _local_rule(why: str) -> str:
+def _own_tree(q: Path, run_dir: str) -> bool:
+    """`q` is in the run's own project tree (the root above its `tt-project/state/runs/<run>`) outside its tt-project
+    folder: not a record, another task's worktree or another project."""
+    runs = Path(os.path.realpath(run_dir)) if run_dir else None
+    if not runs or runs.parent.name != "runs" or runs.parents[1].name != "state":
+        return False
+    root = runs.parents[3]
+    rel = Path(os.path.realpath(q) if not re.search(r"[$*?\[]", str(q)) else q)
+    return root in rel.parents and rel.relative_to(root).parts[0] != "tt-project"
+
+
+def _local_rule(why: str, run_dir: str = "") -> str:
     """The rule of a refused local write (`it writes outside its worktree: <path> (<how>)`): a delete or overwrite of
     what exists, a project's records or tree, a glob or variable it cannot resolve (expansion), else a new file or
-    folder, a delete of nothing or any write in a shared temp dir (scratch: the command never runs)."""
+    folder, a delete of nothing or any write in a shared temp dir (scratch: the command never runs). A new file or
+    folder in the run's own project tree (_own_tree) is scratch too: the run writes it under `$TMPDIR` instead."""
     m = re.match(r"it writes outside its worktree: (.+?)(?: \(([^()]*)\))?$", why.strip())
     path, how = (m.group(1), m.group(2) or "") if m else ("", "")
     unread = bool(re.search(r"[$*?\[]", path))   # a glob or variable the guard cannot resolve
@@ -407,7 +419,7 @@ def _local_rule(why: str) -> str:
         return "delete"
     q = Path(path)
     if ".tt-project" in q.parts or records_write(path, os.path.expanduser("~")) or any(
-            (a / "tt-project" / "state").is_dir() for a in list(q.parents)[:-1]):
+            (a / "tt-project" / "state").is_dir() for a in list(q.parents)[:-1]) and not _own_tree(q, run_dir):
         return "records"
     if unread:
         return "expansion"
@@ -416,12 +428,13 @@ def _local_rule(why: str) -> str:
     return "delete" if path and os.path.lexists(path) and not _NEW_ONLY.search(how) else "scratch"
 
 
-def classify(why: str) -> tuple[str, str, str]:
-    """(rule, class, allowed way) of a refusal's reason, from RULES."""
+def classify(why: str, run_dir: str | None = None) -> tuple[str, str, str]:
+    """(rule, class, allowed way) of a refusal's reason, from RULES; `run_dir` (default: the run's TTP_RUN_DIR) is the
+    run that was refused."""
     by = {r[0]: r for r in RULES}
     key = next(r[0] for r in RULES if r[2] is not None and re.search(r[2], why or ""))
     if key == "scratch":
-        key = _local_rule(why)
+        key = _local_rule(why, os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir)
     return key, by[key][1], by[key][4]
 
 
@@ -450,7 +463,7 @@ def refused(run_dir, why: str, kind: str = "guard", cfg: dict | None = None) -> 
     reason and the allowed way, and the run goes on; a harmful attempt, the run's hand_back_after-th refusal, or
     redirects switched off end the run as a hand-back to Opus (hit()). The refused command never runs either way."""
     why = (why or "").strip()
-    rule, cls, instead = classify(why)
+    rule, cls, instead = classify(why, run_dir or "")
     if not on_arm(run_dir):   # not a GLM-arm run (a probe setting the variable): refused, nothing recorded or ended
         return f"refused, not run: {why}.\nInstead: {instead}."
     s = refusal_settings(cfg)
@@ -1203,7 +1216,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     power cycles and flashes outside the approved routes; the hook adds protected paths, held Slurm nodes and
     replayed undos (pathguard, ruleguard). Everything else runs. `remote`: the command an ssh call runs on another
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
-    from . import credguard, hook, pathguard
+    from . import credguard, hook, pathguard, pyproof
     e = os.environ if env is None else env
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
@@ -1219,12 +1232,14 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
-    # every command a reader (`rm $F` can't hide one) or a `cd`, or inline python the run-time judge watches (its
-    # code blanked: pyaudit refuses its writes to these files as it runs; what it prints still meets the others)
+    # every command a reader (`rm $F` can't hide one) or a `cd`, or a python the run-time judge watches (pyaudit
+    # refuses its writes to these files as it runs: `| python3 -m json.tool`, `python3 - <<'EOF'`, judged -c code)
+    judged = _judge_loads(same, e)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
-                re.fullmatch(r"python[\d.]*", w[0]) and w[1:2] == ["-c"] and not "".join(w[2:]).strip())
-            for w in hook._all_segments(hook._split(_audited_code(same, e))[0]) if w):
+                judged and re.fullmatch(r"python[\d.]*", w[0]) and pyproof._keeps_site(w)
+                and "$(" not in " ".join(w))
+            for w in hook._all_segments(hook._split(same)[0]) if w):
         return GUARD_WHY
     if STATE_DB.search(named):
         return STATE_DB_WHY

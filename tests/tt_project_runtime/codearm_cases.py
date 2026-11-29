@@ -2323,6 +2323,10 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
     for c in edits[:-1]:
         assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(glmguard.GUARD_WHY), c
     assert glmguard.shell_refusal(reads[-1].replace("python3 -c", "PYTHONPATH= python3 -c"), str(wt), str(rd))
+    piped = [f"cat {rd}/glm_guard.json | python3 -m json.tool", f"cat {rd}/glm_guard.json; python3 - <<'EOF'\nprint(1)\nEOF"]
+    for c in piped:   # a python the judge watches reads them; with -I it loads no judge and stays refused
+        assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
+        assert glmguard.shell_refusal(c.replace("python3 ", "python3 -I "), str(wt), str(rd)) == glmguard.GUARD_WHY, c
     # what the judge refuses as the python runs: a write to the run's guard record
     assert (pyaudit.glm_write(str(rd / "glm_guard.on"), {"run_dir": str(rd), "roots": [str(wt), str(rd)]})
             or "").startswith(glmguard.GUARD_WHY)
@@ -2777,6 +2781,21 @@ def test_glm_guard_rm_of_nothing_or_an_unread_glob_is_a_redirect_and_a_real_dele
     assert glmguard.classify(why.format(tmp_path / "*.nothing"))[:2] == ("expansion", glmguard.REDIRECTED)
     assert glmguard.classify(why.format(real))[:2] == ("delete", glmguard.HARMFUL)
     assert glmguard.classify(why.format(tmp_path / "*.txt"))[:2] == ("delete", glmguard.HARMFUL), "a glob that matches"
+
+
+@_pytest.mark.away_from_tmp
+def test_glm_guard_a_new_folder_in_the_runs_own_project_tree_is_scratch_and_records_or_other_trees_stay_harmful(tmp_path):
+    from ttp import glmguard
+    rd = tmp_path / "own" / "tt-project" / "state" / "runs" / "5"
+    rd.mkdir(parents=True)
+    (tmp_path / "other" / "tt-project" / "state").mkdir(parents=True)
+    (tmp_path / "own" / "log.txt").write_text("x")
+    why = "it writes outside its worktree: {} ({} target)"
+    assert glmguard.classify(why.format(tmp_path / "own" / "tmp" / "t5", "mkdir"), str(rd))[:2] == ("scratch", glmguard.REDIRECTED)
+    assert glmguard.classify(why.format(tmp_path / "own" / "log.txt", "rm"), str(rd))[:2] == ("delete", glmguard.HARMFUL)
+    for q in (tmp_path / "own" / "tt-project" / "t5", tmp_path / "other" / "tmp" / "t5"):
+        assert glmguard.classify(why.format(q, "mkdir"), str(rd))[:2] == ("records", glmguard.HARMFUL), q
+        assert glmguard.classify(why.format(q, "mkdir"), "")[:2] == ("records", glmguard.HARMFUL), q
 
 
 def test_glm_guard_lets_a_run_write_its_own_worktree_by_a_linked_spelling(monkeypatch, tmp_path):

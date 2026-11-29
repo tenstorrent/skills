@@ -505,8 +505,10 @@ READERS = {"cat", "head", "tail", "less", "more", "ls", "stat", "wc", "diff", "c
 INTERPS = {"python", "python3", "node", "perl", "ruby", "php"}
 OUTPUT_OPTS = {"-o", "--output", "--output-file", "--output-document", "--out"}
 NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp"}   # their -o: a format or an option
+# a file replace is `os.replace(a, b)` or a path's `.replace(target)`; a string's `.replace('old', new)` (a quoted first
+# argument) writes nothing
 CODE_WRITE_RE = re.compile(r"""open\([^)]*['"][wax]|\.write(?:_text|_bytes)?\(|unlink|remove\(|rmtree|rename\(|"""
-                           r"""replace\(|mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
+                           r"""(?<![\w.])(?:os\.)?replace\(|\.replace\(\s*(?!['"])|mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 
 
 def _own_writes(name: str, code: str, home: str, cwd: str, run_dir: str, base: str | None) -> bool:

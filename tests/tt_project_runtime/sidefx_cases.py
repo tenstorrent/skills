@@ -246,6 +246,7 @@ def test_outside_writes_skips_regex_text_ssh_remote_commands_and_saved_tool_outp
                  "awk 'NR>=2 && /\\<later\\>/ {print NR\": \"$0}' f | head", "awk '{print $0 \" > \" NR}' f") == set()
     # a comparison is no redirect: `>=` after a cd elsewhere named '<dir>/=NNN:' before
     assert found(f"cd {tmp_path}/state && python3 -c 'print(1 if 5>=3 else 0)' && grep -c 'run>=123:' log") == set()
+    assert found(f"python3 -c \"print(open('{tmp_path}/state/log').read().replace('a', ' | '))\"") == set()
     # an ssh remote command's paths are the remote host's; its local redirect and key are local
     assert found("ssh box 'rm -rf /tmp/r && echo x > ~/.config/r'", "ssh -o BatchMode=yes box \"cat /srv/a > /srv/b\"",
                  "ssh box rm /tmp/r2") == set()
