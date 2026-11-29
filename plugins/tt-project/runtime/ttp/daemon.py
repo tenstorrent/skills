@@ -801,6 +801,7 @@ FORK_RENET_KEY = "fork_run_renet"   # Daemon.renet_fork_runs ran (once per proje
 MODEL_REPRICE_KEY = "model_alias_reprice"   # Daemon.reprice_alias_runs ran (once per project)
 PRICE_REPRICE_KEY = "price_table_reprice"   # Daemon.reprice_table_runs: the price table it last re-priced at
 CALLS_NOTE = "cost_calls"   # a Claude run's note: booked at its calls' list price (how many calls)
+LOGGED_NOTE = "cost_logged"   # ... and how many of them at the final usage its session logs gave (CallsCost.logged)
 NO_CALL_KEY = "no_call_streak:"   # + provider: its runs that ended failed in a row with no model call
 NO_CALL_STREAK = 3   # this many in a row open the provider's breaker until a model-free check passes
 NO_CALL_STATUSES = ("failed", "timeout", "stalled")   # ends that count toward that streak
@@ -5982,6 +5983,7 @@ class Daemon:
                     if session and reported > 0:
                         usage.extra["session_cost_usd"] = reported
                 usage.extra[CALLS_NOTE] = got.calls
+                usage.extra[LOGGED_NOTE] = got.logged
                 usd = got.usd
                 base = (json.loads(r["note"] or "{}").get(ctxfork.KEY) or {}).get("base_usd")
                 if session and reported is not None and isinstance(base, (int, float)) and 0 <= base <= reported \
@@ -6335,7 +6337,8 @@ class Daemon:
         setting that changes a row (a model that had none and booked at a guessed one) re-books the finished
         Claude runs of the global cap's window (globalcap.window) that were booked at their calls' list price
         (note CALLS_NOTE), the way finish_run books them (_book_cost on the run's output). A run whose calls
-        are not all found again keeps its booking; one booked from Claude Code's own report has no calls note
+        are not all found again, or fewer of them in its session logs than at booking (logs since removed:
+        the stream's first usage lines under-count output), keeps its booking; one booked from Claude Code's own report has no calls note
         and is never touched, nor is the report kept beside a per-call booking (note reported_usd). The
         difference goes onto its task's spend and the ledger at the run's time, so the dollar caps and the
         global daily total follow. Returns (run id, booked before, booked after) of each row changed, or None
@@ -6349,7 +6352,8 @@ class Daemon:
         changed = []
         for r in db.q("SELECT * FROM runs WHERE provider='claude' AND status!='running' AND cost_usd>0 "
                       "AND COALESCE(ended, started)>=? AND note LIKE ? ORDER BY id", (start, f'%"{CALLS_NOTE}"%')):
-            calls = json.loads(r["note"] or "{}").get(CALLS_NOTE)
+            note = json.loads(r["note"] or "{}")
+            calls = note.get(CALLS_NOTE)
             out = self._run_dir(r) / "output.jsonl"
             if not calls or not out.is_file():
                 continue
@@ -6360,13 +6364,17 @@ class Daemon:
             except Exception as e:
                 log(self.p, f"run {r['id']}: not re-priced: {type(e).__name__}: {e}"[:300])
                 continue
-            if usage.extra.get(CALLS_NOTE) != calls or abs(after - before) < 1e-6:
+            if usage.extra.get(CALLS_NOTE) != calls or usage.extra.get(LOGGED_NOTE, 0) < note.get(LOGGED_NOTE, calls) \
+                    or abs(after - before) < 1e-6:
                 continue
-            db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
-            if r["task"]:
-                db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?", (after - before, r["task"]))
-            db.spend(r["provider"], after - before, self._source_for(r), account=r["account"] or "",
-                     estimated=bool(r["cost_estimated"]), ts=float(r["ended"] or r["started"] or time.time()))
+            with db.tx():
+                db.x("UPDATE runs SET cost_usd=? WHERE id=?", (after, r["id"]))
+                if r["task"]:
+                    db.x("UPDATE tasks SET spent_usd=MAX(COALESCE(spent_usd,0)+?,0) WHERE id=?",
+                         (after - before, r["task"]))
+                    batchrun.book(db, r["task"], after - before)   # a batch lead's members keep their shares
+                db.spend(r["provider"], after - before, self._source_for(r), account=r["account"] or "",
+                         estimated=bool(r["cost_estimated"]), ts=float(r["ended"] or r["started"] or time.time()))
             changed.append((r["id"], before, after))
         db.set_kv(PRICE_REPRICE_KEY, {"prices": prices, "at": time.time(), "runs": len(changed),
                                       "usd_before": round(sum(c[1] for c in changed), 6),
@@ -6834,7 +6842,7 @@ class Daemon:
         for k in ("own_basis", "thread_totals", "reported_turn_usd"):   # Codex: how its own tokens were found
             if k in usage.extra:
                 note[k] = usage.extra[k]
-        for k in ("reported_usd", CALLS_NOTE, "fork_base_usd"):   # Claude Code's own total, kept beside the per-call booking
+        for k in ("reported_usd", CALLS_NOTE, LOGGED_NOTE, "fork_base_usd"):   # Claude Code's own total, kept beside the per-call booking
             if k in usage.extra:
                 note[k] = usage.extra[k]
         if usage.extra.get("subagent_usd"):   # its subagents' share of cost_usd (_subagent_cost)

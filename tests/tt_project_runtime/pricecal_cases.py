@@ -300,13 +300,16 @@ def test_a_new_price_table_rebooks_the_windows_runs_priced_per_call_once(env, mo
     """A run booked per call while claude-fable-5-2 had no row ($75 per M output, the claude-opus-4 row) is
     booked again at its own row ($40) once the table has it: its task's spend and the ledger (so the global
     cap's runs line) at the run's own time. A run booked from Claude Code's report, one whose calls are not
-    all found again, one whose output cannot be read and one before the budget
-    window keep theirs; the report kept beside a per-call booking
+    all found again, one whose calls its session logs gave at booking but no longer do (logs removed), one
+    booked before the logged count was noted that the logs do not give in full, one whose output cannot be
+    read and one before the budget window keep theirs; the report kept beside a per-call booking
     stays. Once per price table: a second start changes nothing, a new pricing setting re-books again."""
     from ttp import daemon as dmod, localspend as ls
     p, d, _ = _price_daemon(env, monkeypatch)
     db, M = p.db, 1_000_000
-    tid, guessed = _booked_run(d, [M // 2, M // 2], 75.0, {"cost_calls": 2, "reported_usd": 9.0})
+    tid, guessed = _booked_run(d, [M // 2, M // 2], 75.0, {"cost_calls": 2, "cost_logged": 0, "reported_usd": 9.0})
+    _, gone = _booked_run(d, [M], 75.0, {"cost_calls": 1, "cost_logged": 1, "reported_usd": 9.0})
+    _, unnoted = _booked_run(d, [M], 75.0, {"cost_calls": 1, "reported_usd": 9.0})
     _, reported = _booked_run(d, [M], 9.0, {})
     _, lost = _booked_run(d, [M], 75.0, {"cost_calls": 2, "reported_usd": 9.0})
     _, old = _booked_run(d, [M], 75.0, {"cost_calls": 1, "reported_usd": 9.0}, ended=time.time() - 3 * 86400)
@@ -320,9 +323,24 @@ def test_a_new_price_table_rebooks_the_windows_runs_priced_per_call_once(env, mo
     assert db.task(tid)["spent_usd"] == 40.0
     assert [(f["ts"], f["usd"]) for f in db.q("SELECT ts, usd FROM ledger WHERE source=? ORDER BY id",
                                               (f"task:{tid}",))] == [(at, 75.0), (at, -35.0)]
-    for rid, kept in ((reported, 9.0), (lost, 75.0), (old, 75.0), (broken, 75.0)):
+    for rid, kept in ((reported, 9.0), (gone, 75.0), (unnoted, 75.0), (lost, 75.0), (old, 75.0), (broken, 75.0)):
         assert db.one("SELECT cost_usd FROM runs WHERE id=?", (rid,))["cost_usd"] == kept
     assert d.reprice_table_runs() is None, "re-priced again at the same table"
     monkeypatch.setattr(ls, "overrides", lambda: {"claude-fable-5-2": [8.0, 20.0, 0.2, 10.0, 16.0]})
     assert d.reprice_table_runs() == [(guessed, 40.0, 20.0)]
     assert db.kv(dmod.PRICE_REPRICE_KEY)["runs"] == 1 and d.reprice_table_runs() is None
+
+
+def test_a_batch_leads_re_priced_run_moves_its_members_shares_too(env, monkeypatch):
+    """A batch lead's run is split pro rata onto its members when booked (batchrun.book): its re-price moves
+    the members' shares of the difference too, so neither the lead nor a member keeps the guessed share."""
+    from ttp import batchrun
+    p, d, _ = _price_daemon(env, monkeypatch)
+    db = p.db
+    lead, _ = _booked_run(d, [1_000_000], 75.0, {"cost_calls": 1, "cost_logged": 0})
+    member = db.add_task("fix too", "", kind="code", tier="standard", priority=1, budget_usd=200.0, labels=[])
+    batchrun.record(db, db.task(lead), [db.task(member)], "ttp/t-lead", p.config())
+    batchrun.book(db, lead, 75.0)
+    assert (db.task(lead)["spent_usd"], db.task(member)["spent_usd"]) == (37.5, 37.5)
+    assert len(d.reprice_table_runs()) == 1
+    assert (db.task(lead)["spent_usd"], db.task(member)["spent_usd"]) == (20.0, 20.0)
