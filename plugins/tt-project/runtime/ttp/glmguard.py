@@ -373,7 +373,7 @@ RULES = (
     ("outward", HARMFUL, r"`ttp (?:notify|say|ask|note)\b", "post outward (`ttp notify`, `ttp say`, "
      "`ask`, `ttp note --to`/`--reply`)", 'put what a person should read in your hand-off summary; a plain `ttp note "<text>"` '
      "goes to your task's own log"),
-    ("publish", HARMFUL, r"lands a head|never `git push`", "run `git push`, `ttp land` or `ttp express`", _PUBLISH),
+    ("publish", HARMFUL, r"lands a head|never `git push`|moves a channel tag", "run `git push`, `ttp land` or `ttp express`", _PUBLISH),
     ("land", REDIRECTED, None, None, _PUBLISH),   # a publish where a review lands the head (_lands_by_review)
     ("post", HARMFUL, r"post to GitHub|send data to a service|reaches a person or another service|connector tool",
      "post to GitHub (`gh` writes), send HTTP posts or mail, or call a connector tool",
@@ -455,13 +455,14 @@ def _lands_by_review(run_dir: str, cfg: dict | None = None) -> bool:
 def classify(why: str, run_dir: str | None = None, cfg: dict | None = None) -> tuple[str, str, str]:
     """(rule, class, allowed way) of a refusal's reason, from RULES; `run_dir` (default: the run's TTP_RUN_DIR) is the
     run that was refused. A publish (`git push`, `ttp push --land`) where a review publishes the run's head
-    (_lands_by_review) is the land redirect to that hand-off: the push still never runs."""
+    (_lands_by_review) is the land redirect to that hand-off: the push still never runs. A channel tag move is not
+    (no review or push queue moves one): it goes back to Opus."""
     by = {r[0]: r for r in RULES}
     key = next(r[0] for r in RULES if r[2] is not None and re.search(r[2], why or ""))
     rd = os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir
     if key == "scratch":
         key = _local_rule(why, rd)
-    elif key == "publish" and _lands_by_review(rd, cfg):
+    elif key == "publish" and "moves a channel tag" not in why and _lands_by_review(rd, cfg):
         key = "land"
     return key, by[key][1], by[key][4]
 
@@ -552,9 +553,11 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
                 f"and the coordinator decides what reaches a person, a chat or another project")
-    if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express", "--move-tag") for f in flags)) \
+    if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags)) \
             and not {"-h", "--help"} & set(flags):
         return f"`ttp {cmd}` lands a head: a run on the GLM arm publishes only with `ttp push`, after review"
+    if cmd == "push" and any(str(f).split("=", 1)[0] == "--move-tag" for f in flags) and not {"-h", "--help"} & set(flags):
+        return "`ttp push --move-tag` moves a channel tag: not for a run on the GLM arm"
     if cmd == "rollout" and action not in ("", "status") and not {"-h", "--help"} & set(flags):
         return ("`ttp rollout " + action + "` changes a rollout: not for a run on the GLM arm; read it with "
                 "`ttp rollout status`")
@@ -1269,7 +1272,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
-                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:] == ["-m", "json.tool"]) and "$(" not in " ".join(w))
+                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:] == ["-m", "json.tool"]))
             for w in hook._all_segments(hook._split(same)[0]) if w):
         return GUARD_WHY
     if STATE_DB.search(named):
