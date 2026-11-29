@@ -10,7 +10,9 @@ its daemon pre-checks waiting for a host slot is a checks wait), a device or oth
 batch pool (`ttp pool-wait`, Slurm) or CPU admission (a reason naming admission and CPU or load). An urgent task
 waiting on any other probe (its own retry_when or start_when: a detached job, a smoke, a cluster job) is queue
 "own": raised after URGENT_OWN_S (15 min), at once while a user pause holds one of its resources, naming the
-probe's last words and its resources, with routes around it. Each task and queue
+probe's last words and its resources, with routes around it. An urgent task whose gate is only `landed:#<id>`
+is a dependency on that producer: no wait while the producer is on schedule, else queue "producer", raised
+after the same time, naming the producer and its state. Each task and queue
 waiting past the threshold raises one must-act event (KIND, mustact.py): the queue, its cap and occupancy,
 who holds and waits for each place (rewritten each scan while the item is unread, so it names the holders of
 the moment it is read), the wait so far, and options() computed from config and host state,
@@ -55,7 +57,7 @@ COVER_X = 3   # a covered wait past this many times the answered one is raised o
 FOLD = "fold"   # in event data: {"group", "item", "ctx", "opts"} (coordinator.fold_events)
 NAMES = {"checks": "checks queue", "push": "push queue", "workers": "worker slots", "device": "device queue",
          "lock": "lock", "pool": "outside batch pool", "cpu": "CPU admission",
-         "spill": "busy spill hosts", "own": "its own wait"}
+         "spill": "busy spill hosts", "own": "its own wait", "producer": "its producer"}
 # Words other observations use for a queue, so a mute of one (screen.mutes) matches its waits.
 ALIASES = {"checks": ("host-wide checks slot", "checks slot", "checks queue")}
 
@@ -187,7 +189,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
         stalled = landing_gate(db, t, now)
         if stalled == "":
             return   # a dependency on a producer on schedule: it lands by itself
-        add(t["id"], "own", ",".join(sorted(task_resources(t))), since,
+        add(t["id"], "producer" if stalled else "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str((probes.get(str(t["id"])) or {}).get("reason") or "")[:200]})
 
@@ -294,7 +296,7 @@ def _began(p, rec: dict, host: dict) -> bool:
     not after GRACE_S."""
     from . import cli
     db, tid, q, since = p.db, rec["task"], rec.get("queue"), float(rec.get("since") or 0)
-    if q in ("workers", "own"):
+    if q in ("workers", "own", "producer"):
         return bool(db.one("SELECT 1 FROM runs WHERE task=? AND role!='coordinator' AND started>=?", (tid, since)))
     if q == "checks":
         held = list(host["held"]) if "held" in host else [
@@ -430,6 +432,9 @@ def options(db, w: dict, cfg: dict, paused: dict, device: set | None = None, cor
     from . import configwho
     t = db.one("SELECT priority, origin FROM tasks WHERE id=?", (w["task"],)) or {}
     res = [r for r in str(w.get("res") or "").split(",") if r]
+    if w["queue"] == "producer":   # its producer stopped or ran late: unblock that task, nothing here to route around
+        return [f"requeue, re-point or unblock its producer ({w.get('says') or 'see its state'}): task_update on it, "
+                "or re-point or cancel this task's start_when"]
     if w["queue"] == "own":   # its own probe: a user-held resource is routed around, never waited out
         other = sorted(set(device or ()) - set(res) - {k for k, v in paused.items() if v})
         return ([f"route to another allowed resource ({', '.join(other[:3])}): task_update resources"] if other
@@ -484,7 +489,7 @@ def _parts(w: dict, now: float, note: str = "") -> tuple[str, str, str]:
     run, que = list(w.get("running") or []), list(w.get("queued") or [])
     some = lambda xs: "; ".join(xs[:4]) + ("; ..." if len(xs) > 4 else "") or "none seen"   # noqa: E731
     name = f"{NAMES.get(w['queue'], w['queue'])}{' ' + w['res'] if w.get('res') else ''}"
-    if w["queue"] == "own":
+    if w["queue"] in ("own", "producer"):
         return name, f"{key(w)}: urgent #{w['task']} has waited {(now - w['since']) / 60:.0f} min", (
             f"Its probe last said: {w.get('says') or 'nothing yet'}. Its resources: {w.get('res') or 'none'}"
             + (f" ({w['held']})" if w.get("held") else "") + "." + (f" {note}" if note else ""))
@@ -562,10 +567,10 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             if parked := rec.pop("parked", None):   # back within the grace: its unread item is queued again
                 db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
             w = {**w, "since": rec["since"]}
-        if w["queue"] == "own":   # urgent: after URGENT_OWN_S, at once on a resource a user pause holds
+        if w["queue"] in ("own", "producer"):   # urgent: after URGENT_OWN_S, at once on a resource a user pause holds
             held = [r for r in w["res"].split(",") if (paused.get(r) or {}).get("by") == "user"]
             w["held"] = f"held by a user pause: {', '.join(held)}" if held else ""
-        if now - w["since"] >= (thr if w["queue"] != "own" else 0 if w["held"] else min(thr, URGENT_OWN_S)):
+        if now - w["since"] >= (thr if w["queue"] not in ("own", "producer") else 0 if w["held"] else min(thr, URGENT_OWN_S)):
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
     raised, spill = [], None
@@ -575,7 +580,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
                                      "opened": int(now), "seen": now, "acted": None,
                                      **({"dir": w["dir"]} if w.get("dir") else {})})
-        if w["queue"] == "own":
+        if w["queue"] in ("own", "producer"):
             rec["probe"] = w.get("probe") or ""   # its current probe: the blocked-time ledger's rule for it
             if unstarted.OUTSIDE.search(rec["probe"]):
                 _settle(db, ep)

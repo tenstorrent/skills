@@ -964,16 +964,18 @@ def test_queue_wait_a_landing_gate_on_a_producer_on_schedule_is_a_dependency_not
 
 
 def _qw_landing_pages_once(p, now, monkeypatch, cases):
-    from ttp import queuewait
+    from ttp import blockledger as bl, queuewait
     for status, ends, word in cases:
         p.db.x("DELETE FROM events")
         prod, tid = _qw_landing(p, now, status, ends, monkeypatch)
         host = {"limit": 0, "running": [], "queued": []}
         assert len(queuewait.scan(p, QW_CFG, now, host)) == 1, status
-        ev = [e for e in _qw_events(p) if f"qwait-{tid}-own" in e["text"]]
+        ev = [e for e in _qw_events(p) if f"qwait-{tid}-producer" in e["text"]]
         assert len(ev) == 1 and f"producer #{prod}" in ev[0]["text"] and word in ev[0]["text"], (status, ev)
+        assert {r["rule"] for r in bl.rows(p.db, now - 7200, now + 60) if r["task"] == tid and r["source"] == "queue"} \
+            == {"dependency"}, status
         assert not queuewait.scan(p, QW_CFG, now + 1, host), status
-        assert len([e for e in _qw_events(p) if f"qwait-{tid}-own" in e["text"]]) == 1, status
+        assert len([e for e in _qw_events(p) if f"qwait-{tid}-producer" in e["text"]]) == 1, status
         p.db.x("UPDATE tasks SET status='cancelled' WHERE id IN (?,?)", (prod, tid))
 
 

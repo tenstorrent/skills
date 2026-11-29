@@ -188,7 +188,7 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
         end = min(float(e.get("end") or until), until)
         if end >= since and float(e["since"]) <= until:
             rule, why = f"queue:{e['queue']}", e["queue"]
-            if e["queue"] == "own":   # an urgent task's own probe: its detached job, another task's landing, a clock
+            if e["queue"] in ("own", "producer"):   # an urgent task's probe: its detached job, a landing, a clock
                 rule, why = _wait_rule({"probe": e.get("probe")}, why, db, e.get("task")) or (rule, why)
             out.append(_row(rule, e.get("task"), "queue", max(float(e["since"]), since), end, why, "queue"))
     log = Path(db.path).parent / LOG
