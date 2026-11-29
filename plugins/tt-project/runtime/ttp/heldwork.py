@@ -282,9 +282,20 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     return [(s, e) for s, e in out if text[s:e].strip()]
 
 
-def still_on_line(alias: str, its: list[dict]) -> str:
-    """'still on <alias>: <project>: <item>; ...' for the items `items` returned."""
-    return "still on " + alias + ": " + "; ".join(f"{i['project']}: {i['text']}" for i in its)
+def still_on_line(alias: str, its: list[dict], fold_changes: bool = False) -> str:
+    """'still on <alias>: <project>: <item>; ...' for the items `items` returned. `fold_changes`
+    (the coordinator digest): the open machine changes, which the ledger lists in full, are one
+    count per owner and the command that lists them."""
+    shown = [f"{i['project']}: {i['text']}" for i in its if not (fold_changes and i["kind"] == "change")]
+    owners: dict[str, int] = {}
+    for i in its:
+        if fold_changes and i["kind"] == "change":
+            owners[i["project"]] = owners.get(i["project"], 0) + 1
+    if owners:
+        shown.append(f"{sum(owners.values())} open machine changes ("
+                     + ", ".join(f"{k} {n}" for k, n in sorted(owners.items()))
+                     + f"; `ttp machines change list {alias}`)")
+    return "still on " + alias + ": " + "; ".join(shown)
 
 
 def notes(p, its: list[dict], why: str = "") -> tuple[list[str], list[str]]:

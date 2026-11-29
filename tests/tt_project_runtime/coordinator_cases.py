@@ -1254,15 +1254,16 @@ def test_a_routine_digest_collapses_unchanged_background_and_keeps_what_decides_
         assert len(text[key]) < len(dict(full)[key]), key
     assert "watcher:hw 'tray dropped': 0 muted" in text["muted"] and "hardware team" not in text["muted"]
     assert "daily-review on" in text["recurring"]
-    # Never collapsed: the budget gate, paused resources, open tasks, open asks and new events.
+    # Never collapsed: the budget gate, open tasks, open asks and new events.
     # (The STATE header's clock may tick over a minute between the two calls.)
     from ttp import spans
     def unstamped(t):   # nor the events' delimiter tag, new each turn (spans.new_tag)
         return spans.strip("\n".join(line for line in t.split("\n") if not line.startswith("# STATE at ")))
-    for key in ("budget", "paused", "tasks", "asks", "events"):
+    for key in ("budget", "tasks", "asks", "events"):
         assert unstamped(text[key]) == unstamped(dict(full)[key]), key
     body = "\n".join(text.values())
-    for need in ("green", "box-b: paused", f"#{tid} | queued", f"ask #{ask}", "a new thing happened"):
+    assert "box-b: paused" in full_text
+    for need in ("green", f"#{tid} | queued", f"ask #{ask}", "a new thing happened"):
         assert need in body, need
     assert len(body) < len(full_text)
     # A changed section is shown whole again; so is everything when no `seen` is given (a raised turn).

@@ -748,7 +748,7 @@ MUTE_CHARS = 200
 # (LEDGER_SEEN_KEY).
 DIGEST_SEEN_KEY = "digest_seen"   # kv: {section: hash of what the previous turn's digest showed}
 COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", "settled_areas", "course_check",
-               "progress", "user_words", "machine_reach", "rollout")
+               "progress", "user_words", "machine_reach", "rollout", "paused")
 # The shared machine ledger collapses per line: co-tenants reword its lines often ('seen by', 'page
 # held', outage ends), so a turn with no machine_* event shows only the new or reworded ones, and the
 # whole ledger again after a machine event (ledger_section). The seen lines are keyed on the ledger
@@ -1526,7 +1526,7 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
             if h := fleethold.active().get(hold):
                 lines.append("- " + fleethold.line(h, p))
             if its := items.get(hold):
-                lines.append("  " + heldwork.still_on_line(hold, its))
+                lines.append("  " + heldwork.still_on_line(hold, its, fold_changes=True))
         known = machines.load()
         for name, v in sorted(paused.items()):
             if v.get("fleet"):
@@ -1539,7 +1539,9 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
                                                       if v.get("shared") else "") + (f": {clip(v['reason'], NOTE_CHARS)}" if v.get("reason") else "")
                          + (f" ({end})" if (end := pauseends.describe(v, p, pauseends.passed_at(db, name, v), now))
                             else ""))
-    section("paused", lines)
+    # unchanged but for a pause's running age: one line, as a rollout section is
+    section("paused", lines, re.sub(r"paused \d+\.\dh ago", "paused", "\n".join(lines)),
+            f"## Paused resources: {max(len(lines) - 1, 0)} lines (as last turn)")
     section("urgent_spend_held", urgent.spend_held_lines(p, db, now))
     section("resources", machines.digest_lines(db, paused, now))
     if got := reach.digest_lines(p, now):

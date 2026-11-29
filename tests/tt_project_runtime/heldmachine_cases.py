@@ -411,3 +411,22 @@ def test_a_word_scan_runs_no_pattern_on_a_text_without_the_needle(monkeypatch):
     monkeypatch.setattr(rs.re, "search", lambda *a, **kw: searched.append(1) or real(*a, **kw))
     assert not rs._word("hm-box", "nothing of the sort here " * 400) and not searched
     assert rs._word("hm-box", "ssh hm-box true") and not rs._word("hm-box", "ssh hm-box.example true") and len(searched) == 2
+
+
+def test_the_digest_folds_a_held_machines_changes_and_collapses_an_unchanged_paused_section(env):
+    from ttp import coordinator as coord, heldwork, machine_ledger as ml
+    alpha, beta = _hm_setup(env)
+    ml.set_outage(_HM_BOX, "board repair", "alpha", "1h")
+    for n in range(4):
+        ml.add_change(_HM_BOX, f"setup {n} " + "w" * 200, "systemctl disable --now svc", by="alpha", expires="1h")
+    its = heldwork.live_items(_HM_BOX)
+    full, folded = heldwork.still_on_line(_HM_BOX, its), heldwork.still_on_line(_HM_BOX, its, fold_changes=True)
+    assert "setup 3" in full and "setup 3" not in folded and "task #" in folded, folded
+    assert f"4 open machine changes (alpha 4; `ttp machines change list {_HM_BOX}`)" in folded
+    assert len(folded) < len(full) / 2
+    gates = {}
+    parts, seen = coord.digest_parts(alpha, gates, [], [])
+    assert "setup 3" not in dict(parts)["paused"] and "open machine changes" in dict(parts)["paused"]
+    again, _ = coord.digest_parts(alpha, gates, [], [], seen)
+    assert dict(again)["paused"].count("\n") == 0 and "(as last turn)" in dict(again)["paused"]
+    ml.clear_outage(_HM_BOX)
