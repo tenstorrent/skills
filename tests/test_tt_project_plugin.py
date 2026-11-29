@@ -906,8 +906,12 @@ def test_worker_prompt_asks_for_narrow_file_reads():
         assert gone not in text, gone
 
 
+WORKER_WAITS = PLUGIN / "skills" / "tt-project-harness" / "references" / "worker-waits.md"
+
+
 def test_worker_prompt_ci_wait_wakes_on_a_hung_job():
-    text = " ".join((PLUGIN / "template" / "prompts" / "worker.md").read_text(encoding="utf-8").split())
+    assert "`references/worker-waits.md`" in (PLUGIN / "template" / "prompts" / "worker.md").read_text(encoding="utf-8")
+    text = " ".join(WORKER_WAITS.read_text(encoding="utf-8").split())
     for part in ("`ttp ci --repo <owner/repo> --branch <branch>`", "exits 0 when a job hangs", "`hung:` line",
                  "`--no-hang`"):
         assert part in text, part
@@ -1036,10 +1040,11 @@ def test_shipped_text_never_uses_root_relative_harness_bin_paths():
 
 def test_worker_prompt_driver_chain_fails_fast_and_shared_watchers_lock():
     root = PLUGIN
-    worker = (root / "template" / "prompts" / "worker.md").read_text()
+    worker = WORKER_WAITS.read_text()
     assert "pipefail" in worker and "first non-zero" in worker
     skill = root / "skills" / "tt-project-harness"
     assert "](references/shared-watchers.md)" in (skill / "SKILL.md").read_text()
+    assert "](references/worker-waits.md)" in (skill / "SKILL.md").read_text()
     shared = (skill / "references" / "shared-watchers.md").read_text()
     assert "flock -n" in shared and "condition key" in shared
 
@@ -1090,7 +1095,7 @@ def test_shared_watcher_git_scan_is_bounded_and_still_catches_changes(tmp_path):
     assert sorted(normal) == [" M a.txt", "?? .venv/", "?? new.txt"]   # one line per untracked folder
 
 def test_worker_prompt_driver_marker_uses_exit_trap():
-    text = (PLUGIN / "template" / "prompts" / "worker.md").read_text()
+    text = WORKER_WAITS.read_text()
     assert "EXIT trap" in text
     assert "trap 'echo $? > \"$marker\"' EXIT" in text
 
@@ -2520,7 +2525,7 @@ def test_the_no_device_plugin_tests_use_the_suites_own_pytest_not_the_one_on_dis
 
 
 def test_worker_prompt_detached_driver_retries_transient_faults():
-    text = (PLUGIN / "template/prompts/worker.md").read_text()
+    text = " ".join(WORKER_WAITS.read_text().split())
     assert "Retry transient faults" in text
     assert "bounded backoff" in text
     assert "Steps left after the wait (a push, a tag move) go in an `on_pass_cmd`" in text

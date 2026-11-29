@@ -41,7 +41,7 @@ def test_every_worker_and_reviewer_of_a_project_gets_a_byte_identical_system_pro
     assert "\n" + charter_restrictions(p.charter_path.read_text()) + "\n" in one
     assert "MEM-RULE: never delete another task's outputs." not in one
     assert "MEM-RULE: never delete another task's outputs." in worker_memory_block(p)
-    for absent in ("pull requests ONLY in a `code` task", "\"wait_kind\"", "GitHub CI: `ttp ci"):
+    for absent in ("pull requests ONLY in a `code` task", "\"wait_kind\"", "references/worker-waits.md"):
         assert absent not in one, absent   # per-task rules live in the task prompt
     p.add_memory("NEW-FACT: the store moved.", kind="fact")
     assert worker_system(p) == one
@@ -65,7 +65,7 @@ def test_each_per_task_rule_reaches_its_own_task_prompt_and_no_other(env, monkey
         assert not missing, (name, missing[:3])
         rules = worker_rules(p, t)
         assert ("pull requests ONLY in a `code` task" in rules) == (t["kind"] in ("code", "review")), name
-        assert ("GitHub CI: `ttp ci" in rules) == (t["kind"] != "question"), name
+        assert ("references/worker-waits.md" in rules) == (t["kind"] != "question"), name
         assert ("A review does not split this way" in rules) == (t["kind"] in ("code", "review")), name
         assert ("\"cells\"" in rules) == (name == "device"), name
         assert ("A device or box wait reads its broker" in rules) == (name == "device"), name
@@ -74,7 +74,7 @@ def test_each_per_task_rule_reaches_its_own_task_prompt_and_no_other(env, monkey
     # A block that starts mid-item names the item it continues, in the section it belongs to.
     ci = worker_rules(p, tasks["code"])
     assert ci.count("## Handoff (required)\n") == 1, "one heading per section"
-    at = ci.index("\n  GitHub CI")
+    at = ci.index("\n  Before a wait on your own job")
     assert ci.index("## Handoff (required)") < at and ci[:at].endswith('\n\n(continues "- `waiting` when…")'), ci[at - 80:at]
 
 
@@ -234,12 +234,16 @@ def test_the_galaxy_reset_rule_is_in_the_worker_prompt_only_with_device_rules(en
 
 
 def test_no_line_of_a_workers_prompt_repeats_and_the_wait_wording_is_the_short_one(env, monkeypatch):
-    """The hand-off's json keys and rules are stated once across the system and task rules, for every task kind."""
+    """The hand-off's json keys and rules are stated once across the system and task rules, for every task kind;
+    a kind that waits is pointed at the wait reference, which keeps the short reboot wording."""
     p = _rules_project(env, monkeypatch)
+    ref = (RUNTIME.parent / "skills" / "tt-project-harness" / "references" / "worker-waits.md").read_text()
+    assert '"survives_reboot": true` keeps it asleep.' in ref
+    assert "to keep it asleep anyway" not in ref and "(e.g. the provider no longer" not in ref
     for name, t in _rules_tasks(p).items():
         whole = worker_prompt(p, t, str(p.root), "ttp/t1-x" if t["kind"] == "code" else None)
         lines = [x.strip() for x in whole.splitlines() if len(x.strip()) > 25]
         assert len(lines) == len(set(lines)), (name, [x for x in lines if lines.count(x) > 1][:3])
         if t["kind"] != "question":
-            assert '"survives_reboot": true` keeps it asleep.' in whole, name
+            assert "references/worker-waits.md" in whole, name
             assert "to keep it asleep anyway" not in whole and "(e.g. the provider no longer" not in whole, name

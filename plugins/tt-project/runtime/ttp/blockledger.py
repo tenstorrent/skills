@@ -213,7 +213,10 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
                 for t, a, b in sorted(h for h in held if h[0] == e.get("task")):
                     gaps = [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi)) if g[1] > g[0]]   # cut out the held part: the task's own blocked or waiting row counts that time
                 rule, why = _episode_wait(db, e, why) or (rule, why) if gaps else (rule, why)
-            out += [_row(rule, e.get("task"), "queue", lo, hi, why, "queue", n=int(i == 0)) for i, (lo, hi) in enumerate(gaps)]   # one episode counts once, however many gaps
+            ep = [_row(rule, e.get("task"), "queue", lo, hi, why, "queue", n=0) for lo, hi in gaps]
+            for r in [*(r for r in ep if r["minutes"]), *ep][:1]:   # one episode counts once, however many gaps, on a gap listed() keeps
+                r["n"] = 1
+            out += ep
     log = Path(db.path).parent / LOG
     for line in (log.read_text(errors="replace").splitlines() if log.is_file() else ()):
         try:

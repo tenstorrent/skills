@@ -22306,7 +22306,8 @@ def test_worker_prompt_asks_for_a_probe_that_exits_0_whatever_the_outcome():
     prompt = (RUNTIME.parent / "template" / "prompts" / "worker.md").read_text()
     flat = " ".join(prompt.split())
     assert "exit 0 once the wait is over whatever the outcome" in flat
-    assert "1 while it is not" in flat and "driver script" in flat
+    assert "1 while it is not" in flat and "`references/worker-waits.md`" in flat
+    assert "driver script" in (RUNTIME.parent / "skills" / "tt-project-harness" / "references" / "worker-waits.md").read_text()
 
 
 def test_worker_prompt_says_how_to_wait_on_a_job_on_another_machine():
@@ -29477,7 +29478,7 @@ def test_the_worker_system_prompt_carries_only_the_rules_its_task_needs_and_stay
         s = rendered({"kind": kind})
         assert "NEVER mark a PR ready for review" not in s and "Never open, update or close a pull request" in s
     # Waiting detail (drivers, on_pass_cmd, wake tiers) only for kinds that can wait.
-    assert "on_pass_cmd" in rendered(code) and "Steps left after the wait" in rendered(code)
+    assert "on_pass_cmd" in rendered(code) and "references/worker-waits.md" in rendered(code)
     for t in (question, {"kind": "plan"}):
         s = rendered(t)
         assert "on_pass_cmd" not in s and "wake_tier" not in s
