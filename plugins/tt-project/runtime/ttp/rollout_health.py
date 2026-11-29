@@ -14,7 +14,9 @@ its matched sample reaches its minimum. A shadow flag (rollout.FLAGS[flag]["shad
 signal judges it: the watch never rolls it back; `ttp rollout rollback` by hand still does.
 
 A model-route flag (rollout.FLAGS[flag]["arm"]) is blamed only for work its route ran (_Scope): the window's
-failed runs are its runs on the arm, against the baseline's runs off it; a landing or a stuck task counts only
+failed runs are its runs on the arm, against the baseline's runs off it (glm_quota_alt's arm is the runs an
+alternate model served, read from the run note's route entry: a run on the primary model or on another GLM model
+is not its run); a landing or a stuck task counts only
 when the task's latest run was on the arm. Work it never ran is left out, and a stuck task left out is listed
 under "reported", never "failing". A flag whose arm runs are coordinator turns (FLAGS "runs": "coordinator")
 is judged on those turns; no landing or stuck task is its. A flag with no arm changes how every task runs, so
@@ -23,6 +25,7 @@ in a live batch run (batchrun.held) is never stuck: its lead runs for it.
 """
 from __future__ import annotations
 
+import json
 import re
 import statistics
 import subprocess
@@ -84,19 +87,28 @@ def _group(r) -> str:
     return f"{r['kind'] or '?'}/{r['tier'] or '?'}"
 
 
+def flag_routed(flag: str | None, r) -> bool:
+    """Whether the run was routed by `flag`'s arm: a GLM run, and for a flag with its own quota judge only one
+    the alternate itself served (the run note's route entry names it)."""
+    from . import glmshare, modelquota
+    if rollout.FLAGS.get(flag or "", {}).get("judge") == "quota":
+        return bool(modelquota.served_by(r["note"]))
+    return glmshare.on_glm(r["provider"], r["model"], r["note"])
+
+
 class _Scope:
     """Which work counts against a flag (module doc): `arm` None counts all of it; else `on` picks the arm's
     work (the window) or the rest (the baseline), and `coord` says the arm's runs are coordinator turns."""
 
     def __init__(self, flag: str | None, on: bool = True):
         meta = rollout.FLAGS.get(flag or "", {})
-        self.arm, self.on, self.coord = meta.get("arm"), on, meta.get("runs") == "coordinator"
+        self.flag, self.arm, self.on = flag, meta.get("arm"), on
+        self.coord = meta.get("runs") == "coordinator"
 
     def run(self, r) -> bool:
         if not self.arm:
             return True
-        from . import glmshare
-        return (self.arm == "glm" and glmshare.on_glm(r["provider"], r["model"], r["note"])) == self.on
+        return (self.arm == "glm" and flag_routed(self.flag, r)) == self.on
 
     def task(self, db, tid: int) -> bool:
         """The task's latest worker run is in scope; a coordinator-turn arm runs no task."""
@@ -109,10 +121,21 @@ class _Scope:
         return self.run(last) if last else not self.on
 
 
+def _handed_off(note) -> bool:
+    """A run that deliberately handed its task on (a hand-off that stands, or a bounce to Opus): an outcome."""
+    from . import route
+    try:
+        flagged = json.loads(note or "{}").get("not_waste") == "handoff"
+    except (ValueError, AttributeError):
+        flagged = False
+    return flagged or (route.of(note) or {}).get("fallback") == route.BOUNCE
+
+
 def _runs(db, a: float, b: float, scope: _Scope | None = None) -> dict[str, list[int]]:
     """{kind/tier: [runs, failed]} of the worker runs that ended in [a, b) in `scope` (a coordinator-turn arm:
     its coordinator turns), login failures and runs a host reboot or crash cut (finish_run's lost_to_reboot,
-    lost_to_crash) left out: the host failed them, not the route; their reruns count on their own outcome."""
+    lost_to_crash) left out: the host failed them, not the route; their reruns count on their own outcome. A run
+    that handed its task on deliberately (_handed_off) counts as a run, never as a failed one."""
     scope = scope or _Scope(None)
     role = "r.role='coordinator'" if scope.arm and scope.coord else "r.role!='coordinator'"
     out: dict[str, list[int]] = {}
@@ -124,7 +147,7 @@ def _runs(db, a: float, b: float, scope: _Scope | None = None) -> dict[str, list
             continue
         n = out.setdefault(_group(r), [0, 0])
         n[0] += 1
-        n[1] += r["status"] in ("failed", "lost")
+        n[1] += r["status"] in ("failed", "lost") and not _handed_off(r["note"])
     return out
 
 
@@ -171,15 +194,14 @@ def _reverted_files(repo: str | None, spec: str) -> set[str] | None:
     return set(got.stdout.split()) if got.returncode == 0 else None
 
 
-def _by_arm(db, title: str, arm: str) -> bool:
-    """Whether the change a revert task's title names (`Revert #<review> ttp/t<task>-...`) ran on `arm`: a
-    worker run of its review or of the branch's task on that model (only "glm" so far)."""
-    from . import glmshare
+def _by_arm(db, title: str, flag: str) -> bool:
+    """Whether the change a revert task's title names (`Revert #<review> ttp/t<task>-...`) ran on `flag`'s arm:
+    a worker run of its review or of the branch's task that the flag routed (only "glm" so far)."""
     ids = {int(x) for x in re.findall(r"#(\d+)", title)} | {int(x) for x in re.findall(r"\bttp/t(\d+)-", title)}
-    if arm != "glm" or not ids:
+    if rollout.FLAGS.get(flag, {}).get("arm") != "glm" or not ids:
         return False
     rows = db.q(f"SELECT provider, model, note FROM runs WHERE task IN ({','.join('?' * len(ids))})", tuple(ids))
-    return any(glmshare.on_glm(r["provider"], r["model"], r["note"]) for r in rows)
+    return any(flag_routed(flag, r) for r in rows)
 
 
 def _tests_hit(db, repo: str | None, title: str, meta: dict) -> bool:
@@ -219,7 +241,7 @@ def _reverts(db, since: float, now: float, flag: str | None, repo: str | None) -
         files = _reverted_files(repo, r["spec"])
         if files is None:
             unknown.append(f"#{r['id']}")
-        elif code and files & code and (not meta.get("arm") or _by_arm(db, r["title"], meta["arm"])
+        elif code and files & code and (not meta.get("arm") or _by_arm(db, r["title"], flag)
                                          or _tests_hit(db, repo, r["title"], meta)):
             hit.append(f"#{r['id']}")
     return hit, unknown

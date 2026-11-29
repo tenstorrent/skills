@@ -1084,6 +1084,62 @@ def test_a_model_route_flag_is_blamed_for_failed_runs_only_on_its_arm(env):
     assert any(s.startswith("failed runs") for s in _flag_health(p, "glm_coord")["failing"])
 
 
+def _ro_model_runs(p, model, n, failed, ago_h, served_by=None, tid=None):
+    """`n` chat runs on `model` ending `ago_h` hours back, the first `failed` failed; `served_by` is the
+    quota alternate the run note's route entry names."""
+    tid = tid or p.db.add_task("r", "s", kind="code", tier="standard")
+    end = time.time() - ago_h * _RH
+    note = json.dumps({"route": {"quota_alt": {"from": "zai-org/GLM-5.3", "until": end + 1, "why": "empty",
+                                               "to": served_by}}}) if served_by else "{}"
+    for i in range(n):
+        p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,?)",
+               (tid, "worker", "chat", model, "failed" if i < failed else "done", end - 5, end, note))
+
+
+def test_the_quota_alternate_flag_is_blamed_only_for_runs_the_alternate_served(env):
+    # cells: flash_failures_no_rollback, primary_failures_no_rollback, alternate_failures_roll_back, other_flags_unchanged
+    p = make(env)
+    _ro_task_runs(p, 400, 4, 100, glm=False)                 # the project's baseline: 1% failed
+    _ro_model_runs(p, "zai-org/GLM-5.3-Flash", 25, 2, 1)     # 25 runs, 2 failed, none on the alternate
+    got = _flag_health(p, "glm_quota_alt")
+    assert got["failing"] == [] and got["runs"] == 0, got
+    _ro_model_runs(p, "zai-org/GLM-5.3", 25, 25, 1)          # the primary model fails: not the alternate's
+    got = _flag_health(p, "glm_quota_alt")
+    assert got["failing"] == [] and got["runs"] == 0, got
+    for flag in ("glm_code", "glm_work"):                    # the other route flags still judge every GLM run
+        got = _flag_health(p, flag)
+        assert got["runs"] == 50 and any(s.startswith("failed runs 54% against 1%") for s in got["failing"]), (flag, got)
+    _ro_model_runs(p, "qwen/Qwen3.8-27B-fast", 20, 20, 1, served_by="qwen/Qwen3.8-27B-fast")
+    got = _flag_health(p, "glm_quota_alt")
+    assert got["runs"] == 20 and any(s.startswith("failed runs 100% against ") for s in got["failing"]), got
+
+
+def test_a_run_that_handed_its_task_on_is_not_a_failed_run_of_the_route(env):
+    # cells: handoff_note, bounce_to_opus, plain_failure_counts
+    p = make(env)
+    _ro_task_runs(p, 400, 4, 100, glm=False)
+    tid = p.db.add_task("h", "s", kind="code", tier="standard")
+    notes = [{"not_waste": "handoff"}, {"route": {"fallback": "needs_opus"}}, {}]
+    for i, note in enumerate(notes * 7):
+        _ro_glm_run(p, tid, "failed", 1 + i / 100, note or None)
+    got = _flag_health(p, "glm_code")
+    assert got["runs"] == 21 and got["failed"] == 7, got   # only the 7 plain failures
+    p.db.x("UPDATE runs SET note=NULL WHERE provider='chat'")
+    assert _flag_health(p, "glm_code")["failed"] == 21, "before: every hand-off counted as failed"
+
+
+def test_a_revert_counts_against_the_quota_alternate_only_when_the_alternate_ran_the_change(env):
+    # cells: flash_run_not_the_alternates, alternate_run_is
+    from ttp import rollout_health as rh
+    p = make(env)
+    flash, alt = (p.db.add_task("c", "s", kind="code") for _ in range(2))
+    for tid, model, by in ((flash, "zai-org/GLM-5.3-Flash", None), (alt, "qwen/Qwen3.8-27B-fast", "qwen/Qwen3.8-27B-fast")):
+        _ro_model_runs(p, model, 1, 0, 1, by, tid)
+    assert not rh._by_arm(p.db, f"Revert #1 ttp/t{flash}-x", "glm_quota_alt")
+    assert rh._by_arm(p.db, f"Revert #1 ttp/t{alt}-x", "glm_quota_alt")
+    assert rh._by_arm(p.db, f"Revert #1 ttp/t{flash}-x", "glm_code")
+
+
 def test_a_model_route_flag_is_blamed_for_landings_only_when_its_arm_ran_the_task(env):
     # cells: landings_off_arm, landings_on_arm
     p = make(env)
@@ -1158,6 +1214,8 @@ def test_every_flag_s_health_watch_switches_off_only_its_own_project(env, flag):
     _ro_task_runs(p, 40, 4, 100, glm=False, role=role)
     _ro_task_runs(p, 40, 4, 100, glm=True, role=role)
     _ro_task_runs(p, 20, 20, 1, glm=True, role=role)
+    if flag == "glm_quota_alt":   # its runs are the ones an alternate served
+        p.db.x("UPDATE runs SET note=? WHERE provider='chat'", (json.dumps({"route": {"quota_alt": {"to": "alt"}}}),))
     if rollout.FLAGS[flag].get("shadow"):
         assert d.rollout_watch() == [] and rollout.on(flag, p.name), "a shadow flag changes no run: never switched off"
         return

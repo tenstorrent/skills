@@ -41,6 +41,13 @@ EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (pas
 _DUR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:(\d+)ms)?$")
 
 
+def served_by(note) -> str:
+    """The alternate model the run note says served the run ("" when the primary or another route did)."""
+    from . import route
+    alt = (route.of(note) or {}).get(KEY)
+    return str(alt.get("to") or "") if isinstance(alt, dict) else ""
+
+
 def _hour_end(now: float) -> float:
     return (int(now) // 3600 + 1) * 3600.0
 

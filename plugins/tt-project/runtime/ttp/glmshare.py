@@ -808,7 +808,7 @@ def judge_quota(p, cfg: dict, now: float) -> dict:
     alts: dict[str, dict] = {}
     for r in p.db.q("SELECT task, started, note FROM runs WHERE role='worker' AND task IS NOT NULL "
                     "AND note LIKE ? ORDER BY id", (f'%"{modelquota.KEY}"%',)):
-        to = ((route.of(r["note"]) or {}).get(modelquota.KEY) or {}).get("to")
+        to = modelquota.served_by(r["note"])
         if to and not any(r["task"] in a for a in alts.values()):
             alts.setdefault(to, {})[r["task"]] = {"arm": "glm", "ts": r["started"]}
     skip, off = {t for r in alts.values() for t in r}, modelquota.rolled_back_models(getattr(p, "name", ""))
