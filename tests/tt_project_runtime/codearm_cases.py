@@ -2801,6 +2801,36 @@ def test_glm_guard_a_new_folder_in_the_runs_own_project_tree_is_scratch_and_reco
         assert glmguard.classify(why.format(q, "mkdir"), "")[:2] == ("records", glmguard.HARMFUL), q
 
 
+def test_glm_guard_a_publish_a_review_lands_is_a_redirect_to_the_done_hand_off_and_elsewhere_hands_back(tmp_path):
+    """A refused `ttp push --land` or `git push` in a run that started in its own code worktree, where the project's
+    delivery has a review step, redirects to the done hand-off (the review on Opus publishes the head); the push never
+    runs. Without a review step, in the project root (a work task), a harness or another tt-project's worktree, or
+    without the run record, it stays harmful and hands back."""
+    from ttp import glmguard
+    tt = tmp_path / "proj" / "tt-project"
+    rd, wt = tt / "state" / "runs" / "7", tt / "worktrees" / "t7"
+    rd.mkdir(parents=True), wt.mkdir(parents=True)
+    glmguard.mark(rd)
+    glmguard.mark_run(rd, False, cwd=str(wt))
+    land = glmguard.cli_refusal("push", "", ["--land"])
+    raw = glmguard.shell_refusal("git push origin HEAD:feat", str(wt), str(rd))
+    assert "lands a head" in land and "never `git push`" in raw
+    assert glmguard.cli_refusal("push", "", ["--move-tag"]) == land   # a channel tag move publishes too
+    text = glmguard.refused(rd, land, cfg={})
+    assert "Instead: commit on your branch and hand off done" in text and "goes back to Opus" not in text
+    assert not glmguard.hit_reason(rd) and [(r["rule"], r["back"]) for r in glmguard.refusals(rd)] == [("land", False)]
+    for why in (land, raw):
+        assert glmguard.classify(why, str(rd), {})[:2] == ("land", glmguard.REDIRECTED), why
+    assert glmguard.classify(land, str(rd), {"delivery": {"review_before_pr": False, "push_branch": "dev"}})[0] == "land"
+    for cfg in ({"review": {"auto": False}}, {"delivery": {"review_before_pr": False}}):
+        assert glmguard.classify(land, str(rd), cfg)[:2] == ("publish", glmguard.HARMFUL), cfg
+    for cwd in (tmp_path / "proj", tt / "worktrees" / "harness-t7", tmp_path / "other" / "tt-project" / "worktrees" / "t7"):
+        glmguard.mark_run(rd, False, cwd=str(cwd))
+        assert glmguard.classify(raw, str(rd), {})[:2] == ("publish", glmguard.HARMFUL), cwd
+    (rd / glmguard.RUN_MARK).unlink()
+    assert glmguard.classify(land, str(rd), {})[0] == glmguard.classify(land, "", {})[0] == "publish"
+    assert "goes back to Opus" in glmguard.refused(rd, land, cfg={}) and glmguard.hit_reason(rd)
+
 def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_with_or_without_the_judge(monkeypatch,
                                                                                                      tmp_path):
     """Inline python naming a records file (a string's .replace, an aliased os.replace, a path's replace) stays

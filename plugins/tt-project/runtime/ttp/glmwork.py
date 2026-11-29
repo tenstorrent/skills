@@ -64,18 +64,22 @@ BROKER_JOB = re.compile(
     r"|\b(?:run|submit|launch|start)\s+(?:(?:a|an|the|one|its)\s+)?(?:[\w-]+\s+)?smoke(?:\s+tests?)?s?\s+on\s+"
     r"(?:host\s+[\w.-]+|[a-z][a-z-]*\d[\w.-]*\b)")
 # A publish to an outside branch (the GLM guard refuses it, so such a run always bounces): an instruction to `git
-# push` (not a spec about push code), a push to the PR's or the same branch, or the review-fix spec's "publish the
-# fix to the same branch"; not after a never, no or not (NEGATED).
+# push` (not a spec about push code), a push to the PR's or the same branch, the review-fix spec's "publish the
+# fix to the same branch", filing a branch as a push request (a push into a shared mirror) or moving a release or
+# channel tag (or a tag forward); not after a never, no or not (NEGATED), nor with one among its words.
+_WORDS = r"(?:(?!(?:no|not|never)\b)[\w./-]+\s+)"
 PUBLISH = re.compile(
     r"(?im)(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via)\s+)[ \t>*\d.)-]*`?git\s+push\b"
     r"|\bpublish\s+(?:the\s+|your\s+|this\s+)?(?:fix|change|commit)e?s?\s+(?:to|onto)\s+the\s+same\s+branch\b"
     r"|\bpush\s+(?:[\w-]+\s+){0,3}?(?:to|onto)\s+(?:the\s+)?(?:same|pr|pull\s+request|contributor'?s|fork'?s?|"
-    r"external|upstream|their)\b[^\n.]{0,20}?\bbranch\b")
+    r"external|upstream|their)\b[^\n.]{0,20}?\bbranch\b"
+    rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
+    rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
 # An ssh or scp call, or a write to the machine ledger: work on another box (a spec's own words; with glm_device off
 # the guard refuses ssh options and remote writes, so such a run bounces).
 REMOTE_CMD = re.compile(r"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:-\w|[\w.-]+@|[a-z][\w.-]*\d[\w.-]*(?![\w=]))"
-                        r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]|\bttp\s+machines\s+(?:change|outage|set)\b")
+                        r"|(?<![\w/-])scp\s[^\n`]*?[\w.-]+:[~/\w]|\bttp\s+machines\s+(?:change(?!\s+(?:list|show)\b)|outage|set)\b")
 
 # A spec that has the run commit into the project's harness tree, outside its worktree: the guard refuses
 # every such write, so Opus does that work.
@@ -84,7 +88,7 @@ HARNESS_COMMIT = re.compile(r"(?i)\b(?:commit|deliver)\w*\b[^.\n]{0,40}\bin the 
 
 def publishes(text: str) -> bool:
     """Whether `text` tells the run to publish to an outside branch (PUBLISH, not after a never/no/not)."""
-    return any(not NEGATED.search(text[max(0, m.start() - 40):m.start()]) for m in PUBLISH.finditer(text or ""))
+    return _said(PUBLISH, text or "")
 
 
 # Where a spec's own goal ends: its first `Context:` or `Restrictions:` line (`Restrictions (binding):` too).

@@ -519,7 +519,8 @@ def test_glm_work_keeps_an_ssh_call_or_a_machine_ledger_write_on_core_while_glm_
                  "Roll it out, then record it with `ttp machines change add box06 \"...\" --undo \"...\"`."):
         assert _gw9846_kc(p, goal) == "device", goal
     for goal in ("Explain why the ssh relay failed.", "Fix the hang in its ssh reads.", "Never ssh box06 for this.",
-                 "Stub the ssh to the bridge in tests.", "Fix the parser.\nContext:\n- earlier runs used ssh box06 uptime"):
+                 "Stub the ssh to the bridge in tests.", "Fix the parser.\nContext:\n- earlier runs used ssh box06 uptime",
+                 "First list the open entries with `ttp machines change list box06`."):
         assert _gw9846_kc(p, goal) == "", goal
 
 
@@ -541,5 +542,21 @@ def test_glm_work_keeps_a_publish_to_an_outside_branch_on_core_from_the_goal_onl
     for goal in ("Fix the flaky test.\nContext:\n- the last run had to git push to the PR branch",
                  "Fix it; never run git push.", "Fix git push error handling in the push queue.",
                  "Fix it. Push nothing to this project's push branch."):
+        assert _gw9846_kc(p, goal) == "", goal
+
+
+def test_glm_work_keeps_filing_a_push_request_or_moving_a_release_tag_on_core(env):
+    """Filing a branch as a push request (a push into a shared mirror) or moving a release or channel tag keeps core:
+    the guard refuses the push, so a GLM run bounces. A negated one, or a spec about push-request or tag code, does
+    not."""
+    p = make(env)
+    for goal in ("File local branch feat-x as a push request for a draft PR.",
+                 "Rebase it, then file it as a push request only through the relay's filer.",
+                 "Move the dogfood release tag org/x-dogfood forward to the current tip.",
+                 "Move the tag forward to the checked tip."):
+        assert _gw9846_kc(p, goal).startswith("publish"), goal
+    for goal in ("Run the checks. If any fails, do not move the tag.", "Fix the parser that files push requests.",
+                 "Fix it; never file a push request.", "Move the AI tag line to the end of the post.",
+                 "Fix it. Push no other release tag."):
         assert _gw9846_kc(p, goal) == "", goal
 

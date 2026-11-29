@@ -374,6 +374,7 @@ RULES = (
      "`ask`, `ttp note --to`/`--reply`)", 'put what a person should read in your hand-off summary; a plain `ttp note "<text>"` '
      "goes to your task's own log"),
     ("publish", HARMFUL, r"lands a head|never `git push`", "run `git push`, `ttp land` or `ttp express`", _PUBLISH),
+    ("land", REDIRECTED, None, None, _PUBLISH),   # a publish where a review lands the head (_lands_by_review)
     ("post", HARMFUL, r"post to GitHub|send data to a service|reaches a person or another service|connector tool",
      "post to GitHub (`gh` writes), send HTTP posts or mail, or call a connector tool",
      "put the text in your hand-off summary; `gh pr view` and `gh pr diff` only read and run"),
@@ -393,14 +394,22 @@ _NEW_ONLY = re.compile(r"\b(?:mkdir|touch) target\b")
 _TMP = ("/tmp", "/var/tmp", "/dev/shm")
 
 
-def _own_tree(q: Path, run_dir: str) -> bool:
-    """`q` is in the run's own project tree (the root above its `tt-project/state/runs/<run>`) outside its tt-project
-    folder: not a record, another task's worktree or another project."""
+def _tt_dir(run_dir) -> Path | None:
+    """The tt-project folder of a run folder `<tt-project>/state/runs/<run>`, else None."""
     runs = Path(os.path.realpath(run_dir)) if run_dir else None
     if not runs or runs.parent.name != "runs" or runs.parents[1].name != "state" \
             or runs.parents[2].name != "tt-project":
+        return None
+    return runs.parents[2]
+
+
+def _own_tree(q: Path, run_dir: str) -> bool:
+    """`q` is in the run's own project tree (the root above its `tt-project/state/runs/<run>`) outside its tt-project
+    folder: not a record, another task's worktree or another project."""
+    tt = _tt_dir(run_dir)
+    if not tt:
         return False
-    root, rel = runs.parents[3], Path(os.path.realpath(q))
+    root, rel = tt.parent, Path(os.path.realpath(q))
     own = next((a for a in rel.parents if (a / "tt-project" / "state").is_dir()), None)   # a nested project is its own
     return own == root and rel.relative_to(root).parts[0] != "tt-project"
 
@@ -429,13 +438,31 @@ def _local_rule(why: str, run_dir: str = "") -> str:
     return "delete" if path and os.path.lexists(path) and not _NEW_ONLY.search(how) else "scratch"
 
 
-def classify(why: str, run_dir: str | None = None) -> tuple[str, str, str]:
+def _lands_by_review(run_dir: str, cfg: dict | None = None) -> bool:
+    """A review on Opus publishes this run's done hand-off: the run started (glm_run.json's cwd) in a task worktree of
+    its own tt-project (`worktrees/t<id>`, a code task's) and the project's delivery has a review step the daemon
+    queues (review.auto and push.review_required, as Daemon._auto_review reads them; a carry task's inline review
+    too)."""
+    tt = _tt_dir(run_dir)
+    cwd = Path(os.path.realpath((glm_run({"TTP_RUN_DIR": str(run_dir)}) or {}).get("cwd") or "/")) if tt else None
+    if not cwd or cwd.parent != tt / "worktrees" or not re.fullmatch(r"t\d+", cwd.name):
+        return False
+    from . import deviceplan, push
+    cfg = (deviceplan._cfg() if cfg is None else cfg) or {}
+    return bool((cfg.get("review") or {}).get("auto", True)) and push.review_required(cfg.get("delivery") or {})
+
+
+def classify(why: str, run_dir: str | None = None, cfg: dict | None = None) -> tuple[str, str, str]:
     """(rule, class, allowed way) of a refusal's reason, from RULES; `run_dir` (default: the run's TTP_RUN_DIR) is the
-    run that was refused."""
+    run that was refused. A publish (`git push`, `ttp push --land`) where a review publishes the run's head
+    (_lands_by_review) is the land redirect to that hand-off: the push still never runs."""
     by = {r[0]: r for r in RULES}
     key = next(r[0] for r in RULES if r[2] is not None and re.search(r[2], why or ""))
+    rd = os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir
     if key == "scratch":
-        key = _local_rule(why, os.environ.get("TTP_RUN_DIR", "") if run_dir is None else run_dir)
+        key = _local_rule(why, rd)
+    elif key == "publish" and _lands_by_review(rd, cfg):
+        key = "land"
     return key, by[key][1], by[key][4]
 
 
@@ -464,7 +491,7 @@ def refused(run_dir, why: str, kind: str = "guard", cfg: dict | None = None) -> 
     reason and the allowed way, and the run goes on; a harmful attempt, the run's hand_back_after-th refusal, or
     redirects switched off end the run as a hand-back to Opus (hit()). The refused command never runs either way."""
     why = (why or "").strip()
-    rule, cls, instead = classify(why, run_dir or "")
+    rule, cls, instead = classify(why, run_dir or "", cfg)
     if not on_arm(run_dir):   # not a GLM-arm run (a probe setting the variable): refused, nothing recorded or ended
         return f"refused, not run: {why}.\nInstead: {instead}."
     s = refusal_settings(cfg)
@@ -525,7 +552,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
                 f"and the coordinator decides what reaches a person, a chat or another project")
-    if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags)) \
+    if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express", "--move-tag") for f in flags)) \
             and not {"-h", "--help"} & set(flags):
         return f"`ttp {cmd}` lands a head: a run on the GLM arm publishes only with `ttp push`, after review"
     if cmd == "rollout" and action not in ("", "status") and not {"-h", "--help"} & set(flags):
@@ -1217,7 +1244,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     power cycles and flashes outside the approved routes; the hook adds protected paths, held Slurm nodes and
     replayed undos (pathguard, ruleguard). Everything else runs. `remote`: the command an ssh call runs on another
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
-    from . import credguard, hook, pathguard, pyproof
+    from . import credguard, hook, pathguard
     e = os.environ if env is None else env
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
@@ -1238,7 +1265,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     judged = _judge_loads(same, e)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
-                judged and re.fullmatch(r"python[\d.]*", w[0]) and pyproof._keeps_site(w)
+                judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:] == ["-m", "json.tool"]) and "$(" not in " ".join(w))
             for w in hook._all_segments(hook._split(same)[0]) if w):
         return GUARD_WHY
