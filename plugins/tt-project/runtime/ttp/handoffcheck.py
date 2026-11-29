@@ -78,7 +78,9 @@ NEW_TEST = re.compile(r"^\+\s*(?:async\s+)?def (test_\w+)|^\+\s*(?:it|test)\(\s*
 # A run line: the new tests fail on the base, however it is named (main, the old code, a revert, a sha).
 _BEFORE = r"\b(?:base|main|master|old|before|parent|revert\w*|[0-9a-f]{7,40})\b"
 BASE_FAILS = re.compile(rf"(?i){_BEFORE}.{{0,120}}\bfail|\bfail.{{0,120}}{_BEFORE}")
-STACKED = re.compile(r"(?i)\bstacked parts?\b|\bpart \w+ of \w+\b")   # a spec that is itself one part of a stack
+_NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+# a spec that is itself one part of a stack: "part N of M", a line starting "stacked part", a "part N:" title
+STACKED = re.compile(rf"(?i)\bpart {_NUM} of {_NUM}\b|^[ \t>*-]*stacked part\b|^[ \t>*-]*part {_NUM}:", re.M)
 RANGE = re.compile(r"\(?\b([a-z]|\d{1,2})\)?\s*(?:-|–|to)\s*\(?([a-z]|\d{1,2})\)")
 STEP = re.compile(r"^\s*(?:\(([a-z]|\d{1,2})\)|(\d{1,2})[.)])\s+\S")   # a spec's numbered step: (a), (1), 1. or 1)
 
@@ -188,7 +190,7 @@ def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | Non
     added = sum(1 for path, _ in _added(diff_text) if prsize.file_bucket(path) == "code")
     if not cap or added <= cap or splitgate.reason(handoff) or STACKED.search(task.get("spec") or ""):
         return None
-    if ponytail.WHY.search(task.get("spec") or "") or ponytail.WHY.search(str(handoff.get("summary") or "")):
+    if ponytail.WHY.search(ponytail.reason_text(task, handoff)):
         return None
     try:
         deps = json.loads(task.get("depends_on") or "[]")

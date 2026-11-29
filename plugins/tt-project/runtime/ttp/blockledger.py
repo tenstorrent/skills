@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 from . import deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
-from .db import DB
+from .db import DB, START_PASSED
 from .util import loads_dict
 
 LOG = "blocklog.jsonl"
@@ -128,8 +128,8 @@ def _episode_wait(db: DB, e: dict, why: str) -> tuple[str, str] | None:
     tid, since, end = e.get("task"), float(e["since"]), float(e.get("end") or time.time())
     probe = e.get("probe")
     if probe is None and tid is not None and (ev := db.one(
-            "SELECT data FROM events WHERE task=? AND kind='start_when_passed' AND ts>=? AND ts<=? ORDER BY ts LIMIT 1",
-            (tid, since, end + 600))):
+            "SELECT data FROM events WHERE task=? AND kind=? AND ts>=? AND ts<=? ORDER BY ts LIMIT 1",
+            (tid, START_PASSED, since, end + 600))):
         probe = loads_dict(ev["data"]).get("when")
     ev = tid is not None and db.one("SELECT data FROM events WHERE task=? AND kind='task_waiting' "
                                     "AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1", (tid, since - 600, end))

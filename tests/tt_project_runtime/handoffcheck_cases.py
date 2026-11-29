@@ -962,8 +962,14 @@ def test_a_code_hand_off_over_the_stack_size_is_sent_back_unless_stacked_or_reas
     assert handoffcheck.verdict(p, {}, task, {"status": "blocked"}, None) == {}
     assert handoffcheck.verdict(p, {}, task, {**done, "summary": "ok\nwhy this size: one indivisible rule"}, None) == {}
     assert handoffcheck.verdict(p, {}, task, {**done, "no_split": "one rule"}, None) == {}
-    p.db.update_task(task["id"], spec="Part 2 of 3: the daemon hook")
-    assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}
+    size_line = ("Size: a change over ~150 non-test lines lands as stacked parts. Land part 1 and return the rest "
+                 "as `continue:`.")
+    p.db.update_task(task["id"], spec="Goal: fix it.\n" + size_line)
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None)   # the instruction is not a part
+    assert got["failed"]["name"] == handoffcheck.CODE_CHECK, got
+    for spec in ("Part 2 of 3: the daemon hook", "Goal\nStacked part two: the hook\n" + size_line, "part 2: the hook"):
+        p.db.update_task(task["id"], spec=spec)
+        assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}, spec
     first = p.db.add_task("part 1", "spec", kind="code", tier="standard", origin="coordinator")
     p.db.update_task(task["id"], spec="spec", depends_on=json.dumps([first]))
     assert handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None) == {}   # it stacks on a code task
