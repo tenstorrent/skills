@@ -2961,6 +2961,21 @@ def test_glm_guard_leaves_inline_python_writing_a_records_file_to_the_judge_only
     assert pyaudit.glm_write(rec, {"run_dir": str(rd), "roots": roots, "own": roots, "home": home})
 
 
+
+@_pytest.mark.parametrize("form", ["python3 -Ic {code}", "/usr/bin/env python3 -I -c {code}", "env python3 -c {code}",
+                                   "python3 -IEc {code}", "python3 -Sc {code}"])
+def test_glm_guard_reads_a_flag_cluster_ending_in_c_or_an_env_wrapped_python_as_inline_code(form, monkeypatch, tmp_path):
+    """`python3 -Ic`, `-IEc`, `-Sc` and a python behind `env` or `/usr/bin/env` run their next word as code, so
+    a records file that code writes is refused, with the run-time judge on or off."""
+    from ttp import glmguard, sidefx
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    rec = os.path.join(os.path.expanduser("~"), "other", "tt-project", "harness", "CHARTER.md")
+    cmd = form.format(code=f"\"open('{rec}', 'w').write('x')\"")
+    assert sidefx.classify_paths(cmd, os.path.expanduser("~"), str(wt), str(rd))[rec][0] == "write", cmd
+    assert glmguard.shell_refusal(cmd, str(wt), str(rd)), cmd
+    _audited_env(monkeypatch, tmp_path)
+    assert glmguard.shell_refusal(cmd, str(wt), str(rd)), cmd
+
 def test_a_read_only_inline_heredoc_naming_records_paths_runs_only_under_the_run_time_judge(monkeypatch, tmp_path):
     """An inline-python heredoc that only reads other projects' records (open with no mode, json.loads,
     `+=` lines, a comment) is refused while no run-time judge watches it (its `replace(` makes sidefx

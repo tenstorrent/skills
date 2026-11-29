@@ -258,8 +258,8 @@ def _commands(toks: list[str], punct: list[bool]) -> set[int]:
             wait = False
         elif re.fullmatch(r"[A-Za-z_]\w*=.*", t, re.S):
             continue
-        elif t in PREFIXES:
-            opts, wait = PREFIXES[t], t == "timeout"
+        elif (w := t.rsplit("/", 1)[-1]) in PREFIXES:   # `env` or `/usr/bin/env`
+            opts, wait = PREFIXES[w], w == "timeout"
         elif t == "git":
             opts, git = GIT_OPTS, True
         else:
@@ -673,7 +673,7 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
                 tdir = val or (args[k + 1] if k + 1 < len(args) else "")
                 k += 1 if val else 2
                 continue
-            if name in INTERPS and a in ("-c", "-e") and k + 1 < len(args):
+            if name in INTERPS and (re.fullmatch(r"-[A-Za-z]*c", a) or a == "-e") and k + 1 < len(args):   # -c, -Ic
                 code = args[k + 1]
                 writes = CODE_WRITE_RE.search(code) and not _own_writes(name, code, home, cwd, run_dir, base)
                 cls, why = ("write", f"{name} {a} inline code that writes") if writes \
