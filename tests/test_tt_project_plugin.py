@@ -705,7 +705,7 @@ def test_code_workers_get_the_exact_checks_commands_and_no_unconditional_pytest_
     """The code prompt names each `ttp checks` form a worker needs (start, detached, result probe, the
     on_pass that settles a pass), so no run needs `--help`; pytest -n is offered only where xdist is."""
     code = " ".join((PLUGIN / "template" / "prompts" / "kind-code.md").read_text(encoding="utf-8").split())
-    for part in ("(`-- 'pytest -q tests/a.py' 'ruff check .'`)", "`ttp checks --detach -- <cmds>`",
+    for part in ("(`-- 'ruff check .'`)", "`ttp checks --detach -- <cmds>`",
                  "`ttp checks --result <run dir>`", '`"on_pass": {"status": "done", "summary": "..."}`',
                  "No `on_pass`, `next_step`, PR or landing left: a pass records `done`"):
         assert part in code, part
@@ -1255,7 +1255,7 @@ def test_code_and_review_prompts_keep_full_suite_runs_to_ttp_checks():
                  "Run `ttp checks` once at the end, committed, before the hand-off",
                  "A direct full-suite run is refused",
                  "Below the project root run pytest as `PYTHONPATH=$PWD python3 -m pytest --rootdir=. --confcutdir=.`",
-                 "each command quoted as one word (`-- 'pytest -q tests/a.py' 'ruff check .'`)"):
+                 "each quoted as one word (`-- 'ruff check .'`)"):
         assert part in code, part
     review = " ".join((prompts / "kind-review.md").read_text(encoding="utf-8").split())
     for part in ("Rely on the pass the change's task recorded for the head you review",
