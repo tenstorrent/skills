@@ -466,3 +466,19 @@ def test_a_half_removed_worktree_whose_rest_cannot_be_deleted_raises(env, monkey
     monkeypatch.setattr(worktree.shutil, "rmtree", lambda *a, **k: None)   # the deletion fails without a word
     with pytest.raises(RuntimeError, match="half removed"):
         worktree.remove_path(p.root, wt, force=True)
+
+
+@pytest.mark.parametrize("git", ["dangling-link", "unreadable-text"])
+def test_a_forced_removal_keeps_a_folder_whose_git_it_cannot_read(env, git):
+    from ttp import worktree
+    p = make(env)
+    wt = env["tmp"] / "theirs"
+    wt.mkdir()
+    (wt / "work.txt").write_text("theirs")
+    if git == "dangling-link":
+        (wt / ".git").symlink_to(env["tmp"] / "gone")
+    else:
+        (wt / ".git").write_text("not a gitdir line\n")
+    with pytest.raises(RuntimeError, match="is not a working tree"):
+        worktree.remove_path(p.root, wt, force=True)
+    assert (wt / "work.txt").read_text() == "theirs"

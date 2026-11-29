@@ -1357,22 +1357,24 @@ def remove(p: Project, task_id: int, force: bool = False) -> None:
 def remove_path(repo: Path, path: Path, force: bool = False, timeout: float = 120) -> None:
     """remove() for the worktree at `path` of the repository `repo`, then `git worktree prune` there.
     The harness's own keep lock (keep) is lifted just before; any other lock makes git refuse. `timeout`
-    bounds each git call (git_timeout(p) where the caller has the project). With `force`, a worktree git can
-    no longer see (its `.git` file gone, as after a removal cut off midway, or naming an admin dir that is gone)
-    is never left half removed: its folder goes and its entry is pruned. A folder whose `.git` is a directory
-    is a clone of its own, whose commits may live nowhere else: git's refusal stands."""
+    bounds each git call (git_timeout(p) where the caller has the project). `path` is a harness worktree path:
+    with `force`, a worktree git can no longer see (no `.git` at all, as after a removal cut off midway, or a
+    `.git` file naming an admin dir that is gone) is never left half removed: its folder goes and its entry is
+    pruned, unless another tool's lock keeps the entry. Any other `.git` (a directory: a clone of its own, whose
+    commits may live nowhere else; a dangling link; a file git cannot read) keeps git's refusal."""
     if path.exists():
         unkeep(path)
         try:
             _git(repo, "worktree", "remove", *(["--force"] if force else []), str(path), timeout=timeout)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
-            if force and not (path / ".git").is_dir() and _admin_dir(path) is None:
+            gitdir = _gitdir(path)
+            if force and (not os.path.lexists(path / ".git") or (gitdir is not None and not gitdir.exists())):
                 shutil.rmtree(path, ignore_errors=True)
                 if path.exists():
                     raise RuntimeError(f"{path} is half removed and the rest could not be deleted") from e
             elif isinstance(e, subprocess.TimeoutExpired) or force or "submodules" not in str(e) or inspect(path)["why"]:
-                raise   # git refuses any worktree with submodules: inspect found theirs safe to lose
-            else:
+                raise
+            else:   # git refuses any worktree with submodules: inspect found theirs safe to lose
                 _git(repo, "worktree", "remove", "--force", str(path), timeout=timeout)
     _git(repo, "worktree", "prune", check=False, timeout=timeout)
 
