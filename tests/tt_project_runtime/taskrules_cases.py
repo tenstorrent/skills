@@ -218,6 +218,8 @@ def test_cluster_rules_follow_the_slurm_setting_or_a_tagged_machine_never_prose(
     monkeypatch.setattr(machines, "load", lambda: {"hpc-a": {"tags": ["slurm"]}})
     assert head in worker_rules(p, slurm) and head not in worker_rules(p, plain)
     assert "clusters" in coordinator_features(p)
+    monkeypatch.setattr(machines, "load", lambda: {"hpc-b": {"tags": ["slurm-login"]}})
+    assert "clusters" not in coordinator_features(p) and head not in worker_rules(p, slurm)
     monkeypatch.setattr(machines, "load", lambda: {})
     p.set_config("guards.slurm", True)
     assert head in worker_system(p) and "clusters" in worker_features(p, plain)

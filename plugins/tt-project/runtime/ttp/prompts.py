@@ -103,7 +103,7 @@ def coordinator_features(p: Project) -> set[str]:
         on.add("machines")
     # Shared-cluster rules: guards.slurm is set or a machine is tagged slurm or cluster (never charter prose).
     if (cfg.get("guards") or {}).get("slurm") or any(
-            re.search(r"\b(slurm|cluster)", str(m.get("tags") or ""), re.I) for m in known.values()):
+            {"slurm", "cluster"} & set(machines.tag_list(m.get("tags"))) for m in known.values()):
         on.add("clusters")
     charter = p.charter_path.read_text() if p.charter_path.exists() else ""
     if change_windows(charter):
