@@ -47,8 +47,10 @@ setting is under `route.glm_work` (settings()); a signal is "worse by" the gap i
   margins). Worse by more than the rollback margin: "worse"; by more than the tighter advance margin: "wait".
 - Advance only (HOLD_ONLY): the project's tasks done per day since the first arm record against the BASE_DAYS
   before it (a percent drop, `hold_done_pct` HOLD_DONE_PCT; needs `min_base` tasks before) and user corrections
-  in the last CORR_DAYS days (more than `hold_corrections` HOLD_CORRECTIONS). Both are per project and move with
-  the user's own workload, so they hold a wave but never roll one back.
+  made while the flag was on (the rollout ledger's arm and rollback records) in the last CORR_DAYS days: more
+  than `hold_corrections` HOLD_CORRECTIONS and a higher per-day rate than the project's own corrections while it
+  was off (no baseline under MIN_OFF_DAYS off: the count alone). Both are per project and move with the user's
+  own workload, so they hold a wave but never roll one back.
 - glm_code (judge_code): the same judge over the code arm's own records (codearm.ARM_KV), on its three
   metrics alone: first review pass rate, bounce rate and tasks done per day.
 - Reported only: Claude $/day and bad output by day (report()).
@@ -82,6 +84,7 @@ ADVANCE_PTS, ROLLBACK_PTS = 5.0, 15.0
 ADVANCE_ROUNDS, ROLLBACK_ROUNDS = 0.25, 0.5
 ADVANCE_BOUNCE_PTS, ROLLBACK_BOUNCE_PTS = 10.0, 25.0
 HOLD_DONE_PCT, HOLD_CORRECTIONS, CORR_DAYS = 25.0, 3, 7
+MIN_OFF_DAYS = 1.0   # an off-rate over a shorter stretch is noise: the on-count alone decides
 # The wave gate's signals: (name, quality() key, higher is worse, advance setting, rollback setting).
 GATED = (("first review pass rate", "first_pass_pct", False, "advance_pts", "rollback_pts"),
          ("failed or reopened rate", "bad_pct", True, "advance_pts", "rollback_pts"),
@@ -635,9 +638,39 @@ def base_window(cand, tasks: dict, runs: dict, reviews: dict, w0: float, floor: 
     return [t for t in cand if t in at and at[t] >= lo], lo
 
 
-def signals(g: dict, b: dict, before: dict, after: dict, corrections: int, st: dict) -> list[dict]:
+def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float) -> list[tuple[float, float]]:
+    """The stretches of [lo, now] the flag was on for `key` (a project, or project:model): from the first arm
+    record `t0` to each project rollback in the rollout ledger, and again from each re-arm."""
+    from . import rollout
+    ev = sorted((float(r["ts"]), r["op"]) for f in flags for r in rollout.ledger(f)
+                if r.get("op") in ("project_rollback", "project_arm") and r.get("ts") and rollout._key(r) == key)
+    spans, start = [], t0
+    for ts, op in ev:
+        if op == "project_rollback" and start is not None:
+            spans, start = spans + [(start, ts)], None
+        elif op == "project_arm" and start is None:
+            start = ts
+    spans = spans + [(start, now)] if start is not None else spans
+    return [(max(a, lo), min(b, now)) for a, b in spans if min(b, now) > max(a, lo)]
+
+
+def corrections_split(db, spans: list, lo: float, now: float) -> dict:
+    """The user corrections in [lo, now) made while the flag was on (`spans`, _on_spans) and, beside them, the
+    per-day rate of those made while it was off (None: under MIN_OFF_DAYS off, so no baseline). A correction made
+    while no GLM work ran cannot be GLM's."""
+    from . import correction
+    at = [float(c.get("ts") or 0) for c in (db.kv(correction.KEY, []) or []) if isinstance(c, dict)]
+    at = [t for t in at if lo <= t < now]
+    on = sum(1 for t in at if any(a <= t < b for a, b in spans))
+    on_days = sum(b - a for a, b in spans) / 86400
+    off_days = (now - lo) / 86400 - on_days
+    return {"on": on, "on_days": on_days, "off_rate": (len(at) - on) / off_days if off_days >= MIN_OFF_DAYS else None}
+
+
+def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: dict) -> list[dict]:
     """Each wave-gate signal (module doc): the GLM arm `g` against the baseline `b`, the project's throughput
-    `after` its first arm record against `before`, and the user corrections; verdict ok | hold | worse | unmeasured."""
+    `after` its first arm record against `before`, and the user corrections made while the flag was on
+    (corrections_split); verdict ok | hold | worse | unmeasured."""
     out = []
     for name, key, up, adv, back in GATED:
         gv, bv = g.get(key), b.get(key)
@@ -655,9 +688,10 @@ def signals(g: dict, b: dict, before: dict, after: dict, corrections: int, st: d
         by = round(100.0 * (bd - ad) / bd, 1)
         out.append({"signal": "tasks done per day", "glm": ad, "base": bd, "worse_by": by, "advance": st["hold_done_pct"],
                     "verdict": "hold" if by > st["hold_done_pct"] else "ok"})
-    out.append({"signal": "user corrections", "glm": corrections, "base": None, "worse_by": None,
-                "advance": st["hold_corrections"],
-                "verdict": "hold" if corrections > st["hold_corrections"] else "ok"})
+    c, off = corrections["on"], corrections["off_rate"]
+    out.append({"signal": "user corrections", "glm": c, "base": off, "worse_by": None, "advance": st["hold_corrections"],
+                "verdict": "hold" if c > st["hold_corrections"] and (off is None or c / corrections["on_days"] > off)
+                else "ok"})
     return out
 
 
@@ -670,7 +704,8 @@ def _says(s: dict) -> str:
     """One signal for a why line: GLM's value, the baseline's and the margin it is held to; a signal past a margin
     names that margin, a passing one says so plainly (never "worse by -20.6")."""
     if s["signal"] == "user corrections":
-        return f"user corrections {s['glm']} in {CORR_DAYS} days (holds above {_rate_txt(s['advance'])})"
+        rate = "" if s["base"] is None else f"off-rate {s['base']:.1f}/day; "
+        return f"user corrections while on {s['glm']} in {CORR_DAYS} days ({rate}holds above {_rate_txt(s['advance'])})"
     head = f"{s['signal']} GLM {_rate_txt(s['glm'])} vs Claude {_rate_txt(s['base'])}"
     by, v = s["worse_by"], s["verdict"]
     if by is None:
@@ -729,7 +764,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     """The wave gate judge shared by glm_work and glm_code (`code`: the code arm's records, a baseline of code
     tasks and CODE_METRICS alone) and glm_quota_alt (`alt`: (model, its tasks' records, every alternate task, kept
     out of the baseline))."""
-    from . import correction, deviceplan, modelrank, rollout
+    from . import deviceplan, modelrank, rollout
     db, st = p.db, settings(cfg)
     recs = alt[1] if alt else arm_records(db, CODE_ARM_KV if code else ARM_KV)
     if not recs:
@@ -763,9 +798,10 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
     after = quality(db, cfg, work(post), tasks, runs, *ctx, days, now, arm="claude")
-    corr = sum(1 for c in (db.kv(correction.KEY, []) or [])
-               if isinstance(c, dict) and now - CORR_DAYS * 86400 <= float(c.get("ts") or 0) < now)
-    sig = signals(g, b, before, after, corr, st)
+    key, flags = (f"{getattr(p, 'name', '')}:{alt[0]}", (modelquota.FLAG,)) if alt else (
+        getattr(p, "name", ""), ("glm_work", "glm_code"))
+    cl = now - CORR_DAYS * 86400
+    sig = signals(g, b, before, after, corrections_split(db, _on_spans(key, flags, t0, cl, now), cl, now), st)
     if code:
         sig = [s for s in sig if s["signal"] in CODE_METRICS]
     n = g["decided"]
