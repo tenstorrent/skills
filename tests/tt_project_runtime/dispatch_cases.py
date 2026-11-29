@@ -3341,8 +3341,9 @@ def test_ok_inline_review_runs_take_no_rank_in_the_waste_ledger(env):
 
 def test_the_scheduler_log_splits_held_start_when_and_retry_when_by_probe_class_beside_the_old_counts(env, monkeypatch):
     """Each held start_when and retry_when is counted by what it waits on (`held_class`): a user hold, the
-    task's own job, a landing, a machine out for a known reason, anything else. `held` keeps its totals; a
-    change of class alone is a new line, and a line without such waits has no `held_class`."""
+    task's own job, a landing, a wait its why ties to a safety rule, a machine out for a known reason, anything
+    else. `held` keeps its totals; a change of class alone is a new line, and a line without such waits has no
+    `held_class`."""
     from ttp import daemon as dm, machine_ledger, schedlog
     p = make(env)
     monkeypatch.setattr(machine_ledger, "outages", lambda now=None, doc=None: {"box7": {}})
@@ -3350,6 +3351,7 @@ def test_the_scheduler_log_splits_held_start_when_and_retry_when_by_probe_class_
             "land": "ttp landed --task 5", "down": "ssh box7 true", "misc": "test -e /tmp/x"}
     for k, probe in when.items():
         _sched_held(p, k, labels=json.dumps([f"start_when:{probe}"]))
+    _sched_held(p, "cited", labels=json.dumps(["start_when:test -e /tmp/y", "start_why:safety: device hold"]))
     tid = _sched_held(p, "retrying")
     p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": "landed:#6"}))
     p.db.x("UPDATE tasks SET not_before=? WHERE id=?", (time.time() + 3600, tid))
@@ -3357,8 +3359,9 @@ def test_the_scheduler_log_splits_held_start_when_and_retry_when_by_probe_class_
     d.cfg = p.config()
     d._log_slot_fill(0, [], {}, {"now": time.time()}, "claude")
     line = _sched_lines(p)[-1]
-    assert (line["held"]["start_when"], line["held"]["retry_when"]) == (5, 1)
-    assert line["held_class"] == {"start_when": {"user_hold": 1, "own_job": 1, "landing": 1, "outage": 1, "other": 1},
+    assert (line["held"]["start_when"], line["held"]["retry_when"]) == (6, 1)
+    assert line["held_class"] == {"start_when": {"user_hold": 1, "own_job": 1, "landing": 1, "outage": 1, "other": 1,
+                                                 "safety": 1},
                                   "retry_when": {"landing": 1}}
     p.db.x("UPDATE tasks SET status='done' WHERE title='misc'")
     d._log_slot_fill(0, [], {}, {"now": time.time()}, "claude")

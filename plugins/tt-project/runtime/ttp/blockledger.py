@@ -24,7 +24,7 @@ import re
 import time
 from pathlib import Path
 
-from . import deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
+from . import convgate, deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
 from .db import DB, START_PASSED
 from .util import loads_dict
 
@@ -86,7 +86,6 @@ def safety_of(reason: str, kind: str = "") -> str:
 STUCK = "stuck landing"   # a wait on a done change nothing open can land: blocked time, not an ordinary dependency
 
 
-CITE_USER = re.compile(r"\buser msgs? #\d+", re.I)   # a wait its why ties to the user's own word
 CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a safety rule (lock, device hold, cap...)
 SCRIPT = re.compile(r"^(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a builtin like `test`
 WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
@@ -96,7 +95,7 @@ SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
 def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, why: str = "",
                 known: dict | None = None) -> str:
     """The class of a held start_when or retry_when probe, for the scheduler log's split: user_hold (a user
-    pause, or a wait whose `why` cites a user message), own_job (the task's own detached job), landing (another
+    pause, or a wait whose `why` cites the user's word: convgate.user_word), own_job (the task's own detached job), landing (another
     task's landing), safety (a `why` citing `safety: <kind>`), outage (it names a machine in `down`,
     machine_ledger.outages, as an ssh target, lock resource or plain argument of a probe script, under any of
     the machine's aliases in `known`, machines.load), outside_fact (unstarted.OUTSIDE, as _wait_rule), else other."""
@@ -106,7 +105,7 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
         return "own_job"
     if LANDED.search(probe):
         return "landing"
-    if CITE_USER.search(why or ""):
+    if convgate.user_word(why):
         return "user_hold"
     if CITE_SAFETY.search(why or ""):
         return "safety"

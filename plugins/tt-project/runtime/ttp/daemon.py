@@ -14125,14 +14125,18 @@ class Daemon:
         carrying = {c["task"] for c in db.q("SELECT task FROM carry_state")} if unmet else set()
         classes: dict = {}
         down = machine_ledger.outages(ctx["now"]) if rest else {}
+        known = machines.load() if down else {}
         for r in rest:
             why = _queued_held_by(r, ctx["now"], unmet.get(r["id"]))
             held["carry" if why == "depends_on" and r["id"] in carrying else why] += 1
             if why in ("start_when", "retry_when"):
-                d, res = (deferral(r), {}) if why == "start_when" else ({}, load_result(r["result"]))
-                probe, cite = (d["when"], d.get("why")) if d else (res["retry_when"], res.get("waiting_for"))
+                if why == "start_when":
+                    probe, cite = deferral(r)["when"], deferral(r).get("why")
+                else:
+                    res = load_result(r["result"])
+                    probe, cite = res["retry_when"], res.get("waiting_for")
                 by = classes.setdefault(why, {})
-                c = blockledger.probe_class(str(probe), self.cfg, down, str(cite or ""))
+                c = blockledger.probe_class(str(probe), self.cfg, down, str(cite or ""), known)
                 by[c] = by.get(c, 0) + 1
         schedlog.record(schedlog.path(self.p), schedlog.entry(free, runnable, held, picked, ctx["now"],
                                                                    schedlog.slot_users(db), classes),
