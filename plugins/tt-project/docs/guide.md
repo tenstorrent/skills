@@ -5525,22 +5525,21 @@ reviewed tasks in each arm) the verdict is `wait` with "not enough data". A devi
 noise holds a wave but only a clear gap rolls a project back: first review pass rate and failed or reopened rate
 (5 / 15 points, `advance_pts` / `rollback_pts`), fix rounds per reviewed task (0.25 / 0.5, `advance_rounds` /
 `rollback_rounds`) and bounce rate (10 / 25 points, `advance_bounce_pts` / `rollback_bounce_pts`). Two only hold
-the next wave, because they follow the project's own workload: tasks done per day down more
-than 25% from the 14 days before GLM (`hold_done_pct`) and more than 3 user corrections in 7 days of work of the
-GLM arm, made while the flag was on and at a higher rate per task than the project's own corrections of Claude-arm
-work (`hold_corrections`). A correction counts as GLM's when its text, or the reply before it, names a task whose arm
-was GLM; one that names no task is the coordinator's own reading and is only reported. Claude $/day and bad
-output are reported, never gating. `glm_code` is judged the same way on
-its code-arm records against the project's Claude code tasks, on first review pass rate, bounce rate and tasks
-done per day alone, and waits where `glm_work` is on (that route decides the code tasks there). At a ring level
-instead of auto the gate judges `glm_code` alone (the one flag marked `ring_judge`), for this host's projects in
-the covered rings (not one whose own setting wins), and only rolls back; waves open only at auto. Each verdict lists every signal
-with both arms, the gap and the margins. A `worse` project is rolled back
+the next wave, because they follow the project's own workload: tasks done per day down more than 25% from the 14 days
+before GLM (`hold_done_pct`) and more than 3 user corrections in 7 days of work of the GLM arm, made while the flag
+was on and at a higher rate per task than the project's own corrections of Claude-arm work (`hold_corrections`). A
+correction counts as GLM's when its text, or the reply before it, names a task whose arm was GLM; one that names no
+task is the coordinator's own reading and is only reported. Claude $/day and bad output are reported, never gating.
+`glm_code` is judged the same way on its code-arm records against the project's Claude code tasks, on first review
+pass rate, bounce rate and tasks done per day alone, and waits where `glm_work` is on (that route decides the code
+tasks there). At a ring level instead of auto the gate judges `glm_code` alone (the one flag marked `ring_judge`),
+for this host's projects in the covered rings (not one whose own setting wins), and only rolls back; waves open only
+at auto. Each verdict lists every signal with both arms, the gap and the margins. A `worse` project is rolled back
 for that flag alone, the others keep it; it stays off until `ttp rollout arm <flag> <project>`. When every project
-left in the current wave is `ok`, and none went worse in that pass, the next wave opens; `wait` holds it. Each
-move and rollback is in the ledger (`advance`, `project_rollback`, `project_arm`) and raises one event for the
-coordinator of the project it concerns (`rollout_wave`). The 15-minute health watch leaves a flag at auto to the
-gate; `rollback <flag>` still turns it off for everyone.
+left in the current wave is `ok`, and none went worse in that pass, the next wave opens; `wait` holds it. Each move
+and rollback is in the ledger (`advance`, `project_rollback`, `project_arm`) and raises one event for the coordinator
+of the project it concerns (`rollout_wave`). The 15-minute health watch leaves a flag at auto to the gate; `rollback
+<flag>` still turns it off for everyone.
 
 Overrides. For each flag that is on, `ttp rollout status` lists every project whose own project.json sets the
 flag's key, which wins over the rollout: `overridden in <project> by its own setting since <time>`, the time from

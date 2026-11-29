@@ -245,12 +245,13 @@ def _gs_corrections(p, rows, now, reply_first=False, reply_chat=None):
 
 
 def _gs_corr_judge(env, glm_at, claude_at=(), unnamed_at=(), rolled_at=3.0, later=0.0, code_rearm=False, whole=False,
-                   via_reply=False, more_glm=0, reply_chat=None):
+                   via_reply=False, more_glm=0, reply_chat=None, whole_off=False):
     """Judge a wave-gate project armed 5 days ago, rolled back through the rollout ledger `rolled_at` days before
     `now` (None: still on; `whole`: the whole flag, not this project), with user corrections `glm_at`, `claude_at`
     and `unnamed_at` days before it that name a GLM-arm task, a Claude-arm task and no task (`via_reply`: the GLM
     task is named by the reply before the correction, not by its text), `later` days past the wave's clock;
-    `code_rearm`: glm_code stopped and re-armed after glm_work's rollback; the window holds 4 + `more_glm` GLM-arm tasks
+    `whole_off`: the flag was set to off for every project instead of rolled back; `code_rearm`: glm_code stopped and
+    re-armed after glm_work's rollback; the window holds 4 + `more_glm` GLM-arm tasks
     and 10 Claude-arm ones, the rates are per task."""
     from ttp import glmshare, rollout
     p = make(env)
@@ -263,7 +264,10 @@ def _gs_corr_judge(env, glm_at, claude_at=(), unnamed_at=(), rolled_at=3.0, late
     for i, t in enumerate(claude):
         _gs_run(p, t, now - 6 * 86400 + i, 1, provider="claude", model="opus")
     if rolled_at is not None:
-        assert (rollout.rollback("glm_work", "worse", by="user") if whole else rollout.stop_project("glm_work", p.name, "worse"))
+        if whole_off:
+            rollout.set_level("glm_work", 2, "on")
+        assert (rollout.set_level("glm_work", "off", "off") if whole_off else rollout.rollback("glm_work", "worse", by="user")
+                if whole else rollout.stop_project("glm_work", p.name, "worse"))
     if code_rearm:
         assert rollout.stop_project("glm_code", p.name, "worse") and "re-armed" in rollout.arm("glm_code", project=p.name)
     now += later * 86400
@@ -339,6 +343,92 @@ def test_a_correction_naming_a_glm_and_a_claude_task_counts_for_each_arm(env):
     p.db.x("UPDATE messages SET text=text||' and #'||?", (claude,))
     got = glmshare.corrections_split(p.db, [(now - 5 * 86400, now)], now - 7 * 86400, now)
     assert got["on"] == 2 and got["glm_rate"] == 0.5 and got["claude_rate"] == 2.0
+
+
+def test_a_correction_naming_a_claude_review_task_leaves_the_claude_rate_as_it_was(env):
+    from ttp import glmshare
+    p = make(env)
+    _gs_long_ids(p)
+    now = time.time()
+    _, glm = _gs_waved(p, now)
+    claude, review = _gs_task(p), _gs_task(p, kind="review")
+    for t in (claude, review):
+        _gs_run(p, t, now - 6 * 86400, 1, provider="claude", model="opus")
+    _gs_corrections(p, [(1.0, claude)], now)
+    spans = [(now - 5 * 86400, now)]
+    base = glmshare.corrections_split(p.db, spans, now - 7 * 86400, now)["claude_rate"]
+    _gs_corrections(p, [(1.0, claude), (1.0, review)] * 2, now)
+    assert glmshare.corrections_split(p.db, spans, now - 7 * 86400, now)["claude_rate"] == base * 2
+
+
+def test_a_correction_naming_only_a_glm_review_task_is_not_counted_against_glm(env):
+    from ttp import glmshare
+    p = make(env)
+    _gs_long_ids(p)
+    now = time.time()
+    _gs_waved(p, now)
+    review = _gs_task(p, kind="review")
+    _gs_run(p, review, now - 4 * 86400, 1)
+    _gs_corrections(p, [(1.0, review)] * 3, now)
+    assert glmshare.corrections_split(p.db, [(now - 5 * 86400, now)], now - 7 * 86400, now)["on"] == 0
+
+
+def _gs_spans_after(env, kind, to, own=False):
+    """_on_spans of a project armed through the ledger, then a whole-flag `kind` record to `to` (a level)."""
+    from ttp import glmshare, rollout
+    p = make(env)
+    now = time.time()
+    assert "->" in rollout.set_level("glm_work", 2, "on")
+    rollout.set_level("glm_work", to, "change", kind=kind)
+    return glmshare._on_spans(p.name, ("glm_work",), now - 86400, now - 86400, now + 60, own), now
+
+
+def test_a_whole_flag_set_to_off_ends_the_on_stretch_at_its_time(env):
+    spans, now = _gs_spans_after(env, "set", "off")
+    assert len(spans) == 1 and spans[0][1] < now + 30   # ends at the set, not at `now + 60`
+
+
+def test_a_whole_flag_promote_that_leaves_the_flag_off_here_ends_the_on_stretch(env):
+    from ttp import glmshare, rollout
+    p = make(env)
+    now = time.time()
+    rollout.set_level("glm_work", 2, "on")
+    rollout.set_level("glm_work", 0, "narrower", kind="promote")   # ring 2 is outside level 0
+    assert rollout.ring_of(p.name) == 2
+    spans = glmshare._on_spans(p.name, ("glm_work",), now - 86400, now - 86400, now + 60)
+    assert len(spans) == 1 and spans[0][1] < now + 30
+
+
+def test_a_whole_flag_set_that_turns_the_flag_back_on_here_reopens_the_stretch(env):
+    from ttp import glmshare, rollout
+    p = make(env)
+    now = time.time()
+    rollout.set_level("glm_work", 1, "narrower")   # ring 2 is outside level 1
+    rollout.set_level("glm_work", 2, "wider")
+    spans = glmshare._on_spans(p.name, ("glm_work",), now - 86400, now - 86400, now + 60)
+    assert len(spans) == 2 and spans[0][1] < now + 30 and spans[1][1] == now + 60
+
+
+def test_a_project_whose_own_setting_keeps_the_flag_on_is_not_ended_by_a_whole_flag_set_to_off(env):
+    spans, now = _gs_spans_after(env, "set", "off", own=True)
+    assert spans == [(now - 86400, now + 60)]
+
+
+def test_a_whole_flag_arm_that_leaves_the_flag_off_here_opens_no_stretch(env):
+    from ttp import glmshare, rollout
+    p = make(env)
+    now = time.time()
+    rollout.set_level("glm_work", 2, "on")
+    rollout.rollback("glm_work", "worse", by="user")
+    time.sleep(0.01)   # ledger times are in ms: the arm must sort after the rollback
+    rollout._record("arm", "glm_work", rollout.OFF, rollout.OFF, "fixed", "user")
+    spans = glmshare._on_spans(p.name, ("glm_work",), now - 86400, now - 86400, now + 60)
+    assert len(spans) == 1 and spans[0][1] < now + 30   # the rollback closed it; the arm opened none
+
+
+def test_user_corrections_made_after_the_whole_flag_was_set_to_off_are_not_counted(env):
+    v = _gs_corr_judge(env, [1.0] * 10, whole_off=True)   # 10 after the flag was set to off for every project
+    assert _gs_verdict(v, "user corrections") == "ok" and "while on 0 in 7 days" in v["why"]
 
 
 def test_a_whole_flag_rollback_ends_the_on_stretch_as_a_project_rollback_does(env):

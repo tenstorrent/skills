@@ -640,14 +640,32 @@ def base_window(cand, tasks: dict, runs: dict, reviews: dict, w0: float, floor: 
     return [t for t in cand if t in at and at[t] >= lo], lo
 
 
-def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float) -> list[tuple[float, float]]:
+def _on_spans(key: str, flags: tuple, t0: float, lo: float, now: float, own: bool = False) -> list[tuple[float, float]]:
     """The stretches of [lo, now] the flag was on for `key` (a project, or project:model): from the first arm
-    record `t0` to a rollback of this project or of the whole flag in the rollout ledger, and again from the
-    re-arm that ends it (the project's own, or the whole flag's unfreeze)."""
+    record `t0` to a rollback of this project or of the whole flag in the rollout ledger, or a whole-flag set or
+    promote that leaves it off here, and again from the re-arm that ends it (the project's own, or the whole
+    flag's unfreeze or a set that turns it on); a whole-flag arm that leaves it off here opens none. `own`: the
+    project's own setting keeps the flag on, so no whole-flag level leaves it off here."""
     from . import rollout
-    ev = sorted((float(r["ts"]), r["kind"]) for f in flags for r in rollout.ledger(f)
-                if r.get("ts") and (r.get("kind") in ("rollback", "arm")
-                                    or r.get("kind") in ("project_rollback", "project_arm") and rollout._key(r) == key))
+    cfg, project = rollout.settings(), key.split(":")[0]
+
+    def off_here(to) -> bool:   # a flag level that does not cover this project (auto: left to its waves)
+        ring = rollout.ring_of(project, cfg)
+        return not own and (ring is None or to == rollout.OFF or to in (0, 1, 2) and ring > to)
+
+    ev = []
+    for f in flags:
+        for r in rollout.ledger(f):
+            kind = r.get("kind")
+            if not r.get("ts"):
+                continue
+            if kind in ("set", "promote", "arm") and "to" in r:
+                if kind == "arm" and off_here(r["to"]):
+                    continue
+                kind = "rollback" if off_here(r["to"]) else "arm"
+            if kind in ("rollback", "arm") or kind in ("project_rollback", "project_arm") and rollout._key(r) == key:
+                ev.append((float(r["ts"]), kind))
+    ev.sort()
     spans, start, down = [], t0, set()
     for ts, op in ev:
         was_on = not down
@@ -678,17 +696,20 @@ def _named_tasks(db, rows: list[dict]) -> list[set[int]]:
 def corrections_split(db, spans: list, lo: float, now: float) -> dict:
     """The user corrections made in [lo, now) of the GLM arm's work while the flag was on (`spans`, _on_spans) and
     of the Claude arm's, each per task the arm started in that window. A correction is of GLM's work when its text
-    or the reply before it names a task of the GLM arm, else of Claude's when it names a Claude-arm task; one that
-    names no task is the coordinator's own reading: counted apart as `unattributed`, never held on."""
+    or the reply before it names a task of the GLM arm, else of Claude's when it names a Claude-arm task (review
+    tasks count on neither side, as `began` leaves them out); one that names no task is the coordinator's own
+    reading: counted apart as `unattributed`, never held on."""
     from . import correction
     rows = sorted((c for c in (db.kv(correction.KEY, []) or []) if isinstance(c, dict) and lo <= float(c.get("ts") or 0) < now),
                   key=lambda c: float(c["ts"]))
     named, started = _named_tasks(db, rows), _first_runs(db, lo, now)
-    tasks, runs = _tasks(db, started), _worker_runs(db, started | set().union(*named))
+    seen = started | set().union(*named)
+    tasks, runs = _tasks(db, seen), _worker_runs(db, seen)
     work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
     arm = lambda t: arm_of(t, runs[t], work, code)   # noqa: E731
-    arms = [{arm(t) for t in ids if t in runs} or {None} for ids in named]   # a correction naming both counts for each
-    began = Counter(arm(t) for t in started if t in runs and (tasks.get(t) or {}).get("kind") != "review")
+    counted = lambda t: t in runs and (tasks.get(t) or {}).get("kind") != "review"   # noqa: E731
+    arms = [{arm(t) for t in ids if counted(t)} or {None} for ids in named]   # a correction naming both counts for each
+    began = Counter(arm(t) for t in started if counted(t))
     on = [a for c, a in zip(rows, arms) if any(x <= float(c["ts"]) < y for x, y in spans)]
     n = lambda who, of: sum(who in a for a in of)   # noqa: E731
     return {"on": n("glm", on), "unattributed": n(None, on), "glm_rate": n("glm", on) / max(began["glm"], 1),
@@ -832,7 +853,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     key, flags = (f"{getattr(p, 'name', '')}:{alt[0]}", (modelquota.FLAG,)) if alt else (
         getattr(p, "name", ""), ("glm_work",))   # glm_code is rolled back and re-armed on its own
     cl = now - CORR_DAYS * 86400
-    sig = signals(g, b, before, after, corrections_split(db, _on_spans(key, flags, t0, cl, now), cl, now), st)
+    own = bool(alt) and rollout.own_setting(rollout._raw(p), rollout.FLAGS[modelquota.FLAG]["key"])
+    sig = signals(g, b, before, after, corrections_split(db, _on_spans(key, flags, t0, cl, now, own), cl, now), st)
     if code:
         sig = [s for s in sig if s["signal"] in CODE_METRICS]
     n = g["decided"]
