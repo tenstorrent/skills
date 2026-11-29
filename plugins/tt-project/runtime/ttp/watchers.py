@@ -939,6 +939,9 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
                   if str(r.get("state") or "").upper() == "COMMENTED" and not str(r.get("body") or "").strip()} \
             if wrappers and data is None else set()
         fresh, sig["items"] = new_feedback(pr, (old or {}).get("items"), unsure)
+        feedback = {k: sig["items"][k] for k in fresh}
+        if sig["state"] in DONE_STATES and not r["cut"]:   # a full read: a reopened PR reseeds (new_feedback)
+            del sig["items"]
         if sig == old:
             continue
         seen[t["pr_url"]] = sig
@@ -961,7 +964,7 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
         status = "muted" if scr.count_muted(db, "pr", text, sev) else "queued"
         db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
              (time.time(), "pr", "pr_changed", sev, text,
-              json.dumps({"feedback": {k: sig["items"][k] for k in fresh}}) if fresh else None, status, t["id"]))
+              json.dumps({"feedback": feedback}) if fresh else None, status, t["id"]))
     if prbabysit.settings(getattr(daemon, "cfg", None))["enabled"]:   # the sweep's run-level checks
         prbabysit.route_check(daemon)
         prbabysit.overlap_check(daemon, _gh)

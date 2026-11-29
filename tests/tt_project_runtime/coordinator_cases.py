@@ -13279,6 +13279,58 @@ def test_pr_watch_first_run_after_upgrade_seeds_items_without_activity(env, monk
     assert len(run()) == 1
 
 
+def _pr_feedback_after(env, monkeypatch, state, cut=None):
+    """The watched PR read once open, then read showing `state` (`cut`: that read cut short): its record."""
+    from ttp import watchers
+    p, pr, reads, run = _pr_feedback_watch(env, monkeypatch)
+    run()
+    assert len(p.db.kv("pr_signatures")[pr["url"]]["items"]) == 7
+    pr["state"] = state
+    if cut:
+        monkeypatch.setattr(watchers, "_read_prs", lambda order, *a: {t["pr_url"]: {
+            "pr": pr, "data": None, "calls": [], "cut": cut} for t in order})
+    run()
+    return p, pr, run, p.db.kv("pr_signatures")[pr["url"]]
+
+
+def test_pr_watch_a_merged_pr_drops_its_feedback_record(env, monkeypatch):
+    _p, _pr, _run, sig = _pr_feedback_after(env, monkeypatch, "MERGED")
+    assert sig["state"] == "MERGED" and "items" not in sig
+
+
+def test_pr_watch_a_closed_pr_drops_its_feedback_record(env, monkeypatch):
+    _p, _pr, _run, sig = _pr_feedback_after(env, monkeypatch, "CLOSED")
+    assert sig["state"] == "CLOSED" and "items" not in sig
+
+
+def test_pr_watch_a_cut_short_read_of_a_merged_pr_keeps_its_feedback_record(env, monkeypatch):
+    _p, _pr, _run, sig = _pr_feedback_after(env, monkeypatch, "MERGED", cut="timeout")
+    assert sig["state"] == "MERGED" and len(sig["items"]) == 7
+
+
+def test_pr_watch_an_open_or_draft_pr_keeps_its_feedback_record(env, monkeypatch):
+    p, pr, run, sig = _pr_feedback_after(env, monkeypatch, "OPEN")
+    assert sig["draft"] is True and len(sig["items"]) == 7
+    pr["isDraft"] = False
+    run()
+    assert p.db.kv("pr_signatures")[pr["url"]]["draft"] is False
+    assert len(p.db.kv("pr_signatures")[pr["url"]]["items"]) == 7
+
+
+def test_pr_watch_a_reopened_pr_reseeds_its_feedback_without_activity(env, monkeypatch):
+    """Closed (record dropped), then read open again: the state change is reported, no feedback activity;
+    a new comment after it is."""
+    from ttp import watchers
+    p, pr, run, _sig = _pr_feedback_after(env, monkeypatch, "CLOSED")
+    monkeypatch.setattr(watchers, "_one_per_pr", lambda rows, seen: rows)   # read again though last seen closed
+    pr["state"] = "OPEN"
+    got = run()[-1]
+    assert "state: CLOSED → OPEN" in got[0] and "activity" not in got[0] and got[1] is None
+    assert len(p.db.kv("pr_signatures")[pr["url"]]["items"]) == 7
+    pr["comments"].append({"id": "c9", "url": pr["url"] + "#c9", "author": {"login": "dev"}, "body": "Why?"})
+    assert list(run()[-1][1]["feedback"]) == [pr["url"] + "#c9"]
+
+
 def test_pr_watch_reads_inline_comments_only_for_open_prs(env, monkeypatch):
     """A closed or merged PR with an empty COMMENTED wrapper makes no GraphQL call and keeps its
     recorded activity; an open one still does."""
