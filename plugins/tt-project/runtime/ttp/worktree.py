@@ -507,8 +507,9 @@ def _other_branch(p: Project, task: dict, path: Path, there: str, branch: str) -
 
 
 def _recovered(p: Project, task: dict, text: str, **data) -> None:
+    # 2000: the text names whole paths (the worker's start note quotes it), under a deep project root too
     p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
-           (time.time(), "daemon", RECOVERED_EVENT, "low", text[:500], json.dumps(data), "handled", task["id"]))
+           (time.time(), "daemon", RECOVERED_EVENT, "low", text[:2000], json.dumps(data), "handled", task["id"]))
 
 
 def recovery_note(p: Project, task: dict) -> str:

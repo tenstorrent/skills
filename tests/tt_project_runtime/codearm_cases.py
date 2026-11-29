@@ -883,6 +883,7 @@ def test_glm_guard_allows_writes_to_the_runs_own_scratch_folder(cmd, tmp_path):
                                   "cwd": str(wt)}, env_) is None, cmd
 
 
+@_pytest.mark.away_from_tmp
 def test_glm_guard_lets_a_run_write_new_temp_entries_and_keeps_links_globs_and_records_outside(tmp_path):
     """A new scratch dir or file under /tmp and a temp file of the account's own harm nobody; a glob, an unread name,
     a link out, a link the command makes, the record and deleting the project's own state logs stay refused."""
@@ -919,6 +920,7 @@ def test_glm_guard_lets_a_run_write_new_temp_entries_and_keeps_links_globs_and_r
                 os.unlink(p)
 
 
+@_pytest.mark.away_from_tmp
 def test_glm_guard_checks_write_nothing_and_the_live_hook_lets_every_runs_temp_writes_through(monkeypatch, tmp_path):
     """A check (shell_refusal, tool_refusal, writes_outside) writes nothing into the run folder it reads, and a new
     /tmp entry passes for every run."""
@@ -1173,6 +1175,7 @@ def test_glmenv_refuses_what_the_guard_refuses_and_a_secret_read_and_allows_ordi
     assert ask("cat " + "~/." + "ssh/" + "id_" + "rsa")   # a stored private key
 
 
+@_pytest.mark.away_from_tmp
 def test_the_guarded_environment_lets_a_run_command_s_temp_write_through_with_no_temp_entry_to_keep(tmp_path, monkeypatch):
     """The mini-swe-agent command layer is that provider's live hook: it judges each command as hook.pre_tool_use does."""
     import os
@@ -2060,6 +2063,7 @@ def test_glm_guard_refuses_each_kind_on_the_denylist(cmd, tmp_path, monkeypatch)
 
 
 @_pytest.mark.parametrize("cmd", _GG_ALLOWED)
+@_pytest.mark.away_from_tmp
 def test_glm_guard_runs_everything_off_the_denylist(cmd, tmp_path):
     from ttp import glmguard
     wt, rd = _gg_run(tmp_path)
@@ -2507,6 +2511,7 @@ def test_glmenv_redirects_a_key_named_only_in_a_quoted_heredoc_and_hands_back_a_
 
 
 @pytest.mark.parametrize("cmd", [f"cp {_GG_KEY} /tmp/k", f"cat {_GG_KEY} > /tmp/k", f"cp {_GG_KEY} $TMPDIR/k"])
+@_pytest.mark.away_from_tmp
 def test_glmenv_hands_back_a_key_copy_before_it_redirects_the_scratch_write(cmd, tmp_path, monkeypatch):
     from ttp import glmenv, glmguard
     wt, rd = _gg_run(tmp_path)
@@ -2547,6 +2552,7 @@ def test_glmguard_gives_no_run_root_to_the_harness_owned_folders_a_spec_names(tm
             assert glmguard.spec_dirs(f"Work in ~/.tt-project/{n}/{sub}", tmp_path / "base") == [], (n, sub)
 
 
+@_pytest.mark.away_from_tmp
 def test_glmenv_lets_a_run_export_its_own_scratch_folder_and_still_refuses_an_identity_edit(tmp_path, monkeypatch):
     from ttp import glmenv
     wt, rd = _gg_run(tmp_path)
@@ -2820,6 +2826,7 @@ def test_glm_guard_refuses_the_agents_config_folders_in_home_and_lets_other_home
     assert "outside its worktree" in (ask(f"echo x > {home}/.claude-notes") or "")
 
 
+@_pytest.mark.away_from_tmp
 def test_glm_guard_refuses_a_sudo_write_to_tmp_like_every_other_root_write(monkeypatch, tmp_path):
     """`sudo tee /tmp/new` is a refused root write like every other; the same write as the run's own user is not."""
     _, ask = _gg_login_home(monkeypatch, tmp_path)
@@ -2901,7 +2908,8 @@ def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_wit
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     home = os.path.expanduser("~")
     rec = os.path.join(home, "other", "tt-project", "harness", "CHARTER.md")
-    cmds = (f"python3 -c \"print(open('{rec}').read().replace('a', ' | '))\"",
+    # a string's .replace whose result is written there: a plain read of it is no write, wherever the home lives
+    cmds = (f"python3 -c \"s = open('/tmp/a').read().replace('a', ' | '); open('{rec}', 'w').write(s)\"",
             f"python3 -c \"import os as o; o.replace('/tmp/a', '{rec}')\"",
             f"cd /tmp && python3 -c \"from pathlib import Path; Path('a').replace('{rec}')\"")
     outside = "it writes outside its worktree: " + rec
@@ -3235,6 +3243,7 @@ def test_a_glm_run_stops_a_hidden_command_once_its_expansion_shows_harm(cmd, har
 @_pytest.mark.parametrize("cmd", [
     "P=$(command -v mkdir); $P {u}; echo {u}",                                # the literal command makes the entry
     "D=$(mktemp -d); $(command -v touch) \"$D/x\"; echo \"$D\""])             # a body the hook runs makes it
+@_pytest.mark.away_from_tmp
 def test_a_staged_command_may_make_and_remove_new_temp_entries(cmd, monkeypatch, tmp_path):
     import os
     import shutil
@@ -3368,10 +3377,13 @@ def test_a_python_script_written_by_a_heredoc_and_run_by_python_is_judged_as_it_
 
 
 @_pytest.fixture(autouse=True)
-def _glm_tmp_tops_leave_the_test_base_temp(tmp_path_factory, monkeypatch):
-    """A shared temp top the tests' own folders sit in (/dev/shm on a RAM-disk suite) is no scratch for the guard's
-    cases: a path 'outside the worktree' stays outside. The /dev/shm cases put the tops back."""
+def _glm_tmp_tops_leave_the_test_base_temp(request, tmp_path_factory, monkeypatch):
+    """A shared temp top the tests' own folders sit in (/dev/shm on a RAM-disk suite, /tmp under a TMPDIR there) is
+    no scratch for the guard's cases: a path 'outside the worktree' stays outside. The /dev/shm cases put the tops
+    back; an away_from_tmp test's folders sit in none of them, so it keeps every top, wherever pytest's temp root is."""
     from ttp import glmguard
+    if request.node.get_closest_marker("away_from_tmp") is not None:
+        return
     base = str(tmp_path_factory.getbasetemp()) + "/"
     monkeypatch.setattr(glmguard, "_TMP", tuple(t for t in glmguard._TMP if not base.startswith(t + "/")))
 
@@ -3452,6 +3464,7 @@ def test_glm_guard_lets_a_harness_task_write_its_own_harness_worktree(monkeypatc
     assert glmguard.tool_refusal(edit(own / "a.sh"), {**env, "TTP_TASK": "8"})
 
 
+@_pytest.mark.away_from_tmp
 def test_glm_guard_redirects_an_overwrite_in_a_shared_temp_dir(tmp_path):
     """cells: guard_tmp_overwrite"""
     from ttp import glmguard
