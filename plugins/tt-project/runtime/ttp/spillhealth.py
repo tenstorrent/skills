@@ -135,8 +135,9 @@ def targets(cfg: dict | None, p=None) -> list[tuple[str, list[str], bool]]:
 def cycle(p, cfg: dict | None, tg: list[tuple[str, list[str], bool]], box: dict) -> None:
     """Thread body: ask checks.spill_pre_cmd about each host (checkspill.pre_check: a skip or a hook error is no failure and no
     strike), keep the hosts it holds out in box["skip"] (the daemon leaves them out of `apply`), probe the rest."""
+    now = time.time()   # one stamp for every host, so a slow hook or probe never pushes a later host past the next cycle
     box["skip"] = frozenset(h for h, _, _ in tg if checkspill.pre_check(p, cfg, h))
-    probe([t for t in tg if t[0] not in box["skip"]])
+    probe([t for t in tg if t[0] not in box["skip"]], now)
 
 
 def _loopback(host: str, why: str) -> bool:
