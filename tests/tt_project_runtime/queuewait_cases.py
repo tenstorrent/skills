@@ -978,11 +978,12 @@ def _qw_landing_pages_once(p, now, monkeypatch, cases):
 
 
 def test_queue_wait_a_landing_gate_pages_once_when_its_producer_stopped(env, monkeypatch):
-    """cells: landed-dep-page. A failed, cancelled or blocked producer, or a waiting one with no end, raises one
+    """cells: landed-dep-page. A failed, cancelled or blocked producer, or one with no expected finish, raises one
     page naming the producer and its state; a rescan raises no second."""
     p = make(env)
     _qw_landing_pages_once(p, time.time(), monkeypatch, (("failed", 3600, "failed"), ("cancelled", 3600, "cancelled"),
-                                                         ("blocked", 3600, "blocked"), ("waiting", None, "no end")))
+                                                         ("blocked", 3600, "blocked"), ("queued", None, "no expected finish"),
+                                                         ("running", None, "no expected finish")))
 
 
 def test_queue_wait_a_landing_gate_pages_once_when_its_producer_ran_past_its_conservative_finish(env, monkeypatch):
@@ -1001,7 +1002,7 @@ def test_queue_wait_a_landing_gate_pages_once_when_its_producer_ran_past_its_con
     d.update_gates()
     d.settling = lambda: False
     monkeypatch.setattr(time, "time", lambda: now)
-    d._urgent_start_checked, d._slot_wait_checked = now - 60, now - 30
+    d._urgent_start_checked, d._slot_wait_checked = now - 60, now - 60
     d.check_urgent_start()
     d.check_slot_wait()
     assert not p.db.q("SELECT id FROM events WHERE task=? AND (fingerprint LIKE 'urgent_start:%' OR fingerprint LIKE 'slot_wait:%')", (tid,))

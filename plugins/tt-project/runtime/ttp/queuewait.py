@@ -113,8 +113,8 @@ def _task_of(label: str, project: str) -> int | None:
 
 def landing_gate(db, t: dict, now: float) -> str | None:
     """How task `t`'s landing-only start gate (`landed:#<id>`) stands: None when its gate is anything else;
-    '' when every producer is on schedule (queued, running, in review or waiting within its conservative
-    finish: a dependency, nobody to page); else the stopped or overdue producer with its state."""
+    '' when every producer is on schedule (queued, running or in review within its conservative finish: a
+    dependency, nobody to page); else the stopped or overdue producer with its state."""
     from . import eta
     ids = eta.landing_waits(t)
     if not ids:
@@ -130,9 +130,7 @@ def landing_gate(db, t: dict, now: float) -> str | None:
         e = eta.estimate(db, x, now)
         end = e.get("p90_end") or e.get("end")
         if not end:
-            if row["status"] == "waiting":
-                return f"producer #{x} is waiting with no end"
-            continue
+            return f"producer #{x} is {row['status']} with no expected finish"
         if now > float(end):
             return f"producer #{x} is {row['status']} past its expected finish"
     return ""
