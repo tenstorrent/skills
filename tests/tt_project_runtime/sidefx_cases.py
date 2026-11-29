@@ -728,6 +728,7 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_reso
     assert got("cd /q; mkdir --context /t/d") == {"/t/d": "write"}
     assert got("cd /q; touch -- -d /t/f") == {"/q/-d": "write", "/t/f": "write"}
     assert got("cd /q; truncate -- -s /t/f") == {"/q/-s": "write", "/t/f": "write"}
+    assert got("cd /q; cargo run -- -o /t/x") == {"/t/x": "write"}
     assert got('cd /q; W="/t/w"; mkdir -p "$W/bin"') == {"/t/w/bin": "write"}
     for cmd in ('cd /q; (W=/t/w); mkdir "$W/b"', 'cd /q; false && W=/t/w; mkdir "$W/b"', 'cd /q; . ./s.sh; W=/t/w; mkdir "$W/b"',
                 'cd /q; W=/t/w; W+=x; mkdir "$W/b"', 'cd /q; W=/t/w; W=/u; mkdir "$W/b"', 'cd /q; W=$(pwd); mkdir "$W/b"',

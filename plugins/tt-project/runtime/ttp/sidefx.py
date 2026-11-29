@@ -698,7 +698,7 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
         k, paths, tdir, operands = 0, [], None, set()
         while k < len(args):
             a = args[k]
-            if a == "--" and name != "dd":   # dd has no options, only assignment operands (of=, if=)
+            if a == "--" and name in WRITER_VALUE_OPTS:   # past the marker its value-option skip must not read an operand
                 operands.update(args[k + 1:])
                 paths.extend(args[k + 1:])   # every word after the marker is an operand
                 break
