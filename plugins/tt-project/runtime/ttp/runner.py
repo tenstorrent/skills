@@ -857,7 +857,8 @@ def supervise(run_dir: Path) -> int:
             why = stop_reason(run_dir)
             if why:
                 threading.Thread(target=stop, args=(why,), daemon=True).start()
-            elif glmguard.on_arm(run_dir) and glmguard.hit_reason(run_dir):   # a run on the GLM arm tried a refused side effect: ended, bounced to Opus
+            elif glmguard.on_arm(run_dir) and (glmguard.hit_reason(run_dir) or glmguard.hit_reason(run_dir, glmguard.RETRY)):
+                # a run on the GLM arm tried a refused side effect (bounced to Opus) or its gate could not reach its host (a wait)
                 threading.Thread(target=stop, args=("glm_guard",), daemon=True).start()
 
         errors = 0

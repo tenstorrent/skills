@@ -447,8 +447,8 @@ def _device_plan(payload: dict) -> str:
 
 
 def _gate_stop(payload: dict, run_dir: str) -> str:
-    """A failed gate command of a device run on the chat model ends the run as a hand-back to Opus
-    (glmguard.gate_stop); what the model reads then, '' when the run goes on. A failed call is one whose
+    """A failed gate command of a device run on the chat model ends the run as a hand-back to Opus, or as a wait
+    when it could not reach its host (glmguard.gate_stop); what the model reads then, '' when the run goes on. A failed call is one whose
     payload carries an error (PostToolUseFailure) or a non-zero exit code in its response."""
     if payload.get("tool_name") != "Bash":
         return ""
@@ -467,6 +467,8 @@ def _gate_stop(payload: dict, run_dir: str) -> str:
     from . import deviceplan
     deviceplan.log_step(run_dir, cmd, rc, out)
     why = glmguard.gate_stop(run_dir, cmd, rc, out)
+    if why and glmguard.hit_reason(run_dir, glmguard.RETRY):
+        return f"{why}: the run stops here and the task waits {glmguard.RETRY_S // 60} min, then runs again"
     return f"{why}: the run stops here and the task goes back to Opus with this command and its output" if why else ""
 
 

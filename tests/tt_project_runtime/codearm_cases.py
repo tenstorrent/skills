@@ -2311,6 +2311,19 @@ def test_glm_guard_lets_a_run_read_a_rollout_and_refuses_changing_one(monkeypatc
         assert glmguard.shell_refusal(f"ttp rollout {act} x 1", str(wt), str(rd)), act
 
 
+def test_glm_guard_lets_a_run_probe_a_flag_with_rollout_on(monkeypatch, tmp_path):
+    """Replay: a run on the GLM arm checked its flags with `ttp rollout on <flag> <project>`, the read-only wait
+    probe (rollout.py lets it run inside a run), and was handed back to Opus as if it changed a rollout. After:
+    `rollout on` runs; `rollout set` is still refused."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    cmd = ("cd /srv/repo; ttp config demo route.glm_work; echo rc=$?; ttp rollout on glm_work demo; echo rc=$?; "
+           "ttp rollout on glm_code demo; echo rc=$?")
+    assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None
+    assert glmguard.cli_refusal("rollout", "on", words=["glm_work", "demo"]) is None
+    assert "changes a rollout" in glmguard.shell_refusal("ttp rollout set glm_work demo 1", str(wt), str(rd))
+
+
 def test_glm_guard_lets_python_code_in_a_quoted_heredoc_name_the_run_variables(monkeypatch, tmp_path):
     """cells: guard_python_body"""
     from ttp import glmguard

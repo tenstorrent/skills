@@ -933,11 +933,50 @@ def test_replayed_gate_cut_off_by_the_tool_time_limit_runs_once_more_and_a_faile
     assert json.loads((run / "glm_guard.json").read_text())["kind"] == glmguard.GATE
     for c, err in ((gate, "Exit code 1\nFAILED tests/test_x.py::test_y"),
                    ("ttp checks", "Exit code 143\nterminated by the checks' own stop"),
-                   ("ttp checks", "Exit code 1\nCommand timed out after 2m 0s"),
-                   ("broker status box-a", cut)):
+                   ("ttp checks", "Exit code 1\nCommand timed out after 2m 0s")):
         (run / "glm_guard.json").unlink(missing_ok=True)
         assert "a gate failed" in post(c, err), (c, err)
+    (run / "glm_guard.json").unlink()
+    assert "timed out" in post("broker status box-a", cut) and not (run / "glm_guard.json").exists(), \
+        "another gate cut off ends the run as a wait (test_a_gate_that_could_not_reach_its_host_waits_...)"
     assert "longer tool timeout; cut off again, it hands back" in deviceplan.glm_lines()
+
+
+def test_a_gate_that_could_not_reach_its_host_waits_and_is_no_bounce_and_one_that_ran_and_failed_hands_back(
+        tmp_path, monkeypatch):
+    """cells: gate-connect, gate-real
+    Replay: two light runs on the chat model ran their gate `ttp lock --shared <box>-readonly -- ssh <box>
+    '<idle-check>'`; ssh could not resolve the host (exit 255) and each run ended as "needs Opus: gate: a gate
+    failed (exit 255)", counted as a GLM bounce. Exit 255 says the command never reached its host, not that the
+    task needs deep thinking. After: the run ends as a Claude run hands off such a failure, `waiting` with a timed
+    retry_when, which no bounce reader counts; a gate that ran and failed on its own terms still hands back."""
+    from ttp import codearm, glmguard, glmshare, glmwork, hook, runner
+    run, _ = _dp_run(tmp_path)
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    post = lambda c, err: hook._gate_stop({"tool_name": "Bash", "tool_input": {"command": c}, "error": err}, str(run))
+    gate = "ttp lock --shared box-a-readonly -- ssh box-a '/srv/app/idle-check; echo rc=$?'"
+    unreached = ("Exit code 255\nssh: Could not resolve hostname box-a: Temporary failure in name resolution",
+                 "Exit code 255\nkex_exchange_identification: read: Connection reset by peer",
+                 "Exit code 124\n")
+    cfg = {"route": {"glm_work": {"bounce": True}}}
+    for err in unreached:
+        for f in ("result.json", glmguard.RETRY):
+            (run / f).unlink(missing_ok=True)
+        said = post(gate, err)
+        assert "waits 15 min, then runs again" in said and "Opus" not in said, said
+        res = json.loads((run / "result.json").read_text())
+        assert res["status"] == "waiting" and "needs_opus" not in res and res["retry_after_s"] == glmguard.RETRY_S
+        assert runner.subprocess.run(["sh", "-c", res["retry_when"]]).returncode == 1, "not before its wait"
+        assert not glmguard.hit_reason(run) and glmguard.hit_reason(run, glmguard.RETRY)
+        assert codearm.bounce_reason(res) == "" and glmwork.bounce_reason(res, cfg) == ""
+        assert glmshare.guard_fires(run)["gate_stops"] == glmshare.guard_fires(run)["guard_bounces"] == 0
+    (run / glmguard.RETRY).unlink()
+    for err in ("Exit code 1\nrc=1 busy: a job holds box-a", "Exit code 255\nidle-check: exit 255"):   # it ran
+        assert "the task goes back to Opus" in post(gate, err), err
+        res = json.loads((run / "result.json").read_text())
+        assert res["status"] == "blocked" and codearm.bounce_reason(res).startswith("gate: a gate failed")
+        assert not (run / glmguard.RETRY).exists()
+        (run / glmguard.HIT).unlink()
 
 
 def test_a_gate_cut_off_that_cannot_record_its_retry_stops_the_run_at_once(tmp_path, monkeypatch):

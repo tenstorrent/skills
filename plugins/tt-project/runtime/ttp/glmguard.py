@@ -78,6 +78,8 @@ ENV = "TTP_CODE_ARM_GUARD"
 MARK = "glm_guard.on"        # in the run folder: the daemon wrote it before launch
 HIT = "glm_guard.json"       # in the run folder: {"why", "ts"}; the runner stops the agent when it exists
 KEPT = "result.pre-guard.json"   # a hand-off the run wrote before the guard replaced it
+RETRY = "glm_gate_retry.json"   # in the run folder: a gate could not reach its host; the run ends as a wait (gate_stop)
+RETRY_S = 900                # how long a run its gate could not reach a host for waits before it runs again
 
 # The ttp commands the denylist refuses outright: those that post outward or land a head (a `ttp machines`
 # write is refused by read_only).
@@ -297,10 +299,18 @@ def hit(run_dir, why: str, kind: str = "guard", detail: str = "") -> None:
     the daemon requeues the task on Opus. `kind`: "guard" for a refused side effect, GATE for a failed gate
     command on a device run, whose output tail is `detail`. Never raises: a guard that cannot write still
     refuses."""
+    why = why.strip()[:280]
+    _end(run_dir, HIT, {"status": "blocked", "needs_opus": f"{kind}: {why}", "summary": f"needs Opus: {kind}: {why}"},
+         why, kind, detail)
+
+
+def _end(run_dir, marker: str, result: dict, why: str, kind: str, detail: str) -> None:
+    """End the run with hand-off `result` and record why in `marker` (HIT or RETRY), which the runner stops the
+    agent on; a hand-off the run already wrote is kept beside it (KEPT). Never raises."""
     if not run_dir:
         return
     d = Path(run_dir)
-    why = why.strip()[:280]
+    out = {"gate_output": detail[-OUTPUT_TAIL:]} if detail else {}
     try:
         from .project import durable_write
         res = d / "result.json"
@@ -309,19 +319,18 @@ def hit(run_dir, why: str, kind: str = "guard", detail: str = "") -> None:
                 durable_write(d / KEPT, res.read_bytes())
             except OSError:
                 pass
-        durable_write(res, json.dumps({"status": "blocked", "needs_opus": f"{kind}: {why}",
-                                       "summary": f"needs Opus: {kind}: {why}",
-                                       **({"gate_output": detail[-OUTPUT_TAIL:]} if detail else {})}))
-        durable_write(d / HIT, json.dumps({"why": why, "kind": kind, "ts": time.time(),
-                                           **({"output": detail[-OUTPUT_TAIL:]} if detail else {})}))
+        durable_write(res, json.dumps({**result, **out}))
+        durable_write(d / marker, json.dumps({"why": why, "kind": kind, "ts": time.time(),
+                                              **({"output": out["gate_output"]} if out else {})}))
     except OSError:
         pass
 
 
-def hit_reason(run_dir) -> str:
-    """The reason the guard ended the run in `run_dir`, '' when it did not."""
+def hit_reason(run_dir, marker: str = HIT) -> str:
+    """The reason the guard ended the run in `run_dir` as a hand-back to Opus, '' when it did not; with `marker`
+    RETRY, as a wait on a gate that could not reach its host."""
     try:
-        got = json.loads((Path(run_dir) / HIT).read_text())
+        got = json.loads((Path(run_dir) / marker).read_text())
     except (OSError, ValueError, TypeError):
         return ""
     return str(got.get("why") or "guard") if isinstance(got, dict) else "guard"
@@ -558,7 +567,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=()) -> str | None:
     if (cmd in LANDING or cmd == "push" and any(str(f).split("=", 1)[0] in ("--land", "--express") for f in flags)) \
             and not {"-h", "--help"} & set(flags):
         return f"`ttp {cmd}` lands a head: a run on the GLM arm publishes only with `ttp push`, after review"
-    if cmd == "rollout" and action not in ("", "status") and not {"-h", "--help"} & set(flags):
+    if cmd == "rollout" and action not in ("", "status", "on") and not {"-h", "--help"} & set(flags):
         return ("`ttp rollout " + action + "` changes a rollout: not for a run on the GLM arm; read it with "
                 "`ttp rollout status`")
     if cmd == "pause" and not {"-h", "--help"} & set(flags):
@@ -1651,6 +1660,9 @@ def _ttp_subs(cmd: str, env=None) -> set[str]:
 
 
 TOOL_TIMEOUT = re.compile(r"(?m)^Command timed out after \d")   # the agent tool's own cut-off line
+# ssh's own error lines: with exit 255 the command never reached its host (a remote command's exit 255 has none)
+SSH_UNREACHED = re.compile(r"(?m)^(ssh: |kex_exchange_identification: |ssh_exchange_identification: |"
+                           r"Connection (closed|reset|timed out|refused)\b)")
 GATE_TIMEOUTS = "glm_gate_timeouts"   # the `ttp checks` calls the tool's time limit cut off once in this run
 
 
@@ -1659,12 +1671,14 @@ def gate_stop(run_dir, cmd: str, rc, output: str, env=None) -> str | None:
     as a hand-back to Opus with the command and its output; returns why, None when the run goes on. A
     `ttp checks` the agent tool's time limit cut off (exit 124, 137 or 143 with the tool's cut-off line) did not
     fail: the run goes on to run it once more, and only a second cut-off of the same command ends the run. Any
-    other gate cut off (a device check on a box that may hang) still ends it."""
+    other gate cut off, or a gate that could not reach its host (ssh's own exit 255) or timed out (exit 124), ends
+    it as a Claude run would hand off: `waiting`, retried after RETRY_S, never a hand-back to Opus (RETRY). A
+    `ttp checks` that timed out on its own, and a gate that ran and failed, still hand back."""
     g = glm_run(env)
     if not g or not g["device"] or rc in (0, BUSY, None) or not is_gate(cmd, g["gates"], env):
         return None
-    norm = " ".join(cmd.split())
-    if rc in (124, 137, 143) and TOOL_TIMEOUT.search(output or "") and run_dir and "checks" in _ttp_subs(cmd, env):
+    norm, checks = " ".join(cmd.split()), "checks" in _ttp_subs(cmd, env)
+    if rc in (124, 137, 143) and TOOL_TIMEOUT.search(output or "") and run_dir and checks:
         f = Path(run_dir) / GATE_TIMEOUTS
         try:
             seen = f.read_text().splitlines()
@@ -1678,6 +1692,14 @@ def gate_stop(run_dir, cmd: str, rc, output: str, env=None) -> str | None:
             except OSError:
                 pass   # no record of the retry: the cut-off stops the run, as before
         why = f"a gate was cut off by the tool's time limit twice (exit {rc}): `{norm[:160]}`"
+    elif rc == 255 and SSH_UNREACHED.search(output or "") or not checks and (
+            rc == 124 or rc in (137, 143) and TOOL_TIMEOUT.search(output or "")):
+        why = f"a gate {'could not reach its host' if rc == 255 else 'timed out'} (exit {rc}): `{norm[:160]}`"
+        until = int(time.time()) + RETRY_S
+        _end(run_dir, RETRY, {"status": "waiting", "summary": f"{why}; it runs again in {RETRY_S // 60} min",
+                              "waiting_for": "the gate's host to answer", "retry_after_s": RETRY_S,
+                              "retry_when": f'test "$(date +%s)" -ge {until}'}, why, GATE, output or "")
+        return why
     else:
         why = f"a gate failed (exit {rc}): `{norm[:160]}`"
     hit(run_dir, why, GATE, output or "")

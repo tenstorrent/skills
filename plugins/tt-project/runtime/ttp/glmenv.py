@@ -162,7 +162,7 @@ class GuardedEnvironment(LocalEnvironment):
             deviceplan.log_step(run_dir, command, got.get("returncode"), str(got.get("output") or ""))
         if isinstance(got, dict) and (why := glmguard.gate_stop(run_dir, command, got.get("returncode"),
                                                                  str(got.get("output") or ""))):
-            raise Submitted({"role": "exit", "content": f"stopped: {why}",   # the hand-back to Opus with its output
+            raise Submitted({"role": "exit", "content": f"stopped: {why}",   # the hand-back to Opus, or a wait (RETRY)
                              "extra": {"exit_status": "GateFailed", "submission": ""}})
         if os.environ.get(DIGEST_ENV) == "1" and run_dir and isinstance(got, dict) and isinstance(got.get("output"), str):
             got = {**got, "output": digest(got["output"], got.get("returncode"), Path(run_dir) / SAVE_DIR)}
