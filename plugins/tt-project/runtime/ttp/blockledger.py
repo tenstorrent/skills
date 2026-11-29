@@ -87,7 +87,6 @@ def safety_of(reason: str, kind: str = "") -> str:
 STUCK = "stuck landing"   # a wait on a done change nothing open can land: blocked time, not an ordinary dependency
 
 
-CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a safety rule (lock, device hold, cap...)
 SCRIPT = re.compile(r"^(?!/(?:usr/)?s?bin/)(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a tool like `test`
 WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
 SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
@@ -99,7 +98,8 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
     """The class of a held start_when or retry_when probe, for the scheduler log's split: user_hold (a user
     pause, or a wait whose `why` cites the user's word: convgate.user_word), own_job (the task's own detached job,
     or _own_run_wait in its run folders `runs`), landing (another task's landing), dependency (another task's
-    record: `ttp task ... show <id>`; blocked time on the non-safety side), safety (a `why` citing `safety: <kind>`), outage (it names a machine in `down`,
+    record: `ttp task ... show <id>`; blocked time on the non-safety side), safety (a `why` citing a safety rule,
+    as rulecite.SAFETY reads it), outage (it names a machine in `down`,
     machine_ledger.outages, as an ssh target, lock resource or plain argument of a probe script, under any of
     the machine's aliases in `known`, machines.load), outside_fact (unstarted.OUTSIDE, as _wait_rule), else other."""
     if userpause.is_probe(probe, cfg):
@@ -112,7 +112,7 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
         return "dependency"
     if convgate.user_word(why):
         return "user_hold"
-    if CITE_SAFETY.search(why or ""):
+    if rulecite.SAFETY.search(why or ""):
         return "safety"
     if down and _names_down(probe, down, known):
         return "outage"

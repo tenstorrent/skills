@@ -231,10 +231,11 @@ def test_inline_code_writing_only_its_own_files_leaves_other_paths_in_its_text_m
         assert "write" in found(f'python3 -c "{code}"').values(), code
 
 
-def test_an_unparseable_read_only_heredoc_classifies_records_paths_mentioned_not_written(tmp_path):
-    """A heredoc whose code the prover cannot parse (a syntax error) and whose only `replace(` is a
-    datetime's marks its paths `mentioned`, not `write`: the write class needs a write call (an open
-    with a writing mode, a write method, a replace with a path literal), not a bare `replace(`."""
+def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_them(tmp_path):
+    """A heredoc whose code the prover cannot parse (a syntax error) classifies every path its text
+    names, including its records paths, by CODE_WRITE_RE alone: a bare `replace(` is a write, with no
+    proof from the snippet's program text. A read-only heredoc runs through the run-time judge
+    (pyaudit), not through a narrower static rule."""
     from ttp import sidefx
     code = ("import json, datetime\n"
             "CUTOFF_UTC = datetime.datetime(2026,11,28,16:15)if False else None\n"
@@ -248,10 +249,13 @@ def test_an_unparseable_read_only_heredoc_classifies_records_paths_mentioned_not
             "    print(name)\n")   # class -> minutes: a comment like the report script's
     cmd = "python3 - <<'EOF'\n" + code + "EOF"
     got = {p: c for p, (c, w) in sidefx.classify_paths(cmd, "/home/u", "/wt", "/rd").items()}
-    assert got == {"/home/u/p/tt-project/state/scheduler.jsonl": "mentioned"}, got
+    assert got == {"/home/u/p/tt-project/state/scheduler.jsonl": "write"}, got
     joined = ("python3 - <<'EOF'\nimport os\nx = (\nf = open(os.path.join('/home/u/p/tt-project', 'state', "
-              "'scheduler.jsonl'))\nEOF")   # a quoted 'state' holds an `a`, yet is no mode string
+              "'scheduler.jsonl'))\nEOF")   # no quote in the open() is followed by a w, a or x
     assert "write" not in {c for c, _ in sidefx.classify_paths(joined, "/home/u", "/wt", "/rd").values()}
+    for code in ("open('REC', *['w'])", "open('REC', **{'mode': 'a'})"):   # a mode that is no plain literal
+        got = sidefx.classify_paths(f'python3 -c "{code}"', "/home/u", "/wt", "/rd")
+        assert got == {"/wt/REC": ("write", "python3 -c inline code that writes")}, (code, got)
     wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/home/u/p/tt-project/state/scheduler.jsonl')\""
     assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/home/u", "/wt", "/rd").values()}
 

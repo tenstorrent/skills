@@ -442,6 +442,7 @@ def test_block_ledger_probe_class_names_what_a_held_wait_is_on(env):
 
 @pytest.mark.parametrize("cell,probe,why,known,want", [
     ("safety-cite", "test -e /tmp/some-marker", "safety: device hold on box-a", {}, "safety"),
+    ("plain-word-safety", "test -e /tmp/some-marker", "holds the device lock until the audit ends", {}, "safety"),
     ("usermsg-cite", "test -e /tmp/some-marker", "held per user msg #12", {}, "user_hold"),
     ("outage-alias-arg", "/w/bin/broker_ready.sh box-b || exit 1", "",
      {"box-a": {"hostname": "host-a.example"}, "box-b": {"hostname": "host-a"}}, "outage"),
@@ -453,8 +454,9 @@ def test_block_ledger_probe_class_names_what_a_held_wait_is_on(env):
     ("plain-other", "/usr/bin/grep -q box-a /tmp/log", "", {}, "other"),
 ])
 def test_block_ledger_probe_class_reads_the_wait_why_box_aliases_and_outside_facts(env, cell, probe, why, known, want):
-    """A held wait's why citing a safety rule or a user message, a probe script's argument naming a down machine
-    by any of its aliases, and an outside fact each get their own class; anything else stays other."""
+    """A held wait's why citing a safety rule (rulecite.SAFETY: `safety: <kind>` or a plain word like
+    "holds the device lock") or a user message, a probe script's argument naming a down machine by any
+    of its aliases, and an outside fact each get their own class; anything else stays other."""
     from ttp import blockledger as bl
     assert bl.probe_class(probe, {}, {"box-a": {}}, why, known) == want, cell
 

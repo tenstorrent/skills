@@ -2962,11 +2962,11 @@ def test_glm_guard_keeps_inline_python_replacing_into_a_records_file_refused_wit
     assert pyaudit.glm_write(rec, {"run_dir": str(rd), "roots": roots, "own": roots, "home": home})
 
 
-def test_glm_guard_lets_a_read_only_inline_heredoc_naming_records_paths_run(monkeypatch, tmp_path):
+def test_a_read_only_inline_heredoc_naming_records_paths_runs_only_under_the_run_time_judge(monkeypatch, tmp_path):
     """An inline-python heredoc that only reads other projects' records (open with no mode, json.loads,
-    `+=` lines, a comment) runs: it is refused only when its code really writes, not for naming a
-    records path: an unparseable snippet whose `replace(` is a datetime's must not be marked a
-    write to every path it names."""
+    `+=` lines, a comment) is refused while no run-time judge watches it (its `replace(` makes sidefx
+    class every path it names a write); it runs when the judge loads, because pyaudit refuses its
+    writes as they run. A static proof from the snippet's program text may not free it."""
     from ttp import glmguard
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     home = tmp_path / "hh"
@@ -2987,6 +2987,8 @@ def test_glm_guard_lets_a_read_only_inline_heredoc_naming_records_paths_run(monk
         "            total += 1\n"
         "    print(name, total)\n"
         "EOF")
+    assert glmguard.shell_refusal(heredoc, str(wt), str(rd)) is not None   # no judge: fail closed
+    _audited_env(monkeypatch, tmp_path)   # the judge loads: pyaudit refuses the heredoc's writes as they run
     assert glmguard.shell_refusal(heredoc, str(wt), str(rd)) is None
     for name, cmd in (("r", f"python3 -c \"f = open('{a}', 'r'); print(f.read())\""),
                       ("rb", f"python3 -c \"f = open('{a}', 'rb'); print(f.read(1))\""),

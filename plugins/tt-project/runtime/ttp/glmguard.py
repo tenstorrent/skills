@@ -1265,6 +1265,10 @@ def secret_in(text: str) -> str | None:
 # (`open('$f')` in a loop) is judged at run time, not refused up front. Not when the command sets or clears a python
 # setting or calls `env` (the judge may not load), nor around a `$(...)` or backtick (a shell command of its own).
 _PY_C = re.compile(r'(^|[;&|(\n]|\b(?:do|then|else)\s)(\s*python[\d.]*\s+-c\s+)"((?:[^"\\`]|\\[^`])*)"')
+# An inline-code finding of a python: the reason sidefx's classification gives it ("python3 -c inline code that
+# writes"). When the run-time judge watches that python (`judged` in shell_refusal), its writes are refused as they
+# run, so the static records-shortcut finding frees the command instead of pre-refusing it.
+PY_INLINE_CODE = re.compile(r"python[\d.]* -c inline code")
 
 
 def _judge_loads(view: str, env) -> bool:
@@ -1440,6 +1444,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         got = remote_writes(cmd)
         return f"{REMOTE_WHY}: {got[0][0]} ({got[0][1]})" if got else None
     got = writes_outside(cmd, cwd, run_dir, e)
+    if judged:   # the run-time judge watches the command's python and refuses its writes as they run
+        got = [g for g in got if not PY_INLINE_CODE.match(g[1])]
     if rec := next((p for p, _ in got if _run_record(p, run_dir)), None):
         return f"{GUARD_WHY}: {rec}"
     return f"it writes outside its worktree: {got[0][0]} ({got[0][1]})" if got else None
