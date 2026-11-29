@@ -1419,6 +1419,7 @@ class Daemon:
             self.p.db.set_kv(KV_LOCAL_ONLY_FROM, time.time())   # work done before the check existed is not flagged
         self._kept: dict[int, tuple[float, float, str]] = {}   # task id -> (task updated, checked, why kept)
         self._run_kept: dict[str, tuple[float, str]] = {}   # run worktree path -> (checked, why kept)
+        self._reader_memo: dict = {}   # worktree.reader_hold's git answers, across sweeps
         self._disk_low = bool(self.p.db.kv("disk_low"))   # an episode outlives a restart: no second alert
         self._disk_swept = 0.0   # when the disk guard last swept finished tasks' worktrees
         self._disk_free: float | None = None
@@ -15974,8 +15975,13 @@ class Daemon:
                                  # archiving is costly: one worktree per tick step, within half the
                                  # heartbeat's staleness, telling the watchdogs per file; the rest next tick
                                  archive_limit=1, deadline=now + HEARTBEAT_STALE_S / 2, progress=self._progress,
-                                 reserve_bytes=self._archive_reserve(), full_view=True)
-        if any(r.get("deferred") for r in results):
+                                 reserve_bytes=self._archive_reserve(), full_view=True,
+                                 reader_memo=self._reader_memo)
+        for k in [k for k in self._reader_memo if not os.path.isdir(k)]:
+            del self._reader_memo[k]
+        # Archiving left for later runs at the next tick; a sweep that ran out of time (slow git, a loaded
+        # host) waits for the next timed one, or it sweeps at every tick and feeds the load that slowed it.
+        if any(r.get("deferred") and r["why"] != worktree.BUDGET_SPENT for r in results):
             self._prune_more = "force" if force else "plain"
         for r in results:
             if "run" in r:
@@ -16020,7 +16026,7 @@ class Daemon:
                 if worktree.keep_key(logged.get(key)) != worktree.keep_key(r["why"]):   # once per reason and holder, across restarts too
                     logged[key] = r["why"]
                     log(self.p, f"worktree {r['path']} of task {r['task']} kept: {r['why']}")
-                # Held (see worktree.held_by): checked again every sweep (no git work), so it goes soon after the hold ends.
+                # Held (see worktree.held_by): checked again every sweep (its git reads memoised: reader_hold), so it goes soon after the hold ends.
                 self._kept[r["task"]] = (r["updated"], 0 if r.get("held") else now, r["why"])
         kept = {str(t): why for t, (_, _, why) in sorted(self._kept.items())
                 if (self.p.worktrees / f"t{t}").exists()}

@@ -2026,13 +2026,42 @@ def may_work_in(task: dict, user: dict) -> bool:
             or task["id"] in worktree_refs(user.get("spec")))
 
 
-def reader_hold(p: Project, task: dict, users: list[dict], path: Path) -> str | None:
+def reader_hold(p: Project, task: dict, users: list[dict], path: Path, memo: dict | None = None) -> str | None:
     """Whether the tasks that need `task` (needers) still hold its worktree at `path`: "" when one may
     work in it (may_work_in) or the task kept no branch; else, all of them only reading its commits
     from its kept branch, a clause saying what removing it would lose (changes not committed, commits
-    not landed); None when nothing (it is clean and landed: its branch and the push branch keep them)."""
+    not landed); None when nothing (it is clean and landed: its branch and the push branch keep them).
+    `memo` (the daemon's sweeps share one: path -> (key, checked, answer)) keeps that git-read answer
+    while the task, its needers, whether it landed and the worktree's HEAD, index and reflog are
+    unchanged, for at most READER_RECHECK_S; a removal still inspects the worktree itself."""
     if not task.get("branch") or any(may_work_in(task, u) for u in users):
         return ""
+    if memo is None:
+        return _reader_loss(p, task, path)
+    from .tried import landed_tasks
+    gd = _gitdir(path)
+
+    def key() -> tuple:   # read after the git reads too: `git status` may rewrite the index
+        stats = []
+        for name in ("HEAD", "index", "logs/HEAD"):
+            try:
+                st = (gd / name).stat() if gd else None
+                stats.append(st and (st.st_mtime_ns, st.st_size))
+            except OSError:
+                stats.append(None)
+        return (task["id"], task.get("updated"), task["branch"], task["id"] in landed,
+                tuple((u["id"], u["status"]) for u in users), tuple(stats))
+    landed = landed_tasks(p.db)
+    seen = memo.get(str(path))
+    if seen and seen[0] == key() and time.time() - seen[1] < READER_RECHECK_S:
+        return seen[2]
+    why = _reader_loss(p, task, path)
+    memo[str(path)] = (key(), time.time(), why)
+    return why
+
+
+def _reader_loss(p: Project, task: dict, path: Path) -> str | None:
+    """reader_hold's git reads: what removing the worktree at `path` would lose, or None."""
     if inspect(path)["why"]:
         return "; it holds work that is not committed"
     from .tried import landed_tasks
@@ -2179,9 +2208,10 @@ def _pushing_in(p: Project, path: Path, pushes: list[dict] | None = None) -> boo
 
 
 def held_by(p: Project, task: dict, open_tasks: list[dict], now: float, path: Path | None = None,
-            pushes: list[dict] | None = None) -> str | None:
+            pushes: list[dict] | None = None, memo: dict | None = None) -> str | None:
     """Why a finished task's worktree (or another worktree of the task, at `path`) must stay
-    untouched for now, or None. `pushes`: a sweep's one push.running() snapshot (None: read them now)."""
+    untouched for now, or None. `pushes`: a sweep's one push.running() snapshot (None: read them now);
+    `memo`: reader_hold's."""
     path = (path or p.worktrees / f"t{task['id']}").resolve()
     if _pushing_in(p, path, pushes):
         return "a detached `ttp push` runs in it"
@@ -2189,7 +2219,7 @@ def held_by(p: Project, task: dict, open_tasks: list[dict], now: float, path: Pa
     if user:
         return f"task #{user['id']} ({user['status']}) waits on a probe that reads it"
     users = list(needers(task, open_tasks))
-    if users and (why := reader_hold(p, task, users, path)) is not None:
+    if users and (why := reader_hold(p, task, users, path, memo)) is not None:
         user = next((u for u in users if may_work_in(task, u)), users[0])
         return f"task #{user['id']} ({user['status']}) may still use it{why}"
     if p.db.one("SELECT id FROM events WHERE task=? AND status='queued' AND kind!=? LIMIT 1",
@@ -2201,7 +2231,7 @@ def held_by(p: Project, task: dict, open_tasks: list[dict], now: float, path: Pa
 
 
 def run_held(p: Project, w: dict, task: dict | None, open_tasks: list[dict], now: float,
-             older_than_s: float = 0, pushes: list[dict] | None = None) -> str | None:
+             older_than_s: float = 0, pushes: list[dict] | None = None, memo: dict | None = None) -> str | None:
     """Why the worktree `w` in a run directory (see run_worktrees) must stay for now, or None: no run
     of this project owns it, its run is still going, its task is still open, its run ended under
     FINISH_GRACE_S (or `older_than_s`) ago, or the task's own worktree would be held (held_by)."""
@@ -2217,7 +2247,7 @@ def run_held(p: Project, w: dict, task: dict | None, open_tasks: list[dict], now
     if age < grace:
         return f"its run #{run['id']} ended under {grace / 3600:g} h ago"
     if task:
-        return held_by(p, task, open_tasks, now, path=w["path"], pushes=pushes)
+        return held_by(p, task, open_tasks, now, path=w["path"], pushes=pushes, memo=memo)
     if _pushing_in(p, w["path"], pushes):
         return "a detached `ttp push` runs in it"
     return None
@@ -2289,6 +2319,8 @@ HARNESS_LOCKS = ("initializing",)   # worktree lock reasons git or the harness s
 # to the next tick. A git read that times out keeps its worktree (`why` 'error: ...'), never removes it.
 SWEEP_GIT_S = 5.0
 SWEEP_BUDGET_S = 5.0
+BUDGET_SPENT = "the sweep's time budget is spent: checked at the next sweep"
+READER_RECHECK_S = 1800   # reader_hold's memo: its git answer is read again after this, unchanged or not
 ARCHIVE_MAX_MB = 200   # disk.worktree_archive_max_mb: unnamed untracked files archived per task, the rest dropped
 
 
@@ -2330,7 +2362,7 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
           skip=lambda task: False, leftovers_max_mb: float | None = None, archive_max_mb: float | None = None,
           patch_tracked: bool = False, archive_limit: int | None = None, deadline: float | None = None,
           reserve_bytes: float = 0, progress=lambda: None, dry_run: bool = False,
-          skip_run=lambda w: False, full_view: bool = False) -> list[dict]:
+          skip_run=lambda w: False, full_view: bool = False, reader_memo: dict | None = None) -> list[dict]:
     """Tidy the worktrees of finished tasks (done, failed, cancelled) with no run or process still
     going, and the worktrees workers made inside finished runs' directories (run_worktrees; reported
     with `run` set, kept while run_held says so; `skip_run(w)` leaves one out): clear their build and
@@ -2367,7 +2399,7 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
     `full_view` (the daemon, which sees the whole tree): a record keep() locked whose folder was
     deleted outside the harness is unlocked and dropped (gone_kept; reported with `gone` set), and the
     sweep is bounded by time (SWEEP_GIT_S, SWEEP_BUDGET_S): the worktrees it did not reach are reported
-    `deferred`."""
+    `deferred` (`why` BUDGET_SPENT). `reader_memo`: reader_hold's memo, kept by the caller across sweeps."""
     import contextlib
     import fcntl
     import time
@@ -2386,7 +2418,6 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
         stop = time.monotonic() + SWEEP_BUDGET_S if full_view else None
         if full_view:
             bound.enter_context(gitmemo.bounded(SWEEP_GIT_S))
-        spent = "the sweep's time budget is spent: checked at the next sweep"
         out = []
         now = time.time()
         entries = None
@@ -2453,11 +2484,11 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
                        "branch": rec["branch"] or (task or {}).get("branch"),
                        "status": (task or run).get("status") or "?", "updated": run.get("ended"), "cleared": []}
             if stop is not None and time.monotonic() > stop:
-                out.append({**res, "why": spent, "deferred": True})
+                out.append({**res, "why": BUDGET_SPENT, "deferred": True})
                 continue
             try:   # held_by may inspect (reader_hold): a git read that timed out keeps the worktree
-                why = held_by(p, task, open_tasks, now, pushes=sweep_pushes()) if w is None else \
-                    run_held(p, w, task, open_tasks, now, older_than_s, sweep_pushes())
+                why = held_by(p, task, open_tasks, now, pushes=sweep_pushes(), memo=reader_memo) if w is None else \
+                    run_held(p, w, task, open_tasks, now, older_than_s, sweep_pushes(), reader_memo)
             except subprocess.TimeoutExpired as e:
                 out.append({**res, "why": f"error: {e}"[:300]})
                 continue
@@ -2578,7 +2609,7 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
             res = {"task": w["task"], "run": None, "stray": True, "path": str(w["path"]),
                    "branch": w["rec"]["branch"], "status": "?", "updated": None, "cleared": []}
             if stop is not None and time.monotonic() > stop:
-                out.append({**res, "why": spent, "deferred": True})
+                out.append({**res, "why": BUDGET_SPENT, "deferred": True})
                 continue
             progress()
             entries = handoff_paths(p) if entries is None else entries

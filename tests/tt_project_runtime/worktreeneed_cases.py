@@ -102,3 +102,42 @@ def test_may_work_in_reads_the_dependent_kind_and_spec(env):
     assert not worktree.may_work_in(task, row(kind="question", spec="see worktrees/t70"))
     assert worktree.may_work_in(task, row(kind="question", spec="cd worktrees/t7 && ls"))
     assert worktree.may_work_in(task, row(kind="work", labels='["continues:7"]'))
+
+
+def test_timed_sweeps_with_nothing_changed_run_no_git_in_a_held_worktree(env, monkeypatch):
+    """The daemon checks a worktree a reading task holds with git once, not again at every timed sweep
+    while neither it, its task nor the tasks needing it change; a sweep cut short by its time budget waits
+    for the next timed sweep instead of running again at the next tick; once the reader ends, the
+    worktree still goes."""
+    p = make(env)
+    _no_grace(monkeypatch)
+    from ttp import gitmemo, worktree
+    from ttp.daemon import Daemon
+    tid, path, _ = _code_task(p, "held")
+    _commit_file(path, "change")
+    reader = _wn_needs(p, tid, "work")
+    held = f"task #{reader} (queued) may still use it; its commits have not landed"
+    d = Daemon(p.base)
+    assert [r["why"] for r in d.prune_worktrees(every_s=0) if r["task"] == tid] == [held]
+    calls = []
+    real = gitmemo.run
+    monkeypatch.setattr(gitmemo, "run", lambda argv, **kw: calls.append(" ".join(map(str, argv))) or real(argv, **kw))
+    for _ in range(3):
+        d._last_prune = 0   # the next timed sweep is due
+        assert [r["why"] for r in d.tick_prune_worktrees() if r["task"] == tid] == [held]
+    mine = [c for c in calls if str(path) in c or str(path.resolve()) in c]
+    assert not mine, f"{len(mine)} git calls over 3 sweeps: {mine[:3]}"
+    # A sweep that runs out of time is not run again at once: its tail waits for the next timed sweep.
+    monkeypatch.setattr(worktree, "SWEEP_BUDGET_S", -1.0)
+    d._last_prune = 0
+    assert all(r.get("deferred") for r in d.tick_prune_worktrees())
+    swept = []
+    real_sweep = worktree.sweep
+    monkeypatch.setattr(worktree, "sweep", lambda *a, **k: swept.append(1) or real_sweep(*a, **k))
+    assert d.tick_prune_worktrees() == [] and not swept
+    monkeypatch.setattr(worktree, "SWEEP_BUDGET_S", 5.0)
+    # The reader ends: the hold is checked again and the worktree goes (its branch keeps the commits).
+    p.db.update_task(reader, status="done")
+    d._last_prune = 0
+    assert [r["why"] for r in d.tick_prune_worktrees() if r["task"] == tid] == [None]
+    assert not path.exists()
