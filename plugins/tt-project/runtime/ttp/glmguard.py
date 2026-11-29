@@ -397,7 +397,8 @@ def _own_tree(q: Path, run_dir: str) -> bool:
     """`q` is in the run's own project tree (the root above its `tt-project/state/runs/<run>`) outside its tt-project
     folder: not a record, another task's worktree or another project."""
     runs = Path(os.path.realpath(run_dir)) if run_dir else None
-    if not runs or runs.parent.name != "runs" or runs.parents[1].name != "state":
+    if not runs or runs.parent.name != "runs" or runs.parents[1].name != "state" \
+            or runs.parents[2].name != "tt-project":
         return False
     root, rel = runs.parents[3], Path(os.path.realpath(q))
     own = next((a for a in rel.parents if (a / "tt-project" / "state").is_dir()), None)   # a nested project is not
@@ -1303,7 +1304,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     if remote:
         got = remote_writes(cmd)
         return f"{REMOTE_WHY}: {got[0][0]} ({got[0][1]})" if got else None
-    got = writes_outside(cmd, cwd, run_dir, e)
+    # inline python the run-time judge watches is judged as it runs (pyaudit.glm_write refuses its writes there)
+    got = writes_outside(_audited_code(cmd, e), cwd, run_dir, e)
     if rec := next((p for p, _ in got if _run_record(p, run_dir)), None):
         return f"{GUARD_WHY}: {rec}"
     return f"it writes outside its worktree: {got[0][0]} ({got[0][1]})" if got else None

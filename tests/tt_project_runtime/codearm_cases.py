@@ -2801,6 +2801,29 @@ def test_glm_guard_a_new_folder_in_the_runs_own_project_tree_is_scratch_and_reco
         assert glmguard.classify(why.format(q, "mkdir"), "")[:2] == ("records", glmguard.HARMFUL), q
 
 
+def test_glm_guard_frees_inline_python_writes_only_where_the_run_time_judge_watches_them(monkeypatch, tmp_path):
+    """Inline python naming a records file (a string's .replace, an aliased os.replace, a path's replace): refused
+    where no run-time judge loads; where it loads, the code is judged as it runs and the judge refuses the write."""
+    from ttp import glmguard, pyaudit
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    home = os.path.expanduser("~")
+    rec = os.path.join(home, "other", "tt-project", "harness", "CHARTER.md")
+    cmds = (f"python3 -c \"print(open('{rec}').read().replace('a', ' | '))\"",
+            f"python3 -c \"import os as o; o.replace('/tmp/a', '{rec}')\"",
+            f"cd /tmp && python3 -c \"from pathlib import Path; Path('a').replace('{rec}')\"")
+    outside = "it writes outside its worktree: " + rec
+    for c in cmds:   # no run-time judge
+        assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(outside), c
+    _audited_env(monkeypatch, tmp_path)
+    for c in cmds:
+        assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
+        for unjudged in ("PYTHONPATH= python3 -c", "python3 -I -c", "env python3 -c"):
+            why = glmguard.shell_refusal(c.replace("python3 -c", unjudged), str(wt), str(rd)) or ""
+            assert why.startswith(outside), (unjudged, c, why)
+    roots = [str(wt), str(rd)]
+    assert pyaudit.glm_write(rec, {"run_dir": str(rd), "roots": roots, "own": roots, "home": home})
+
+
 def test_glm_guard_lets_a_run_write_its_own_worktree_by_a_linked_spelling(monkeypatch, tmp_path):
     deny, wt, _ = _gg9846_hook(monkeypatch, tmp_path)
     (tmp_path / "alias").symlink_to(tmp_path / "home/proj")
