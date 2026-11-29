@@ -764,7 +764,7 @@ def test_post_land_check_its_only_spill_host_cannot_run_runs_here_in_a_checks_sl
 
 
 def test_post_land_check_that_runs_nowhere_still_runs_here_once_the_backoff_is_spent(env, tmp_path, monkeypatch):
-    """With the reruns spent (checks.judge_busy_tries 1) while its only spill host still could take it, the
+    """With the reruns spent (checks.judge_busy_tries 0) while its only spill host still could take it, the
     check runs here once rather than ending unattributed."""
     from ttp import checkspill, postland, push
     local, closed = tmp_path / "local", []

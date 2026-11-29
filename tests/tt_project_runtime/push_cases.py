@@ -24021,3 +24021,43 @@ def test_run_or_here_names_the_project_it_is_given_in_its_here_record_with_no_pr
     monkeypatch.setattr(push, "_run_one", lambda c, *a, **k: push.BUSY if c is cmd else real(c, *a, **k))
     assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, Slot, p)[1] == 0
     assert len(seen) == 1 and "spill host check-host-a could not run it" in seen[0], seen
+
+
+def test_a_check_one_spill_host_declined_and_the_next_could_not_run_hides_the_first_hosts_held_claim(
+        env, tmp_path, monkeypatch):
+    """Host A's spill wrapper declines the check, host B (its next try) cannot run it, so it runs here: slot
+    status hides the claim still held on A (spill_slot's; B's is closed), never shows it running there."""
+    from ttp import checkspill, push
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
+    p = make(env)
+    held = checkspill._claim("check-host-a", 1, {"host": "check-host-a", "project": p.name, "pid": os.getpid(),
+                                                 "since": time.time(), "what": "push checks"})
+    cmd, nxt = push.check_list(["exit 75"])[0], push.check_list(["exit 75"])[0]
+    cmd.spilled, cmd.was, cmd.spill_host, cmd.wrap_busy = True, push.check_list(["true"])[0], "check-host-a", "busy"
+    nxt.spilled, nxt.was, nxt.spill_host = True, cmd.was, "check-host-b"
+
+    class Claim:
+        host = "check-host-b"
+        close = lambda self: None
+
+    monkeypatch.setattr(push, "_respill", lambda *a, **k: (Claim(), nxt))
+    seen = []
+
+    class Slot:
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: False
+
+        def env(self):
+            seen.append((checkspill.status_lines(p.name), checkspill.here_lines(p.name)))
+            return {}
+
+    real = push._run_one
+    monkeypatch.setattr(push, "_run_one", lambda c, *a, **k: push.BUSY if c in (cmd, nxt) else real(c, *a, **k))
+    try:
+        assert push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, Slot, p)[1] == 0
+    finally:
+        held.close()
+    (status, here), = seen
+    assert status == [], status
+    assert len(here) == 1 and "check-host-b could not run it; its claim on check-host-a" in here[0], here

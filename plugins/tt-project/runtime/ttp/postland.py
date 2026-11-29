@@ -356,7 +356,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         run it (it ran nothing). A spill host that could not run it goes last on the next try, then off
         (checkspill.kept_off): another spill host, else the same one after the backoff, else here (_here_run),
         also once the backoff is spent, so a check the spill hosts could not run still runs."""
-        run.off, run.here = "", False
+        run.off, run.here, run.workers = "", False, 0
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
         if got[0] == gatejudge.BUSY and run.off and not sel:
             run.here = True
@@ -411,8 +411,11 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
         if d.get("push_checks_timeout_s") not in (None, ""):
             limit = push.check_limit_of(d["push_checks_timeout_s"], None)
         pool = push.pool_wait_of(d.get("push_pool_wait_s"))
-        wait = push.push_wait(p, d)
     except ValueError:   # push.run refuses a bad setting; the post-landing run keeps the defaults
+        pass
+    try:
+        wait = push.push_wait(p, d)
+    except ValueError:
         wait = push.default_wait(push.last_check_s(p))
     return limit, wait, pool
 
@@ -421,7 +424,8 @@ def _spill(p: Project, cmd, sha: str, say, off: str = "") -> tuple:
     """(claim, check) for a check's first full run on the landed sha: sent to a spill host checkspill.spill_run
     picks (the project's own spill hosts, as the push batch's first full runs go), else (None, `cmd`) here. Every
     rerun of its failing tests runs here on `cmd` itself, never spilled (as the push batch's reruns). The spill
-    hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried, never run here (push._run_or_here).
+    hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried with that host off, then run here in a
+    checks slot (_here_run).
     `off`: the spill hosts that could not run it on an earlier try (checkspill.pick)."""
     from . import checkspill
     try:
@@ -446,7 +450,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
     with slot:
         grant = slot.env()
         n = str(grant.get(testslots.SLOTS_ENV) or "")
-        n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else workers
+        n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else min(workers, os.cpu_count() or 1)
         checkspill.note_here(p.name, "no spill host could run it", str(cmd), check=str(cmd))
         try:
             return push._run_one(cmd, repo, {**env, **grant, **checkspill.workers_env(n)}, say, got)

@@ -1200,7 +1200,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
-    off, busy = "", []
+    off, busy, first = "", [], remote_host(cmd)   # first: the host whose claim (spill_slot's) stays held
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))
         off = checkspill.spill_off_add(off, host, False, busy=True)
@@ -1232,8 +1232,8 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         _LANDING_FIRST.reset(token)
     name, left = proj.name if proj else "", remote_host(cmd)
     with slot:
-        checkspill.note_here(name, f"spill host {left} could not run it; its claim there is held until they end",
-                             str(was), left, str(was))   # slot status: the run is here now, not on `left`
+        checkspill.note_here(name, f"spill host {left} could not run it; its claim on {first} is held until they end",
+                             str(was), first, str(was))   # slot status: the run is here now, not on `first`
         try:
             return was, _run_one(was, repo, {**env, **slot.env()}, say, seen)
         finally:
