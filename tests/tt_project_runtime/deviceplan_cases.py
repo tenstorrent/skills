@@ -270,6 +270,20 @@ def test_device_runs_are_told_the_planner_rules_and_glm_runs_the_plan_route(env)
     assert "ttp advise --plan" in deviceplan.glm_lines() and "--check-step" in deviceplan.glm_lines()
 
 
+def test_glm_device_runs_are_told_the_device_guard_refusals_up_front():
+    from ttp import deviceplan, glmguard, prompts
+    glm = deviceplan.glm_lines()
+    piped = deviceplan.fed_script("cat s.py | ssh box 'python3 -'")
+    assert piped and deviceplan.FED_HINT in piped and "over ssh into a remote shell or interpreter's stdin" in glm
+    assert deviceplan.FED_HINT in glm, "stdin-script: the refusal's own allowed way"
+    assert glmguard.HIDDEN_HINT in glm, "expansion-operand: the refusal's own allowed way"
+    assert "a write on another host, except as a plan step that names that host" in glm, "remote-write"
+    for told in (deviceplan.prompt_lines(True), deviceplan.prompt_lines(False)):   # Opus device runs, non-device
+        assert deviceplan.guard_lines().strip() not in told and glmguard.HIDDEN_HINT not in told
+    assert len(deviceplan.guard_lines()) <= 650, "a short block"
+    assert len((glm + glmguard.deny_list()).encode()) < prompts.PROMPT_MAX_BYTES // 4, "prompt-size"
+
+
 def test_the_plan_prompt_asks_for_exact_check_and_complete_submit_commands():
     from ttp import deviceplan
     assert "runs exactly as written" in deviceplan.DEVICE_PLAN and "leave out any option you cannot confirm" in deviceplan.DEVICE_PLAN

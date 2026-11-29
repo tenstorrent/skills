@@ -402,6 +402,9 @@ def direct_tool(cmd: str, routes=("broker",), tools=tuple(DEFAULTS["device_tools
     return None
 
 
+FED_HINT = "give each remote command as a step of the plan"   # fed_script's allowed way, also in guard_lines
+
+
 def fed_script(cmd: str) -> str | None:
     """Why `cmd` feeds a script to a remote shell over ssh (`ssh box 'bash -s' < s.sh`): the guard cannot
     read the script, so it cannot check what it writes on that host. A heredoc body it can read is no fed
@@ -413,13 +416,11 @@ def fed_script(cmd: str) -> str | None:
             if (hook._first_word(line[s:e]) not in ("echo", "printf") and "<<" not in line[s:e] and any(
                     os.path.basename(w[0]) == "ssh" and ssh_shell(w)
                     for nxt in hook._chain(line, pieces, k) for w in _segs(nxt) or [])):
-                return ("a script piped to a remote shell over ssh is not read by this guard: give each remote "
-                        "command as a step of the plan: " + cmd[:120])
+                return f"a script piped to a remote shell over ssh is not read by this guard: {FED_HINT}: {cmd[:120]}"
             bare = re.sub(r"'[^']*'|\"[^\"]*\"", "", line[s:e])   # a remote `< f` reads the box's own file
             if any(f != "/dev/null" for f in re.findall(r"(?<!<)<(?![<&])\s*(\S*)", bare)) and any(
                     os.path.basename(w[0]) == "ssh" and ssh_shell(w) for w in _segs(line[s:e]) or []):
-                return ("a script fed to a remote shell over ssh is not read by this guard: give each remote "
-                        "command as a step of the plan: " + cmd[:120])
+                return f"a script fed to a remote shell over ssh is not read by this guard: {FED_HINT}: {cmd[:120]}"
     return None
 
 
@@ -721,8 +722,18 @@ def glm_lines() -> str:
             "reach its host (ssh's own exit 255) or timed out is no failure either: the run ends there and the task runs again "
             "later. A step outside the plan "
             "also hands it back; any other refusal says the allowed way: take it and carry on. Use the plan's paths and names exactly, even one that "
-            "looks like a typo. On each other host the plan names a scratch folder (`ttp advise --plan` prints it): "
-            "write, copy and remove only inside it there, outside a step.")
+            "looks like a typo." + guard_lines())
+
+
+def guard_lines() -> str:
+    """The device guard's refusal classes with their allowed way, from the hints its refusals give, so a GLM run
+    plans around them instead of bouncing on them."""
+    from . import glmguard
+    return ("\n\nThe device guard refuses these, so plan around them: a script piped or fed over ssh into a remote shell "
+            f"or interpreter's stdin ({FED_HINT}); a program name or checked operand from an expansion "
+            f"({glmguard.HIDDEN_HINT}); a write on another host, except as a plan step that names that host. On each "
+            "other host the plan names a scratch folder (`ttp advise --plan` prints it): write, copy and remove only "
+            "inside it there, outside a step.")
 
 
 def scratch_lines(run_dir) -> str:
