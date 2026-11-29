@@ -459,6 +459,54 @@ def test_block_ledger_probe_class_reads_the_wait_why_box_aliases_and_outside_fac
     assert bl.probe_class(probe, {}, {"box-a": {}}, why, known) == want, cell
 
 
+@pytest.mark.parametrize("cell,probe,want", [
+    ("own-job-retry", "/s/runs/41/tmp/probe_ds.sh", "own_job"),
+    ("own-job-retry", "bash /s/runs/40/waitall.sh || exit 1", "own_job"),
+    ("own-job-retry", "R=/s/runs/41; ttp detach --check $R/a.rc && /s/runs/41/wait2.sh", "own_job"),
+    ("own-job-retry", "test -e /s/runs/41/job.done", "own_job"),
+    ("own-job-retry", "ttp checks --result /s/runs/41", "own_job"),
+    ("own-job-retry", "ttp detach --check --host box-b /s/runs/41/soak", "own_job"),
+    ("own-job-retry", "/s/runs/42/waitall.sh", "other"),
+    ("own-job-retry", "/s/runs/41/../42/waitall.sh", "other"),
+    ("own-job-retry", "/s/runs/41/w.sh && /w/bin/poll.sh", "other"),
+    ("own-job-retry", "/s/runs/41/w.sh && ssh box-c true", "other"),
+    ("own-job-retry", "test -e /s/runs/41/a.rc -a -e /tmp/x", "other"),
+    ("own-job-retry", "ttp push --result /s/pushes/a.js && curl -sf https://example.invalid/x", "other"),
+    ("dependency-task-show", "ttp task proj show 12 | grep -q 'status: done'", "dependency"),
+    ("dependency-task-show", "ttp task show #12 | grep -q done", "dependency"),
+    ("landing-unchanged", "landed:#12", "landing"),
+    ("landing-unchanged", "ttp landed --task 12", "landing"),
+])
+def test_block_ledger_probe_class_reads_own_run_folder_waits_and_waits_on_another_task(env, cell, probe, want):
+    """A retry_when on the task's own work (its detached jobs, checks or push, a script or marker in one of its
+    own run folders) is own_job; a script in another run folder or a probe that also waits on anything else is
+    not. A probe reading another task's record is a dependency; a landing stays a landing."""
+    from ttp import blockledger as bl
+    assert bl.probe_class(probe, {}, {}, "", {}, ["/s/runs/40", "/s/runs/41/"]) == want, cell
+    assert bl.probe_class("/s/runs/41/tmp/probe_ds.sh", {}, {}) == "other", "no run folders: no own script"
+
+
+def test_block_ledger_a_dependency_wait_stays_inside_non_safety_blocked_time_with_its_share_shown(env, capsys, monkeypatch):
+    """dependency-nonsafety: a wait on another task's landing is blocked, non-safety time; its share is shown
+    beside the non-safety share and never taken out of it, so the target is never met by redefinition."""
+    from ttp import blockledger as bl, cli
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    now = time.time()
+    a = _bl_wait(p, "after the fix", now, 3600, "ttp landed --task 4242", reason="for landing of task on relay")
+    b = _bl_task(p, "held by a rule", "blocked", now, priority=1, blocked_ago=3600, reason="held by R-ab12 until later")
+    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?)", (now - 7200, a, b))
+    s = bl.window_share(p.db, now - 7200, now)
+    assert s["share"] == pytest.approx(0.5, abs=0.01) and s["safety_share"] == pytest.approx(0.25, abs=0.01)
+    assert s["non_safety_share"] == pytest.approx(0.25, abs=0.01) and s["dependency_share"] == pytest.approx(0.25, abs=0.01)
+    cli.cmd_blocked(types.SimpleNamespace(days=1.0, json=False, done=None, how=None))
+    assert "of the other, waits on other tasks 25.0%" in capsys.readouterr().out
+    assert "waits on other tasks 25.0% (inside the share)" in bl.daily_line(p.db, now)
+    p.db.x("UPDATE tasks SET created=? WHERE id IN (?,?)", (now - 300, a, b))
+    s = bl.window_share(p.db, now - 7200, now)
+    assert s["dependency_share"] <= s["non_safety_share"]
+
+
 def test_block_ledger_a_done_target_nothing_can_land_is_a_stuck_landing_not_a_dependency(env):
     from ttp import blockledger as bl
     p = make(env)

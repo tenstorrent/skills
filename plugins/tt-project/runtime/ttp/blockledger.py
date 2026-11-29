@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import os
 from pathlib import Path
 
 from . import convgate, deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
@@ -90,21 +91,25 @@ CITE_SAFETY = re.compile(r"\bsafety:\s*\w", re.I)    # a wait its why ties to a 
 SCRIPT = re.compile(r"^(?!/(?:usr/)?s?bin/)(?:\S*/\S+|\S+\.(?:sh|py))$")   # a probe word that runs a script, not a tool like `test`
 WORD = re.compile(r"^[A-Za-z0-9][\w.-]*$")   # a plain argument that may name a machine (no flag, no path)
 SHELLS = frozenset({"bash", "sh", "python", "python3", "timeout"})
+TASK_SHOW = re.compile(r"\bttp\s+task\s+(?:[\w.-]+\s+)?show\s+#?\d+")   # a wait on another task's record
 
 
 def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, why: str = "",
-                known: dict | None = None) -> str:
+                known: dict | None = None, runs=()) -> str:
     """The class of a held start_when or retry_when probe, for the scheduler log's split: user_hold (a user
-    pause, or a wait whose `why` cites the user's word: convgate.user_word), own_job (the task's own detached job), landing (another
-    task's landing), safety (a `why` citing `safety: <kind>`), outage (it names a machine in `down`,
+    pause, or a wait whose `why` cites the user's word: convgate.user_word), own_job (the task's own detached job,
+    or _own_run_wait in its run folders `runs`), landing (another task's landing), dependency (another task's
+    record: `ttp task ... show <id>`; blocked time on the non-safety side), safety (a `why` citing `safety: <kind>`), outage (it names a machine in `down`,
     machine_ledger.outages, as an ssh target, lock resource or plain argument of a probe script, under any of
     the machine's aliases in `known`, machines.load), outside_fact (unstarted.OUTSIDE, as _wait_rule), else other."""
     if userpause.is_probe(probe, cfg):
         return "user_hold"
-    if queuewait.own_job(probe):
+    if queuewait.own_job(probe) or _own_run_wait(probe, runs):
         return "own_job"
     if LANDED.search(probe):
         return "landing"
+    if TASK_SHOW.search(probe):
+        return "dependency"
     if convgate.user_word(why):
         return "user_hold"
     if CITE_SAFETY.search(why or ""):
@@ -112,6 +117,37 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
     if down and _names_down(probe, down, known):
         return "outage"
     return "outside_fact" if unstarted.OUTSIDE.search(probe) else "other"
+
+
+def _own_run_wait(probe: str, runs) -> bool:
+    """Whether every command of `probe` waits on the task's own work: its detached jobs, checks or push
+    (unblock.SELF_PROBES), or a script or `test` of a file in one of its run folders `runs` (`NAME=value;`
+    variables resolved). A probe that also waits on other work (unblock.OTHER_WORK_PROBE) is not."""
+    if not runs or unblock.OTHER_WORK_PROBE.search(probe):
+        return False
+    homes = tuple(os.path.normpath(str(d)) + "/" for d in runs)
+    mine = lambda t: os.path.normpath(t).startswith(homes)
+    env: dict = {}
+    seen = False
+    for part in re.split(r"&&|\|\||[;|&]", probe):
+        toks = part.split()
+        if len(toks) == 1 and (m := re.fullmatch(r"(\w+)=([^\s$]+)", toks[0])):
+            env[m[1]] = m[2]
+            continue
+        toks = [re.sub(r"\$\{?(\w+)\}?", lambda m: env.get(m[1], m[0]), t) for t in toks]
+        while toks and (toks[0] in SHELLS or toks[0].startswith("-") or toks[0].isdigit()):
+            toks = toks[1:]
+        if not toks or toks[0] == "exit":
+            continue
+        if os.path.basename(toks[0]) == "ttp" and any(rx.search(" ".join(toks)) for _, rx in unblock.SELF_PROBES):
+            seen = True
+        elif toks[0] in ("test", "[") and (paths := [t for t in toks[1:] if "/" in t]) and all(map(mine, paths)):
+            seen = True
+        elif SCRIPT.match(toks[0]) and mine(toks[0]):
+            seen = True
+        else:
+            return False
+    return seen
 
 
 def _names_down(probe: str, down: dict, known: dict | None) -> bool:
@@ -308,17 +344,22 @@ def window_share(db: DB, start: float, end: float, rs: list[dict] | None = None)
                for t in db.q("SELECT * FROM tasks") if t["id"] in ordered) / 60
     by: dict = {}
     safe: dict = {}
+    dep: dict = {}
     for r in rows(db, start, end) if rs is None else rs:
         if r["task"] in ordered and r["minutes"] and r["rule"] not in WORK:
             span = (max(r["start"], start), min(r["end"], end))
             by.setdefault(r["task"], []).append(span)
             if r["safety"] != "convenience":
                 safe.setdefault(r["task"], []).append(span)
+            elif r["rule"] == "dependency":
+                dep.setdefault(r["task"], []).append(span)
     blocked = sum(_union_min(v) for v in by.values())
     held = sum(_union_min(v) for v in safe.values())   # time a safety gate also held counts as safety
     share = lambda m: round(m / wall, 4) if wall else 0.0
     return {"share": share(blocked), "blocked_min": round(blocked, 1), "ordered_min": round(wall, 1),
-            "safety_share": share(held), "non_safety_share": share(blocked - held)}
+            "safety_share": share(held), "non_safety_share": share(blocked - held),
+            # waits on another task stay inside non_safety_share; only their part of it is shown apart
+            "dependency_share": share(min(sum(_union_min(v) for v in dep.values()), blocked - held))}
 
 
 def key_of(rule: str) -> str:
@@ -348,7 +389,8 @@ def daily_line(db: DB, now: float | None = None) -> str:
     opened, back = status(db, now, rs)
     return (f"Blocked time: {s['share'] * 100:.1f}% of ordered work (target {TARGET * 100:g}%); top: "
             + (", ".join(f"{e['rule']} {e['minutes']:g}m" for e in t) or "none")
-            + f"; top blockers open: {len(opened)}, came back: {len(back)}")
+            + f"; top blockers open: {len(opened)}, came back: {len(back)}"
+            + f"; waits on other tasks {s['dependency_share'] * 100:.1f}% (inside the share)")
 
 
 def top(db: DB, now: float | None = None, n: int = SHOWN, safety: bool = False, rs: list[dict] | None = None) -> list[dict]:

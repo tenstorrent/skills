@@ -14128,7 +14128,8 @@ class Daemon:
         known = machines.load() if down else {}
         for r in rest:
             why = _queued_held_by(r, ctx["now"], unmet.get(r["id"]))
-            held["carry" if why == "depends_on" and r["id"] in carrying else why] += 1
+            key = "carry" if why == "depends_on" and r["id"] in carrying else why
+            held[key] += 1
             if why in ("start_when", "retry_when"):
                 if why == "start_when":
                     d = deferral(r)
@@ -14136,9 +14137,14 @@ class Daemon:
                 else:
                     res = load_result(r["result"])
                     probe, cite = res["retry_when"], res.get("waiting_for")
-                by = classes.setdefault(why, {})
-                c = blockledger.probe_class(str(probe), self.cfg, down, str(cite or ""), known)
-                by[c] = by.get(c, 0) + 1
+                c = blockledger.probe_class(str(probe), self.cfg, down, str(cite or ""), known,
+                                            blindreview.run_dirs(db, r["id"]) if why == "retry_when" else ())
+            elif why == "depends_on":
+                c = "dependency"   # a wait on another task: blocked time on the non-safety side
+            else:
+                continue
+            by = classes.setdefault(key, {})
+            by[c] = by.get(c, 0) + 1
         schedlog.record(schedlog.path(self.p), schedlog.entry(free, runnable, held, picked, ctx["now"],
                                                                    schedlog.slot_users(db), classes),
                         self.__dict__.setdefault("_schedlog", {}), lambda msg: log(self.p, msg))
