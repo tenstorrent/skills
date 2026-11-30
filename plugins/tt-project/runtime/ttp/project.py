@@ -1263,7 +1263,7 @@ def approved_heads_may_push(cfg: dict) -> bool:
 # 1-2 or they waited it out; a batch, one train, takes every approval due, push_batch_max caps none)
 # push_age_s: an approval sorts one priority better per this many seconds waited, never past priority 2
 # (pushq._approved; 0 = off), so a stream of priority 1-2 approvals cannot starve a routine one.
-# push_bad_tip_retry_s: approvals all tried on a push branch tip that fails its own checks run again
+# push_bad_tip_retry_s (above 0): approvals all tried on a push branch tip that fails its own checks run again
 # after this (an approval changing only tests goes at once); with none waiting nothing checks it again.
 # and then runs after_push (commands like push_checks), killed after after_push_timeout_s.
 # after_push_retry_s: an after_push that exits 75 deferred its deploy (a box it keeps off is busy); the
@@ -1281,7 +1281,7 @@ PUSH_QUEUE_DEFAULTS = {"push_queue": False, "push_batch_s": 300, "push_batch_max
                        "after_push_retry_s": 300, "after_push_defer_alert_h": 24}
 # key: (minimum, whether the minimum itself is allowed, whole numbers only)
 PUSH_QUEUE_NUMBERS = {"push_batch_s": (0, True, False), "push_batch_max": (1, True, True),
-                      "push_min_gap_s": (0, True, False), "push_bad_tip_retry_s": (0, True, False), "push_age_s": (0, True, False),
+                      "push_min_gap_s": (0, True, False), "push_bad_tip_retry_s": (0, False, False), "push_age_s": (0, True, False),
                       "push_landing_alert_h": (0, True, False),
                       "push_script_torn_escalate_after": (0, True, True),
                       "push_setup_fault_escalate_after": (0, True, True),

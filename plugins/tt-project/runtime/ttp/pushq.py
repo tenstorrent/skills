@@ -286,7 +286,6 @@ OPEN_ROWS = ("approved", "batched", "held")   # rows approved but not landed nor
 # so serialising them only made every prompt change wait one batch per earlier one.
 TRIM_EVENT = "its review runs again as a light trim-to-fit fix"   # counts them per review
 SOLO_PATHS: tuple[str, ...] = ()
-HOLD_S = 1800                   # after tip_failed, approvals already tried on that tip wait this long unless it changes
 TIP_FAILS = 2                   # tip_failed batches in a row on one tip before it is known bad: alerted, never checked alone
 BAD_TIP_ALERT = "push_tip_failing"   # the keyed alert while the push branch tip is known bad (alerts.holds)
 TORN_ALERT = "push_script_torn"   # keyed per check (torn_key) while its batches keep being held script_torn (alerts.holds)
@@ -1949,8 +1948,8 @@ def _start_held(p: Project, st: dict, remote: str, branch: str, rows: list[dict]
 def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[dict], now: float,
                    retry_s: float) -> tuple[tuple[list[dict], str] | None, list[dict], set]:
     """due's order on a known-bad tip: (due's answer, rows, tried) when an approval fixes the tip, changes
-    only tests (it may fix a flaky one) or every one was tried on it, held until _bad_until; else (None,
-    the approvals not tried on it first, the ids tried on it)."""
+    only tests (it may fix a flaky one; unless a fast one starts a train at once) or every one was tried
+    on it, held until _bad_until; else (None, the approvals not tried on it first, the ids tried on it)."""
     bad = st.get("bad_tip") or {}
     if not (bad.get("tip") and _tracking_tip(p, remote, branch) == bad["tip"]):
         return None, rows, set()
@@ -1961,7 +1960,8 @@ def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[di
     if fix := _tip_fix(p, fresh, bad):
         return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) fixes the failing tip {_short(bad['tip'])}: "
                 f"it goes alone first, then the rest rebuild on the new tip")), rows, tried
-    if fix := next((r for r in fresh if _tests_only(p, bad["tip"], r["head"])), None):
+    if not fast_ids(p, fresh, bad["tip"]) and (fix := next((r for r in fresh if _tests_only(p, bad["tip"], r["head"])),
+                                                            None)):
         return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) changes only tests and "
                 f"may fix the failing tip {_short(bad['tip'])}: it goes alone at once, then the rest rebuild "
                 f"on the new tip")), rows, tried
@@ -2118,11 +2118,10 @@ def _touches_paths(p: Project, tip: str, ref: str, paths: list[str]) -> bool:
 
 
 def _bad_until(bad: dict, retry_s: float) -> float:
-    """When approvals already tried on the failing tip of `bad` (state "bad_tip") may run again: after
-    retry_s (delivery.push_bad_tip_retry_s) once it is known bad. With none waiting nothing checks the
-    tip again until one arrives (schedule)."""
-    wait = retry_s if int(bad.get("fails") or 0) >= TIP_FAILS else HOLD_S
-    return float(bad.get("at") or 0) + wait
+    """When approvals already tried on the failing tip of `bad` (state "bad_tip") may run again: retry_s
+    (delivery.push_bad_tip_retry_s) after its last failure. With none waiting nothing checks the tip
+    again until one arrives (schedule)."""
+    return float(bad.get("at") or 0) + retry_s
 
 
 def _bad_tip_retry_s(d: dict) -> float:
@@ -4218,7 +4217,7 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
     bad = sm.get("bad_tip") or {}
     if int(bad.get("fails") or 0) >= TIP_FAILS:
         parts.append(f"the branch tip {_short(bad['tip'])} fails its own checks"
-                     + ("" if n else "; no try until an approval arrives"))
+                     + ("" if n or live else "; no try until an approval arrives"))
     if n and not live and (wait := _next_try(p, sm, bad, last, now, db))[0] > now:
         parts.append(f"next try {timefmt.short(wait[0], p, now)}: {wait[1]}")
     lp = sm.get("last_pushed")

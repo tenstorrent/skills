@@ -4136,8 +4136,8 @@ def test_the_gap_and_the_bad_tip_hold_still_apply_after_a_failing_tip(env, monke
     tip = pushq._tracking_tip(s.p, "origin", "proj")
     s.p.db.set_kv(pushq.KV, {"bad_tip": {"tip": tip, "fails": 1, "tried": [rid], "at": now}})
     got, why = pushq.due(s.p, now + 1200)
-    assert got == [] and "held: the tip" in why, "HOLD_S still holds approvals tried on the failing tip"
-    assert pushq.due(s.p, now + pushq.HOLD_S + 1)[0]
+    assert got == [] and "held: the tip" in why, "the retry still holds approvals tried on the failing tip"
+    assert pushq.due(s.p, now + pushq.DEFAULT_BAD_TIP_RETRY_S + 1)[0]
 
 
 def _pq_alone(s, name, priority=3, text=None):
@@ -5085,6 +5085,11 @@ def test_an_approval_changing_only_tests_starts_a_batch_at_once_on_a_known_bad_t
     _pq_known_bad(s, [tried], now - 60)
     got, why = pushq.due(s.p, now)
     assert [r["id"] for r in got] == [fresh] and got[0]["tip_fix"] and "changes only tests" in why, why
+    (s.path / "src").mkdir(exist_ok=True)
+    urgent = _pq_alone(s, "src/app.py", priority=1)
+    got, why = pushq.due(s.p, now)
+    assert got[0]["id"] == urgent and fresh in {r["id"] for r in got} and not any(r.get("tip_fix") for r in got), \
+        "a priority 1 approval still leads a train at once, the test-only one riding in it"
 
 
 def test_an_approval_changing_more_than_tests_waits_on_a_known_bad_tip(env, monkeypatch):
