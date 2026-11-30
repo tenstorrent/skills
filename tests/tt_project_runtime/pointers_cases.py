@@ -35,6 +35,8 @@ def test_a_pointer_as_the_last_line_is_refused_and_a_bare_trailing_colon_is_not(
 def test_a_pointer_answered_by_a_list_heading_paragraph_or_colon_text_passes(env):
     from ttp import coordinator as coord, pointers
     p = make(env)
+    for i in range(13):   # the tasks the texts below name (#12, #13) exist, so each reference has its link
+        p.db.add_task(f"task {i + 1}", "s", origin="user")
     ok = ("Follow-up below.\n1. #12 lands today\n2. #13 waits on review",
           "Two things are open, follow-up below.\n\nFollow-up:\n- #12 lands today",
           "Details below.\n\n## Details\nThe cache was stale.",
@@ -61,6 +63,8 @@ def test_below_in_other_senses_is_no_pointer():
 def test_a_reply_sent_as_numbered_parts_is_checked_as_a_whole(env):
     from ttp import coordinator as coord, pointers
     p = make(env)
+    for i in range(13):   # the tasks the texts below name (#12, #13) exist, so each reference has its link
+        p.db.add_task(f"task {i + 1}", "s", origin="user")
     one, two = "(1/2) Three tasks are open; follow-up below.", "(2/2) Follow-up: #12 lands today."
     assert pointers.part_of(one) == (1, 2) and pointers.part_of("Part 2 of 2: x") == (2, 2)
     assert pointers.part_of("1 of 3 tasks failed.") is None

@@ -17401,7 +17401,7 @@ def test_promise_auto_attaches_the_one_open_task_it_names_in_its_chat(env, monke
     p.db.update_task(tid, reply_chat="c1", status="running")
     other = p.db.add_task("unrelated", "s", kind="work", tier="light", origin="coordinator")
     assert coord.apply(p, [{"type": "reply", "chat": "c1",
-                            "text": f"Task #{tid} runs the bench (see PR #{other}, message #999). "
+                            "text": f"Task #{tid} runs the bench (see task #{other}, message #999). "
                                     "When it's done, I'll post the full table in this chat."}]) == []
     [o] = ob.open_promises(p.db)
     assert o["promise"]["tasks"] == [tid] and list(o["owners"]) == [str(tid)]
