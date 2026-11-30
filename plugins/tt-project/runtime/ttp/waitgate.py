@@ -18,7 +18,8 @@ passed, or another wake path made it due). In this order:
 2. Model-free rules re-defer what is mechanically still pending: a local detached job (`ttp detach
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
    holder, `ttp checks --result` / `ttp push --result` still pending, and a probe that passed with the
-   same answer the last turn already saw and handed the same wait back on (no new evidence).
+   same answer the last turn already saw and handed the same wait back on (no new evidence), once: the
+   next pass of it in a row is a real turn.
    A wait on its own `ttp checks --result` run is held before the events of step 1 (checks_hold): while
    those checks are queued, or run and their log still advances (within `waiting.wake_gate.checks_stall_s`), a
    timer, a planned check, a spec change or a changed progress line starts no turn (a spec change
@@ -65,6 +66,7 @@ DEFAULTS = {"enabled": True,
             "max_backoff_s": 3600,   # the longest one re-defer lasts
             "jev_skip_below": 0.25,  # Jev skips only when its "a turn would find work" score is below this
             "checks_stall_s": 1800}  # running checks whose log has not advanced this long are no longer held
+SAME_ANSWER = "its probe passed with the answer its last turn already saw and waited on"
 SOFT_WOKE = ("", "probe passed")     # wake reasons that are no event on their own
 JEV_TIMEOUT_S = 10.0
 # A wake the daemon could not start yet (slots full, a hold): (db path, task) -> (fingerprint, at,
@@ -402,8 +404,13 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         lg = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
             d = Decision(True, "event", "its probe passed and its spec changed since the last turn")
+        elif seen and lg.get("seen") == seen and lg.get("key") == wait_key(prev) and gate.get("reason") == SAME_ANSWER:
+            # A probe that keeps passing is the wait's own condition holding, not news the last turn
+            # missed: skipped once, its next pass is a real turn (recorded skips of it all ended in a
+            # cap wake that found work).
+            d = Decision(True, "event", "its probe passed again with the answer the gate already skipped once")
         elif seen and lg.get("seen") == seen and lg.get("key") == wait_key(prev):
-            d = Decision(False, "rule", "its probe passed with the answer its last turn already saw and waited on")
+            d = Decision(False, "rule", SAME_ANSWER)
         else:
             d = Decision(True, "event", "its probe passed")
     elif probe and probe[0] != "timeout" and probe[0] not in _not_yet():
@@ -550,12 +557,16 @@ def stats(db: DB, cfg: dict, now: float | None = None) -> dict:
     r = db.one("SELECT COUNT(*) n, SUM(decision='skip') skips, SUM(decision='skip' AND by='rule') rule_skips, "
                "SUM(decision='skip' AND by='jev') jev_skips, SUM(decision='skip' AND by='babysit') babysit_skips, SUM(decision='wake') wakes, "
                "SUM(decision='skip' AND outcome='miss') skip_miss, SUM(decision='wake' AND outcome='miss') wake_miss, "
+               "SUM(decision='skip' AND outcome='miss' AND by='rule') rule_miss, "
+               "SUM(decision='skip' AND outcome='miss' AND by='babysit') babysit_miss, "
+               "SUM(decision='skip' AND outcome='miss' AND by='jev') jev_miss, "
                "SUM(CASE WHEN decision='skip' AND COALESCE(outcome,'')!='miss' THEN avoided_usd ELSE 0 END) saved "
                "FROM wake_gate WHERE ts>=?", (since,))
     j = jevuse.stats(db, cfg, now).get(USE) or {}   # Jev's own calls: the watcher's are counted apart
     w = jevuse.watcher_stats(db, cfg, now).get(USE) or {}
     return {k: (float(r[k] or 0) if k == "saved" else int(r[k] or 0)) for k in
-            ("n", "skips", "rule_skips", "jev_skips", "babysit_skips", "wakes", "skip_miss", "wake_miss", "saved")} | {
+            ("n", "skips", "rule_skips", "jev_skips", "babysit_skips", "wakes", "skip_miss", "wake_miss",
+             "rule_miss", "babysit_miss", "jev_miss", "saved")} | {
         "jev_calls": int(j.get("calls", 0)), "jev_cost": float(j.get("cost", 0.0)),
         "watcher_calls": int(w.get("calls", 0))}
 
@@ -572,7 +583,8 @@ def line(db: DB, cfg: dict, now: float | None = None) -> str:
     off = USE in (db.kv(jevuse.OFF_KEY, {}) or {}) or jevuse.mode(cfg, USE) == "off"
     return (f"Wait-wake gate over the last {days:g} d: {s['n']} decisions, {s['skips']} skipped "
             f"({s['rule_skips']} by rules, {s['babysit_skips']} by the watcher, {s['jev_skips']} by Jev), {s['wakes']} woke; misses: "
-            f"{s['skip_miss']} skips, {s['wake_miss']} wakes; Jev {s['jev_calls']} calls {_usd(s['jev_cost'])} "
+            f"{s['skip_miss']} skips ({s['rule_miss']} by rules, {s['babysit_miss']} by the watcher, {s['jev_miss']} by Jev), "
+            f"{s['wake_miss']} wakes; Jev {s['jev_calls']} calls {_usd(s['jev_cost'])} "
             f"({per}){' (Jev step off)' if off else ''}; the watcher {s['watcher_calls']} calls (free); estimated saving {_usd(s['saved'])}, net {_usd(net)}"
             + (f", {_usd(net / s['skips'])} a skip" if s["skips"] else ""))
 

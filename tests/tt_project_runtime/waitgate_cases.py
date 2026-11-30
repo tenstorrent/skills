@@ -124,6 +124,38 @@ def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_pat
     assert _gate_decide(p, tid, probe=(0, out)).wake
 
 
+def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path):
+    """Replay of the recorded chains: a probe that kept passing with the answer the last turn saw was
+    skipped until the cap woke it and the turn found work every time. Now only the first pass is skipped."""
+    p = make(env)
+    from ttp import waitgate
+    out = "gate open"
+    hand = {"status": "waiting", "waiting_for": "the job", "retry_when": "exit 0"}
+    tid = _gate_task(p, tmp_path, "exit 0", note={"wake_gate": {"seen": waitgate.evidence(0, out),
+                                                                "key": waitgate.wait_key(hand)}},
+                     woke="probe passed")
+    woke = []
+    for _ in range(4):   # the same pass, due again after each skip
+        d = _gate_decide(p, tid, probe=(0, out))
+        woke.append(d.wake)
+        if d.wake:
+            break
+        prev = json.loads(p.db.task(tid)["result"])
+        p.db.update_task(tid, result=json.dumps({**waitgate.skipped(prev, d, time.time()), "woke": "probe passed"}))
+    assert woke == [False, True], woke
+    assert d.by == "event" and "again" in d.reason, d
+
+
+def test_the_daily_wake_gate_line_splits_skip_misses_by_decider(env):
+    p = make(env)
+    from ttp import waitgate
+    for by in ("rule", "rule", "babysit", "jev"):
+        i = waitgate.log(p.db, 1, waitgate.Decision(False, by, "x"), avoided_usd=0.5)
+        p.db.x("UPDATE wake_gate SET outcome='miss' WHERE id=?", (i,))
+    line = waitgate.line(p.db, p.config())
+    assert "misses: 4 skips (2 by rules, 1 by the watcher, 1 by Jev), 0 wakes" in line, line
+
+
 @pytest.mark.parametrize("case", ["escalated", "woke", "changed", "answered", "failed_job"])
 def test_the_wake_gate_wakes_at_once_on_an_event_even_when_a_rule_would_skip(env, monkeypatch, tmp_path, case):
     p = make(env)
