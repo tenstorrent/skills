@@ -31,28 +31,33 @@ def cause(problem: str) -> tuple[str, str]:
 
 
 class Hook:
-    """What DB.post runs on a message to the user: repair it, then record what stayed unlinked."""
+    """What DB.post runs on a message to the user: repair it, then record what stayed unlinked. `db` is the
+    connection the hook belongs to: ids are looked up on it, whichever thread posts."""
 
-    def __init__(self, p):
-        self.p = p
+    def __init__(self, p, db):
+        self.p, self.db = p, db
 
     def repair(self, text: str) -> tuple[str, list[str]]:
         from . import links
         try:
-            return links.link_repair(self.p, text)
+            return links.link_repair(self.p, text, self.db)
         except Exception:   # a linker fault must never lose a message
             return text, []
 
     def record(self, mid: int, kind: str, unresolved: list[str]) -> None:
+        """Log each of message `mid`'s unlinked references once in the window: an in-place update that
+        restates one already logged for it adds nothing."""
         path = self.p.state / LOG
         try:
             now = time.time()
+            rows = [x for x in _read(path) if x.get("ts", 0) > now - WINDOW_S]
             if path.exists() and path.stat().st_size > LOG_MAX:
-                keep = [x for x in _read(path) if x.get("ts", 0) > now - WINDOW_S]
-                path.write_text("".join(json.dumps(x) + "\n" for x in keep))
+                path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+            seen = {x.get("ref") for x in rows if x.get("msg") == mid}
             with path.open("a") as f:
                 for line in unresolved:
-                    f.write(json.dumps({"ts": now, "msg": mid, "kind": kind, "ref": line}) + "\n")
+                    if line not in seen:
+                        f.write(json.dumps({"ts": now, "msg": mid, "kind": kind, "ref": line}) + "\n")
         except OSError:
             pass   # the count is a hint; the message is already posted
 

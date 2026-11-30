@@ -82,7 +82,7 @@ def relay(db: DB, task: dict, kind: str, n: dict, text: str, now: float | None =
     """Open the task's standing item for step `kind`, or update the open one in place. True when it
     posted (the first notify of the step), False when it only updated."""
     now = time.time() if now is None else now
-    text = db.for_user(text)   # the in-place update below skips db.post, which drops it
+    text = db.for_user(text)   # as the user sees it: the alert row and the step record keep this text
     sid = f"{task['id']}:{kind}"
     steps, _ = db.kv_dict(STEPS)
     rec, ep = steps.get(sid), _open(db, f"{KEY}:{sid}")
@@ -98,7 +98,7 @@ def relay(db: DB, task: dict, kind: str, n: dict, text: str, now: float | None =
         db.set_kv(STEPS, steps)
         db.x("UPDATE alerts SET last=?, text=? WHERE id=?", (now, text[:2000], ep["id"]))
         if ep["message"]:
-            db.x("UPDATE messages SET text=? WHERE id=?", (db.stored(text), ep["message"]))
+            db.update_text(ep["message"], text)
         return False
     mid = db.post("out", text, chat=None, kind="alert", severity="normal", ref=f"{KEY}:{sid}")
     for old, r in list(steps.items()):   # records of ended tasks (their items cleared on a sweep)

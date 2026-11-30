@@ -126,25 +126,61 @@ def test_linkpost_a_database_handle_opened_outside_the_project_object_runs_the_l
     assert bare == [], bare
 
 
+def test_linkpost_a_post_from_another_thread_looks_its_ids_up_on_its_own_connection(env):
+    import threading
+    from ttp import linkpost
+    p = _rl_project(env, web="https://example.com/app")
+    task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
+
+    def post():   # the web app's handlers, the notifier and the daemon's metering thread post like this
+        db = p.open_db()
+        try:
+            db.post("out", f"metering: task #{task} is over its budget", kind="alert", severity="normal")
+        finally:
+            db.close()
+    t = threading.Thread(target=post)
+    t.start()
+    t.join()
+    (sent,) = _rl_sent(p, "alert")
+    assert f"[task #{task}](https://example.com/app/#task={task})" in sent, sent
+    assert not (p.state / linkpost.LOG).exists() and linkpost.line(p) == ""
+
+
+def test_linkpost_an_in_place_update_naming_an_unknown_ticket_is_counted_once(env):
+    import time
+    from ttp import deploy, linkpost, userstep
+    p = _rl_project(env)
+    p.set_config("links.jira_keys", ["EX"])   # no links.jira_base: EX-12 cannot link
+    now = time.time()
+    deploy._post_pending(p, "alpha", "alpha will switch soon", now)
+    for i in (1, 2):   # the open line's later wording, updated in place: the same reference counts once
+        deploy._post_pending(p, "alpha", f"alpha waits on EX-12 ({i})", now + i)
+    assert "1 tickets in 1 message:" in linkpost.line(p), linkpost.line(p)
+    tid = p.db.add_task("connect the tool", "s", kind="work", origin="coordinator")
+    assert userstep.relay(p.db, p.db.task(tid), "sign-in", {}, "Sign in to the example tool.", now)
+    assert not userstep.relay(p.db, p.db.task(tid), "sign-in", {}, "Sign in for EX-12.", now + 1)
+    assert "2 tickets in 2 messages:" in linkpost.line(p), linkpost.line(p)
+
+
 def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_token(env, monkeypatch):
     import time
-    import ttp.weblink
     from ttp.daemon import SLACK_SENDING_KEY
-    base = "https://example.com/app/"
-    reach = {"ok": True}
-    monkeypatch.setattr(ttp.weblink, "checked_base", lambda b, name: b if reach["ok"] and b == base else None)
     fake = FakeSlackHTTP(lambda text: None)
     p, d = slack_daemon(env, monkeypatch, fake)
     p.set_config("links.repo", _RL_REPO)
-    p.set_config("links.web_base", base.rstrip("/"))
     task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
-    mid = p.db.post("out", f"[the plan](https://example.com/plan#token=abc123) and task #{task}", kind="alert",
-                    severity="high")
-    d.deliver_outbound()
+    # the web app answers as this project on this host's loopback, which a Slack reader cannot open
+    srv = _web_app(p)
+    try:
+        p.set_config("links.web_base", f"http://127.0.0.1:{srv.server_address[1]}")
+        mid = p.db.post("out", f"task #{task} waits on PR 46", kind="alert", severity="high")
+        d.deliver_outbound()
+    finally:
+        _stop_web_apps(srv)
     (sent,) = fake.delivered
-    assert "<https://example.com/plan|the plan>" in sent and "](" not in sent, sent
-    assert f"<{base}#task={task}|task #{task}>" in sent and "token" not in sent.lower(), sent
-    # an earlier try that died before recording its post: the look for it finds the same text, no second post
+    assert "127.0.0.1" not in sent and f"task #{task} waits on <https://github.com/{_RL_REPO}/pull/46|PR 46>" in sent, sent
+    # an earlier try that died before recording its post, looked for once the web app is gone: the same
+    # text, so no second post
     p.db.x("UPDATE messages SET ext_id=NULL WHERE id=?", (mid,))
     p.db.set_kv("slack_last_out", mid - 1)
     p.db.set_kv(SLACK_SENDING_KEY, {"id": mid, "t": time.time()})
@@ -152,11 +188,15 @@ def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_
     monkeypatch.setattr(d._slack, "_pages", lambda *a, **k: [{"ts": "7.0", "bot_id": "B1", "text": sent}])
     d.deliver_outbound()
     assert len(fake.delivered) == 1 and p.db.one("SELECT ext_id FROM messages WHERE id=?", (mid,))["ext_id"] == "7.0"
-    # a web address Slack readers cannot reach (checked_base refuses it): the task id stays plain text
-    reach["ok"] = False
-    p.db.post("out", f"task #{task} again, [the plan](https://example.com/plan)", kind="alert", severity="high")
+    # a public address the user declared: the id links there, and the web token never goes out
+    base = "https://example.com/app/"
+    p.set_config("links.web_base", base.rstrip("/"))
+    p.db.post("out", f"[the plan](https://example.com/plan#token=abc123) and task #{task}", kind="alert",
+              severity="high")
     d.deliver_outbound()
-    assert len(fake.delivered) == 2 and "app" not in fake.delivered[1] and "<https://example.com/plan|the plan>" in fake.delivered[1]
+    sent = fake.delivered[1]
+    assert "<https://example.com/plan|the plan>" in sent and "](" not in sent, sent
+    assert f"<{base}#task={task}|task #{task}>" in sent and "token" not in sent.lower(), sent
 
 
 def test_linkpost_an_ask_sent_to_slack_with_links_still_backs_a_pr_approval():

@@ -23443,7 +23443,7 @@ class Daemon:
                     thread = m["ref"] if m["chat"] == "slack" else None
                     sending = db.kv(SLACK_SENDING_KEY) or {}
                     ts = None
-                    text = slacklink.mrkdwn(self.p, m["text"])   # the one text find_post looks for and post sends
+                    text = slacklink.mrkdwn(m["text"])   # the one text find_post looks for and post sends
                     if sending.get("id") == m["id"]:
                         # An earlier try may have posted it and died before recording it: look first.
                         ts = sl.find_post(self.p.name, text, thread_ts=thread, since=float(sending["t"]),

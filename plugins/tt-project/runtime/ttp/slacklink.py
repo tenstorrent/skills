@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """A message's text as Slack shows it: stored markdown links become Slack's `<url|label>`.
 
-The stored text is what the chat, the web app and `ttp status` show (markdown). Slack does not read
-markdown links, so `deliver_outbound` sends this instead. Task, run and review ids are linked only
-with the user-set `links.web_base`, and only once `weblink.checked_base` says it answers as this
-project (the one decider of a link base): a loopback or tunnel address a Slack reader cannot open
-is never used. The web token never enters a link.
+The stored text is what the chat, the web app and `ttp status` show (markdown), linked when it was
+posted (DB.post) with the user-set `links.web_base`. Slack does not read markdown links, so
+`deliver_outbound` sends this instead. It only rewrites links, so one stored text always gives one
+Slack text (find_post still matches it after a restart): a link to a loopback address, which a Slack
+reader cannot open, goes as its plain label, so with no reachable `links.web_base` a task, run or
+message id stays plain there. The web token never enters a link.
 """
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
-from . import links, weblink
+from . import netwait
 
 _MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
 
@@ -27,18 +29,9 @@ def labels(text: str) -> str:
     return _MD_LINK.sub(lambda m: _label(m.group(1)), text)
 
 
-def mrkdwn(p, text: str) -> str:
-    """`text` for a Slack post: references still bare are linked, markdown links become `<url|label>`."""
-    set_ = links._set_base(p)
-    base = weblink.checked_base(set_, p.name) if set_ else None   # None: no id links Slack readers cannot open
-    try:
-        text = links.linkify(text, links.config(p, base=base), links.MD)
-    except Exception:   # a linker fault never holds a message back
-        pass
-
+def mrkdwn(text: str) -> str:
+    """`text` for a Slack post: each markdown link becomes `<url|label>`, one to a loopback address its label."""
     def one(m: re.Match) -> str:
-        label, url = m.group(1), m.group(2).split("#token=")[0]
-        if set_ and not base and url.startswith(set_):   # a page of a web app Slack readers cannot reach
-            return label
-        return f"<{url}|{_label(label)}>"
+        label, url = _label(m.group(1)), m.group(2).split("#token=")[0]
+        return label if netwait.loopback(urlsplit(url).hostname or "") else f"<{url}|{label}>"
     return _MD_LINK.sub(one, text)

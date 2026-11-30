@@ -195,7 +195,7 @@ def _post_pending(p, name: str, text: str, now: float) -> None:
         return
     p.db.x("UPDATE alerts SET text=?, last=? WHERE id=?", (text[:2000], now, ep["id"]))
     if ep["message"]:
-        p.db.x("UPDATE messages SET text=? WHERE id=?", (p.db.stored(text), ep["message"]))
+        p.db.update_text(ep["message"], text)
 
 
 def _supersede(checks: dict, now: float) -> None:
@@ -431,7 +431,7 @@ def _alert(p, rec: dict, kind: str, reason: str, now: float, alert=None) -> str:
     if ep and SEVERITY_RANK.get(sev, 1) <= SEVERITY_RANK.get(ep["severity"], 1):
         p.db.x("UPDATE alerts SET text=?, severity=?, last=? WHERE id=?", (text[:2000], sev, now, ep["id"]))
         if ep["message"]:
-            p.db.x("UPDATE messages SET text=?, severity=? WHERE id=?", (p.db.stored(text), sev, ep["message"]))
+            p.db.update_text(ep["message"], text, severity=sev)
     elif alert:
         alert(key, text, severity=sev, every_s=0)
     else:

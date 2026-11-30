@@ -515,12 +515,13 @@ def for_user(p, text: str, fmt: str = MD, cfg: dict | None = None, base=UNSET) -
         return text
 
 
-def link_repair(p, text: str) -> tuple[str, list[str]]:
+def link_repair(p, text: str, db=None) -> tuple[str, list[str]]:
     """`text` with every PR, issue, commit, ticket and task reference linked (markdown), and what still
     has no link, one line each. A task page link needs `links.web_base`: without it a task id stays as
     written and is linked by the viewer's side (the listener, the web app) with the address it reaches
-    the app at, so no link here ever carries a wrong address or the web token. Files with no URL stay text."""
-    cfg = config(p, base=_set_base(p))
+    the app at, so no link here ever carries a wrong address or the web token. Files with no URL stay text.
+    `db`: the caller's own connection, which ids are looked up on (p.db belongs to one thread)."""
+    cfg = config(p, db, base=_set_base(p))
     return linkify(text, cfg), problems(text, cfg, files=False)   # both read the raw text: a URL linkify wrote names no repo
 
 

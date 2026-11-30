@@ -1947,7 +1947,7 @@ class Project:
         linked, the AI-authorship tag dropped. Every handle that may post or update a message uses it."""
         db = DB(self.state / "project.db")
         from . import linkpost
-        db.linker = linkpost.Hook(self)   # links the references of a message to the user
+        db.linker = linkpost.Hook(self, db)   # links the references of a message to the user
         try:   # the tag a message to the user drops (aitag.for_user); the default one goes anyway
             cfg = json.loads(self.config_path.read_text())
             db.ai_tag = str(((cfg.get("delivery") or {}).get("ai_tag")) or "")

@@ -1103,10 +1103,27 @@ END""")
         from . import aitag
         return aitag.for_user(text, (self.ai_tag,))
 
+    def _outbound(self, text: str, keep_tag: bool = False) -> tuple[str, list[str]]:
+        """An outbound message's text as it is kept, and the references in it the linker left unlinked."""
+        if not keep_tag:
+            text = self.for_user(text)
+        return self.linker.repair(text) if self.linker else (text, [])   # never drops the message (linkpost)
+
     def stored(self, text: str) -> str:
         """`text` as post() keeps an outbound message, for a check whether it was already sent."""
-        text = self.for_user(text)
-        return self.linker.repair(text)[0] if self.linker else text
+        return self._outbound(text)[0]
+
+    def update_text(self, mid: int, text: str, severity: str | None = None) -> None:
+        """Rewrite outbound message `mid` in place (an open alert's newer wording) as post() keeps it: its
+        references linked, and those left unlinked counted against it as post() counts them."""
+        text, unresolved = self._outbound(text)
+        if severity:
+            self.x("UPDATE messages SET text=?, severity=? WHERE id=?", (text, severity, mid))
+        else:
+            self.x("UPDATE messages SET text=? WHERE id=?", (text, mid))
+        if unresolved:
+            row = self.one("SELECT kind FROM messages WHERE id=?", (mid,))
+            self.linker.record(mid, row["kind"] if row else "", unresolved)
 
     def post(self, direction: str, text: str, chat: str | None = None, channel: str = "chat",
              kind: str = "user", severity: str = "normal", ref: str | None = None,
@@ -1121,10 +1138,8 @@ END""")
         Outbound messages go to the user's own chats, so a trailing AI-authorship tag is dropped (aitag)."""
         from . import alerts
         unresolved: list[str] = []
-        if direction == "out" and not keep_tag:
-            text = self.for_user(text)
-        if direction == "out" and self.linker:
-            text, unresolved = self.linker.repair(text)   # never drops the message (linkpost)
+        if direction == "out":
+            text, unresolved = self._outbound(text, keep_tag)
         ts = time.time()
         with self.tx():
             mid = self.x("INSERT INTO messages(ts,direction,chat,channel,kind,severity,text,ref,handled,provenance,"
