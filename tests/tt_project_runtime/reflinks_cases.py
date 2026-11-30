@@ -209,9 +209,14 @@ def test_reflinks_a_times_count_is_no_pr(env):
 def test_reflinks_a_hyphen_word_links_to_the_one_repo_in_view(env):
     from ttp import links
     p = _rl_project(env)
-    for text, n in (("the long-running PR 12 is green", 12), ("cherry-pick PR 12 now", 12), ("one-line PR 5 merged", 5)):
+    for text, n in (("the long-running PR 12 is green", 12), ("cherry-pick PR 12 now", 12), ("one-line PR 5 merged", 5),
+                    ("example-org/example-repo PR 3, then the long-running PR 12", 12),
+                    ("see github.com/example-org/example-repo/pull/3; the long-running PR 12", 12)):
         out, bad = links.link_repair(p, text)
         assert f"(https://github.com/example-org/example-repo/pull/{n})" in out and bad == [], (text, out, bad)
+    p.set_config("links.repos", {"example-repo": _RL_REPO})
+    out, bad = links.link_repair(p, "the long-running PR 12 is green")
+    assert "/pull/12)" in out and bad == [], (out, bad)
     out, bad = links.link_repair(p, "example-org/tool-a PR 5, then example-tool PR 7")
     assert "tool-a/pull/7" not in out and bad == ["PR 7: name its repo (owner/repo PR N)"], (out, bad)
 
