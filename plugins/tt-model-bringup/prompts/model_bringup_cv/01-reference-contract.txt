@@ -20,6 +20,8 @@ Completion requirements:
 - Write MODEL_DIR/doc/reference/source_manifest.json.
 - Write MODEL_DIR/doc/reference/golden_plan.md.
 - Instantiate every contract-supported upstream PyTorch configuration.
+- Run one upstream forward per configuration. If the upstream runtime is blocked, follow
+  $functional-vision's reference-runtime gate and record the failure now, not in a later stage.
 - Write one generated torch_model_structure_<config>.txt per configuration.
 - Record exact structure-generation commands and upstream revision.
 - Do not start TTNN implementation or device work.
