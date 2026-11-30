@@ -222,7 +222,7 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
     entry = ((cfg or {}).get("providers") or {}).get("chat") or {}
     row = (entry.get("tiers") or {}).get(tier) or {}
     busy = {k: entry[k] for k in ("busy_retries", "busy_wait_s") if _count_ok(entry.get(k))}
-    spill = {k: entry[k] for k in ("tool_spill_chars", "tool_spill_ab_pct") if _count_ok(entry.get(k))}
+    spill = {k: entry[k] for k in SPILL_KEYS if _spill_ok(k, entry.get(k))}
     cap = row.get("max_tokens") or entry.get("max_tokens") or 0
     levers = vendor_levers(entry)
     window = vendor_window(entry, model, levers) or window_of(entry, model, row)
@@ -614,11 +614,10 @@ def config_problems(raw: dict) -> list[str]:
         if entry.get(key) is not None and not (_count_ok(entry[key]) and (key == "busy_wait_s" or isinstance(entry[key], int))):
             out.append(f"providers.chat.{key}: give a whole number {'of retries' if key == 'busy_retries' else 'of seconds'} "
                        f"(0 = no wait); the default ({BUSY_RETRIES if key == 'busy_retries' else int(BUSY_WAIT_S)}) applies")
-    for key, top in (("tool_spill_chars", None), ("tool_spill_ab_pct", 100)):
-        v = entry.get(key)
-        if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= (top or v)):
+    for key, (default, top) in SPILL_KEYS.items():
+        if entry.get(key) is not None and not _spill_ok(key, entry[key]):
             out.append(f"providers.chat.{key}: give a whole number {'of chars (0 = off)' if top is None else 'from 0 to 100'}; "
-                       f"the default ({SPILL_CHARS if top is None else SPILL_AB_PCT}) applies")
+                       f"the default ({default}) applies")
     for key, unset in (("max_tokens", "none sent: the client's own is dropped"), ("context_window", "Claude Code's own")):
         caps = [entry.get(key), *((t or {}).get(key) for t in (entry.get("tiers") or {}).values()
                                   if isinstance(t, dict))]
@@ -659,6 +658,13 @@ def _image_part(b: dict) -> dict | None:
 
 
 SPILL_CHARS, SPILL_AB_PCT, SPILL_SENT = 4000, 50, 1500   # tool_spill_chars, tool_spill_ab_pct; chars the model gets
+SPILL_KEYS = {"tool_spill_chars": (SPILL_CHARS, None), "tool_spill_ab_pct": (SPILL_AB_PCT, 100)}   # key: (default, top)
+
+
+def _spill_ok(key: str, v) -> bool:
+    """A spill setting the bridge takes: a whole number from 0 (to its top); anything else leaves the default."""
+    top = SPILL_KEYS[key][1]
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v and (top is None or v <= top)
 
 
 class Spill:
@@ -677,12 +683,11 @@ class Spill:
     @classmethod
     def for_run(cls, s: dict, run_dir) -> "Spill | None":
         """The run's spill from a bridge entry, arm picked by a stable hash of the run id; None when off."""
-        chars = s.get("tool_spill_chars") if _count_ok(s.get("tool_spill_chars")) else SPILL_CHARS
-        pct = s.get("tool_spill_ab_pct") if _count_ok(s.get("tool_spill_ab_pct")) else SPILL_AB_PCT
+        from .codearm import coin
+        chars, pct = (s[k] if _spill_ok(k, s.get(k)) else default for k, (default, _) in SPILL_KEYS.items())
         if not chars:
             return None
-        bucket = int.from_bytes(hashlib.sha256(Path(run_dir).name.encode()).digest()[:4], "big") % 100
-        return cls(Path(run_dir) / "tool-output", int(chars), "spill" if bucket < pct else "control")
+        return cls(Path(run_dir) / "tool-output", chars, "spill" if coin(Path(run_dir).name, pct / 100, "tool-spill") else "control")
 
     def apply(self, call_id, text: str) -> str:
         if len(text) <= self.chars or not call_id:
@@ -701,9 +706,9 @@ class Spill:
             if self.arm != "spill":
                 out = ""
             else:
+                from .project import durable_write
                 try:
-                    self.dir.mkdir(parents=True, exist_ok=True)
-                    path.write_text(text, encoding="utf-8", errors="replace")   # a lone surrogate is written as '?'
+                    durable_write(path, text.encode("utf-8", "replace"))   # a lone surrogate is written as '?'
                 except (OSError, ValueError):
                     out = ""   # no file to point at: the result goes whole
             self._seen[key] = out

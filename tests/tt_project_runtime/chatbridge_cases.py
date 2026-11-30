@@ -5274,6 +5274,7 @@ def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cut
     assert arms == [Spill.for_run({}, d).arm for d in runs] and 60 < arms.count("spill") < 140   # default 50%
     assert {Spill.for_run({"tool_spill_ab_pct": 100}, d).arm for d in runs} == {"spill"}
     assert {Spill.for_run({"tool_spill_ab_pct": 0}, d).arm for d in runs} == {"control"}
+    assert {Spill.for_run({"tool_spill_ab_pct": 150}, d).arm for d in runs} == {"spill", "control"}   # the default
     ctl = Spill(tmp_path, 100, "control")
     text = "c" * 5000
     assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=ctl)) == [text] and not (tmp_path / "t1.txt").exists()
@@ -5298,12 +5299,15 @@ def test_spill_adds_no_request_and_lands_in_the_bridge_record(tmp_path, mock_cha
 
 
 def test_spill_settings_reach_the_bridge_entry_and_bad_values_are_reported():
-    from ttp import chatbridge
+    from ttp import chatbridge, project
     cfg = {"providers": {"chat": {"endpoint": "cloud", "tool_spill_chars": 2000, "tool_spill_ab_pct": 25}}}
     got = chatbridge.settings(cfg, "standard", "m")
     assert got["tool_spill_chars"] == 2000 and got["tool_spill_ab_pct"] == 25 and chatbridge.config_problems(cfg) == []
-    for bad in ({"tool_spill_chars": -1}, {"tool_spill_chars": "x"}, {"tool_spill_ab_pct": 101}):
-        assert any("tool_spill" in p for p in chatbridge.config_problems({"providers": {"chat": {"endpoint": "cloud", **bad}}}))
+    assert [project.unknown_key_hint(f"providers.chat.{k}") for k in got if k.startswith("tool_spill")] == [None, None]
+    for bad in ({"tool_spill_chars": -1}, {"tool_spill_chars": "x"}, {"tool_spill_chars": 0.5}, {"tool_spill_ab_pct": 101}):
+        cfg = {"providers": {"chat": {"endpoint": "cloud", **bad}}}
+        # Reported, and the default applies: the bad value never reaches the run's bridge entry.
+        assert any("tool_spill" in p for p in chatbridge.config_problems(cfg)) and not set(bad) & set(chatbridge.settings(cfg, "standard", "m"))
 
 
 def test_spill_record_carries_the_arm_with_the_run_token_split_and_request_count(tmp_path, mock_chat):

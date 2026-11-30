@@ -945,6 +945,9 @@ PROVIDER_KEYS = {"billing", "tiers", "plugin_dirs", "worker_isolation", "mcp_ser
                  # busy_retries, busy_wait_s: how often and how long in all a call to a model at capacity
                  # (HTTP 429) is waited out and sent again (chatbridge.busy_wait).
                  "busy_retries", "busy_wait_s",
+                 # tool_spill_chars, tool_spill_ab_pct: a tool result over this many chars reaches the model as its
+                 # head, tail and a run-dir path, in the spill arm's share of runs (chatbridge.Spill).
+                 "tool_spill_chars", "tool_spill_ab_pct",
                  # preserve_thinking: the model's reasoning kept across turns (chatbridge.thinking_of), off by default.
                  "preserve_thinking",
                  # junk_patterns: name -> regex for the bad-output count (chatbridge.JUNK_PATTERNS replaced).
