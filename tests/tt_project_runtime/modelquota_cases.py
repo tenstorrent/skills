@@ -674,8 +674,8 @@ def test_model_quota_a_minute_429_sends_the_light_task_to_the_alternate_at_once(
 
 def test_model_quota_a_minute_429_with_no_alternate_room_waits_the_minute_model_free(env, monkeypatch):
     """minute429-no-room-waits-minute: with no alternate room the task is held to the reset, and the start's
-    wait window (the existing GLM window wait) ends at that reset, not at an hour or a Sonnet start."""
-    from ttp import glmwait, modelquota, route
+    hold ends at that reset, not at an hour or a Sonnet start."""
+    from ttp import modelquota
     p, d = _mq_setup(env, monkeypatch)
     modelquota.mark("alt-a")
     modelquota.mark("alt-b")
@@ -686,22 +686,18 @@ def test_model_quota_a_minute_429_with_no_alternate_room_waits_the_minute_model_
     assert task["not_before"] >= end + 3
     got = modelquota.route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work", "tier": "light"}, None, time.time(),
                            lambda t: str(t), p.name, "light", True)
-    assert got and "to" not in got and abs(got["until"] - end) < 1
-    assert glmwait.window(d.cfg, {"fallback": "quota", modelquota.KEY: got}, time.time(), time.time()) == got["until"]
+    assert got and "to" not in got and got["minute"] and abs(got["until"] - end) < 1
 
 
-def test_model_quota_a_minute_hold_keeps_runs_no_alternate_may_take_on_glm(env, monkeypatch):
-    """A minute cap sends only a start that can take an alternate or wait the minute off GLM: an urgent or
-    user-ordered run stays on GLM, where the bridge rides the minute out."""
+def test_model_quota_a_minute_hold_with_no_alternate_room_keeps_the_start_on_glm_not_core(env, monkeypatch):
+    """#4992: a minute cap alone sends no start to core (Sonnet): with no alternate room it stays on GLM,
+    whose bridge rides the minute out."""
     from ttp import modelquota, route
     p, d = _mq_setup(env, monkeypatch)
     modelquota.mark("alt-a")
     modelquota.mark("alt-b")
     modelquota.mark(_RT_MODEL, {"reset": time.time() + 40, "window_s": 60})
-    prov, _, note = _route_dispatch(p, d, monkeypatch, title="can wait")
-    assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and note[route.KEY][modelquota.KEY]["minute"], note
-    monkeypatch.setattr(d, "_priority_task", lambda task, ctx=None: True)   # an urgent or user-ordered start
-    prov, _, note = _route_dispatch(p, d, monkeypatch, title="ordered one")
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="no room")
     assert prov == "chat" and note[route.KEY]["model"] == _RT_MODEL and note[route.KEY]["fallback"] == "none", note
 
 
