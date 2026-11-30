@@ -10,9 +10,13 @@ linkify(text, cfg, fmt) turns each reference into a link:
 - '[repo] PR/pull request/issue [#]N', and the numbers of a plural word's list ('PRs 46 and 47'),
   link to the PR or issue of the repo the word before it names (owner/repo, a links.repos short name
   or the project's own repo's name), else of the last repo named earlier in the message, else of the
-  project's own GitHub repo; any other word before it ('the follow-up PR 12') is plain text. A number
-  without '#' followed by a unit ('the PR 2 hours ago') and a plural word's lone number ('Open PRs: 2')
-  are counts.
+  project's own GitHub repo; any other word before it ('the follow-up PR 12') is plain text. A word
+  before it that reads as a repo's name (a hyphen or underscore compound with no common part such as
+  up, re, run, fix, review, open, non, pre, post or self: 'example-tool PR 3') links only to a known
+  repo of that short name (links.repos, the project's own repo, or an owner/repo named earlier in the
+  message), else it is reported unresolved; it never falls back to another repo. A number without '#'
+  followed by a unit ('the PR 2 hours ago'; 'times' counts unless 'out' follows, as in 'PR 3 times
+  out') and a plural word's lone number ('Open PRs: 2') are counts.
 - A hex token after 'commit', 'landed as', 'sha' or a version's '(' links to the project's repo's
   commit when git has it there.
 - A path in the project's repo that exists at the pushed commit links to the GitHub blob at that
@@ -62,7 +66,7 @@ REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<r
 # after a singular word only '#N' items join the list ('PR #4 and #5'; 'PR 4, 12 checks' is a
 # clause). Bare 'pull' is a PR only with '#': 'pull 2 images' is a verb. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
-UNIT = r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year)s?|ms)\b)"
+UNIT = r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year)s?|ms|times?(?!\s+out\b))\b)"
 NUM = r"(?:#\d+|\d+(?!" + UNIT + r"))" + AFTER
 PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+(?<!\.))?)\s+)?(?<![\w])"
              r"(?P<pword>(?i:(?:PR|pull request|issue)(?P<pl>s)?|pull(?=\s*#)))\s*:?\s*(?P<pnum>" + NUM + ")"
@@ -128,6 +132,15 @@ def _is_count(m: re.Match) -> bool:
     return bool(m.group("pl")) and not m.group("pnum").startswith("#") and not m.group("plist")
 
 
+COMMON_PARTS = {"up", "re", "run", "fix", "review", "open", "non", "pre", "post", "self"}   # 'follow-up', 're-run'
+
+
+def _repo_like(qn: str) -> bool:
+    """Whether `qn`, the word before PR/issue, reads as a repository's name: a hyphen or underscore
+    compound that is not a common one ('example-tool' is; 'follow-up', 're-run' and 'v1.2' are not)."""
+    return "/" not in qn and bool(re.search(r"[-_]", qn)) and not COMMON_PARTS & set(re.split(r"[-_]", qn.lower()))
+
+
 def _own_repo(qn: str, repos: dict, single: str) -> str:
     """The 'owner/repo' the word `qn` before a PR phrase names, '' when it names none."""
     return qn if "/" in qn else repos.get(qn.lower()) or (single if qn and qn.lower() == single.rsplit("/", 1)[-1].lower() else "")
@@ -138,6 +151,8 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> 
     earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
     qn = m.groupdict().get("qname") or ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
+    if _repo_like(qn):   # an unknown repo word is never read as another repo: its short name, else unresolved
+        return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
     return _own_repo(qn, repos, single) or (earlier[-1] if earlier else "") or single
 
 
@@ -242,7 +257,9 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
     named = _github_named(cfg, repos)
     taken: list[tuple[int, int]] = [m.span() for m in PROTECTED.finditer(text)]   # never linked, never reported
 
-    def hit(m: re.Match) -> bool:   # overlaps a protected or reported span: 'PR 46 (url)' is linked
+    def hit(m: re.Match, num: str = "") -> bool:   # in a protected or reported span: 'PR 46 (url)' is linked
+        if num:   # a list's first number decides, so 'PRs 46 and 47 (url)' still reports the bare 46
+            return any(a <= m.start(num) < b for a, b in taken)
         return any(a < m.end() and m.start() < b for a, b in taken)
     for m in re.finditer(REF, text):
         if hit(m):
@@ -251,13 +268,13 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             out.append(f"{m.group(0)} names no configured repo (links.repos)")
         taken.append(m.span())
     for m in re.finditer(PR_PHRASE, text):
-        if hit(m) or _is_count(m):
+        if hit(m, "pnum") or _is_count(m):
             continue
         if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
     for m in re.finditer(COMMIT, text):
-        if hit(m) or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
+        if hit(m, "sha") or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
             continue
         if not cfg.get("single_repo") and cfg["commit_ok"](m.group("sha")):
             out.append(f"commit {m.group('sha')}: the project's repo is unknown (set links.repo)")
@@ -269,7 +286,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             out.append(f"project file {m.group('p')} has no link (no web app file view)")
     ref = cfg.get("ref_ok") or cfg.get("ref_url")
     for m in ID_REF_RE.finditer(text):
-        if hit(m):
+        if hit(m, "inum" if m.group("inum") else "knum"):
             continue
         taken.append(m.span())
         word = (m.group("ikind") or m.group("kkind") or "").lower()

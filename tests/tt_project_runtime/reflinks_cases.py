@@ -189,3 +189,29 @@ def test_reflinks_problems_read_the_text_as_written(env):
     assert bad == ["PR 46: name its repo (owner/repo PR N)"], bad
     text = "PR 46 (https://github.com/example-org/example-repo/pull/46) is green"   # linked already
     assert links.link_repair(p, text) == (text, [])
+    url = "(https://github.com/example-org/example-repo/pull/47)"   # a list's unlinked first item is still reported
+    for text, first in ((f"PR #6 and #7 {url}", "PR #6 and #7"), (f"PRs 46 and 47 {url}", "PRs 46 and 47")):
+        assert links.link_repair(p, text)[1] == [f"{first}: name its repo (owner/repo PR N)"], text
+    assert links.link_repair(p, f"see #4 and #5 {url}")[1], "an unlinked first id is reported"
+    assert links.link_repair(p, f"PR 47 {url}") == (f"PR 47 {url}", [])
+
+
+def test_reflinks_a_times_count_is_no_pr(env):
+    from ttp import links
+    p = _rl_project(env)
+    for text in ("Hit the same issue 3 times today.", "closed 1 issue 1 time"):
+        assert links.link_repair(p, text) == (text, [])
+    assert links.link_repair(p, "PR 3 times out")[0] == f"[PR 3](https://github.com/{_RL_REPO}/pull/3) times out"
+
+
+def test_reflinks_an_unknown_repo_word_never_links_to_another_repo(env):
+    from ttp import links
+    p = _rl_project(env)
+    p.set_config("links.repos", {"tool-c": "example-org/tool-c"})
+    out, bad = links.link_repair(p, "example-tool PR #9 is green")
+    assert out == "example-tool PR #9 is green" and bad == ["PR #9: name its repo (owner/repo PR N)"], (out, bad)
+    out, bad = links.link_repair(p, "- example-org/tool-a PR 5\n- tool-b PR 7\n- tool-a PR 9\n- tool-c issue 2")
+    assert out == ("- [example-org/tool-a PR 5](https://github.com/example-org/tool-a/pull/5)\n- tool-b PR 7\n"
+                   "- tool-a [PR 9](https://github.com/example-org/tool-a/pull/9)\n"
+                   "- [tool-c issue 2](https://github.com/example-org/tool-c/issues/2)"), out
+    assert bad == ["PR 7: name its repo (owner/repo PR N)"], bad
