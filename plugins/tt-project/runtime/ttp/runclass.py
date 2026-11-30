@@ -82,8 +82,10 @@ Report: by_class counts runs per class per model per hour with their real cost (
 and the share of runs whose class routes to chat. Alarm: quiet_classes names a class meant for cheap
 models (routed to chat, or with a cheap core model) that had at least ALARM_MIN runs in the window and none
 on chat or a cheap core model, and a wake gate that decided ALARM_MIN times with no chat-provider decision.
-tt_unavailable names the classes that ran cheap on Claude because their route failed on the chat endpoint,
-with none on chat: the daemon tells it once per outage, never as a repeating alarm.
+tt_unavailable names the classes that ran cheap on Claude because their route failed on the chat endpoint
+itself (a refused key, no answer, an error answer), with none on chat: quota, pacing and capacity fallbacks
+are per-run by design and raise nothing, and a class not meant for a cheap model (hard work stays on Opus)
+is no tt-model miss. The daemon tells it once per outage, never as a repeating alarm.
 """
 from __future__ import annotations
 
@@ -527,9 +529,11 @@ def by_class(db, cfg: dict, since: float, until: float | None = None) -> dict:
 
     eligible: dict = {}
     cheap: dict = {}   # runs per class on a cheap core model (CHEAP_KEY)
-    cheap_down: dict = {}   # those whose route failed on the endpoint (routed_fell)
+    cheap_down: dict = {}   # per class meant for a cheap model: its runs whose route failed on the endpoint
     last_error: dict = {}
-    from .route import KEY as ROUTE_KEY, routed_fell
+    rt = routes(cfg)
+    meant = {c for c in CHAT if rt.get(c) == "chat" or c in cheap_models(cfg)}
+    from .route import ENDPOINT_FAULTS, KEY as ROUTE_KEY, routed_fell
 
     def add(cls: str, model: str, usd: float, ok: bool = True) -> None:
         r = rows.setdefault(cls, {}).setdefault(model or "?", {"runs": 0, "usd": 0.0})
@@ -546,7 +550,13 @@ def by_class(db, cfg: dict, since: float, until: float | None = None) -> dict:
         fell = str(rn.get("fallback") or "") if isinstance(rn, dict) else ""
         if (cn := cheap_run(note, str(r["provider"] or ""))) and not cn.get(CODE_KEY):
             cheap[cls] = cheap.get(cls, 0) + 1
-            cheap_down[cls] = cheap_down.get(cls, 0) + int(routed_fell(fell))
+            if cls in meant and fell in ENDPOINT_FAULTS:   # quota, pacing and capacity fallbacks are per-run
+                d = cheap_down.setdefault(cls, {"runs": 0, "models": [], "why": ""})
+                d["runs"] += 1
+                if (m := f"{cn.get('provider')}:{cn.get('model')} at {cn.get('effort') or 'default'} effort") \
+                        not in d["models"]:
+                    d["models"].append(m)
+                d["why"] = f"route fallback: {fell}"
         if routed_fell(fell):
             last_error[cls] = f"route fallback: {fell}"
     for r in db.q("SELECT use, decision, cost_usd FROM jev_calls WHERE ts>=? AND ts<?", (since, until)):
@@ -557,10 +567,8 @@ def by_class(db, cfg: dict, since: float, until: float | None = None) -> dict:
     for r in db.q("SELECT source FROM ledger WHERE ts>=? AND ts<? AND source LIKE 'babysit_fallback:%' "
                   "ORDER BY ts", (since, until)):
         last_error["wake_decision"] = f"chat decision fell back ({r['source']})"
-    rt = routes(cfg)
     total = sum(m["runs"] for c in rows.values() for m in c.values())
     chat = sum(m["runs"] for c, ms in rows.items() if rt.get(c) == "chat" for m in ms.values())
-    meant = {c for c in CHAT if rt.get(c) == "chat" or c in cheap_models(cfg)}
     return {"since": since, "until": until, "hours": round(hours, 3), "routes": rt, "classes": rows,
             "eligible": eligible, "cheap": cheap, "cheap_down": cheap_down, "meant": sorted(meant), "last_error": last_error, "runs": total, "share": round(chat / total, 3) if total else 0.0}
 
@@ -1176,18 +1184,26 @@ def quiet_classes(s: dict, n: int = ALARM_MIN) -> list[dict]:
 
 
 def tt_unavailable(s: dict) -> list[str]:
-    """Classes whose cheap core runs in `s` (by_class) include one whose route failed on the endpoint, with no
-    run on the chat provider: no tt model could serve them. Runs a keep-core rule held raise nothing."""
-    return sorted(c for c, k in (s.get("cheap_down") or {}).items()
-                  if k and not any(on_chat(m) for m in (s["classes"].get(c) or {})))
+    """Classes whose cheap core runs in `s` (by_class) include one whose route failed on the endpoint
+    itself, with no run on the chat provider: no tt model could serve them. Quota, pacing and capacity
+    fallbacks are per-run by design and never count, and a class not meant for a cheap model (hard work
+    stays on Opus) is no tt-model miss at all. Runs a keep-core rule held raise nothing."""
+    return sorted(c for c, d in (s.get("cheap_down") or {}).items()
+                  if isinstance(d, dict) and d.get("runs")
+                  and not any(on_chat(m) for m in (s["classes"].get(c) or {})))
 
 
 def tt_unavailable_text(s: dict, classes: list[str]) -> str:
-    models = sorted({m for c in classes for m in (s["classes"].get(c) or {}) if not on_chat(m)})
-    errs = sorted({e for c in classes if (e := (s.get("last_error") or {}).get(c))})
-    return (f"tt models unavailable: run classes {', '.join(classes)} ran on cheap Claude models "
-            f"({', '.join(models)}) at low effort, not on a tt model; they move back by themselves once a tt "
-            f"endpoint answers with a working key. Last fallback: {'; '.join(errs)}.")
+    """The alert names the models and efforts that really ran (the run note's cheap entry), never a
+    cheapness or effort they do not have, the actual fallback reason, and no key claim the reason does not
+    support."""
+    down = s.get("cheap_down") or {}
+    models = sorted({m for c in classes for m in (down.get(c) or {}).get("models", ())})
+    errs = sorted({str(d["why"]) for c in classes
+                   if isinstance(d := down.get(c), dict) and d.get("why")})
+    return (f"tt models unavailable: run classes {', '.join(classes)} ran on {', '.join(models)}, not on a tt "
+            f"model; they move back by themselves once a tt endpoint serves them again."
+            + (f" Last fallback: {'; '.join(errs)}." if errs else ""))
 
 
 def summary(s: dict) -> str:

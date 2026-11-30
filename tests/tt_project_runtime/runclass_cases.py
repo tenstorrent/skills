@@ -333,8 +333,8 @@ def test_cheap_core_runs_keep_the_alarm_quiet_and_tt_unavailable_is_told_once(en
     now = time.time()
     t = p.db.add_task("why", "", kind="question", tier="standard", priority=3, budget_usd=1.0)
     cheap = json.dumps({runclass.CHEAP_KEY: {"provider": "claude", "model": "sonnet", "effort": "low",
-                                             "class": "status_report", "why": "busy_wait_expired"},
-                        route.KEY: {"to": "claude", "fallback": "busy_wait_expired"}})
+                                             "class": "status_report", "why": "glm_work fallback: down"},
+                        route.KEY: {"to": "claude", "fallback": "down"}})
     for i in range(6):
         p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
                (t, "worker", "claude", "sonnet", now - 60 - i, "ok", 0.05, cheap))
@@ -359,7 +359,8 @@ def test_cheap_core_runs_keep_the_alarm_quiet_and_tt_unavailable_is_told_once(en
 
 def test_tt_unavailable_counts_only_cheap_runs_whose_route_failed_on_the_endpoint(env):
     """A chat-class run a keep-core rule held on Claude (a code arm, urgent or protected work, the floor: no
-    route asked, or an escalation or rerun) is no sign the tt model is down; a route fault or full slots are."""
+    route asked, or an escalation or rerun) is no sign the tt model is down; a route fault is, and quota,
+    pacing and full slots are per-run fallbacks by design."""
     from ttp import route, runclass
     p = make(env)
     now = time.time()
@@ -376,15 +377,72 @@ def test_tt_unavailable_counts_only_cheap_runs_whose_route_failed_on_the_endpoin
     run(None)
     run({"to": "claude", "fallback": route.ESCALATED})
     run({"to": "claude", "fallback": "rerun"})
+    for fell in ("quota", "paced", "busy_wait_expired", "rate_limit"):   # per-run fallbacks by design
+        run({"to": "claude", "fallback": fell})
     s = runclass.by_class(p.db, {}, now - 3600, now)
-    assert s["cheap"] == {"status_report": 3}
-    assert runclass.tt_unavailable(s) == [] and s["last_error"] == {}
+    assert s["cheap"] == {"status_report": 7}
+    assert runclass.tt_unavailable(s) == [] and s["cheap_down"] == {} \
+        and s["last_error"] == {"status_report": "route fallback: rate_limit"}
     for fault in ("down", "auth", "busy_wait_expired"):
         assert route.routed_fell(fault)
     run({"to": "claude", "fallback": "down"})
     s = runclass.by_class(p.db, {}, now - 3600, now)
     assert runclass.tt_unavailable(s) == ["status_report"]
     assert "route fallback: down" in runclass.tt_unavailable_text(s, ["status_report"])
+
+
+def test_quota_only_fallbacks_raise_no_tt_unavailable_alert(env):
+    """A GLM quota or pacing fallback is per-run by design, and a class not meant for a cheap model
+    (hard work stays on Opus) is no tt-model miss at all, so neither may tell the user the tt models
+    are unavailable."""
+    from ttp import route, runclass
+    p = make(env)
+    now = time.time()
+    hard = p.db.add_task("fix it", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+    question = p.db.add_task("why", "", kind="question", tier="standard", priority=3, budget_usd=1.0)
+
+    def fell_run(task, cls, fell, model="sonnet", effort="high"):
+        note = {runclass.CHEAP_KEY: {"provider": "claude", "model": model, "effort": effort, "class": cls,
+                                     "why": f"glm_work fallback: {fell}"},
+                route.KEY: {"to": "claude", "fallback": fell}}
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+               (task, "worker", "claude", model, now - 60, "ok", 0.05, json.dumps(note)))
+
+    for fell in ("quota", "paced"):   # the 18:03 PST alert: hard runs the GLM quota pushed back to Claude
+        fell_run(hard, "hard", fell)
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+           (hard, "worker", "claude", "opus", now - 30, "ok", 1.0, "{}"))
+    fell_run(question, "status_report", "quota", effort="low")
+    s = runclass.by_class(p.db, {}, now - 3600, now)
+    assert s["cheap"] == {"hard": 2, "status_report": 1} and s["cheap_down"] == {}
+    assert runclass.tt_unavailable(s) == []
+    assert s["last_error"] == {"hard": "route fallback: paced", "status_report": "route fallback: quota"}
+
+
+def test_an_endpoint_auth_failure_still_raises_tt_unavailable_with_the_models_and_reason_that_ran(env):
+    """An endpoint failure still alerts, naming the models and efforts that really ran, the real
+    fallback reason, and no key problem the reason does not support; a hard-class run never counts."""
+    from ttp import route, runclass
+    p = make(env)
+    now = time.time()
+    question = p.db.add_task("why", "", kind="question", tier="standard", priority=3, budget_usd=1.0)
+    hard = p.db.add_task("fix it", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+    for task, cls, fell, model, effort in ((question, "status_report", "auth", "sonnet", "low"),
+                                            (hard, "hard", "auth", "sonnet", "high")):
+        note = {runclass.CHEAP_KEY: {"provider": "claude", "model": model, "effort": effort, "class": cls,
+                                     "why": f"glm_work fallback: {fell}"},
+                route.KEY: {"to": "claude", "fallback": fell}}
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+               (task, "worker", "claude", model, now - 60, "ok", 0.05, json.dumps(note)))
+    # an Opus run of the class must not be listed as a cheap model the way the alert once did
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+           (question, "worker", "claude", "opus", now - 30, "ok", 1.0, "{}"))
+    s = runclass.by_class(p.db, {}, now - 3600, now)
+    assert runclass.tt_unavailable(s) == ["status_report"]   # the hard class never counts
+    text = runclass.tt_unavailable_text(s, runclass.tt_unavailable(s))
+    assert "claude:sonnet at low effort" in text and "route fallback: auth" in text
+    assert "opus" not in text and "cheap" not in text and "working key" not in text
+    assert "move back by themselves" in text
 
 
 def test_a_cheap_class_run_starts_claude_on_its_cheap_model_at_its_effort_or_the_floors(env, monkeypatch):

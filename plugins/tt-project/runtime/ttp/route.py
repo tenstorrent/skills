@@ -123,6 +123,9 @@ LISTED = "the endpoint lists it again"   # release's why once a check that left 
 RETRY_QUIET_S = 86400       # a quiet retry no routed run took ends after this
 MISSING_TASK_S = 3600        # a task refused its routed model stays on the core provider this long
 FAULTS = ("down", "error", "rate_limit", "quota", "auth", "malformed", "model_missing")   # quota: its token quota window
+# The FAULTS members that mean the endpoint itself failed (a refused key, no answer, an error answer,
+# a model it does not serve); the quota ones (rate_limit, quota) are per-run fallbacks by design.
+ENDPOINT_FAULTS = tuple(f for f in FAULTS if f not in ("rate_limit", "quota"))
 BOUNCE = "needs_opus"   # a code arm run handed the task back to Opus (codearm.BOUNCE)
 RUN_CAUSES = ("timeout", "failed", "no_handoff")   # a routed run's own end without a hand-off (own_cause)
 OWN_CAUSE_WORDS = ("timed out", "stalled", "exited without", "result.json", "exit ")   # fallback_line shows these
