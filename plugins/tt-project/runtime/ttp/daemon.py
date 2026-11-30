@@ -6590,9 +6590,11 @@ class Daemon:
             # The endpoint's token quota is used up (chatbridge.quota_until): the provider's limit pause
             # holds new runs off it to the window's end (below), and the route entry and alert say so.
             usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
-            if self._quota_on():   # the cut marks the model's bucket for every project even if the bridge's mark missed
+            if float((exit_info["bridge"].get("quota") or {}).get("window_s") or 3600) <= modelquota.MINUTE_S:
+                usage.extra["minute_cut_until"] = quota   # the per-minute cap: its task waits for that reset (_finish_worker)
+            elif self._quota_on():   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
                 modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
-                                                      if k in ("used", "limit")}, "reset": quota}, cut=True)
+                                                      if k in ("used", "limit", "window_s")}, "reset": quota}, cut=True)
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
         # while a listed alternate has room for runs of some tier (each run's dispatch picks for its own)
         q_alt = bool(quota) and self._quota_on() and any(
@@ -6778,7 +6780,10 @@ class Daemon:
         if mid := (exit_info.get("bridge") or {}).get("mid_run"):
             swapped = self._rank_mid_run(r, note, mid, str((exit_info.get("bridge") or {}).get("model") or ""))
         if r["provider"] == route.TO and status in ("ok", "limit"):
-            modelquota.tally(p.name, status)
+            if usage.extra.get("minute_cut_until"):   # its restart after the minute is the same start, not a cut
+                modelquota.tally(p.name, "started", n=-1)
+            else:
+                modelquota.tally(p.name, status)
         if r["provider"] == route.TO and (b := codearm.run_summary(exit_info.get("bridge"))):
             try:   # the model's calls and server refusals, account-wide (modelquota.count: the flash rule)
                 modelquota.count(swapped or r["model"] or "", b["calls"], b["refusals"])
@@ -8934,6 +8939,8 @@ class Daemon:
             upd["not_before"] = not_before
         elif reboot_lost or topped:
             upd["not_before"] = None
+        elif new == "queued" and status == "limit" and usage.extra.get("minute_cut_until"):
+            upd["not_before"] = float(usage.extra["minute_cut_until"]) + 3 + task["id"] % 5   # past the minute, jittered
         elif new == "queued" and status not in FREE_ENDS:
             upd["not_before"] = time.time() + 120 * attempts
         if isinstance(result, dict) and result.get("pr"):

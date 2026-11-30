@@ -25,7 +25,7 @@ DEFAULT_NEED with fewer than MIN_RUNS). One that does not fit is routed like an 
 bounded wait, then the core provider) until the reading is READ_S old, when one run may probe and read it again;
 a model never read is not held. A 429's reset can be seconds away, and the bucket then reopens nearly empty: a cut
 (`cut`) holds it at least BACKOFF_S, doubling per cut in a row up to BACKOFF_MAX_S, until an answer shows tokens
-left. In-flight runs of other projects are not counted: their databases are theirs, their readings are shared.
+left; a 429 naming a window of MINUTE_S or less (the per-minute cap) marks nothing. In-flight runs of other projects are not counted: their databases are theirs, their readings are shared.
 
 Each mark also keeps the bucket's empty windows (`empty`: [start, end] pairs, kept EMPTY_S): empty_minutes()
 gives the minutes per UTC hour each model's bucket was empty, for the daily GLM-share lines (glmshare.report).
@@ -48,6 +48,7 @@ ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alt
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
+MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap, never a bucket mark
 READ_S = 300                   # a remaining-tokens reading is trusted this long
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
@@ -82,10 +83,10 @@ def _reset(headers, now: float, kind: str = "tokens") -> float:
 def mark(model: str, got: dict | None = None, now: float | None = None, cut: bool = False) -> None:
     """`model`'s bucket is empty until got['reset'] (else the end of this UTC hour; a later mark already there
     stays), with the 429's used/limit. `cut`: a run's 429 (its reset may be seconds away): held at least the backoff."""
-    if not model:
+    got = got or {}
+    if not model or float(got.get("window_s") or 3600) <= MINUTE_S:   # a per-minute cap says nothing of the hourly bucket
         return
     now = time.time() if now is None else now
-    got = got or {}
     reset = float(got.get("reset") or 0)
     with glmquota._locked(FILE) as path:
         st = glmquota._read(path)
@@ -155,14 +156,14 @@ def count(model: str, calls: int, refusals: int, now: float | None = None) -> No
         glmquota._write(path, st)
 
 
-def tally(project: str, what: str, now: float | None = None) -> None:
+def tally(project: str, what: str, now: float | None = None, n: int = 1) -> None:
     """Count one of `project`'s chat runs today (UTC): started, ok, limit (ended by the quota) or held (kept off its model
     by admission), account-wide in quota/_tally.json."""
     day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
     with glmquota._locked(TALLY) as path:
         st = glmquota._read(path)
         st = st if st.get("day") == day else {"day": day}
-        st[project] = {**st.get(project, {}), what: st.get(project, {}).get(what, 0) + 1}
+        st[project] = {**st.get(project, {}), what: max(0, st.get(project, {}).get(what, 0) + n)}
         glmquota._write(path, st)
 
 

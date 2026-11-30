@@ -516,6 +516,9 @@ def test_model_quota_a_limit_end_holds_new_starts_to_its_reset_for_every_project
     # The account's file holds it: a second project's dispatcher reads the same bucket and starts no run on the model.
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="after the cut", kind="work")
     assert note[route.KEY][modelquota.KEY]["from"] == _RT_MODEL and note[route.KEY][modelquota.KEY]["until"] >= second
+    # A per-minute 429 (a window of a minute) never marks the model's bucket.
+    modelquota.mark("minute-model", {"reset": now + 30, "window_s": 60}, now, cut=True)
+    assert modelquota.until("minute-model", now) == 0.0
     # An answer with tokens left ends the streak.
     _mq_reading(_RT_MODEL, 5_000_000, second + 1)
     assert modelquota._state()[_RT_MODEL]["streak"] == 0
@@ -530,6 +533,19 @@ def test_model_quota_a_run_cut_by_the_quota_marks_the_bucket_when_the_bridge_mis
         "last_fault": "rate_limit", "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end},
         "upstream": {"status": 429, "code": "quota_exceeded"}}})
     assert run["status"] == "limit" and modelquota.until(_RT_MODEL) >= time.time() + modelquota.BACKOFF_S - 5
+
+
+def test_model_quota_a_minute_cap_end_waits_out_the_minute_without_an_attempt_or_an_hourly_mark(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("paced", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 40
+    run, task = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "quota_until": end,
+        "quota": {"limit": 25, "used": 25, "reset": end, "window_s": 60}}})
+    assert run["status"] == "limit" and task["status"] == "queued" and task["attempts"] == 0
+    assert task["not_before"] >= end + 3, "it must not be requeued inside the same minute"
+    assert modelquota.until(_RT_MODEL) == 0, "a minute cap says nothing of the hourly bucket"
 
 
 def test_model_quota_a_retry_or_requeue_goes_through_admission_and_an_urgent_task_falls_back_at_once(env, monkeypatch):

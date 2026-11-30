@@ -1478,7 +1478,7 @@ class Bridge:
                         if self.quota and got.get("window_s") != 60:   # that store counts tokens, not a minute's requests
                             glmquota.sync(self.quota["key"], got, float(self.quota.get("window_s") or 3600),
                                           spent=True)
-                        modelquota.mark(self.model, self.quota_hit, cut=True)
+                        modelquota.mark(self.model, self.quota_hit)
                     except Exception:   # counting must never break a call
                         pass
                 wait = None if quota else self._busy_wait(e, detail, tries, waited)   # waiting cannot help
