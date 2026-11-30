@@ -2151,6 +2151,13 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    (a least-squares fit of the org's drops on our uncached and cached tokens, three passing
    evaluations in a row on fresh readings, never one noisy sample), with one low notice. Set them with
    `ttp config --account <key> <value>`.
+   A per-minute request cap (a quota 429 with a minute window, or any quota 429 resetting within
+   90 s) does not end the run: the call waits for the reset plus a few seconds and goes out again,
+   up to 300 s of such waits per run (past that, and for hourly or far resets, the run stops as
+   above). Once a model was refused for its minute cap, each call to it on this host is counted per
+   minute (`~/.tt-project/quota/_requests.json`, under a lock) and waits for a minute with room under
+   `quota.pace_per_minute` (default 23, a little under a cap of 25; never above the 429's limit; 0:
+   no pacing). Any counting error lets the call through.
 8. Human interaction stays on Opus. On every run on the chat model, whatever route sent it there
    (the chat provider, a code arm's GLM run, a routine coordinator lane), an outward post (`ttp
    notify`, `say`, `ask`, `ttp note --to` or `--reply`, a `gh` comment or other write, an HTTP

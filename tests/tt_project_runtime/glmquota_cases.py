@@ -98,7 +98,8 @@ def test_glm_quota_429_numbers_set_size_used_and_reset_and_the_off_switch_turns_
 def test_glm_quota_bridge_counts_each_answer_and_syncs_a_quota_429(mock_chat, monkeypatch, tmp_path):
     from ttp import chatbridge, glmquota
     _gq_home(monkeypatch, tmp_path)
-    assert chatbridge.settings(_GQ_CFG, "light", "m")["quota"] == {"key": "cloud", "window_s": 3600, "count_cached": True}
+    assert chatbridge.settings(_GQ_CFG, "light", "m")["quota"] == {"key": "cloud", "window_s": 3600, "count_cached": True,
+                                                                  "pace_per_minute": 23}
     up = mock_chat((200, {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}],
                           "usage": {"prompt_tokens": 1000, "completion_tokens": 50,
                                     "prompt_tokens_details": {"cached_tokens": 900}}}),

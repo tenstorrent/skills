@@ -362,7 +362,8 @@ def test_chatbridge_settings_and_config(env, monkeypatch):
                                   "tiers": {"light": {"model": "small-model", "max_tokens": 4096}}}}}
     assert chatbridge.settings(cfg, "light", "small-model") == {
         "endpoint": "cloud", "base_url": "https://api.example.com/v1", "model": "small-model", "max_tokens": 4096,
-        "quota": {"key": "cloud", "window_s": 3600, "count_cached": True}}   # the endpoint's shared count (glmquota.py)
+        "quota": {"key": "cloud", "window_s": 3600, "count_cached": True,
+                  "pace_per_minute": 23}}   # the endpoint's shared count (glmquota.py)
     assert chatbridge.settings(cfg, "standard", "m")["max_tokens"] == 8192
     assert chatbridge.config_problems(cfg) == [] and chatbridge.config_problems({}) == []
     bad = chatbridge.config_problems({"providers": {"chat": {"endpoint": "a b", "base_url": "ftp://x",
@@ -4909,14 +4910,25 @@ def test_a_minute_quota_429_is_waited_out_inside_the_run_and_the_same_call_succe
     assert pace("example/model") > 0
 
 
-@pytest.mark.parametrize("body", [
-    _QUOTA_BODY,   # the hourly token quota (its resets_at is past)
-    _minute_body(time.time() + 1800, "llm_tokens", "hourly", 100000000),   # an hourly cut half an hour out
-    _minute_body(time.time() + 300, window="burst"),   # a short window resetting more than 90 s away
+@pytest.mark.parametrize("ahead,kind", [
+    (None, None),   # the hourly token quota (its resets_at is past)
+    (1800, ("llm_tokens", "hourly", 100000000)),   # an hourly cut half an hour out
+    (300, ("llm_requests", "burst", 25)),   # a short window resetting more than 90 s away
 ], ids=["hourly-past", "hourly", "far-reset"])
-def test_an_hourly_or_far_quota_429_still_stops_the_run(monkeypatch, tmp_path, mock_chat, body):
+def test_an_hourly_or_far_quota_429_still_stops_the_run(monkeypatch, tmp_path, mock_chat, ahead, kind):
+    body = _QUOTA_BODY if ahead is None else _minute_body(time.time() + ahead, *kind)
     code, st, slept, sent = _quota_bridge(monkeypatch, tmp_path, mock_chat, (429, body), _OK)
     assert code == 429 and sent == 1 and slept == [] and st["quota_until"], st
+
+
+def test_an_hourly_quota_429_near_its_reset_is_waited_out_but_never_paces_as_a_minute_cap(
+        monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota
+    pace = glmquota.pace
+    near = (429, _minute_body(time.time() + 60, "llm_tokens", "hourly", 100000000))
+    code, st, slept, sent = _quota_bridge(monkeypatch, tmp_path, mock_chat, near, _OK)
+    assert code == 200 and sent == 2 and len(slept) == 1 and "quota_until" not in st, st
+    assert pace("example/model") == 0 and glmquota._read(glmquota._file(glmquota.PACE_KEY)) == {}
 
 
 def test_minute_quota_waits_stop_the_run_past_their_bound(monkeypatch, tmp_path, mock_chat):
@@ -4942,10 +4954,16 @@ def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open
         t.start()
     for t in threads:
         t.join()
-    # The refused minute is full: 30 calls from many runs at once book the next minutes, 23 (25 less the
-    # margin) in each, every call waiting to its minute's start.
-    per_minute = Counter(round(now + w) for w in waits)
-    assert sorted(per_minute.values()) == [7, 23] and min(per_minute) == now + 30, per_minute
+    # The refused minute is full: 30 calls from many runs at once book the next minutes, 23 (pace_per_minute's
+    # default, a little under the cap of 25) in each, every call waiting to its minute's start.
+    per_minute = Counter((now + w) // 60 for w in waits)
+    assert sorted(per_minute.values()) == [7, 23] and min(per_minute) == (now + 30) // 60, per_minute
+    assert all(30 <= w <= 32 or 90 <= w <= 92 for w in waits), waits   # each spread over its minute's first 2 s
+    # The setting moves the target, never above the 429's limit; 0 turns pacing off.
+    later = now + 600
+    assert Counter((later + glmquota.pace("example/model", later, target=10)) // 60 for _ in range(12))[later // 60] == 10
+    assert sum(glmquota.pace("example/model", later + 120, target=40) == 0 for _ in range(30)) == 25
+    assert glmquota.pace("example/model", later + 240, target=0) == 0
     # A counting error never holds a call: pace answers 0 and the bridge sends it.
     monkeypatch.setattr(glmquota, "_locked", lambda key: (_ for _ in ()).throw(OSError("disk full")))
     assert glmquota.pace("example/model", now) == 0

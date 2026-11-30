@@ -52,6 +52,7 @@ from __future__ import annotations
 import fcntl
 import json
 import math
+import random
 import re
 import time
 from contextlib import contextmanager
@@ -59,7 +60,8 @@ from datetime import datetime
 from pathlib import Path
 
 DIR = "quota"
-DEFAULTS = {"on": True, "size": 0, "window_s": 3600, "reserve": 0.1, "count_cached": True}
+# pace_per_minute: the host's calls a minute to a model a minute 429 named (pace), a little under the cap; 0: unpaced
+DEFAULTS = {"on": True, "size": 0, "window_s": 3600, "reserve": 0.1, "count_cached": True, "pace_per_minute": 23}
 REASON = "paced"                    # the route entry's fallback while the quota is short (route.REASONS)
 SHORT_KINDS = ("question", "plan", "review")
 SLACK = 0.02                        # share of the window's budget used ahead of an even spread before pacing acts
@@ -383,8 +385,9 @@ def parse(detail: str, headers=None) -> dict:
     return out
 
 
-PACE_KEY = "requests"   # per-model request counts per minute, shared by every run on this host
-PACE_LIMIT, PACE_MARGIN, PACE_AHEAD, PACE_KEEP_S = 25, 2, 5, 86400
+PACE_KEY = "_requests"   # per-model request counts per minute, shared by every run on this host
+PACE_LIMIT, PACE_AHEAD, PACE_KEEP_S = 25, 5, 86400
+PACE_JITTER_S = 2.0   # a call booked in a later minute goes out up to this long past its start, not all at once
 
 
 def pace_full(model: str, got: dict, now: float | None = None) -> None:
@@ -404,9 +407,11 @@ def pace_full(model: str, got: dict, now: float | None = None) -> None:
         pass
 
 
-def pace(model, now: float | None = None) -> float:
-    """Seconds a call to `model` waits so the host's calls stay under its per-minute limit less PACE_MARGIN,
-    counting the call in the first minute with room, at most PACE_AHEAD minutes out (past that: 0, uncounted).
+def pace(model, now: float | None = None, target=None) -> float:
+    """Seconds a call to `model` waits so the host's calls a minute stay within `target` (pace_per_minute)
+    and its limit,
+    counting the call in the first minute with room, at most PACE_AHEAD minutes out (past that: 0, uncounted);
+    a later minute's wait ends up to PACE_JITTER_S past its start.
     Only a model a minute 429 named in the last PACE_KEEP_S is paced; any error is 0 (never blocks a call)."""
     try:
         now = time.time() if now is None else now
@@ -415,7 +420,10 @@ def pace(model, now: float | None = None) -> float:
             m = st.get(str(model))
             if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
                 return 0.0
-            cap, start = max(int(m["limit"]) - PACE_MARGIN, 1), now - now % 60
+            per = DEFAULTS["pace_per_minute"] if target is None else int(target)
+            if per <= 0:
+                return 0.0
+            cap, start = min(int(m["limit"]), per), now - now % 60
             mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
             for i in range(PACE_AHEAD + 1):
                 k = str(int(start + 60 * i))
@@ -423,7 +431,7 @@ def pace(model, now: float | None = None) -> float:
                     mins[k] = mins.get(k, 0) + 1
                     st[str(model)] = {**m, "min": mins}
                     _write(path, st)
-                    return max(start + 60 * i - now, 0.0)
+                    return start + 60 * i - now + random.uniform(0, PACE_JITTER_S) if i else 0.0
             return 0.0
     except Exception:
         return 0.0
