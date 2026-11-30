@@ -42,8 +42,13 @@ BEFORE = r"(?<![\w/=@-])"
 AFTER = r"(?![\w/=@-]|\.\w)"
 # owner/repo#N or repo#N.
 REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<rnum>\d+)" + AFTER
-# 'PR/pull request/issue #N': no repo named, so a repo is picked only when the project has one.
-PR_PHRASE = r"(?i:\b(?:PRs?|pull(?: requests?)?|issues?)\s*:?\s*)(?P<pnum>#\d+)" + AFTER
+# '[repo ]PR/pull request/issue [#]N': the repo is the one named before the word, else one named
+# earlier in the message, else the project's single GitHub repo. A commit is a hex token after
+# 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
+PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)\s+)?(?<![\w])"
+             r"(?P<pword>(?i:PRs?|pull(?: requests?)?|issues?))\s*:?\s*(?P<pnum>#?\d+)" + AFTER)
+COMMIT = r"(?P<cpre>(?i:\b(?:commit|landed as|sha)\s+)|\b\d+(?:\.\d+)+\s*\()(?P<sha>[0-9a-f]{7,40})(?![\w-])"
+REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?=#\d|\s+(?i:PRs?|issues?|pull)\b)|github\.com/([\w.-]+/[\w.-]+)")
 # A tt-project id: bare '#N', or with its kind word ('task #N', 'run 20240', 'review #N', 'ask #N',
 # 'tasks #N, #M and #K': a list's ids share its word). Resolution (cfg's ref_url) decides whether it
 # links; 'review' names the review task, 'ask' its message row. 'Re'/'msg'/'message' name a chat
@@ -92,6 +97,23 @@ def _repos(cfg: dict) -> dict:
     return {str(k).lower(): v for k, v in (cfg.get("repos") or {}).items()}
 
 
+def _is_sha(tok: str) -> bool:
+    """Whether hex token `tok` reads as a commit: digits and letters both, so a number or a word is not one."""
+    return bool(re.search(r"\d", tok) and re.search(r"[a-f]", tok))
+
+
+def _own_repo(qn: str, repos: dict, single: str) -> str:
+    """The 'owner/repo' the word `qn` before a PR phrase names, '' when it names none."""
+    return qn if "/" in qn else repos.get(qn.lower()) or (single if qn and qn.lower() == single.rsplit("/", 1)[-1].lower() else "")
+
+
+def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> str:
+    """The 'owner/repo' a PR/issue phrase or commit names: its own repo word, else the last repo named
+    earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
+    earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
+    return _own_repo(m.groupdict().get("qname") or "", repos, single) or (earlier[-1] if earlier else "") or single
+
+
 def _github_named(cfg: dict, repos: dict):
     """A test of the text before a bare '#N': whether its last word is owner/repo or names a repo
     the project configures, which makes the '#N' a GitHub ref and never one of our ids. A repo the
@@ -114,12 +136,18 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
     file_url = cfg.get("file_url")
     ref = cfg.get("ref_url")
     github_named = _github_named(cfg, repos)
+    commit_ok = cfg.get("commit_ok")
+    off = [0]   # where the slice being scanned starts in `text`, for the repo an earlier mention names
 
     def id_link(text_: str, n: int, kind: str) -> str:
         url = ref(n, kind) if ref else None
         if url:
             return _fmt(text_, url, fmt)
         return text_   # an id naming nothing, or a chat message's, stays exactly as written
+
+    def one_pr(text_: str, g: dict, repo: str) -> str:
+        kind = "issues" if g["pword"].lower().startswith("issue") else "pull"
+        return _fmt(text_, f"https://github.com/{repo}/{kind}/{int(g['pnum'].lstrip('#'))}", fmt) if repo else text_
 
     def one(m: re.Match) -> str:
         g = m.groupdict()   # whichever alternative matched, None for the absent groups
@@ -128,8 +156,18 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
         if g.get("rname") is not None:
             owner_repo = m.group("rname") if "/" in m.group("rname") else repos.get(m.group("rname").lower())
             return _fmt(m.group(0), repo_url(owner_repo, int(g["rnum"])), fmt) if owner_repo else m.group(0)
-        if g.get("pnum") is not None:
-            return _fmt(m.group(0), repo_url(single, int(g["pnum"].lstrip("#"))), fmt) if single else m.group(0)
+        if g.get("pword") is not None:
+            repo = _phrase_repo(m, text, off[0], repos, single)
+            lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
+            if g.get("qname") and not _own_repo(g["qname"], repos, single):
+                return lead + one_pr(m.group(0)[len(lead):], g, repo)
+            return one_pr(m.group(0), g, repo)
+        if g.get("sha") is not None:
+            repo = _phrase_repo(m, text, off[0], repos, single)
+            sha = g["sha"]
+            if not (repo and commit_ok and _is_sha(sha) and commit_ok(sha)):
+                return m.group(0)
+            return g["cpre"] + _fmt(sha, f"https://github.com/{repo}/commit/{sha}", fmt)
         if g.get("inum") is not None or g.get("knum") is not None:
             word = (g.get("ikind") or g.get("kkind") or "").lower()
             if word in PLAIN:
@@ -149,17 +187,19 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
 
     # One pass, ref before path, so 'owner/repo#N' never reads as a path and a link this pass writes
     # is never re-read.
-    scan = re.compile("|".join(x for x in (ticket, REF, PR_PHRASE, ID_REF, PATH) if x))
+    scan = re.compile("|".join(x for x in (ticket, REF, PR_PHRASE, COMMIT, ID_REF, PATH) if x))
     parts, last = [], 0
     for guard in PROTECTED.finditer(text):
+        off[0] = last
         parts.append(scan.sub(one, text[last:guard.start()]))
         parts.append(guard.group(0))
         last = guard.end()
+    off[0] = last
     parts.append(scan.sub(one, text[last:]))
     return "".join(parts)
 
 
-def problems(text: str, cfg: dict) -> list[str]:
+def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
     """Why `text` leaves a reference unlinked; one line per finding, the reference named. An id
     reference that resolves to no task, run or message is a PR or issue without its repo named:
     the repo is asked for, never guessed."""
@@ -180,11 +220,16 @@ def problems(text: str, cfg: dict) -> list[str]:
     for m in re.finditer(PR_PHRASE, text):
         if any(a <= m.start() < b for a, b in taken):
             continue
-        if not cfg.get("single_repo"):
-            out.append(f"{m.group(0).strip()}: no single GitHub repo to link it to")
+        if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
+            out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
+    for m in re.finditer(COMMIT, text):
+        if any(a <= m.start() < b for a, b in taken) or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
+            continue
+        if not (_phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "") and cfg["commit_ok"](m.group("sha"))):
+            out.append(f"commit {m.group('sha')}: not a commit of the project's repo, or no repo to link it to (name it)")
     file_url = cfg.get("file_url")
-    for m in re.finditer(PATH, text):
+    for m in re.finditer(PATH, text) if files else ():
         if any(a <= m.start() < b for a, b in taken):
             continue
         if cfg.get("is_file") and cfg["is_file"](m.group("p")) and not (file_url and file_url(m.group("p"))):
@@ -221,6 +266,7 @@ def config(p, db=None, base=UNSET) -> dict:
     """The `cfg` linkify() reads, from the project's settings and repo. The git lookups are cached
     for the process; a settings change is picked up on the next start. `base`: the link base the
     caller decided for its viewer ("" for the web app's own pages, None for no web links)."""
+    from .push import _git
     links = p.config().get("links") or {}
     repo = _git_cfg(p, links)
     web = _web_base(p, db) if base is UNSET else base
@@ -241,7 +287,8 @@ def config(p, db=None, base=UNSET) -> dict:
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
-            "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists)}
+            "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
+            "commit_ok": lambda sha: _git(Path(p.root), "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0}
 
 def _exists(p, db):
     """Whether id `n` names a record of `kind`; a bare '#N' names a task only when no chat message
@@ -395,6 +442,31 @@ def for_user(p, text: str, fmt: str = MD, cfg: dict | None = None, base=UNSET) -
         return linkify(text, config(p, base=base) if cfg is None else cfg, fmt)
     except Exception:   # a linkifier fault must never lose a message
         return text
+
+
+def repair(p, text: str) -> tuple[str, list[str]]:
+    """`text` with every PR, issue, commit, ticket and task reference linked (markdown), and what still
+    has no link, one line each. A task page link needs `links.web_base`: without it a task id stays as
+    written and is linked by the viewer's side (the listener, the web app) with the address it reaches
+    the app at, so no link here ever carries a wrong address or the web token. Files with no URL stay text."""
+    set_ = str((p.config().get("links") or {}).get("web_base") or "").rstrip("/")
+    cfg = config(p, base=f"{set_}/" if set_ else None)
+    out = linkify(text, cfg)
+    return out, problems(out, cfg, files=False)
+
+
+def checked(p, text: str, what: str) -> str:
+    """`text` repaired for posting as `what`; a reference that cannot be linked rejects it (ValueError
+    naming each and the fix). A linker fault never loses a message."""
+    try:
+        out, bad = repair(p, text)
+    except Exception:
+        return text
+    if bad:
+        raise ValueError(f"{what} rejected: every reference to a PR, issue, ticket, commit or task needs a link, "
+                         "and these have none:\n- " + "\n- ".join(bad) + "\nName the repo ('owner/repo PR N'), "
+                         "give the task as 'task #N', set links.jira_base for a ticket, or drop the reference.")
+    return out
 
 
 def midnight(p) -> float:

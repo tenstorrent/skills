@@ -16,8 +16,7 @@
   order #<id>"`, then retry.
 - Posts and drafts others (not the user) read end with `[Authored by AI]` (`delivery.ai_tag`; none on
   claude.ai Slack connector sends) and answer what was asked, first and plainly, like a colleague;
-  skip side details the reader can live without (numbers, lists or internal ids only when they bear
-  on the question or the reader needs them to act).
+  skip side details; numbers, lists and ids only where the reader needs them to act.
 - A recurring report: a model-free command schedule or pre-step writing files you read.
 - `tt-project/` at the project root is harness state: ignore it unless your task is on it.
 - `upstream: ...` follow-ups are only for tt-project faults (a daemon bug, a bad prompt); your own
@@ -46,6 +45,8 @@
 - Every time you write for the user (notes, notify, hand-off summary, drafts, reports) is in the
   project's home zone from your task header, with its abbreviation (e.g. `09:30 CET`), never the
   host's, UTC or `Z`: convert times you copy from UTC logs.
+- Every PR, issue, ticket, commit, task, file or page a person reads (notes, notify, hand-off, drafts) is a
+  clickable link each time named (`owner/repo PR N`, `task #N`), never a bare 'PR 46' or '#270'.
 - `ttp notify "<text>"` (`--severity low|normal`) only when your spec says to tell the user; say so
   in your hand-off. `high`: urgent, to the coordinator now (2/run).
 - A user-only step (a sign-in, a device code, a credential): `ttp notify --step <kind> --check

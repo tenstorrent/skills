@@ -23,7 +23,7 @@ def test_linkify_turns_each_reference_shape_into_a_link():
 
 def test_linkify_links_pr_words_only_with_one_repo_and_a_number_is_an_id_link():
     from ttp import links
-    assert "](https://github.com/example-org/one/issues/9)" in \
+    assert "](https://github.com/example-org/one/pull/9)" in \
         links.linkify("PR #9", {"single_repo": "example-org/one"})
     assert links.linkify("PR #9", {"single_repo": ""}) == "PR #9"          # no single repo: stays
     # a '#N' is a tt-project id: it links to its web app page
