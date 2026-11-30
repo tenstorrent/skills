@@ -5183,6 +5183,15 @@ def _tool_msgs(req):
     return [m["content"] for m in req["messages"] if m["role"] == "tool"]
 
 
+def test_spill_keeps_a_reused_or_odd_tool_use_id_from_overwriting_another_result(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    sp = Spill(tmp_path, 100, "spill")
+    one, two = "1" * 3000, "2" * 3000
+    for ident, text in (("a:1", one), ("a_1", two), ("a:1", two)):
+        to_chat(_results((ident, text)), "m", spill=sp)
+    assert sorted(f.read_text()[:1] for f in tmp_path.iterdir()) == ["1", "2", "2"]
+
+
 def test_spill_passes_a_result_at_or_under_the_threshold_unchanged(tmp_path):
     from ttp.chatbridge import Spill, to_chat
     sp = Spill(tmp_path, 4000, "spill")
@@ -5206,13 +5215,13 @@ def test_spill_cuts_a_result_over_the_threshold_to_head_tail_and_the_path(tmp_pa
 
 def test_spill_writes_the_file_and_counts_once_per_tool_use_id(tmp_path):
     from ttp.chatbridge import Spill, to_chat
-    sp = Spill(tmp_path, 100, "spill")
-    body = _results(("t1", "a" * 500))
+    sp = Spill(tmp_path, 1600, "spill")
+    body = _results(("t1", "a" * 5000))
     first = to_chat(body, "m", spill=sp)
     (tmp_path / "t1.txt").write_text("replaced")   # Claude Code resends the history: no second write
     again = to_chat(body, "m", spill=sp)
     assert first == again and (tmp_path / "t1.txt").read_text() == "replaced"
-    assert sp.export() == {"arm": "spill", "over": 1, "spilled": 1, "chars_in": 500, "chars_sent": len(_tool_msgs(first)[0])}
+    assert sp.export() == {"arm": "spill", "over": 1, "spilled": 1, "chars_in": 5000, "chars_sent": len(_tool_msgs(first)[0])}
 
 
 def test_spill_is_off_at_zero_and_a_failed_write_sends_the_result_whole(tmp_path):
@@ -5222,7 +5231,12 @@ def test_spill_is_off_at_zero_and_a_failed_write_sends_the_result_whole(tmp_path
     blocked = tmp_path / "file"
     blocked.write_text("")
     text = "z" * 9000
-    assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=Spill(blocked, 100, "spill"))) == [text]
+    sp = Spill(blocked, 100, "spill")
+    assert [_tool_msgs(to_chat(_results(("t1", text)), "m", spill=sp)) for _ in (1, 2)] == [[text], [text]]
+    assert sp.export()["spilled"] == 0 and sp.export()["over"] == 1
+    # A limit under what a cut sends never makes a result longer.
+    low = Spill(tmp_path, 1000, "spill")
+    assert _tool_msgs(to_chat(_results(("t2", "y" * 1200)), "m", spill=low)) == ["y" * 1200]
 
 
 def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cutting(tmp_path):
@@ -5233,9 +5247,9 @@ def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cut
     assert {Spill.for_run({"tool_spill_ab_pct": 100}, d).arm for d in runs} == {"spill"}
     assert {Spill.for_run({"tool_spill_ab_pct": 0}, d).arm for d in runs} == {"control"}
     ctl = Spill(tmp_path, 100, "control")
-    text = "c" * 500
+    text = "c" * 5000
     assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=ctl)) == [text] and not (tmp_path / "t1.txt").exists()
-    assert ctl.export() == {"arm": "control", "over": 1, "spilled": 0, "chars_in": 500, "chars_sent": 500}
+    assert ctl.export() == {"arm": "control", "over": 1, "spilled": 0, "chars_in": 5000, "chars_sent": 5000}
 
 
 def test_spill_adds_no_request_and_lands_in_the_bridge_record(tmp_path, mock_chat):

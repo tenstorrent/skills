@@ -221,7 +221,8 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
     its own effort fields and context window."""
     entry = ((cfg or {}).get("providers") or {}).get("chat") or {}
     row = (entry.get("tiers") or {}).get(tier) or {}
-    busy = {k: entry[k] for k in ("busy_retries", "busy_wait_s", "tool_spill_chars", "tool_spill_ab_pct") if _count_ok(entry.get(k))}
+    busy = {k: entry[k] for k in ("busy_retries", "busy_wait_s") if _count_ok(entry.get(k))}
+    spill = {k: entry[k] for k in ("tool_spill_chars", "tool_spill_ab_pct") if _count_ok(entry.get(k))}
     cap = row.get("max_tokens") or entry.get("max_tokens") or 0
     levers = vendor_levers(entry)
     window = vendor_window(entry, model, levers) or window_of(entry, model, row)
@@ -235,7 +236,7 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
             "model": model, "max_tokens": int(cap or 0), **({"context_window": int(window)} if window else {}),
             **({"effort": effort, "fields": fields} if fields else {}),
             **({"effort": effort, "standins": alts, "served": [str(d) for d in served]} if alts and served else {}),
-            **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy,
+            **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy, **spill,
             **({k: False for k in ("emission_guard", "loop_guard") if entry.get(k) is False}),
             **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute", "pace_adaptive")}} if (q := glmquota.conf(cfg)) else {}),
             **({"junk_patterns": dict(entry["junk_patterns"])}
@@ -668,7 +669,8 @@ class Spill:
     def __init__(self, directory, chars: int, arm: str):
         self.dir, self.chars, self.arm = Path(directory), int(chars), arm
         self.n = {"over": 0, "spilled": 0, "chars_in": 0, "chars_sent": 0}
-        self._seen: set[str] = set()
+        self._seen: dict[str, str] = {}   # result key -> what was sent ('' : the result whole)
+        self._names: dict[str, str] = {}   # file name -> the key that owns it
         self._lock = threading.Lock()
 
     @classmethod
@@ -682,30 +684,31 @@ class Spill:
         return cls(Path(run_dir) / "tool-output", int(chars), "spill" if bucket < pct else "control")
 
     def apply(self, call_id, text: str) -> str:
-        if len(text) <= self.chars or not call_id:
+        limit = max(self.chars, SPILL_SENT)   # a cut never makes a result longer
+        if len(text) <= limit or not call_id:
             return text
-        path = self.dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", str(call_id)) + ".txt")
-        cut = self.arm == "spill"
+        key = hashlib.sha1(f"{call_id}\0{text}".encode()).hexdigest()
         with self._lock:
-            new = str(call_id) not in self._seen
-            if cut and new:
+            if key in self._seen:   # a resent result gets the same answer, so the cache prefix holds
+                return self._seen[key] or text
+            out = ""
+            if self.arm == "spill":
+                name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(call_id))
+                path = self.dir / (name + ("-" + key[:8] if self._names.setdefault(name, key) != key else "") + ".txt")
+                head, tail = SPILL_SENT * 8 // 15, SPILL_SENT * 7 // 15
                 try:
                     self.dir.mkdir(parents=True, exist_ok=True)
                     path.write_text(text)
+                    out = (f"{text[:head]}\n...\n{text[-tail:]}\n"
+                           f"[cut {len(text) - head - tail} of {len(text)} chars; full text: {path}]")
                 except OSError:
-                    cut = False   # no file to point at: the result goes whole
-            if cut:
-                head, tail = SPILL_SENT * 8 // 15, SPILL_SENT * 7 // 15
-                out = f"{text[:head]}\n...\n{text[-tail:]}\n[cut {len(text) - head - tail} of {len(text)} chars; full text: {path}]"
-            else:
-                out = text
-            if new:
-                self._seen.add(str(call_id))
-                self.n["over"] += 1
-                self.n["spilled"] += cut
-                self.n["chars_in"] += len(text)
-                self.n["chars_sent"] += len(out)
-        return out
+                    pass   # no file to point at: the result goes whole
+            self._seen[key] = out
+            self.n["over"] += 1
+            self.n["spilled"] += bool(out)
+            self.n["chars_in"] += len(text)
+            self.n["chars_sent"] += len(out or text)
+        return out or text
 
     def export(self) -> dict:
         with self._lock:
