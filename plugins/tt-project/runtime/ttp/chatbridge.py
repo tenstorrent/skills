@@ -124,6 +124,8 @@ NEVER_FITS_RE = re.compile(r"request too large|insufficient.{0,20}(?:credit|quot
 # A short window (a per-minute request cap, or a resets_at at most QUOTA_SHORT_S away) is waited out inside
 # the run instead, QUOTA_JITTER_S past its reset, up to QUOTA_WAIT_MAX_S per run; past that the run stops as above.
 QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, QUOTA_JITTER_S = 90.0, 300.0, (1.0, 5.0)
+# One call's pace and quota waits together stay under this: the agent client times a call out at UPSTREAM_TIMEOUT_S.
+CALL_HOLD_MAX_S = 0.75 * UPSTREAM_TIMEOUT_S
 QUOTA_RE = re.compile(r'"code"\s*:\s*"quota_exceeded"')
 RESETS_RE = re.compile(r'"resets_at"\s*:\s*"([^"\s]+)"')   # read with a pattern: a cut-off body keeps it
 
@@ -1330,12 +1332,14 @@ class Bridge:
         """The time spent waiting on the server so far (in-flight calls included): the cell limit does not count it."""
         return self.calls.wait_s()
 
-    def _timed_open(self, h, req: dict):
+    def _timed_open(self, h, req: dict, held: list | None = None):
         """_open, timed as one call of `h` (its first byte is marked when the stream's first line is read),
         holding one of the host's in-flight slots (inflight.py) until the call ends (_end_call)."""
         self._end_call(h, 0, "other")   # an earlier attempt of the same request that failed
         pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute", 0))
         if pace:   # the model's per-minute request cap: wait for room, holding no in-flight slot
+            if held is not None:
+                held[0] += pace
             self.calls.sleep_wait(pace)
             self._sleep(pace)
         slot = inflight.acquire(self.timeout)
@@ -1401,11 +1405,14 @@ class Bridge:
             self.busy["waited_s"] += wait
         return wait
 
-    def _quota_wait(self, model: str, got: dict, left: float) -> float | None:
+    def _quota_wait(self, model: str, got: dict, left: float, held: float = 0.0) -> float | None:
         """The wait before a call a short quota window refused goes out again, `left` plus jitter; None once
-        this run's quota waits (summed over its calls) would pass QUOTA_WAIT_MAX_S. A minute window's 429 marks
-        the model's minute full (glmquota.pace)."""
+        this run's quota waits (summed over its calls) would pass QUOTA_WAIT_MAX_S, or once this call's held
+        time (`held`: its waits so far) plus this wait plus one more pace wait would pass CALL_HOLD_MAX_S.
+        A minute window's 429 marks the model's minute full (glmquota.pace)."""
         wait = left + random.uniform(*QUOTA_JITTER_S)
+        if held + wait + glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S > CALL_HOLD_MAX_S:
+            return None
         with self._swap_lock:
             if self.quota_waited + wait > QUOTA_WAIT_MAX_S:
                 return None
@@ -1418,6 +1425,7 @@ class Bridge:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
         field's retry and swaps: (response, request sent), or None once an error was answered to `h`."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
+        held = [0.0]   # this call's pace and quota waits: no bytes reach the client meanwhile
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
                 used, fields, rejected = self.model, dict(self.fields), self.rejected
@@ -1432,7 +1440,7 @@ class Bridge:
             req = make(used)
             try:
                 try:
-                    resp = self._timed_open(h, with_fields(req, {} if rejected else fields))
+                    resp = self._timed_open(h, with_fields(req, {} if rejected else fields), held)
                 except urllib.error.HTTPError as e:
                     if rejected or not fields:
                         raise
@@ -1446,7 +1454,7 @@ class Bridge:
                     with self._swap_lock:   # once, then the rest of the run goes without them (`used`'s only)
                         if self.model == used:
                             self.rejected = True
-                    resp = self._timed_open(h, req)
+                    resp = self._timed_open(h, req, held)
             except urllib.error.HTTPError as e:
                 detail = getattr(e, "ttp_detail", None)
                 if detail is None:
@@ -1456,7 +1464,8 @@ class Bridge:
                         detail = ""
                 got = glmquota.parse(detail, e.headers) if e.code == 429 else {}
                 left = short_quota_wait(detail, got) if e.code == 429 else None
-                if left is not None and (wait := self._quota_wait(used, got, left)) is not None:
+                if left is not None and (wait := self._quota_wait(used, got, left, held[0])) is not None:
+                    held[0] += wait
                     self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
                     self._sleep(wait)
                     continue

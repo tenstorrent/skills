@@ -4959,6 +4959,22 @@ def test_a_calls_pace_and_quota_waits_stay_under_the_agent_clients_timeout(monke
         assert left is not None and left <= QUOTA_SHORT_S or ahead > QUOTA_SHORT_S and left is None, (ahead, left)
 
 
+def test_one_calls_pace_and_quota_waits_together_stay_under_the_agent_clients_timeout(
+        monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, project
+    from ttp.chatbridge import CALL_HOLD_MAX_S, UPSTREAM_TIMEOUT_S, Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    maxpace = glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S
+    monkeypatch.setattr(glmquota, "pace", lambda *a, **k: maxpace)   # every attempt is booked the longest wait
+    up = mock_chat(*[(429, _minute_body(time.time() + 80))] * 8, _OK)   # and still refused by the minute cap
+    with Bridge(up.url, _CB_KEY, "example/model", quota={"key": "cloud", "window_s": 3600}) as b:
+        slept = []
+        b._sleep = slept.append
+        _post(b, _HI)
+    # The call's waits (each pace and quota wait slept) stop before another pace could pass the call hold.
+    assert slept and sum(slept) + maxpace <= CALL_HOLD_MAX_S < UPSTREAM_TIMEOUT_S, slept
+
+
 def test_a_zero_pace_target_never_takes_the_lock_and_quota_off_never_marks_a_minute_full(
         monkeypatch, tmp_path, mock_chat):
     from ttp import glmquota, project
