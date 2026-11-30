@@ -194,6 +194,8 @@ def test_reflinks_problems_read_the_text_as_written(env):
         assert links.link_repair(p, text)[1] == [f"{first}: name its repo (owner/repo PR N)"], text
     assert links.link_repair(p, f"see #4 and #5 {url}")[1], "an unlinked first id is reported"
     assert links.link_repair(p, f"PR 47 {url}") == (f"PR 47 {url}", [])
+    one = _rl_project(env)   # with one repo the first item stays bare (the link splits the list), so it is reported
+    assert links.link_repair(one, f"PRs 46 and 47 {url}")[1] == ["PRs 46 and 47: name its repo (owner/repo PR N)"]
 
 
 def test_reflinks_a_times_count_is_no_pr(env):

@@ -270,7 +270,9 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
     for m in re.finditer(PR_PHRASE, text):
         if hit(m, "pnum") or _is_count(m):
             continue
-        if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
+        cut = min((a for a, _ in taken if m.start("pnum") < a < m.end()), default=0)   # linkify reads a list only up to a link
+        bare = bool(cut) and _is_count(re.compile(PR_PHRASE).match(text[:cut], m.start()))   # so 'PRs 46 and' keeps 46 bare
+        if bare or not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
     for m in re.finditer(COMMIT, text):
