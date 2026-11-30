@@ -7673,8 +7673,9 @@ def _checks_judge(a, p: Project | None, c, rc: int, output: str, cwd: str, env: 
                 tree = cleantree.Checkout(top, sha, tmp_base)
                 worktree.prepare(p, tree.path)
                 where = str(tree.path)
-            pick = gatejudge.select_env(sel, env, where or top)
-            e, cc = {**env, "PWD": where, **pick}, _remote_select(c, pick, top) if remote else c
+            ini_sha = sha if remote and at == "base" else ""   # a remote base's ini files are read from its commit
+            pick = gatejudge.select_env(sel, env, where or top, ini_sha)
+            e, cc = {**env, "PWD": where, **pick}, _remote_select(c, pick, top, ini_sha) if remote else c
             out.write(f"$ {c} (rerun on the {at} {sha[:12]} of: {' '.join(sel)}){push.where(c)}\n")
             out.flush()
             start = out.tell()
@@ -7714,19 +7715,19 @@ def _checks_judge_outcome(p: Project, v: dict, c, top: str, head: str, now: floa
     return v
 
 
-def _remote_select(c, pick: dict, root: str | None = None):
+def _remote_select(c, pick: dict, root: str | None = None, sha: str = ""):
     """Remote check `c` set to run only what select env `pick` (pushpass.select_env) selects on its host:
     the select plugin shipped there (remotecheck), its folder there named as pytest's pythonpath option
     (pushpass.select_opts) and loaded by -p after the check's own PYTEST_ADDOPTS (else the host's), with
     the selection exported as given. The option's `$PWD/` path stays quoted (its remote run folder
-    expands it), so it stays one PYTEST_ADDOPTS word next to the ini pythonpath entries of `root`."""
+    expands it), so it stays one PYTEST_ADDOPTS word next to the ini pythonpath entries of `root` (`sha`: its commit's)."""
     from . import push, pushpass, remotecheck
     c2 = push.Check(str(c))
     if isinstance(c, push.Check):
         c2.__dict__.update(c.__dict__)
     own = dict(getattr(c, "env", ()) or ())
     opts = own.get("PYTEST_ADDOPTS", "${PYTEST_ADDOPTS}")
-    own["PYTEST_ADDOPTS"] = pushpass.select_opts("$PWD/" + remotecheck.SHIP_DIR, opts, root)
+    own["PYTEST_ADDOPTS"] = pushpass.select_opts("$PWD/" + remotecheck.SHIP_DIR, opts, root, sha)
     c2.env = tuple(sorted(own.items()))
     c2.ship_py = (str(pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py"),)
     c2.literal_env = tuple(sorted((k, v) for k, v in pick.items() if k not in ("PYTHONPATH", "PYTEST_ADDOPTS")))

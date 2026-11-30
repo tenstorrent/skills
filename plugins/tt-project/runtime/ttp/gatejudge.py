@@ -112,12 +112,12 @@ def select_rx(ids: list[str]) -> str:
     return "^(?:" + "|".join(re.escape(n) for n in sorted({i.rpartition("::")[2] for i in ids})) + ")$"
 
 
-def select_env(ids: list[str], env: dict, root: str | None = None) -> dict:
+def select_env(ids: list[str], env: dict, root: str | None = None, sha: str = "") -> dict:
     """The variables that rerun only `ids`, each by its full node id: a same-named test in another
     file is deselected, so its pass never counts for an id that did not run. `root`: the tree the
-    rerun runs in, whose ini pythonpath its PYTEST_ADDOPTS also carries."""
+    rerun runs in (`sha`: or a commit copied there), whose ini pythonpath its PYTEST_ADDOPTS also carries."""
     from . import pushpass
-    return pushpass.select_env(select_rx(ids), env, ids=list(ids), root=root)
+    return pushpass.select_env(select_rx(ids), env, ids=list(ids), root=root, sha=sha)
 
 
 _NOT_COLLECTED = re.compile(r"^ttp select: not collected: (.+?)\s*$", re.M)   # ttp_pytest_select.MISSING

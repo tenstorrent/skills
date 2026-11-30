@@ -701,6 +701,23 @@ def test_the_select_option_names_the_plugin_folder_then_the_projects_own_ini_pyt
     assert shlex.split(pushpass.select_opts("/plug in"))[:2] == ["-o", "pythonpath='/plug in'"]
 
 
+def test_the_select_option_reads_the_ini_pythonpath_of_the_commit_a_remote_base_rerun_copies(tmp_path):
+    """A remote base rerun runs the base commit's tree, so the option carries that commit's ini entries,
+    never the head checkout's edited ones."""
+    from ttp import pushpass
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = lib\n")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = src\n")
+    assert pushpass.ini_pythonpath(str(tmp_path)) == ["src"]
+    assert pushpass.ini_pythonpath(str(tmp_path), base) == ["lib"]
+    (tmp_path / "pytest.ini").unlink()
+    assert pushpass.ini_pythonpath(str(tmp_path)) == [] and pushpass.ini_pythonpath(str(tmp_path), base) == ["lib"]
+
+
 def test_a_nested_pytest_loses_the_select_plugins_pythonpath_option_for_a_folder_with_a_space(tmp_path, monkeypatch):
     from ttp import pushpass
     here = tmp_path / "a b"

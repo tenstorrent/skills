@@ -32,12 +32,14 @@ from __future__ import annotations
 import fcntl
 import glob
 import hashlib
+import importlib
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -421,50 +423,52 @@ def probe_record(p: Project, tree: str, cmd: str, eid: str, ok: bool, tail: str,
     return ""
 
 
-def select_env(pattern: str, env: dict, ids: list[str] | None = None, root: str | None = None) -> dict:
+def select_env(pattern: str, env: dict, ids: list[str] | None = None, root: str | None = None, sha: str = "") -> dict:
     """The variables that load the select plugin to run only the tests whose name matches `pattern`
     and, given `ids`, whose full node id is one of them. Its folder also goes in as pytest's pythonpath
     option (select_opts), so a check script that sets its own PYTHONPATH still loads it.
-    `root`: the tree the rerun runs in, whose ini pythonpath that option also carries."""
+    `root`: the tree the rerun runs in (`sha`: or a commit copied there), whose ini pythonpath that option also carries."""
     pp = os.pathsep.join(filter(None, (str(PLUGIN_DIR), env.get("PYTHONPATH", ""))))
-    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": select_opts(str(PLUGIN_DIR), env.get("PYTEST_ADDOPTS", ""), root),
+    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": select_opts(str(PLUGIN_DIR), env.get("PYTEST_ADDOPTS", ""), root, sha),
            "TTP_PYTEST_SELECT": pattern}
     if ids is not None:
         out["TTP_PYTEST_SELECT_IDS"] = "\n".join(ids)
     return out
 
 
-INIS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")   # pytest's own search order
+INIS = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
 
 
-def ini_pythonpath(root: str | None) -> list[str]:
+def ini_pythonpath(root: str | None, sha: str = "") -> list[str]:
     """The ini pythonpath entries of the tree pytest runs in `root`, as its ini file spells them
-    (pytest resolves each against the ini file's folder). Read the way the select plugin re-reads
-    them on pytest 9 (load_config_dict_from_file, never the `-o`-overridden inicfg): [] when
-    `root` is None, the tree has no pytest ini file, or pytest is not importable here."""
+    (pytest resolves each against the ini file's folder), found by pytest's own config search and read
+    the way the select plugin re-reads them on pytest 9 (never the `-o`-overridden inicfg). `sha`: the
+    commit whose ini files to read instead of the checkout's (a remote rerun of a base copies it there).
+    [] when `root` is None, the tree has no pytest ini file, or the pytest this process imports cannot
+    read it (the pytest the check runs reads it again, so this only costs the `-p` plugin its path)."""
     if not root:
         return []
     try:
-        from _pytest.config.findpaths import load_config_dict_from_file
-    except ImportError:
-        return []
-    for base in (Path(root), *Path(root).parents):
-        for name in INIS:
-            if not (base / name).is_file():
-                continue
-            try:
-                cfg = load_config_dict_from_file(base / name)
-            except Exception:   # unreadable or unparsable: pytest reports it when it runs
+        locate = importlib.import_module("_pytest.config.findpaths").locate_config   # pytest's, not stdlib
+        with tempfile.TemporaryDirectory(prefix="ttp-ini-") as tmp:
+            at = Path(root)
+            if sha:
+                at = Path(tmp)
+                for name in INIS:
+                    r = subprocess.run(["git", "-C", root, "show", f"{sha}:{name}"], capture_output=True)
+                    if r.returncode == 0:
+                        (at / name).write_bytes(r.stdout)
+            found = locate(at, [])
+            if not found[1] or sha and found[1].parent != at:
                 return []
-            if cfg is None:
-                continue
-            raw = getattr(cfg.get("pythonpath"), "value", cfg.get("pythonpath"))
-            raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
-            return [str(e) for e in raw]
-    return []
+            raw = found[2].get("pythonpath")
+            raw = getattr(raw, "value", raw)
+            return [str(e) for e in (shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else [])]
+    except Exception:   # no pytest here, a newer layout or an unparsable ini: pytest reports it when it runs
+        return []
 
 
-def select_opts(folder: str, opts: str = "", root: str | None = None) -> str:
+def select_opts(folder: str, opts: str = "", root: str | None = None, sha: str = "") -> str:
     """PYTEST_ADDOPTS that load the select plugin from `folder` after `opts`. The folder goes in as
     pytest's pythonpath option entry, with the project's own ini pythonpath entries after it
     (ini_pythonpath), which pytest 8.4 and later put on sys.path before loading `-p` plugins: a
@@ -472,7 +476,7 @@ def select_opts(folder: str, opts: str = "", root: str | None = None) -> str:
     the folder on PYTHONPATH), and an ini addopts `-p plugin` importing from an ini pythonpath
     folder still imports. The option value is one shell word with each entry quoted in it (a `$PWD/...`
     folder a remote run folder expands stays one word however its path is spelled)."""
-    option = "pythonpath=" + shlex.join([folder, *ini_pythonpath(root)])
+    option = "pythonpath=" + shlex.join([folder, *ini_pythonpath(root, sha)])
     return " ".join(filter(None, (f"-o {shlex.quote(option)}", opts, f"-p {SELECT_PLUGIN}")))
 
 
