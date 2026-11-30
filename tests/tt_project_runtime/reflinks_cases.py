@@ -1,4 +1,4 @@
-# Reference-link tests (links.repair and links.checked, and the coordinator's reply, notify, ask_user
+# Reference-link tests (links.link_repair and links.link_checked, and the coordinator's reply, notify, ask_user
 # and `ttp urgent-reply` that run them) of tests/test_tt_project_runtime.py, which runs this file in its
 # own namespace (see _include_cases there). Fixtures use example.com and example-org/example-repo only.
 from __future__ import annotations
@@ -41,7 +41,7 @@ def test_reflinks_repair_links_each_kind_of_reference(env):
     task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
     sha = _rl_commit(p)
     text = (f"PR #9 and issue 7 landed as {sha}, after other-org/other-repo PR 46; EX-5 waits on task #{task}.")
-    out, bad = links.repair(p, text)
+    out, bad = links.link_repair(p, text)
     assert bad == [], bad
     assert "](https://github.com/other-org/other-repo/pull/46)" in out
     assert f"](https://github.com/{_RL_REPO}/pull/9)" in out
@@ -50,13 +50,13 @@ def test_reflinks_repair_links_each_kind_of_reference(env):
     assert "](https://jira.example.com/browse/EX-5)" in out
     assert f"](https://example.com/app/#task={task})" in out
     assert "token" not in out                      # a task link never carries the web token
-    assert links.repair(p, out) == (out, [])       # a second pass changes nothing
+    assert links.link_repair(p, out) == (out, [])       # a second pass changes nothing
 
 
 def test_reflinks_repeats_and_list_items_are_each_linked(env):
     from ttp import links
     p = _rl_project(env)
-    out, bad = links.repair(p, "- PR 46 is green\n- PR 46 again, and PR #47\n1. issue 3")
+    out, bad = links.link_repair(p, "- PR 46 is green\n- PR 46 again, and PR #47\n1. issue 3")
     assert bad == [] and out.count("](https://github.com/") == 4, out
     assert out.count("- [PR 46](") == 2 and "\n1. [issue 3](" in out
 
@@ -66,7 +66,7 @@ def test_reflinks_leave_linked_text_and_code_alone(env):
     p = _rl_project(env)
     text = ("[PR 46](https://example.com/x) and `PR 47` and\n```\nPR 48 in a block\n```\n"
             "and https://example.com/pull/49 and `task #12`")
-    out, bad = links.repair(p, text)
+    out, bad = links.link_repair(p, text)
     assert out == text and bad == [], (out, bad)
 
 
@@ -74,31 +74,63 @@ def test_reflinks_a_bare_pr_with_no_known_repo_is_rejected_with_the_list(env):
     import pytest
     from ttp import links
     p = _rl_project(env, repo="")
-    assert links.repair(p, "PR 46 is green")[1], "a bare PR with no repo must be unresolved"
+    assert links.link_repair(p, "PR 46 is green")[1], "a bare PR with no repo must be unresolved"
     with pytest.raises(ValueError) as e:
-        links.checked(p, "PR 46 is green and PR #47 too", "reply")
+        links.link_checked(p, "PR 46 is green and PR #47 too", "reply")
     assert "reply rejected" in str(e.value) and "PR 46" in str(e.value) and "owner/repo PR N" in str(e.value)
-    assert links.checked(p, "example-org/example-repo PR 46 is green", "reply").startswith("[example-org/")
-    # a repo-like word the project does not know is that repo: never another repo's or the project's own
+    assert links.link_checked(p, "example-org/example-repo PR 46 is green", "reply").startswith("[example-org/")
     p.set_config("links.repo", _RL_REPO)
-    with pytest.raises(ValueError, match="PR 270"):
-        links.checked(p, "other-tool PR 270 is green", "reply")
     # a hex token git does not know is no commit: left as written
-    assert links.checked(p, "landed as abcdef1234", "reply") == "landed as abcdef1234"
+    assert links.link_checked(p, "landed as abcdef1234", "reply") == "landed as abcdef1234"
     # a commit git knows but no repo to link it to is rejected, and one linked is never another repo's
     sha = _rl_commit(p)
-    out = links.checked(p, f"other-org/other-repo PR 46 merged; ours landed as {sha}", "reply")
+    out = links.link_checked(p, f"other-org/other-repo PR 46 merged; ours landed as {sha}", "reply")
     assert f"github.com/{_RL_REPO}/commit/{sha})" in out and "other-org/other-repo/commit" not in out
     p.set_config("links.repo", "")
     with pytest.raises(ValueError, match="links.repo"):
-        links.checked(p, f"landed as {sha}", "reply")
+        links.link_checked(p, f"landed as {sha}", "reply")
 
 
 def test_reflinks_a_count_is_no_pr(env):
     from ttp import links
     p = _rl_project(env)
     text = "Open PRs: 2, merged: 5; found 2 issues: 1 in the parser; 3 issues"
-    assert links.repair(p, text) == (text, [])
+    assert links.link_repair(p, text) == (text, [])
+
+
+def test_reflinks_a_count_with_a_unit_is_no_pr(env):
+    from ttp import links
+    p = _rl_project(env)
+    texts = ("I opened the PR 2 hours ago.", "fixed 1 issue 2 days ago")
+    for text in texts:
+        assert links.link_repair(p, text) == (text, [])
+    assert links.link_repair(p, "PR 46 is green")[0] == f"[PR 46](https://github.com/{_RL_REPO}/pull/46) is green"
+    p.set_config("links.repo", "")
+    for text in texts:   # nor is one reported when no repo is known
+        assert links.link_repair(p, text) == (text, [])
+
+
+def test_reflinks_a_describing_word_before_a_pr_names_no_repo(env):
+    from ttp import links
+    p = _rl_project(env)
+    for text, n in (("the follow-up PR 12 is green", 12), ("a re-run PR 5", 5), ("the v1.2 PR 3", 3)):
+        out, bad = links.link_repair(p, text)
+        assert bad == [] and f" [PR {n}](https://github.com/{_RL_REPO}/pull/{n})" in out, (out, bad)
+    out, bad = links.link_repair(p, "other-org/other-repo PR 46 is green")
+    assert bad == [] and out == "[other-org/other-repo PR 46](https://github.com/other-org/other-repo/pull/46) is green"
+    assert links.link_repair(p, "some-repo#4 is open")[1] == ["some-repo#4 names no configured repo (links.repos)"]
+
+
+def test_reflinks_each_pr_of_a_list_is_linked(env):
+    from ttp import links
+    p = _rl_project(env)
+    out, bad = links.link_repair(p, "PRs 46 and 47 are green; PR: 48")
+    url = f"https://github.com/{_RL_REPO}/pull/"
+    assert bad == [] and out == f"[PRs 46]({url}46) and [47]({url}47) are green; [PR: 48]({url}48)", out
+    p.set_config("links.repo", "")
+    out, bad = links.link_repair(p, "PRs 46 and 47 are green; PR: 48")
+    assert out == "PRs 46 and 47 are green; PR: 48" and bad == [
+        "PRs 46 and 47: name its repo (owner/repo PR N)", "PR: 48: name its repo (owner/repo PR N)"], bad
 
 
 def test_reflinks_the_coordinator_rejects_a_bare_reference_and_sends_the_repaired_text(env):

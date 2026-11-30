@@ -1,31 +1,44 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Clickable links for every ticket, PR/issue, file path and project id a message to the user
+"""Clickable links for every ticket, PR/issue, commit, file path and project id a message to the user
 names, model-free: the user never has to look a reference up by hand.
 
-linkify(text, cfg, fmt) turns each reference into a link: a configured Jira key KEY-N links to the
-Jira base's browse page; owner/repo#N and repo#N (a configured short name) link to the GitHub issue
-URL (GitHub forwards a PR); 'PR/pull request/issue #N' links only when the project has exactly one
-GitHub repo; a path in the project's repo that exists at the pushed commit links to the GitHub blob
-at that commit, one on the project host to the web app's file view. A '#N' after 'task', 'run',
-'review' or 'ask' (a list such as 'tasks #N, #M and #K' too) links to the web app's page for it. A
-chat message's '#N' ('Re #N', 'msg #N', 'user msg #N') never links: message and task ids overlap. A
-bare '#N' links as a task only when no message has that id; one naming nothing stays as written, as
-does a '#N' inside a longer token (a branch name, path or URL fragment) or right after a repository
-name or GitHub word ('<repo> #N', 'PR #N'). Existing URLs, markdown links, code spans, code
-fences and command lines are left alone, so a second pass links nothing twice.
-Stored records stay raw; callers linkify only at the outgoing boundary (the listener's line, the
-web app's message list and asks, `ttp status`).
+linkify(text, cfg, fmt) turns each reference into a link:
+- A ticket KEY-N links to links.jira_base's browse page when KEY is one of links.jira_keys (both empty
+  by default, so no tracker address ships); any other KEY-N ('SHA-256', a rule id) stays text.
+- owner/repo#N and repo#N (a links.repos short name) link to the GitHub issue URL (GitHub forwards a PR).
+- '[repo] PR/pull request/issue [#]N', and the numbers of a plural word's list ('PRs 46 and 47'),
+  link to the PR or issue of the repo the word before it names (owner/repo, a links.repos short name
+  or the project's own repo's name), else of the last repo named earlier in the message, else of the
+  project's own GitHub repo; any other word before it ('the follow-up PR 12') is plain text. A number
+  without '#' followed by a unit ('the PR 2 hours ago') and a plural word's lone number ('Open PRs: 2')
+  are counts.
+- A hex token after 'commit', 'landed as', 'sha' or a version's '(' links to the project's repo's
+  commit when git has it there.
+- A path in the project's repo that exists at the pushed commit links to the GitHub blob at that
+  commit, one on the project host to the web app's file view.
+- A '#N' after 'task', 'run', 'review' or 'ask' (a list such as 'tasks #N, #M and #K' too) links to
+  the web app's page for it. A chat message's '#N' ('Re #N', 'msg #N', 'user msg #N') never links:
+  message and task ids overlap. A bare '#N' links as a task only when no message has that id; one
+  naming nothing stays as written, as does a '#N' inside a longer token (a branch name, path or URL
+  fragment) or right after a repository name ('<repo> #N').
+Existing URLs, markdown links, code spans, code fences and command lines are left alone, so a second
+pass links nothing twice. problems() names each reference left without a link. Stored records stay
+raw; callers linkify only at the outgoing boundary (the listener's line, the web app's message list
+and asks, `ttp status`), and link_checked() rejects a coordinator post that still names one unlinked.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import subprocess
 import time
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
+
+from . import gitmemo
 
 MD, TEXT = "md", "text"   # markdown [text](url) for chats, relays and the web app; 'text (url)' elsewhere
 
@@ -44,11 +57,17 @@ AFTER = r"(?![\w/=@-]|\.\w)"
 # owner/repo#N or repo#N.
 REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<rnum>\d+)" + AFTER
 # '[repo ]PR/pull request/issue [#]N': the repo is the one named before the word, else one named
-# earlier in the message, else the project's single GitHub repo. A commit is a hex token after
+# earlier in the message, else the project's single GitHub repo. A number without '#' followed by a
+# unit is a count ('the PR 2 hours ago'). A plural word's list links each number ('PRs 46 and 47');
+# after a singular word only '#N' items join the list ('PR #46 and #47'; 'PR 46, 12 checks' is a
+# clause). Bare 'pull' is a PR only with '#': 'pull 2 images' is a verb. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
+UNIT = (r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year|time|run|test|file|line)s?"
+        r"|ms)\b)")
+NUM = r"(?:#\d+|\d+(?!" + UNIT + r"))" + AFTER
 PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+)?)\s+)?(?<![\w])"
-             r"(?P<pword>(?i:PRs?|pull(?: requests?)?|issues?))\s*:?\s*(?P<pnum>#?\d+)" + AFTER)
-SINGULAR = re.compile(r"(?i:PR|pull request|issue)\s+")
+             r"(?P<pword>(?i:(?:PR|pull request|issue)(?P<pl>s)?|pull(?=\s*#)))\s*:?\s*(?P<pnum>" + NUM + ")"
+             r"(?P<plist>(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or|&)\s+)(?(pl)" + NUM + r"|#\d+" + AFTER + "))*)")
 COMMIT = r"(?P<cpre>(?i:\b(?:commit|landed as|sha)\s+)|\b\d+(?:\.\d+)+\s*\()(?P<sha>[0-9a-f]{7,40})(?![\w-])"
 REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?=#\d|\s+(?i:PRs?|issues?|pull)\b)|github\.com/([\w.-]+/[\w.-]+)")
 # A tt-project id: bare '#N', or with its kind word ('task #N', 'run 20240', 'review #N', 'ask #N',
@@ -105,8 +124,8 @@ def _is_sha(tok: str) -> bool:
 
 
 def _is_count(m: re.Match) -> bool:
-    """A PR phrase whose number has no '#' reads as a PR only after the singular word ('PR 46'): 'Open PRs: 2' is a count."""
-    return not m.group("pnum").startswith("#") and not SINGULAR.fullmatch(m.group(0)[m.start("pword") - m.start():m.start("pnum") - m.start()])
+    """A plural word's number without '#' is a PR only in a list ('PRs 46 and 47'): 'Open PRs: 2' is a count."""
+    return bool(m.group("pl")) and not m.group("pnum").startswith("#") and not m.group("plist")
 
 
 def _own_repo(qn: str, repos: dict, single: str) -> str:
@@ -114,18 +133,10 @@ def _own_repo(qn: str, repos: dict, single: str) -> str:
     return qn if "/" in qn else repos.get(qn.lower()) or (single if qn and qn.lower() == single.rsplit("/", 1)[-1].lower() else "")
 
 
-def _unknown_repo(qn: str, repos: dict, single: str) -> bool:
-    """Whether `qn` reads as a repo name (it has a '-', '_' or '.') this project does not know:
-    the PR is then of that repo, never of one named earlier or the project's own."""
-    return bool(qn and re.search(r"[-_.]", qn) and not _own_repo(qn, repos, single))
-
-
 def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> str:
     """The 'owner/repo' a PR/issue phrase or commit names: its own repo word, else the last repo named
     earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
     qn = m.groupdict().get("qname") or ""
-    if _unknown_repo(qn, repos, single):
-        return ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
     return _own_repo(qn, repos, single) or (earlier[-1] if earlier else "") or single
 
@@ -161,9 +172,9 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
             return _fmt(text_, url, fmt)
         return text_   # an id naming nothing, or a chat message's, stays exactly as written
 
-    def one_pr(text_: str, g: dict, repo: str) -> str:
-        kind = "issues" if g["pword"].lower().startswith("issue") else "pull"
-        return _fmt(text_, f"https://github.com/{repo}/{kind}/{int(g['pnum'].lstrip('#'))}", fmt) if repo else text_
+    def one_pr(text_: str, word: str, n: str, repo: str) -> str:
+        kind = "issues" if word.lower().startswith("issue") else "pull"
+        return _fmt(text_, f"https://github.com/{repo}/{kind}/{int(n.lstrip('#'))}", fmt) if repo else text_
 
     def one(m: re.Match) -> str:
         g = m.groupdict()   # whichever alternative matched, None for the absent groups
@@ -177,9 +188,11 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
                 return m.group(0)
             repo = _phrase_repo(m, text, off[0], repos, single)
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
-            if g.get("qname") and not _own_repo(g["qname"], repos, single):
-                return lead + one_pr(m.group(0)[len(lead):], g, repo)
-            return one_pr(m.group(0), g, repo)
+            if not g.get("qname") or _own_repo(g["qname"], repos, single):
+                lead = ""
+            head = m.group(0)[len(lead):m.end("pnum") - m.start()]
+            return (lead + one_pr(head, g["pword"], g["pnum"], repo)   # then each number of its list
+                    + re.sub(r"#?\d+", lambda x: one_pr(x.group(0), g["pword"], x.group(0), repo), g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
             if not (single and commit_ok and _is_sha(sha) and commit_ok(sha)):
@@ -283,7 +296,6 @@ def config(p, db=None, base=UNSET) -> dict:
     """The `cfg` linkify() reads, from the project's settings and repo. The git lookups are cached
     for the process; a settings change is picked up on the next start. `base`: the link base the
     caller decided for its viewer ("" for the web app's own pages, None for no web links)."""
-    from .push import _git
     links = p.config().get("links") or {}
     repo = _git_cfg(p, links)
     web = _web_base(p, db) if base is UNSET else base
@@ -302,7 +314,12 @@ def config(p, db=None, base=UNSET) -> dict:
 
     @lru_cache(maxsize=256)
     def commit_ok(sha: str) -> bool:
-        return _git(Path(p.root), "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+        args = ("cat-file", "-e", f"{sha}^{{commit}}")
+        try:
+            return gitmemo.run(["git", "-C", str(p.root), *args], capture_output=True,
+                               timeout=gitmemo.timeout(30, args)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     return {"jira_base": str(links.get("jira_base") or "").rstrip("/"),
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
@@ -465,7 +482,7 @@ def for_user(p, text: str, fmt: str = MD, cfg: dict | None = None, base=UNSET) -
         return text
 
 
-def repair(p, text: str) -> tuple[str, list[str]]:
+def link_repair(p, text: str) -> tuple[str, list[str]]:
     """`text` with every PR, issue, commit, ticket and task reference linked (markdown), and what still
     has no link, one line each. A task page link needs `links.web_base`: without it a task id stays as
     written and is linked by the viewer's side (the listener, the web app) with the address it reaches
@@ -476,11 +493,11 @@ def repair(p, text: str) -> tuple[str, list[str]]:
     return out, problems(out, cfg, files=False)
 
 
-def checked(p, text: str, what: str) -> str:
+def link_checked(p, text: str, what: str) -> str:
     """`text` repaired for posting as `what`; a reference that cannot be linked rejects it (ValueError
     naming each and the fix). A linker fault never loses a message."""
     try:
-        out, bad = repair(p, text)
+        out, bad = link_repair(p, text)
     except Exception:
         return text
     if bad:

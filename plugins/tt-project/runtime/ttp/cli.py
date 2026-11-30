@@ -3338,7 +3338,7 @@ def cmd_urgent_reply(a) -> None:
     if why := quotefull.refused(text, "urgent reply", (), asks):
         die(why)
     try:
-        text = links.checked(p, text, "ttp urgent-reply")
+        text = links.link_checked(p, text, "ttp urgent-reply")
     except ValueError as e:
         die(str(e))
     ids = msgparts.post(p.db, text, chat=chat, kind="reply", severity="normal")
