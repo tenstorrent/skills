@@ -307,8 +307,9 @@ def _check_ask(ask: dict, key: str, project: str | None, slack) -> str:
     tag = BOT_TAG.match(sent[0])
     if not tag or (project and tag.group(1).lower() != project.lower()):
         raise ValueError(f"pr_approve: Slack message {ts} for ask #{n} was not posted for this project")
-    from .slacklink import labels
-    stored = [" ".join(f"{tag.group(0)}{t}"[:39000].split()) for t in (ask["text"], labels(ask["text"]))]   # as slack.Slack.post sends it; its links read as their labels
+    from .slacklink import link_labels
+    # as slack.Slack.post sends it; its links read as their labels
+    stored = [" ".join(f"{tag.group(0)}{t}"[:39000].split()) for t in (ask["text"], link_labels(ask["text"]))]
     if not any(t in sent for t in stored):
         raise ValueError(f"pr_approve: ask #{n} does not match what was sent on Slack ({ts})")
     if key not in pr_keys(sent[0]):

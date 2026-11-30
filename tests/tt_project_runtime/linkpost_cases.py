@@ -150,7 +150,7 @@ def test_linkpost_an_in_place_update_naming_an_unknown_ticket_is_counted_once(en
     import time
     from ttp import deploy, linkpost, userstep
     p = _rl_project(env)
-    p.set_config("links.jira_keys", ["EX"])   # no links.jira_base: EX-12 cannot link
+    p.set_config("links.jira_keys", ["EX"])   # with no links.jira_base, so a ticket stays text
     now = time.time()
     deploy._post_pending(p, "alpha", "alpha will switch soon", now)
     for i in (1, 2):   # the open line's later wording, updated in place: the same reference counts once

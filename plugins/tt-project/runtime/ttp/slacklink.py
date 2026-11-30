@@ -20,20 +20,20 @@ from . import weblink
 _MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
 
 
-def _label(text: str) -> str:
+def _slack_label(text: str) -> str:
     return re.sub(r"[<>|]", " ", text).strip() or "link"
 
 
-def labels(text: str) -> str:
+def link_labels(text: str) -> str:
     """`text` with each markdown link cut to its label: what a reader of the Slack post sees, so a check
     that reads a post back (prguard) compares words, not link syntax."""
-    return _MD_LINK.sub(lambda m: _label(m.group(1)), text)
+    return _MD_LINK.sub(lambda m: _slack_label(m.group(1)), text)
 
 
 def mrkdwn(text: str) -> str:
     """`text` for a Slack post: each markdown link becomes `<url|label>`, one to a page other machines cannot
     open its label."""
     def one(m: re.Match) -> str:
-        label, url = _label(m.group(1)), m.group(2).split("#token=")[0]
+        label, url = _slack_label(m.group(1)), m.group(2).split("#token=")[0]
         return f"<{url}|{label}>" if weblink.public_url(url) else label
     return _MD_LINK.sub(one, text)
