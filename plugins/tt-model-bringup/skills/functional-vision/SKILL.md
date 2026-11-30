@@ -19,7 +19,8 @@ parallelize, serve or release the model.
 
 ## Functional workflow
 
-1. Reproduce upstream preprocessing and reference inference.
+1. Reproduce upstream preprocessing and reference inference;
+   [run the upstream runtime](references/validation-gates.md#reference-runtime).
 2. Instantiate every contract-supported PyTorch configuration.
 3. Capture each instantiated model's printed Torch structure.
 4. Capture deterministic module-level PyTorch goldens.

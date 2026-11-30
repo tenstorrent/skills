@@ -7,7 +7,8 @@ Use MODEL_CONTRACT. Read only authorized upstream references and current-run fil
 Scope every Git command and file inventory to MODEL_DIR or an authorized upstream path. Never run repository-wide `git status`, `git diff`, `rg`, `find` or equivalent discovery.
 
 Completion requirements:
-- Capture deterministic PyTorch intermediate goldens.
+- Capture deterministic PyTorch intermediate goldens from the upstream runtime, or from a
+  transcription that passed $functional-vision's reference-runtime gate.
 - Inventory required TTNN operations and unsupported operators.
 - Implement the contract's major modules under MODEL_DIR.
 - Add parity tests for every declared configuration's shapes.

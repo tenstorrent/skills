@@ -35,6 +35,8 @@ directory name or from an existing TTNN implementation.
 8. Select the task family from the contract reference.
 9. Record preprocessing and postprocessing boundaries.
 10. Record custom operators and dynamic-shape risks.
+    Run one upstream forward per configuration; if its runtime is blocked, follow
+    [the reference-runtime gate](../functional-vision/references/validation-gates.md#reference-runtime).
 11. Record every external asset and its license policy.
 12. Mark unknown commercial or redistribution terms explicitly.
 13. Write `MODEL_DIR/doc/model_contract.json` using schema two.
