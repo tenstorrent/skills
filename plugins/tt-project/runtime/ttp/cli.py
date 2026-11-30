@@ -2117,6 +2117,9 @@ def status_text(p: Project, verbose: bool = False) -> str:
         lines.append(h["local_only"])
     if h.get("uncommitted"):
         lines.append(h["uncommitted"])
+    from . import linkpost
+    if lp := linkpost.line(p, now):
+        lines.append(lp)
     from . import upstream
     cfg = p.config()
     ups = "; ".join(x for x in (upstream.status_line(db, cfg), verbose and upstream.fixes_line(p.name, cfg, now),
@@ -3345,6 +3348,19 @@ def cmd_urgent_reply(a) -> None:
     print(f"posted ({', '.join(f'#{i}' for i in ids)})")
 
 
+def _links_checked(text: str, what: str) -> str:
+    """A run's text for the user with every reference linked; one that cannot be exits non-zero, nothing sent."""
+    from . import links
+    base = os.environ.get("TTP_PROJECT")
+    me = Project(base) if base else None
+    if not me or not me.exists():
+        return text
+    try:
+        return links.link_checked(me, text, what)
+    except ValueError as e:
+        die(str(e))
+
+
 def cmd_notify(a) -> None:
     """`ttp notify`: a worker's message for the user. The run cannot reach the daemon's database, so
     it is appended to the run's notify file, and the daemon posts it as an alert when the run ends
@@ -3372,6 +3388,8 @@ def cmd_notify(a) -> None:
     if why:
         record("ttp notify", why)
         die(why)
+    if a.severity != "high":   # reaches the user: every reference linked, or refused as the coordinator's is
+        text = _links_checked(text, "ttp notify")
     step = {}
     if getattr(a, "step", None):
         # A step only the user can take: one standing item per task and step (userstep.py).

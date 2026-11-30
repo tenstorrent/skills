@@ -1946,6 +1946,8 @@ class Project:
     def db(self) -> DB:
         if self._db is None:
             self._db = DB(self.state / "project.db")
+            from . import linkpost
+            self._db.linker = linkpost.Hook(self)   # links the references of a message to the user
             try:   # the tag a message to the user drops (aitag.for_user); the default one goes anyway
                 cfg = json.loads(self.config_path.read_text())
                 self._db.ai_tag = str(((cfg.get("delivery") or {}).get("ai_tag")) or "")
