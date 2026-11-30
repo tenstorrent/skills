@@ -238,7 +238,7 @@ def _write(name: str, doc: dict) -> None:
     project.write_json(_path(name), doc, 0o600)
 
 
-def _one_line(text: Any, chars: int = TEXT_CHARS) -> str:
+def _squashed(text: Any, chars: int = TEXT_CHARS) -> str:
     return " ".join(str(text or "").split())[:chars]
 
 
@@ -267,7 +267,7 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
         raise ValueError(f"--since must lie within the last {SINCE_MAX_S / 86400:g} days, not in the future")
     if alias not in machines.load():
         raise ValueError(f"no machine {alias!r} in `ttp machines list`")
-    what, undo, probe = _one_line(what), _one_line(undo, 1000), _one_line(until_probe, ends.PROBE_CHARS)
+    what, undo, probe = _squashed(what), _squashed(undo, 1000), _squashed(until_probe, ends.PROBE_CHARS)
     if not what or not undo:
         raise ValueError("say what changed and give the --undo command")
     if probe and until_task:
@@ -288,7 +288,7 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
               **({"test": True} if test else {}), **({"since": float(since)} if since is not None else {}),
               **({"auto_undo": True} if auto_undo else {}), **(extra or {})}
     if expects:
-        fields["expects"] = [_one_line(x, 200) for x in expects if _one_line(x, 200)]
+        fields["expects"] = [_squashed(x, 200) for x in expects if _squashed(x, 200)]
     try:
         return _store_change(fields)
     except OSError as e:
@@ -305,7 +305,7 @@ def check_probe_unmet(p, probe: str, allow_met: bool = False, warn: Callable[[st
     it; a 255 too, since only the daemon tells an unreachable host from a broken probe."""
     warn = warn or (lambda msg: print(msg, file=sys.stderr))
     rc, out = ends.probe_once(p, probe, ADD_PROBE_TIMEOUT_S)
-    tail = f": {_one_line(out, 200)}" if out.strip() else ""
+    tail = f": {_squashed(out, 200)}" if out.strip() else ""
     if rc == 0:
         if not allow_met:
             raise ValueError(f"the --until-probe already passes (exit 0 now), so the entry would be overdue at "
@@ -381,7 +381,7 @@ def add_power_cycle(alias: str, at: Any, by: str, why: str = "", task: int | Non
     `extra`: more fields (`ttp drain --reboot` adds the boot it was made on and its reason)."""
     now = time.time() if now is None else now
     when = ends.parse_expires(at, now, what="--power-cycle-at", where=where)
-    what = f"power-cycle intent, at {ends.shown(when, where)}" + (f": {_one_line(why)}" if _one_line(why) else "")
+    what = f"power-cycle intent, at {ends.shown(when, where)}" + (f": {_squashed(why)}" if _squashed(why) else "")
     return add_change(alias, what, "none: a planned power cycle; the entry closes itself after it", by,
                       expires=when + POWER_CYCLE_AFTER_S, task=task, now=now, expects=["down"],
                       extra={**(extra or {}), "kind": POWER_CYCLE, "at": when}, queue=queue, where=where)
@@ -539,7 +539,7 @@ def apply_requests(state: Path, log: Callable[[str], None] = print) -> list[dict
                 log(f"machine change #{c['id']} test flag set to {bool(f.get('test'))} from queued request {rid}")
             elif req.get("op") == "close":
                 try:
-                    c = _close(int(f["id"]), f.get("why") or "", f.get("by") or "", float(f.get("at") or time.time()))
+                    c = _close_entry(int(f["id"]), f.get("why") or "", f.get("by") or "", float(f.get("at") or time.time()))
                     log(f"machine change #{c['id']} closed from queued request {rid}")
                 except ValueError:
                     c = {"id": f.get("id")}   # closed already: by an earlier run of this request, or by someone else
@@ -616,7 +616,7 @@ def close_change(cid: int, why: str = "", by: str = "", now: float | None = None
     """Close open entry #cid. `queue`: as add_change's (the request is returned, with `queued`)."""
     now = time.time() if now is None else now
     try:
-        return _close(cid, why, by, now)
+        return _close_entry(cid, why, by, now)
     except OSError as e:
         if queue is None or e.errno not in UNWRITABLE:
             raise
@@ -625,12 +625,12 @@ def close_change(cid: int, why: str = "", by: str = "", now: float | None = None
         return _queue(queue, "close", {"id": cid, "why": why, "by": by, "at": now})
 
 
-def _close(cid: int, why: str, by: str, now: float) -> dict:
+def _close_entry(cid: int, why: str, by: str, now: float) -> dict:
     with _locked():
         doc = _read(LEDGER, {"next": 1, "changes": []})
         for c in doc.get("changes", []):
             if c.get("id") == cid and not c.get("closed"):
-                c.update(closed=now, closed_why=_one_line(why) or "closed", closed_by=by)
+                c.update(closed=now, closed_why=_squashed(why) or "closed", closed_by=by)
                 _write(LEDGER, doc)
                 return c
     raise ValueError(f"no open machine change #{cid}")
@@ -719,13 +719,13 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
         raise ValueError("--expires-only goes with --expires alone")
     new: dict[str, Any] = {}
     if what is not None:
-        new["what"] = _one_line(what)
+        new["what"] = _squashed(what)
     if undo is not None:
-        new["undo"] = _one_line(undo, 1000)
+        new["undo"] = _squashed(undo, 1000)
     if not all(new.values()):
         raise ValueError("the text and the --undo command cannot be empty")
     if until_probe is not None:
-        probe = _one_line(until_probe, ends.PROBE_CHARS)
+        probe = _squashed(until_probe, ends.PROBE_CHARS)
         if not probe:
             raise ValueError("the --until-probe command cannot be empty")
         ends.check_sh(probe, "--until-probe")
@@ -855,7 +855,7 @@ def expects_now(c: dict, now: float | None = None) -> list[str]:
     return [str(x) for x in c.get("expects") or []]
 
 
-def _clip(text: Any, n: int) -> str:
+def _ellipsize(text: Any, n: int) -> str:
     s = " ".join(str(text or "").split())
     return s if len(s) <= n else s[:max(n - 1, 0)].rstrip(" ,;:") + "…"
 
@@ -919,7 +919,7 @@ def _due(c: dict, now: float) -> str:
     return "expired" if float(c.get("expires") or 0) <= now else ""
 
 
-def _span(c: dict) -> float:
+def _original_span(c: dict) -> float:
     """Entry `c`'s original span: creation, or its last time edit, to its first end (kept in c["renew_span"]
     once renewed, so trimmed renewal records never change it)."""
     if c.get("renew_span"):
@@ -934,13 +934,13 @@ def renew_span(c: dict) -> float:
     """One auto-renewal of entry `c` (Probes._renew): its original span, never more, and at most
     routinedefault.RENEW_MAX_S."""
     from . import routinedefault as rd
-    return min(_span(c), float(rd.RENEW_MAX_S))
+    return min(_original_span(c), float(rd.RENEW_MAX_S))
 
 
 def renew_lead(c: dict) -> float:
     """How close to its expiry entry `c` may be renewed: a tenth of its original span, RENEW_LEAD_MIN_S to
     RENEW_LEAD_MAX_S, and never more than one renewal (a short one is not renewed every tick)."""
-    return min(max(_span(c) / 10, RENEW_LEAD_MIN_S), RENEW_LEAD_MAX_S, renew_span(c))
+    return min(max(_original_span(c) / 10, RENEW_LEAD_MIN_S), RENEW_LEAD_MAX_S, renew_span(c))
 
 
 def auto_close_rule(c: dict, now: float) -> str:
@@ -1036,7 +1036,7 @@ def change_line(c: dict, now: float | None = None, where=None, clip: int | None 
     reason is cut first, then a long undo, probe or overdue cause, so the id, alias, author, the start of
     the reason, the undo and the end always show."""
     late = overdue(c, now, where)
-    part = (lambda t: _clip(t, CLIP_PART_CHARS)) if clip else str
+    part = (lambda t: _ellipsize(t, CLIP_PART_CHARS)) if clip else str
     end = f"until-probe `{part(c['probe'])}`, at the latest {ends.shown(c['expires'], where)}" if c.get("probe") \
         else f"until task #{c['until_task']} ends, at the latest {ends.shown(c['expires'], where)}" \
         if c.get("until_task") else f"ends {ends.shown(c['expires'], where)}"
@@ -1050,7 +1050,7 @@ def change_line(c: dict, now: float | None = None, where=None, clip: int | None 
     end += f"; backdated to {ends.shown(c['since'], where)}" if isinstance(c.get("since"), (int, float)) else ""
     head, tail = f"#{c['id']} {c['alias']}: ", (f" (by {by}; undo: `{part(c['undo'])}`; {end})"
                                                 + (f" OVERDUE: {part(late)}" if late else ""))
-    what = _clip(c["what"], max(clip - len(head) - len(tail), CLIP_WHAT_MIN)) if clip else c["what"]
+    what = _ellipsize(c["what"], max(clip - len(head) - len(tail), CLIP_WHAT_MIN)) if clip else c["what"]
     return head + what + tail
 
 
@@ -1075,14 +1075,14 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
                 return True
         else:
             c = conds.setdefault(key, {"alias": alias, "condition": condition, "first": now, "seen_by": []})
-            c.update(last=now, text=_one_line(text) or c.get("text", ""),
+            c.update(last=now, text=_squashed(text) or c.get("text", ""),
                      grace_s=float(grace_s if grace_s is not None else c.get("grace_s", GRACE_S)))
             if by not in c["seen_by"]:
                 c["seen_by"].append(by)
             if known is not None:
                 kb = c.setdefault("known_by", {})
-                if _one_line(known):
-                    kb[by] = _one_line(known)
+                if _squashed(known):
+                    kb[by] = _squashed(known)
                 else:
                     kb.pop(by, None)
             if escalate is not None:
@@ -1113,14 +1113,14 @@ def set_outage(alias: str, why: str, by: str, expires: Any, owner: str = "", now
     now = time.time() if now is None else now
     if alias not in machines.load():
         raise ValueError(f"no machine {alias!r} in `ttp machines list`")
-    why = _one_line(why)
+    why = _squashed(why)
     if not why:
         raise ValueError("say why the machine is out")
     if not expires:
         raise ValueError("give an end: --expires <delay or time>")
     parts = outage_covers(covers)
-    by = _one_line(by, 120) or "user"
-    rec = {"why": why, "owner": _one_line(owner, 120), "by": by, "since": now,
+    by = _squashed(by, 120) or "user"
+    rec = {"why": why, "owner": _squashed(owner, 120), "by": by, "since": now,
            "until": ends.parse_expires(expires, now, where=where)}
     if parts:
         rec["covers"] = parts
@@ -1469,7 +1469,7 @@ def chain(alias: str, first: str | None = None) -> list[str]:
     return out
 
 
-def _ask(able: Callable[[str], tuple[bool, str]], who: str) -> tuple[bool, str]:
+def _ask_able(able: Callable[[str], tuple[bool, str]], who: str) -> tuple[bool, str]:
     """able(who); any answer that is not an (ok, why) pair counts as cannot act, as can_act answers for a
     name it does not know."""
     got = able(who)
@@ -1478,8 +1478,8 @@ def _ask(able: Callable[[str], tuple[bool, str]], who: str) -> tuple[bool, str]:
     return False, "not a project of this user"
 
 
-def _step(page: dict, targets: list[str], now: float, able: Callable[[str], tuple[bool, str]],
-          to_user: Callable[[], bool] | None = None) -> str | None:
+def _page_step(page: dict, targets: list[str], now: float, able: Callable[[str], tuple[bool, str]],
+               to_user: Callable[[], bool] | None = None) -> str | None:
     """Advance one item's page state; returns the target to page now, or None. `to_user` (an expired change's
     gate): False keeps the item at its last project instead of passing it to the user, judged again each round."""
     if "stage" not in page:
@@ -1490,7 +1490,7 @@ def _step(page: dict, targets: list[str], now: float, able: Callable[[str], tupl
     stage = int(page["stage"])
     if stage >= len(targets):
         return None   # the user has it
-    ok, why = _ask(able, targets[stage])
+    ok, why = _ask_able(able, targets[stage])
     if ok:
         page.pop("unable_since", None)
         page.pop("why", None)
@@ -1506,7 +1506,7 @@ def _step(page: dict, targets: list[str], now: float, able: Callable[[str], tupl
     return None
 
 
-def _pending(page: dict, target: str, kind: str, key: str, alias: str, episode: float, text: str) -> None:
+def _set_pending_page(page: dict, target: str, kind: str, key: str, alias: str, episode: float, text: str) -> None:
     """Record the page due for this step; it replaces one an earlier step left undelivered."""
     page["pending"] = {"target": target, "kind": kind, "key": key, "alias": alias, "stage": int(page["stage"]),
                        "id": f"{key}@{int(episode)}#{int(page['stage'])}", "text": text}
@@ -1532,7 +1532,7 @@ def _task_host(c: dict, targets: list[str], able: Callable[[str], tuple[bool, st
     rest = [t for t in targets[1:] if t != owner]
     seen = [s for s in c.get("seen_by") or [] if s != owner and s not in rest]
     for who in rest + seen:
-        if _ask(able, who)[0]:
+        if _ask_able(able, who)[0]:
             return who
     return (rest + seen + [owner])[0]
 
@@ -1547,7 +1547,7 @@ def _task_step(c: dict, key: str, targets: list[str], page: dict, now: float,
     pending is never replaced."""
     task, owner = c.get("task"), targets[0]
     if task is None:
-        ok, why = _ask(able, owner)
+        ok, why = _ask_able(able, owner)
         if ok:
             if now - float(c["first"]) < b["owner_s"] or any(
                     a.get("alias") == c["alias"] and float(a.get("added") or 0) >= float(c["first"]) for a in acts):
@@ -1577,7 +1577,7 @@ def _task_step(c: dict, key: str, targets: list[str], page: dict, now: float,
     late = f"Outage task {task['label']} in {task['project']} for machine {c['alias']} {c['condition']} " \
            f"(since {ends.shown(c['first'])}) is open past its due time {ends.shown(due)}"
     if stage == 0:
-        target = next((w for w in [task["project"]] + list(c.get("seen_by") or []) if _ask(able, w)[0]), None)
+        target = next((w for w in [task["project"]] + list(c.get("seen_by") or []) if _ask_able(able, w)[0]), None)
         if target:
             task["stage"] = 1
             task["pending"] = {"target": target, "kind": outagetask.OVERDUE_KIND, "key": f"machine:{key}",
@@ -1632,6 +1632,201 @@ def may_claim(pend: dict, makers: list[str], claimer: str, here: set[str] | None
     return None
 
 
+class _Pager:
+    """One routing pass: the pages due now, those `claimer` may deliver collected in `out`."""
+
+    def __init__(self, now: float, able, claimer: str, healthy, quiet, budgets: dict, task_status, log, lists):
+        self.now, self.able, self.claimer = now, able, claimer
+        self.healthy, self.quiet, self.budgets, self.task_status = healthy, quiet, budgets, task_status
+        self.log, self.lists = log, lists
+        self.here = _local_projects()
+        self.out: list[dict] = []
+
+    def claim(self, page: dict, makers: list[str]) -> None:
+        pend = page.get("pending")
+        if not pend or self.now - float(pend.get("claimed") or 0) < CLAIM_S:
+            return
+        ok = may_claim(pend, makers, self.claimer, self.here, self.lists)
+        if ok is None:   # a user page no project on this host may deliver: kept, logged once, in `ttp status`
+            if not pend.get("orphan"):
+                pend["orphan"] = self.now
+                self.log(f"page {pend.get('id')} for the user on {pend.get('alias')}: "
+                         f"{', '.join(makers) or 'no maker or recovery owner'} not registered on this host, so only a "
+                         "project whose charter lists the machine may deliver it; kept until one does, in `ttp status`")
+            return
+        if ok:
+            pend.pop("orphan", None)
+            pend.update(claimed=self.now, claimed_by=self.claimer)
+            self.out.append({k: v for k, v in pend.items() if k not in ("claimed", "claimed_by", "orphan")})
+
+    def settle_task(self, c: dict, targets: list[str]) -> None:
+        # A held or quiet condition escalates no further; a queued task still reaches its project.
+        task = c.get("task") or {}
+        if (task.get("pending") or {}).get("kind") == outagetask.OVERDUE_KIND:
+            task.pop("pending")
+        self.claim(task, targets)
+
+    def conditions(self, doc: dict, acts: list[dict]) -> None:
+        conds = doc.setdefault("conditions", {})
+        for key, c in list(conds.items()):
+            if self.now - float(c.get("last") or 0) >= CONDITION_GONE_S:
+                del conds[key]
+                continue
+            targets = chain(c["alias"])
+            if targets and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
+                self.condition(key, c, targets, doc, acts)
+
+    def held_note(self, key: str, c: dict, page: dict, who: str, checks: list[str]) -> None:
+        nid = f"machine:{key}@{int(float(c['first']))}#held"
+        why = ("likely the reporting project's own route problem" if c["condition"] == "down"
+               else "the reporting project's reading likely differs or is stale")
+        if page.get("noted") != nid and not page.get("pending"):
+            page["noted"] = nid
+            page["pending"] = {
+                "target": who, "kind": "machine_condition_held", "key": f"machine:{key}",
+                "alias": c["alias"], "stage": int(page.get("stage") or 0), "id": nid, "severity": "low",
+                "text": f"Machine {c['alias']} reported {c['condition']} since {ends.shown(c['first'])} by "
+                        f"{', '.join(c['seen_by'])}, but your own heal check {', '.join(checks)} sees it "
+                        f"healthy: {why}. No recovery page "
+                        f"was sent; nothing to do unless you see otherwise."}
+
+    def condition(self, key: str, c: dict, targets: list[str], doc: dict, acts: list[dict]) -> None:
+        now, page = self.now, c.setdefault("page", {})
+        held = _vouched(c, targets, now, self.healthy)
+        if held:
+            # The owner's own check sees the machine healthy: no recovery page, one low note per episode.
+            who, checks = held
+            page["held"] = {"by": who, "checks": checks, "at": now}
+            if (page.get("pending") or {}).get("kind") == "machine_condition":
+                return   # a recovery page recorded before the hold stays unclaimed until it lifts
+            self.held_note(key, c, page, who, checks)
+            self.claim(page, targets)
+            self.settle_task(c, targets)
+            return
+        page.pop("held", None)
+        why, silent = self.quiet(c, now, doc)
+        if why and (silent or "stage" in page):
+            # Known, or nobody needs it: no further page, one daily-review record, the user's alert clears.
+            page["quiet"] = why
+            pend = page.get("pending")
+            if pend and pend.get("kind") == "machine_condition" and (silent or int(pend.get("stage") or 0) > 0):
+                page.pop("pending")
+            doc.setdefault("quiet", {})[c["alias"]] = {
+                "condition": c["condition"], "first": c["first"], "why": why, "at": now,
+                "seen_by": list(c.get("seen_by") or [])}
+            self.claim(page, targets)
+            self.settle_task(c, targets)
+            return
+        if page.pop("quiet", None) is not None and "stage" in page:
+            page.update(at=now)   # the steps resume from now, not from the page before the quiet spell
+            page.pop("unable_since", None)
+        target = _page_step(page, targets, now, self.able)
+        coordinators = [w for w in c.get("seen_by") or [] if (c.get("escalate_by") or {}).get(w) == "coordinator"]
+        if target == USER and coordinators:
+            target = coordinators[0]   # its heal check escalates to its coordinator, not the user
+        if target:
+            # The text is fixed for this step (its duration too): a resend after a crash is the same note.
+            _set_pending_page(page, target, "machine_condition", f"machine:{key}", c["alias"], float(c["first"]),
+                              condition_text(c, page, targets, target, now))
+        self.claim(page, targets)
+        if why:
+            self.settle_task(c, targets)   # quiet (paused, a known fault, no work needs it): its owner hears once, no task
+            return
+        _task_step(c, key, targets, page, now, self.able, self.budgets, acts, self.task_status)
+        self.claim(c.get("task") or {}, targets)
+
+    def changes(self, ledger: dict, doc: dict) -> tuple[bool, list[str]]:
+        """Page each overdue change; (whether the ledger changed, the lines of the ones auto-closed)."""
+        now = self.now
+        changed, shut, hushed = False, [], {}
+        for c in ledger.get("changes", []):
+            late = overdue(c, now)
+            if not late:
+                continue
+            rule = auto_close_rule(c, now)
+            if rule:   # nothing to undo: closed here, under the lock, so once across daemons and restarts
+                (c.get("page") or {}).pop("pending", None)
+                c.update(closed=now, closed_why=f"auto-closed: {rule}", closed_by=f"{AUTO_CLOSE}: {rule}",
+                         auto_closed={"at": now, "rule": rule, "sweeper": self.claimer})
+                changed = True
+                shut.append(f"machine change #{c['id']} on {c['alias']} auto-closed ({rule}): {c['what']}")
+                continue
+            if auto_undo_waits(c, now) and self.able(str(c.get("by") or ""))[0]:
+                # its project's daemon runs the undo (Probes); paged only once that gave up
+                if (c.get("page") or {}).pop("pending", None) is not None:
+                    changed = True
+                continue
+            self.overdue_change(c, late, doc, hushed)
+            changed = True
+        return changed, shut
+
+    def overdue_change(self, c: dict, late: str, doc: dict, hushed: dict) -> None:
+        now, page = self.now, c.setdefault("page", {})
+        if "stage" not in page and "first" not in page:
+            # its project gone or paused: the machine's recovery owner (then its fallback) has it from the start
+            # (kept when nobody else is in its chain: someone always has it)
+            whom = chain(c["alias"], c.get("by"))
+            page["skip"] = [t for t in whom[:1] if len(whom) > 1 and _ask_able(self.able, t)[1] in GONE_OR_PAUSED]
+        page.setdefault("first", now)
+        makers = [t for t in chain(c["alias"], c.get("by")) if t not in (page.get("skip") or [])]
+        if c["alias"] not in hushed:
+            hushed[c["alias"]] = change_quiet(c["alias"], now, doc)
+        why = hushed[c["alias"]]
+        if why and "stage" in page:
+            # paused, held or out: its own project has its page, nobody past it until that ends
+            page["quiet"] = why
+            if int((page.get("pending") or {}).get("stage") or 0) > 0:
+                page.pop("pending")
+            self.claim(page, makers)
+            return
+        if page.pop("quiet", None) is not None and "stage" in page:
+            page.update(at=now)   # the steps resume from now, not from the page before the pause
+            page.pop("unable_since", None)
+        if makers and "stage" in page and int(page["stage"]) >= len(makers):
+            # paged to the user by an older release: back to its last project, re-paged now
+            page.update(stage=len(makers) - 1, at=now - REPAGE_S)
+            if (page.get("pending") or {}).get("target") == USER:
+                page.pop("pending")
+        # Never to the user while a project is in its chain: its coordinator decides (asking the user
+        # itself only if it cannot); the user hears of it only when no project could ever take it.
+        target = _page_step(page, makers, now, self.able, to_user=lambda: not makers)
+        repeat = int(page.get("repeat") or 0)
+        if target is None and makers and "stage" in page and int(page["stage"]) == len(makers) - 1 \
+                and now - float(page["at"]) >= REPAGE_S:
+            # still open a day on: its last project hears again, at most once a day
+            repeat += 1
+            page.update(at=now, repeat=repeat)
+            target = makers[-1]
+        if target:
+            self.page_overdue(c, page, target, late, repeat)
+        self.claim(page, makers)
+
+    def page_overdue(self, c: dict, page: dict, target: str, late: str, repeat: int) -> None:
+        now = self.now
+        episode = float(c.get("page_from") or c["added"])
+        line = expired_line(c, now, late, c.get("auto_undo_failed") or {})
+        if target == USER:
+            text = (f"An expired machine change has no project to decide it: {line} Renew, close or undo it, "
+                    f"or name a recovery owner (`ttp machines set {c['alias']} --owner <project>`).")
+        else:
+            text = (f"Expired machine change ({late}"
+                    + (f", still open after {repeat} daily reminder{'s' if repeat > 1 else ''}" if repeat else "")
+                    + f"): {line} {CHANGE_CHOICES} Decide it yourself: the user needs to give no word for it; "
+                    f"ask the user (ask_user) only if you cannot decide.")
+        _set_pending_page(page, target, "machine_change_overdue", f"machine-change:{c['id']}", c["alias"], episode, text)
+        suffix = f"/r{repeat}" if repeat else ""
+        page["pending"]["id"] += suffix
+        page["pending"].update(line=line, by=c.get("by"), change=c["id"])
+        # Normal unless a live serving machine's change is past its end unconfirmed; one
+        # fingerprint per change, episode and daily repeat, so each project hears of it once a day (alerts.py).
+        m_entry = machines.load().get(c["alias"]) or {}
+        severity = alerts.change_severity(c, now, alerts.serving_machine(m_entry))
+        if repeat and now - float(page["first"]) >= USER_AFTER_S and change_risk(c, m_entry):
+            severity = "high"   # a risky change its projects left a day: its coordinator hears it high
+        page["pending"].update(
+            severity=severity, fp=alerts.change_fingerprint(f"machine-change:{c['id']}", episode) + suffix)
+
+
 def route(now: float | None = None, able: Callable[[str], tuple[bool, str]] | None = None,
           claimer: str = "", healthy: Callable[[str, str, float, str], list[str]] | None = None,
           quiet: Callable[[dict, float, dict], tuple[str, bool]] | None = None,
@@ -1644,197 +1839,25 @@ def route(now: float | None = None, able: Callable[[str], tuple[bool, str]] | No
     `quiet` (default quiet_reason) stops a condition's escalation, or every page of it. `budgets`
     (outagetask.budgets) times the outage task; `task_status` reads its state (outagetask.task_status).
     An overdue entry with nothing to undo is closed instead of paged (auto_close_rule), logged to `log`."""
-    now = time.time() if now is None else now
-    log = log or (lambda m: None)
-    able = able or can_act
-    quiet = quiet or quiet_reason
-    b = budgets or outagetask.budgets(None)
-    task_status = task_status or outagetask.task_status
     if healthy is None:
         from .responsibilities import healthy_checks as healthy
-    out: list[dict] = []
-    here = _local_projects()
-
-    def claim(page: dict, makers: list[str]) -> None:
-        pend = page.get("pending")
-        if not pend or now - float(pend.get("claimed") or 0) < CLAIM_S:
-            return
-        ok = may_claim(pend, makers, claimer, here, lists)
-        if ok is None:   # a user page no project on this host may deliver: kept, logged once, in `ttp status`
-            if not pend.get("orphan"):
-                pend["orphan"] = now
-                log(f"page {pend.get('id')} for the user on {pend.get('alias')}: "
-                    f"{', '.join(makers) or 'no maker or recovery owner'} not registered on this host, so only a "
-                    "project whose charter lists the machine may deliver it; kept until one does, in `ttp status`")
-            return
-        if ok:
-            pend.pop("orphan", None)
-            pend.update(claimed=now, claimed_by=claimer)
-            out.append({k: v for k, v in pend.items() if k not in ("claimed", "claimed_by", "orphan")})
-
-    def settle_task(c: dict, targets: list[str]) -> None:
-        # A held or quiet condition escalates no further; a queued task still reaches its project.
-        task = c.get("task") or {}
-        if (task.get("pending") or {}).get("kind") == outagetask.OVERDUE_KIND:
-            task.pop("pending")
-        claim(task, targets)
-
+    pager = _Pager(time.time() if now is None else now, able or can_act, claimer, healthy, quiet or quiet_reason,
+                   budgets or outagetask.budgets(None), task_status or outagetask.task_status,
+                   log or (lambda m: None), lists)
     with _locked():
         doc = _read(ROUTES, {"conditions": {}})
-        conds = doc.setdefault("conditions", {})
-        acts = _read(LEDGER, {"next": 1, "changes": []}).get("changes", [])
-        for key, c in list(conds.items()):
-            if now - float(c.get("last") or 0) >= CONDITION_GONE_S:
-                del conds[key]
-                continue
-            targets = chain(c["alias"])
-            if not targets or now - float(c["first"]) < float(c.get("grace_s", GRACE_S)):
-                continue
-            page = c.setdefault("page", {})
-            held = _vouched(c, targets, now, healthy)
-            if held:
-                # The owner's own check sees the machine healthy: no recovery page, one low note per episode.
-                who, checks = held
-                page["held"] = {"by": who, "checks": checks, "at": now}
-                if (page.get("pending") or {}).get("kind") == "machine_condition":
-                    continue   # a recovery page recorded before the hold stays unclaimed until it lifts
-                nid = f"machine:{key}@{int(float(c['first']))}#held"
-                why = ("likely the reporting project's own route problem" if c["condition"] == "down"
-                       else "the reporting project's reading likely differs or is stale")
-                if page.get("noted") != nid and not page.get("pending"):
-                    page["noted"] = nid
-                    page["pending"] = {
-                        "target": who, "kind": "machine_condition_held", "key": f"machine:{key}",
-                        "alias": c["alias"], "stage": int(page.get("stage") or 0), "id": nid, "severity": "low",
-                        "text": f"Machine {c['alias']} reported {c['condition']} since {ends.shown(c['first'])} by "
-                                f"{', '.join(c['seen_by'])}, but your own heal check {', '.join(checks)} sees it "
-                                f"healthy: {why}. No recovery page "
-                                f"was sent; nothing to do unless you see otherwise."}
-                claim(page, targets)
-                settle_task(c, targets)
-                continue
-            page.pop("held", None)
-            why, silent = quiet(c, now, doc)
-            if why and (silent or "stage" in page):
-                # Known, or nobody needs it: no further page, one daily-review record, the user's alert clears.
-                page["quiet"] = why
-                pend = page.get("pending")
-                if pend and pend.get("kind") == "machine_condition" and (silent or int(pend.get("stage") or 0) > 0):
-                    page.pop("pending")
-                doc.setdefault("quiet", {})[c["alias"]] = {
-                    "condition": c["condition"], "first": c["first"], "why": why, "at": now,
-                    "seen_by": list(c.get("seen_by") or [])}
-                claim(page, targets)
-                settle_task(c, targets)
-                continue
-            if page.pop("quiet", None) is not None and "stage" in page:
-                page.update(at=now)   # the steps resume from now, not from the page before the quiet spell
-                page.pop("unable_since", None)
-            target = _step(page, targets, now, able)
-            coordinators = [w for w in c.get("seen_by") or [] if (c.get("escalate_by") or {}).get(w) == "coordinator"]
-            if target == USER and coordinators:
-                target = coordinators[0]   # its heal check escalates to its coordinator, not the user
-            if target:
-                # The text is fixed for this step (its duration too): a resend after a crash is the same note.
-                _pending(page, target, "machine_condition", f"machine:{key}", c["alias"], float(c["first"]),
-                         condition_text(c, page, targets, target, now))
-            claim(page, targets)
-            if why:
-                settle_task(c, targets)   # quiet (paused, a known fault, no work needs it): its owner hears once, no task
-                continue
-            _task_step(c, key, targets, page, now, able, b, acts, task_status)
-            claim(c.get("task") or {}, targets)
+        pager.conditions(doc, _read(LEDGER, {"next": 1, "changes": []}).get("changes", []))
         doc["quiet"] = {a: q for a, q in (doc.get("quiet") or {}).items()
-                        if isinstance(q, dict) and now - float(q.get("at") or 0) < QUIET_KEPT_S}
-        _store_outages(doc, outage_entries(now, doc))
+                        if isinstance(q, dict) and pager.now - float(q.get("at") or 0) < QUIET_KEPT_S}
+        _store_outages(doc, outage_entries(pager.now, doc))
         _write(ROUTES, doc)
         ledger = _read(LEDGER, {"next": 1, "changes": []})
-        changed, shut, hushed = False, [], {}
-        for c in ledger.get("changes", []):
-            late = overdue(c, now)
-            if not late:
-                continue
-            rule = auto_close_rule(c, now)
-            if rule:   # nothing to undo: closed here, under the lock, so once across daemons and restarts
-                (c.get("page") or {}).pop("pending", None)
-                c.update(closed=now, closed_why=f"auto-closed: {rule}", closed_by=f"{AUTO_CLOSE}: {rule}",
-                         auto_closed={"at": now, "rule": rule, "sweeper": claimer})
-                changed = True
-                shut.append(f"machine change #{c['id']} on {c['alias']} auto-closed ({rule}): {c['what']}")
-                continue
-            if auto_undo_waits(c, now) and able(str(c.get("by") or ""))[0]:
-                # its project's daemon runs the undo (Probes); paged only once that gave up
-                if (c.get("page") or {}).pop("pending", None) is not None:
-                    changed = True
-                continue
-            page = c.setdefault("page", {})
-            if "stage" not in page and "first" not in page:
-                # its project gone or paused: the machine's recovery owner (then its fallback) has it from the start
-                # (kept when nobody else is in its chain: someone always has it)
-                whom = chain(c["alias"], c.get("by"))
-                page["skip"] = [t for t in whom[:1] if len(whom) > 1 and _ask(able, t)[1] in GONE_OR_PAUSED]
-            page.setdefault("first", now)
-            makers = [t for t in chain(c["alias"], c.get("by")) if t not in (page.get("skip") or [])]
-            if c["alias"] not in hushed:
-                hushed[c["alias"]] = change_quiet(c["alias"], now, doc)
-            why = hushed[c["alias"]]
-            changed = True
-            if why and "stage" in page:
-                # paused, held or out: its own project has its page, nobody past it until that ends
-                page["quiet"] = why
-                if int((page.get("pending") or {}).get("stage") or 0) > 0:
-                    page.pop("pending")
-                claim(page, makers)
-                continue
-            if page.pop("quiet", None) is not None and "stage" in page:
-                page.update(at=now)   # the steps resume from now, not from the page before the pause
-                page.pop("unable_since", None)
-            if makers and "stage" in page and int(page["stage"]) >= len(makers):
-                # paged to the user by an older release: back to its last project, re-paged now
-                page.update(stage=len(makers) - 1, at=now - REPAGE_S)
-                if (page.get("pending") or {}).get("target") == USER:
-                    page.pop("pending")
-            # Never to the user while a project is in its chain: its coordinator decides (asking the user
-            # itself only if it cannot); the user hears of it only when no project could ever take it.
-            target = _step(page, makers, now, able, to_user=lambda: not makers)
-            repeat = int(page.get("repeat") or 0)
-            if target is None and makers and "stage" in page and int(page["stage"]) == len(makers) - 1 \
-                    and now - float(page["at"]) >= REPAGE_S:
-                # still open a day on: its last project hears again, at most once a day
-                repeat += 1
-                page.update(at=now, repeat=repeat)
-                target = makers[-1]
-            gave_up = c.get("auto_undo_failed") or {}
-            if target:
-                episode = float(c.get("page_from") or c["added"])
-                line = expired_line(c, now, late, gave_up)
-                if target == USER:
-                    text = (f"An expired machine change has no project to decide it: {line} Renew, close or undo it, "
-                            f"or name a recovery owner (`ttp machines set {c['alias']} --owner <project>`).")
-                else:
-                    text = (f"Expired machine change ({late}"
-                            + (f", still open after {repeat} daily reminder{'s' if repeat > 1 else ''}" if repeat else "")
-                            + f"): {line} {CHANGE_CHOICES} Decide it yourself: the user needs to give no word for it; "
-                            f"ask the user (ask_user) only if you cannot decide.")
-                _pending(page, target, "machine_change_overdue", f"machine-change:{c['id']}", c["alias"], episode,
-                         text)
-                suffix = f"/r{repeat}" if repeat else ""
-                page["pending"]["id"] += suffix
-                page["pending"].update(line=line, by=c.get("by"), change=c["id"])
-                # Normal unless a live serving machine's change is past its end unconfirmed; one
-                # fingerprint per change, episode and daily repeat, so each project hears of it once a day (alerts.py).
-                m_entry = machines.load().get(c["alias"]) or {}
-                severity = alerts.change_severity(c, now, alerts.serving_machine(m_entry))
-                if repeat and now - float(page["first"]) >= USER_AFTER_S and change_risk(c, m_entry):
-                    severity = "high"   # a risky change its projects left a day: its coordinator hears it high
-                page["pending"].update(
-                    severity=severity, fp=alerts.change_fingerprint(f"machine-change:{c['id']}", episode) + suffix)
-            claim(page, makers)
+        changed, shut = pager.changes(ledger, doc)
         if changed:
             _write(LEDGER, ledger)
     for line in shut:   # only once written
-        log(line)
-    return out
+        pager.log(line)
+    return pager.out
 
 
 GONE_OR_PAUSED = ("not a project of this user", "it is paused")   # can_act's answers that pass a maker over at once
@@ -1851,7 +1874,7 @@ def expired_line(c: dict, now: float, late: str = "", gave_up: dict | None = Non
             f"{outagemsg.duration(now - float(c.get('since') or c.get('added') or now))} ago"
             + (f", {late}" if late else "") + f": {c['what']}. Undo: `{c['undo']}`."
             + (f" Its auto-undo gave up ({gave_up.get('why')})"
-               + (f"; its output ended: {_clip(str(gave_up['tail'])[-AUTO_UNDO_PAGE_TAIL_CHARS:], AUTO_UNDO_PAGE_TAIL_CHARS)}"
+               + (f"; its output ended: {_ellipsize(str(gave_up['tail'])[-AUTO_UNDO_PAGE_TAIL_CHARS:], AUTO_UNDO_PAGE_TAIL_CHARS)}"
                   if gave_up.get("tail") else "") + "." if gave_up else ""))
 
 
@@ -1892,7 +1915,7 @@ def orphan_lines(now: float | None = None, where=None) -> list[str]:
                 pend = slot.get("pending") if isinstance(slot, dict) else None
                 if pend and pend.get("orphan") and now - float(pend.get("claimed") or 0) >= CLAIM_S:
                     out.append(f"undelivered machine page (no project here may deliver it, since "
-                               f"{ends.shown(float(pend['orphan']), where)}): {_clip(pend.get('text'), TEXT_CHARS)}")
+                               f"{ends.shown(float(pend['orphan']), where)}): {_ellipsize(pend.get('text'), TEXT_CHARS)}")
     return out
 
 
@@ -1968,7 +1991,7 @@ def condition_text(c: dict, page: dict, targets: list[str], target: str, now: fl
                               next_step=step))
 
 
-def _settle(sent: dict, done: bool) -> bool:
+def _settle_page(sent: dict, done: bool) -> bool:
     """Mark the pending page `sent` delivered (done) or free to retry; False when it is no longer pending."""
     with _locked():
         for name, empty in ((ROUTES, {"conditions": {}}), (LEDGER, {"next": 1, "changes": []})):
@@ -1992,12 +2015,12 @@ def _settle(sent: dict, done: bool) -> bool:
 
 def delivered(page: dict) -> bool:
     """Page `page` (from `route`) went out: it is not sent again."""
-    return _settle(page, True)
+    return _settle_page(page, True)
 
 
 def release(page: dict) -> bool:
     """Page `page` (from `route`) could not go out: the next tick retries it."""
-    return _settle(page, False)
+    return _settle_page(page, False)
 
 
 def condition_open(key: str, now: float | None = None) -> bool:
@@ -2177,7 +2200,7 @@ class Probes:
                 if c.get("id") not in due or c.get("closed") or c.get("by") != self.p.name:
                     continue
                 old = float(c["expires"])
-                c["renew_span"] = _span(c)   # kept: each renewal is the original span, never the grown one
+                c["renew_span"] = _original_span(c)   # kept: each renewal is the original span, never the grown one
                 span = renew_span(c)
                 c["expires"] = max(old, now) + span
                 c["renewals"] = int(c.get("renewals") or len(c.get("auto_renewed") or [])) + 1
@@ -2208,7 +2231,7 @@ class Probes:
             del self._undos[cid]
             if rc is None:
                 _kill_group(proc)
-            self._settle_undo(cid, claim, "timeout" if rc is None else rc, _tail(out), now)
+            self._settle_undo(cid, claim, "timeout" if rc is None else rc, _undo_output_tail(out), now)
         for c in changes():
             claim = c.get("auto_undo_claim")
             if c.get("by") == self.p.name and isinstance(claim, dict) and c.get("id") not in self._undos:
@@ -2326,7 +2349,7 @@ class Probes:
             del self._undos[cid]
             _kill_group(proc)
             with contextlib.suppress(Exception):
-                self._settle_undo(cid, claim, "interrupted", _tail(out), time.time())
+                self._settle_undo(cid, claim, "interrupted", _undo_output_tail(out), time.time())
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -2341,7 +2364,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
 
 
-def _tail(out: Any) -> str:
+def _undo_output_tail(out: Any) -> str:
     """The last AUTO_UNDO_TAIL_CHARS of a run's output file, which is then closed."""
     try:
         out.seek(0, os.SEEK_END)
@@ -2376,7 +2399,7 @@ GLUE_RE = re.compile(r"^\s*(?:(?:and|or|nor|the|a)\b\s*)*$", re.I)
 CLAUSE_RE = re.compile(r"[.;!?](?=\s|$)|\n|\(|\)")
 
 
-def _refused(clause: str, start: int, end: int, alias_re) -> bool:
+def _alias_refused(clause: str, start: int, end: int, alias_re) -> bool:
     """Whether the alias at clause[start:end] is the one a negation in the clause refuses."""
     after = alias_re.sub(" ", clause[end:])
     if PROHIBITED_RE.match(re.sub(r"^(?:\s*(?:,|\band\b|\bor\b)\s*)+", "", after)):
@@ -2457,7 +2480,7 @@ def charter_machines(charter: str, known) -> list[str]:
     pat = {a: re.compile(rf"(?<![\w.-]){re.escape(a)}(?![\w-]|\.\w)") for a in known}
     any_alias = re.compile("|".join(f"(?:{r.pattern})" for r in pat.values()) or r"(?!)")
     gone = charter_retired(text, known)
-    return sorted(a for a in known if a not in gone and any(not _refused(c, m.start(), m.end(), any_alias)
+    return sorted(a for a in known if a not in gone and any(not _alias_refused(c, m.start(), m.end(), any_alias)
                                                             for c in clauses for m in pat[a].finditer(c)))
 
 
