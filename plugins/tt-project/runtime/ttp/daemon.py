@@ -5477,6 +5477,8 @@ class Daemon:
                     self._reap_errors.pop(r["id"], None)
                     return
                 db.x("UPDATE runs SET status='failed', ended=? WHERE id=?", (now, r["id"]))
+                if r["provider"] == route.TO:
+                    modelquota.finish(self.p.name, r["id"])
                 if answered := (r.get("role") == "coordinator" and self._coord_answered(r)):
                     # It ended with its answer: a reap fault, not a loop, so never runaway waste (budget.wasted).
                     try:

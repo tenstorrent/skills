@@ -539,6 +539,11 @@ def test_model_quota_a_glm_start_registers_as_in_flight_and_its_end_takes_it_off
     d.finish_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)),
                  {"rc": 1, "started": time.time() - 30, "ended": time.time()})
     assert modelquota.inflight(_RT_MODEL) == 0
+    rid = p.db.x("INSERT INTO runs(task,role,provider,model,started,status,note) VALUES(?,?,?,?,?,?,?)",
+                 (tid, "worker", "chat", _RT_MODEL, time.time() - 30, "running", "{}"))
+    modelquota.begin(p.db, p.name, rid, _RT_MODEL, "work", "light")
+    d._abandon_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)))   # a run whose end cannot be processed
+    assert modelquota.inflight(_RT_MODEL) == 0
 
 
 def test_model_quota_admission_and_the_cut_hold_apply_with_the_alternate_flag_off(env, monkeypatch):
@@ -579,6 +584,21 @@ def test_model_quota_a_limit_end_holds_new_starts_to_its_reset_for_every_project
     # An answer with tokens left ends the streak.
     _mq_reading(_RT_MODEL, 5_000_000, second + 1)
     assert modelquota._state()[_RT_MODEL]["streak"] == 0
+
+
+def test_model_quota_the_backoff_doubles_when_the_bridge_marks_the_same_cut_first(env, monkeypatch):
+    from ttp import modelquota
+    now = time.time()
+    got = {"reset": now + 20, "used": 25, "limit": 25}
+    modelquota.mark(_RT_MODEL, got, now)   # the bridge's mark at the 429, the run's end then marks it as a cut
+    modelquota.mark(_RT_MODEL, got, now + 1, cut=True)
+    first = modelquota.until(_RT_MODEL, now + 1)
+    assert first >= now + 1 + modelquota.BACKOFF_S
+    later = first + 1
+    got = {"reset": later + 20, "used": 25, "limit": 25}
+    modelquota.mark(_RT_MODEL, got, later)
+    modelquota.mark(_RT_MODEL, got, later + 1, cut=True)
+    assert modelquota.until(_RT_MODEL, later + 1) - (later + 1) >= 2 * modelquota.BACKOFF_S
 
 
 def test_model_quota_a_run_cut_by_the_quota_marks_the_bucket_when_the_bridge_missed_it(env, monkeypatch):

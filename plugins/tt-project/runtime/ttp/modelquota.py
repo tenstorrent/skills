@@ -103,7 +103,8 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
         else:
             empty.append([now, end])
         st[model] = {**m, "until": end, "at": now, "empty": empty,
-                     **({"streak": streak + (now >= prev)} if cut else {}),   # a start the hold let through, cut again
+                     # a start the cut hold let through, cut again (the bridge's own mark may already stand ahead of it)
+                     **({"streak": streak + (now >= float(m.get("cut_end") or 0)), "cut_end": end} if cut else {}),
                      **{k: int(got[k]) for k in ("used", "limit") if isinstance(got.get(k), (int, float))}}
         glmquota._write(path, st)
 
