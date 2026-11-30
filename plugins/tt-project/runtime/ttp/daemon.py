@@ -8954,9 +8954,8 @@ class Daemon:
         elif reboot_lost or topped:
             upd["not_before"] = None
         elif new == "queued" and status == "limit" and usage.extra.get("minute_cut_until"):
-            if not (self._quota_on() and modelquota.eligible(task, None) and modelquota.room(
-                    self.p.db, self.cfg, self.p.state, r["model"] or "", time.time(), project=self.p.name,
-                    tier=task.get("tier"), kind=str(task.get("kind") or ""))):   # an alternate with room takes it now
+            alt = self._quota_alt(task, r["model"] or "", None, time.time(), task.get("tier"))
+            if not (alt and alt.get("to")):   # an alternate with room takes it now
                 upd["not_before"] = float(usage.extra["minute_cut_until"]) + 3 + task["id"] % 5   # past the minute, jittered
         elif new == "queued" and status not in FREE_ENDS:
             upd["not_before"] = time.time() + 120 * attempts
@@ -14624,8 +14623,8 @@ class Daemon:
         alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
         if alt and alt.get("to"):   # its model's quota bucket is empty: a listed alternate with room (modelquota.py)
             model = alt["to"]
-        elif alt and alt.get("minute") and not (modelquota.eligible(task, cls) and not self._priority_task(task)):
-            alt = None   # a run no alternate may take, or an urgent one, rides out a minute cap on GLM as before
+        elif alt and alt.get("minute"):
+            alt = None   # a minute cap alone with no alternate room: no start goes to core for it, the run rides it out on GLM
         elif alt:
             why = "quota"
         if not why and name == route.TO and self._quota_on() and not modelquota.flash_ok(model):
