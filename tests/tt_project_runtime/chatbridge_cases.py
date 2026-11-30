@@ -4940,6 +4940,41 @@ def test_minute_quota_waits_stop_the_run_past_their_bound(monkeypatch, tmp_path,
     assert st["quota_until"] and st["quota"]["window_s"] == 60
 
 
+def test_a_calls_pace_and_quota_waits_stay_under_the_agent_clients_timeout(monkeypatch, tmp_path):
+    from ttp import glmquota, project
+    from ttp.chatbridge import QUOTA_JITTER_S, QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, UPSTREAM_TIMEOUT_S, short_quota_wait
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    now = 1_800_000_030.0
+    glmquota.pace_full("example/model", {"limit": 25, "window_s": 60}, now)
+    waits = [glmquota.pace("example/model", now, target=1) for _ in range(40)]
+    # Past PACE_AHEAD minutes out a call is sent unpaced (and the minute 429 is then waited out), so no
+    # single pace wait passes PACE_AHEAD minutes; with all of a run's quota waits, a call's held time
+    # stays well under the client's call timeout.
+    assert max(waits) <= glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S and waits.count(0.0) > 1, waits
+    assert max(waits) + QUOTA_WAIT_MAX_S < UPSTREAM_TIMEOUT_S * 0.75
+    assert QUOTA_SHORT_S + QUOTA_JITTER_S[1] <= QUOTA_WAIT_MAX_S
+    for ahead in (60, 89, 91, 5000):
+        detail = json.dumps(_minute_body(now + ahead))
+        left = short_quota_wait(detail, glmquota.parse(detail), now)
+        assert left is not None and left <= QUOTA_SHORT_S or ahead > QUOTA_SHORT_S and left is None, (ahead, left)
+
+
+def test_a_zero_pace_target_never_takes_the_lock_and_quota_off_never_marks_a_minute_full(
+        monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, project
+    from ttp.chatbridge import Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    real = glmquota._locked
+    monkeypatch.setattr(glmquota, "_locked", lambda key: pytest.fail("pace took the lock"))
+    assert glmquota.pace("example/model", 1_800_000_030.0, target=0) == 0
+    monkeypatch.setattr(glmquota, "_locked", real)
+    up = mock_chat((429, _minute_body(time.time() + 30)), _OK)
+    with Bridge(up.url, _CB_KEY, "example/model") as b:   # no quota setting: quota off
+        b._sleep = lambda s: None
+        assert _post(b, _HI)[0] == 200
+    assert glmquota._read(glmquota._file(glmquota.PACE_KEY)) == {}
+
+
 def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open(monkeypatch, tmp_path):
     from collections import Counter
     from ttp import glmquota, project

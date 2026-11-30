@@ -387,7 +387,7 @@ def parse(detail: str, headers=None) -> dict:
 
 
 PACE_KEY = "_requests"   # per-model request counts per minute, shared by every run on this host
-PACE_LIMIT, PACE_AHEAD, PACE_KEEP_S = 25, 5, 86400
+PACE_LIMIT, PACE_AHEAD, PACE_KEEP_S = 25, 2, 86400   # a booked wait is at most PACE_AHEAD minutes: the agent client times a call out at 600 s
 PACE_JITTER_S = 2.0   # a call booked in a later minute goes out up to this long past its start, not all at once
 
 
@@ -415,14 +415,14 @@ def pace(model, now: float | None = None, target=None) -> float:
     a later minute's wait ends up to PACE_JITTER_S past its start.
     Only a model a minute 429 named in the last PACE_KEEP_S is paced; any error is 0 (never blocks a call)."""
     try:
+        per = DEFAULTS["pace_per_minute"] if target is None else int(target)
+        if per <= 0:
+            return 0.0
         now = time.time() if now is None else now
         with _locked(PACE_KEY) as path:
             st = _read(path)
             m = st.get(str(model))
             if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
-                return 0.0
-            per = DEFAULTS["pace_per_minute"] if target is None else int(target)
-            if per <= 0:
                 return 0.0
             cap, start = min(int(m["limit"]), per), now - now % 60
             mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
