@@ -424,20 +424,20 @@ def probe_record(p: Project, tree: str, cmd: str, eid: str, ok: bool, tail: str,
 def select_env(pattern: str, env: dict, ids: list[str] | None = None) -> dict:
     """The variables that load the select plugin to run only the tests whose name matches `pattern`
     and, given `ids`, whose full node id is one of them. Its folder also goes in as pytest's pythonpath
-    option (select_path), so a check script that sets its own PYTHONPATH still loads it."""
+    option (select_opts), so a check script that sets its own PYTHONPATH still loads it."""
     pp = os.pathsep.join(filter(None, (str(PLUGIN_DIR), env.get("PYTHONPATH", ""))))
-    opts = " ".join(filter(None, (select_path(shlex.quote(str(PLUGIN_DIR))), env.get("PYTEST_ADDOPTS", ""),
-                                  f"-p {SELECT_PLUGIN}")))
-    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": opts, "TTP_PYTEST_SELECT": pattern}
+    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": select_opts(shlex.quote(str(PLUGIN_DIR)), env.get("PYTEST_ADDOPTS", "")), "TTP_PYTEST_SELECT": pattern}
     if ids is not None:
         out["TTP_PYTEST_SELECT_IDS"] = "\n".join(ids)
     return out
 
 
-def select_path(folder: str) -> str:
-    """PYTEST_ADDOPTS words that put `folder` (shell-quoted) on sys.path before pytest loads `-p` plugins
-    (pytest 8.4 and later). They replace the project's ini pythonpath, which the select plugin puts back."""
-    return f"-o pythonpath={folder}"
+def select_opts(folder: str, opts: str = "") -> str:
+    """PYTEST_ADDOPTS that load the select plugin from `folder` (shell-quoted) after `opts`. The folder goes
+    in as pytest's pythonpath option too, which pytest 8.4 and later put on sys.path before loading `-p`
+    plugins, so a check that sets its own PYTHONPATH still loads it (the floor: an older pytest needs the
+    folder on PYTHONPATH). The option replaces the project's ini pythonpath, which the plugin puts back."""
+    return " ".join(filter(None, (f"-o pythonpath={folder}", opts, f"-p {SELECT_PLUGIN}")))
 
 
 def resumable(cmd: str) -> bool:

@@ -20,7 +20,7 @@ It acts only in the pytest process it was loaded into and its xdist workers: it 
 TTP_PYTEST_SELECT* settings and its folder on PYTHONPATH out of the environment, so a pytest a test
 starts runs without it. The folder stays while PYTEST_ADDOPTS still loads another plugin from it. An xdist controller, which runs no test, keeps them: its workers, started after
 it loads, load the plugin from the environment they inherit and get the settings from the controller.
-Loaded through pytest's pythonpath option naming its folder (pushpass.select_path: a check script may set
+Loaded through pytest's pythonpath option naming its folder (pushpass.select_opts: a check script may set
 its own PYTHONPATH), it puts the project's own ini pythonpath, which that option replaced, back on sys.path."""
 from __future__ import annotations
 
@@ -49,14 +49,17 @@ def _strip_env() -> None:
     for k in [k for k in os.environ if k.startswith(ENV)]:
         os.environ.pop(k, None)
     here = os.path.dirname(os.path.realpath(__file__))
-    words = os.environ.get("PYTEST_ADDOPTS", "").split()
+    try:
+        words = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))   # as pytest reads it: a quoted folder is one word
+    except ValueError:
+        words = os.environ.get("PYTEST_ADDOPTS", "").split()
     ours = "pythonpath=" + here   # its folder as pytest's pythonpath option, realpath compared
     kept = [w for i, w in enumerate(words) if not (w == "-p" and words[i + 1:i + 2] == [NAME]
                                                    or w == NAME and words[i - 1:i] == ["-p"] or w == "-p" + NAME
                                                    or w == "-o" and _real(words[i + 1:i + 2]) == ours
                                                    or _real([w]) == ours and words[i - 1:i] == ["-o"])]
     if kept:
-        os.environ["PYTEST_ADDOPTS"] = " ".join(kept)
+        os.environ["PYTEST_ADDOPTS"] = shlex.join(kept)
     else:
         os.environ.pop("PYTEST_ADDOPTS", None)
     pp = os.environ.get("PYTHONPATH")
@@ -84,7 +87,10 @@ def pytest_load_initial_conftests(early_config):
             return
     except ValueError:   # a pytest older than its pythonpath option
         return
-    raw = early_config.inicfg.get("pythonpath")
+    from _pytest.config.findpaths import load_config_dict_from_file
+    # The ini file's own value: pytest 9 merges `-o` overrides into the config's inicfg
+    raw = (load_config_dict_from_file(early_config.inipath) or {}) if early_config.inipath else {}
+    raw = getattr(raw.get("pythonpath"), "value", raw.get("pythonpath"))
     raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
     top = early_config.inipath.parent if early_config.inipath else early_config.invocation_params.dir
     paths = [str(top / p) for p in raw]

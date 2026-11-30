@@ -7717,7 +7717,7 @@ def _checks_judge_outcome(p: Project, v: dict, c, top: str, head: str, now: floa
 def _remote_select(c, pick: dict):
     """Remote check `c` set to run only what select env `pick` (pushpass.select_env) selects on its host:
     the select plugin shipped there (remotecheck), its folder there named as pytest's pythonpath option
-    (pushpass.select_path) and loaded by -p after the check's own PYTEST_ADDOPTS (else the host's), with
+    (pushpass.select_opts) and loaded by -p after the check's own PYTEST_ADDOPTS (else the host's), with
     the selection exported as given."""
     from . import push, pushpass, remotecheck
     c2 = push.Check(str(c))
@@ -7725,7 +7725,7 @@ def _remote_select(c, pick: dict):
         c2.__dict__.update(c.__dict__)
     own = dict(getattr(c, "env", ()) or ())
     opts = own.get("PYTEST_ADDOPTS", "${PYTEST_ADDOPTS}")
-    own["PYTEST_ADDOPTS"] = f"{pushpass.select_path('$PWD/' + remotecheck.SHIP_DIR)} {opts} -p {pushpass.SELECT_PLUGIN}"
+    own["PYTEST_ADDOPTS"] = pushpass.select_opts("$PWD/" + remotecheck.SHIP_DIR, opts)
     c2.env = tuple(sorted(own.items()))
     c2.ship_py = (str(pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py"),)
     c2.literal_env = tuple(sorted((k, v) for k, v in pick.items() if k not in ("PYTHONPATH", "PYTEST_ADDOPTS")))

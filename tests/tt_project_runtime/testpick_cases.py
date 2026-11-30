@@ -462,7 +462,7 @@ def test_a_nested_pytest_a_targeted_test_starts_runs_its_own_tests(tmp_path, wor
     """The targeted checks' select setting (testpick.narrow: PYTEST_ADDOPTS, TTP_PYTEST_SELECT_FILES and the
     plugin folder on PYTHONPATH) acts only in the checks' own pytest and its xdist workers: a pytest a test
     starts neither fails on the missing plugin module nor deselects all its tests (exit 5), nor has its own ini
-    pythonpath replaced by the select plugin's folder (pushpass.select_path)."""
+    pythonpath replaced by the select plugin's folder (pushpass.select_opts)."""
     from ttp import pushpass
     if workers:
         pytest.importorskip("xdist")
@@ -475,7 +475,7 @@ def test_a_nested_pytest_a_targeted_test_starts_runs_its_own_tests(tmp_path, wor
     (t / "tests" / "test_other.py").write_text("def test_other():\n    pass\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_XDIST"))}
     env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR), "TTP_PYTEST_SELECT_FILES": "tests/test_outer.py\n",
-                "PYTEST_ADDOPTS": f"{pushpass.select_path(str(pushpass.PLUGIN_DIR))} -p {pushpass.SELECT_PLUGIN}"})
+                "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR))})
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(t), *workers,
                         "tests/test_outer.py", "tests/test_other.py", "-rA"],
                        cwd=t, env=env, capture_output=True, text=True, timeout=300)
@@ -585,7 +585,7 @@ def test_delivery_checks_targeted_settings_are_validated():
 
 def test_a_narrowed_check_spills_and_runs_its_selection_on_a_spill_host(tmp_path, monkeypatch):
     """A targeted check may spill as a full one does: spill_to ships the select plugin with the copy of
-    the commit and points its PYTHONPATH entry there, never at this host's folder, so on a stand-in spill
+    the commit and points its PYTHONPATH entry and pythonpath option there, never at this host's folder, so on a stand-in spill
     host (fake ssh), only its selection runs."""
     from ttp import checkspill, cli, push, pushpass, remotecheck, testpick
     repo, base = _pick_repo(tmp_path)
@@ -599,7 +599,9 @@ def test_a_narrowed_check_spills_and_runs_its_selection_on_a_spill_host(tmp_path
     env = json.loads(argv[argv.index("--env") + 1])
     assert str(pushpass.PLUGIN_DIR) not in json.dumps(env), "never this host's path there"
     assert env["PYTHONPATH"].startswith(f"$PWD/{remotecheck.SHIP_DIR}")
-    assert {k: v for k, v in env.items() if k != "PYTHONPATH"} == {k: v for k, v in c.env if k != "PYTHONPATH"}
+    there = f"$PWD/{remotecheck.SHIP_DIR}"
+    assert {k: v for k, v in env.items() if k != "PYTHONPATH"} == \
+        {k: v.replace(str(pushpass.PLUGIN_DIR), there) for k, v in c.env if k != "PYTHONPATH"}
     py = json.loads(argv[argv.index("--py") + 1])
     assert str(pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py") in py and len(py) == len(set(py))
     s.ship_py = (py[0],)   # one already shipped (a tests gate rerun, cli._remote_select) is shipped once
@@ -654,3 +656,54 @@ def test_the_fast_path_advice_names_a_command_the_push_queue_does_not_refuse(env
     assert "FAST PATH" not in capsys.readouterr().out and mark.exists(), "the advice ran no project check"
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and prguard.candidate_record(rec) and not rec.get("fast_path")
+
+
+def _select_module(folder):
+    """The select plugin loaded from a copy in `folder`, as a checks env imports it."""
+    import importlib.util
+    import shutil
+    from ttp import pushpass
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy(pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py", folder)
+    spec = importlib.util.spec_from_file_location("ttp_select_copy", folder / f"{pushpass.SELECT_PLUGIN}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_select_plugin_puts_back_the_ini_pythonpath_its_override_replaced_from_the_ini_file(tmp_path, monkeypatch):
+    """pytest 9 merges `-o pythonpath=<plugin dir>` into the config's inicfg: the project's own value is
+    read from its ini file, never from inicfg."""
+    import sys
+    from types import SimpleNamespace
+    here = tmp_path / "plug"
+    mod = _select_module(here)
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = src lib\n")
+    cleanups = []
+    cfg = SimpleNamespace(getini=lambda name: [str(here)], inicfg={"pythonpath": str(here)},
+                          inipath=tmp_path / "pytest.ini", invocation_params=SimpleNamespace(dir=tmp_path),
+                          add_cleanup=cleanups.append)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[:2] == [str(tmp_path / "src"), str(tmp_path / "lib")]
+    cleanups[0]()
+    assert str(tmp_path / "src") not in sys.path
+
+
+def test_a_nested_pytest_loses_the_select_plugins_pythonpath_option_for_a_folder_with_a_space(tmp_path, monkeypatch):
+    from ttp import pushpass
+    here = tmp_path / "a b"
+    mod = _select_module(here)
+    import shlex
+    monkeypatch.setenv("PYTEST_ADDOPTS", pushpass.select_opts(shlex.quote(str(here)), "-x"))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    mod._strip_env()
+    assert os.environ["PYTEST_ADDOPTS"] == "-x"
+
+
+def test_a_narrowed_check_on_a_spill_host_names_the_shipped_plugin_folder_in_every_variable():
+    from ttp import push, pushpass
+    local = str(pushpass.PLUGIN_DIR)
+    env, py = push._ship_plugins({"PYTHONPATH": local, "PYTEST_ADDOPTS": pushpass.select_opts(local)}, ())
+    assert py and not any(local in v for v in env.values())
+    assert "-o pythonpath=$PWD/" in env["PYTEST_ADDOPTS"]
