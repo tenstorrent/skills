@@ -1135,6 +1135,14 @@ def plan_step(tmp: Path, ws: Path, task: dict, arm: dict, opts: dict, cfg: dict,
             cell.close()
 
 
+def bench_spill(opts: dict) -> dict:
+    """The tool-result spill of a bench cell: off, so every cell of an arm sees whole results, unless the bench
+    config sets `tool_spill_ab_pct`, which then picks each cell's arm as it does for a live run."""
+    from . import chatbridge
+    pct = opts.get("tool_spill_ab_pct")
+    return {"tool_spill_ab_pct": pct} if chatbridge._spill_ok("tool_spill_ab_pct", pct) else {"tool_spill_chars": 0}
+
+
 def agent_time(opts: dict) -> bool:
     """Whether the cell limit counts the agent's own time (default), not wall time (`agent_time` false)."""
     return bool(opts.get("agent_time", True))
@@ -1190,7 +1198,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
             **({"cell_net": {"bridge_sock": str(cell.sock("bridge"))}} if cell is not None else {}),
             **({"bridge": {"kind": "claude-cli", "model": arm["model"], "effort": arm["effort"],
                            "budget_usd": opts["budget_usd"]}} if inst and provider == "claude" else
-               {"bridge": chatbridge.settings(cfg, "standard", arm["model"], arm["effort"])}
+               {"bridge": {**chatbridge.settings(cfg, "standard", arm["model"], arm["effort"]), **bench_spill(opts)}}
                if provider == "chat" else {}), **({"openai_env": True} if inst else {}),
             **({"codex_proxy": arm["proxy_install"]} if inst and arm.get("harness") == "codex" else {})}
     if agent_time(opts):   # the limit counts the agent's own time, not the server's wait (serverhealth)
@@ -1379,6 +1387,9 @@ def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: P
             outputs = trajectory_output((run / "trajectory.json").read_bytes())
     if ((ended.get("bridge") or {}).get("usage") or {}).get("dropped_tool_calls") is not None:   # one tool call kept per reply
         row["dropped_tool_calls"] = ended["bridge"]["usage"]["dropped_tool_calls"]
+    if "bridge" in ended:   # the spill arm ("off": no spill ran), so a later bench can split its rows by arm
+        spill = ended["bridge"].get("spill") or {}
+        row.update(spill_arm=spill.get("arm", "off"), spilled=spill.get("spilled", 0))
     if isinstance(ended.get("ended"), (int, float)):   # the agent's own end: names this run's kept exit.json
         row["cell_ended"] = ended["ended"]
     row.update(exit={k: ended[k] for k in ("rc", "stopped", "refused") if ended.get(k) is not None},

@@ -2851,3 +2851,56 @@ def test_terminalbench_trial_stop_reads_the_hold_the_on_setting_and_the_stop_swi
     occupancy.clear_stop(p, modelbench.STOP_NAME)
     p.set_config("model_bench.hold", True)
     assert modelbench.trial_stop(p) == "model_bench.hold is on"
+
+
+def _spill_bridge(tmp_path, monkeypatch, **opts):
+    # The bridge settings a chat arm's cell is launched with (the runner itself is not started).
+    from ttp import benchrun
+    real = benchrun.subprocess.run
+    monkeypatch.setattr(benchrun.subprocess, "run", lambda cmd, *a, **k: None if "ttp.runner" in " ".join(cmd) else real(cmd, *a, **k))
+    cfg = {"providers": {"chat": {"tool_spill_chars": 4000, "tool_spill_ab_pct": 50}}}
+    run, ws = tmp_path / "run", tmp_path / "ws"
+    ws.mkdir(parents=True)
+    benchrun.launch(run, ws, "Do the thing.", {"provider": "chat", "model": "org/m", "effort": "high"},
+                    _bench_opts(tmp_path, dry_run=False, **opts), cfg, [], dict(os.environ))
+    return json.loads((run / "run.json").read_text())["bridge"]
+
+
+def test_bench_chat_cells_send_tool_results_whole_unless_the_bench_sets_a_spill_arm(tmp_path, monkeypatch):
+    assert _spill_bridge(tmp_path / "a", monkeypatch)["tool_spill_chars"] == 0, "the live spill setting never reaches a bench cell"
+    armed = _spill_bridge(tmp_path / "b", monkeypatch, tool_spill_ab_pct=100)
+    assert (armed["tool_spill_chars"], armed["tool_spill_ab_pct"]) == (4000, 100)
+    assert _spill_bridge(tmp_path / "c", monkeypatch, tool_spill_ab_pct=-5)["tool_spill_chars"] == 0, "an invalid arm is no arm"
+
+
+def test_a_live_chat_run_keeps_the_spill_settings_and_its_ab():
+    from ttp import chatbridge
+    got = chatbridge.settings({"providers": {"chat": {"tool_spill_chars": 4000, "tool_spill_ab_pct": 50}}}, "standard", "org/m", "high")
+    assert (got["tool_spill_chars"], got["tool_spill_ab_pct"]) == (4000, 50)
+
+
+def test_bench_options_carry_the_spill_arm_and_unset_means_off(tmp_path):
+    from ttp import benchrun, cli
+    p = type("P", (), {"state": tmp_path})()
+    assert cli._server_opts(p, {"tool_spill_ab_pct": 100})["tool_spill_ab_pct"] == 100
+    assert benchrun.bench_spill(cli._server_opts(p, {})) == {"tool_spill_chars": 0}
+
+
+def test_bench_rows_record_the_spill_arm_and_count_next_to_the_usage(env, tmp_path, monkeypatch):
+    # Each cell's exit.json is rewritten as the chat bridge writes it; `spill` is its record (None: no spill ran).
+    from ttp import benchrun
+    p, tid, task = _bench_built(env, tmp_path)
+    real, spill = benchrun.launch, [None]
+
+    def launch(run, *a, **k):
+        got = real(run, *a, **k)
+        ended = json.loads((run / "exit.json").read_text())
+        bridge = {"usage": {"calls": 3}, **({"spill": spill[0]} if spill[0] else {})}
+        (run / "exit.json").write_text(json.dumps({**ended, "bridge": bridge}))
+        return got
+    monkeypatch.setattr(benchrun, "launch", launch)
+    monkeypatch.setenv("TTP_FAKE_SHELL", "true")
+    arms = {"glm": {"provider": "chat", "model": "org/m", "effort": "high"}}
+    for n, spill[0] in enumerate([None, {"arm": "spill", "over": 4, "spilled": 4, "chars_in": 90000, "chars_sent": 6000}]):
+        row = benchrun.run(tmp_path / "bench", tmp_path / f"out{n}", arms, 1, 7, _bench_opts(tmp_path), p.config())[0]
+        assert (row["spill_arm"], row["spilled"]) == (("off", 0), ("spill", 4))[n]
