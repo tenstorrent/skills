@@ -461,18 +461,21 @@ def test_outer():
 def test_a_nested_pytest_a_targeted_test_starts_runs_its_own_tests(tmp_path, workers):
     """The targeted checks' select setting (testpick.narrow: PYTEST_ADDOPTS, TTP_PYTEST_SELECT_FILES and the
     plugin folder on PYTHONPATH) acts only in the checks' own pytest and its xdist workers: a pytest a test
-    starts neither fails on the missing plugin module nor deselects all its tests (exit 5)."""
+    starts neither fails on the missing plugin module nor deselects all its tests (exit 5), nor has its own ini
+    pythonpath replaced by the select plugin's folder (pushpass.select_path)."""
     from ttp import pushpass
     if workers:
         pytest.importorskip("xdist")
     t = tmp_path / "proj"
-    (t / "tests" / "inner").mkdir(parents=True)
-    (t / "tests" / "inner" / "test_inner.py").write_text("def test_inner():\n    pass\n")
+    (t / "tests" / "inner" / "lib").mkdir(parents=True)
+    (t / "tests" / "inner" / "pytest.ini").write_text("[pytest]\npythonpath = lib\n")
+    (t / "tests" / "inner" / "lib" / "inner_mod.py").write_text("")
+    (t / "tests" / "inner" / "test_inner.py").write_text("import inner_mod\n\ndef test_inner():\n    pass\n")
     (t / "tests" / "test_outer.py").write_text(_NESTED_OUTER.replace("PLUGIN_DIR", repr(str(pushpass.PLUGIN_DIR))))
     (t / "tests" / "test_other.py").write_text("def test_other():\n    pass\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_XDIST"))}
-    env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR), "PYTEST_ADDOPTS": f"-p {pushpass.SELECT_PLUGIN}",
-                "TTP_PYTEST_SELECT_FILES": "tests/test_outer.py\n"})
+    env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR), "TTP_PYTEST_SELECT_FILES": "tests/test_outer.py\n",
+                "PYTEST_ADDOPTS": f"{pushpass.select_path(str(pushpass.PLUGIN_DIR))} -p {pushpass.SELECT_PLUGIN}"})
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(t), *workers,
                         "tests/test_outer.py", "tests/test_other.py", "-rA"],
                        cwd=t, env=env, capture_output=True, text=True, timeout=300)

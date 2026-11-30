@@ -17860,7 +17860,7 @@ def test_a_push_batch_reruns_each_failing_test_not_yet_judged_at_that_head(env, 
     the second check, which never ran on the failing full head (91eea3917: no second full run of a check
     once the search knows its failing tests). The flaky test is quarantined; a later batch that does not
     touch it is excused at once, with no rerun."""
-    from ttp import gatejudge, push
+    from ttp import gatejudge
     p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK, _SECOND_CHECK])
     tip = _git_out(origin, "rev-parse", "proj")
     calls = _ids_stub(monkeypatch, tip, lambda tree, sel: ({_FLAKY_ID} if sel is None else set())
@@ -17906,7 +17906,7 @@ def test_a_one_entry_push_batch_blames_its_new_failing_test_without_a_full_tip_c
 def test_a_push_batch_with_checks_judge_off_quarantines_nothing(env, monkeypatch):
     """checks.judge false: a failing test that passes on its rerun at the head lets the batch go on (no
     base), but it is not quarantined, as Batch._verdict says."""
-    from ttp import gatejudge, push
+    from ttp import gatejudge
     p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK])
     p.set_config("checks.judge", False)
     tip = _git_out(origin, "rev-parse", "proj")
