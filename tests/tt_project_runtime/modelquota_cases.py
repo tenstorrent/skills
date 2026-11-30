@@ -690,6 +690,21 @@ def test_model_quota_a_minute_429_with_no_alternate_room_waits_the_minute_model_
     assert glmwait.window(d.cfg, {"fallback": "quota", modelquota.KEY: got}, time.time(), time.time()) == got["until"]
 
 
+def test_model_quota_a_minute_hold_keeps_runs_no_alternate_may_take_on_glm(env, monkeypatch):
+    """A minute cap sends only a start that can take an alternate or wait the minute off GLM: an urgent or
+    user-ordered run stays on GLM, where the bridge rides the minute out."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch)
+    modelquota.mark("alt-a")
+    modelquota.mark("alt-b")
+    modelquota.mark(_RT_MODEL, {"reset": time.time() + 40, "window_s": 60})
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="can wait")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and note[route.KEY][modelquota.KEY]["minute"], note
+    monkeypatch.setattr(d, "_priority_task", lambda task, ctx=None: True)   # an urgent or user-ordered start
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="ordered one")
+    assert prov == "chat" and note[route.KEY]["model"] == _RT_MODEL and note[route.KEY]["fallback"] == "none", note
+
+
 def test_model_quota_an_hourly_429_still_marks_the_bucket_to_the_hours_reset(env, monkeypatch):
     """hourly-mark-unchanged: a 429 naming the hour's window marks the bucket as before (until, streak)."""
     from ttp import modelquota

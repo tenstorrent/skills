@@ -354,15 +354,17 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
           project: str = "", tier: str | None = None, alternate: bool = True) -> dict | None:
     """None while `model`'s bucket has room and the run fits its remaining tokens; else the route entry's KEY record:
-    {"from", "until", "why"} plus "to" and "n" (its place in the list, from 1) when an alternate has room and
+    {"from", "until", "why"} (and "minute" while only the per-minute cap holds it) plus "to" and "n" (its place in the list, from 1) when an alternate has room and
     `alternate` (the glm_quota_alt flag) lets the run take one. `fmt` shows a time."""
     st, kind = _state(), str(task.get("kind") or "")
     t, fit = until(model, now, st), 0.0
     if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
         return None
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
-    rec = {"from": model, "until": t or fit, "why": f"{model} quota bucket empty until {fmt(t)}" if t else
-           f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}"}
+    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now   # only the per-minute cap holds it
+    rec = {"from": model, "until": t or fit, "why": (f"{model} per-minute cap reached until {fmt(t)}" if minute else
+           f"{model} quota bucket empty until {fmt(t)}") if t else
+           f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}", **({"minute": True} if minute else {})}
     if alternate and eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
