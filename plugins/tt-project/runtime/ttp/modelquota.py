@@ -360,11 +360,14 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
     `alternate` (the glm_quota_alt flag) lets the run take one. `fmt` shows a time."""
     st, kind = _state(), str(task.get("kind") or "")
     t, fit = until(model, now, st), 0.0
-    if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
+    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now   # only the per-minute cap holds it
+    if not t or minute:
+        fit = fit_until(db, model, kind, tier or "", now, st)
+    if not t and not fit:
         return None
+    if minute and fit:   # a run that does not fit waits for the hour, not the minute
+        t, minute = 0.0, False
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
-    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now \
-        and not fit_until(db, model, kind, tier or "", now, st)   # only the per-minute cap holds it, and the run fits
     rec = {"from": model, "until": t or fit, "why": (f"{model} per-minute cap reached until {fmt(t)}" if minute else
            f"{model} quota bucket empty until {fmt(t)}") if t else
            f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}", **({"minute": True} if minute else {})}
