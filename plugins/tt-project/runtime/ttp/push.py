@@ -332,12 +332,13 @@ def spill_to(checks: list, host: str, cfg: dict | None) -> list:
 def _ship_plugins(env: dict, py: tuple[str, ...]) -> tuple[dict, tuple[str, ...]]:
     """A remote check's exports and shipped files (remotecheck) when its env puts this runtime's
     pytest plugins (pushpass.PLUGIN_DIR: a narrowed check's select plugin, testpick.narrow) on PYTHONPATH:
-    the plugins go with the copy of the commit and the entry names that copy, never this host's folder.
+    the plugins go with the copy of the commit and every variable naming that folder (PYTHONPATH, the
+    pythonpath option in PYTEST_ADDOPTS) names the copy, never this host's folder.
     The check keeps its env, so its pass key (cli._command_key) is a run's here."""
     local = str(pushpass.PLUGIN_DIR)
     if local not in env.get("PYTHONPATH", ""):
         return env, py
-    env = {**env, "PYTHONPATH": env["PYTHONPATH"].replace(local, f"$PWD/{remotecheck.SHIP_DIR}")}
+    env = {k: v.replace(local, f"$PWD/{remotecheck.SHIP_DIR}") for k, v in env.items()}
     return env, py + tuple(str(f) for f in sorted(pushpass.PLUGIN_DIR.glob("*.py")) if str(f) not in py)
 
 
@@ -633,27 +634,13 @@ def check_argv(cmd: str, top: str | Path | None = None, env: dict | None = None,
             if getattr(cmd, "spill_host", "") == host else ""
         return remotecheck.argv(str(cmd), host, there, commit, tuple(getattr(cmd, "remote_wrap", ()) or ()), py,
                                 dict(getattr(cmd, "literal_env", ()) or ()), spill)
-    cmd = _keep_select_path(venv_cmd(cmd, top, env) if top else cmd, env)
+    cmd = venv_cmd(cmd, top, env) if top else cmd
     cmd = remotecheck.exports(exports) + testslots.clamp_for(cmd, env)
     bash = shutil.which("bash")
     argv = [bash, "-e", "-o", "pipefail", "-c", cmd] if bash else ["sh", "-e", "-c", cmd]
     # checks.wrap_cmd: a lock or queue script sees the host as it does elsewhere.
     # With checks.wrap_lane "after", the lane step runs inside the wrapper, before the command.
     return [*wrap, *lane, *argv]
-
-
-# A PYTHONPATH= word; group 1 is the first character of its value, empty when none follows.
-_SETS_PYTHONPATH = re.compile(r"(?<![\w$])PYTHONPATH=(?=([^\s;&|)]?))")
-
-
-def _keep_select_path(cmd: str, env: dict | None) -> str:
-    """`cmd` with the select plugin's folder first in each PYTHONPATH it sets itself, when `env` loads
-    that plugin (pushpass.select_env): a check such as `PYTHONPATH=$PWD pytest ...` would otherwise
-    drop the folder select_env put on PYTHONPATH, and pytest could not import `-p ttp_pytest_select`."""
-    if pushpass.SELECT_PLUGIN not in (env or {}).get("PYTEST_ADDOPTS", ""):
-        return cmd
-    return _SETS_PYTHONPATH.sub(
-        lambda m: m.group(0) + shlex.quote(str(pushpass.PLUGIN_DIR)) + (os.pathsep if m.group(1) else ""), cmd)
 
 
 VENV_DIRS = (".venv", "venv")
