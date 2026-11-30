@@ -411,7 +411,7 @@ coordinator with that evidence.
   that carries the head, a push branch no push reaches, a recorded landing), gets its review and
   a low feed line, at most `review.unreviewed_per_pass` (default: the project's
   `budget.max_parallel_workers`, 0 off) per pass, for tasks
-  updated within `review.unreviewed_max_age_h` (default 72); it runs a minute (every 100
+  updated within `review.unreviewed_max_age_h` (default 72); it runs every 5 minutes (every 100
   seconds after a pass cut short that queued a review, so a backlog drains) and in the
   blocker sweep, reads local refs only, and never queues a second review of one head. Its first pass
   after an upgrade logs how many done code tasks in that window have no landing, push-queue entry
@@ -1791,7 +1791,7 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    changes or the model-free /models check lists the model
    again. That check runs once per machine and endpoint for every project on it
    (`runtime/ttp/served.py`): every 30 seconds while any project there routes work to `chat` (a tier,
-   a route, a run class, babysitting or a ranked pin), else a minute (account-level
+   a route, a run class, babysitting or a ranked pin), else every 5 minutes (account-level
    `providers.chat.served_every_s` and `providers.chat.served_idle_s`). The daemon that holds the poll
    lease (renewed by each poll, free after 90 seconds) polls with its own saved key; if it stops,
    another daemon takes over once the lease lapses. The result goes to
