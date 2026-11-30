@@ -924,7 +924,7 @@ def test_code_sonnet_and_core_cheap_are_project_and_account_keys_the_project_val
     assert cli.main(["config", p.name, "route.code_sonnet", '{"guard_pts": 3}']) in (None, 0)
     cfg = p.config()
     assert cfg["route"]["code_sonnet"] == {"share": 1.0, "guard_pts": 3}
-    assert runclass.guard_settings(cfg) == {"pts": 3.0}
+    assert runclass.guard_settings(cfg) == {"pts": 3.0, "clear_days": 2}
     assert layered({"route": {"code_sonnet": False}})["route"]["code_sonnet"] is False
     # Share 1: every code task takes Sonnet; a review is no code kind and is never routed.
     for i in range(1, 30):
@@ -998,7 +998,7 @@ def test_code_route_guard_needs_fifteen_reviews_per_model_and_trips_only_on_a_re
     row = runclass.guard_check(p.db, _GUARD_CFG, now)
     assert row["enough"] and row["tripped"] and row["gap_pts"] == 66.7
     assert not runclass.guard_check(p.db, {"route": {"code_sonnet": {"guard_pts": 70}}}, now)["tripped"]
-    assert "gap 66.7 pts (limit 5)" in runclass.guard_line(row)
+    assert "gap 66.7 pts (limit 5, p " in runclass.guard_line(row)
     # Too few Opus high ones: no trip either, whatever Sonnet's rate is.
     p.db.x("UPDATE runs SET effort='medium' WHERE model='opus' AND id%2=0")
     row = runclass.guard_check(p.db, _GUARD_CFG, now)
@@ -1213,7 +1213,7 @@ def test_code_route_guard_trip_holds_code_on_opus_until_the_setting_changes_and_
     assert "HOLDING every code kind on Opus" in out and "TRIPPED" in out
     assert cli.main(["stats", "demo", "--code-guard", "--json"]) in (None, 0)
     s = json.loads(capsys.readouterr().out)
-    assert s["held"] and len(s["rows"]) == 2 and s["guard"] == {"pts": 5.0}
+    assert s["held"] and len(s["rows"]) == 2 and s["guard"] == {"pts": 5.0, "clear_days": 2}
     # A person changes route.code_sonnet: the hold ends and the hourly states rule again.
     p.set_config("route.code_sonnet", {"share": 0.5})
     d._load_config()
@@ -1242,6 +1242,77 @@ def test_code_route_guard_never_counts_the_reviews_that_tripped_it_once_the_sett
     _guard_tasks(p, now, 15, 8, ago=600, model="sonnet")
     _guard_tasks(p, now, 15, 0, ago=600, model="opus")
     assert runclass.guard_run(p.db, cfg, now + runclass.GUARD_EVERY_S)["new_trip"], "new bad reviews trip it again"
+
+
+def test_code_route_guard_counts_only_runs_the_sonnet_route_served(env):
+    """Fallbacks for no room, bounces, GLM-arm tasks and runs a decision kept off Sonnet stay out of the Sonnet
+    side, so they never trip the guard; a run with no recorded decision still counts."""
+    from ttp import codearm, route, runclass
+    p = make(env)
+    now = time.time()
+    served = {runclass.CODE_ROUTE_KEY: {"to": "sonnet", "kind": "code"}}
+    _guard_tasks(p, now, 15, 0, model="sonnet", note=served)          # served by the route, all passed
+    _guard_tasks(p, now, 15, 0, model="opus")
+    for fb in ("quota", "paced", "busy_wait_expired", "needs_opus"):
+        _guard_tasks(p, now, 4, 4, model="sonnet", note={**served, route.KEY: {"fallback": fb}})
+    _guard_tasks(p, now, 4, 4, model="sonnet", note={**served, route.KEY: {codearm.KEY: "glm"}})
+    _guard_tasks(p, now, 4, 4, model="sonnet", note={runclass.CODE_ROUTE_KEY: {"to": "opus", "why": "pin"}})
+    _guard_tasks(p, now, 2, 2, model="opus", note={route.KEY: {"fallback": "quota"}})
+    row = runclass.guard_check(p.db, _GUARD_CFG, now)
+    assert row["day"]["models"]["sonnet_high"] == {"reviewed": 15, "review_fails": 0, "fail_rate": 0.0}
+    assert row["day"]["models"]["opus_high"]["reviewed"] == 15
+    assert row["day"]["excluded"]["unrouted"] == {"reviewed": 26, "review_fails": 26, "fail_rate": 1.0}
+    assert not row["tripped"] and "not served by the Sonnet route 26 reviewed, 26 failed" in runclass.guard_line(row)
+    _guard_tasks(p, now, 4, 4, model="sonnet")                         # no decision recorded: counted
+    assert runclass.guard_check(p.db, _GUARD_CFG, now)["day"]["models"]["sonnet_high"]["reviewed"] == 19
+
+
+def test_code_route_guard_trips_only_on_a_significant_gap(env):
+    """A gap above guard_pts that the one-sided test calls chance does not trip; alarm_p 0 never trips."""
+    from ttp import runclass
+    p = make(env)
+    now = time.time()
+    _guard_tasks(p, now, 15, 3, model="sonnet")   # 20% against 6.7%: 13 points, but p is about 0.26
+    _guard_tasks(p, now, 15, 1, model="opus")
+    row = runclass.guard_check(p.db, _GUARD_CFG, now)
+    assert row["enough"] and row["gap_pts"] > row["pts"] and row["p"] > runclass.alarm_p(_GUARD_CFG)
+    assert not row["tripped"]
+    _guard_tasks(p, now, 15, 9, model="sonnet")   # 12 of 30 against 1 of 15: significant
+    row = runclass.guard_check(p.db, _GUARD_CFG, now)
+    assert row["tripped"] and row["p"] < 0.05
+    never = {"route": {"code_sonnet": {"share": 1.0, "alarm_p": 0}}}
+    assert not runclass.guard_check(p.db, never, now)["tripped"]
+    assert f"p {row['p']:g}" in runclass.guard_line(row)
+
+
+def _cleared_after(env, cfg, days=3):
+    """The days after a trip on which the guard's hold is over, running its daily check `days` days in a row."""
+    from ttp import runclass
+    p = make(env)
+    now = time.time()
+    _guard_tasks(p, now, 15, 8, model="sonnet")
+    _guard_tasks(p, now, 15, 0, model="opus")
+    assert runclass.guard_run(p.db, cfg, now)["new_trip"]
+    out = []
+    for day in range(1, days + 1):
+        row = runclass.guard_run(p.db, cfg, now + day * runclass.GUARD_EVERY_S)
+        assert bool(row.get("cleared")) == (not runclass.guard_held(p.db, cfg) and not out)
+        if not runclass.guard_held(p.db, cfg):
+            out.append(day)
+    assert (p.db.kv(runclass.GUARD_KV) is None) == bool(out)
+    return out
+
+
+def test_code_route_guard_trip_clears_itself_after_two_days_under_the_bar_by_default(env):
+    assert _cleared_after(env, _GUARD_CFG) == [2, 3]
+
+
+def test_code_route_guard_clear_days_sets_how_long_a_trip_holds(env):
+    assert _cleared_after(env, {"route": {"code_sonnet": {"share": 1.0, "guard_clear_days": 1}}}) == [1, 2, 3]
+
+
+def test_code_route_guard_clear_days_zero_never_clears_a_trip(env):
+    assert _cleared_after(env, {"route": {"code_sonnet": {"share": 1.0, "guard_clear_days": 0}}}) == []
 
 
 def test_code_route_takes_jev_picked_and_urgent_code_and_opus_keeps_only_user_pins_and_outside_input():

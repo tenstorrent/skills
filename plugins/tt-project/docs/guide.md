@@ -1302,10 +1302,13 @@ It returns to Sonnet at the next hourly check once the gap stops being significa
 Sonnet at high effort with those whose worker ran Opus at high effort (the model of the worker run that made the
 reviewed head commit, else of the task's costliest worker run before the review; never a wake, poll or light hop
 while a real worker run exists; the row says how many reviews were found by head commit and how many by costliest run). It needs at least 15 reviews on each side, else it says "not enough reviews to compare"
-and never trips; Sonnet at another effort, light hops and reviews no worker run traces stay out of the
+and never trips; Sonnet at another effort, light hops, reviews no worker run traces and runs the Sonnet route did not serve (fallbacks,
+GLM-arm tasks, decisions that kept the run off Sonnet) stay out of the
 comparison and are reported on their own line (count and fails), and the prior days are context only. A
-Sonnet high rate more than `route.code_sonnet.guard_pts` points (default 5) over Opus high's moves every code
-kind back to Opus, holds it there until someone changes `route.code_sonnet`, and sends the coordinator one
+Sonnet high rate more than `route.code_sonnet.guard_pts` points (default 5) over Opus high's, and significant by
+the one-sided test the hourly check uses (`route.code_sonnet.alarm_p`), moves every code
+kind back to Opus, holds it there until someone changes `route.code_sonnet` or `route.code_sonnet.guard_clear_days`
+(default 2; 0 never) daily checks in a row stay under the bar, and sends the coordinator one
 alert with the numbers, rework hops per landed change and the $ per landed code task split by worker model and
 by role (code worker runs, reviews, review fixes and continuations, device A/B runs, benches, other). A code
 task's run on a Sonnet model never starts below high effort, whatever route started it (a wake, a light hop,

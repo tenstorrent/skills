@@ -774,7 +774,7 @@ EXTRA_KEYS = {
     "machine": {"max_workers"},   # account-level only (HOST_WIDE_KEYS): the machine's worker ceiling (machinecap.ceiling)
     # model_bench.terminalbench: the Terminal-Bench settings (harborslice.settings, tbcycle.settings), set as one object.
     "model_bench": {"terminalbench"},
-    # route: run-class routing (runclass.py). code_sonnet: {"share", "kinds", "guard", "guard_pts", "alarm_p"} or false, the code
+    # route: run-class routing (runclass.py). code_sonnet: {"share", "kinds", "guard", "guard_pts", "guard_clear_days", "alarm_p"} or false, the code
     # route and its daily guard (runclass.guard_run), plus its GLM arm (codearm.py: "glm_share", "glm" {"provider",
     # "model", "effort", "harness"}, "glm_seed", "glm_cap" {"start", "min", "max"}, "glm_guard_pts", "glm_guard_min"); glm_work: the GLM work route (glmwork.py: "on", "model", "provider",
     # "effort", "harness", "holdout", "holdout_held", "seed", "kinds", "keep_urgent", "fallback" {"provider", "model", "effort"},

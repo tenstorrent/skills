@@ -66,15 +66,17 @@ result.json `commit` against review_stats.head), else the task's costliest worke
 light hop is never picked while another run exists. It trips only on a same-window
 comparison: Sonnet at high effort against Opus at high effort, each with at least GUARD_MIN_REVIEWS first reviews
 that day, Sonnet's review-fail rate (failed or asked for changes) above Opus's by more than
-`route.code_sonnet.guard_pts` points (GUARD_PTS). Fewer on either side: "not enough reviews to compare", never
+`route.code_sonnet.guard_pts` points (GUARD_PTS) and the gap is significant (worse_p below `alarm_p`, the level
+the hourly check needs). Fewer on either side: "not enough reviews to compare", never
 a trip. Sonnet at any other effort, cheap-class (light) hops and reviews that trace to no worker run stay out of
-the comparison and are reported on their own line; the prior GUARD_PRIOR_DAYS days are context only. The row
+the comparison and are reported on their own line, as are runs the Sonnet route did not serve (a fallback
+for no room, a bounce back to Opus, a GLM-arm task, a decision that kept the run off Sonnet: unrouted); the prior GUARD_PRIOR_DAYS days are context only. The row
 also has rework hops (review fixes and continuations) per landed change and $ per landed change by worker model
 and by role (code worker runs, reviews, review fixes and continuations, device A/B runs, benches and shadow
 cells, other). Each day's row is kept in the kv GUARD_DAYS_KV (`ttp stats --code-guard`). A trip sends every
-code kind back to Opus (guard_held, over the hourly state) until a person changes `route.code_sonnet`, and the
-daemon raises one high-severity event with the
-numbers. `route.code_sonnet.guard` false turns the guard off.
+code kind back to Opus (guard_held, over the hourly state) until a person changes `route.code_sonnet` or
+`route.code_sonnet.guard_clear_days` (GUARD_CLEAR_DAYS; 0: never) daily rows in a row since the trip stay
+under the bar, and the daemon raises one high-severity event with the numbers. `route.code_sonnet.guard` false turns the guard off.
 
 Report: by_class counts runs per class per model per hour with their real cost (`ttp stats --by-class`),
 and the share of runs whose class routes to chat. Alarm: quiet_classes names a class meant for cheap
@@ -164,6 +166,7 @@ SHARE_KV = "route_share_alarm"     # {route: ts of its last event}: one event pe
 GUARD_KV = "code_sonnet_guard"        # the guard's trip: {"ts", "setting", "row"}; holds every code kind on Opus
 GUARD_DAYS_KV = "code_sonnet_guard_days"   # the guard's daily rows, newest last (GUARD_KEEP of them)
 GUARD_PTS = 5.0                       # `route.code_sonnet.guard_pts`: the review-fail rise in points that trips it
+GUARD_CLEAR_DAYS = 2                  # `route.code_sonnet.guard_clear_days`: days under the bar that end a trip (0: never)
 GUARD_DAY_S = 86400.0
 GUARD_PRIOR_DAYS = 7
 GUARD_EVERY_S = 23 * 3600.0           # once a day, a little early so the hourly loop's drift never skips a day
@@ -171,8 +174,8 @@ GUARD_KEEP = 90
 GUARD_MIN_REVIEWS = 15                # first reviews each of Sonnet high and Opus high needs before the guard compares them
 _HEX = re.compile(r"[0-9a-f]{7,40}")      # a commit id, as a hand-off or the review records it
 GUARD_COMPARED = ("sonnet_high", "opus_high")
-GUARD_BUCKETS = (*GUARD_COMPARED, "sonnet_other", "light", "untraced", "other")
-GUARD_LABELS = {"sonnet_other": "Sonnet below high", "light": "light hops", "untraced": "untraced (no worker run)",
+GUARD_BUCKETS = (*GUARD_COMPARED, "sonnet_other", "light", "unrouted", "untraced", "other")
+GUARD_LABELS = {"sonnet_other": "Sonnet below high", "unrouted": "not served by the Sonnet route", "light": "light hops", "untraced": "untraced (no worker run)",
                 "other": "other models or efforts"}
 GUARD_ROLES = {"code_worker": "code worker runs", "reviews": "reviews", "rework": "review fixes and continuations",
                "device_ab": "device A/B runs", "bench_shadow": "benches and shadow cells", "other": "other"}
@@ -679,7 +682,7 @@ def code_quality_text(kind: str, v: dict, hours: float) -> str:
 
 
 def guard_settings(cfg: dict) -> dict | None:
-    """{"pts"} for the daily code-route guard, or None when it is off (the code route off, or
+    """{"pts", "clear_days"} for the daily code-route guard, or None when it is off (the code route off, or
     `route.code_sonnet.guard` false)."""
     if not code_settings(cfg):
         return None
@@ -689,7 +692,9 @@ def guard_settings(cfg: dict) -> dict | None:
         return None
     pts = got.get("guard_pts")
     pts = float(pts) if isinstance(pts, (int, float)) and not isinstance(pts, bool) and pts >= 0 else GUARD_PTS
-    return {"pts": pts}
+    days = got.get("guard_clear_days")
+    days = int(days) if isinstance(days, (int, float)) and not isinstance(days, bool) and days >= 0 else GUARD_CLEAR_DAYS
+    return {"pts": pts, "clear_days": days}
 
 
 def setting_mark(cfg: dict) -> str:
@@ -707,6 +712,22 @@ def guard_held(db, cfg: dict) -> bool:
 def _family(model: str | None) -> str:
     m = str(model or "").lower()
     return "sonnet" if "sonnet" in m else "opus" if "opus" in m else "other"
+
+
+def fell_back(note: dict) -> bool:
+    """Whether the run's note says a fallback (no room on the alternate, or a bounce back to Opus) or a GLM-arm
+    task put it where it ran."""
+    from . import glmshare, glmwait, route
+    entry = route.of(note) or {}
+    return entry.get("fallback") in (*glmshare.CAPACITY, route.BOUNCE) or glmwait.picked(entry)
+
+
+def unrouted(note: dict) -> bool:
+    """Whether a Sonnet run's note says the Sonnet route did not serve it: a fallback, a GLM-arm task, or a
+    recorded code-route decision that did not take Sonnet. A note with no decision (a run from before it was
+    recorded) counts as routed."""
+    cr = note.get(CODE_ROUTE_KEY)
+    return fell_back(note) or (isinstance(cr, dict) and cr.get("to") != "sonnet")
 
 
 def _hex_in(v) -> str:
@@ -770,10 +791,15 @@ def _bucket(runs: list[dict], task: dict, head: str = "") -> tuple[str, str]:
     if last is None:
         return "untraced", ""
     fam, eff = _family(last.get("model")), str(last.get("effort") or "").strip().lower()
+    note = _note(last)
+    if fell_back(note):
+        return "unrouted", how
     if fam == "sonnet" and eff != "high":
         return "sonnet_other", how
     if classify(task, last) in CHAT:
         return "light", how
+    if fam == "sonnet" and unrouted(note):
+        return "unrouted", how
     return ({"sonnet": "sonnet_high", "opus": "opus_high"}[fam] if fam != "other" and eff == "high" else "other"), how
 
 
@@ -886,29 +912,36 @@ def guard_day(db, since: float, until: float) -> dict:
 
 def guard_check(db, cfg: dict, now: float | None = None) -> dict:
     """The guard's row for the day ending at `now`: {"ts", "day", "prior", "pts", "min_reviews", "enough",
-    "gap_pts", "comparison", "tripped"}. It compares Sonnet high with Opus high over the same day (their first
-    reviews' fail rates, by the worker's model: guard_day) and trips when each has GUARD_MIN_REVIEWS of them and
-    Sonnet's rate is above Opus's by more than `pts` points. Fewer on either side: comparison says "not enough
-    reviews to compare" and it never trips. The prior days are context, never the comparator."""
+    "gap_pts", "p", "comparison", "tripped"}. It compares Sonnet high with Opus high over the same day (their
+    first reviews' fail rates, by the worker's model: guard_day; only runs the Sonnet route served) and trips when
+    each has GUARD_MIN_REVIEWS of them, Sonnet's rate is above Opus's by more than `pts` points and the gap is
+    significant (`p`, worse_p, below alarm_p(cfg), as the hourly check needs). Fewer on either side:
+    comparison says "not enough reviews to compare" and it never trips. The prior days are context, never the
+    comparator."""
     now = time.time() if now is None else now
-    pts = (guard_settings(cfg) or {}).get("pts", GUARD_PTS)
+    gs = guard_settings(cfg) or {}
+    pts, clear = gs.get("pts", GUARD_PTS), gs.get("clear_days", GUARD_CLEAR_DAYS)
     trip = db.kv(GUARD_KV)   # the reviews that tripped it never count again once the setting changes (re-armed)
     day = guard_day(db, max(now - GUARD_DAY_S, float(trip.get("ts") or 0) if isinstance(trip, dict) else 0), now)
     prior = guard_day(db, now - (1 + GUARD_PRIOR_DAYS) * GUARD_DAY_S, now - GUARD_DAY_S)
     s, o = day["models"]["sonnet_high"], day["models"]["opus_high"]
     enough = min(s["reviewed"], o["reviewed"]) >= GUARD_MIN_REVIEWS
     gap = round((s["fail_rate"] - o["fail_rate"]) * 100, 1) if enough else None
-    return {"ts": now, "day": day, "prior": prior, "pts": pts, "min_reviews": GUARD_MIN_REVIEWS, "enough": enough,
-            "gap_pts": gap, "comparison": "compared" if enough else "not enough reviews to compare",
-            "tripped": bool(enough and gap > pts)}
+    p = round(worse_p(s["review_fails"], s["reviewed"], o["review_fails"], o["reviewed"]), 4) if enough else None
+    return {"ts": now, "day": day, "prior": prior, "pts": pts, "clear_days": clear, "min_reviews": GUARD_MIN_REVIEWS,
+            "enough": enough, "gap_pts": gap, "p": p, "comparison": "compared" if enough else "not enough reviews to compare",
+            "tripped": bool(enough and gap > pts and p < alarm_p(cfg))}
 
 
 def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
     """The daemon's daily guard: None when it is off or ran under GUARD_EVERY_S ago; else today's row, kept in
     GUARD_DAYS_KV. A trip while none holds records GUARD_KV with the current `route.code_sonnet` and comes back
-    with "new_trip" true: the caller raises the one alert."""
+    with "new_trip" true: the caller raises the one alert. A held trip ends itself after `guard_clear_days`
+    daily rows in a row since it that did not trip (a day with too few reviews to compare counts: no gap shows):
+    GUARD_KV is cleared and the row says "cleared"."""
     now = time.time() if now is None else now
-    if not guard_settings(cfg):
+    gs = guard_settings(cfg)
+    if not gs:
         return None
     rows = db.kv(GUARD_DAYS_KV)
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
@@ -916,7 +949,19 @@ def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
         return None
     row = guard_check(db, cfg, now)
     row["held"] = guard_held(db, cfg)
-    db.set_kv(GUARD_DAYS_KV, (rows + [row])[-GUARD_KEEP:])
+    rows = (rows + [row])[-GUARD_KEEP:]
+    db.set_kv(GUARD_DAYS_KV, rows)
+    if row["held"] and gs["clear_days"]:
+        since = float((db.kv(GUARD_KV) or {}).get("ts") or 0)
+        calm = 0
+        for r in reversed(rows):
+            if float(r.get("ts") or 0) <= since or r.get("tripped"):
+                break
+            calm += 1
+        if calm >= gs["clear_days"]:
+            db.set_kv(GUARD_KV, None)
+            row["held"], row["cleared"] = False, True
+            db.set_kv(GUARD_DAYS_KV, rows)
     if row["tripped"] and not row["held"]:
         db.set_kv(GUARD_KV, {"ts": now, "setting": setting_mark(cfg), "row": row})
         return {**row, "new_trip": True}
@@ -944,7 +989,7 @@ def guard_lines(row: dict) -> list[str]:
     m, x = d["models"], d.get("excluded") or {}
     gap = row.get("gap_pts")
     head = (f"Sonnet high review fails {_rate(m['sonnet_high'])} vs Opus high {_rate(m['opus_high'])}, gap "
-            f"{gap:g} pts (limit {row['pts']:g})" if row.get("enough") else
+            f"{gap:g} pts (limit {row['pts']:g}, p {row.get('p', 1):g})" if row.get("enough") else
             f"Sonnet high review fails {_rate(m['sonnet_high'])}, Opus high {_rate(m['opus_high'])}: "
             f"not enough reviews to compare (needs {row.get('min_reviews', GUARD_MIN_REVIEWS)} on each side)")
     out = [head]
@@ -976,8 +1021,9 @@ def guard_text(row: dict) -> str:
     """The trip's alert."""
     return (f"Code-route guard tripped: in the same day, Sonnet at high effort failed its first review more often than "
             f"Opus at high effort by more than {row['pts']:g} points, with at least {row['min_reviews']} reviews each. "
-            f"{guard_line(row)}. Every code kind runs on Opus again and stays there "
-            f"until `route.code_sonnet` is changed (`ttp stats --code-guard` shows the daily numbers).")
+            f"{guard_line(row)}. Every code kind runs on Opus again and stays there until `route.code_sonnet` is "
+            f"changed, or {row.get('clear_days', GUARD_CLEAR_DAYS)} daily checks in a row "
+            f"stay under the bar (`ttp stats --code-guard` shows the daily numbers).")
 
 
 def guard_report(db, cfg: dict, days: int = 14) -> dict:
