@@ -4227,7 +4227,8 @@ class Daemon:
                        self.boot, "running", json.dumps(note or {}), session_id or None))
         run_dir = self.p.runs / str(run_id)
         if provider == route.TO:
-            modelquota.tally(self.p.name, "started")
+            modelquota.tally(self.p.name, "started", model=model or "")
+            self._quota_held.discard(task["id"] if task else 0)
         prompt = prompt.replace(RUN_DIR_MARK, str(run_dir))
         if prefix_now is not None:   # acknowledged once the wake ends ok (coordsession.ack_prefix)
             try:
@@ -6781,9 +6782,9 @@ class Daemon:
             swapped = self._rank_mid_run(r, note, mid, str((exit_info.get("bridge") or {}).get("model") or ""))
         if r["provider"] == route.TO and status in ("ok", "limit"):
             if usage.extra.get("minute_cut_until"):   # its restart after the minute is the same start, not a cut
-                modelquota.tally(p.name, "started", n=-1)
+                modelquota.tally(p.name, "started", n=-1, model=r["model"] or "")
             else:
-                modelquota.tally(p.name, status)
+                modelquota.tally(p.name, status, model=r["model"] or "")
         if r["provider"] == route.TO and (b := codearm.run_summary(exit_info.get("bridge"))):
             try:   # the model's calls and server refusals, account-wide (modelquota.count: the flash rule)
                 modelquota.count(swapped or r["model"] or "", b["calls"], b["refusals"])

@@ -22,7 +22,7 @@ Admission: each answer's reading is kept (`remaining`, `read_at`). A run starts 
 less the expected size of this project's runs already in flight there, covers the run's own expected size
 (expected(): the p75 of tokens, cached included, of the project's finished runs of its kind and tier on the model,
 DEFAULT_NEED with fewer than MIN_RUNS). One that does not fit is routed like an empty bucket (alternate, then the
-bounded wait, then the core provider) until the reading is READ_S old, when one run may probe and read it again;
+bounded wait, then the core provider) until the hour's end, or when the reading is from an earlier hour, when one run may probe and read it again;
 a model never read is not held. A 429's reset can be seconds away, and the bucket then reopens nearly empty: a cut
 (`cut`) holds it at least BACKOFF_S, doubling per cut in a row up to BACKOFF_MAX_S, until an answer shows tokens
 left; a 429 naming a window of MINUTE_S or less (the per-minute cap) marks nothing. In-flight runs of other projects are not counted: their databases are theirs, their readings are shared.
@@ -49,7 +49,6 @@ FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
 MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap, never a bucket mark
-READ_S = 300                   # a remaining-tokens reading is trusted this long
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
 _DUR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:(\d+)ms)?$")
@@ -156,15 +155,20 @@ def count(model: str, calls: int, refusals: int, now: float | None = None) -> No
         glmquota._write(path, st)
 
 
-def tally(project: str, what: str, now: float | None = None, n: int = 1) -> None:
-    """Count one of `project`'s chat runs today (UTC): started, ok, limit (ended by the quota) or held (kept off its model
-    by admission), account-wide in quota/_tally.json."""
+def tally(project: str, what: str, now: float | None = None, n: int = 1, model: str = "") -> None:
+    """Count one of `project`'s runs of `model` today (UTC), one an alternate served excepted: started, ok, limit
+    (ended by the quota) or held (kept off its model by admission), account-wide in quota/_tally.json."""
+    if model in {m for _, m in alternates()}:
+        return
     day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
-    with glmquota._locked(TALLY) as path:
-        st = glmquota._read(path)
-        st = st if st.get("day") == day else {"day": day}
-        st[project] = {**st.get(project, {}), what: max(0, st.get(project, {}).get(what, 0) + n)}
-        glmquota._write(path, st)
+    try:
+        with glmquota._locked(TALLY) as path:
+            st = glmquota._read(path)
+            st = st if st.get("day") == day else {"day": day}
+            st[project] = {**st.get(project, {}), what: max(0, st.get(project, {}).get(what, 0) + n)}
+            glmquota._write(path, st)
+    except OSError:   # a count only: the run goes on
+        pass
 
 
 def tally_line(project: str, now: float | None = None) -> str:
@@ -204,17 +208,18 @@ def inflight(db, model: str) -> int:
 
 def fit_until(db, model: str, kind: str, tier: str, now: float, st: dict | None = None) -> float:
     """0 when a run of `kind` and `tier` may start on `model`: no reading yet, or the reading less the runs in
-    flight covers its expected size, or the reading is stale with none in flight (one run may probe). Else when
-    to look again: the reading's expiry."""
+    flight covers its expected size, or the reading is from an earlier hour with none in flight (one run may
+    probe). Else when to look again: the hour's end, where the reading cannot rise before it."""
     m = (_state() if st is None else st).get(model) or {}
     if m.get("remaining") is None:
         return 0.0
-    busy, stale = inflight(db, model), now - float(m.get("read_at") or 0) > READ_S
+    busy, end = inflight(db, model), _hour_end(now)
+    stale = float(m.get("read_at") or 0) < end - 3600   # a reading from an earlier hour says nothing of this one's
     if stale and not busy:
         return 0.0
     if not stale and int(m["remaining"]) - busy >= expected(db, model, kind, tier):
         return 0.0
-    return max(float(m.get("read_at") or 0) + READ_S, now + 60)
+    return now + 60 if stale else end
 
 
 def alternates(tier: str | None = None) -> list[tuple[int, str]]:
@@ -292,7 +297,7 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
     for n, m in alternates(tier):
         if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
-                and flash_ok(m, st) and not fit_until(db, m, kind, tier or "", now, st):
+                and flash_ok(m, st) and (not kind or not fit_until(db, m, kind, tier or "", now, st)):
             return n, m
     return None
 

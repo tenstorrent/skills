@@ -481,8 +481,8 @@ def test_model_quota_a_run_that_does_not_fit_the_remaining_tokens_does_not_start
     modelquota.mark("alt-b")
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="no alternate", kind="work")
     assert prov != "chat" and note[route.KEY]["fallback"] == "quota"
-    # A reading gone stale is not trusted: the next answer refreshes it.
-    assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", time.time() + modelquota.READ_S + 60) == 0.0
+    # A reading from an earlier hour says nothing of this one: the next answer refreshes it.
+    assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", time.time() + 2 * 3600) == 0.0
 
 
 def test_model_quota_runs_in_flight_count_against_the_remaining_tokens(env, monkeypatch):
@@ -495,8 +495,8 @@ def test_model_quota_runs_in_flight_count_against_the_remaining_tokens(env, monk
     _mq_runs(p, _RT_MODEL, 2, 1_000_000, running=True)   # two in flight: 2M of the 2.5M is spoken for
     assert modelquota.inflight(p.db, _RT_MODEL) == 2_000_000
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", now) > now
-    # Past the reading's age the next answer is awaited while one is in flight; with none in flight a start may go.
-    late = now + modelquota.READ_S + 1
+    # A reading of an earlier hour awaits the next answer while one is in flight; with none in flight a start may go.
+    late = now + 2 * 3600
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", late) > late
     p.db.x("UPDATE runs SET status='ok', ended=? WHERE status='running'", (now,))
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", late) == 0.0
@@ -533,6 +533,7 @@ def test_model_quota_a_run_cut_by_the_quota_marks_the_bucket_when_the_bridge_mis
         "last_fault": "rate_limit", "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end},
         "upstream": {"status": 429, "code": "quota_exceeded"}}})
     assert run["status"] == "limit" and modelquota.until(_RT_MODEL) >= time.time() + modelquota.BACKOFF_S - 5
+    assert "1 ended limit" in modelquota.tally_line(p.name)
 
 
 def test_model_quota_a_minute_cap_end_waits_out_the_minute_without_an_attempt_or_an_hourly_mark(env, monkeypatch):
@@ -546,6 +547,7 @@ def test_model_quota_a_minute_cap_end_waits_out_the_minute_without_an_attempt_or
     assert run["status"] == "limit" and task["status"] == "queued" and task["attempts"] == 0
     assert task["not_before"] >= end + 3, "it must not be requeued inside the same minute"
     assert modelquota.until(_RT_MODEL) == 0, "a minute cap says nothing of the hourly bucket"
+    assert "0 ended limit" in modelquota.tally_line(p.name), "its restart after the minute is the same start, not a cut"
 
 
 def test_model_quota_a_retry_or_requeue_goes_through_admission_and_an_urgent_task_falls_back_at_once(env, monkeypatch):
@@ -555,12 +557,13 @@ def test_model_quota_a_retry_or_requeue_goes_through_admission_and_an_urgent_tas
     _mq_reading(_RT_MODEL, 400_000)
     # A task requeued after a limit end is dispatched again: it meets the same check.
     tid = p.db.add_task("again", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
-    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": time.time() + 3000}})
+    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {"last_fault": "rate_limit", "quota_until": time.time() + 3000,
+                                                             "quota": {"limit": 25, "used": 25, "window_s": 60}}})
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="requeued")
     assert modelquota.KEY in note[route.KEY], "the requeued task did not start on the bucket unchecked"
     # An urgent task is not kept waiting for GLM: it is routed at once (the core provider, or an alternate).
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="urgent one", priority=1, spec="urgent: now")
-    assert note[route.KEY].get("fallback") in ("quota", "escalated", "none") and "waited_s" not in note[route.KEY]
+    assert note[route.KEY].get("fallback") in ("quota", "escalated") and "waited_s" not in note[route.KEY]
 
 
 def test_model_quota_status_counts_a_projects_glm_runs_started_ok_cut_and_held(env, monkeypatch):
