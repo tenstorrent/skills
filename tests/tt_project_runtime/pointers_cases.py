@@ -63,7 +63,7 @@ def test_below_in_other_senses_is_no_pointer():
 def test_a_reply_sent_as_numbered_parts_is_checked_as_a_whole(env):
     from ttp import coordinator as coord, pointers
     p = make(env)
-    for i in range(13):   # the tasks the texts below name (#12, #13) exist, so each reference has its link
+    for i in range(12):   # the task the texts below name (#12) exists, so its reference has a link
         p.db.add_task(f"task {i + 1}", "s", origin="user")
     one, two = "(1/2) Three tasks are open; follow-up below.", "(2/2) Follow-up: #12 lands today."
     assert pointers.part_of(one) == (1, 2) and pointers.part_of("Part 2 of 2: x") == (2, 2)
