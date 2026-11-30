@@ -655,6 +655,8 @@ def test_model_quota_a_minute_429_marks_the_model_full_only_until_the_minute_res
     assert not {"until", "empty", "streak"} & {k for k, v in modelquota._state()["m-short"].items() if v}
     modelquota.mark("m-far", {"reset": now + 3000, "window_s": 60}, now)   # a reset far off is read as a minute at most
     assert modelquota.until("m-far", now) == now + modelquota.MINUTE_S
+    modelquota.mark("m-past", {"reset": now - 2, "window_s": 60}, now)   # a minute that has already reset holds nothing
+    assert modelquota.until("m-past", now) == 0.0
 
 
 def test_model_quota_a_minute_429_sends_the_light_task_to_the_alternate_at_once(env, monkeypatch):
@@ -699,6 +701,17 @@ def test_model_quota_a_minute_hold_with_no_alternate_room_keeps_the_start_on_glm
     modelquota.mark(_RT_MODEL, {"reset": time.time() + 40, "window_s": 60})
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="no room")
     assert prov == "chat" and note[route.KEY]["model"] == _RT_MODEL and note[route.KEY]["fallback"] == "none", note
+
+
+def test_model_quota_a_minute_hold_on_a_run_that_does_not_fit_still_takes_the_quota_fallback(env, monkeypatch):
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch)
+    modelquota.mark("alt-a")
+    modelquota.mark("alt-b")
+    _mq_reading(_RT_MODEL, 0)
+    modelquota.mark(_RT_MODEL, {"reset": time.time() + 40, "window_s": 60})
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="too big now")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "quota", note
 
 
 def test_model_quota_an_hourly_429_still_marks_the_bucket_to_the_hours_reset(env, monkeypatch):

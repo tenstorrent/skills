@@ -93,6 +93,8 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
     now = time.time() if now is None else now
     reset = float(got.get("reset") or 0)
     if float(got.get("window_s") or 3600) <= MINUTE_S:   # the per-minute cap says nothing of the hourly bucket
+        if got.get("reset") and reset <= now:
+            return   # that minute has already reset
         with glmquota._locked(FILE) as path:
             st = glmquota._read(path)
             st[model] = {**(st.get(model) or {}), "minute_until": min(reset, now + MINUTE_S) if reset > now else now + MINUTE_S}
@@ -361,7 +363,8 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
     if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
         return None
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
-    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now   # only the per-minute cap holds it
+    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now \
+        and not fit_until(db, model, kind, tier or "", now, st)   # only the per-minute cap holds it, and the run fits
     rec = {"from": model, "until": t or fit, "why": (f"{model} per-minute cap reached until {fmt(t)}" if minute else
            f"{model} quota bucket empty until {fmt(t)}") if t else
            f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}", **({"minute": True} if minute else {})}
