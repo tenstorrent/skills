@@ -3556,9 +3556,11 @@ def test_glm_guard_reads_an_identity_set_to_itself_as_no_edit(monkeypatch, tmp_p
     for cmd in ("tail -5 log; TTP_RUN_DIR=$TTP_RUN_DIR; echo \"TTP_RUN_DIR=$TTP_RUN_DIR\"",
                 'TTP_TASK="${TTP_TASK}" ttp note hi'):
         assert glmguard.shell_refusal(cmd, str(wt), str(rd)) is None, cmd
-    for cmd in ("TTP_RUN_DIR=$TTP_RUN_DIRX ttp x", "TTP_RUN_DIR=$TTP_TASK ttp x", "TTP_TASK=${TTP_TASK:-1} ttp x",
-                "TTP_RUN_DIR=${TTP_RUN_DIR}/x ttp x", "TTP_PROJECT='$TTP_PROJECT' ttp x", "TTP_CODE_ARM_GUARD=$TTP_CODE_ARM_GUARD ttp x"):
+    for cmd in ("TTP_RUN_DIR=$TTP_RUN_DIRX ttp x", "TTP_RUN_DIR=$TTP_TASK ttp x",
+                "TTP_RUN_DIR=${TTP_RUN_DIR}/x ttp x", "TTP_CODE_ARM_GUARD=$TTP_CODE_ARM_GUARD ttp x"):
         assert glmguard.shell_refusal(cmd, str(wt), str(rd)) == glmguard.GUARD_WHY, cmd
+    for cmd in ("TTP_TASK=${TTP_TASK:-1} ttp x", "TTP_PROJECT='$TTP_PROJECT' ttp x"):   # a project or task id: the refusal names the reads that take the project as an argument
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)) == f"{glmguard.GUARD_WHY}: {glmguard.OTHER_PROJECT_HINT}", cmd
 
 
 def test_glm_guard_lets_a_harness_task_write_its_own_harness_worktree(monkeypatch, tmp_path):

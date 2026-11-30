@@ -240,7 +240,7 @@ def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_
     code = ("import json, datetime\n"
             "CUTOFF_UTC = datetime.datetime(2026,11,28,16:15)if False else None\n"
             "from datetime import datetime, timezone\n"
-            "for name, path in [(\"left\", \"/home/u/p/tt-project/state/scheduler.jsonl\")]:\n"
+            "for name, path in [(\"left\", \"/srv/u/p/tt-project/state/scheduler.jsonl\")]:\n"
             "    with open(path) as f:\n"          # no mode: read only
             "        for line in f:\n"
             "            d = json.loads(line)\n"
@@ -248,17 +248,17 @@ def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_
             "            d[\"x\"] += 1\n"          # `+=` lines
             "    print(name)\n")   # class -> minutes: a comment like the report script's
     cmd = "python3 - <<'EOF'\n" + code + "EOF"
-    got = {p: c for p, (c, w) in sidefx.classify_paths(cmd, "/home/u", "/wt", "/rd").items()}
-    assert got == {"/home/u/p/tt-project/state/scheduler.jsonl": "write"}, got
-    joined = ("python3 - <<'EOF'\nimport os\nx = (\nf = open(os.path.join('/home/u/p/tt-project', 'state', "
+    got = {p: c for p, (c, w) in sidefx.classify_paths(cmd, "/srv/u", "/wt", "/rd").items()}
+    assert got == {"/srv/u/p/tt-project/state/scheduler.jsonl": "write"}, got
+    joined = ("python3 - <<'EOF'\nimport os\nx = (\nf = open(os.path.join('/srv/u/p/tt-project', 'state', "
               "'scheduler.jsonl'))\nEOF")   # no quote in the open() is followed by a w, a or x
-    assert "write" not in {c for c, _ in sidefx.classify_paths(joined, "/home/u", "/wt", "/rd").values()}
-    rec = "/home/u/p/tt-project/state/scheduler.jsonl"
+    assert "write" not in {c for c, _ in sidefx.classify_paths(joined, "/srv/u", "/wt", "/rd").values()}
+    rec = "/srv/u/p/tt-project/state/scheduler.jsonl"
     for code in (f"open('{rec}', *['w'])", f"open('{rec}', **{{'mode': 'a'}})"):   # a mode that is no plain literal
-        got = sidefx.classify_paths(f'python3 -c "{code}"', "/home/u", "/wt", "/rd")
+        got = sidefx.classify_paths(f'python3 -c "{code}"', "/srv/u", "/wt", "/rd")
         assert got == {rec: ("write", "python3 -c inline code that writes")}, (code, got)
-    wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/home/u/p/tt-project/state/scheduler.jsonl')\""
-    assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/home/u", "/wt", "/rd").values()}
+    wrote = "python3 -c \"import os as o; o.replace('/tmp/a', '/srv/u/p/tt-project/state/scheduler.jsonl')\""
+    assert "write" in {c for c, _ in sidefx.classify_paths(wrote, "/srv/u", "/wt", "/rd").values()}
 
 
 def test_outside_writes_skips_regex_text_ssh_remote_commands_and_saved_tool_output(tmp_path, scratch_home):
@@ -699,7 +699,7 @@ def test_sed_in_place_counts_only_its_file_operands_as_targets_never_its_script(
     wt = str(tmp_path / "wt")
 
     def writes(cmd):   # the writes outside the worktree
-        return {k: v[1] for k, v in sidefx.classify_paths(cmd, "/home/u", wt, "").items()
+        return {k: v[1] for k, v in sidefx.classify_paths(cmd, "/srv/u", wt, "").items()
                 if v[0] == "write" and not k.startswith(wt + "/")}
     assert writes("sed -i 's/def _fmt(v) -> str:/def _rate_str(v) -> str:/; s/_fmt(/_rate_str(/g' src/m.py") == {}
     assert writes("sed -i -e 's|a|/b|' -e 's,/c,d,' src/m.py /tmp/out") == {"/tmp/out": "sed -i target"}
@@ -714,7 +714,7 @@ def test_sed_in_place_counts_only_its_file_operands_as_targets_never_its_script(
     assert writes(f"cd /srv && sed -i '/warn/d; 2,/wait/!d' {wt}/f.py") == {}   # an address regex is no w command
     assert writes("sed -i '/x/w /etc/a' f.py") == {"/etc/a": "sed -i script with a w command"}
     assert writes("sed -i '$w /etc/last' f.py; sed -i 'y/abc/wxy/' f.py") == {"/etc/last": "sed -i script with a w command"}
-    assert sidefx.classify_paths("sed -i -f /tmp/s.sed f.py", "/home/u", wt, "")["/tmp/s.sed"][0] == "executed"
+    assert sidefx.classify_paths("sed -i -f /tmp/s.sed f.py", "/srv/u", wt, "")["/tmp/s.sed"][0] == "executed"
     assert writes("cd /srv/o && sed -i s/a/b/ rel.txt") == {"/srv/o/rel.txt": "sed -i target"}
     assert writes("sed 's/a/b/' /srv/c > /srv/d") == {"/srv/d": "redirect target"}   # no -i: reads /srv/c
 
@@ -748,7 +748,7 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_stay
     from ttp import glmguard, sidefx
     wt = str(tmp_path / "wt")
 
-    def got(cmd, home="/home/u"):
+    def got(cmd, home="/srv/u"):
         return {k: v[0] for k, v in sidefx.classify_paths(cmd, home, wt, "").items() if not k.startswith(wt + "/")}
     assert got("cd /q; touch -d '1 hour ago' f") == {"/q/f": "write"}
     assert got("cd /q; touch -t 202601010000 f; touch --date=now g") == {"/q/f": "write", "/q/g": "write"}

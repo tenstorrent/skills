@@ -32267,14 +32267,17 @@ def test_the_unreviewed_invariant_queues_at_most_its_cap_per_pass(env):
 def test_the_daemons_re_review_continues_the_failed_review(env):
     p = make(env)
     from ttp.db import continues_id, dump_result
-    first, _, _, (rev,) = _finish_code(env, p, "stack", {"app.py": 300})
+    first, _, _, (rev,) = _finish_code(env, p, "stack", {"app.py": 300},   # over the size gate: a reason it is one unit
+                                       result={"status": "done", "summary": "stack works", "no_split": "one unit"})
     p.db.update_task(rev["id"], status="failed", result=dump_result({"summary": "missing test", "status": "failed"}))
-    fix, _, done, (re_rev,) = _finish_code(env, p, "fix it", {"fix.py": 5}, labels=[f"continues:{rev['id']}"])
+    fix, _, done, (re_rev,) = _finish_code(env, p, "fix it", {"fix.py": 5}, labels=[f"continues:{rev['id']}"],
+                                           result={"status": "done", "summary": "fix it works", "no_split": "one unit"})   # its branch carries the stack
     assert continues_id(re_rev) == rev["id"] and f"Review #{rev['id']} failed" in re_rev["spec"]
     assert re_rev["tier"] == "standard", "a re-review of a failed review was queued light"
     # A fix that continues the code task (not the review) is re-reviewed the same way.
     p.db.update_task(re_rev["id"], status="failed")
-    _, _, _, (third,) = _finish_code(env, p, "fix again", {"fix2.py": 5}, labels=[f"continues:{fix}"])
+    _, _, _, (third,) = _finish_code(env, p, "fix again", {"fix2.py": 5}, labels=[f"continues:{fix}"],
+                                  result={"status": "done", "summary": "fix again works", "no_split": "one unit"})
     assert continues_id(third) == re_rev["id"]
 
 

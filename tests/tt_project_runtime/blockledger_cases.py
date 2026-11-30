@@ -129,13 +129,11 @@ def test_block_ledger_counts_guard_refusals_queue_waits_and_the_block_log(env):
     assert [e["rule"] for e in bl.by_rule(rs, 1)] == [rs[0]["rule"]]
 
 
-def test_block_ledger_share_counts_only_ordered_work_and_each_task_once(env):
+def test_block_ledger_share_counts_only_ordered_work_and_each_task_once(env, monkeypatch):
     from ttp import blockledger as bl
     p = make(env)
     now = time.time()
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
-    start = time.mktime(time.strptime(day, "%Y-%m-%d"))
-    now = max(now, start + 3 * 3600)   # a day old enough to hold the intervals below
+    monkeypatch.setattr(time, "time", lambda: now)   # open intervals and the log row end at `now`, at any hour of the day
     a = _bl_task(p, "ordered", "blocked", now, priority=1, blocked_ago=3600, reason="held by a keep constant")
     b = _bl_task(p, "routine", "blocked", now, blocked_ago=3600, reason="held by a keep constant")
     bl.append(p.db, "keep constant", a, 1800, "overlaps its blocked interval")
