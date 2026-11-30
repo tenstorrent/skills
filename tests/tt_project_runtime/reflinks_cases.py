@@ -206,6 +206,16 @@ def test_reflinks_a_times_count_is_no_pr(env):
     assert links.link_repair(p, "PR 3 times out")[0] == f"[PR 3](https://github.com/{_RL_REPO}/pull/3) times out"
 
 
+def test_reflinks_a_hyphen_word_links_to_the_one_repo_in_view(env):
+    from ttp import links
+    p = _rl_project(env)
+    for text, n in (("the long-running PR 12 is green", 12), ("cherry-pick PR 12 now", 12), ("one-line PR 5 merged", 5)):
+        out, bad = links.link_repair(p, text)
+        assert f"(https://github.com/example-org/example-repo/pull/{n})" in out and bad == [], (text, out, bad)
+    out, bad = links.link_repair(p, "example-org/tool-a PR 5, then example-tool PR 7")
+    assert "tool-a/pull/7" not in out and bad == ["PR 7: name its repo (owner/repo PR N)"], (out, bad)
+
+
 def test_reflinks_an_unknown_repo_word_never_links_to_another_repo(env):
     from ttp import links
     p = _rl_project(env)

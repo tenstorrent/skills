@@ -12,9 +12,12 @@ linkify(text, cfg, fmt) turns each reference into a link:
   or the project's own repo's name), else of the last repo named earlier in the message, else of the
   project's own GitHub repo; any other word before it ('the follow-up PR 12') is plain text. A word
   before it that reads as a repo's name (a hyphen or underscore compound with no common part such as
-  up, re, run, fix, review, open, non, pre, post or self: 'example-tool PR 3') links only to a known
-  repo of that short name (links.repos, the project's own repo, or an owner/repo named earlier in the
-  message), else it is reported unresolved; it never falls back to another repo. A number without '#'
+  up, re, run, fix, review, open, non, pre, post or self: 'example-tool PR 3'), when the project
+  configures links.repos or the message names a repo earlier, links only to a known repo of that short
+  name (links.repos, the project's own repo, or an owner/repo named earlier in the message), else it is
+  reported unresolved; it never falls back to another repo. With only the project's own repo in view
+  it reads as plain text ('the long-running PR 12'), so a one-word or unknown name of another repo
+  there links to the project's repo: an accepted gap. A number without '#'
   followed by a unit ('the PR 2 hours ago'; 'times' counts unless 'out' follows, as in 'PR 3 times
   out') and a plural word's lone number ('Open PRs: 2') are counts.
 - A hex token after 'commit', 'landed as', 'sha' or a version's '(' links to the project's repo's
@@ -151,7 +154,8 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> 
     earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
     qn = m.groupdict().get("qname") or ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
-    if _repo_like(qn):   # an unknown repo word is never read as another repo: its short name, else unresolved
+    if _repo_like(qn) and (earlier or repos):   # with other repos in view, an unknown repo word is never
+        # read as another one: its short name, else unresolved; a one-repo message reads it as plain text
         return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
     return _own_repo(qn, repos, single) or (earlier[-1] if earlier else "") or single
 
