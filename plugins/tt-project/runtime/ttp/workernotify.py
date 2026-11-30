@@ -121,7 +121,7 @@ def _post(db, entries: list[dict], due: list[dict], now: float) -> int:
     for e in due:
         text = str(e.get("text") or "")
         if text and not db.one("SELECT id FROM messages WHERE direction='out' AND kind='alert' AND text=? "
-                               "AND ts>?", (db.stored(text), now - 86400)):
+                               "AND ts>?", (text, now - 86400)):
             db.post("out", text, chat=None, kind="alert", severity=e.get("severity") or "normal")
     if due:
         _close(db, [e for e in entries if e not in due], due)

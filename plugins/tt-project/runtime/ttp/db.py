@@ -405,8 +405,6 @@ def retry_busy(fn: Callable[[], Any], pauses: Iterable[float] | None = None) -> 
 class DB:
     """Thin wrapper: short transactions, WAL, rows as dicts. Safe to open from many processes."""
 
-    linker = None   # linkpost.Hook of the project's db: post links the references of a message to the user
-
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -1103,11 +1101,6 @@ END""")
         from . import aitag
         return aitag.for_user(text, (self.ai_tag,))
 
-    def stored(self, text: str) -> str:
-        """`text` as post() keeps an outbound message, for a check whether it was already sent."""
-        text = self.for_user(text)
-        return self.linker.repair(text)[0] if self.linker else text
-
     def post(self, direction: str, text: str, chat: str | None = None, channel: str = "chat",
              kind: str = "user", severity: str = "normal", ref: str | None = None,
              handled: bool = False, provenance: str | None = None, ext_id: str | None = None,
@@ -1120,11 +1113,8 @@ END""")
         `broadcast` (inbound): the id of the broadcast it came with (`ttp say --all`, broadcast.py).
         Outbound messages go to the user's own chats, so a trailing AI-authorship tag is dropped (aitag)."""
         from . import alerts
-        unresolved: list[str] = []
         if direction == "out" and not keep_tag:
             text = self.for_user(text)
-        if direction == "out" and self.linker:
-            text, unresolved = self.linker.repair(text)   # never drops the message (linkpost)
         ts = time.time()
         with self.tx():
             mid = self.x("INSERT INTO messages(ts,direction,chat,channel,kind,severity,text,ref,handled,provenance,"
@@ -1133,8 +1123,6 @@ END""")
                           context or None, broadcast or None))
             if direction == "out" and chat is None and alerts.tracked(kind, severity, ref):
                 alerts.open_episode(self, ref, ts, mid, severity, text)
-        if unresolved:
-            self.linker.record(mid, kind, unresolved)
         return mid
 
     def unread_for_chat(self, chat: str, after: int, min_severity: str = "normal",
