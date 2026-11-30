@@ -707,3 +707,50 @@ def test_a_narrowed_check_on_a_spill_host_names_the_shipped_plugin_folder_in_eve
     env, py = push._ship_plugins({"PYTHONPATH": local, "PYTEST_ADDOPTS": pushpass.select_opts(local)}, ())
     assert py and not any(local in v for v in env.values())
     assert "-o pythonpath=$PWD/" in env["PYTEST_ADDOPTS"]
+
+
+def _cfg(tmp_path, ini_text, inicfg_value, ininame):
+    from types import SimpleNamespace
+    (tmp_path / ininame).write_text(ini_text)
+    return SimpleNamespace(getini=lambda name: [str(tmp_path / "plug")],
+                           inicfg={"pythonpath": inicfg_value},
+                           inipath=tmp_path / ininame, invocation_params=SimpleNamespace(dir=tmp_path),
+                           add_cleanup=lambda fn: None)
+
+
+def test_the_select_plugin_restores_a_setup_cfg_pythonpath(tmp_path, monkeypatch):
+    """The ini read is standard library only (no _pytest import), so it must still cover pytest's
+    other ini shapes: a setup.cfg value comes from its [tool:pytest] section."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    cfg = _cfg(tmp_path, "[tool:pytest]\npythonpath = src\n", str(tmp_path / "plug"), "setup.cfg")
+    before = list(sys.path)
+    monkeypatch.setattr(sys, "path", before)
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[0] == str(tmp_path / "src")
+
+
+def test_the_select_plugin_keeps_the_ini_value_pytest8_reads_from_a_toml_file(tmp_path, monkeypatch):
+    """A config whose value inicfg already holds (pytest 8 and older: inicfg is the file's own) is
+    used as it is: the file read is only for the merged inicfg pytest 9 leaves."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\npythonpath = 'src'\n")
+    cfg = _cfg(tmp_path, "", str(tmp_path / "src"), "pyproject.toml")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[0] == str(tmp_path / "src")
+
+
+def test_the_select_plugin_restores_nothing_when_it_cannot_read_the_ini_file(tmp_path, monkeypatch):
+    """A merged inicfg (pytest 9) whose ini file has no readable value — a toml ini has no Python
+    3.9 parser, a missing file none at all — restores nothing, never its own override value."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    before = list(sys.path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for name, text in (("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = 'src'\n"),
+                       ("pytest.ini", "")):
+        cfg = _cfg(tmp_path, text, str(tmp_path / "plug"), name)
+        mod.pytest_load_initial_conftests(cfg)
+        assert sys.path == before, name

@@ -25,6 +25,7 @@ its own PYTHONPATH), it puts the project's own ini pythonpath, which that option
 from __future__ import annotations
 
 import base64
+import configparser
 import inspect
 import os
 import re
@@ -71,6 +72,21 @@ def _strip_env() -> None:
             os.environ.pop("PYTHONPATH", None)
 
 
+def _ini_pythonpath(inipath) -> str | None:
+    """The ini file's own `pythonpath` value, read with the standard library: configparser parses
+    the ini files pytest reads (pytest.ini, tox.ini, setup.cfg). A pyproject.toml value has no
+    Python 3.9 parser, so a toml-only config restores nothing (its inicfg value stays as it is)."""
+    if inipath is None or str(inipath).endswith(".toml"):
+        return None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(str(inipath), encoding="utf-8")
+        section = "tool:pytest" if str(inipath).endswith(".cfg") else "pytest"
+        return parser.get(section, "pythonpath", fallback=None)
+    except (configparser.Error, OSError):
+        return None
+
+
 def _real(words: list) -> str:
     """A `pythonpath=<dir>` word with its folder resolved, else ""."""
     k, eq, v = (words or [""])[0].partition("=")
@@ -87,10 +103,11 @@ def pytest_load_initial_conftests(early_config):
             return
     except ValueError:   # a pytest older than its pythonpath option
         return
-    from _pytest.config.findpaths import load_config_dict_from_file
-    # The ini file's own value: pytest 9 merges `-o` overrides into the config's inicfg
-    raw = (load_config_dict_from_file(early_config.inipath) or {}) if early_config.inipath else {}
-    raw = getattr(raw.get("pythonpath"), "value", raw.get("pythonpath"))
+    raw = early_config.inicfg.get("pythonpath")
+    if raw is None or (isinstance(raw, str) and shlex.split(raw) == [here]):
+        # pytest 9 merges `-o` overrides into the config's inicfg, so the project's own value
+        # survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
+        raw = _ini_pythonpath(early_config.inipath)
     raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
     top = early_config.inipath.parent if early_config.inipath else early_config.invocation_params.dir
     paths = [str(top / p) for p in raw]
