@@ -331,8 +331,9 @@ def test_a_carry_tasks_landing_raises_its_one_reply_due(env):
 
 def test_a_non_carry_reply_chat_tasks_done_hand_off_still_raises_its_reply_due(env):
     p = make(env)
+    p.set_config("review.inline", "off")
     _with_origin(env, clone=False)
-    tid, _, _, _ = _finish_code(env, p, "plain", {}, kind="work",
+    tid, _, _, _ = _finish_code(env, p, "plain", {},
                                 before=lambda t, h: p.db.update_task(t, reply_chat="c1"))
     assert len(_armed(p)) == 1 and _armed(p)[0]["task"] == tid
 
