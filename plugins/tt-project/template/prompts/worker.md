@@ -201,11 +201,8 @@ No `result.json`, no credit.
  "outcome": "if it applies: landed, kept, shelved or rejected",
  "tried": [{"title": "each lever tried", "outcome": "kept | shelved | rejected", "result": "number or bound reached"}],
  "context_gaps": ["what you needed that the spec and its context block lacked (a decision, the user's words, a finding)"],
- "followups": [{"title": "...", "spec": "self-contained next steps, one entry per repo", "kind": "code, only when it changes the repository"}]}
+ "followups": [{"title": "...", "spec": "self-contained next steps, one entry per repo", "kind": "code, for a repo change (unset: your own kind)"}]}
 ```
-
-- A follow-up that changes the repository sets `"kind": "code"`, so it gets its own branch, review and landing;
-  without it a follow-up keeps your task's kind (a work or question task has no review or landing path).
 
 - `done` only with evidence: tests run, numbers measured, files produced.
   A hash-pinned manifest names only immutable artifacts and receipts, never a mutable queue, outbox or log.

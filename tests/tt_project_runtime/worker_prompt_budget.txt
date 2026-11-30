@@ -85,3 +85,7 @@ code +23: the answer rule's pinned wording: side details the reader can live wit
 question +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
 every +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
 system +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
+code +60: the hand-off's follow-up `kind` field (a repo change sets code)
+question +60: the hand-off's follow-up `kind` field (a repo change sets code)
+every +60: the hand-off's follow-up `kind` field (a repo change sets code)
+system +60: the hand-off's follow-up `kind` field (a repo change sets code)
