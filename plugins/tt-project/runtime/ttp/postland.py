@@ -20,6 +20,8 @@ holding the queue. Each daemon pass (tend()):
   The rest rerun at the range's start: failing there too, they were not this landing's. Of the others, those that
   pass at the target's current tip were fixed since (recorded, never reverted); each of the rest bisects over
   the entries' landed shas to the first that fails it: the guilty change of that test.
+  The tip is checked again after the bisect and after a revert is verified (both can take long): a landing
+  meanwhile that fixes them makes the outcome fixed, with no revert and no fix task.
 - Guilty: for each guilty change, a revert on the current tip (never a force push), checked to pass the ids it
   broke, goes in as ttp/postland-revert-<sha>. It is the narrowest that passes: when the entry's range holds
   more than one commit (a batch entry can carry other tasks' commits), a bisect of those commits on the ids
@@ -54,6 +56,7 @@ DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a re
 # A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
 REVERT_TITLE_TAIL = ": post-landing tests fail"
 # Its fix task is "Fix <who>" + the same tail; its spec names the failing tests on one line after this.
+FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
 FAILING_TESTS = "Its failing tests, the only ones to rerun: "
 BISECT_S = 900   # a bisect of one entry's commits stops here; past it the entry's whole range is reverted
 _TASK_OF = re.compile(r"^Task: #(\d+)([^0-9]|$)", re.M)   # a commit's task: its "Task: #N" trailer
@@ -562,7 +565,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         ids = _failing_at_tip(job, run, cmd, sha, landed)
         fixed = sorted(set(landed) - set(ids))   # the target's tip passes them: fixed since, nobody's to revert
         if not ids:
-            return {"outcome": "fixed", "ids": fixed, "cmd": str(cmd), "why": "they pass at the current tip of the target"}
+            return {"outcome": "fixed", "ids": fixed, "cmd": str(cmd), "why": FIXED_WHY}
         try:
             blame = _blame(points, ids, lambda at, sel: gatejudge.failed_of(*run(at, cmd, sel), sel))
         except Undecided as ex:
@@ -571,7 +574,14 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         culprits = []
         for at, group in sorted(blame.items()):
             e = points[at]
-            culprits.append({"entry": e, "ids": group} | revert(p, Path(job["repo"]), job, e, cmd, group, run))
+            got = revert(p, Path(job["repo"]), job, e, cmd, group, run)
+            if got.get("fixed_forward"):   # a landing during the bisect fixed them: nobody's to revert
+                fixed = sorted({*fixed, *group})
+                ids = [i for i in ids if i not in group]
+            else:
+                culprits.append({"entry": e, "ids": group} | got)
+        if not culprits:
+            return {"outcome": "fixed", "ids": fixed, "cmd": str(cmd), "why": FIXED_WHY}
         out = {"outcome": "guilty", "ids": ids, "fixed": fixed, "cmd": str(cmd), "culprits": culprits,
                "tail": text[-3000:]}
         return out
@@ -592,15 +602,19 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
 
 
 def _failing_at_tip(job: dict, run, cmd, sha: str, ids: list[str]) -> list[str]:
-    """The `ids` that still fail at the target's current tip, fetched (all of them when the tip is `sha` or cannot be
-    read or judged)."""
+    """The `ids` that still fail at the target's current tip, fetched (all of them when the tip is `sha` or the tip
+    last checked, or cannot be read or judged). The tip it ran is remembered on `job`, so a later call after the
+    tip moved again reruns only for the new tip."""
     from . import gatejudge, push
     remote, _, branch = str(job["target"]).partition("/")
     try:
         tip = push._fetch(Path(job["repo"]), remote, branch)
     except Exception:
         return ids
-    got = gatejudge.failed_of(*run(tip, cmd, ids), ids) if tip and tip != sha else None
+    if not tip or tip in (sha, job.get("tip_checked")):
+        return ids
+    job["tip_checked"] = tip
+    got = gatejudge.failed_of(*run(tip, cmd, ids), ids)
     return ids if got is None else [i for i in ids if i in got]
 
 
@@ -654,9 +668,14 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
         else:
             why.append(note)
     tries.append(None)   # the whole range
+    if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # the bisect is long: a landing meanwhile may fix them
+        return {"fixed_forward": True}
     for shas in tries:
         got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed)
         if "revert_head" in got:
+            if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # likewise while the revert was checked
+                _git(repo, "branch", "-q", "-D", got["revert_branch"])
+                return {"fixed_forward": True}
             return found | got | {"reverted": shas or commits or [e["sha"]], "narrowed": bool(shas)} \
                 | ({"narrow_why": "; ".join(why)} if why else {})
         why.append(got["why"])

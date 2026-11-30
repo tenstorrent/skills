@@ -605,6 +605,47 @@ def test_post_land_failure_every_test_of_which_the_tip_passes_reverts_and_fixes_
     assert "pass at the current tip" in ev["text"] and ev["status"] == "handled"
 
 
+def _pl_land_during_blame(monkeypatch, postland, land):
+    """The target's tip moves once the judge has blamed a change: what a landing during a long bisect looks like."""
+    blame = postland._blame
+
+    def moved(*a, **k):
+        out = blame(*a, **k)
+        land()
+        return out
+    monkeypatch.setattr(postland, "_blame", moved)
+
+
+def test_post_land_failure_fixed_by_a_landing_during_the_bisect_reverts_and_fixes_nothing(env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch, _pl_abc(tmp_path), n=3, bad_at={2: "bad_b\n"})
+    _pl_land_during_blame(monkeypatch, postland, lambda: _pl_fix_at_tip(p, g, "pl2.txt"))
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "fixed"
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+    assert not p.db.q("SELECT id FROM push_queue WHERE status='approved'")
+    assert not g("branch", "--list", "ttp/postland-revert-*")
+    (ev,) = p.db.q("SELECT * FROM events WHERE text LIKE ?", (f"Post-landing checks on {pushed[:10]}: fixed:%",))
+    assert "fixed forward by the commits landed since" in ev["text"] and ev["status"] == "handled"
+
+
+def test_post_land_failure_still_there_when_the_tip_moved_during_the_bisect_reverts_as_before(
+        env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch, _pl_abc(tmp_path), n=3, bad_at={2: "bad_b\n"})
+
+    def unrelated():
+        g("commit", "-q", "--allow-empty", "-m", "unrelated")
+        g("push", "-q", "up", "HEAD:refs/heads/main")
+    _pl_land_during_blame(monkeypatch, postland, unrelated)
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "guilty"
+    (fix,) = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Fix #%'")
+    assert "ch2" in fix["title"]
+    (rev,) = p.db.q("SELECT * FROM push_queue WHERE status='approved'")
+    assert g("diff", "--name-only", f"{rev['head']}^", rev["head"]) == "pl2.txt"
+
+
 _PL_X = "tests/t.py::test_x"
 _PL_BAD = f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\""
 
