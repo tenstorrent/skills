@@ -816,3 +816,25 @@ def test_the_project_name_reads_project_json_once_per_change(env, monkeypatch):
     data = json.loads(p.config_path.read_text())
     p.config_path.write_text(json.dumps({**data, "name": "second-name"}))
     assert {p.name for _ in range(50)} == {"second-name"} and len(reads) == 2
+
+
+def test_bench_keys_the_runtime_reads_are_known_and_the_spill_pct_range_checked(env, capsys):
+    """The bench keys the runtime reads (cli._server_opts, benchdaily) are known to `ttp config` and a
+    bench.tool_spill_ab_pct outside 0-100 is reported (the spill stays off), not silently accepted."""
+    from ttp import cli
+    from ttp.chatbridge import config_problems as chat_problems
+    from ttp.project import config_problems, unknown_key_hint
+    p = make(env)
+    for key in ("bench.server", "bench.harness_versions", "bench.daily", "bench.tool_spill_ab_pct"):
+        assert unknown_key_hint(key) is None, key
+    assert p.config()["bench"]["tool_spill_ab_pct"] is None, "unset: the spill stays off"
+    cli.main(["config", "demo", "bench.tool_spill_ab_pct", "100"])
+    assert p.config()["bench"]["tool_spill_ab_pct"] == 100 and not chat_problems(p.raw_config())
+    cli.main(["config", "demo", "bench.daily", '{"guard_usd": 5}'])
+    assert p.raw_config()["bench"]["daily"] == {"guard_usd": 5}
+    cli.main(["config", "demo", "bench.tool_spill_ab_pct", "101"])
+    probs = [x for x in config_problems(p.raw_config()) if x.startswith("bench.tool_spill_ab_pct")]
+    assert len(probs) == 1 and "0 to 100" in probs[0] and p.config()["bench"]["tool_spill_ab_pct"] == 101
+    cli.main(["doctor", "demo"])
+    assert any(line.startswith("project.json: bench.tool_spill_ab_pct") for line in
+               capsys.readouterr().out.splitlines())

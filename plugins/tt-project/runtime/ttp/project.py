@@ -717,7 +717,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "blind_reviewers": None,
               # The daily bench's second grader (benchdaily.py): {"provider", "model", "effort"}; unset:
               # the chat provider's default model at max effort.
-              "second_reviewer": None},
+              "second_reviewer": None,
+              # server: the server-wait knobs a cell waits on (cli._server_opts, serverhealth.py);
+              # harness_versions: the harness versions it waits for; daily: the daily bench's own
+              # settings (benchdaily.py); tool_spill_ab_pct: the share of chat cells whose tool
+              # results spill (chatbridge; unset: every result is sent whole).
+              "server": {}, "harness_versions": {}, "daily": {}, "tool_spill_ab_pct": None},
     # The machine's shared daily chat model bench (modelbench.py): one project owns it and runs it at
     # bench_at home time; poke_after_h without a result pokes the owner once, take_over_after_h hands it
     # to the next project by name. opt_out: this project never owns it.

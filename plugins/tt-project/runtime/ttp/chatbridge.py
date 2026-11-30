@@ -587,13 +587,19 @@ def rejects(status: int, detail: str, fields: dict) -> bool:
 
 
 def config_problems(raw: dict) -> list[str]:
-    """What is wrong with project.json's providers.chat entry (none when it has none)."""
+    """What is wrong with project.json's providers.chat entry, and with bench.tool_spill_ab_pct
+    (none when it has neither)."""
+    bench = raw.get("bench") if isinstance(raw.get("bench"), dict) else None
+    pct = bench.get("tool_spill_ab_pct") if bench else None
+    out = ([] if pct is None or _spill_ok("tool_spill_ab_pct", pct) else
+           ["bench.tool_spill_ab_pct: give a whole number from 0 to 100 (a chat cell's chance of the "
+            "spill arm); unset, the tool results reach the model whole"])
     entry = (raw.get("providers") or {}).get("chat") if isinstance(raw.get("providers"), dict) else None
     if entry is None:
-        return []
+        return out
     if not isinstance(entry, dict):
-        return ["providers.chat: not an object; chat runs cannot start"]
-    out = _effort_problems(entry["effort_fields"]) if entry.get("effort_fields") is not None else []
+        return out + ["providers.chat: not an object; chat runs cannot start"]
+    out += _effort_problems(entry["effort_fields"]) if entry.get("effort_fields") is not None else []
     out += _thinking_problems(entry.get("preserve_thinking"))
     out += _junk_problems(entry.get("junk_patterns"))
     for k, what in (("emission_guard", "mend unparsed tool arguments"), ("loop_guard", "nudge, then stop, a failing loop")):
