@@ -54,11 +54,10 @@ def _strip_env() -> None:
         words = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))   # as pytest reads it: a quoted folder is one word
     except ValueError:
         words = os.environ.get("PYTEST_ADDOPTS", "").split()
-    ours = "pythonpath=" + here   # its folder as pytest's pythonpath option, realpath compared
     kept = [w for i, w in enumerate(words) if not (w == "-p" and words[i + 1:i + 2] == [NAME]
                                                    or w == NAME and words[i - 1:i] == ["-p"] or w == "-p" + NAME
-                                                   or w == "-o" and _real(words[i + 1:i + 2]) == ours
-                                                   or _real([w]) == ours and words[i - 1:i] == ["-o"])]
+                                                   or w == "-o" and _ours(words[i + 1:i + 2], here)
+                                                   or _ours([w], here) and words[i - 1:i] == ["-o"])]
     if kept:
         os.environ["PYTEST_ADDOPTS"] = shlex.join(kept)
     else:
@@ -87,10 +86,18 @@ def _ini_pythonpath(inipath) -> str | None:
         return None
 
 
-def _real(words: list) -> str:
-    """A `pythonpath=<dir>` word with its folder resolved, else ""."""
-    k, eq, v = (words or [""])[0].partition("=")
-    return f"{k}={os.path.realpath(v)}" if k == "pythonpath" and eq and v else ""
+def _ours(words: list, here: str) -> bool:
+    """An option-value word that names this plugin's folder first, with any of the project's ini
+    pythonpath entries after it (pushpass.select_opts): a child's own ini file supplies those."""
+    value = (words or [""])[0]
+    k, eq, v = value.partition("=")
+    if k != "pythonpath" or not eq or not v:
+        return False
+    try:
+        entries = shlex.split(v)   # as pytest's ini "paths" value splits it
+    except ValueError:
+        return False
+    return bool(entries) and os.path.realpath(entries[0]) == here
 
 
 @pytest.hookimpl(tryfirst=True)

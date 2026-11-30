@@ -690,23 +690,34 @@ def test_the_select_plugin_puts_back_the_ini_pythonpath_its_override_replaced_fr
     assert str(tmp_path / "src") not in sys.path
 
 
+def test_the_select_option_names_the_plugin_folder_then_the_projects_own_ini_pythonpath(tmp_path):
+    """The option carries the plugin folder first and the ini's own entries after it, so a `-p` plugin loaded
+    from them imports before the plugin could restore them (pytest 8.4+); with no ini it names the folder only."""
+    from ttp import pushpass
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = src 'my lib'\n")
+    opts = shlex.split(pushpass.select_opts("/plug in", "-x", str(tmp_path / "sub")))
+    assert opts[:2] == ["-o", "pythonpath=" + shlex.join(["/plug in", "src", "my lib"])] and opts[2:] == ["-x", "-p", pushpass.SELECT_PLUGIN]
+    assert shlex.split(pushpass.select_opts("/plug in"))[:2] == ["-o", "pythonpath='/plug in'"]
+
+
 def test_a_nested_pytest_loses_the_select_plugins_pythonpath_option_for_a_folder_with_a_space(tmp_path, monkeypatch):
     from ttp import pushpass
     here = tmp_path / "a b"
     mod = _select_module(here)
     import shlex
-    monkeypatch.setenv("PYTEST_ADDOPTS", pushpass.select_opts(shlex.quote(str(here)), "-x"))
+    monkeypatch.setenv("PYTEST_ADDOPTS", pushpass.select_opts(str(here), "-x"))
     monkeypatch.delenv("PYTHONPATH", raising=False)
     mod._strip_env()
     assert os.environ["PYTEST_ADDOPTS"] == "-x"
 
 
 def test_a_narrowed_check_on_a_spill_host_names_the_shipped_plugin_folder_in_every_variable():
-    from ttp import push, pushpass
+    from ttp import push, pushpass, remotecheck
     local = str(pushpass.PLUGIN_DIR)
     env, py = push._ship_plugins({"PYTHONPATH": local, "PYTEST_ADDOPTS": pushpass.select_opts(local)}, ())
     assert py and not any(local in v for v in env.values())
-    assert "-o pythonpath=$PWD/" in env["PYTEST_ADDOPTS"]
+    assert shlex.split(shlex.split(env["PYTEST_ADDOPTS"])[1])[0] == "pythonpath=$PWD/" + remotecheck.SHIP_DIR
 
 
 def _cfg(tmp_path, ini_text, inicfg_value, ininame):

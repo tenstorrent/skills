@@ -146,7 +146,7 @@ def run_derived(p, ids: list[str], checks: list, top: str, env: dict, say, run_d
         say("pre-stage skipped: none of the derived tests' files exist on this head")
         return 0
     cmd, pattern = spec
-    env = {**env, **pushpass.select_env(pattern, env)}
+    env = {**env, **pushpass.select_env(pattern, env, root=top)}
     learn = None
     if run_dir:
         live = Path(run_dir) / LIVE
@@ -200,7 +200,7 @@ def _shared_with_base(p, output: str, checks: list, top: str, env: dict, base: s
             say("pre-stage: none of the failing tests' files exist on the base; the failure stands")
             return False
         cmd, pattern = spec
-        e = {**env, "PWD": where, **pushpass.select_env(pattern, env, ids)}
+        e = {**env, "PWD": where, **pushpass.select_env(pattern, env, ids, root=where)}
         argv = shlex.join(push.check_argv(_check(cmd, checks), where, e))
         with tempfile.NamedTemporaryFile(prefix="ttp-prestage-base-") as out:
             script = f"exec >{shlex.quote(out.name)} 2>&1\n{testslots.clamped(argv, 1)}"

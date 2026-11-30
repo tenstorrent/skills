@@ -24166,13 +24166,14 @@ def test_a_check_one_spill_host_declined_and_the_next_could_not_run_hides_the_fi
 
 def _reset_path_repo(tmp_path):
     """A repository whose check script sets PYTHONPATH itself (a by-repo launcher): its ini's pythonpath
-    holds the helper test_a imports; test_b fails."""
+    holds the helper test_a and the plugin its addopts load (`-p myplug`) import; test_b fails."""
     import site
     repo = tmp_path / "reset"
     (repo / "src").mkdir(parents=True)
     (repo / "tests").mkdir()
-    (repo / "pytest.ini").write_text("[pytest]\npythonpath = src\n")
+    (repo / "pytest.ini").write_text("[pytest]\npythonpath = src\naddopts = -p myplug\n")
     (repo / "src" / "helper.py").write_text("ONE = 1\n")
+    (repo / "src" / "myplug.py").write_text("")
     (repo / "tests" / "test_x.py").write_text(
         "import helper\n\ndef test_a():\n    assert helper.ONE == 1\n\ndef test_b():\n    assert False\n")
     # its user site on and named, so a user-site pytest runs on a stand-in host too
@@ -24190,10 +24191,11 @@ def _bare_env(**more):
 def test_a_failing_test_rerun_selects_in_a_check_that_sets_its_own_pythonpath(tmp_path):
     """A tests gate rerun (gatejudge.select_env) of a check whose script replaces PYTHONPATH, so the
     plugin folder is on no path the env gives: the select plugin still loads (pytest's pythonpath
-    option names its folder) and the project's own ini pythonpath still holds."""
+    option names its folder) and the project's own ini pythonpath still holds, so a `-p` plugin the
+    ini addopts load from it still imports."""
     from ttp import gatejudge, push
     repo = _reset_path_repo(tmp_path)
-    env = _bare_env(**gatejudge.select_env(["tests/test_x.py::test_a"], {}))
+    env = _bare_env(**gatejudge.select_env(["tests/test_x.py::test_a"], {}, str(repo)))
     r = subprocess.run(push.check_argv("bash check.sh", env=env), cwd=repo, env=env, capture_output=True,
                        text=True, timeout=120)
     assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout, r.stdout + r.stderr
@@ -24210,7 +24212,7 @@ def test_a_failing_test_rerun_selects_on_a_spill_host_in_a_check_that_sets_its_o
     subprocess.run([*git, "commit", "-qm", "a"], check=True)
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     s = cli._spill_to(list(push.check_list(["bash check.sh"])), "box1", {})[0]
-    c = cli._remote_select(s, gatejudge.select_env(["tests/test_x.py::test_a"], {}))
+    c = cli._remote_select(s, gatejudge.select_env(["tests/test_x.py::test_a"], {}), str(repo))
     bin_, remote = _rc_fake_ssh(tmp_path)
     run = {k: v for k, v in _rc_env(bin_, remote).items() if k in _bare_env(PATH="", FAKE_REMOTE_TMP="")}
     r = subprocess.run(push.check_argv(c, commit=head), cwd=repo, env=run, capture_output=True, text=True, timeout=120)

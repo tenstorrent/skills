@@ -2935,7 +2935,7 @@ class Batch:
         self.reran.setdefault(where, set()).update(ids)
         self._checkout(at)
         self.checks["reruns"] = self.checks.get("reruns", 0) + 1
-        run_env = {**env, **gatejudge.select_env(ids, env), **slot_env}
+        run_env = {**env, **gatejudge.select_env(ids, env, str(self.wt)), **slot_env}
         rc, tail, late = _stream(_check_argv(cmd, self.wt, run_env), self.wt, env=run_env,
                                  timeout=_seconds(self.d.get("push_rerun_s"), RERUN_S), group=True,
                                  pass_fds=checkdirs.inherited(), urgent_mark=self._urgent_mark())
@@ -3198,7 +3198,7 @@ class Batch:
                         slot = self._slot(head)
                         started, cpu0 = time.time(), checkcap.child_cpu_s()
                     say(f"cap probe of {head[:10]}: {cmd}")
-                    run_env = {**env, **pushpass.select_env(rx, env), **slot.env()}
+                    run_env = {**env, **pushpass.select_env(rx, env, root=str(self.wt)), **slot.env()}
                     rc, tail, _ = _stream(_check_argv(cmd, self.wt, run_env), self.wt, env=run_env,
                                           pass_fds=checkdirs.inherited(), urgent_mark=self._urgent_mark())
                     if fault := push.remote_fault(cmd, rc, self.wt, str(tail or "")):

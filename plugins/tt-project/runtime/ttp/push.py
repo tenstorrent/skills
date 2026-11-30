@@ -5267,7 +5267,7 @@ def _tests_gate(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], hea
                 worktree.prepare(p, tree.path)
                 where_ = tree.path
             got: dict = {}
-            rc = _run_one(cmd, Path(where_), {**env, "PWD": str(where_), **gatejudge.select_env(sel, env)}, say, got)
+            rc = _run_one(cmd, Path(where_), {**env, "PWD": str(where_), **gatejudge.select_env(sel, env, str(where_))}, say, got)
             return (BUSY if rc == BUSY else got.get("rc")), got.get("text") or ""
         except (cleantree.Error, OSError, subprocess.SubprocessError) as e:
             say(f"the rerun on the {at} could not tell: {e}")

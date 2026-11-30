@@ -403,7 +403,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         try:
             worktree.prepare(p, tree.path)
             got: dict = {}
-            sel_env = gatejudge.select_env(sel, env) if sel else {}
+            sel_env = gatejudge.select_env(sel, env, str(tree.path)) if sel else {}
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
             try:
                 if claim is None and run.off and not sel:   # the spill hosts could not run it: here, in a checks slot

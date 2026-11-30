@@ -421,23 +421,59 @@ def probe_record(p: Project, tree: str, cmd: str, eid: str, ok: bool, tail: str,
     return ""
 
 
-def select_env(pattern: str, env: dict, ids: list[str] | None = None) -> dict:
+def select_env(pattern: str, env: dict, ids: list[str] | None = None, root: str | None = None) -> dict:
     """The variables that load the select plugin to run only the tests whose name matches `pattern`
     and, given `ids`, whose full node id is one of them. Its folder also goes in as pytest's pythonpath
-    option (select_opts), so a check script that sets its own PYTHONPATH still loads it."""
+    option (select_opts), so a check script that sets its own PYTHONPATH still loads it.
+    `root`: the tree the rerun runs in, whose ini pythonpath that option also carries."""
     pp = os.pathsep.join(filter(None, (str(PLUGIN_DIR), env.get("PYTHONPATH", ""))))
-    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": select_opts(shlex.quote(str(PLUGIN_DIR)), env.get("PYTEST_ADDOPTS", "")), "TTP_PYTEST_SELECT": pattern}
+    out = {"PYTHONPATH": pp, "PYTEST_ADDOPTS": select_opts(str(PLUGIN_DIR), env.get("PYTEST_ADDOPTS", ""), root),
+           "TTP_PYTEST_SELECT": pattern}
     if ids is not None:
         out["TTP_PYTEST_SELECT_IDS"] = "\n".join(ids)
     return out
 
 
-def select_opts(folder: str, opts: str = "") -> str:
-    """PYTEST_ADDOPTS that load the select plugin from `folder` (shell-quoted) after `opts`. The folder goes
-    in as pytest's pythonpath option too, which pytest 8.4 and later put on sys.path before loading `-p`
-    plugins, so a check that sets its own PYTHONPATH still loads it (the floor: an older pytest needs the
-    folder on PYTHONPATH). The option replaces the project's ini pythonpath, which the plugin puts back."""
-    return " ".join(filter(None, (f"-o pythonpath={folder}", opts, f"-p {SELECT_PLUGIN}")))
+INIS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")   # pytest's own search order
+
+
+def ini_pythonpath(root: str | None) -> list[str]:
+    """The ini pythonpath entries of the tree pytest runs in `root`, as its ini file spells them
+    (pytest resolves each against the ini file's folder). Read the way the select plugin re-reads
+    them on pytest 9 (load_config_dict_from_file, never the `-o`-overridden inicfg): [] when
+    `root` is None, the tree has no pytest ini file, or pytest is not importable here."""
+    if not root:
+        return []
+    try:
+        from _pytest.config.findpaths import load_config_dict_from_file
+    except ImportError:
+        return []
+    for base in (Path(root), *Path(root).parents):
+        for name in INIS:
+            if not (base / name).is_file():
+                continue
+            try:
+                cfg = load_config_dict_from_file(base / name)
+            except Exception:   # unreadable or unparsable: pytest reports it when it runs
+                return []
+            if cfg is None:
+                continue
+            raw = getattr(cfg.get("pythonpath"), "value", cfg.get("pythonpath"))
+            raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
+            return [str(e) for e in raw]
+    return []
+
+
+def select_opts(folder: str, opts: str = "", root: str | None = None) -> str:
+    """PYTEST_ADDOPTS that load the select plugin from `folder` after `opts`. The folder goes in as
+    pytest's pythonpath option entry, with the project's own ini pythonpath entries after it
+    (ini_pythonpath), which pytest 8.4 and later put on sys.path before loading `-p` plugins: a
+    check that sets its own PYTHONPATH still loads the plugin (the floor: an older pytest needs
+    the folder on PYTHONPATH), and an ini addopts `-p plugin` importing from an ini pythonpath
+    folder still imports. The option value is one shell word with each entry quoted in it (a `$PWD/...`
+    folder a remote run folder expands stays one word however its path is spelled)."""
+    option = "pythonpath=" + shlex.join([folder, *ini_pythonpath(root)])
+    return " ".join(filter(None, (f"-o {shlex.quote(option)}", opts, f"-p {SELECT_PLUGIN}")))
 
 
 def resumable(cmd: str) -> bool:
