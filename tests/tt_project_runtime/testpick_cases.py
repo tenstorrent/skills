@@ -754,3 +754,16 @@ def test_the_select_plugin_restores_nothing_when_it_cannot_read_the_ini_file(tmp
         cfg = _cfg(tmp_path, text, str(tmp_path / "plug"), name)
         mod.pytest_load_initial_conftests(cfg)
         assert sys.path == before, name
+
+
+def test_the_select_plugin_recognizes_its_own_override_through_a_symlinked_plugin_folder(tmp_path, monkeypatch):
+    """The override check compares realpaths, as the hook's own entry gate does: a plugin folder
+    reached through a symlink still counts as our `-o` override, not as the project's value."""
+    import os
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    os.symlink(tmp_path / "plug", tmp_path / "link")
+    cfg = _cfg(tmp_path, "[pytest]\npythonpath = src\n", str(tmp_path / "link"), "pytest.ini")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[0] == str(tmp_path / "src")

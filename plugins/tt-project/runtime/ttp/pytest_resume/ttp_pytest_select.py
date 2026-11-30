@@ -83,7 +83,7 @@ def _ini_pythonpath(inipath) -> str | None:
         parser.read(str(inipath), encoding="utf-8")
         section = "tool:pytest" if str(inipath).endswith(".cfg") else "pytest"
         return parser.get(section, "pythonpath", fallback=None)
-    except (configparser.Error, OSError):
+    except (configparser.Error, OSError, ValueError):
         return None
 
 
@@ -104,7 +104,7 @@ def pytest_load_initial_conftests(early_config):
     except ValueError:   # a pytest older than its pythonpath option
         return
     raw = early_config.inicfg.get("pythonpath")
-    if raw is None or (isinstance(raw, str) and shlex.split(raw) == [here]):
+    if raw is None or (isinstance(raw, str) and [os.path.realpath(p) for p in shlex.split(raw)] == [here]):
         # pytest 9 merges `-o` overrides into the config's inicfg, so the project's own value
         # survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
         raw = _ini_pythonpath(early_config.inipath)
