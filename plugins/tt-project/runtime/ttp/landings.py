@@ -102,6 +102,11 @@ class Ctx:
         every = sorted(set(ids) | {d for t in tasks for d in self._deps(t)} | {m for f in self.family.values() for m in f})
         emark = ",".join("?" * len(every))
         self.others = {t["id"]: t for t in db.q(f"SELECT * FROM tasks WHERE id IN ({emark})", every)}
+        more = sorted({d for m in self.others.values() if m["kind"] == "review" for d in self._deps(m)} - set(every))
+        if more:   # what a review waits on, to start its time when that is done
+            every = sorted({*every, *more})
+            emark = ",".join("?" * len(every))
+            self.others = {t["id"]: t for t in db.q(f"SELECT * FROM tasks WHERE id IN ({emark})", every)}
         for r in db.q(f"SELECT task, started, ended, status FROM runs WHERE task IN ({emark}) AND role!='coordinator' "
                       f"AND started IS NOT NULL ORDER BY started", every):
             self.runs.setdefault(r["task"], []).append(
@@ -152,8 +157,8 @@ class Ctx:
 
 def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
     """Every explained interval of task `t` up to `end`: (start, end, cause). The change's other tasks
-    (fixes, rebases, reviews of it) count as `t`'s own: a review is its time from its creation to its first
-    ok run's end, then it waits for its change to land (push queue or batch)."""
+    (fixes, rebases, reviews of it) count as `t`'s own: a review is its time from its creation (or, when it
+    depends on its fix, from the fix's end) to its first ok run's end, then it waits for its change to land (push queue or batch)."""
     tid, created = t["id"], _f(t["created"]) or 0.0
     out: list[tuple[float, float, str]] = []
     runs = ctx.runs.get(tid, [])
@@ -166,6 +171,8 @@ def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
         if review:
             ok = next((r for r in rr if r[2] == "ok"), None)
             a = _f(m["created"]) or created
+            # a review that depends on its fix is not under review while the fix is still being made
+            a = max([a, *(x for x in (ctx.done_at(d) for d in ctx._deps(m)) if x)])
             closed = m["status"] in CLOSED
             stop = (ok[1] if ok else (max([r[1] for r in rr] or [_f(m["updated"]) or end]) if closed else end))
             out.append((a, max(a, min(stop, end)), "review"))

@@ -143,6 +143,22 @@ def test_landings_open_task_shows_its_current_step_and_how_long(env):
     assert got[tid]["step"] == "run" and landings.blocking_words(got[tid]).startswith("running for ")
 
 
+def test_landings_review_time_starts_when_the_review_s_fix_is_done_not_when_it_was_created(env):
+    # A re-review is created with its fix and waits for it: that wait is the fix's time, not review time.
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    tid = _landed_code(p, now, created=-7200, runs=((-7000, -3600),), pushed=-600)
+    rid = p.db.add_task(f"Review #{tid}: re-review", "s", kind="review", status="done", depends_on=[tid])
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 7100, now - 3000, rid))
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+           (rid, now - 3500, now - 3200))
+    ctx = landings.Ctx(p.db, [p.db.task(tid)], now, floor=now - 86400)
+    review = [(a, b) for a, b, c in landings.intervals(ctx, p.db.task(tid), now) if c == "review"]
+    assert review and min(a for a, _ in review) == pytest.approx(now - 3600)
+    assert sum(b - a for a, b in review) == pytest.approx(400)
+
+
 def test_landings_audit_lines_name_the_dominant_cause_and_queue_one_fix_only(env):
     from ttp import landings
     p = make(env)
