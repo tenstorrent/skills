@@ -592,9 +592,10 @@ def test_model_quota_a_limit_end_holds_new_starts_to_its_reset_for_every_project
     # The account's file holds it: a second project's dispatcher reads the same bucket and starts no run on the model.
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="after the cut", kind="work")
     assert note[route.KEY][modelquota.KEY]["from"] == _RT_MODEL and note[route.KEY][modelquota.KEY]["until"] >= second
-    # A per-minute 429 (a window of a minute) never marks the model's bucket.
+    # A per-minute 429 (a window of a minute) holds the model to that reset only, never as a bucket mark.
     modelquota.mark("minute-model", {"reset": now + 30, "window_s": 60}, now, cut=True)
-    assert modelquota.until("minute-model", now) == 0.0
+    assert modelquota.until("minute-model", now) == now + 30
+    assert not modelquota._state()["minute-model"].get("until") and not modelquota._state()["minute-model"].get("streak")
     # An answer with tokens left ends the streak.
     _mq_reading(_RT_MODEL, 5_000_000, second + 1)
     assert modelquota._state()[_RT_MODEL]["streak"] == 0
@@ -630,6 +631,8 @@ def test_model_quota_a_run_cut_by_the_quota_marks_the_bucket_when_the_bridge_mis
 def test_model_quota_a_minute_cap_end_waits_out_the_minute_without_an_attempt_or_an_hourly_mark(env, monkeypatch):
     from ttp import modelquota
     p, d = _mq_setup(env, monkeypatch)
+    modelquota.mark("alt-a")   # no alternate has room: the start waits the minute
+    modelquota.mark("alt-b")
     tid = p.db.add_task("paced", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
     end = time.time() + 40
     run, task = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
@@ -637,8 +640,64 @@ def test_model_quota_a_minute_cap_end_waits_out_the_minute_without_an_attempt_or
         "quota": {"limit": 25, "used": 25, "reset": end, "window_s": 60}}})
     assert run["status"] == "limit" and task["status"] == "queued" and task["attempts"] == 0
     assert task["not_before"] >= end + 3, "it must not be requeued inside the same minute"
-    assert modelquota.until(_RT_MODEL) == 0, "a minute cap says nothing of the hourly bucket"
+    assert modelquota.until(_RT_MODEL) <= end and not modelquota._state()[_RT_MODEL].get("until"), \
+        "a minute cap says nothing of the hourly bucket"
     assert "0 ended limit" in modelquota.tally_line(p.name), "its restart after the minute is the same start, not a cut"
+
+
+def test_model_quota_a_minute_429_marks_the_model_full_only_until_the_minute_resets(env, monkeypatch):
+    """minute429-marks-short: a per-minute 429 holds the model to its window's reset (never past a minute), and
+    leaves the hourly bucket (until, empty windows, streak) as it was."""
+    from ttp import modelquota
+    now = time.time()
+    modelquota.mark("m-short", {"reset": now + 30, "window_s": 60}, now)
+    assert modelquota.until("m-short", now) == now + 30 and modelquota.until("m-short", now + 31) == 0.0
+    assert not {"until", "empty", "streak"} & {k for k, v in modelquota._state()["m-short"].items() if v}
+    modelquota.mark("m-far", {"reset": now + 3000, "window_s": 60}, now)   # a reset far off is read as a minute at most
+    assert modelquota.until("m-far", now) == now + modelquota.MINUTE_S
+
+
+def test_model_quota_a_minute_429_sends_the_light_task_to_the_alternate_at_once(env, monkeypatch):
+    """minute429-next-start-alternate: a light run ended on a per-minute 429 is requeued with no wait, and its
+    next start takes the alternate with room, not GLM again."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("paced", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 40
+    run, task = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end, "window_s": 60}}})
+    assert run["status"] == "limit" and task["status"] == "queued" and not task["not_before"]
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="next start")
+    assert prov == "chat" and note[route.KEY]["model"] == "alt-a", note
+    assert note[route.KEY][modelquota.KEY]["from"] == _RT_MODEL
+
+
+def test_model_quota_a_minute_429_with_no_alternate_room_waits_the_minute_model_free(env, monkeypatch):
+    """minute429-no-room-waits-minute: with no alternate room the task is held to the reset, and the start's
+    wait window (the existing GLM window wait) ends at that reset, not at an hour or a Sonnet start."""
+    from ttp import glmwait, modelquota, route
+    p, d = _mq_setup(env, monkeypatch)
+    modelquota.mark("alt-a")
+    modelquota.mark("alt-b")
+    tid = p.db.add_task("paced", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 40
+    _, task = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end, "window_s": 60}}})
+    assert task["not_before"] >= end + 3
+    got = modelquota.route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work", "tier": "light"}, None, time.time(),
+                           lambda t: str(t), p.name, "light", True)
+    assert got and "to" not in got and abs(got["until"] - end) < 1
+    assert glmwait.window(d.cfg, {"fallback": "quota", modelquota.KEY: got}, time.time(), time.time()) == got["until"]
+
+
+def test_model_quota_an_hourly_429_still_marks_the_bucket_to_the_hours_reset(env, monkeypatch):
+    """hourly-mark-unchanged: a 429 naming the hour's window marks the bucket as before (until, streak)."""
+    from ttp import modelquota
+    now = time.time()
+    modelquota.mark("m-hour", {"reset": now + 1800, "window_s": 3600}, now, cut=True)
+    m = modelquota._state()["m-hour"]
+    assert modelquota.until("m-hour", now) >= now + 1800 and m["until"] >= now + 1800 and m["streak"] >= 1
+    assert not m.get("minute_until")
 
 
 def test_model_quota_a_retry_or_requeue_goes_through_admission_and_an_urgent_task_falls_back_at_once(env, monkeypatch):
