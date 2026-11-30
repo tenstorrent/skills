@@ -53,10 +53,10 @@ EVENT = "post_land"
 BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatejudge's backoff) before it is unattributed
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
+FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
 # A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
 REVERT_TITLE_TAIL = ": post-landing tests fail"
 # Its fix task is "Fix <who>" + the same tail; its spec names the failing tests on one line after this.
-FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
 FAILING_TESTS = "Its failing tests, the only ones to rerun: "
 BISECT_S = 900   # a bisect of one entry's commits stops here; past it the entry's whole range is reverted
 _TASK_OF = re.compile(r"^Task: #(\d+)([^0-9]|$)", re.M)   # a commit's task: its "Task: #N" trailer
@@ -602,20 +602,27 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
 
 
 def _failing_at_tip(job: dict, run, cmd, sha: str, ids: list[str]) -> list[str]:
-    """The `ids` that still fail at the target's current tip, fetched (all of them when the tip is `sha` or the tip
-    last checked, or cannot be read or judged). The tip it ran is remembered on `job`, so a later call after the
-    tip moved again reruns only for the new tip."""
+    """The `ids` that still fail at the target's current tip, fetched (all of them when the tip is `sha` or cannot be
+    read or judged). The last tip run is kept on `job` with the ids it ran and which of them failed, so a later call
+    at the same tip reruns only ids it has not seen."""
     from . import gatejudge, push
     remote, _, branch = str(job["target"]).partition("/")
     try:
         tip = push._fetch(Path(job["repo"]), remote, branch)
     except Exception:
         return ids
-    if not tip or tip in (sha, job.get("tip_checked")):
+    if not tip or tip == sha:
         return ids
-    job["tip_checked"] = tip
-    got = gatejudge.failed_of(*run(tip, cmd, ids), ids)
-    return ids if got is None else [i for i in ids if i in got]
+    seen = job.get("tip_run") or {}
+    if seen.get("tip") != tip:
+        seen = {"tip": tip, "ran": [], "failed": []}
+    new = [i for i in ids if i not in seen["ran"]]
+    if new:
+        got = gatejudge.failed_of(*run(tip, cmd, new), new)
+        seen["ran"] += new
+        seen["failed"] += new if got is None else [i for i in new if i in got]
+        job["tip_run"] = seen
+    return [i for i in ids if i in seen["failed"]]
 
 
 def _blame(points: list, ids: list[str], failed) -> dict[int, list[str]]:

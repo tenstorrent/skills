@@ -646,6 +646,39 @@ def test_post_land_failure_still_there_when_the_tip_moved_during_the_bisect_reve
     assert g("diff", "--name-only", f"{rev['head']}^", rev["head"]) == "pl2.txt"
 
 
+def test_post_land_landing_during_the_bisect_that_fixes_only_one_of_two_culprits_reverts_the_other_only(
+        env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch, _pl_abc(tmp_path), n=4,
+                                     bad_at={0: "bad_a\n", 2: "bad_b\n"})
+    _pl_land_during_blame(monkeypatch, postland, lambda: _pl_fix_at_tip(p, g, "pl2.txt"))
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "guilty"
+    (fix,) = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Fix #%'")
+    assert "ch0" in fix["title"] and "test_b" not in fix["spec"].split("Command:")[0]
+    (rev,) = p.db.q("SELECT * FROM push_queue WHERE status='approved'")
+    assert g("diff", "--name-only", f"{rev['head']}^", rev["head"]) == "pl0.txt"
+    assert p.db.kv(postland.KEY)["last"]["fixed"] == ["tests/t.py::test_b"]
+
+
+def test_post_land_failure_fixed_by_a_landing_while_the_revert_was_checked_drops_the_revert(
+        env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch, _pl_abc(tmp_path), n=3, bad_at={2: "bad_b\n"})
+    built = postland._revert_at
+
+    def moved(*a, **k):
+        out = built(*a, **k)
+        _pl_fix_at_tip(p, g, "pl2.txt")
+        return out
+    monkeypatch.setattr(postland, "_revert_at", moved)
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "fixed"
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+    assert not p.db.q("SELECT id FROM push_queue WHERE status='approved'")
+    assert not g("branch", "--list", "ttp/postland-revert-*")
+
+
 _PL_X = "tests/t.py::test_x"
 _PL_BAD = f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\""
 
