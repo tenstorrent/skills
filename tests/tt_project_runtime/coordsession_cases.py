@@ -3095,6 +3095,8 @@ def test_coordsession_a_session_claim_on_a_wake_without_a_session_is_sent_unveri
     unverified; a resumed or new latest wake lets it pass, whatever earlier wakes recorded."""
     from ttp import coordinator as coord, wakemode
     p = make(env)
+    for i in range(12):   # the task the texts below name (#12) exists, so its reference has a link
+        p.db.add_task(f"task {i + 1}", "s", origin="user")
     _wm_run(p, "new", "no session")
     _wm_run(p, None, "mode off")
     coord.apply(p, [{"type": "reply", "text": _WM_CLAIM + " Next: #12.", "chat": "c1"}], turn=1)

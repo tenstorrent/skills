@@ -60,6 +60,8 @@ def test_a_reply_to_the_users_question_goes_at_once(env, monkeypatch):
     from ttp import coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    for i in range(12):   # the task the texts below name (#12) exists, so its reference has a link
+        p.db.add_task(f"task {i + 1}", "s", origin="user")
     p.db.post("in", "where is #12 now", chat="c1")
     p.db.post("in", "is #12 still queued?", chat="c1")
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": "#12 is queued for a worker, ETA 14:10 PST."}], turn=1)

@@ -18271,6 +18271,8 @@ def test_a_malformed_ask_gate_rule_is_skipped_with_a_warning_never_failing_the_t
 def test_an_outage_notify_names_who_acts_now_never_only_that_nothing_was_changed(env):
     from ttp import coordinator as coord
     p = make(env)
+    for i in range(12):   # the tasks the texts below name (#9, #12) exist, so every reference there has its link
+        p.db.add_task(f"task {i + 1}", "s", origin="user")
     bare = "box-a device held: nothing was changed; the owner is paused and the fallback was sent a note."
     problems = coord.apply(p, [{"type": "notify", "text": bare, "severity": "normal", "outage": True}])
     assert problems and "notify rejected" in problems[0] and "who is acting now" in problems[0], problems
