@@ -5234,9 +5234,37 @@ def test_spill_is_off_at_zero_and_a_failed_write_sends_the_result_whole(tmp_path
     sp = Spill(blocked, 100, "spill")
     assert [_tool_msgs(to_chat(_results(("t1", text)), "m", spill=sp)) for _ in (1, 2)] == [[text], [text]]
     assert sp.export()["spilled"] == 0 and sp.export()["over"] == 1
-    # A limit under what a cut sends never makes a result longer.
-    low = Spill(tmp_path, 1000, "spill")
-    assert _tool_msgs(to_chat(_results(("t2", "y" * 1200)), "m", spill=low)) == ["y" * 1200]
+
+
+def test_spill_never_sends_a_result_longer_than_it_came(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    sp = Spill(tmp_path, 1000, "spill")   # a limit under what a cut sends: head, tail and the path line
+    sizes = range(1000, 2000, 25)
+    sent = [_tool_msgs(to_chat(_results((f"t{n}", "y" * n)), "m", spill=sp))[0] for n in sizes]
+    cut = sum(len(s) < n for s, n in zip(sent, sizes))
+    assert all(len(s) <= n for s, n in zip(sent, sizes)) and 0 < cut < len(sizes)
+    assert sp.export()["over"] == sp.export()["spilled"] == cut == len(list(tmp_path.iterdir()))
+
+
+def test_spill_never_fails_a_request_on_a_result_the_base_sends(tmp_path, mock_chat):
+    from ttp.chatbridge import Bridge, Spill
+    # Half an emoji left by output truncation arrives as a lone '\ud83d' escape.
+    text = "s" * 5000 + "\ud83d"
+    up = mock_chat(_OK)
+    with Bridge(up.url, _CB_KEY, "m") as b:
+        b.spill = Spill(tmp_path, 4000, "spill")
+        code, _ = _post(b, _results(("t1", text)))
+        rec = b.stats()["spill"]
+    sent, = _tool_msgs(up.seen[0]["body"])
+    assert code == 200 and rec["spilled"] == 1 and sent.endswith(f"full text: {tmp_path / 't1.txt'}]")
+    assert (tmp_path / "t1.txt").read_text(encoding="utf-8") == "s" * 5000 + "?"
+    # The file is UTF-8 whatever the host's locale, so text an ASCII locale cannot encode is cut too.
+    probe = ("import pathlib, sys; from ttp.chatbridge import Spill; sp = Spill(pathlib.Path(sys.argv[1]), 100, 'spill'); "
+             "sp.apply('t2', chr(233) * 3000); print(sp.export()['spilled'])")
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    got = subprocess.run([sys.executable, "-c", probe, str(tmp_path)], cwd=str(RUNTIME), env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert got.stdout.strip() == "1" and (tmp_path / "t2.txt").read_text(encoding="utf-8") == "\u00e9" * 3000, got.stderr
 
 
 def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cutting(tmp_path):

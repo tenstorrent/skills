@@ -662,9 +662,10 @@ SPILL_CHARS, SPILL_AB_PCT, SPILL_SENT = 4000, 50, 1500   # tool_spill_chars, too
 
 
 class Spill:
-    """A tool result over `chars` is replaced by its head and tail (SPILL_SENT chars) and a line naming the
-    file in the run dir that holds the whole text, written once per tool_use id (Claude Code resends the
-    history, so the cut is deterministic and the cache prefix stays stable). The `control` arm only counts."""
+    """A tool result over `chars` is replaced, where that is shorter, by its head and tail (SPILL_SENT chars)
+    and a line naming the file in the run dir that holds the whole text, written once per tool_use id (Claude
+    Code resends the history, so the cut is deterministic and the cache prefix stays stable). The `control`
+    arm only counts."""
 
     def __init__(self, directory, chars: int, arm: str):
         self.dir, self.chars, self.arm = Path(directory), int(chars), arm
@@ -684,25 +685,27 @@ class Spill:
         return cls(Path(run_dir) / "tool-output", int(chars), "spill" if bucket < pct else "control")
 
     def apply(self, call_id, text: str) -> str:
-        limit = max(self.chars, SPILL_SENT)   # a cut never makes a result longer
-        if len(text) <= limit or not call_id:
+        if len(text) <= self.chars or not call_id:
             return text
-        key = hashlib.sha1(f"{call_id}\0{text}".encode()).hexdigest()
+        key = hashlib.sha1(f"{call_id}\0{text}".encode("utf-8", "surrogatepass")).hexdigest()
         with self._lock:
             if key in self._seen:   # a resent result gets the same answer, so the cache prefix holds
                 return self._seen[key] or text
-            out = ""
-            if self.arm == "spill":
-                name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(call_id))
-                path = self.dir / (name + ("-" + key[:8] if self._names.setdefault(name, key) != key else "") + ".txt")
-                head, tail = SPILL_SENT * 8 // 15, SPILL_SENT * 7 // 15
+            name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(call_id))
+            path = self.dir / (name + ("-" + key[:8] if self._names.setdefault(name, key) != key else "") + ".txt")
+            head, tail = SPILL_SENT * 8 // 15, SPILL_SENT * 7 // 15
+            out = (f"{text[:head]}\n...\n{text[-tail:]}\n"
+                   f"[cut {len(text) - head - tail} of {len(text)} chars; full text: {path}]")
+            if len(out) >= len(text):   # a cut never makes a result longer
+                return text
+            if self.arm != "spill":
+                out = ""
+            else:
                 try:
                     self.dir.mkdir(parents=True, exist_ok=True)
-                    path.write_text(text)
-                    out = (f"{text[:head]}\n...\n{text[-tail:]}\n"
-                           f"[cut {len(text) - head - tail} of {len(text)} chars; full text: {path}]")
-                except OSError:
-                    pass   # no file to point at: the result goes whole
+                    path.write_text(text, encoding="utf-8", errors="replace")   # a lone surrogate is written as '?'
+                except (OSError, ValueError):
+                    out = ""   # no file to point at: the result goes whole
             self._seen[key] = out
             self.n["over"] += 1
             self.n["spilled"] += bool(out)
