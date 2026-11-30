@@ -59,7 +59,7 @@ REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<r
 # '[repo ]PR/pull request/issue [#]N': the repo is the one named before the word, else one named
 # earlier in the message, else the project's single GitHub repo. A number without '#' followed by a
 # unit is a count ('the PR 2 hours ago'). A plural word's list links each number ('PRs 46 and 47');
-# after a singular word only '#N' items join the list ('PR #46 and #47'; 'PR 46, 12 checks' is a
+# after a singular word only '#N' items join the list ('PR #4 and #5'; 'PR 4, 12 checks' is a
 # clause). Bare 'pull' is a PR only with '#': 'pull 2 images' is a verb. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
 UNIT = (r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year|time|run|test|file|line)s?"
@@ -317,7 +317,7 @@ def config(p, db=None, base=UNSET) -> dict:
         args = ("cat-file", "-e", f"{sha}^{{commit}}")
         try:
             return gitmemo.run(["git", "-C", str(p.root), *args], capture_output=True,
-                               timeout=gitmemo.timeout(30, args)).returncode == 0
+                               timeout=gitmemo.timeout(None, args)).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 

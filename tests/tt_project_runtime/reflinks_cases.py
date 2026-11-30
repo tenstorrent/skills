@@ -1,6 +1,6 @@
 # Reference-link tests (links.link_repair and links.link_checked, and the coordinator's reply, notify, ask_user
 # and `ttp urgent-reply` that run them) of tests/test_tt_project_runtime.py, which runs this file in its
-# own namespace (see _include_cases there). Fixtures use example.com and example-org/example-repo only.
+# own namespace (see _include_cases there). Fixtures use example domains and repos only.
 from __future__ import annotations
 
 _RL_REPO = "example-org/example-repo"
