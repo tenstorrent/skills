@@ -5169,3 +5169,111 @@ def test_a_long_in_flight_slot_wait_counts_against_the_busy_retries_of_the_same_
         code, text = _post(b, _HI)
     # 300 s held for the slot leaves no room for a 100 s busy wait and another pace: a capacity stop at once.
     assert code == 429 and "stayed at capacity" in text and not slept, (code, slept)
+
+
+def _results(*pairs, error=False):
+    """A Messages body whose last user turn holds one tool_result per (id, text)."""
+    calls = [{"type": "tool_use", "id": i, "name": "Bash", "input": {}} for i, _ in pairs]
+    back = [{"type": "tool_result", "tool_use_id": i, "content": t, "is_error": error} for i, t in pairs]
+    return {"max_tokens": 5, "messages": [{"role": "user", "content": "go"},
+                                          {"role": "assistant", "content": calls}, {"role": "user", "content": back}]}
+
+
+def _tool_msgs(req):
+    return [m["content"] for m in req["messages"] if m["role"] == "tool"]
+
+
+def test_spill_passes_a_result_at_or_under_the_threshold_unchanged(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    sp = Spill(tmp_path, 4000, "spill")
+    for text in ("short", "x" * 4000):
+        assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=sp)) == [text]
+    assert not (tmp_path / "t1.txt").exists() and sp.export()["spilled"] == 0
+
+
+def test_spill_cuts_a_result_over_the_threshold_to_head_tail_and_the_path(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    text = "HEAD" + "m" * 9000 + "Traceback: boom"
+    sent, = _tool_msgs(to_chat(_results(("t1", text)), "m", spill=Spill(tmp_path, 4000, "spill")))
+    path = tmp_path / "t1.txt"
+    assert path.read_text() == text
+    assert sent.startswith("HEAD") and sent.endswith(f"[cut {len(text) - 1500} of {len(text)} chars; full text: {path}]")
+    assert "Traceback: boom" in sent and len(sent) < 1500 + 300 and "read" not in sent.split("[cut")[1].split("full text:")[0]
+    # An error result is cut the same way, its prefix kept and its tail (the error) visible.
+    err, = _tool_msgs(to_chat(_results(("t2", text), error=True), "m", spill=Spill(tmp_path, 4000, "spill")))
+    assert err.startswith("Error: HEAD") and "Traceback: boom" in err and (tmp_path / "t2.txt").read_text() == text
+
+
+def test_spill_writes_the_file_and_counts_once_per_tool_use_id(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    sp = Spill(tmp_path, 100, "spill")
+    body = _results(("t1", "a" * 500))
+    first = to_chat(body, "m", spill=sp)
+    (tmp_path / "t1.txt").write_text("replaced")   # Claude Code resends the history: no second write
+    again = to_chat(body, "m", spill=sp)
+    assert first == again and (tmp_path / "t1.txt").read_text() == "replaced"
+    assert sp.export() == {"arm": "spill", "over": 1, "spilled": 1, "chars_in": 500, "chars_sent": len(_tool_msgs(first)[0])}
+
+
+def test_spill_is_off_at_zero_and_a_failed_write_sends_the_result_whole(tmp_path):
+    from ttp.chatbridge import Bridge, Spill, to_chat
+    assert Spill.for_run({"tool_spill_chars": 0}, tmp_path) is None
+    assert Bridge("http://127.0.0.1:9", _CB_KEY, "m").stats().get("spill") is None
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    text = "z" * 9000
+    assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=Spill(blocked, 100, "spill"))) == [text]
+
+
+def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cutting(tmp_path):
+    from ttp.chatbridge import Spill, to_chat
+    runs = [tmp_path / str(n) for n in range(200)]
+    arms = [Spill.for_run({}, d).arm for d in runs]
+    assert arms == [Spill.for_run({}, d).arm for d in runs] and 60 < arms.count("spill") < 140   # default 50%
+    assert {Spill.for_run({"tool_spill_ab_pct": 100}, d).arm for d in runs} == {"spill"}
+    assert {Spill.for_run({"tool_spill_ab_pct": 0}, d).arm for d in runs} == {"control"}
+    ctl = Spill(tmp_path, 100, "control")
+    text = "c" * 500
+    assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=ctl)) == [text] and not (tmp_path / "t1.txt").exists()
+    assert ctl.export() == {"arm": "control", "over": 1, "spilled": 0, "chars_in": 500, "chars_sent": 500}
+
+
+def test_spill_adds_no_request_and_lands_in_the_bridge_record(tmp_path, mock_chat):
+    from ttp.chatbridge import Bridge, Spill
+    counts = {}
+    for arm in ("spill", "control"):
+        up = mock_chat(_OK)
+        with Bridge(up.url, _CB_KEY, "m") as b:
+            b.spill = Spill(tmp_path / arm, 100, arm)
+            code, _ = _post(b, _results(("t1", "q" * 5000)))
+            rec = b.stats()["spill"]
+        assert code == 200 and rec["arm"] == arm and rec["over"] == 1
+        counts[arm] = [r for r in up.seen if r.get("path", "").endswith("/chat/completions")]
+        sent = _tool_msgs(counts[arm][0]["body"])
+        assert (len(sent[0]) < 5000) == (arm == "spill")
+    assert len(counts["spill"]) == len(counts["control"]) == 1   # by construction: one upstream call each
+    assert rec["chars_sent"] == 5000 and (tmp_path / "spill" / "t1.txt").exists()
+
+
+def test_spill_settings_reach_the_bridge_entry_and_bad_values_are_reported():
+    from ttp import chatbridge
+    cfg = {"providers": {"chat": {"endpoint": "cloud", "tool_spill_chars": 2000, "tool_spill_ab_pct": 25}}}
+    got = chatbridge.settings(cfg, "standard", "m")
+    assert got["tool_spill_chars"] == 2000 and got["tool_spill_ab_pct"] == 25 and chatbridge.config_problems(cfg) == []
+    for bad in ({"tool_spill_chars": -1}, {"tool_spill_chars": "x"}, {"tool_spill_ab_pct": 101}):
+        assert any("tool_spill" in p for p in chatbridge.config_problems({"providers": {"chat": {"endpoint": "cloud", **bad}}}))
+
+
+def test_spill_record_carries_the_arm_with_the_run_token_split_and_request_count(tmp_path, mock_chat):
+    from ttp.chatbridge import Bridge, Spill
+    used = {"prompt_tokens": 1200, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 1000}}
+    up = mock_chat((200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": used}),
+                   (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": used}))
+    with Bridge(up.url, _CB_KEY, "m") as b:
+        b.spill = Spill(tmp_path, 100, "spill")
+        for n in (1, 2):
+            _post(b, _results((f"t{n}", "q" * 5000)))
+        st = b.stats()
+    assert st["spill"]["arm"] == "spill"
+    assert {k: st["usage"][k] for k in ("calls", "input_tokens", "cache_read_input_tokens", "output_tokens")} == {
+        "calls": 2, "input_tokens": 400, "cache_read_input_tokens": 2000, "output_tokens": 60}

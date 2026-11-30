@@ -86,6 +86,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 from . import endpoint, glmquota, inflight, modelquota, redact, serverhealth
 from .providers.base import challenged
@@ -220,7 +221,7 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
     its own effort fields and context window."""
     entry = ((cfg or {}).get("providers") or {}).get("chat") or {}
     row = (entry.get("tiers") or {}).get(tier) or {}
-    busy = {k: entry[k] for k in ("busy_retries", "busy_wait_s") if _count_ok(entry.get(k))}
+    busy = {k: entry[k] for k in ("busy_retries", "busy_wait_s", "tool_spill_chars", "tool_spill_ab_pct") if _count_ok(entry.get(k))}
     cap = row.get("max_tokens") or entry.get("max_tokens") or 0
     levers = vendor_levers(entry)
     window = vendor_window(entry, model, levers) or window_of(entry, model, row)
@@ -612,6 +613,11 @@ def config_problems(raw: dict) -> list[str]:
         if entry.get(key) is not None and not (_count_ok(entry[key]) and (key == "busy_wait_s" or isinstance(entry[key], int))):
             out.append(f"providers.chat.{key}: give a whole number {'of retries' if key == 'busy_retries' else 'of seconds'} "
                        f"(0 = no wait); the default ({BUSY_RETRIES if key == 'busy_retries' else int(BUSY_WAIT_S)}) applies")
+    for key, top in (("tool_spill_chars", None), ("tool_spill_ab_pct", 100)):
+        v = entry.get(key)
+        if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= (top or v)):
+            out.append(f"providers.chat.{key}: give a whole number {'of chars (0 = off)' if top is None else 'from 0 to 100'}; "
+                       f"the default ({SPILL_CHARS if top is None else SPILL_AB_PCT}) applies")
     for key, unset in (("max_tokens", "none sent: the client's own is dropped"), ("context_window", "Claude Code's own")):
         caps = [entry.get(key), *((t or {}).get(key) for t in (entry.get("tiers") or {}).values()
                                   if isinstance(t, dict))]
@@ -651,10 +657,66 @@ def _image_part(b: dict) -> dict | None:
     return None
 
 
-def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None) -> dict:
+SPILL_CHARS, SPILL_AB_PCT, SPILL_SENT = 4000, 50, 1500   # tool_spill_chars, tool_spill_ab_pct; chars the model gets
+
+
+class Spill:
+    """A tool result over `chars` is replaced by its head and tail (SPILL_SENT chars) and a line naming the
+    file in the run dir that holds the whole text, written once per tool_use id (Claude Code resends the
+    history, so the cut is deterministic and the cache prefix stays stable). The `control` arm only counts."""
+
+    def __init__(self, directory, chars: int, arm: str):
+        self.dir, self.chars, self.arm = Path(directory), int(chars), arm
+        self.n = {"over": 0, "spilled": 0, "chars_in": 0, "chars_sent": 0}
+        self._seen: set[str] = set()
+        self._lock = threading.Lock()
+
+    @classmethod
+    def for_run(cls, s: dict, run_dir) -> "Spill | None":
+        """The run's spill from a bridge entry, arm picked by a stable hash of the run id; None when off."""
+        chars = s.get("tool_spill_chars") if _count_ok(s.get("tool_spill_chars")) else SPILL_CHARS
+        pct = s.get("tool_spill_ab_pct") if _count_ok(s.get("tool_spill_ab_pct")) else SPILL_AB_PCT
+        if not chars:
+            return None
+        bucket = int.from_bytes(hashlib.sha256(Path(run_dir).name.encode()).digest()[:4], "big") % 100
+        return cls(Path(run_dir) / "tool-output", int(chars), "spill" if bucket < pct else "control")
+
+    def apply(self, call_id, text: str) -> str:
+        if len(text) <= self.chars or not call_id:
+            return text
+        path = self.dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", str(call_id)) + ".txt")
+        cut = self.arm == "spill"
+        with self._lock:
+            new = str(call_id) not in self._seen
+            if cut and new:
+                try:
+                    self.dir.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                except OSError:
+                    cut = False   # no file to point at: the result goes whole
+            if cut:
+                head, tail = SPILL_SENT * 8 // 15, SPILL_SENT * 7 // 15
+                out = f"{text[:head]}\n...\n{text[-tail:]}\n[cut {len(text) - head - tail} of {len(text)} chars; full text: {path}]"
+            else:
+                out = text
+            if new:
+                self._seen.add(str(call_id))
+                self.n["over"] += 1
+                self.n["spilled"] += cut
+                self.n["chars_in"] += len(text)
+                self.n["chars_sent"] += len(out)
+        return out
+
+    def export(self) -> dict:
+        with self._lock:
+            return {"arm": self.arm, **self.n}
+
+
+def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None, spill: Spill | None = None) -> dict:
     """A Chat Completions request for a Messages request, sent to `model`. Only `cap`, the user's own
     max_tokens setting, is sent: the client's max_tokens is dropped, so a reasoning model is never cut off.
-    With `think` (thinking_of), assistant turns carry their thinking blocks' text (keep_reasoning)."""
+    With `think` (thinking_of), assistant turns carry their thinking blocks' text (keep_reasoning); with
+    `spill`, long tool results are cut (Spill)."""
     msgs: list[dict] = []
     system = _text(body.get("system") or "")
     if system:
@@ -683,6 +745,8 @@ def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None) -> 
             kind = b.get("type")
             if kind == "tool_result":
                 out = _text(b.get("content") or "")
+                if spill:
+                    out = spill.apply(b.get("tool_use_id"), out)
                 msgs.append({"role": "tool", "tool_call_id": b.get("tool_use_id"),
                              "content": ("Error: " + out) if b.get("is_error") else out})
             elif kind == "text":
@@ -1136,6 +1200,7 @@ class Bridge:
         self.junk = {k: re.compile(v) for k, v in jp.items()}
         self.bad = {"tool_input_errors": 0, "args_unparsed": 0, "empty_content": 0, "junk_responses": 0,
                     "args_repaired": 0, "junk_hits": {}}   # stats()["bad_output"]
+        self.spill: Spill | None = None   # the run's tool-result spill (Spill.for_run), set by the runner
         self._bad_seen: set[str] = set()   # tool_use ids counted (Claude Code resends the whole history)
         self._sleep = time.sleep
         self.server: http.server.ThreadingHTTPServer | None = None
@@ -1258,7 +1323,6 @@ class Bridge:
 
     def _served_ids(self) -> list[str] | None:
         """The ids the served lists name now (modelrank.served, each fresh), or None when none is known."""
-        from pathlib import Path
         from . import modelrank
         got, now = None, time.time()
         for d in self.served:
@@ -1327,6 +1391,7 @@ class Bridge:
                 **({"bad_output": {**self.bad, "junk_hits": dict(self.bad["junk_hits"])}}
                    if any(v for k, v in self.bad.items() if k != "junk_hits") else {}),
                 **({"vendor": list(self.vendor)} if self.vendor else {}),
+                **({"spill": self.spill.export()} if self.spill else {}),
                 **({"loop": dict(self.loop)} if self.loop["nudges"] or self.loop["stops"] else {})}
 
     def server_wait_s(self) -> float:
@@ -1664,7 +1729,7 @@ class Bridge:
         self._rejected(body)
         if self._looped(h, body):
             return
-        got = self._send(h, lambda used: to_chat(body, used, self.max_tokens, self.thinking))
+        got = self._send(h, lambda used: to_chat(body, used, self.max_tokens, self.thinking, self.spill))
         if got is None:
             return
         resp, req = got

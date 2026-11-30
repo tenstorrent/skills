@@ -658,7 +658,7 @@ def supervise(run_dir: Path) -> int:
         if spec.get("bridge"):
             # The chat provider's loopback bridge: a thread of this process, so it ends with the run
             # however the run ends. The agent gets its URL and a per-run token, never the endpoint's key.
-            from .chatbridge import Bridge, BridgeError
+            from .chatbridge import Bridge, BridgeError, Spill
             if spec["bridge"].get("kind") == "claude-cli":   # a bench arm's Claude models: the logged-in CLI
                 from .claudebridge import ClaudeCliBridge as Bridge
             try:
@@ -666,6 +666,8 @@ def supervise(run_dir: Path) -> int:
             except (BridgeError, ValueError, OSError) as e:
                 launch_auth = bool(getattr(e, "auth", False))   # no usable key: the auth gate's (daemon)
                 raise OSError(f"chat bridge: {e}") from None
+            if spec["bridge"].get("kind") != "claude-cli":   # only the chat bridge's models spill long tool results
+                bridge.spill = Spill.for_run(spec["bridge"], run_dir)
             env.update(bridge.env())
             if spec.get("openai_env"):   # an OpenAI-compatible agent (a bench harness arm) uses the /v1 relay
                 env.update(bridge.openai_env())
