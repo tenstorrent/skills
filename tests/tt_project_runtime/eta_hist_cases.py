@@ -367,6 +367,37 @@ def test_eta_history_shadow_reads_a_promise_owned_through_promise_tasks_and_skip
     assert etaledger.hist_end(p.db, oid, now, h) == pytest.approx(now + 100 + 600)   # the cancelled owner adds none
 
 
+def test_the_calibration_line_grades_only_etas_written_since_the_correction_last_changed(env):
+    from ttp import etaledger
+    p = make(env)
+    now = time.time()
+    rows = []
+    for i in range(12):   # written under the old correction: delivered at 3x their ETA
+        rows += [{"ts": now - 5 * 86400 + i, "ref": f"t{i}", "kind": "code", "src": "state", "likely": now - 5 * 86400 + 600,
+                  "shown": now - 5 * 86400 + 1200, "conservative": now - 5 * 86400 + 3000},
+                 {"ts": now - 4 * 86400, "ref": f"t{i}", "delivered": now - 5 * 86400 + 3600 + i}]
+    for i in range(12, 24):   # written since: delivered at 1.1x their ETA
+        rows += [{"ts": now - 86400 + i, "ref": f"t{i}", "kind": "code", "src": "state", "likely": now - 86400 + 600,
+                  "shown": now - 86400 + 1800, "conservative": now - 86400 + 3600},
+                 {"ts": now - 3600, "ref": f"t{i}", "delivered": now - 86400 + 1980 + i}]
+    etaledger._append(p.db, rows)
+    p.db.set_kv(etaledger.KEY, {"on": True, "basis": [0.7, 3.0, 10], "since": now - 6 * 86400, "at": 0})
+    etaledger.refresh(p.db, p, now, force=True)   # the clamp is now 6: a new correction, a new window
+    got = p.db.kv(etaledger.KEY)
+    assert got["basis"] == [0.7, 6.0, 10] and got["since"] == pytest.approx(now, abs=5)
+    assert etaledger.calibration(p.db, now + 1, {})["count"] == 0
+    assert "from the correction change at" in etaledger.line(etaledger.calibration(p.db, now + 1, {}))
+    whole = etaledger.calibration(p.db, now, {}, from_fix=False)
+    assert whole["count"] == 24 and whole["median_ratio"] == pytest.approx(2.0, abs=0.9)
+    etaledger.refresh(p.db, p, now + 700, force=True)   # same correction: the window stays
+    assert p.db.kv(etaledger.KEY)["since"] == got["since"]
+    p.db.set_kv(etaledger.KEY, {**p.db.kv(etaledger.KEY), "since": now - 2 * 86400})
+    cal = etaledger.calibration(p.db, now, {})
+    assert cal["count"] == 12 and cal["median_ratio_computed"] == pytest.approx(1.1, abs=0.05)
+    assert 1.0 <= cal["median_ratio"] <= 1.3 and cal["since_fix"] == pytest.approx(now - 2 * 86400)
+    assert "from the correction change at" in etaledger.line(cal) and "12 delivered" in etaledger.line(cal)
+
+
 def test_eta_calibration_and_shadow_split_quoted_dues_from_computed_etas_and_judge_promotion(env):
     from ttp import etaledger
     p = make(env)

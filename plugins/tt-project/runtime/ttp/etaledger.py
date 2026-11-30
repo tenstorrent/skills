@@ -405,18 +405,26 @@ def pairs(rows: list[dict], since: float) -> list[dict]:
     return out
 
 
-def calibration(db, now: float, c: dict | None = None, days: float = 7.0) -> dict:
+def calibration(db, now: float, c: dict | None = None, days: float = 7.0, from_fix: bool = True) -> dict:
     """{"count", "median_ratio" (actual / promised), "share_by_conservative" (delivered by the conservative
     time, or by the due for a promise), "by_kind", and apart: "median_ratio_computed"/"count_computed" of
     computed ETAs, "median_ratio_quoted"/"count_quoted" of backfilled promises' own dues} of the last `days`
     days' deliveries. A backfilled promise or order whose due nobody named (the default due) is no ETA anyone
-    quoted: it is left out of both and of the headline, its "median_ratio_default"/"count_default" apart."""
+    quoted: it is left out of both and of the headline, its "median_ratio_default"/"count_default" apart.
+    The window starts when the correction last changed (kv `since`, "since_fix" when that is inside the
+    last `days`; `from_fix` False: the whole window), so ETAs written under an older correction no longer
+    grade the current one."""
     from . import obligations
-    ps = pairs(read(db), now - days * 86400)
+    start = now - days * 86400
+    got = db.kv(KEY) or {}
+    fix = float(got.get("since") or 0) if isinstance(got, dict) and from_fix else 0.0
+    ps = pairs(read(db), max(start, fix))
     untimed = {o["id"] for o in obligations.items(db) if (o.get("promise") or {}).get("timed") is False}
     dflt = [p["actual"] / p["promised"] for p in ps if p.get("quoted") and p["ref"] in untimed]
     ps = [p for p in ps if not (p.get("quoted") and p["ref"] in untimed)]
     apart = {"median_ratio_default": statistics.median(dflt) if dflt else None, "count_default": len(dflt)}
+    if fix > start:
+        apart["since_fix"] = fix
     if not ps:
         return {"count": 0, "days": days, **apart}
     ratios = [p["actual"] / p["promised"] for p in ps]
@@ -440,12 +448,15 @@ def line(cal: dict) -> str:
     the default dues (named by nobody) on a line of their own."""
     dflt = (f"\nETA default dues (no time named; not in the ratio above): {cal['median_ratio_default']:.2f} "
             f"(n={cal['count_default']})") if cal.get("count_default") else ""
+    win = f"{cal.get('days', 7):g} d" + (
+        f", from the correction change at {time.strftime('%m-%d %H:%M', time.localtime(cal['since_fix']))}"
+        if cal.get("since_fix") else "")
     if not cal.get("count"):
-        return f"ETA calibration, {cal.get('days', 7):g} d: no delivered ETA yet" + dflt
+        return f"ETA calibration, {win}: no delivered ETA yet" + dflt
     split = ", ".join(f"{name} {cal[f'median_ratio_{k}']:.2f} (n={cal[f'count_{k}']})"
                       for k, name in (("computed", "computed"), ("quoted", "quoted dues"))
                       if cal.get(f"median_ratio_{k}") is not None)
-    return (f"ETA calibration, {cal['days']:g} d: {cal['count']} delivered, median actual/promised "
+    return (f"ETA calibration, {win}: {cal['count']} delivered, median actual/promised "
             f"{cal['median_ratio']:.2f}, {cal['share_by_conservative']:.0%} by the conservative time or due "
             f"(target {TARGET_SHARE:.0%}, median {TARGET_RATIO[0]}-{TARGET_RATIO[1]})" + (f"; {split}" if split else "")
             + dflt)
@@ -527,7 +538,7 @@ def factors(db, where, now: float) -> dict:
         rs = sorted(p["actual"] / p["promised"] for p in ps)
         cons = round(min(6.0, max(1.25, rs[min(len(rs) - 1, int(0.8 * len(rs)))])), 3)
     return {"on": c.get("correction") is not False, "factors": out, "conservative_x": cons, "at": now,
-            "samples": len(ps)}
+            "samples": len(ps), "basis": [lo, hi, need]}
 
 
 def refresh(db, where, now: float | None = None, force: bool = False) -> None:
@@ -541,6 +552,10 @@ def refresh(db, where, now: float | None = None, force: bool = False) -> None:
         if cfg(where).get("ledger") is not False:
             backfill(db, now)
             settle(db, now)
-        db.set_kv(KEY, factors(db, where, now))
+        new = factors(db, where, now)
+        # What the correction is built from: a change of it starts a new calibration window, so the stats
+        # line stops grading ETAs written under the old correction (they would lag the fix by 7 days).
+        new["since"] = got.get("since") if new["basis"] == got.get("basis") and got.get("since") else now
+        db.set_kv(KEY, new)
     except Exception:
         return
