@@ -5071,3 +5071,19 @@ def test_the_in_flight_slot_wait_is_capped_at_what_is_left_of_the_call_hold(monk
         assert b.timeout > CALL_HOLD_MAX_S
     assert asked == [CALL_HOLD_MAX_S - 100.0], asked
     assert code == 529 and "overloaded" in text and not up.seen
+
+
+def test_a_long_in_flight_slot_wait_counts_against_the_busy_retries_of_the_same_call(monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, inflight, project
+    from ttp.chatbridge import Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(glmquota, "pace", lambda *a, **k: 0.0)
+    monkeypatch.setattr(inflight, "acquire", lambda *a, **k: inflight.Slot(waited_s=300.0))
+    up = mock_chat((429, {"error": {"message": "currently at capacity, retry after 100 seconds"}}), _OK)
+    with Bridge(up.url, _CB_KEY, "example/model") as b:
+        slept = []
+        b._sleep = slept.append
+        b._jitter = lambda w: w
+        code, text = _post(b, _HI)
+    # 300 s held for the slot leaves no room for a 100 s busy wait and another pace: a capacity stop at once.
+    assert code == 429 and "stayed at capacity" in text and not slept, (code, slept)
