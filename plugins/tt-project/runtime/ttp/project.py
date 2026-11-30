@@ -877,7 +877,7 @@ EXTRA_KEYS = {
     # (--own) or a reboot that cut it short (push.retries_of; default 2, 0: never).
     "delivery": {"base_ref", "push_branch", "landed_probe", "push_checks", "post_land_checks", "push_checks_by_repo", "push_exclude_paths", "public_scan_paths", "push_rounds", "push_wait_s",
                  "push_checks_timeout_s", "push_pool_wait_s", "push_retries",
-                 "version_bump", "push_queue", "push_batch_s", "push_batch_max", "push_min_gap_s", "push_age_s", "push_landing_alert_h", "push_script_torn_escalate_after",
+                 "version_bump", "push_queue", "push_batch_s", "push_batch_max", "push_min_gap_s", "push_bad_tip_retry_s", "push_age_s", "push_landing_alert_h", "push_script_torn_escalate_after",
                  "push_setup_fault_escalate_after", "after_push", "push_upstream",
                  "push_solo_paths", "push_cap_tests", "push_entry_checks", "push_rerun_s", "push_hard_tests", "mechanical_merge_paths",
                  "after_push_timeout_s", "backup_remote", "fast_forward_also", "mirror_remotes",
@@ -1263,6 +1263,8 @@ def approved_heads_may_push(cfg: dict) -> bool:
 # 1-2 or they waited it out; a batch, one train, takes every approval due, push_batch_max caps none)
 # push_age_s: an approval sorts one priority better per this many seconds waited, never past priority 2
 # (pushq._approved; 0 = off), so a stream of priority 1-2 approvals cannot starve a routine one.
+# push_bad_tip_retry_s: approvals all tried on a push branch tip that fails its own checks run again
+# after this (an approval changing only tests goes at once); with none waiting nothing checks it again.
 # and then runs after_push (commands like push_checks), killed after after_push_timeout_s.
 # after_push_retry_s: an after_push that exits 75 deferred its deploy (a box it keeps off is busy); the
 # daemon runs it again this often until it ends otherwise or a newer push replaces it (pushq.tend_deferred);
@@ -1272,14 +1274,14 @@ def approved_heads_may_push(cfg: dict) -> bool:
 # high alert (pushq._held_told; 0 = off); push_setup_fault_escalate_after: the same for batches held
 # setup_fault (a check that failed before any test ran, after its reruns).
 PUSH_QUEUE_DEFAULTS = {"push_queue": False, "push_batch_s": 300, "push_batch_max": 8, "push_min_gap_s": 1800,
-                       "push_age_s": 14400,
+                       "push_bad_tip_retry_s": 1800, "push_age_s": 14400,
                        "push_landing_alert_h": 4, "push_script_torn_escalate_after": 3,
                        "push_setup_fault_escalate_after": 3,
                        "after_push_timeout_s": 1800, "deploy_restart_wait_s": 900, "deploy_restart_held_s": 7200,
                        "after_push_retry_s": 300, "after_push_defer_alert_h": 24}
 # key: (minimum, whether the minimum itself is allowed, whole numbers only)
 PUSH_QUEUE_NUMBERS = {"push_batch_s": (0, True, False), "push_batch_max": (1, True, True),
-                      "push_min_gap_s": (0, True, False), "push_age_s": (0, True, False),
+                      "push_min_gap_s": (0, True, False), "push_bad_tip_retry_s": (0, True, False), "push_age_s": (0, True, False),
                       "push_landing_alert_h": (0, True, False),
                       "push_script_torn_escalate_after": (0, True, True),
                       "push_setup_fault_escalate_after": (0, True, True),

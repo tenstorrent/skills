@@ -3932,7 +3932,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   from its recorded end so a restart never stretches the wait; none after a clean batch, though a
   new batch never starts while the last one's after_push still runs; a full batch, a
   priority 1-2 review's approval, or one the last batch requeued unchecked after a failing change
-  starts at once; 0 = off). Approvals that waited while the last batch ran start the next one as
+  starts at once; 0 = off). `push_bad_tip_retry_s` (default 1800): once the push branch tip fails its own
+  checks twice, approvals already tried on it run again after this; one not yet tried that changes only
+  tests goes alone at once, as it may fix the tip; with none waiting, nothing checks the tip again until one
+  arrives. `ttp push --queue` gives the next try and why. Approvals that waited while the last batch ran start the next one as
   it ends, clean or not, and priority 1-2 approvals always lead it; when such fast approvals start a
   train before the window, every other approval due rides in it. `push_age_s` (default 14400, 4 h; 0 = off):
   an approval of priority 3 or worse sorts one priority better per this many seconds it has waited,
@@ -4485,6 +4488,7 @@ is open raises one `cap_wait` event naming the key.
 | suite lock | one full suite per worktree | a second run of the same suite | safety |
 | `checks.host_max` | from the host's cores and load | suites on one host | safety |
 | `delivery.push_min_gap_s` | 1800 s, only after a batch that did not end clean | the next push | safety |
+| `delivery.push_bad_tip_retry_s` | 1800 s: approvals all tried on a push branch tip that fails its own checks run again after this | the next push | safety |
 | `budget.max_parallel_workers` | 6 | worker runs at once | safety (spend) |
 | `machine.worker_limit` | auto (laptops and workstations): binds only under real pressure (then the cores, 2-32), paced down | worker runs at once across all projects on the machine | safety (host) |
 | `machine.pace_from` | moderate: moderate and heavy readings cut the limit; heavy: only heavy CPU or memory (plus a call or heat) cut it | which readings pace this project's machine-wide limit | safety (host) |

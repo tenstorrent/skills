@@ -49,6 +49,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     scopehold,
     setupfault,
     sharedchecks,
+    slop,
     stepclock,
     syntaxfault,
     timefmt,
@@ -274,6 +275,7 @@ CYCLE_SAID_KEY = "push_queue_cycle_said"   # kv: the announced power cycle a hel
 DEFAULT_BATCH_S = 300           # delivery.push_batch_s: the oldest approval waits at most this long for running reviews
 DEFAULT_BATCH_MAX = 8           # delivery.push_batch_max: start at once with this many (no longer a batch's most: one train takes every approval)
 DEFAULT_MIN_GAP_S = 1800        # delivery.push_min_gap_s: after a batch that did not end clean, the least time to the next start
+DEFAULT_BAD_TIP_RETRY_S = 1800  # delivery.push_bad_tip_retry_s: approvals all tried on a known-bad tip run again after this
 CLEAN_OUTCOMES = ("pushed", "landed", "nothing")   # the tip passed and the push went: no gap after these
 FAST_PRIORITY = 2               # an approval of this priority or better goes in the next batch, ahead of routine ones (fast_ids)
 DEFAULT_AGE_S = 14400           # delivery.push_age_s: an approval sorts one priority better per this many seconds waited (_approved; 0 = off)
@@ -286,7 +288,6 @@ TRIM_EVENT = "its review runs again as a light trim-to-fit fix"   # counts them 
 SOLO_PATHS: tuple[str, ...] = ()
 HOLD_S = 1800                   # after tip_failed, approvals already tried on that tip wait this long unless it changes
 TIP_FAILS = 2                   # tip_failed batches in a row on one tip before it is known bad: alerted, never checked alone
-BAD_TIP_RETRY_S = 6 * 3600      # a known-bad tip with nothing new to try: the tried approvals run again after this
 BAD_TIP_ALERT = "push_tip_failing"   # the keyed alert while the push branch tip is known bad (alerts.holds)
 TORN_ALERT = "push_script_torn"   # keyed per check (torn_key) while its batches keep being held script_torn (alerts.holds)
 DEFAULT_TORN_AFTER = 3          # delivery.push_script_torn_escalate_after: script_torn holds of one check in a row before it (0 = off)
@@ -1857,7 +1858,7 @@ def due(p: Project, now: float | None = None, cfg: dict | None = None, lock: boo
     st = _state(db)
     if held := _start_held(p, st, remote, branch, rows, now, lock):
         return [], held
-    picked, rows, tried = _bad_tip_order(p, st, remote, branch, rows, now)
+    picked, rows, tried = _bad_tip_order(p, st, remote, branch, rows, now, _bad_tip_retry_s(d))
     if picked:
         return picked
     last = db.one("SELECT id, outcome, COALESCE(after_finalized, finalized, ended, started) AS freed "
@@ -1945,10 +1946,11 @@ def _start_held(p: Project, st: dict, remote: str, branch: str, rows: list[dict]
     return None
 
 
-def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[dict],
-                   now: float) -> tuple[tuple[list[dict], str] | None, list[dict], set]:
-    """due's order on a known-bad tip: (due's answer, rows, tried) when an approval fixes the tip or every
-    one was tried on it; else (None, the approvals not tried on it first, the ids tried on it)."""
+def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[dict], now: float,
+                   retry_s: float) -> tuple[tuple[list[dict], str] | None, list[dict], set]:
+    """due's order on a known-bad tip: (due's answer, rows, tried) when an approval fixes the tip, changes
+    only tests (it may fix a flaky one) or every one was tried on it, held until _bad_until; else (None,
+    the approvals not tried on it first, the ids tried on it)."""
     bad = st.get("bad_tip") or {}
     if not (bad.get("tip") and _tracking_tip(p, remote, branch) == bad["tip"]):
         return None, rows, set()
@@ -1959,7 +1961,11 @@ def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[di
     if fix := _tip_fix(p, fresh, bad):
         return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) fixes the failing tip {_short(bad['tip'])}: "
                 f"it goes alone first, then the rest rebuild on the new tip")), rows, tried
-    if not fresh and now < (until := _bad_until(bad)):
+    if fix := next((r for r in fresh if _tests_only(p, bad["tip"], r["head"])), None):
+        return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) changes only tests and "
+                f"may fix the failing tip {_short(bad['tip'])}: it goes alone at once, then the rest rebuild "
+                f"on the new tip")), rows, tried
+    if not fresh and now < (until := _bad_until(bad, retry_s)):
         return ([], (f"held: the tip {_short(bad['tip'])} fails its checks on its own and every approval was "
                      f"tried on it; next try {timefmt.short(until, p, now)} unless the tip or the approvals change")), rows, tried
     return None, fresh + [r for r in rows if r["id"] in tried], tried
@@ -2111,10 +2117,24 @@ def _touches_paths(p: Project, tip: str, ref: str, paths: list[str]) -> bool:
     return r.returncode != 0 or bool(r.stdout.strip())
 
 
-def _bad_until(bad: dict) -> float:
-    """When approvals already tried on the failing tip of `bad` (state "bad_tip") may run again."""
-    wait = BAD_TIP_RETRY_S if int(bad.get("fails") or 0) >= TIP_FAILS else HOLD_S
+def _bad_until(bad: dict, retry_s: float) -> float:
+    """When approvals already tried on the failing tip of `bad` (state "bad_tip") may run again: after
+    retry_s (delivery.push_bad_tip_retry_s) once it is known bad. With none waiting nothing checks the
+    tip again until one arrives (schedule)."""
+    wait = retry_s if int(bad.get("fails") or 0) >= TIP_FAILS else HOLD_S
     return float(bad.get("at") or 0) + wait
+
+
+def _bad_tip_retry_s(d: dict) -> float:
+    return _num(d.get("push_bad_tip_retry_s"), DEFAULT_BAD_TIP_RETRY_S, float, 0)
+
+
+def _tests_only(p: Project, tip: str, head: str) -> bool:
+    """`head` changes test files over `tip` and nothing else but what overlap.ignore lists (changesets,
+    changelogs, manifests)."""
+    globs = overlap.settings(p).get("ignore")
+    got = [f for f in _changed(p, tip, head) or () if not overlap._ignored(f, globs)]
+    return bool(got) and all(slop._is_test(f) for f in got)
 
 
 def _known_bad(db, rows: list[dict]) -> dict | None:
@@ -4149,6 +4169,21 @@ def shown(p: Project, db=None) -> bool:
     return enabled(p) or bool(db.one("SELECT 1 FROM push_queue LIMIT 1") or db.one("SELECT 1 FROM push_batches LIMIT 1"))
 
 
+def _next_try(p: Project, sm: dict, bad: dict, last: dict | None, now: float, db=None) -> tuple[float, str]:
+    """(when, why) the latest of due's clock holds on the waiting approvals of summary `sm` ends: the
+    backoff after a batch that died, the gap after one that did not end clean, the hold on a failing tip
+    every one was tried on; (0, "") when none holds."""
+    d = _delivery(p)
+    out = [(float(sm.get("backoff_until") or 0), "backing off after a batch that died")]
+    if last and last["outcome"] not in CLEAN_OUTCOMES:
+        gap = _num(d.get("push_min_gap_s"), DEFAULT_MIN_GAP_S, float, 0)
+        out.append((now + _gap_left(db or p.db, now, gap), "the last batch did not end clean (delivery.push_min_gap_s)"))
+    if bad.get("tip") and {a["id"] for a in sm["approved"]} <= set(bad.get("tried") or []):
+        out.append((_bad_until(bad, _bad_tip_retry_s(d)),
+                    f"every approval waiting was tried on the failing tip {_short(bad['tip'])}"))
+    return max(out, key=lambda w: w[0])
+
+
 def status_line(p: Project, now: float | None = None, sm: dict | None = None, db=None) -> str | None:
     """`ttp status`'s one line about the queue (None when it is not shown): what waits, the live batch,
     the last push and its deploy, then how old the oldest unlanded approval is (when a batched or held
@@ -4181,11 +4216,11 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
         parts.append(f"last batch {OUTCOME_WORDS.get(last['outcome'], last['outcome'])} "
                      f"{_age_text(now - (last['ended'] or last['started']))} ago")
     bad = sm.get("bad_tip") or {}
-    wait = max(float(sm.get("backoff_until") or 0), _bad_until(bad) if bad.get("tip") else 0.0)
     if int(bad.get("fails") or 0) >= TIP_FAILS:
-        parts.append(f"the branch tip {_short(bad['tip'])} fails its own checks")
-    if wait > now and n and not live:
-        parts.append(f"next try {timefmt.short(wait, p, now)}")
+        parts.append(f"the branch tip {_short(bad['tip'])} fails its own checks"
+                     + ("" if n else "; no try until an approval arrives"))
+    if n and not live and (wait := _next_try(p, sm, bad, last, now, db))[0] > now:
+        parts.append(f"next try {timefmt.short(wait[0], p, now)}: {wait[1]}")
     lp = sm.get("last_pushed")
     if lp:
         parts.append("last " + push.landing(lp["pushed_sha"], lp.get("target") or "", None, lp["version"])

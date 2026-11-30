@@ -4490,7 +4490,7 @@ def test_a_pushed_batch_closes_the_review_done_without_any_model_run(env, monkey
 
 @pytest.mark.parametrize("case", ["off", "empty", "approved", "running", "deploying", "finished", "failed"])
 def test_status_shows_one_push_queue_line_in_each_state_and_never_a_command(env, case):
-    from ttp import pushq
+    from ttp import pushq, timefmt
     from ttp.cli import status_text
     p, rid = _pq_rows(env, on=case != "off")
     now = time.time()
@@ -4523,6 +4523,7 @@ def test_status_shows_one_push_queue_line_in_each_state_and_never_a_command(env,
                      f"12 min ago{landed}",
         "finished": f"push queue: empty · last pushed {sha[:7]} as 0.2.140 to origin/proj 12 min ago · deploy ok{landed}",
         "failed": f"push queue: 2 approved (oldest 6 min) · last batch the branch tip fails its checks 5 min ago · "
+                  f"next try {timefmt.short(now + 1500, p, now)}: the last batch did not end clean (delivery.push_min_gap_s) · "
                   f"last pushed {sha[:7]} as 0.2.140 to origin/proj 12 min ago · deploy ok{landed}",
     }[case]
     assert line == want
@@ -5005,9 +5006,8 @@ def test_a_broken_target_tip_is_reported_once_and_held_until_the_tip_changes(env
     assert ev["kind"] == "push_tip_failed" and "make test" in ev["text"] and "the tip is red" in ev["text"]
     rows, why = pushq.due(s.p, time.time() + 60)
     assert rows == [] and "held" in why
-    rows, why = pushq.due(s.p, time.time() + pushq.HOLD_S + 60)
-    assert rows == [] and "held" in why, "known bad after TIP_FAILS batches: held past HOLD_S"
-    assert pushq.due(s.p, time.time() + pushq.BAD_TIP_RETRY_S + 60)[0], "the hold ends after BAD_TIP_RETRY_S"
+    assert pushq.due(s.p, time.time() + pushq.DEFAULT_BAD_TIP_RETRY_S + 60)[0], \
+        "the hold ends after delivery.push_bad_tip_retry_s"
     assert len(s.p.db.q("SELECT id FROM messages WHERE kind='alert' AND ref=?", (pushq.BAD_TIP_ALERT,))) == 1
     _commit(s.other, "theirs.txt", "theirs\n")
     _git_out(s.other, "push", "-q", "origin", "HEAD:proj")
@@ -5019,6 +5019,99 @@ def test_a_broken_target_tip_is_reported_once_and_held_until_the_tip_changes(env
     _pq_batch(s)
     _pq_tend(s)
     assert [e["kind"] for e in _pq_events(s.p, mark) if e["status"] == "queued"] == ["push_tip_failed"] * 2
+
+
+def _pq_known_bad(s, tried, at):
+    """The target's tip is known bad (TIP_FAILS tip_failed batches) with `tried` approvals tried on it."""
+    from ttp import pushq
+    tip = pushq._tracking_tip(s.p, "origin", "proj")
+    s.p.db.set_kv(pushq.KV, {"bad_tip": {"tip": tip, "fails": pushq.TIP_FAILS, "tried": tried, "at": at, "ids": []}})
+    return tip
+
+
+def _pq_alone_at(s, path, text):
+    """_pq_alone for a file in a folder of its own (made on each branch it is committed on)."""
+    (s.path / path).parent.mkdir(parents=True, exist_ok=True)
+    return _pq_alone(s, path, text=text)
+
+
+@pytest.mark.parametrize("retry", [None, 600])
+def test_a_known_bad_tip_with_approvals_waiting_tries_them_again_after_push_bad_tip_retry_s(env, monkeypatch, retry):
+    """With approvals waiting, every one already tried on the known-bad tip, they run again after
+    delivery.push_bad_tip_retry_s (default 1800 s), not hours later; `ttp push --queue` gives the next
+    try and why."""
+    from ttp import project, pushq, timefmt
+    s = _pq(env, monkeypatch, push_batch_s=0, **({"push_bad_tip_retry_s": retry} if retry else {}))
+    s.p.db.update_task(s.review, status="done")
+    assert pushq.DEFAULT_BAD_TIP_RETRY_S == project.PUSH_QUEUE_DEFAULTS["push_bad_tip_retry_s"] == 1800
+    wait = retry or 1800
+    rid = _pq_review(s)[1]
+    now = time.time()
+    tip = _pq_known_bad(s, [rid], now)
+    got, why = pushq.due(s.p, now + wait - 60)
+    assert got == [] and "held: the tip" in why, why
+    assert [r["id"] for r in pushq.due(s.p, now + wait + 1)[0]] == [rid], "tried again after the retry"
+    line = pushq.queue_text(s.p, now).splitlines()[0]
+    assert (f"next try {timefmt.short(now + wait, s.p, now)}: every approval waiting was tried on the failing "
+            f"tip {tip[:7]}") in line, line
+
+
+def test_a_known_bad_tip_with_no_approval_waiting_is_never_tried_on_a_clock(env, monkeypatch):
+    """With nothing approved no batch checks the known-bad tip, however long it waits, and the status
+    says it waits for an approval instead of giving a try time."""
+    from ttp import pushq
+    s = _pq(env, monkeypatch, push_bad_tip_retry_s=60)
+    now = time.time()
+    _pq_known_bad(s, [], now - 10 ** 5)
+    assert pushq.due(s.p, now + 10 ** 6) == ([], "nothing approved")
+    assert pushq.schedule(s.p) is None and not s.p.db.q("SELECT id FROM push_batches")
+    line = pushq.status_line(s.p, now)
+    assert "fails its own checks; no try until an approval arrives" in line and "next try" not in line, line
+
+
+def test_an_approval_changing_only_tests_starts_a_batch_at_once_on_a_known_bad_tip(env, monkeypatch):
+    """An approval not yet tried on the known-bad tip whose change touches only test files goes alone at
+    once, as a possible tip fix: through the gap after the failed batch and ahead of the tried ones,
+    though it shares its file with an earlier approval (not independent)."""
+    from ttp import pushq
+    s = _pq(env, monkeypatch)
+    s.p.db.update_task(s.review, status="done")
+    now = time.time()
+    _pq_last_batch(s, "tip_failed", now - 60)
+    held = _pq_alone_at(s, "tests/test_flaky.py", "held\n")
+    s.p.db.x("UPDATE push_queue SET status='held' WHERE id=?", (held,))
+    tried = _pq_review(s)[1]
+    fresh = _pq_alone_at(s, "tests/test_flaky.py", "steadier\n")
+    _pq_known_bad(s, [tried], now - 60)
+    got, why = pushq.due(s.p, now)
+    assert [r["id"] for r in got] == [fresh] and got[0]["tip_fix"] and "changes only tests" in why, why
+
+
+def test_an_approval_changing_more_than_tests_waits_on_a_known_bad_tip(env, monkeypatch):
+    """The same approval changing a file that is not a test waits for the gap after the failed batch,
+    and `ttp push --queue` gives its next try and why; once only tried approvals are left, they wait
+    for the bad-tip retry."""
+    from ttp import pushq, timefmt
+    s = _pq(env, monkeypatch)
+    s.p.db.update_task(s.review, status="done")
+    now = time.time()
+    _pq_last_batch(s, "tip_failed", now - 60)
+    held = _pq_alone_at(s, "src/app.py", "held\n")
+    s.p.db.x("UPDATE push_queue SET status='held' WHERE id=?", (held,))
+    tried = _pq_review(s)[1]
+    fresh = _pq_alone_at(s, "src/app.py", "steadier\n")
+    tip = _pq_known_bad(s, [tried], now)
+    got, why = pushq.due(s.p, now)
+    assert got == [] and "gap since the last batch ended" in why, why
+    line = pushq.queue_text(s.p, now).splitlines()[0]
+    assert (f"next try {timefmt.short(now + 1740, s.p, now)}: the last batch did not end clean "
+            f"(delivery.push_min_gap_s)") in line, line
+    s.p.db.x("UPDATE push_queue SET status='held' WHERE id=?", (fresh,))
+    got, why = pushq.due(s.p, now + 60)
+    assert got == [] and "held: the tip" in why, why
+    line = pushq.status_line(s.p, now + 60)
+    assert f"next try {timefmt.short(now + 1800, s.p, now + 60)}: every approval waiting was tried on the failing " \
+           f"tip {tip[:7]}" in line, line
 
 
 def test_a_tip_failing_only_where_the_queue_checks_it_stops_being_retried_and_a_fixing_approval_lands(
@@ -5045,7 +5138,7 @@ def test_a_tip_failing_only_where_the_queue_checks_it_stops_being_retried_and_a_
     [a] = alerted()
     assert tip[:7] in a["text"] and check in a["text"]
     assert alerts.holds(db, pushq.BAD_TIP_ALERT, time.time(), time.time())
-    rows, why = pushq.due(s.p, time.time() + pushq.HOLD_S + 60)
+    rows, why = pushq.due(s.p, time.time() + 60)
     assert rows == [] and "held" in why, "the tried approval is not checked on that tip again"
     code, path, branch = _code_task(s.p, "fix")
     _commit(path, "fix.txt", "fix\n")
