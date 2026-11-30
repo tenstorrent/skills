@@ -33365,8 +33365,8 @@ def test_the_review_result_rule_is_one_block_that_survives_upgrades(env, tmp_pat
                         str(tmp_path / "theirs")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
     assert "`metrics.verdict` `ready`" in r.stdout and r.stdout.count("(upstream fix)") == 2
-    assert strip_markers(base) == base.replace(base[start:base.index(rule, start)], "").replace(
-        "<!-- /ttp:result-rule -->\n", "")
+    fences = re.compile(r"^<!-- /?ttp:(result-rule|if [!a-z_]+)\b.*-->\n", re.M)
+    assert len(fences.findall(base)) >= 2 and strip_markers(base) == fences.sub("", base)
     assert "`<!-- ttp -->`" in strip_markers(base), "the PR comment marker is not a fence line"
     p = make(env)
     prompt = worker_task(p, p.db.task(p.db.add_task("review it", "s", kind="review", origin="user")), str(p.root), None)
