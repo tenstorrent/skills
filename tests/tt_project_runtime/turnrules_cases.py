@@ -70,9 +70,9 @@ def test_turnrules_a_held_reply_answers_nothing_even_beside_a_task_replying_ther
     from ttp import coordinator as coord, obligations as ob
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
-    coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Backlog: 12 tasks open, 3 queued; #40 done."}], turn=1)
+    coord.apply(p, [{"type": "reply", "chat": "c1", "text": f"Backlog: 12 tasks open, 3 queued; #{tid} done."}], turn=1)
     m = p.db.post("in", "fine, carry on", chat="c1")
-    _turn(d, 2, [{"type": "reply", "chat": "c1", "text": "Backlog: 11 tasks open, 4 queued; #41 done.", "order": m},
+    _turn(d, 2, [{"type": "reply", "chat": "c1", "text": f"Backlog: 11 tasks open, 4 queued; #{tid} done.", "order": m},
                  {"type": "task_add", "title": "Close the stale queued tasks", "reply_chat": "c1", "kind": "work",
                   "spec": "Close the queued tasks idle for a week; reply with the new count."}], [m])
     gap = _tr_refused(p)

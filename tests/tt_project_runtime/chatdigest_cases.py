@@ -12,10 +12,11 @@ def test_ack_progress_and_forecast_correction_replies_wait_for_the_digest(env, m
     from ttp import chatdigest, coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    n = p.db.add_task("soak the cache", "s", origin="user")   # a bare id must be a task of this project
     routine = ["Got it, on it.",
-               "#12 is queued for a worker; expected finish 14:10 PST.",
-               "Correction: #12 needs two passes on the checks queue, not one.",
-               "#12 still waits on the checks queue, which runs 4 at a time."]
+               f"#{n} is queued for a worker; expected finish 14:10 PST.",
+               f"Correction: #{n} needs two passes on the checks queue, not one.",
+               f"#{n} still waits on the checks queue, which runs 4 at a time."]
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": t} for t in routine], turn=1)
     assert _cd_out(p) == []
     held = p.db.kv(chatdigest.KV)["held"]["c1"]
