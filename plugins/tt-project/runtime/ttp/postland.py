@@ -107,23 +107,23 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
             return ""
         else:
             dead = int(st.get("dead") or 0) + 1
-            if dead <= DEAD_RETRIES:   # its range was never checked: rerun this very job, never skip past it
+            if dead <= DEAD_RETRIES:   # its range was never checked: rerun it, newer landings joining, never skipping past it
                 again = retry(p, _renew(p, st, job, plc, d), f"d{dead}")
                 db.set_kv(KEY, {**st, "job": again, "dead": dead})
-                return f"post-landing checks on {job['sha'][:10]}: the driver ended without a result, retried"
+                return f"post-landing checks on {again['sha'][:10]}: the driver ended without a result, retried"
             got = {"outcome": "error", "why": f"the driver ended without a result {dead} times (a reboot, a kill "
                                               "or a crash)"}
         busy = int(st.get("busy") or 0) + 1 if got.get("outcome") == "busy" else 0
-        if busy and busy < BUSY_PASSES:   # the test lock admitted nothing: rerun this very job (same range)
+        if busy and busy < BUSY_PASSES:   # the test lock admitted nothing: rerun it, newer landings joining
             again = retry(p, _renew(p, st, job, plc, d), busy)
             db.set_kv(KEY, {**st, "job": again, "busy": busy})
-            return f"post-landing checks on {job['sha'][:10]}: busy, retried"
+            return f"post-landing checks on {again['sha'][:10]}: busy, retried"
         if busy:
             got = {"outcome": "unattributed", "why": f"the test lock or every spill host stayed busy for {busy} passes"}
         db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
-    job = _job(p, st, plc, d, st.get("since") or 0, "since" not in st)
+    job = _range_job(p, st, plc, d, st.get("since") or 0, "since" not in st)
     if not job:
         return ""
     durable_write(Path(job["path"]), json.dumps(job))
@@ -145,7 +145,7 @@ def _express_checks(p: Project, d: dict, plc: list) -> list:
     return [c.config() for c in push.check_list(push.repo_checks(d, p.root, p)[0]) + plc]
 
 
-def _job(p: Project, st: dict, plc: list, d: dict, since: float, first: bool) -> dict | None:
+def _range_job(p: Project, st: dict, plc: list, d: dict, since: float, first: bool) -> dict | None:
     """The job (not yet written or started) for the landings since `since`, None when there are none to check."""
     from . import pushq
     db = p.db
@@ -242,7 +242,7 @@ def _renew(p: Project, st: dict, job: dict, plc: list, d: dict) -> dict:
     """`job` for a rerun: the landings since its range join it (the newest is the target; `good` and the
     points before stay, so a failure still blames one change), and an express job's frozen checks are read
     again from the settings."""
-    new = _job(p, st, plc, d, job["ended"], False)
+    new = _range_job(p, st, plc, d, job["ended"], False)
     if new:
         job = {**job, **{k: new[k] for k in ("batch", "sha", "target", "ended")}, "points": job["points"] + new["points"]}
     if "checks" in job or (new and "checks" in new):

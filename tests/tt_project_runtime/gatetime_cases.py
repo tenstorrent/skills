@@ -402,7 +402,7 @@ def test_post_land_retry_moves_to_the_newest_landing_and_keeps_good_and_the_poin
     now = time.time()
     p.db.x("INSERT INTO push_batches(id,marker,target,started,ended,outcome,pushed_sha,tip,finalized) "
            "VALUES(?,?,?,?,?,?,?,?,?)", ("b2", "m", "up/main", now - 10, now - 5, "pushed", newer, pushed, now - 5))
-    assert f"post-landing checks on {pushed[:10]}" in postland.tend(p, p.config())
+    assert f"post-landing checks on {newer[:10]}" in postland.tend(p, p.config())
     again = _json.loads(spawned[1].read_text())
     assert again["sha"] == newer and again["batch"] == "b2" and again["good"] == first["good"]
     assert [x["sha"] for x in again["points"]] == [x["sha"] for x in first["points"]] + [newer]
