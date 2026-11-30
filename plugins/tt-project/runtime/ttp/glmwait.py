@@ -5,14 +5,16 @@ fallback model because GLM's quota bucket is empty (quota), the endpoint's pacin
 routed slots stayed full past route.wait_s (busy_wait_expired) waits model-free for GLM's next window
 instead, but only while that window opens within providers.chat.glm_wait_max_min (default 30) of now, and
 never longer than that in total for the task: the minutes of its earlier waits (kv `glm_waited`, kept across
-restarts) count, so a task held, fallen back and held again waits only what is left; then it falls back as before. Urgent and user-ordered work
+restarts) count, so a task held, fallen back and held again waits only what is left; then it falls back as before. `reap`, run at every
+start-loop pass, ends a wait whose task is no longer held by the wait itself (another gate holds it, it is not re-tried, or its waits
+reached the bound in total), so time under another gate is never GLM wait. Urgent and user-ordered work
 never waits (the caller's `exempt`). The quota alternate (modelquota.route) comes first: a run it takes
 routes with fallback 'none' and never waits here. No in-flight cap is raised.
 
 The wait shows: kv `glm_wait` ({task id: {since, until, reason, tier, max_min, then}}) feeds `ttp status`
 (words) and is cleared once the task starts. Each wait that ends appends one line to state/glmwait.jsonl
 (task, project, tier, since, started, waited_s, total_s (all the task's waits so far), reason, outcome
-glm|alternate|sonnet, end) and its seconds to the block ledger (rule glm_wait)."""
+glm|alternate|sonnet, or held for a wait another gate ended, end) and its seconds to the block ledger (rule glm_wait)."""
 from __future__ import annotations
 
 import json
@@ -116,6 +118,29 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
     return None
 
 
+def reap(db, cfg: dict, project: str, now: float, ready: set) -> None:
+    """End each kept wait its task is no longer holding: its task is not queued and ready this pass
+    (another gate holds it, or it is not re-tried), or its waits reached glm_wait_max_min in total,
+    so the task falls back at once. A wait ended this way is recorded to end at min(now, its own
+    window), so time under another gate counts neither in the bound nor in the record."""
+    all_w = waits(db, now)
+    tot = totals(db, now)
+    ended = False
+    for tid, w in list(all_w.items()):
+        t = db.task(int(tid)) if tid.isdigit() else None
+        held = bool(t) and t.get("status") == "queued" and t["id"] in ready
+        since, until = float(w["since"]), float(w.get("until") or 0)
+        waited = now - since if held else max(0.0, min(now, until) - since)
+        if held and float(tot.get(tid, {}).get("s") or 0) + waited < max_s(cfg):
+            continue   # the wait is the task's own hold, and its total is still within the bound
+        all_w.pop(tid)
+        ended = True
+        _record(db, project, t or {"id": int(tid)}, None, w, now, (w.get("reason") or "quota") if held
+                else "other hold", waited=waited, outcome_v="sonnet" if held else "held")
+    if ended:
+        db.set_kv(KV, all_w)
+
+
 def outcome(routed: dict) -> str:
     from . import modelquota
     if routed["fallback"] != "none":
@@ -123,16 +148,19 @@ def outcome(routed: dict) -> str:
     return "alternate" if (routed.get(modelquota.KEY) or {}).get("to") else "glm"
 
 
-def _record(db, project: str, task: dict, routed: dict, w: dict, now: float, end: str) -> None:
+def _record(db, project: str, task: dict, routed: dict | None, w: dict, now: float, end: str,
+            waited: float | None = None, outcome_v: str | None = None) -> None:
+    """`waited`/`outcome_v` override the wait's seconds and outcome: a wait ended by `reap` ends at
+    its own window, not when the record is written, and not on a model at all."""
     from . import blockledger
-    waited = round(now - float(w["since"]), 1)
+    waited = round(now - float(w["since"]), 1) if waited is None else round(waited, 1)
     tot = totals(db, now)
     total = round(float(tot.get(str(task["id"]), {}).get("s") or 0) + waited, 1)
     tot[str(task["id"])] = {"s": total, "ts": now}
     db.set_kv(KV_TOTAL, tot)
     line = {"ts": now, "project": project, "task": task["id"], "tier": w.get("tier"), "since": w["since"],
             "started": now, "waited_s": waited, "total_s": total, "reason": w.get("reason"),
-            "outcome": outcome(routed), "end": end}
+            "outcome": outcome_v if outcome_v is not None else outcome(routed), "end": end}
     with open(Path(db.path).parent / FILE, "a") as f:
         f.write(json.dumps(line) + "\n")
     blockledger.append(db, RULE, task["id"], waited, f"GLM window wait ({w.get('reason')}): {line['outcome']}",

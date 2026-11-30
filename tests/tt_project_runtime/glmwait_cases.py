@@ -233,3 +233,68 @@ def test_a_paced_wait_ends_no_earlier_than_the_reset_the_quota_reports(env, monk
     assert w and w["until"] == hour + 60, "a reset a minute past the hour: the wait ends at the reset"
     reset["at"] = now + 1900   # past the 30 min bound: it falls back now
     assert glmwait.gate(p.db, {}, "proj", p.db.task(b), routed, now, False, True) is None
+
+
+def test_a_wait_whose_total_reaches_the_bound_ends_and_the_task_falls_back_at_once(env, monkeypatch):
+    # cells: wait-total-bounded
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []   # it waits
+    (k,) = glmwait.waits(p.db)
+    tid = int(k)
+    waits = glmwait.waits(p.db)
+    waits[k]["since"] -= 5 * 60          # its kept wait is 5 minutes old
+    waits[k]["until"] -= 5 * 60
+    p.db.set_kv(glmwait.KV, waits)
+    p.db.set_kv(glmwait.KV_TOTAL, {k: {"s": 26 * 60, "ts": time.time()}})   # earlier waits: 26 min
+    # the task is ready but undispatched this pass (a full slot, a step budget cut): the pass still
+    # checks the per-task total, and 26 + 5 minutes is the bound
+    glmwait.reap(p.db, d.cfg, p.name, time.time(), {tid})
+    assert glmwait.waits(p.db) == {}, "the total of its waits reached the bound"
+    (rec,) = _gw_record(p)
+    assert rec["end"] == "quota" and rec["outcome"] == "sonnet" and rec["waited_s"] >= 4 * 60
+    assert glmwait.totals(p.db)[k]["s"] >= 30 * 60
+    # so it falls back at once: its next dispatch starts on the core model, not on another wait
+    running, started = _gw_dispatch(p, d, monkeypatch)
+    assert running == ["sum the logs"] and started["sum the logs"] == "claude"
+
+
+def test_a_wait_of_a_task_another_gate_holds_ends_at_the_next_pass(env, monkeypatch):
+    # cells: stale-entry-ended
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []   # it waits
+    (k,) = glmwait.waits(p.db)
+    tid = int(k)
+    # its run fails and lands on a retry timer: another gate holds it, so the wait is not its hold
+    p.db.update_task(tid, not_before=time.time() + 3600)
+    d.dispatch()
+    assert glmwait.waits(p.db) == {}, "the entry ends at the next start-loop pass"
+    (rec,) = _gw_record(p)
+    assert rec["end"] == "other hold" and rec["outcome"] == "held"
+    assert rec["waited_s"] < 120, "the record holds no time under the other gate"
+
+
+def test_time_under_another_gate_never_counts_in_the_bound_or_the_record(env, monkeypatch):
+    # cells: other-hold-not-counted
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []   # it waits
+    (k,) = glmwait.waits(p.db)
+    tid = int(k)
+    # the entry began 20 minutes ago; its window was due 10 minutes in, then a retry gate took the
+    # task: only the wait's own 10 minutes are GLM wait, not the 10 minutes under that gate
+    now = time.time()
+    waits = glmwait.waits(p.db, now)
+    waits[k].update(since=now - 20 * 60, until=now - 10 * 60)
+    p.db.set_kv(glmwait.KV, waits)
+    p.db.update_task(tid, not_before=time.time() + 3600)
+    glmwait.reap(p.db, d.cfg, p.name, now, set())
+    assert glmwait.waits(p.db, now) == {}
+    (rec,) = _gw_record(p)
+    assert 570 <= rec["waited_s"] <= 630 and rec["end"] == "other hold"
+    assert abs(glmwait.totals(p.db)[k]["s"] - rec["waited_s"]) < 1
+    # the bound keeps only what it waited: 20 minutes of it are still left for its later waits
+    left = glmwait.gate(p.db, d.cfg, p.name, p.db.task(tid), _gw_routed("quota", time.time() + 9 * 60),
+                        time.time(), False, True)
+    assert left and left["max_min"] <= 20, "the time under the other gate is not spent"

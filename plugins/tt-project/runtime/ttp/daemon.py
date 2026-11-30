@@ -13579,11 +13579,17 @@ class Daemon:
         self._step_over("the ready-task read")
         ready = db.ready_tasks()   # read after _slot_reservations, which may have woken a reserving task
         ready = self._lead_gate(ready)   # lead mode: the coordinator works the rest itself (leadmode.py)
+        glm_ready = {t["id"] for t in ready}   # the tasks a kept GLM window wait may still hold (glmwait.reap)
         if only is not None:
             ready = [t for t in ready if t["id"] in only]
         reached = set()     # tasks that got past the gates to the resource check
         paused = db.paused_resources()
         now, core = time.time(), self.cfg.get("core_provider", "claude")
+        if glmwait.waits(db, now):   # a kept GLM window wait ends when its task is no longer held by it,
+            try:                     # or its task's waits reached the bound: glmwait.reap
+                glmwait.reap(db, self.cfg, self.p.name, now, glm_ready)
+            except Exception as e:   # the wait must never hold a task back
+                log(self.p, f"GLM window wait reap failed: {type(e).__name__}: {e}")
         logged_out = {prov: self._logged_out(prov) for prov in {t["provider"] or core for t in ready}}
         # On a logged-out provider the cheapest task goes first: it is the one run that checks the login.
         out = [t for t in ready if logged_out[t["provider"] or core]]
