@@ -104,7 +104,8 @@ def pytest_load_initial_conftests(early_config):
     except ValueError:   # a pytest older than its pythonpath option
         return
     raw = early_config.inicfg.get("pythonpath")
-    if raw is None or (isinstance(raw, str) and [os.path.realpath(p) for p in shlex.split(raw)] == [here]):
+    vals = shlex.split(raw) if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
+    if raw is None or [os.path.realpath(p) for p in vals] == [here]:
         # pytest 9 merges `-o` overrides into the config's inicfg, so the project's own value
         # survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
         raw = _ini_pythonpath(early_config.inipath)
