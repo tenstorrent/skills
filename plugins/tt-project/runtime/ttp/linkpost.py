@@ -17,10 +17,10 @@ WINDOW_S = 24 * 3600
 LOG_MAX = 256 * 1024
 # The fix for each cause, keyed by a phrase of the line links.problems() writes for it.
 CAUSES = (("links.jira_base", "tickets", "set links.jira_base to the ticket tracker's address"),
+          ("no task, run or message", "ids", "write a task as 'task #N' or name the repo of a PR or issue"),
           ("names no configured repo", "repos", "name the repo in links.repos"),
           ("name its repo", "repos", "write the repo with the number ('owner/repo PR N') or set links.repo"),
-          ("repo is unknown", "repos", "set links.repo"),
-          ("no task, run or message", "ids", "write a task as 'task #N' or name the repo of a PR or issue"))
+          ("repo is unknown", "repos", "set links.repo"))
 
 
 def cause(problem: str) -> tuple[str, str]:
@@ -44,8 +44,6 @@ class Hook:
             return text, []
 
     def record(self, mid: int, kind: str, unresolved: list[str]) -> None:
-        if not unresolved:
-            return
         path = self.p.state / LOG
         try:
             now = time.time()

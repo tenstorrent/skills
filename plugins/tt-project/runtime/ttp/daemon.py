@@ -3328,7 +3328,7 @@ class Daemon:
             if outagetask.ensure(self.p.db, rec, self.p, now) is None:
                 log(self.p, f"page for {page['key']}: not an outage record, dropped")
         elif target == self.p.name and severity == "low":   # a held page's note: a feed line, no coordinator turn
-            if not self.p.db.one("SELECT id FROM messages WHERE ref=? AND text=?", (page.get("id"), text)):
+            if not self.p.db.one("SELECT id FROM messages WHERE ref=? AND text=?", (page.get("id"), self.p.db.stored(text))):
                 self.p.db.post("out", text, chat=None, kind="info", severity="low", ref=page.get("id"))
         elif target == self.p.name and page.get("fp"):
             # An overdue change: once per change and episode, also against a copy relayed by another
@@ -24672,7 +24672,7 @@ def relay_worker_notifies(p: Project, task: dict, run_dir: Path, handoff: dict |
         _, false, _ = claimcheck.check(   # status claims: sent as written, a false one raised below
             p, body, own={"task": task["id"], "run": int(run_dir.name) if run_dir.name.isdigit() else None})
         if db.one("SELECT id FROM messages WHERE direction='out' AND kind='alert' AND text=? AND ts>?",
-                  (text, time.time() - 86400)):
+                  (db.stored(text), time.time() - 86400)):
             continue
         claimcheck.raise_false(db, false, f"#{task['id']}'s `ttp notify` in run {run_dir.name}")
         sev = n.get("severity") if n.get("severity") in ("low", "normal") else "normal"

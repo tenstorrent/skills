@@ -1103,6 +1103,11 @@ END""")
         from . import aitag
         return aitag.for_user(text, (self.ai_tag,))
 
+    def stored(self, text: str) -> str:
+        """`text` as post() keeps an outbound message, for a check whether it was already sent."""
+        text = self.for_user(text)
+        return self.linker.repair(text)[0] if self.linker else text
+
     def post(self, direction: str, text: str, chat: str | None = None, channel: str = "chat",
              kind: str = "user", severity: str = "normal", ref: str | None = None,
              handled: bool = False, provenance: str | None = None, ext_id: str | None = None,

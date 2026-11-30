@@ -76,3 +76,13 @@ def test_linkpost_text_the_coordinator_already_linked_is_posted_once_linked(env)
     (sent,) = _rl_sent(p)
     assert sent.count("](") == 2 and "[[" not in sent and f"#task={task})" in sent, sent
     assert p.db.post("out", sent, kind="reply") and _rl_sent(p)[-1] == sent   # a second pass changes nothing
+
+
+def test_linkpost_a_repeat_check_finds_the_linked_copy_of_a_posted_alert(env):
+    from ttp import linkpost
+    p = _rl_project(env)
+    text = "PR 46 needs a look, see #99991"
+    p.db.post("out", text, kind="alert", severity="normal")
+    assert p.db.stored(text) != text
+    assert p.db.one("SELECT id FROM messages WHERE kind='alert' AND text=?", (p.db.stored(text),))
+    assert linkpost.line(p).count("ids") == 1   # #99991 names no record: counted as an unknown id, not a repo
