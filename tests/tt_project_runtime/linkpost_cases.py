@@ -61,16 +61,19 @@ def test_linkpost_a_worker_notify_with_an_unresolved_reference_sends_nothing_and
 
 
 def test_linkpost_a_worker_notify_naming_a_task_of_the_project_passes(env, monkeypatch):
-    p = _rl_project(env)
+    p = _rl_project(env, web="https://example.com/app")
     task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
     run = _lp_notify(p, monkeypatch, f"task #{task} is done")
-    assert [x for f in run.glob("*notify*") for x in f.read_text().splitlines()]
+    (sent,) = [x for f in run.glob("*notify*") for x in f.read_text().splitlines()]
+    assert f"#task={task})" in sent, sent   # not refused, and linked to the web app's task page
 
 
 def test_linkpost_text_the_coordinator_already_linked_is_posted_once_linked(env):
     from ttp import coordinator as coord
     p = _rl_project(env, web="https://example.com/app")
     task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
+    p.db.post("out", f"task #{task} is in", kind="alert")   # the daemon's own post is linked
+    assert f"#task={task})" in _rl_sent(p, "alert")[0]
     assert coord.apply(p, [{"type": "reply", "chat": "c1",
                             "text": f"example-org/example-repo PR 46 and task #{task} are in."}], turn=1) == []
     (sent,) = _rl_sent(p)
