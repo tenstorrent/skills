@@ -79,9 +79,26 @@ def test_reflinks_a_bare_pr_with_no_known_repo_is_rejected_with_the_list(env):
         links.checked(p, "PR 46 is green and PR #47 too", "reply")
     assert "reply rejected" in str(e.value) and "PR 46" in str(e.value) and "owner/repo PR N" in str(e.value)
     assert links.checked(p, "example-org/example-repo PR 46 is green", "reply").startswith("[example-org/")
-    # a commit git does not know is no link either
-    with pytest.raises(ValueError):
-        links.checked(p, "landed as abcdef1234", "reply")
+    # a repo-like word the project does not know is that repo: never another repo's or the project's own
+    p.set_config("links.repo", _RL_REPO)
+    with pytest.raises(ValueError, match="PR 270"):
+        links.checked(p, "other-tool PR 270 is green", "reply")
+    # a hex token git does not know is no commit: left as written
+    assert links.checked(p, "landed as abcdef1234", "reply") == "landed as abcdef1234"
+    # a commit git knows but no repo to link it to is rejected, and one linked is never another repo's
+    sha = _rl_commit(p)
+    out = links.checked(p, f"other-org/other-repo PR 46 merged; ours landed as {sha}", "reply")
+    assert f"github.com/{_RL_REPO}/commit/{sha})" in out and "other-org/other-repo/commit" not in out
+    p.set_config("links.repo", "")
+    with pytest.raises(ValueError, match="links.repo"):
+        links.checked(p, f"landed as {sha}", "reply")
+
+
+def test_reflinks_a_count_is_no_pr(env):
+    from ttp import links
+    p = _rl_project(env)
+    text = "Open PRs: 2, merged: 5; found 2 issues: 1 in the parser; 3 issues"
+    assert links.repair(p, text) == (text, [])
 
 
 def test_reflinks_the_coordinator_rejects_a_bare_reference_and_sends_the_repaired_text(env):

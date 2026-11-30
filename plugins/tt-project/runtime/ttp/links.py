@@ -23,6 +23,7 @@ import json
 import os
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -45,8 +46,9 @@ REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<r
 # '[repo ]PR/pull request/issue [#]N': the repo is the one named before the word, else one named
 # earlier in the message, else the project's single GitHub repo. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
-PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)\s+)?(?<![\w])"
+PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+)?)\s+)?(?<![\w])"
              r"(?P<pword>(?i:PRs?|pull(?: requests?)?|issues?))\s*:?\s*(?P<pnum>#?\d+)" + AFTER)
+SINGULAR = re.compile(r"(?i:PR|pull request|issue)\s+")
 COMMIT = r"(?P<cpre>(?i:\b(?:commit|landed as|sha)\s+)|\b\d+(?:\.\d+)+\s*\()(?P<sha>[0-9a-f]{7,40})(?![\w-])"
 REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?=#\d|\s+(?i:PRs?|issues?|pull)\b)|github\.com/([\w.-]+/[\w.-]+)")
 # A tt-project id: bare '#N', or with its kind word ('task #N', 'run 20240', 'review #N', 'ask #N',
@@ -102,16 +104,30 @@ def _is_sha(tok: str) -> bool:
     return bool(re.search(r"\d", tok) and re.search(r"[a-f]", tok))
 
 
+def _is_count(m: re.Match) -> bool:
+    """A PR phrase whose number has no '#' reads as a PR only after the singular word ('PR 46'): 'Open PRs: 2' is a count."""
+    return not m.group("pnum").startswith("#") and not SINGULAR.fullmatch(m.group(0)[m.start("pword") - m.start():m.start("pnum") - m.start()])
+
+
 def _own_repo(qn: str, repos: dict, single: str) -> str:
     """The 'owner/repo' the word `qn` before a PR phrase names, '' when it names none."""
     return qn if "/" in qn else repos.get(qn.lower()) or (single if qn and qn.lower() == single.rsplit("/", 1)[-1].lower() else "")
 
 
+def _unknown_repo(qn: str, repos: dict, single: str) -> bool:
+    """Whether `qn` reads as a repo name (it has a '-', '_' or '.') this project does not know:
+    the PR is then of that repo, never of one named earlier or the project's own."""
+    return bool(qn and re.search(r"[-_.]", qn) and not _own_repo(qn, repos, single))
+
+
 def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> str:
     """The 'owner/repo' a PR/issue phrase or commit names: its own repo word, else the last repo named
     earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
+    qn = m.groupdict().get("qname") or ""
+    if _unknown_repo(qn, repos, single):
+        return ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
-    return _own_repo(m.groupdict().get("qname") or "", repos, single) or (earlier[-1] if earlier else "") or single
+    return _own_repo(qn, repos, single) or (earlier[-1] if earlier else "") or single
 
 
 def _github_named(cfg: dict, repos: dict):
@@ -157,17 +173,18 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
             owner_repo = m.group("rname") if "/" in m.group("rname") else repos.get(m.group("rname").lower())
             return _fmt(m.group(0), repo_url(owner_repo, int(g["rnum"])), fmt) if owner_repo else m.group(0)
         if g.get("pword") is not None:
+            if _is_count(m):
+                return m.group(0)
             repo = _phrase_repo(m, text, off[0], repos, single)
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
             if g.get("qname") and not _own_repo(g["qname"], repos, single):
                 return lead + one_pr(m.group(0)[len(lead):], g, repo)
             return one_pr(m.group(0), g, repo)
-        if g.get("sha") is not None:
-            repo = _phrase_repo(m, text, off[0], repos, single)
+        if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
-            if not (repo and commit_ok and _is_sha(sha) and commit_ok(sha)):
+            if not (single and commit_ok and _is_sha(sha) and commit_ok(sha)):
                 return m.group(0)
-            return g["cpre"] + _fmt(sha, f"https://github.com/{repo}/commit/{sha}", fmt)
+            return g["cpre"] + _fmt(sha, f"https://github.com/{single}/commit/{sha}", fmt)
         if g.get("inum") is not None or g.get("knum") is not None:
             word = (g.get("ikind") or g.get("kkind") or "").lower()
             if word in PLAIN:
@@ -218,7 +235,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             out.append(f"{m.group(0)} names no configured repo (links.repos)")
         taken.append(m.span())
     for m in re.finditer(PR_PHRASE, text):
-        if any(a <= m.start() < b for a, b in taken):
+        if any(a <= m.start() < b for a, b in taken) or _is_count(m):
             continue
         if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
@@ -226,8 +243,8 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
     for m in re.finditer(COMMIT, text):
         if any(a <= m.start() < b for a, b in taken) or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
             continue
-        if not (_phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "") and cfg["commit_ok"](m.group("sha"))):
-            out.append(f"commit {m.group('sha')}: not a commit of the project's repo, or no repo to link it to (name it)")
+        if not cfg.get("single_repo") and cfg["commit_ok"](m.group("sha")):
+            out.append(f"commit {m.group('sha')}: the project's repo is unknown (set links.repo)")
     file_url = cfg.get("file_url")
     for m in re.finditer(PATH, text) if files else ():
         if any(a <= m.start() < b for a, b in taken):
@@ -283,12 +300,16 @@ def config(p, db=None, base=UNSET) -> dict:
     def is_file(path: str) -> bool:
         return bool((repo and path in (repo["files"] or set())) or readable(p, path))
 
+    @lru_cache(maxsize=256)
+    def commit_ok(sha: str) -> bool:
+        return _git(Path(p.root), "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
     return {"jira_base": str(links.get("jira_base") or "").rstrip("/"),
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
-            "commit_ok": lambda sha: _git(Path(p.root), "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0}
+            "commit_ok": commit_ok}
 
 def _exists(p, db):
     """Whether id `n` names a record of `kind`; a bare '#N' names a task only when no chat message
