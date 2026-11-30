@@ -712,3 +712,32 @@ def test_model_quota_an_unchanged_reading_is_not_rewritten_within_half_a_minute(
     assert modelquota._state()["m"]["remaining"] == 800 and modelquota._state()["m"]["read_at"] == now + 11
     _mq_reading("m", 800, now + 11 + modelquota.READ_KEEP_S + 1)
     assert modelquota._state()["m"]["read_at"] == now + 11 + modelquota.READ_KEEP_S + 1, "an old one is refreshed"
+
+
+def _mq_start(p, d, tid, provider, monkeypatch):
+    """start_run of task `tid` on `provider`, its process launch refused; returns what that raised."""
+    import subprocess
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError("no launch")))
+    with pytest.raises(OSError):
+        d.start_run("worker", "go", provider, "light", str(p.root), task=p.db.task(tid), note={})
+
+
+def test_model_quota_a_hold_is_counted_again_after_the_task_started_on_another_model(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("held", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    task = {"id": tid, "kind": "work", "tier": "light"}
+    _mq_runs(p, _RT_MODEL, 4, 1_000_000)
+    _mq_reading(_RT_MODEL, 400_000)
+    assert d._quota_alt(task, _RT_MODEL, "worker", time.time(), "light")
+    _mq_start(p, d, tid, d.cfg.get("core_provider", "claude"), monkeypatch)   # it ran on another model
+    assert d._quota_alt(task, _RT_MODEL, "worker", time.time(), "light")
+    assert "2 held by admission" in modelquota.tally_line(p.name), modelquota.tally_line(p.name)
+
+
+def test_model_quota_a_glm_start_whose_launch_fails_is_not_counted_as_started(env, monkeypatch):
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("no launch", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    _mq_start(p, d, tid, route.TO, monkeypatch)
+    assert "0 started" in modelquota.tally_line(p.name), modelquota.tally_line(p.name)

@@ -4221,6 +4221,8 @@ class Daemon:
         db = self.p.db
         # Where the worker pid it records means something: a reader elsewhere does not judge it (locks).
         note = {**(note or {}), "pid_where": {"node": os.uname().nodename, "pidns": locks._pid_ns()}}
+        if task:   # whatever it starts on, a hold of it is over: its next hold counts again (_quota_alt)
+            self._quota_held.discard(task["id"])
         run_id = db.x("INSERT INTO runs(task,role,provider,model,effort,account,started,boot_id,status,note,"
                       "session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                       (task["id"] if task else None, role, provider, model, effort, prov.account(), time.time(),
@@ -4228,7 +4230,6 @@ class Daemon:
         run_dir = self.p.runs / str(run_id)
         if provider == route.TO:
             modelquota.tally(self.p.name, "started", model=model or "")
-            self._quota_held.discard(task["id"] if task else 0)
             if task and model:
                 modelquota.begin(db, self.p.name, run_id, model, task["kind"], task["tier"])
         prompt = prompt.replace(RUN_DIR_MARK, str(run_dir))
@@ -4479,6 +4480,7 @@ class Daemon:
                 cursorhook.undo(run_dir)
             if provider == route.TO:
                 modelquota.finish(self.p.name, run_id)
+                modelquota.tally(self.p.name, "started", n=-1, model=model or "")   # counts launched runs only
             raise
         with spawning:
             try:
