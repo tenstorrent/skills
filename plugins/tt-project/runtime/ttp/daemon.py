@@ -13578,8 +13578,8 @@ class Daemon:
         self._release_topup_holds()   # an urgent or user-ordered task held on its spent budget goes back
         self._step_over("the ready-task read")
         ready = db.ready_tasks()   # read after _slot_reservations, which may have woken a reserving task
-        ready = self._lead_gate(ready)   # lead mode: the coordinator works the rest itself (leadmode.py)
         glm_ready = {t["id"] for t in ready}   # the tasks a kept GLM window wait may still hold (glmwait.reap)
+        ready = self._lead_gate(ready)   # lead mode: the coordinator works the rest itself (leadmode.py)
         if only is not None:
             ready = [t for t in ready if t["id"] in only]
         reached = set()     # tasks that got past the gates to the resource check
