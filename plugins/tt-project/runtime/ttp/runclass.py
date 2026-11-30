@@ -714,7 +714,7 @@ def _family(model: str | None) -> str:
     return "sonnet" if "sonnet" in m else "opus" if "opus" in m else "other"
 
 
-def fell_back(note: dict) -> bool:
+def placed_by_fallback(note: dict) -> bool:
     """Whether the run's note says a fallback (no room on the alternate, or a bounce back to Opus) or a GLM-arm
     task put it where it ran."""
     from . import glmshare, glmwait, route
@@ -727,7 +727,7 @@ def unrouted(note: dict) -> bool:
     recorded code-route decision that did not take Sonnet. A note with no decision (a run from before it was
     recorded) counts as routed."""
     cr = note.get(CODE_ROUTE_KEY)
-    return fell_back(note) or (isinstance(cr, dict) and cr.get("to") != "sonnet")
+    return placed_by_fallback(note) or (isinstance(cr, dict) and cr.get("to") != "sonnet")
 
 
 def _hex_in(v) -> str:
@@ -792,7 +792,7 @@ def _bucket(runs: list[dict], task: dict, head: str = "") -> tuple[str, str]:
         return "untraced", ""
     fam, eff = _family(last.get("model")), str(last.get("effort") or "").strip().lower()
     note = _note(last)
-    if fell_back(note):
+    if placed_by_fallback(note):
         return "unrouted", how
     if fam == "sonnet" and eff != "high":
         return "sonnet_other", how
