@@ -72,6 +72,7 @@ import uuid
 
 from . import coordsession
 from .coordroute import OWN_SQL   # the coordinator's own session, never a lane or shadow turn
+from .project import durable_write
 from .util import as_float
 
 KEY = "coord_context"
@@ -143,9 +144,7 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
         return full
     path = p.state.joinpath(*DISK_FULL)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}")
-    tmp.write_text(full + "\n")
-    os.replace(tmp, path)
+    durable_write(path, full + "\n")
     tail = f"(Cut to about {DISK_CHARS} characters, oldest chat first; the full text: {path})"
     room = DISK_CHARS - len(tail) - sum(len(x) + 2 for x in fixed)
     out = list(fixed)
