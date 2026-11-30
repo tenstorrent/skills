@@ -25,9 +25,7 @@ DEFAULT_NEED with fewer than MIN_RUNS). One that does not fit is routed like an 
 bounded wait, then the core provider) until the hour's end, or when the reading is from an earlier hour, when one run may probe and read it again;
 a model never read is not held. A 429's reset can be seconds away, and the bucket then reopens nearly empty: a cut
 (`cut`) holds it at least BACKOFF_S, doubling per cut in a row up to BACKOFF_MAX_S, until an answer shows tokens
-left; a 429 naming a window of MINUTE_S or less (the per-minute cap) holds the model only until that
-window's reset (`minute_until`, never past MINUTE_S): until() reports it, so the next start takes an alternate
-with room or waits the minute, and the hourly bucket (`until`, `empty`, `streak`) stays as it was.
+left; a 429 naming a window of MINUTE_S or less (the per-minute cap) marks nothing.
 
 Each mark also keeps the bucket's empty windows (`empty`: [start, end] pairs, kept EMPTY_S): empty_minutes()
 gives the minutes per UTC hour each model's bucket was empty, for the daily GLM-share lines (glmshare.report).
@@ -53,7 +51,7 @@ ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alt
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
-MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap: a short hold, never a bucket mark
+MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap, never a bucket mark
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
 _DUR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:(\d+)ms)?$")
@@ -88,18 +86,10 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
     """`model`'s bucket is empty until got['reset'] (else the end of this UTC hour; a later mark already there
     stays), with the 429's used/limit. `cut`: a run's 429 (its reset may be seconds away): held at least the backoff."""
     got = got or {}
-    if not model:
+    if not model or float(got.get("window_s") or 3600) <= MINUTE_S:   # a per-minute cap says nothing of the hourly bucket
         return
     now = time.time() if now is None else now
     reset = float(got.get("reset") or 0)
-    if float(got.get("window_s") or 3600) <= MINUTE_S:   # the per-minute cap says nothing of the hourly bucket
-        if got.get("reset") and reset <= now:
-            return   # that minute has already reset
-        with glmquota._locked(FILE) as path:
-            st = glmquota._read(path)
-            st[model] = {**(st.get(model) or {}), "minute_until": min(reset, now + MINUTE_S) if reset > now else now + MINUTE_S}
-            glmquota._write(path, st)
-        return
     with glmquota._locked(FILE) as path:
         st = glmquota._read(path)
         m = st.get(model) or {}
@@ -200,10 +190,9 @@ def _state() -> dict:
 
 
 def until(model: str, now: float | None = None, st: dict | None = None) -> float:
-    """When `model`'s bucket refills (or its per-minute hold ends), or 0 when it has room."""
+    """When `model`'s bucket refills, or 0 when it has room."""
     now = time.time() if now is None else now
-    m = (_state() if st is None else st).get(model) or {}
-    t = max(float(m.get("until") or 0), float(m.get("minute_until") or 0))
+    t = float(((_state() if st is None else st).get(model) or {}).get("until") or 0)
     return t if t > now else 0.0
 
 
@@ -356,21 +345,15 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
           project: str = "", tier: str | None = None, alternate: bool = True) -> dict | None:
     """None while `model`'s bucket has room and the run fits its remaining tokens; else the route entry's KEY record:
-    {"from", "until", "why"} (and "minute" while only the per-minute cap holds it) plus "to" and "n" (its place in the list, from 1) when an alternate has room and
+    {"from", "until", "why"} plus "to" and "n" (its place in the list, from 1) when an alternate has room and
     `alternate` (the glm_quota_alt flag) lets the run take one. `fmt` shows a time."""
     st, kind = _state(), str(task.get("kind") or "")
     t, fit = until(model, now, st), 0.0
-    minute = bool(t) and float((st.get(model) or {}).get("until") or 0) <= now   # only the per-minute cap holds it
-    if not t or minute:
-        fit = fit_until(db, model, kind, tier or "", now, st)
-    if not t and not fit:
+    if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
         return None
-    if minute and fit:   # a run that does not fit waits for the hour, not the minute
-        t, minute = 0.0, False
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
-    rec = {"from": model, "until": t or fit, "why": (f"{model} per-minute cap reached until {fmt(t)}" if minute else
-           f"{model} quota bucket empty until {fmt(t)}") if t else
-           f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}", **({"minute": True} if minute else {})}
+    rec = {"from": model, "until": t or fit, "why": f"{model} quota bucket empty until {fmt(t)}" if t else
+           f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}"}
     if alternate and eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}

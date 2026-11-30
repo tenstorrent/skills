@@ -6602,7 +6602,6 @@ class Daemon:
             usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
             if float((exit_info["bridge"].get("quota") or {}).get("window_s") or 3600) <= modelquota.MINUTE_S:
                 usage.extra["minute_cut_until"] = quota   # the per-minute cap: its task waits for that reset (_finish_worker)
-                modelquota.mark(r["model"] or "", {"reset": quota, "window_s": modelquota.MINUTE_S})   # a short hold, even if the bridge's mark missed
             else:   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
                 modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
                                                       if k in ("used", "limit", "window_s")}, "reset": quota}, cut=True)
@@ -8954,9 +8953,7 @@ class Daemon:
         elif reboot_lost or topped:
             upd["not_before"] = None
         elif new == "queued" and status == "limit" and usage.extra.get("minute_cut_until"):
-            alt = self._quota_alt(task, r["model"] or "", None, time.time(), task.get("tier"))
-            if not (alt and alt.get("to")):   # an alternate with room takes it now
-                upd["not_before"] = float(usage.extra["minute_cut_until"]) + 3 + task["id"] % 5   # past the minute, jittered
+            upd["not_before"] = float(usage.extra["minute_cut_until"]) + 3 + task["id"] % 5   # past the minute, jittered
         elif new == "queued" and status not in FREE_ENDS:
             upd["not_before"] = time.time() + 120 * attempts
         if isinstance(result, dict) and result.get("pr"):
@@ -14623,8 +14620,6 @@ class Daemon:
         alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
         if alt and alt.get("to"):   # its model's quota bucket is empty: a listed alternate with room (modelquota.py)
             model = alt["to"]
-        elif alt and alt.get("minute"):
-            alt = None   # a minute cap alone with no alternate room: no start goes to core for it, the run rides it out on GLM
         elif alt:
             why = "quota"
         if not why and name == route.TO and self._quota_on() and not modelquota.flash_ok(model):
