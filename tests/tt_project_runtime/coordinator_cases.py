@@ -20853,6 +20853,7 @@ def _standing_memory_project(env):
 
 @pytest.mark.parametrize("tier", ["light", "standard", "deep"])
 @pytest.mark.parametrize("kind", ["code", "work", "question", "review", "plan", "harness"])
+@pytest.mark.needs_forked_runner
 def test_every_worker_prompt_carries_every_standing_entry_for_workers(env, kind, tier):
     """Every worker run's memory block carries each standing entry meant for workers (no audience, or
     `workers`), whatever the kind, tier or memory budget; only entries that are not standing are

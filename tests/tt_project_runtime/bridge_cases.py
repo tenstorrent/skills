@@ -1244,6 +1244,7 @@ def _box_sh(home, script, inp=None, **env):
                           env={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env})
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_box_link_is_touched_only_on_change_and_fails_closed(tmp_path):
     from ttp import bridge
     home = tmp_path / "box-home"
@@ -1605,6 +1606,7 @@ def _bridge_wait(cond, timeout=15.0):
     return False
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_box_loop_relinks_a_dead_link_and_exits_when_its_own_agent_dies(tmp_path, monkeypatch):
     # cells: box-relink, box-own-dead
     from ttp import bridge
@@ -1620,6 +1622,7 @@ def test_bridge_box_loop_relinks_a_dead_link_and_exits_when_its_own_agent_dies(t
     assert rc == bridge.AGENT_DEAD and "relinked" in out and "stopped answering; reconnecting" in err
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_box_loop_leaves_a_link_whose_agent_answers(tmp_path, monkeypatch):
     # cells: box-live-kept
     (tmp_path / "newer.sock.empty").touch()   # a newer session's live agent, holding no keys
@@ -1647,6 +1650,7 @@ def test_bridge_dead_agent_reconnects_with_bounded_retries(tmp_path, monkeypatch
     assert "died again after each reconnect" in capfd.readouterr().err
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_cert_agent_probe_counts_a_hung_agent_as_down(tmp_path):
     # cells: cert-probe-timeout
     # The Match exec probe of the offline route: an answering agent (keys or none) is up; a dead one or
@@ -1678,6 +1682,7 @@ def test_bridge_cert_agent_probe_counts_a_hung_agent_as_down(tmp_path):
         s.close()
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_cert_agent_probe_reuses_a_healthy_answer_briefly(tmp_path):
     # cells: cert-probe-cache
     # ssh runs the probe at every config parse (twice per bridged host, multiplexed clients too): a burst
@@ -1763,6 +1768,7 @@ def test_bridge_ssh_left_up_after_its_remote_command_is_ended_and_reconnects(tmp
     assert "ttp-bridge-end" not in err   # the marker is read, not passed through
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_hung_local_agent_ends_the_session_and_reconnects(tmp_path, monkeypatch, capfd):
     # cells: relay-agent-hang
     # The local agent the session forwards stops answering (ssh-add -l hangs past its timeout, twice):
@@ -1788,6 +1794,7 @@ def test_bridge_hung_local_agent_ends_the_session_and_reconnects(tmp_path, monke
         s.close()
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_healthy_local_agent_leaves_the_session_alone(tmp_path, monkeypatch, capfd):
     # cells: relay-agent-healthy
     from ttp import bridge_relay
@@ -1838,6 +1845,7 @@ def _bridge_watch_setup(env, tmp_path, monkeypatch, block=None):
     return p, d, cfg, eps, chat
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_host_watch_shows_a_status_line_at_once_then_alerts_after_an_hour_and_clears(env, tmp_path, monkeypatch):
     # cells: host-status-line, host-alert-after-hour, host-clear-steady, host-quiet
     from ttp import alerts, bridge, bridgewatch
@@ -1878,6 +1886,7 @@ def test_bridge_host_watch_shows_a_status_line_at_once_then_alerts_after_an_hour
     assert len([m for m in chat() if m["kind"] == "alert"]) == 1
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_host_watch_a_ten_minute_flap_posts_nothing_to_the_chat(env, tmp_path, monkeypatch):
     # cells: host-short-drop, host-flap-one-outage
     from ttp import alerts, bridgewatch
@@ -1902,6 +1911,7 @@ def test_bridge_host_watch_a_ten_minute_flap_posts_nothing_to_the_chat(env, tmp_
     assert not p.db.q("SELECT id FROM messages WHERE ref=? AND channel='chat'", (key,))
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_host_watch_a_flapping_outage_alerts_once_by_its_first_drop(env, tmp_path, monkeypatch):
     # cells: host-flap-keeps-clock, host-threshold-setting
     from ttp import alerts, bridgewatch
@@ -1935,6 +1945,7 @@ def test_bridge_host_watch_a_flapping_outage_alerts_once_by_its_first_drop(env, 
     assert not alerts.holds(p.db, "bridge-agent:none", now, now + 5000)
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_host_watch_reads_an_older_state_record(env, tmp_path, monkeypatch):
     # cells: host-old-record
     from ttp import bridgewatch
@@ -1947,6 +1958,7 @@ def test_bridge_host_watch_reads_an_older_state_record(env, tmp_path, monkeypatc
     assert p.db.kv(bridgewatch.STATE_KEY, {})[link]["stage"] == 2
 
 
+@pytest.mark.needs_forked_runner
 def test_bridge_host_watch_skips_ssh_identityagent_keywords(env, tmp_path, monkeypatch):
     # cells: host-real-name
     from ttp import bridge, bridgewatch

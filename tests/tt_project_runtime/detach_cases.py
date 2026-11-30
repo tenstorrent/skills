@@ -310,6 +310,7 @@ def test_detach_mirror_probe_reads_the_verdict_before_the_tail(env, tmp_path, mo
     assert (d / "job.remote.log").read_text() == "early\nlate\n", "the tail was taken before the verdict"
 
 
+@pytest.mark.needs_forked_runner
 def test_a_relative_rc_never_leaves_a_lost_marker_in_the_callers_checkout(env, tmp_path, monkeypatch):
     """A probe run from a checkout names a path no job wrote, relative to its cwd: it still reads as gone
     (2, no job recorded there), and no <name>.lost lands in that checkout, from the CLI or from detach.state."""
@@ -326,6 +327,7 @@ def test_a_relative_rc_never_leaves_a_lost_marker_in_the_callers_checkout(env, t
     assert not list(checkout.iterdir()), "a marker landed in the caller's checkout"
 
 
+@pytest.mark.needs_forked_runner
 def test_lost_markers_go_only_into_state_and_run_folders(env, tmp_path, monkeypatch):
     from ttp import detach
     p = make(env)
@@ -1495,6 +1497,7 @@ def test_detach_stop_removes_the_jobs_lock_file_and_a_live_holder_keeps_it(env, 
         _end_group(pgid)
 
 
+@pytest.mark.needs_forked_runner
 def test_a_stop_never_overwrites_an_exit_code_the_job_wrote_itself(env, tmp_path):
     """A job that wrote its own .rc before the stop's record keeps it (and gets no .lost); a natural exit
     of 137 with no .lost, or a job not stopped (no .rc yet), never reads as stopped; a path outside the

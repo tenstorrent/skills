@@ -139,6 +139,7 @@ def test_index_ignore_in_a_subfolder_of_a_repository_touches_no_exclude_file(tmp
 
 
 @pytest.mark.skipif(not _ii_rg(), reason="no ripgrep on PATH and none bundled with a CLI install")
+@pytest.mark.needs_forked_runner
 def test_index_ignore_stops_the_start_up_walk_but_not_searches_below_or_by_path(tmp_path):
     """The walk a CLI does at start-up (rg --no-config --files --hidden <cwd>) skips the listed folders
     from the root and the harness folder; a worktree cwd, an explicit path and --no-ignore still see them."""
@@ -162,6 +163,7 @@ def test_index_ignore_stops_the_start_up_walk_but_not_searches_below_or_by_path(
 
 
 @pytest.mark.skipif(not _ii_rg(), reason="no ripgrep on PATH and none bundled with a CLI install")
+@pytest.mark.needs_forked_runner
 def test_index_ignore_cuts_the_start_up_walk_of_a_root_outside_git(tmp_path):
     """A project root that is no git repository reads no .gitignore: before the block the start-up walk
     lists every result, run folder and virtualenv file; after it, only the project's own files."""

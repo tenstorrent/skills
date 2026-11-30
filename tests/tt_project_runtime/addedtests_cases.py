@@ -279,6 +279,7 @@ def test_added_tests_finds_new_functions_methods_and_cases_against_the_merge_bas
     assert not addedtests.eligible("pytest -q tests; pytest -q more")
 
 
+@pytest.mark.needs_forked_runner
 def test_rerun_plugin_spreads_rounds_over_a_second_and_leaves_a_pytest_started_elsewhere_alone(tmp_path):
     # A test that fails in the second half of each second: of 2 rounds, started at fractions 0 and
     # 0.5 of a second, one passes and one fails, however fast the test is.

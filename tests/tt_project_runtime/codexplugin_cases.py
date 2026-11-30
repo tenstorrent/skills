@@ -34,6 +34,7 @@ def _codex_plugin_table(argv):
     return {json.loads(m.group(1)): {"enabled": True}}
 
 
+@pytest.mark.needs_forked_runner
 def test_codex_isolated_worker_keeps_the_installed_tt_project_skills(env, monkeypatch, tmp_path):
     from ttp.providers import get_provider
     worker, home, _ = _codex_hooks(monkeypatch, tmp_path)

@@ -1390,6 +1390,7 @@ def test_the_forked_test_runner_reports_every_test_once_as_one_process_would(tmp
     assert single.returncode != 0 and "2 failed" not in single.stdout, single.stdout
 
 
+@pytest.mark.needs_forked_runner
 def test_the_forked_test_runner_ends_a_test_past_the_per_test_limit_and_runs_the_rest_on_a_new_worker(tmp_path):
     """A hung test held its worker until `ttp checks`' silence limit ended the whole run. Past
     TTP_TEST_LIMIT_S its worker dumps its stacks and exits; the test is FAILED naming the limit, with the
@@ -1431,6 +1432,7 @@ def test_the_forked_test_runner_ends_a_test_past_the_per_test_limit_and_runs_the
     assert off.returncode == 0 and "61 passed" in off.stdout, off.stdout
 
 
+@pytest.mark.needs_forked_runner
 def test_the_forked_test_runner_names_a_test_that_closes_or_replaces_its_workers_pipe_fds(tmp_path):
     """A test that closed a worker's report pipe, or closed its queue fd and opened another file on that
     number, made the worker read or write the wrong file and exit 0 mid-run with its test lost. The
@@ -1468,6 +1470,37 @@ def test_the_forked_test_runner_names_a_test_that_closes_or_replaces_its_workers
                         rf"finished: test {re.escape(nodeid)} closed or replaced the", failure), r.stdout
 
 
+def test_a_test_marked_needs_forked_runner_is_skipped_under_xdist_and_runs_without_it(tmp_path):
+    """The post-landing suite runs under xdist with `-m "not needs_forked_runner"` and the marked tests in the
+    forked runner (`-m needs_forked_runner`), so no id list names them. Under xdist a marked test that is
+    not deselected is skipped with its reason, never run in a worker without its per-test temp home."""
+    import shutil
+    import subprocess
+    pytest.importorskip("xdist")
+    shutil.copy(pathlib.Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
+    (tmp_path / "test_tt_project_sample.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.needs_forked_runner\n"
+        "def test_isolated(): pass\n"
+        "def test_plain(): pass\n")
+
+    def run(*args):
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--strict-markers",
+                            *args, str(tmp_path)], cwd=str(tmp_path),
+                           env=_nested_pytest_env(TTP_TEST_JOBS="1", TTP_TEST_DURATIONS="off"),
+                           capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout
+
+    rc, out = run("-n", "2")
+    assert rc == 0 and "1 passed, 1 skipped" in out, out
+    rc, out = run("-n", "2", "-m", "not needs_forked_runner")
+    assert rc == 0 and "1 passed" in out and "skipped" not in out, out
+    rc, out = run("-m", "needs_forked_runner")
+    assert rc == 0 and "1 passed" in out and "skipped" not in out, out
+    rc, out = run()
+    assert rc == 0 and "2 passed" in out, out
+
+
 @pytest.mark.parametrize("jobs", [1, 3])
 def test_the_test_runner_restores_the_signal_handlers_and_mask_a_test_left_changed(tmp_path, jobs):
     """A SIGINT handler a test's in-process command left installed (`ttp lock`'s wait exits 130) made a
@@ -1494,6 +1527,7 @@ def test_the_test_runner_restores_the_signal_handlers_and_mask_a_test_left_chang
     assert r.returncode == 0 and "60 passed" in r.stdout, r.stdout + r.stderr
 
 
+@pytest.mark.needs_forked_runner
 def test_every_test_gets_its_own_temp_home_and_a_session_that_writes_outside_fails(tmp_path):
     """Workers run unsandboxed: a test writing ~/.bashrc or `git config --global` would change the
     account's own files. Every test (forked or not) runs with HOME, the XDG folders and git's global
@@ -1676,6 +1710,7 @@ def test_every_test_gets_its_own_temp_home_and_a_session_that_writes_outside_fai
     assert "a test must use its temp HOME" not in text, text
 
 
+@pytest.mark.needs_forked_runner
 def test_spawned_git_and_gh_see_the_temp_home(_temp_home):
     """Every process a test starts gets the temp HOME, XDG config folder, gh config folder and git
     global config, and git reads no system config: a spawned git or gh never sees the account's own."""

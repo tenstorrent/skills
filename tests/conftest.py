@@ -987,19 +987,33 @@ def smoke_ids(path: Path = SMOKE_LIST) -> set[str]:
     return {s for line in lines if (s := line.split("#", 1)[0].strip())}
 
 
+FORKED_MARK = "needs_forked_runner"
+
+
+def _under_xdist(config) -> bool:
+    return bool(getattr(config.option, "numprocesses", None)) or hasattr(config, "workerinput")
+
+
 def pytest_collection_modifyitems(config, items):
     """Mark the tests SMOKE_LIST names `tt_smoke`: `pytest -m tt_smoke` runs the smoke suite a landing waits
-    for (delivery.push_checks); the rest run after landing (delivery.post_land_checks)."""
-    if not (ids := smoke_ids()):
-        return
+    for (delivery.push_checks); the rest run after landing (delivery.post_land_checks). Under xdist a test
+    marked FORKED_MARK is skipped with its reason: it needs the forked runner's per-test temp home and
+    processes, which xdist's in-process workers lack (select them with `-m needs_forked_runner` without
+    -n, and the rest with `-m "not needs_forked_runner"` under -n)."""
+    ids = smoke_ids()
+    xdist = _under_xdist(config)
     for item in items:
-        if item.nodeid.split("[", 1)[0] in ids:
+        if ids and item.nodeid.split("[", 1)[0] in ids:
             item.add_marker(SMOKE_MARK)
+        if xdist and item.get_closest_marker(FORKED_MARK):
+            item.add_marker(pytest.mark.skip(reason=f"{FORKED_MARK}: run it without xdist (forked runner)"))
 
 
 @pytest.hookimpl(trylast=True)   # after pytest's own tmpdir plugin made the factory _use_tmpfs patches
 def pytest_configure(config):
     config.addinivalue_line("markers", f"{SMOKE_MARK}: in the smoke suite a landing waits for ({SMOKE_LIST.name})")
+    config.addinivalue_line("markers", f"{FORKED_MARK}: needs the forked runner's per-test temp home and "
+                                       "processes: skipped under xdist, run it without -n")
     config.addinivalue_line("markers", "away_from_tmp: tmp_path is a folder outside glmguard._TMP with no "
                                        "pytest file above it, wherever pytest's own temp root is")
     config._ttp_started = time.monotonic()

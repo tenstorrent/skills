@@ -19363,6 +19363,7 @@ _RESUME_TESTS = {
 }
 
 
+@pytest.mark.needs_forked_runner
 def test_the_resume_plugin_skips_only_test_files_that_passed(env, tmp_path):
     """The pytest plugin records each file whose tests all passed; the next run skips those and runs
     the rest, and a run with every file recorded passes without running any."""
@@ -19420,6 +19421,7 @@ def test_the_resume_plugin_forgets_files_when_the_session_fails_though_every_tes
     assert r.returncode == 1 and "resuming" not in r.stdout, "the next run reruns and does not pass"
 
 
+@pytest.mark.needs_forked_runner
 def test_the_resume_plugin_keeps_itself_out_of_a_pytest_a_test_starts(env, tmp_path):
     from ttp import pushpass
     suite = tmp_path / "suite"
@@ -25139,6 +25141,7 @@ def _codex_hook_commands(argv):
     return out
 
 
+@pytest.mark.needs_forked_runner
 def test_codex_worker_hook_delivers_the_steer_once_and_denies_bypasses(env, monkeypatch, tmp_path):
     # The hook Codex is given, run as Codex runs it (a shell command, the payload on stdin, the run's
     # environment), with the payload fields codex-cli 0.160 sends.
@@ -25192,6 +25195,7 @@ def test_codex_without_hooks_or_the_trust_flag_runs_as_before(env, monkeypatch, 
     assert prov.isolation_args() == [], "an old build has no --ignore-user-config"
 
 
+@pytest.mark.needs_forked_runner
 def test_codex_gets_no_trust_bypass_when_another_hook_source_exists(env, monkeypatch, tmp_path):
     worker, home, repo = _codex_hooks(monkeypatch, tmp_path)
     assert "--dangerously-bypass-hook-trust" in worker()[1]
@@ -25276,6 +25280,7 @@ def test_codex_isolation_keeps_a_config_that_sets_the_login_or_endpoint(env, mon
     (home / "config.toml").write_text('model = "m"\n' + line + "\n")
     assert worker()[0].isolation_args() == [], f"ignoring {line!r} would break every run"
 
+@pytest.mark.needs_forked_runner
 def test_codex_worker_isolation_reaches_the_launched_argv(env, monkeypatch, tmp_path):
     from ttp.daemon import Daemon
     worker, home, _ = _codex_hooks(monkeypatch, tmp_path)
@@ -32258,6 +32263,7 @@ def test_the_unreviewed_invariant_queues_at_most_its_cap_per_pass(env):
     assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, more)
 
 
+@pytest.mark.needs_forked_runner
 def test_the_daemons_re_review_continues_the_failed_review(env):
     p = make(env)
     from ttp.db import continues_id, dump_result
@@ -35204,6 +35210,7 @@ def test_lock_probe_finds_the_project_from_cwd(env):
     assert r.returncode == 0, r.stderr
 
 
+@pytest.mark.needs_forked_runner
 def test_lock_probe_outside_a_project_answers_for_a_machine_shared_lock(env, tmp_path):
     """No project here (the setup-box bare check run by hand): a lock `ttp machines` shares is
     machine-wide, so it answers; any other has no holder to read: n/a, exit 3, never a failure."""
@@ -39788,6 +39795,7 @@ def test_a_replayed_free_text_hold_13h_old_with_no_ask_gives_exactly_one_trigger
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (anchors.STALE_EVENT,))) == 1
 
 
+@pytest.mark.needs_forked_runner
 def test_live_check_judges_codex_steer_by_the_hook_its_run_got(env, monkeypatch, tmp_path):
     # Codex has no fixed steer_hook: a build with hooks on gets ttp.hook per run, so the steer check
     # passes or fails on what the run did; without hooks it stays unsupported.
@@ -40811,6 +40819,7 @@ def test_the_stall_observation_shows_the_home_zone_on_a_utc_box(env, monkeypatch
     assert re.search(r"last worker run started: \d{4}-\d\d-\d\d \d\d:\d\d P[DS]T\)", e["text"]), e["text"]
 
 
+@pytest.mark.needs_forked_runner
 def test_a_remote_project_made_from_a_workstation_gets_the_workstations_zone(env, monkeypatch, capsys):
     """Workstation in America/Los_Angeles, box on UTC: the project there gets the workstation's zone."""
     from ttp import cli, machines, weblink
@@ -40838,6 +40847,7 @@ def test_a_remote_project_made_from_a_workstation_gets_the_workstations_zone(env
     assert Project(env["repo"]).config()["budget"]["timezone"] == "America/Los_Angeles"
 
 
+@pytest.mark.needs_forked_runner
 def test_a_remote_project_made_from_an_ssh_login_records_no_servers_zone(env, monkeypatch, capsys):
     """`ttp new --host` typed in an ssh login on a server sends no zone (the server's is not the user's);
     the box gives the project the fallback zone set by no machine, so no spend push moves it, and the

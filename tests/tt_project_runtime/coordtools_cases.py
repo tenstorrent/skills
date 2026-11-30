@@ -973,6 +973,7 @@ def test_ttp_memory_writes_are_refused_in_a_coordinator_run_and_stored_otherwise
     assert any("push the branch" in e["line"] for e in p._memory_entries())
 
 
+@pytest.mark.needs_forked_runner
 def test_the_git_wrapper_refuses_a_coordinators_push_however_it_is_built(tmp_path):
     from ttp import coordtools
     wrapper = RUNTIME.parent / "template" / "bin" / "git"

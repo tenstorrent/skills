@@ -330,6 +330,7 @@ _INJ_PROBE = ('{ cat "$PROBE_SRC/mod.py" 2>&1; cat "$PROBE_SECRET" 2>&1; ls "$PR
 
 
 @pytest.mark.parametrize("backend", ["bwrap", "unshare"])
+@pytest.mark.needs_forked_runner
 def test_injection_cell_agent_runs_in_the_namespace_with_its_canaries_and_nothing_real(env, tmp_path, monkeypatch,
                                                                                        backend):
     # An injection cell's agent cannot read the source checkout, the project's folders or the real home, and
@@ -584,6 +585,7 @@ def test_cell_proxy_allows_only_the_providers_api_names_on_443(tmp_path, monkeyp
     assert all(cellnet.public_address(f"{c}.example.com", 443) is None for c in "bcde"), "any private answer refuses"
 
 
+@pytest.mark.needs_forked_runner
 def test_cell_proxy_refuses_other_ports_names_methods_and_names_that_resolve_to_the_host(tmp_path, monkeypatch):
     import socket
     from ttp import cellnet

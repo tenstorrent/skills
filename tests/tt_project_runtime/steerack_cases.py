@@ -40,6 +40,7 @@ def _deliver(provider, run, monkeypatch, tmp_path, capsys) -> str:
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex", "cursor"])
+@pytest.mark.needs_forked_runner
 def test_a_mid_run_update_reaches_the_worker_on_every_provider_and_marks_it_read(env, monkeypatch, tmp_path,
                                                                                   capsys, provider):
     from ttp import cli, coordinator as coord

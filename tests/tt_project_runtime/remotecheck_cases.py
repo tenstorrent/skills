@@ -2684,6 +2684,7 @@ def test_a_check_naming_a_path_of_this_machine_never_spills_and_splits_off_to_ru
     assert push.remote_host(out[0]) == "check-host-a" and push.remote_host(out[1]) == "" and push.where(out[1]) == ""
 
 
+@pytest.mark.needs_forked_runner
 def test_a_check_kept_here_for_a_path_of_this_machine_says_why_in_the_run_log_and_status(env, tmp_path, monkeypatch):
     """A check running a script of this machine by absolute path (outside the checkout and the system folders,
     as a project's harness scanner: its Slurm jobs ended 127) runs here while the rest of its run spills, and

@@ -5471,6 +5471,7 @@ def _received_rows(run):
     return [r for r in map(json.loads, f.read_text().splitlines()) if r.get("received")] if f.exists() else []
 
 
+@pytest.mark.needs_forked_runner
 def test_a_parked_detached_checks_run_survives_its_probe_and_sweep_and_names_who_stopped_it(
         env, tmp_path, monkeypatch, capsys):
     # Parked for the host-wide checks slot: neither its --result probe nor a sweep of earlier, ended check
@@ -5517,6 +5518,7 @@ def test_a_parked_detached_checks_run_survives_its_probe_and_sweep_and_names_who
             os.killpg(pid, signal.SIGKILL)
 
 
+@pytest.mark.needs_forked_runner
 def test_a_running_check_command_gets_the_stop_signals_unblocked_and_ends_with_its_named_stop(
         env, tmp_path, monkeypatch, capsys):
     # The checks take their stop signals in a thread that names the sender: their check command must still

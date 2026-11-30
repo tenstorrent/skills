@@ -2704,6 +2704,7 @@ while True:
 """
 
 
+@pytest.mark.needs_forked_runner
 def test_harbor_remote_engine_uses_one_forwarded_socket_per_host_and_ends_it(tmp_path, monkeypatch):
     # cells: tb-docker-forward
     # docker's own ssh:// opens one ssh login (one agent connection) per API call; the real runner instead

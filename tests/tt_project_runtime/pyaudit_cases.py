@@ -246,6 +246,7 @@ def test_pyaudit_on_the_glm_arm_passes_the_remote_checks_ssh_command_line(env, c
     assert r.returncode == 0 and r.stdout == "ok\n", r.stderr[-800:]
 
 
+@pytest.mark.needs_forked_runner
 def test_pyaudit_on_the_glm_arm_lets_a_whole_remote_check_run_on_its_host(env, cred_home, tmp_path):
     """Every command a remote check starts (login, tree copy, checkout, the check, cleanup) passes the GLM
     arm's guard: the check runs on the host, never refused before its ssh starts."""

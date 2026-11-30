@@ -92,6 +92,7 @@ def test_shimmed_crontab_systemctl_and_reboot_under_ttp_checks_leave_the_host_un
     assert "FAILED" not in text
 
 
+@pytest.mark.needs_forked_runner
 def test_a_host_change_the_stand_ins_miss_fails_ttp_checks_and_is_restored_and_recorded(tmp_path, monkeypatch):
     from ttp import hoststate, push
     cron, tabf, units = _fake_host(tmp_path, monkeypatch, "0 1 * * * keep\n")
@@ -447,6 +448,7 @@ def test_a_crontab_change_another_process_makes_during_a_check_is_left_alone_and
     assert not (units / "demo.service").exists()
 
 
+@pytest.mark.needs_forked_runner
 def test_a_check_s_own_crontab_line_in_its_working_tree_fails_it_and_only_its_own_line_goes(
         tmp_path, monkeypatch):
     # The line names the check's working tree (its cwd), not its run folder: still the run's own.

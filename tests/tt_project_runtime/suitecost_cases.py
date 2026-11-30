@@ -68,6 +68,7 @@ def _slow_run(suite, record, top=None, files=(".",)):
                           env=e, capture_output=True, text=True)
 
 
+@pytest.mark.needs_forked_runner
 def test_the_durations_plugin_saves_the_slowest_tests_and_selects_nothing(env, tmp_path):
     from ttp import slowtests
     suite = tmp_path / "suite"
@@ -97,6 +98,7 @@ def test_the_durations_plugin_saves_the_slowest_tests_and_selects_nothing(env, t
     assert record.read_text() == before
 
 
+@pytest.mark.needs_forked_runner
 def test_the_durations_plugin_logs_each_tests_start_and_end_as_they_happen(tmp_path):
     from ttp import slowtests
     suite = tmp_path / "suite"

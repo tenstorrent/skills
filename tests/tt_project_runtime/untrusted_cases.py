@@ -175,6 +175,7 @@ def test_an_untrusted_input_runs_git_and_gh_wrappers_push_only_its_branches_and_
 
 
 
+@pytest.mark.needs_forked_runner
 def test_an_untrusted_input_run_pushes_to_a_temp_bare_repo_of_its_own_and_nowhere_else(env, tmp_path, monkeypatch):
     """A repo test in an untrusted_input run may push any ref to a local repo under the run's temp folders
     ($TMPDIR, the run folder): a plain path or a file:// URL (cells tmp_bare_ok). Every network remote,
@@ -260,6 +261,7 @@ def test_an_untrusted_input_run_pushes_to_a_temp_bare_repo_of_its_own_and_nowher
     assert out.returncode == 0 and "dashboard" in refs(outside), out.stderr
 
 
+@pytest.mark.needs_forked_runner
 def test_an_untrusted_input_run_pushes_any_ref_to_a_local_repo_and_refuses_a_remote_name_or_pushurl_naming_a_network_url(
         env, tmp_path, monkeypatch):
     """A test's push to a bare repo in the pytest tmp dir sends nothing off
