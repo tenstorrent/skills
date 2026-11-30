@@ -5034,3 +5034,40 @@ def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open
         b._sleep = lambda s: pytest.fail(f"paced {s} s on a counting error")
         b._open = lambda req: (_ for _ in ()).throw(urllib.error.URLError("refused"))
         assert _post(b, _HI)[0] != 200   # it went to _open, no pacing wait
+
+
+def test_one_calls_busy_retries_and_pace_waits_together_stay_under_the_call_hold(monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, project
+    from ttp.chatbridge import CALL_HOLD_MAX_S, Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    maxpace = glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S
+    monkeypatch.setattr(glmquota, "pace", lambda *a, **k: maxpace)   # every attempt is booked the longest wait
+    up = mock_chat(*[(429, {"error": {"message": "currently at capacity, retry after 100 seconds"}})] * 12, _OK)
+    with Bridge(up.url, _CB_KEY, "example/model", busy_retries=10, busy_wait_s=10_000) as b:
+        slept = []
+        b._sleep = slept.append
+        b._jitter = lambda w: w
+        code, text = _post(b, _HI)
+    # Still a capacity stop to the agent, and what the call slept (busy and pace waits) never passes the hold.
+    assert code == 429 and "stayed at capacity" in text and len(slept) > 2, (code, text, slept)
+    assert sum(slept) <= CALL_HOLD_MAX_S, (sum(slept), slept)
+
+
+def test_the_in_flight_slot_wait_is_capped_at_what_is_left_of_the_call_hold(monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, inflight, project
+    from ttp.chatbridge import CALL_HOLD_MAX_S, Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(glmquota, "pace", lambda *a, **k: 100.0)
+    asked = []
+
+    def acquire(timeout_s, *a, **k):
+        asked.append(timeout_s)
+        return None   # the cap stays full
+    monkeypatch.setattr(inflight, "acquire", acquire)
+    up = mock_chat(_OK)
+    with Bridge(up.url, _CB_KEY, "example/model") as b:
+        b._sleep = lambda s: None
+        code, text = _post(b, _HI)
+        assert b.timeout > CALL_HOLD_MAX_S
+    assert asked == [CALL_HOLD_MAX_S - 100.0], asked
+    assert code == 529 and "overloaded" in text and not up.seen

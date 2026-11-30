@@ -124,7 +124,8 @@ NEVER_FITS_RE = re.compile(r"request too large|insufficient.{0,20}(?:credit|quot
 # A short window (a per-minute request cap, or a resets_at at most QUOTA_SHORT_S away) is waited out inside
 # the run instead, QUOTA_JITTER_S past its reset, up to QUOTA_WAIT_MAX_S per run; past that the run stops as above.
 QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, QUOTA_JITTER_S = 90.0, 300.0, (1.0, 5.0)
-# One call's pace and quota waits together stay under this: the agent client times a call out at UPSTREAM_TIMEOUT_S.
+# One call's waits together (pace, quota, busy retries and the in-flight slot) stay under this: the agent
+# client times a call out at UPSTREAM_TIMEOUT_S.
 CALL_HOLD_MAX_S = 0.75 * UPSTREAM_TIMEOUT_S
 QUOTA_RE = re.compile(r'"code"\s*:\s*"quota_exceeded"')
 RESETS_RE = re.compile(r'"resets_at"\s*:\s*"([^"\s]+)"')   # read with a pattern: a cut-off body keeps it
@@ -1342,17 +1343,20 @@ class Bridge:
                 held[0] += pace
             self.calls.sleep_wait(pace)
             self._sleep(pace)
-        slot = inflight.acquire(self.timeout)
+        room = self.timeout if held is None else min(self.timeout, max(CALL_HOLD_MAX_S - held[0], 0.0))
+        slot = inflight.acquire(room)   # no more than what is left of this call's hold
         with self._swap_lock:
             if slot is None:
                 self.inflight.timeouts += 1
             elif slot.index >= 0:
                 self.inflight.add(slot.waited_s)
         if slot is None:   # the host's cap stayed full: an overload answer, never sent upstream
-            msg = f"overloaded: the host's chat in-flight cap ({inflight.KEY}) had no free slot in {self.timeout:.0f} s"
+            msg = f"overloaded: the host's chat in-flight cap ({inflight.KEY}) had no free slot in {room:.0f} s"
             raise urllib.error.HTTPError("inflight", 529, "overloaded", None,   # type: ignore[arg-type]
                                          io.BytesIO(json.dumps({"error": {"message": msg}}).encode()))
         if slot.waited_s:
+            if held is not None:
+                held[0] += slot.waited_s
             self.calls.sleep_wait(slot.waited_s)
         call = self.calls.begin()
         try:
@@ -1390,15 +1394,18 @@ class Bridge:
             "Accept": "text/event-stream" if req.get("stream") else "application/json"})
         return urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=self.timeout)
 
-    def _busy_wait(self, e: urllib.error.HTTPError, detail: str, tries: int, waited: float) -> float | None:
+    def _busy_wait(self, e: urllib.error.HTTPError, detail: str, tries: int, waited: float,
+                   held: float = 0.0) -> float | None:
         """The wait before this call goes out again after a capacity answer, None to pass the answer
-        on, or -1.0 once past the call's retries or wait budget (given up: a capacity stop)."""
+        on, or -1.0 once past the call's retries or wait budget, or once this call's held time (`held`)
+        plus this wait plus one more pace wait would pass CALL_HOLD_MAX_S (given up: a capacity stop)."""
         wait = busy_wait(e.code, e.headers, detail, tries + 1)
         if wait is None or self.busy_retries <= 0 or self.busy_wait_s <= 0:   # 0: no waits (the answer as it came)
             return None
         wait = self._jitter(wait)
         with self._swap_lock:
-            if tries >= self.busy_retries or waited + wait > self.busy_wait_s:
+            if (tries >= self.busy_retries or waited + wait > self.busy_wait_s
+                    or held + wait + glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S > CALL_HOLD_MAX_S):
                 self.busy["gave_up"] += 1
                 return -1.0
             self.busy["waits"] += 1
@@ -1425,7 +1432,7 @@ class Bridge:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
         field's retry and swaps: (response, request sent), or None once an error was answered to `h`."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
-        held = [0.0]   # this call's pace and quota waits: no bytes reach the client meanwhile
+        held = [0.0]   # this call's waits (pace, quota, busy, slot): no bytes reach the client meanwhile
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
                 used, fields, rejected = self.model, dict(self.fields), self.rejected
@@ -1481,9 +1488,10 @@ class Bridge:
                         modelquota.mark(self.model, self.quota_hit)
                     except Exception:   # counting must never break a call
                         pass
-                wait = None if quota else self._busy_wait(e, detail, tries, waited)   # waiting cannot help
+                wait = None if quota else self._busy_wait(e, detail, tries, waited, held[0])   # waiting cannot help
                 if wait is not None and wait >= 0:
                     tries, waited = tries + 1, waited + wait
+                    held[0] += wait
                     self.calls.sleep_wait(wait)
                     self._sleep(wait)
                     continue
