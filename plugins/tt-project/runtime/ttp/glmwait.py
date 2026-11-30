@@ -130,7 +130,7 @@ def reap(db, cfg: dict, project: str, now: float, ready: set) -> None:
         t = db.task(int(tid)) if tid.isdigit() else None
         held = bool(t) and t.get("status") == "queued" and t["id"] in ready
         since, until = float(w["since"]), float(w.get("until") or 0)
-        waited = now - since if held else max(0.0, min(now, until) - since)
+        waited = max(0.0, min(now, until) - since)   # a window passed is no hold: that time is not GLM wait
         if held and float(tot.get(tid, {}).get("s") or 0) + waited < max_s(cfg):
             continue   # the wait is the task's own hold, and its total is still within the bound
         all_w.pop(tid)

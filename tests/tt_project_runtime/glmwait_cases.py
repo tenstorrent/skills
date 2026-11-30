@@ -298,3 +298,18 @@ def test_time_under_another_gate_never_counts_in_the_bound_or_the_record(env, mo
     left = glmwait.gate(p.db, d.cfg, p.name, p.db.task(tid), _gw_routed("quota", time.time() + 9 * 60),
                         time.time(), False, True)
     assert left and left["max_min"] <= 20, "the time under the other gate is not spent"
+
+
+def test_time_past_a_wait_window_while_the_task_is_held_for_a_slot_is_not_glm_wait(env, monkeypatch):
+    # cells: other-hold-not-counted
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []   # it waits
+    (k,) = glmwait.waits(p.db)
+    now = time.time()
+    waits = glmwait.waits(p.db, now)
+    waits[k].update(since=now - 40 * 60, until=now - 35 * 60)   # a 5 minute window, opened 35 minutes ago
+    p.db.set_kv(glmwait.KV, waits)
+    glmwait.reap(p.db, d.cfg, p.name, now, {int(k)})   # still queued and ready: no slot took it
+    assert k in glmwait.waits(p.db, now), "35 minutes without a slot did not fill the bound with wait it never waited"
+    assert glmwait.totals(p.db, now) == {}
