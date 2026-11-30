@@ -150,7 +150,7 @@ def queue(p, cfg: dict, task: dict, fups: list[dict], skip: set[int], gate=None)
         kind = str(f.get("kind") or task["kind"]).strip().lower()
         stop = (f"over {MAX_QUEUED} follow-ups queued from one hand-off" if len(done) >= MAX_QUEUED else
                 f"its kind {kind} is not #{task['id']}'s ({task['kind']}): the coordinator adds it"
-                if kind != task["kind"] else
+                if kind not in (task["kind"], "code") else
                 f"#{task['id']} is a split: only the continue that carries its change takes its branch over"
                 if split and not chaincap.code_hop(f, task["id"]) else tree_cap(p.db, cfg, task))
         if stop:

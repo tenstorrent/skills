@@ -769,6 +769,12 @@ def hop_spec(p, task: dict, fup: dict) -> str:
     return spec
 
 
+def hop_kind(task: dict, fup: dict) -> str:
+    """The kind a hop of `task` is queued as: code when the follow-up's own `kind` says it changes the repository
+    (it then gets a branch, a review and the push queue), else the parent's."""
+    return "code" if str(fup.get("kind") or "").strip().lower() == "code" else task["kind"]
+
+
 def auto_hop(p, cfg: dict, task: dict, fup: dict, why: str | None = None,
              refused: list | None = None) -> tuple[int, str] | None:
     """Queue `fup` when hop_ready (`why`, when the caller checked it already): (new task id, why it
@@ -782,11 +788,11 @@ def auto_hop(p, cfg: dict, task: dict, fup: dict, why: str | None = None,
     ch = chain(db, task["id"])
     title = str(fup["title"]).strip()[:200]
     spec = hop_spec(p, task, fup)
-    action = {"type": "task_add", "title": title, "spec": spec, "kind": task["kind"],
+    action = {"type": "task_add", "title": title, "spec": spec, "kind": hop_kind(task, fup),
               "tier": hop_tier(task, fup), "priority": task["priority"], "budget_usd": task["budget_usd"],
               "continues": task["id"]}
     try:   # a hop that publishes a code task's branch: task_add makes it kind code; no copied tier
-        pub = publishkind.resolve(db, task["kind"], spec)
+        pub = publishkind.resolve(db, action["kind"], spec)
     except ValueError:
         pub = None   # task_add refuses it with the same message
     if pub:

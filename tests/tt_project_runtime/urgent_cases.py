@@ -1245,3 +1245,24 @@ def test_a_routine_task_keeps_its_budget_hold_and_its_budget_stop_fails(env, mon
     p.db.update_task(run, status="running")
     d._finish_worker(_budget_run(p, run, time.time() - 60), RunUsage(cost_usd=2.0), "budget", tmp_path)
     assert p.db.task(run)["status"] == "failed" and p.db.task(run)["attempts"] == 1
+
+
+def test_a_next_step_that_names_kind_code_is_queued_as_a_code_task(env):
+    """followup-kind-code: the follow-up's own `kind` is the kind of the hop the daemon queues, so a
+    change to the repository handed off by a harness task gets a branch, a review and the push queue."""
+    p = make(env)
+    tid = _urgent_done(env, p, "Urgent measure", [
+        {"title": "next step: fix the parser", "kind": "code", "spec": "Fix the parser in parse.py."}],
+        spec="urgent: the user waits", priority=1)
+    (kid,) = p.db.q("SELECT * FROM tasks WHERE parent=?", (tid,))
+    assert kid["kind"] == "code", dict(kid)
+
+
+def test_a_next_step_without_a_kind_keeps_its_parents_kind(env):
+    """followup-kind-default-parent: a follow-up that names no kind is queued as the parent's kind."""
+    p = make(env)
+    tid = _urgent_done(env, p, "Urgent measure", [
+        {"title": "next step: report the numbers", "spec": "Report the numbers."}],
+        spec="urgent: the user waits", priority=1)
+    (kid,) = p.db.q("SELECT * FROM tasks WHERE parent=?", (tid,))
+    assert kid["kind"] == "harness", dict(kid)
