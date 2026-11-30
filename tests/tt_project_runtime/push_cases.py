@@ -17860,7 +17860,7 @@ def test_a_push_batch_reruns_each_failing_test_not_yet_judged_at_that_head(env, 
     the second check, which never ran on the failing full head (91eea3917: no second full run of a check
     once the search knows its failing tests). The flaky test is quarantined; a later batch that does not
     touch it is excused at once, with no rerun."""
-    from ttp import gatejudge
+    from ttp import gatejudge, push
     p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK, _SECOND_CHECK])
     tip = _git_out(origin, "rev-parse", "proj")
     calls = _ids_stub(monkeypatch, tip, lambda tree, sel: ({_FLAKY_ID} if sel is None else set())
@@ -17906,7 +17906,7 @@ def test_a_one_entry_push_batch_blames_its_new_failing_test_without_a_full_tip_c
 def test_a_push_batch_with_checks_judge_off_quarantines_nothing(env, monkeypatch):
     """checks.judge false: a failing test that passes on its rerun at the head lets the batch go on (no
     base), but it is not quarantined, as Batch._verdict says."""
-    from ttp import gatejudge
+    from ttp import gatejudge, push
     p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK])
     p.set_config("checks.judge", False)
     tip = _git_out(origin, "rev-parse", "proj")
@@ -24066,3 +24066,56 @@ def test_a_check_one_spill_host_declined_and_the_next_could_not_run_hides_the_fi
     (status, here), = seen
     assert status == [], status
     assert len(here) == 1 and "check-host-b could not run it; its claim on check-host-a" in here[0], here
+
+
+def _reset_path_repo(tmp_path):
+    """A repository whose check script sets PYTHONPATH itself (a by-repo launcher): its ini's pythonpath
+    holds the helper test_a imports; test_b fails."""
+    import site
+    repo = tmp_path / "reset"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "pytest.ini").write_text("[pytest]\npythonpath = src\n")
+    (repo / "src" / "helper.py").write_text("ONE = 1\n")
+    (repo / "tests" / "test_x.py").write_text(
+        "import helper\n\ndef test_a():\n    assert helper.ONE == 1\n\ndef test_b():\n    assert False\n")
+    # its user site on and named, so a user-site pytest runs on a stand-in host too
+    (repo / "check.sh").write_text(f"PYTHONPATH= PYTHONNOUSERSITE= PYTHONUSERBASE={shlex.quote(site.getuserbase())} "
+                                   f"{shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider tests/test_x.py\n")
+    return repo
+
+
+def _bare_env(**more):
+    """This process's environment without any pytest plugin load or path a check run here added."""
+    drop = ("PYTHONPATH", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", *CHECK_RUNNER_ENV)
+    return {**{k: v for k, v in os.environ.items() if k not in drop and not k.startswith("TTP_PYTEST_")}, **more}
+
+
+def test_a_failing_test_rerun_selects_in_a_check_that_sets_its_own_pythonpath(tmp_path):
+    """A tests gate rerun (gatejudge.select_env) of a check whose script replaces PYTHONPATH, so the
+    plugin folder is on no path the env gives: the select plugin still loads (pytest's pythonpath
+    option names its folder) and the project's own ini pythonpath still holds."""
+    from ttp import gatejudge, push
+    repo = _reset_path_repo(tmp_path)
+    env = _bare_env(**gatejudge.select_env(["tests/test_x.py::test_a"], {}))
+    r = subprocess.run(push.check_argv("bash check.sh", env=env), cwd=repo, env=env, capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_failing_test_rerun_selects_on_a_spill_host_in_a_check_that_sets_its_own_pythonpath(tmp_path):
+    """The same rerun on a spill host (cli._remote_select, a stand-in host over fake ssh): the shipped
+    plugin loads from the copy of the commit."""
+    from ttp import cli, gatejudge, push
+    repo = _reset_path_repo(tmp_path)
+    git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "a"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    s = cli._spill_to(list(push.check_list(["bash check.sh"])), "box1", {})[0]
+    c = cli._remote_select(s, gatejudge.select_env(["tests/test_x.py::test_a"], {}))
+    bin_, remote = _rc_fake_ssh(tmp_path)
+    run = {k: v for k, v in _rc_env(bin_, remote).items() if k in _bare_env(PATH="", FAKE_REMOTE_TMP="")}
+    r = subprocess.run(push.check_argv(c, commit=head), cwd=repo, env=run, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout, r.stdout + r.stderr

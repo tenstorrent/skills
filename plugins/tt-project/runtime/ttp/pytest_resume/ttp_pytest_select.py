@@ -19,13 +19,17 @@ TTP_PYTEST_SELECT_FILES_Z. A run that keeps none exits 5, pytest's "no tests" st
 It acts only in the pytest process it was loaded into and its xdist workers: it takes its load, its
 TTP_PYTEST_SELECT* settings and its folder on PYTHONPATH out of the environment, so a pytest a test
 starts runs without it. The folder stays while PYTEST_ADDOPTS still loads another plugin from it. An xdist controller, which runs no test, keeps them: its workers, started after
-it loads, load the plugin from the environment they inherit and get the settings from the controller."""
+it loads, load the plugin from the environment they inherit and get the settings from the controller.
+Loaded through pytest's pythonpath option naming its folder (pushpass.select_path: a check script may set
+its own PYTHONPATH), it puts the project's own ini pythonpath, which that option replaced, back on sys.path."""
 from __future__ import annotations
 
 import base64
 import inspect
 import os
 import re
+import shlex
+import sys
 import zlib
 from pathlib import Path
 
@@ -44,14 +48,17 @@ def _strip_env() -> None:
     """Take the plugin's load, settings and folder out of the environment children inherit."""
     for k in [k for k in os.environ if k.startswith(ENV)]:
         os.environ.pop(k, None)
+    here = os.path.dirname(os.path.realpath(__file__))
     words = os.environ.get("PYTEST_ADDOPTS", "").split()
+    ours = "pythonpath=" + here   # its folder as pytest's pythonpath option, realpath compared
     kept = [w for i, w in enumerate(words) if not (w == "-p" and words[i + 1:i + 2] == [NAME]
-                                                   or w == NAME and words[i - 1:i] == ["-p"] or w == "-p" + NAME)]
+                                                   or w == NAME and words[i - 1:i] == ["-p"] or w == "-p" + NAME
+                                                   or w == "-o" and _real(words[i + 1:i + 2]) == ours
+                                                   or _real([w]) == ours and words[i - 1:i] == ["-o"])]
     if kept:
         os.environ["PYTEST_ADDOPTS"] = " ".join(kept)
     else:
         os.environ.pop("PYTEST_ADDOPTS", None)
-    here = os.path.dirname(os.path.realpath(__file__))
     pp = os.environ.get("PYTHONPATH")
     if pp is not None and not _loads_from(kept, here):
         rest = [e for e in pp.split(os.pathsep) if not e or os.path.realpath(e) != here]
@@ -59,6 +66,30 @@ def _strip_env() -> None:
             os.environ["PYTHONPATH"] = os.pathsep.join(rest)
         else:
             os.environ.pop("PYTHONPATH", None)
+
+
+def _real(words: list) -> str:
+    """A `pythonpath=<dir>` word with its folder resolved, else ""."""
+    k, eq, v = (words or [""])[0].partition("=")
+    return f"{k}={os.path.realpath(v)}" if k == "pythonpath" and eq and v else ""
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    """Loaded through pytest's pythonpath option naming only this folder: the ini's own pythonpath back
+    first on sys.path, as pytest puts it, before any conftest imports from it."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        if [os.path.realpath(p) for p in early_config.getini("pythonpath")] != [here]:
+            return
+    except ValueError:   # a pytest older than its pythonpath option
+        return
+    raw = early_config.inicfg.get("pythonpath")
+    raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    top = early_config.inipath.parent if early_config.inipath else early_config.invocation_params.dir
+    paths = [str(top / p) for p in raw]
+    sys.path[:0] = paths
+    early_config.add_cleanup(lambda: [sys.path.remove(p) for p in paths if p in sys.path])
 
 
 def _loads_from(words: list, folder: str) -> bool:

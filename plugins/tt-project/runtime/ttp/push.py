@@ -332,12 +332,14 @@ def spill_to(checks: list, host: str, cfg: dict | None) -> list:
 def _ship_plugins(env: dict, py: tuple[str, ...]) -> tuple[dict, tuple[str, ...]]:
     """A remote check's exports and shipped files (remotecheck) when its env puts this runtime's
     pytest plugins (pushpass.PLUGIN_DIR: a narrowed check's select plugin, testpick.narrow) on PYTHONPATH:
-    the plugins go with the copy of the commit and the entry names that copy, never this host's folder.
+    the plugins go with the copy of the commit and its entries (PYTHONPATH, pytest's pythonpath option)
+    name that copy, never this host's folder.
     The check keeps its env, so its pass key (cli._command_key) is a run's here."""
     local = str(pushpass.PLUGIN_DIR)
     if local not in env.get("PYTHONPATH", ""):
         return env, py
-    env = {**env, "PYTHONPATH": env["PYTHONPATH"].replace(local, f"$PWD/{remotecheck.SHIP_DIR}")}
+    env = {**env, **{k: env[k].replace(local, f"$PWD/{remotecheck.SHIP_DIR}") for k in ("PYTHONPATH", "PYTEST_ADDOPTS")
+                     if k in env}}
     return env, py + tuple(str(f) for f in sorted(pushpass.PLUGIN_DIR.glob("*.py")) if str(f) not in py)
 
 
