@@ -59,6 +59,7 @@ from . import blockledger
 from . import eta
 from . import codearm
 from . import glmwork
+from . import slacklink
 from . import glmwait
 from . import coordroute
 from . import glmguard
@@ -9378,8 +9379,7 @@ class Daemon:
             p for p, g in self.gates.items() if g.level == "red"}
 
         def work() -> None:
-            from .db import DB
-            db = DB(self.p.state / "project.db")        # this thread's own connection
+            db = self.p.open_db()        # this thread's own connection
             try:
                 self._meter_providers(db, sorted(wanted - {"claude", "fake"}))
             finally:
@@ -23443,14 +23443,15 @@ class Daemon:
                     thread = m["ref"] if m["chat"] == "slack" else None
                     sending = db.kv(SLACK_SENDING_KEY) or {}
                     ts = None
+                    text = slacklink.mrkdwn(self.p, m["text"])   # the one text find_post looks for and post sends
                     if sending.get("id") == m["id"]:
                         # An earlier try may have posted it and died before recording it: look first.
-                        ts = sl.find_post(self.p.name, m["text"], thread_ts=thread, since=float(sending["t"]),
+                        ts = sl.find_post(self.p.name, text, thread_ts=thread, since=float(sending["t"]),
                                           known=set(db.kv("slack_threads", [])))
                     else:
                         db.set_kv(SLACK_SENDING_KEY, {"id": m["id"], "t": time.time()})
                     if not ts:
-                        ts = sl.post(self.p.name, m["text"], thread_ts=thread)
+                        ts = sl.post(self.p.name, text, thread_ts=thread)
                     with db.tx():   # the post's ts (pr_approve reads an ask back from Slack by it) and the cursor
                         db.x("UPDATE messages SET ext_id=? WHERE id=?", (ts, m["id"]))
                         threads = set(db.kv("slack_threads", []))

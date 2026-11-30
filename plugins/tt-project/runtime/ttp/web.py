@@ -913,7 +913,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"project": self._proj().name})
         if not self._auth():
             return self._send(401, {"error": "token required"})
-        db = DB(self._proj().state / "project.db")
+        db = self._proj().open_db()
         try:
             if url.path == "/api/state":
                 q = parse_qs(url.query)
@@ -983,7 +983,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {"error": "bad json"})
         p = self._proj()
-        db = DB(p.state / "project.db")
+        db = p.open_db()
         try:
             if url.path == "/api/say":
                 text = (body.get("text") or "").strip()
@@ -1093,7 +1093,7 @@ def serve(daemon, httpd: ThreadingHTTPServer | None = None) -> None:
     p = daemon.p
     httpd = httpd or bind(daemon)
     port = httpd.server_address[1]
-    db = DB(p.state / "project.db")          # this thread's own connection; SQLite objects are per-thread
+    db = p.open_db()          # this thread's own connection; SQLite objects are per-thread
     db.set_kv("web", {"port": port, "bind": p.config().get("web", {}).get("bind", "127.0.0.1")})
     db.close()
     httpd.serve_forever()

@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 from . import headline, hoststate, sshcmd, timefmt
-from .db import DB, SEVERITY_RANK
+from .db import SEVERITY_RANK
 from .project import HOME_DIR, Project, durable_write, hostname, load_registry, write_json
 
 STATE = HOME_DIR / "notifier-state.json"
@@ -77,7 +77,7 @@ def alerts_since(p: Project, after: int, floor: str = "high", base=None) -> list
     rank = SEVERITY_RANK.get(floor, 2)
     # Filter severity in the query: a page of quieter broadcasts would otherwise stall the cursor.
     levels = [s for s, r in SEVERITY_RANK.items() if r >= rank]
-    db = DB(p.state / "project.db")
+    db = p.open_db()
     try:
         rows = db.q("SELECT id, ts, kind, severity, text, ref, channel, handled FROM messages WHERE direction='out' AND chat IS NULL "
                     f"AND id>? AND severity IN ({','.join('?' * len(levels))}) ORDER BY id LIMIT 50",
@@ -109,7 +109,7 @@ def health(p: Project, now: float | None = None) -> dict:
     except OSError:
         age = None
     svc = service.installed(p)
-    db = DB(p.state / "project.db")
+    db = p.open_db()
     try:
         paused = bool(db.kv("paused", False))
     finally:
@@ -952,7 +952,7 @@ def run_once(state: dict, floor: str, down_after_s: float = HOST_DOWN_AFTER_S, n
             except Exception:   # unknown health changes nothing; its alerts still go out
                 healths[name] = None
             if after < 0:   # first sighting: start from now, do not replay history
-                db = DB(p.state / "project.db")
+                db = p.open_db()
                 state[name] = int(db.one("SELECT COALESCE(MAX(id),0) m FROM messages")["m"])
                 db.close()
                 continue

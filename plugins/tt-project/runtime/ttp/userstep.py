@@ -98,7 +98,7 @@ def relay(db: DB, task: dict, kind: str, n: dict, text: str, now: float | None =
         db.set_kv(STEPS, steps)
         db.x("UPDATE alerts SET last=?, text=? WHERE id=?", (now, text[:2000], ep["id"]))
         if ep["message"]:
-            db.x("UPDATE messages SET text=? WHERE id=?", (text, ep["message"]))
+            db.x("UPDATE messages SET text=? WHERE id=?", (db.stored(text), ep["message"]))
         return False
     mid = db.post("out", text, chat=None, kind="alert", severity="normal", ref=f"{KEY}:{sid}")
     for old, r in list(steps.items()):   # records of ended tasks (their items cleared on a sweep)

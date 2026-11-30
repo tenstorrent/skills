@@ -89,3 +89,71 @@ def test_linkpost_a_repeat_check_finds_the_linked_copy_of_a_posted_alert(env):
     assert p.db.stored(text) != text
     assert p.db.one("SELECT id FROM messages WHERE kind='alert' AND text=?", (p.db.stored(text),))
     assert linkpost.line(p).count("ids") == 1   # #99991 names no record: counted as an unknown id, not a repo
+
+
+def test_linkpost_an_in_place_deploy_update_naming_a_pr_is_stored_linked(env):
+    from ttp import alerts, deploy
+    p = _rl_project(env)
+    now = __import__("time").time()
+    deploy._post_pending(p, "alpha", "alpha will switch soon", now)
+    deploy._post_pending(p, "alpha", "alpha waits on PR 46", now + 1)   # the update of the open line, in place
+    (row,) = p.db.q("SELECT text FROM messages WHERE direction='out' AND kind='info'")
+    assert f"](https://github.com/{_RL_REPO}/pull/46)" in row["text"], row["text"]
+    key = deploy.behind_key("alpha")
+    mid = p.db.post("out", "Deploy failed: alpha", kind="alert", severity="normal", ref=key)
+    alerts.open_episode(p.db, key, now, mid, "normal", "Deploy failed: alpha")
+    deploy._alert(p, {"name": "alpha", "target": "0.5.0", "since": now}, "failed", "blocked by PR 46", now + 2)
+    assert p.db.one("SELECT text FROM messages WHERE id=?", (mid,))["text"].count(f"/pull/46)") == 1
+
+
+def test_linkpost_a_database_handle_opened_outside_the_project_object_runs_the_linker(env):
+    import pathlib
+    import re
+    import ttp
+    p = _rl_project(env)
+    db = p.open_db()
+    try:
+        assert db is not p.db and db.linker is not None
+        db.post("out", "PR 46 needs a look", kind="alert", severity="normal")
+        assert f"](https://github.com/{_RL_REPO}/pull/46)" in _rl_sent(p, "alert")[0]
+    finally:
+        db.close()
+    # No module opens the project's database itself: the web app, the notifier and the daemon's
+    # metering thread all take their handle from open_db, so none can post unlinked text.
+    own = {"project.py", "db.py"}
+    bare = [f.name for f in pathlib.Path(ttp.__file__).parent.glob("*.py")
+            if f.name not in own and re.search(r"\bDB\(.*project\.db", f.read_text())]
+    assert bare == [], bare
+
+
+def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_token(env, monkeypatch):
+    import time
+    import ttp.weblink
+    from ttp.daemon import SLACK_SENDING_KEY
+    base = "https://example.com/app/"
+    reach = {"ok": True}
+    monkeypatch.setattr(ttp.weblink, "checked_base", lambda b, name: b if reach["ok"] and b == base else None)
+    fake = FakeSlackHTTP(lambda text: None)
+    p, d = slack_daemon(env, monkeypatch, fake)
+    p.set_config("links.repo", _RL_REPO)
+    p.set_config("links.web_base", base.rstrip("/"))
+    task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
+    mid = p.db.post("out", f"[the plan](https://example.com/plan#token=abc123) and task #{task}", kind="alert",
+                    severity="high")
+    d.deliver_outbound()
+    (sent,) = fake.delivered
+    assert "<https://example.com/plan|the plan>" in sent and "](" not in sent, sent
+    assert f"<{base}#task={task}|task #{task}>" in sent and "token" not in sent.lower(), sent
+    # an earlier try that died before recording its post: the look for it finds the same text, no second post
+    p.db.x("UPDATE messages SET ext_id=NULL WHERE id=?", (mid,))
+    p.db.set_kv("slack_last_out", mid - 1)
+    p.db.set_kv(SLACK_SENDING_KEY, {"id": mid, "t": time.time()})
+    monkeypatch.setattr(d._slack, "bot_id", lambda: "B1")
+    monkeypatch.setattr(d._slack, "_pages", lambda *a, **k: [{"ts": "7.0", "bot_id": "B1", "text": sent}])
+    d.deliver_outbound()
+    assert len(fake.delivered) == 1 and p.db.one("SELECT ext_id FROM messages WHERE id=?", (mid,))["ext_id"] == "7.0"
+    # a web address Slack readers cannot reach (checked_base refuses it): the task id stays plain text
+    reach["ok"] = False
+    p.db.post("out", f"task #{task} again, [the plan](https://example.com/plan)", kind="alert", severity="high")
+    d.deliver_outbound()
+    assert len(fake.delivered) == 2 and "app" not in fake.delivered[1] and "<https://example.com/plan|the plan>" in fake.delivered[1]
