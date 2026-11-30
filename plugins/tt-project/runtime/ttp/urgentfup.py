@@ -17,7 +17,7 @@ too and may queue several, chains.max_hops and max_usd also bound the whole tree
 (tree_cap: every task descending from it, an unfinished one counted at its budget), not one path.
 A split code task (chaincap.split_head) queues only the continue that carries its change
 (chaincap.code_hop), first: any other would take its branch over. A follow-up whose own `kind` is
-not the task's is left to the coordinator. Before that a red or stopped
+neither the task's nor `code` is left to the coordinator. Before that a red or stopped
 budget gate, a paused project or a paused resource of the task keeps them all proposed. A follow-up
 any of these refuse stays proposed with the reason and wakes the coordinator. Upstream notes, deferred
 follow-ups (start_after, start_when) and post-landing steps (chaincap.post_landing) keep their own

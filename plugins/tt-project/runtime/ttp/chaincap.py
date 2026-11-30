@@ -791,11 +791,12 @@ def auto_hop(p, cfg: dict, task: dict, fup: dict, why: str | None = None,
     action = {"type": "task_add", "title": title, "spec": spec, "kind": hop_kind(task, fup),
               "tier": hop_tier(task, fup), "priority": task["priority"], "budget_usd": task["budget_usd"],
               "continues": task["id"]}
-    try:   # a hop that publishes a code task's branch: task_add makes it kind code; no copied tier
+    try:   # a hop that publishes a code task's branch: task_add makes it kind code
         pub = publishkind.resolve(db, action["kind"], spec)
     except ValueError:
         pub = None   # task_add refuses it with the same message
-    if pub:
+    own = bool(pub) or action["kind"] != task["kind"]   # another kind than the parent's copies none of its tier or budget
+    if own:
         want = str(fup.get("tier") or "").strip().lower()
         del action["budget_usd"], action["tier"]
         action.update({"tier": want} if want in TIERS else {})
@@ -809,7 +810,7 @@ def auto_hop(p, cfg: dict, task: dict, fup: dict, why: str | None = None,
         if refused is not None:
             refused.extend(problems)
         return None
-    if not pub:
+    if not own:
         copied = action["tier"] == (assigned_tier(task) if assigned_tier(task) in TIERS else "standard")
         db.update_task(new["id"], tier_source="parent_copy" if copied else "hop_followup")
     db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",

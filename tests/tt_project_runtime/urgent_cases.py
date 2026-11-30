@@ -1266,3 +1266,15 @@ def test_a_next_step_without_a_kind_keeps_its_parents_kind(env):
         spec="urgent: the user waits", priority=1)
     (kid,) = p.db.q("SELECT * FROM tasks WHERE parent=?", (tid,))
     assert kid["kind"] == "harness", dict(kid)
+
+
+def test_a_code_hop_under_another_kind_takes_none_of_its_parents_tier_or_budget(env):
+    """A code hop of a work task is a new kind of task: it gets the default tier and budget of a code task,
+    not the parent's (here a deep tier and a raised budget), as a hop that publishes a branch does."""
+    p = make(env)
+    tid = _urgent_done(env, p, "Urgent measure", [
+        {"title": "next step: fix the parser", "kind": "code", "spec": "Fix the parser in parse.py."}],
+        spec="urgent: the user waits", priority=1, kind="work",
+        setup=lambda t: p.db.update_task(t, budget_usd=9.0))
+    (kid,) = p.db.q("SELECT * FROM tasks WHERE parent=?", (tid,))
+    assert kid["kind"] == "code" and kid["tier"] != "deep" and kid["budget_usd"] != 9.0, dict(kid)
