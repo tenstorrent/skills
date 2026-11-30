@@ -605,6 +605,16 @@ def test_every_line_listing_a_tasks_follow_ups_prints_their_ids_and_task_show_li
         and "- (no id: it came after the cap" in out and f"Follow-up number {MAX_FOLLOWUPS + 2}" in out, out
 
 
+def test_a_follow_up_title_that_starts_another_title_gets_its_own_event_id(env):
+    from ttp import unstarted
+    p = make(env)
+    tid = p.db.add_task("t", "s", kind="code")
+    ids = [p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+                  (time.time(), "task", "followup_proposed", "normal", f"proposed follow-up (id {n}): {t} — spec",
+                   "queued", tid)) for n, t in enumerate(("fix the build cache", "fix the build"), 1)]
+    assert unstarted.event_ids(p.db, tid, ["fix the build", "fix the build cache"]) == [ids[1], ids[0]]
+
+
 def test_status_and_web_name_the_dependency_a_queued_task_waits_on(env):
     """A queued task held by an unfinished dependency is not ready, so no ready check names it: ttp status
     and the web app's task row say what it waits on and that task's state."""

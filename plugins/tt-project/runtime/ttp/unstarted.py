@@ -223,8 +223,10 @@ def open_followups(db, now: float) -> list[dict]:
 
 def _names(text: str, title) -> bool:
     """Whether a followup_proposed event's `text` is about follow-up `title`: its first 200 characters sit
-    after the label's colon and before the spec's dash or the start fields, so "number 1" is not "number 10"."""
-    return f": {str(title)[:200]} " in text
+    after the label's colon and right before the spec's dash or the start fields, so "number 1" is not "number
+    10" and "fix the build" is not "fix the build cache"."""
+    t = str(title)[:200]
+    return f": {t} —" in text or f": {t} [" in text
 
 
 def event_ids(db, task_id: int, titles: list[str]) -> list[int | None]:
@@ -243,7 +245,7 @@ def show_lines(db, task: dict) -> list[str]:
     if not titles:
         return []
     return ["proposed follow-ups (id: title):"] + [
-        f"- {eid}: {t[:200]}" if eid else f"- (no id: it came after the cap on follow-ups proposed one by one): {t[:200]}"
+        f"- {eid}: {t[:200]}" if eid else f"- (no id: it came after the cap on follow-ups proposed one by one, or was filed as an upstream note): {t[:200]}"
         for eid, t in zip(event_ids(db, task["id"], titles), titles)]
 
 
