@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 
+def _cd_ids(p, *ids):
+    """Tasks with these ids, so a status line naming them names real tasks (a reply naming an id
+    of nothing is rejected)."""
+    for n in ids:
+        p.db.x("INSERT INTO tasks(id,created,title,spec) VALUES(?,?,?,?)", (n, 0, f"t{n}", ""))
+
+
 def _cd_out(p, chat="c1"):
     return [m["text"] for m in p.db.q("SELECT text FROM messages WHERE direction='out' AND chat=? ORDER BY id",
                                       (chat,))]
@@ -217,6 +224,7 @@ def test_a_status_goes_at_most_once_per_gap_and_answers_asks_and_outages_still_g
     from ttp import chatdigest, coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    _cd_ids(p, 40, 41, 42)
     assert chatdigest.status_gap_s(p.config(), "c1") == 3600
     first, second = ("Backlog: 12 tasks open, 3 queued; #40 done.", "Backlog: 11 tasks open, 4 queued; #41 done.")
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": first}], turn=1)
@@ -242,6 +250,7 @@ def test_a_near_repeat_to_another_chat_of_the_user_is_not_sent_within_the_hour(e
     from ttp import chatdigest, coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    _cd_ids(p, 40)
     status = "Backlog: 12 tasks open, 3 queued; #40 done, the rest by 15:10."
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": status}], turn=1)
     coord.apply(p, [{"type": "reply", "chat": "c2", "text": "Backlog now: 12 tasks open, 3 queued; #40 done, the "
@@ -620,6 +629,7 @@ def test_a_reply_the_user_asked_for_goes_at_once_after_a_status_and_a_late_repea
     from ttp import chatdigest, coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    _cd_ids(p, 12, 40, 41)
     first = "Backlog: 12 tasks open, 3 queued; #40 done."
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": first}], turn=1)
     m = p.db.post("in", "Send an ETA and the plan in one line, then the per-box times once measured.", chat="c1")
@@ -649,6 +659,7 @@ def test_a_held_reply_answers_no_order_and_its_note_says_the_chat_never_got_it(e
     from ttp import coordinator as coord, turnrules
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    _cd_ids(p, 40, 41)
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Backlog: 12 tasks open, 3 queued; #40 done."}], turn=1)
     m = p.db.post("in", "fine, carry on", chat="c1")
     actions = [{"type": "reply", "chat": "c1", "text": "Backlog: 11 tasks open, 4 queued; #41 done.",
@@ -671,6 +682,7 @@ def test_a_reply_held_after_a_charter_update_in_one_batch_is_held_never_a_tuple_
     from ttp import coordinator as coord
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
+    _cd_ids(p, 40, 41)
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Backlog: 12 tasks open, 3 queued; #40 done."}], turn=1)
     actions = [{"type": "charter_update", "section": "Goals", "text": "Keep the docs short."},
                {"type": "reply", "chat": "c1", "text": "Backlog: 11 tasks open, 4 queued; #41 done."}]
@@ -758,6 +770,7 @@ def test_a_hand_back_to_opus_never_reaches_the_chat_as_a_user_step(env, monkeypa
     assert handback.refused("Needs from you: run the Mac upgrade") == ""
     assert handback.refused(f"Task #{tid} needs another run; nothing is needed from you.") == ""
     p = make(env)
+    _cd_ids(p, tid)
     probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": f"Task #{tid} stopped. Needs from you: {machine}"}])
     assert len(probs) == 1 and "reply rejected" in probs[0] and "Needs from you" in probs[0], probs
     assert not p.db.q("SELECT id FROM messages WHERE direction='out'"), "the hand-back line was not posted"
