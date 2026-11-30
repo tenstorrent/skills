@@ -1106,6 +1106,35 @@ def test_a_ready_task_in_a_kept_glm_window_wait_raises_nothing_before_its_bound(
     assert [e["task"] for e in got] == [tid] and "nothing dispatch records as a hold" in got[0]["text"]
 
 
+def test_resume_wait_names_a_kept_glm_window_wait_as_a_hold_and_still_fires_past_its_bound(env, monkeypatch):
+    """check_resume_wait: a woken wait that keeps a bounded wait for GLM's window is held by it, so no "held by
+    nothing" observation is raised inside the bound; once the window has passed with the task still not started
+    the observation is raised, and a raised one is retired as soon as the window wait is kept again."""
+    from ttp import glmwait, resumefirst
+    p, d, check = _ready_setup(env, monkeypatch)
+    d.settling = lambda: False
+    d.cfg["coordinator"]["resume_wait_min"] = 5
+    start = time.time()
+    tid = p.db.add_task("woken, waits for glm", "s", kind="code", tier="light", origin="coordinator")
+    p.db.update_task(tid, not_before=start - 1, result=json.dumps(
+        {"status": "waiting", "retry_when": "true", "waiting_since": start - 3600, "woke": "timer"}))
+    p.db.set_kv(glmwait.KV, {str(tid): {"since": start, "until": start + 25 * 60, "reason": "busy_wait_expired",
+                                        "tier": "light", "max_min": 30, "then": "Sonnet"}})
+
+    def raised(at):
+        monkeypatch.setattr(time, "time", lambda: at)
+        d._resume_wait_checked = 0.0
+        d.check_resume_wait()
+        return p.db.q("SELECT status, text FROM events WHERE fingerprint LIKE ?", (f"{resumefirst.FP}:{tid}:%",))
+
+    assert raised(start + 10 * 60) == [] and raised(start + 20 * 60) == []   # inside the bound: a known hold
+    got = raised(start + 30 * 60)   # the window has passed and nothing started it
+    assert len(got) == 1 and "nothing dispatch records as a hold" in got[0]["text"], got
+    p.db.set_kv(glmwait.KV, {str(tid): {"since": start, "until": start + 60 * 60, "reason": "quota", "tier": "light",
+                                        "max_min": 30, "then": "Sonnet"}})   # a later wait of the task
+    assert [r["status"] for r in raised(start + 31 * 60)] == ["handled"], "retired once held again"
+
+
 def test_ready_not_started_counts_a_glm_window_wait_inside_its_bound_as_a_hold_and_pages_a_past_one(env, monkeypatch):
     """check_unstarted: a queued task keeping a bounded wait for GLM's window is held by that wait, named in its
     hold record and never paged; once the window has passed with the task still not started, nothing holds it."""

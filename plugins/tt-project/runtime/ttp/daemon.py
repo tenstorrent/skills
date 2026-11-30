@@ -11892,7 +11892,7 @@ class Daemon:
         queued coordinator.resume_wait_min (default resumefirst.WAIT_MIN, 0: off) after it became ready
         raises one `observation` naming it and what holds it now (_start_hold, in words). One per wait
         (keyed on its last run); none for a wait already raised as slot_wait or ready_not_started, or
-        held by a pause, a logout or the network, which say so themselves. The clock is its record
+        held by a pause, a logout, the network or a bounded GLM window wait (glmwait.py), which say so themselves. The clock is its record
         (resumefirst.ready_at), so a daemon restart keeps it. Observation only: dispatch never reads it.
         One still queued (no turn has read it yet) is read again each check against the gate update_gates
         read this tick: rewritten when what holds it changed (a spend gate that cleared is not named),
@@ -11938,7 +11938,10 @@ class Daemon:
                         continue
                     parked = old["id"]
             why = self._start_hold(t, t["provider"] or core, ctx)
-            if why in ("paused", "logged_out", "net") or (why is None and self._own_checks_wait(t)):
+            own = why is None and self._own_checks_wait(t)
+            if why is None and not own:
+                why = self._glm_window_hold(t, now)   # a bounded wait for GLM's window: raised only past its bound
+            if why in ("paused", "logged_out", "net", "glm_window") or own:
                 if row is not None:
                     obligations._retire(db, now, f"held: {why}", fp)
                 continue
