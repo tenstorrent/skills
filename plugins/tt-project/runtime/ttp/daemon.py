@@ -14624,6 +14624,8 @@ class Daemon:
         alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
         if alt and alt.get("to"):   # its model's quota bucket is empty: a listed alternate with room (modelquota.py)
             model = alt["to"]
+        elif alt and alt.get("minute") and not (modelquota.eligible(task, cls) and not self._priority_task(task)):
+            alt = None   # a run no alternate may take, or an urgent one, rides out a minute cap on GLM as before
         elif alt:
             why = "quota"
         if not why and name == route.TO and self._quota_on() and not modelquota.flash_ok(model):
