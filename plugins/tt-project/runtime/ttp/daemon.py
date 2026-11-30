@@ -8832,7 +8832,8 @@ class Daemon:
                 hcheck_text = (f"\nHand-off check '{bad['name']}' still fails after {cap} send-backs: nothing was "
                                f"posted, reviewed or pushed, and its result and branch are kept. Decide: fix and "
                                f"requeue it, accept it as is, or cancel it. The check's output:\n"
-                               f"{handoffcheck.event_tail(bad['output'])}")
+                               f"{handoffcheck.event_tail(bad['output'])}"
+                               + (f"\n{acc}" if (acc := handoffcheck.accept_line(bad['output'])) else ""))
         if sent_back and not (checked and not checked.get("failed")):
             extra[handoffcheck.KEY] = sent_back   # until a hand-off passes them
         if isinstance(mark := load_result(task["result"]).get(ROOT_WAKE_KEY), dict):
@@ -9089,8 +9090,10 @@ class Daemon:
                         f"follow-up: {t[:200]}" for t in local)
         notes += "".join(f"\n{line}" for line in claim_lines)
         if len(fups) > MAX_FOLLOWUPS:
-            notes += (f"\nMore proposed follow-ups (their specs are in {where}): "
-                      + "; ".join(str(f["title"])[:120] for f in fups[MAX_FOLLOWUPS:]))
+            notes += (f"\nMore proposed follow-ups, with no id of their own (their specs are in {where}; "
+                      f"`ttp task {self.p.name} show {task['id']}` lists every follow-up): "
+                      + "; ".join(f"{n}. {str(f['title'])[:120]}" for n, f in enumerate(fups[MAX_FOLLOWUPS:],
+                                                                                     MAX_FOLLOWUPS + 1)))
         if isinstance(result, dict):
             facts = [f for f in (result.get("findings") or []) if isinstance(f, dict) and f.get("fact")]
             if facts:
@@ -9347,13 +9350,16 @@ class Daemon:
             tag = f" ({UNQUEUED_TAG}: " + (chaincap.deploy_proposal(f, task["id"])
                                             or f"{held}add it with continues #{task['id']} or drop it") + ")" \
                 if id(f) not in folded and (chaincap.CONT_TITLE.match(str(f["title"])) or held) else ""
-            db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+            eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                  (time.time(), f"task:{task['id']}", "followup_proposed", "normal",
                   f"proposed follow-up{tag}"
                   + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "") + ": "
                   f"{str(f['title'])[:200]}{f' [{start}]' if start else ''} — "
                   f"{_cut(str(f.get('spec', '')), FOLLOWUP_SPEC_CHARS, where)}",
                   "handled" if id(f) in folded else "queued", task["id"]))
+            # The event's id is the follow-up's id (drop-followup, the digest's open list): in its own text.
+            db.x("UPDATE events SET text=? WHERE id=?", (_with_id(db.one("SELECT text FROM events WHERE id=?",
+                                                                       (eid,))["text"], eid), eid))
 
     # money ----------------------------------------------------------------------------------------
     def _refresh_meters(self, every_s: float = METER_EVERY_S) -> None:
@@ -21345,8 +21351,9 @@ class Daemon:
             lines.append(ponytail.spec_line(cfg, added, pin_of(task).get("provider")))
             lane = ponytail.label(added)
         fups = load_result(task.get("result")).get("followups")
-        fups = [coord.clip(f["title"], 120) for f in fups if isinstance(f, dict) and f.get("title")] \
-            if isinstance(fups, list) else []
+        fups = [f for f in fups if isinstance(f, dict) and f.get("title")] if isinstance(fups, list) else []
+        ids = unstarted.event_ids(db, task["id"], [f["title"] for f in fups])
+        fups = [(f"{i}: " if i else "") + coord.clip(f["title"], 120) for i, f in zip(ids, fups)]
         if fups:
             lines.append("Its proposed follow-ups (the coordinator queues them separately; not part of this "
                          "change, so not a finding by themselves): "
@@ -23942,6 +23949,12 @@ def _result_ref(p: Project, path: Path) -> str:
         return str(path.relative_to(p.root))
     except ValueError:
         return str(path)
+
+
+def _with_id(text: str, eid: int) -> str:
+    """A proposed follow-up event's text with its own id after the first words ("proposed follow-up (id 7)")."""
+    head = "proposed follow-up"
+    return f"{head} (id {eid}){text[len(head):]}" if text.startswith(head) else text
 
 
 def _cut(text: str, n: int, where: str) -> str:

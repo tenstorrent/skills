@@ -213,12 +213,38 @@ def open_followups(db, now: float) -> list[dict]:
                   "AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' ORDER BY id", (now - MAX_AGE_S,)):
         fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups")
         title = next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
-                      and str(f["title"])[:200] in e["text"]), None) if isinstance(fups, list) else None
+                      and _names(e["text"], f["title"])), None) if isinstance(fups, list) else None
         if not title or OWNED_TITLE.match(title):
             continue
         if not _taken_by(db.q("SELECT id, title, spec FROM tasks WHERE id>?", (e["task"],)), title):
             out.append({"id": e["id"], "task": e["task"], "title": title})
     return out
+
+
+def _names(text: str, title) -> bool:
+    """Whether a followup_proposed event's `text` is about follow-up `title`: its first 200 characters sit
+    after the label's colon and before the spec's dash or the start fields, so "number 1" is not "number 10"."""
+    return f": {str(title)[:200]} " in text
+
+
+def event_ids(db, task_id: int, titles: list[str]) -> list[int | None]:
+    """The followup_proposed event id of each of `titles` (a task's hand-off follow-ups, in order): the newest of
+    the task's events naming it; None for one with no event (past the daemon's per-hand-off cap)."""
+    rows = db.q("SELECT id, text FROM events WHERE kind='followup_proposed' AND task=? ORDER BY id DESC", (task_id,))
+    return [next((r["id"] for r in rows if _names(r["text"] or "", t)), None) for t in titles]
+
+
+def show_lines(db, task: dict) -> list[str]:
+    """`ttp task show`'s follow-up lines: each proposed follow-up of the task's hand-off with the id that
+    `drop-followup` takes, or the note that it has none."""
+    fups = load_result(task.get("result")).get("followups")
+    titles = [str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")] \
+        if isinstance(fups, list) else []
+    if not titles:
+        return []
+    return ["proposed follow-ups (id: title):"] + [
+        f"- {eid}: {t[:200]}" if eid else f"- (no id: it came after the cap on follow-ups proposed one by one): {t[:200]}"
+        for eid, t in zip(event_ids(db, task["id"], titles), titles)]
 
 
 def followup_lines(p, now: float) -> list[str]:

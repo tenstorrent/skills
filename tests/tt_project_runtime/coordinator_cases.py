@@ -7895,7 +7895,7 @@ def test_a_cut_hand_off_says_so_and_names_its_result_file(env):
     assert all(e["text"] in new for e in evs), "the digest cut an event the daemon had sized to fit"
     assert sum(e["kind"] == "followup_proposed" for e in evs) == 12
     notes = [e["text"] for e in evs if e["kind"] == "task_notes"]
-    assert len(notes) == 1 and "step 12; step 13" in notes[0], "follow-ups past the twelfth lost their titles"
+    assert len(notes) == 1 and "13. step 12; 14. step 13" in notes[0], "follow-ups past the twelfth lost their titles"
     cut = [e["text"] for e in evs if e["kind"] in ("followup_proposed", "task_notes")]
     assert all(t.endswith(f"[cut; the whole text is in {where}]") for t in cut), "a cut does not say so"
 
@@ -13526,9 +13526,10 @@ def test_an_unqueued_continue_follow_up_says_so_and_raises_continue_unqueued_onc
     tid, _, done, _ = _finish_code(env, p, "widget", {"w.py": 10}, result=_cont("widget"))
     assert not p.db.q("SELECT id FROM tasks WHERE parent=?", (tid,))
     assert "Continue hop" not in done["text"] and f"Continue follow-up {dm.UNQUEUED_TAG}" in done["text"]
-    fup = p.db.one("SELECT text, status FROM events WHERE task=? AND kind='followup_proposed'", (tid,))
+    fup = p.db.one("SELECT id, text, status FROM events WHERE task=? AND kind='followup_proposed'", (tid,))
     assert fup["status"] == "queued" and fup["text"].startswith(
-        f"proposed follow-up ({dm.UNQUEUED_TAG}: add it with continues #{tid} or drop it): continue: widget")
+        f"proposed follow-up (id {fup['id']}) ({dm.UNQUEUED_TAG}: add it with continues #{tid} or drop it): "
+        f"continue: widget")
     d = dm.Daemon(p.base)
 
     def check(age_s):

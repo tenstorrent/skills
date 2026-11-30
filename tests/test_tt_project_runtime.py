@@ -27412,7 +27412,7 @@ def test_a_deferred_follow_up_carries_its_start_fields_to_the_coordinator(env):
     fups = [{"title": "re-measure", "spec": "replaces memory [decision-x]", "start_after": "3d",
              "start_when": "test -f out/ready"}, {"title": "plain", "spec": "s"}]
     _, _, ids = _hand_off(env, p, {"status": "done", "summary": "reviewed", "followups": fups})
-    texts = [e["text"] for e in p.db.q("SELECT text FROM events WHERE kind='followup_proposed' ORDER BY id")]
+    texts = [re.sub(r" \(id \d+\)", "", e["text"]) for e in p.db.q("SELECT text FROM events WHERE kind='followup_proposed' ORDER BY id")]
     assert texts[0].startswith("proposed follow-up: re-measure [start_after: 3d; start_when: test -f out/ready] — ")
     assert texts[1].startswith("proposed follow-up: plain — ")
 
@@ -33430,7 +33430,7 @@ def test_a_failed_reviews_fix_takes_only_the_real_findings(env):
     assert "test_x must fail" in fix["spec"] and "a lesson for tt-project" not in fix["spec"]
     assert "after the soak" not in fix["spec"] and "a lesson for tt-project" not in re_rev["spec"]
     assert failed["status"] == "handled" and p.db.task(waiter)["status"] == "queued"
-    ev = {e["text"].split(" — ")[0]: e["status"] for e in
+    ev = {re.sub(r" \(id \d+\)", "", e["text"]).split(" — ")[0]: e["status"] for e in
           p.db.q("SELECT text, status FROM events WHERE task=? AND kind='followup_proposed'", (rev["id"],))}
     assert ev == {"proposed follow-up: add the missing test": "handled",
                   "proposed follow-up: upstream: the review prompt could say X": "queued",

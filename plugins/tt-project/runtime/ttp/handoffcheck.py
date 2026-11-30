@@ -180,6 +180,21 @@ def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str |
     return None
 
 
+SIZE_MARK = "non-test lines, over review.stack_lines"   # size_gap's failure names this; accept_line finds it by it
+
+
+def accept_line(output: str) -> str:
+    """The coordinator's way to accept a hand-off whose failing check output is `output`, when one exists: the
+    size gap clears with a `why this size:` line (ponytail.WHY, on its own line) in the task's spec, and the task
+    runs its checks again once queued. '' for any other failure, which has to be fixed in the work."""
+    if SIZE_MARK not in (output or ""):
+        return ""
+    return ("To accept the size as is (it applies only to the size gap above; any other failure must be fixed): add "
+            "a line starting `why this size: <the reason it cannot be split>` on its own line to the task's spec "
+            "(`task_update` `spec`), which clears the size gap, then set the task `queued` (`task_update` `status`) so "
+            "the checks run again on a new hand-off.")
+
+
 def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
     """The line a code hand-off adding more non-test lines than review.stack_lines (0 turns it off) owes unless it
     is a stacked part (its spec says so, or it depends on a code task) or says why on its own line
@@ -198,7 +213,7 @@ def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | Non
         deps = []
     if any((d := p.db.task(i)) and d.get("kind") == "code" for i in deps if isinstance(i, int)):
         return None
-    return (f"The change adds {added} non-test lines, over review.stack_lines ({cap}): hand off only the first "
+    return (f"The change adds {added} {SIZE_MARK} ({cap}): hand off only the first "
             f"self-contained part (its own tests, under {cap} lines) and the rest as a `continue:` follow-up for the "
             "next stacked part, or, if it cannot be split, put the reason on its own line of the summary, "
             "starting `why this size:`.")

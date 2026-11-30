@@ -572,6 +572,39 @@ def test_a_handed_off_follow_up_of_any_kind_stays_in_the_digest_until_taken_up_o
     assert unstarted.open_followups(p.db, now) == [] and "## Open follow-ups" not in coord.digest(p, {}, [], [])
 
 
+def test_every_line_listing_a_tasks_follow_ups_prints_their_ids_and_task_show_lists_them(env, capsys):
+    """The proposed-follow-up event and the digest carry the id `drop-followup` takes; the overflow note and the
+    review spec name theirs; `ttp task show` lists each follow-up with its id."""
+    from ttp import cli, unstarted
+    from ttp import coordinator as coord
+    from ttp.daemon import MAX_FOLLOWUPS, Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    tid = p.db.add_task("soak the nightly change", "s", kind="work", tier="standard", origin="coordinator")
+    p.db.update_task(tid, status="running")
+    run_dir = env["tmp"] / f"run-{tid}"
+    run_dir.mkdir()
+    fups = [{"title": f"Follow-up number {n}", "spec": "do it"} for n in range(1, MAX_FOLLOWUPS + 3)]
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "soaked", "followups": fups}))
+    Daemon(p.base)._finish_worker({"task": tid}, Usage(cost_usd=1.0), "ok", run_dir)
+    events = p.db.q("SELECT id, kind, text FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))
+    assert len(events) == MAX_FOLLOWUPS
+    for e, f in zip(events, fups):
+        assert e["text"].startswith(f"proposed follow-up (id {e['id']}): {f['title']}"), e["text"]
+    [notes] = p.db.q("SELECT text FROM events WHERE task=? AND kind='task_notes'", (tid,))
+    assert f"More proposed follow-ups, with no id of their own" in notes["text"] \
+        and f"`ttp task {p.name} show {tid}`" in notes["text"] \
+        and f"{MAX_FOLLOWUPS + 1}. Follow-up number {MAX_FOLLOWUPS + 1}" in notes["text"], notes["text"]
+    digest = coord.digest(p, {}, [e["id"] for e in events[:2]], [])
+    assert f"proposed follow-up (id {events[0]['id']}): Follow-up number 1" in digest
+    assert unstarted.event_ids(p.db, tid, ["Follow-up number 2", f"Follow-up number {MAX_FOLLOWUPS + 2}"]) \
+        == [events[1]["id"], None]
+    cli.main(["task", p.name, "show", str(tid)])
+    out = capsys.readouterr().out
+    assert "proposed follow-ups (id: title):" in out and f"- {events[0]['id']}: Follow-up number 1" in out \
+        and "- (no id: it came after the cap" in out and f"Follow-up number {MAX_FOLLOWUPS + 2}" in out, out
+
+
 def test_status_and_web_name_the_dependency_a_queued_task_waits_on(env):
     """A queued task held by an unfinished dependency is not ready, so no ready check names it: ttp status
     and the web app's task row say what it waits on and that task's state."""

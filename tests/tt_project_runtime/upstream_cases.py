@@ -184,7 +184,7 @@ def test_the_daemon_files_a_project_local_upstream_follow_up_as_its_own(env):
         {"title": "upstream: the coordinator re-reads the whole digest", "spec": "cache it"},
         {"title": "upstream: the build box needs a newer Node", "spec": "install it"}]})
     assert [n["title"] for n in _upstream_inbox(env)] == ["upstream: the coordinator re-reads the whole digest"]
-    texts = [e["text"] for e in p.db.q("SELECT text FROM events WHERE task=?", (tid,))]
+    texts = [re.sub(r" \(id \d+\)", "", e["text"]) for e in p.db.q("SELECT text FROM events WHERE task=?", (tid,))]
     assert any(t.startswith("proposed follow-up: the build box needs a newer Node") for t in texts), texts
     assert any("Not an upstream note" in t and "the build box needs a newer Node" in t for t in texts), texts
     assert "names nothing of tt-project; kept as this project's follow-up" in (p.logs / "daemon.log").read_text()
@@ -211,7 +211,7 @@ def test_a_rerouted_upstream_follow_up_is_never_a_failed_reviews_fix(env):
     (fix,) = p.db.q("SELECT * FROM tasks WHERE kind='code' AND origin='daemon'")
     assert "test_x must fail" in fix["spec"] and "newer Node" not in fix["spec"]
     assert "install it before the next run" not in fix["spec"]
-    ev = {e["text"].split(" — ")[0]: e["status"] for e in
+    ev = {re.sub(r" \(id \d+\)", "", e["text"]).split(" — ")[0]: e["status"] for e in
           p.db.q("SELECT text, status FROM events WHERE task=? AND kind='followup_proposed'", (rev["id"],))}
     assert ev == {"proposed follow-up: add the missing test": "handled",
                   "proposed follow-up: the build box needs a newer Node": "queued"}

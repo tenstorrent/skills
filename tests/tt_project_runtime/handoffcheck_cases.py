@@ -131,6 +131,24 @@ def test_at_the_send_back_cap_the_result_is_kept_and_the_coordinator_hears_once(
     assert handoffcheck_key() not in res
 
 
+def test_a_size_gap_that_stays_at_the_cap_names_how_to_accept_it_and_another_failure_names_none(env):
+    from ttp import handoffcheck
+    size = "The change adds 300 non-test lines, over review.stack_lines (250): hand off only the first part."
+    for out, names in ((size, True), ("it does not say what it verified", False)):
+        p = make(env)
+        _hc_setup(env, p, [{"name": "size", "run": f"echo '{out}'; exit 1"}], handoff_check_max_sendbacks=0)
+        tid = _hc_task(p)
+        mark = p.db.one("SELECT COALESCE(MAX(id),0) n FROM events")["n"]
+        assert _hc_hand_off(env, p, tid, _GOOD)["status"] == "review"
+        [ev] = p.db.q("SELECT text FROM events WHERE id>? AND kind='task_review'", (mark,))
+        assert ("add a line starting `why this size:" in ev["text"] and "`task_update` `status`" in ev["text"]) is names, \
+            ev["text"]
+    assert handoffcheck.accept_line(size) == handoffcheck.accept_line(size + "\nmore") != ""
+    assert handoffcheck.accept_line("") == handoffcheck.accept_line(None) == ""
+    from ttp import ponytail
+    assert ponytail.WHY.search("Goal\nwhy this size: one indivisible rule"), "the line it tells the coordinator to add"
+
+
 def test_hand_off_checks_hold_back_a_code_tasks_review(env):
     p = make(env)
     _hc_setup(env, p, [{"name": "says what it verified", "run": "python3 SCRIPT {result}", "kinds": ["code"]}])
