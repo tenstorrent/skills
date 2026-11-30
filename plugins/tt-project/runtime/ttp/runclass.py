@@ -819,7 +819,7 @@ def guard_day(db, since: float, until: float) -> dict:
     has its verdict; failed means it asked for changes. `models` counts those first reviews by the code worker
     run that made the reviewed commit, else the costliest one (_bucket; `attributed` counts each way): sonnet_high and opus_high, the only ones the guard compares, each {"reviewed",
     "review_fails", "fail_rate"}; `excluded` has the rest, never compared: sonnet_other (Sonnet at any effort
-    but high), light (the chosen run was a cheap-class hop, the only run there was), untraced (no worker run before the review) and
+    but high), light (the chosen run was a cheap-class hop, the only run there was), unrouted (a fallback, a GLM-arm task or a decision that kept the run off Sonnet), untraced (no worker run before the review) and
     other (another model or effort). Landed changes are the lineages (chaincap.chain, root first) of these
     tasks whose root landed (landed.recorded, which follows the hops that carry it on); hops are a lineage's
     review fixes and continuations. Its $ is every run of its tasks and of the reviews, device A/B and shadow
@@ -1023,7 +1023,7 @@ def guard_text(row: dict) -> str:
             f"Opus at high effort by more than {row['pts']:g} points, with at least {row['min_reviews']} reviews each. "
             f"{guard_line(row)}. Every code kind runs on Opus again and stays there until `route.code_sonnet` is "
             f"changed, or {row.get('clear_days', GUARD_CLEAR_DAYS)} daily checks in a row "
-            f"stay under the bar (`ttp stats --code-guard` shows the daily numbers).")
+            f"show no significant gap, a day with too few reviews to compare counting as one (`ttp stats --code-guard` shows the daily numbers).")
 
 
 def guard_report(db, cfg: dict, days: int = 14) -> dict:

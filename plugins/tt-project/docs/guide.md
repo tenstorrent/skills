@@ -1308,7 +1308,7 @@ comparison and are reported on their own line (count and fails), and the prior d
 Sonnet high rate more than `route.code_sonnet.guard_pts` points (default 5) over Opus high's, and significant by
 the one-sided test the hourly check uses (`route.code_sonnet.alarm_p`), moves every code
 kind back to Opus, holds it there until someone changes `route.code_sonnet` or `route.code_sonnet.guard_clear_days`
-(default 2; 0 never) daily checks in a row stay under the bar, and sends the coordinator one
+(default 2; 0 never) daily checks in a row show no significant gap (a day with too few reviews to compare counts), and sends the coordinator one
 alert with the numbers, rework hops per landed change and the $ per landed code task split by worker model and
 by role (code worker runs, reviews, review fixes and continuations, device A/B runs, benches, other). A code
 task's run on a Sonnet model never starts below high effort, whatever route started it (a wake, a light hop,
