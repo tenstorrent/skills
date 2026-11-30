@@ -13578,7 +13578,7 @@ class Daemon:
         self._release_topup_holds()   # an urgent or user-ordered task held on its spent budget goes back
         self._step_over("the ready-task read")
         ready = db.ready_tasks()   # read after _slot_reservations, which may have woken a reserving task
-        glm_ready = {t["id"] for t in ready}   # the tasks a kept GLM window wait may still hold (glmwait.reap)
+        glm_ready = {t["id"] for t in ready}   # the tasks a kept GLM window wait may still hold (glmwait.end_unheld)
         ready = self._lead_gate(ready)   # lead mode: the coordinator works the rest itself (leadmode.py)
         if only is not None:
             ready = [t for t in ready if t["id"] in only]
@@ -13586,10 +13586,10 @@ class Daemon:
         paused = db.paused_resources()
         now, core = time.time(), self.cfg.get("core_provider", "claude")
         if glmwait.waits(db, now):   # a kept GLM window wait ends when its task is no longer held by it,
-            try:                     # or its task's waits reached the bound: glmwait.reap
-                glmwait.reap(db, self.cfg, self.p.name, now, glm_ready)
+            try:                     # or its task's waits reached the bound: glmwait.end_unheld
+                glmwait.end_unheld(db, self.cfg, self.p.name, now, glm_ready)
             except Exception as e:   # the wait must never hold a task back
-                log(self.p, f"GLM window wait reap failed: {type(e).__name__}: {e}")
+                log(self.p, f"GLM window wait end failed: {type(e).__name__}: {e}")
         logged_out = {prov: self._logged_out(prov) for prov in {t["provider"] or core for t in ready}}
         # On a logged-out provider the cheapest task goes first: it is the one run that checks the login.
         out = [t for t in ready if logged_out[t["provider"] or core]]

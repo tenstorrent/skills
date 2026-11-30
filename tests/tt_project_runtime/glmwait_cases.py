@@ -191,16 +191,16 @@ def test_a_task_held_fallen_back_and_held_again_waits_30_minutes_in_total(env, m
     from ttp import glmwait
     p, d = _gw_setup(env, monkeypatch, "quota")
     task, now, cfg = {"id": 7}, 1_000_000.0, d.cfg
-    kept = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 600), now, False, True)
+    kept = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 20 * 60), now, False, True)
     assert kept and kept["max_min"] == 30
     # GLM's window opened 20 minutes in and the run started there: it took a 429 whose reset is later.
     now += 20 * 60
     assert glmwait.gate(p.db, cfg, p.name, task, _gw_routed("none"), now, False, True) is None
     now += 60
     assert glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 15 * 60), now, False, True) is None, \
-        "15 minutes more would make 36 minutes in total"
+        "15 minutes more would make 35 minutes in total"
     assert glmwait.waits(p.db, now) == {}
-    left = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 8 * 60), now, False, True)
+    left = glmwait.gate(p.db, cfg, p.name, task, _gw_routed("quota", now + 9 * 60), now, False, True)
     assert left and left["max_min"] <= 10, "only the minutes left of the 30 are shown"
     # the bound survives a daemon restart: the total is in the project database
     from ttp import daemon as dmod
@@ -249,7 +249,7 @@ def test_a_wait_whose_total_reaches_the_bound_ends_and_the_task_falls_back_at_on
     p.db.set_kv(glmwait.KV_TOTAL, {k: {"s": 26 * 60, "ts": time.time()}})   # earlier waits: 26 min
     # the task is ready but undispatched this pass (a full slot, a step budget cut): the pass still
     # checks the per-task total, and 26 + 5 minutes is the bound
-    glmwait.reap(p.db, d.cfg, p.name, time.time(), {tid})
+    glmwait.end_unheld(p.db, d.cfg, p.name, time.time(), {tid})
     assert glmwait.waits(p.db) == {}, "the total of its waits reached the bound"
     (rec,) = _gw_record(p)
     assert rec["end"] == "quota" and rec["outcome"] == "sonnet" and rec["waited_s"] >= 4 * 60
@@ -289,7 +289,7 @@ def test_time_under_another_gate_never_counts_in_the_bound_or_the_record(env, mo
     waits[k].update(since=now - 20 * 60, until=now - 10 * 60)
     p.db.set_kv(glmwait.KV, waits)
     p.db.update_task(tid, not_before=time.time() + 3600)
-    glmwait.reap(p.db, d.cfg, p.name, now, set())
+    glmwait.end_unheld(p.db, d.cfg, p.name, now, set())
     assert glmwait.waits(p.db, now) == {}
     (rec,) = _gw_record(p)
     assert 570 <= rec["waited_s"] <= 630 and rec["end"] == "other hold"
@@ -300,8 +300,8 @@ def test_time_under_another_gate_never_counts_in_the_bound_or_the_record(env, mo
     assert left and left["max_min"] <= 20, "the time under the other gate is not spent"
 
 
-def test_time_past_a_wait_window_while_the_task_is_held_for_a_slot_is_not_glm_wait(env, monkeypatch):
-    # cells: other-hold-not-counted
+def test_a_wait_older_than_the_bound_ends_with_only_its_window_while_a_slot_holds_its_ready_task(env, monkeypatch):
+    # cells: stale-entry-ended, other-hold-not-counted
     from ttp import glmwait
     p, d = _gw_setup(env, monkeypatch, "quota")
     assert _gw_dispatch(p, d, monkeypatch, {"title": "sum the logs"})[0] == []   # it waits
@@ -310,6 +310,30 @@ def test_time_past_a_wait_window_while_the_task_is_held_for_a_slot_is_not_glm_wa
     waits = glmwait.waits(p.db, now)
     waits[k].update(since=now - 40 * 60, until=now - 35 * 60)   # a 5 minute window, opened 35 minutes ago
     p.db.set_kv(glmwait.KV, waits)
-    glmwait.reap(p.db, d.cfg, p.name, now, {int(k)})   # still queued and ready: no slot took it
-    assert k in glmwait.waits(p.db, now), "35 minutes without a slot did not fill the bound with wait it never waited"
-    assert glmwait.totals(p.db, now) == {}
+    glmwait.end_unheld(p.db, d.cfg, p.name, now, {int(k)})   # still queued and ready: no slot took it
+    assert glmwait.waits(p.db, now) == {}, "a wait older than the bound is no longer the task's own hold"
+    (rec,) = _gw_record(p)
+    assert rec["end"] == "other hold" and rec["outcome"] == "held" and rec["waited_s"] == 300
+    assert glmwait.totals(p.db, now)[k]["s"] == 300, "35 minutes without a slot are not GLM wait"
+
+
+def test_a_start_past_a_wait_window_counts_only_the_window_when_it_ends_or_waits_again(env, monkeypatch):
+    # cells: other-hold-not-counted
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    cfg, now = d.cfg, 1_000_000.0
+    a, b = (p.db.task(p.db.add_task(title)) for title in ("sum the logs", "count the runs"))
+    for t in (a, b):   # each keeps a 5 minute window
+        assert glmwait.gate(p.db, cfg, p.name, t, _gw_routed("quota", now + 5 * 60), now, False, True)
+    now += 25 * 60   # a full slot held both, still ready, for 20 minutes past their window
+    glmwait.end_unheld(p.db, cfg, p.name, now, {a["id"], b["id"]})
+    assert len(glmwait.waits(p.db, now)) == 2
+    # a reaches its start and GLM has room: its record holds its 5 minute window, not the slot's 20
+    assert glmwait.gate(p.db, cfg, p.name, a, _gw_routed("none"), now, False, True) is None
+    (rec,) = _gw_record(p)
+    assert rec["waited_s"] == 300 and rec["total_s"] == 300 and rec["outcome"] == "glm"
+    # b's bucket is still empty: it waits again with 25 of the bound's 30 minutes left, not 5
+    assert glmwait.gate(p.db, cfg, p.name, b, _gw_routed("quota", now + 20 * 60), now, False, True)
+    now += 20 * 60
+    assert glmwait.gate(p.db, cfg, p.name, b, _gw_routed("none"), now, False, True) is None
+    assert _gw_record(p)[-1]["waited_s"] == 25 * 60 and glmwait.totals(p.db, now)[str(b["id"])]["s"] == 25 * 60
