@@ -193,13 +193,19 @@ def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_
     p.db.post("out", f"task #{task} is next", kind="alert", severity="high")
     d.deliver_outbound()
     assert f"task #{task} is next" in fake.delivered[1] and "10.0.0.5" not in fake.delivered[1], fake.delivered[1]
+    # a link whose address does not parse goes as its label, and the post after it still goes out
+    p.db.post("out", "see [the guide](https://[your-host]/docs)", kind="alert", severity="high")
+    p.db.post("out", "and the next post", kind="alert", severity="high")
+    d.deliver_outbound()
+    d.deliver_outbound()
+    assert [s.split("] ", 1)[1] for s in fake.delivered[2:]] == ["see the guide", "and the next post"], fake.delivered
     # a public address the user declared: the id links there, and the web token never goes out
     base = "https://example.com/app/"
     p.set_config("links.web_base", base.rstrip("/"))
     p.db.post("out", f"[the plan](https://example.com/plan#token=abc123) and task #{task}", kind="alert",
               severity="high")
     d.deliver_outbound()
-    sent = fake.delivered[2]
+    sent = fake.delivered[4]
     assert "<https://example.com/plan|the plan>" in sent and "](" not in sent, sent
     assert f"<{base}#task={task}|task #{task}>" in sent and "token" not in sent.lower(), sent
 

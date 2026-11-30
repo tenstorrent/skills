@@ -108,13 +108,17 @@ def checked_base(base: str | None, name: str) -> str | None:
 
 
 def public_url(url: str) -> bool:
-    """Whether a reader on another machine can open `url`: its host is a name other than localhost, or an
-    address outside the loopback, private and link-local ranges. Decided from the text alone, with no probe,
-    so a message gets the same answer after a restart: a Slack post links only such pages (slacklink)."""
+    """Whether a reader on another machine can open `url`: its host is a name other than localhost, or a
+    globally routed address (no loopback, private, link-local or shared range). Decided from the text alone,
+    with no probe, so a message gets the same answer after a restart: a Slack post links only such pages
+    (slacklink). A URL that does not parse opens nowhere."""
     from .netwait import loopback
-    host = urlsplit(url).hostname or ""
     try:
-        return not ipaddress.ip_address(host).is_private   # loopback and link-local ranges count as private
+        host = urlsplit(url).hostname or ""
+    except ValueError:   # an unclosed bracket, or a bracketed host that is no address
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
     except ValueError:
         return bool(host) and not loopback(host)
 
