@@ -214,7 +214,7 @@ def test_reflinks_a_hyphen_word_links_to_the_one_repo_in_view(env):
                     ("see github.com/example-org/example-repo/pull/3; the long-running PR 12", 12)):
         out, bad = links.link_repair(p, text)
         assert f"(https://github.com/example-org/example-repo/pull/{n})" in out and bad == [], (text, out, bad)
-    p.set_config("links.repos", {"example-repo": _RL_REPO})
+    p.set_config("links.repos", {"example-repo": _RL_REPO, "unset": None})
     out, bad = links.link_repair(p, "the long-running PR 12 is green")
     assert "/pull/12)" in out and bad == [], (out, bad)
     out, bad = links.link_repair(p, "example-org/tool-a PR 5, then example-tool PR 7")

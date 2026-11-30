@@ -155,7 +155,7 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> 
     earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
     qn = m.groupdict().get("qname") or ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
-    others = {r.lower() for r in (*earlier, *repos.values())} - {single.lower()}
+    others = {str(r).lower() for r in (*earlier, *repos.values()) if r} - {single.lower()}
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
         # another one: its short name, else unresolved; with only the own repo it reads as plain text
         return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
