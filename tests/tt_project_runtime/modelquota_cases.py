@@ -690,7 +690,7 @@ def test_model_quota_a_minute_429_with_no_alternate_room_waits_the_minute_model_
 
 
 def test_model_quota_a_minute_hold_with_no_alternate_room_keeps_the_start_on_glm_not_core(env, monkeypatch):
-    """#4992: a minute cap alone sends no start to core (Sonnet): with no alternate room it stays on GLM,
+    """A minute cap alone sends no start to core (Sonnet): with no alternate room it stays on GLM,
     whose bridge rides the minute out."""
     from ttp import modelquota, route
     p, d = _mq_setup(env, monkeypatch)
