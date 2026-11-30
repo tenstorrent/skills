@@ -197,10 +197,14 @@ _REBOOT_WINDOW = [(9.9, "ok", 0), (9.1, "ok", 0), (9.0, "ok", 0), (8.7, "ok", 0)
                   (1.0, "ok", 0), (0.7, "ok", 0), (0.6, "fallback", 0), (0.01, "lost", 1)]
 
 
-def _ro_glm_run(p, tid, status, ago_h, note=None):
+_ROUTED = {"glm_work": "glm", "code_arm": "glm"}   # a GLM run's route entry: the work and code routes took it
+
+
+def _ro_glm_run(p, tid, status, ago_h, note=None, routed=_ROUTED):
     end = time.time() - ago_h * _RH
+    note = {**(note or {}), "route": {**routed, **((note or {}).get("route") or {})}}
     p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,'worker','chat',"
-           "'zai-org/GLM-5.3',?,?,?,?)", (tid, status, end - 60, end, json.dumps(note) if note else None))
+           "'zai-org/GLM-5.3',?,?,?,?)", (tid, status, end - 60, end, json.dumps(note)))
 
 
 def test_a_run_a_host_reboot_or_crash_cut_never_counts_toward_a_model_route_rollback(env):
@@ -216,10 +220,10 @@ def test_a_run_a_host_reboot_or_crash_cut_never_counts_toward_a_model_route_roll
     for flag in _ARMS:
         v = rh.signals(p.db, since, now, th, rollout.FLAGS[flag]["area"], flag)
         assert v["failing"] == [] and v["failed"] == 0 and v["runs"] == 22, (flag, v)
-    p.db.x("UPDATE runs SET note=NULL WHERE provider='chat'")   # before the fix: the same runs, counted
+    p.db.x("UPDATE runs SET note=? WHERE provider='chat'", (json.dumps({"route": _ROUTED}),))   # before the fix: the same runs, counted
     assert rh.signals(p.db, since, now, th, "route", "glm_code")["failing"] == [
         "failed runs 8% against 1% for the same task kinds (24 runs)"]
-    p.db.x("UPDATE runs SET note=? WHERE provider='chat' AND status='lost'", (json.dumps({"lost_to_crash": True}),))
+    p.db.x("UPDATE runs SET note=? WHERE provider='chat' AND status='lost'", (json.dumps({"lost_to_crash": True, "route": _ROUTED}),))
     assert rh.signals(p.db, since, now, th, "route", "glm_code")["failing"] == [], "a crash cut is left out too"
     _ro_glm_run(p, tid, "failed", 0.5)
     _ro_glm_run(p, tid, "lost", 0.4)        # lost to something else: the task's own failure
@@ -685,7 +689,8 @@ def _ro_authored(p, monkeypatch, spec, provider, model, failing=""):
     from ttp import postland, pushq
     t = p.db.add_task("code: x", "s", kind="code", status="done")
     p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-           (t, "worker", provider, model, time.time(), "done", 0.0, json.dumps({})))
+           (t, "worker", provider, model, time.time(), "done", 0.0,
+            json.dumps({"route": _ROUTED} if provider == "chat" else {})))
     base, sha = spec.split()[3].split("..")
     monkeypatch.setattr(pushq, "approve", lambda *a, **k: [])   # the queue row is not what is counted
     assert postland.apply(p, {"sha": sha, "target": "up/main"}, {
@@ -1045,14 +1050,16 @@ def test_an_overriding_own_setting_raises_one_event_a_day(env, capsys):
     assert "route.code_sonnet.glm_share = 0 overrides it" in text and "ttp config alpha" in text
 
 
-def _ro_task_runs(p, n, failed, ago_h, glm, role="worker", kind="code"):
-    """`n` runs ending `ago_h` hours back on one task of `kind`, the first `failed` failed; on GLM or Claude."""
+def _ro_task_runs(p, n, failed, ago_h, glm, role="worker", kind="code", routed=_ROUTED):
+    """`n` runs ending `ago_h` hours back on one task of `kind`, the first `failed` failed; on GLM (its route
+    entry `routed`) or Claude."""
     tid = p.db.add_task("r", "s", kind=kind, tier="standard")
     end = time.time() - ago_h * _RH
+    note = json.dumps({"route": routed} if glm else {})
     for i in range(n):
-        p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,'{}')",
+        p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,?)",
                (tid, role, "chat" if glm else "claude", "glm-5.3" if glm else "opus",
-                "failed" if i < failed else "done", end - 5, end))
+                "failed" if i < failed else "done", end - 5, end, note))
     return tid
 
 
@@ -1090,7 +1097,7 @@ def _ro_model_runs(p, model, n, failed, ago_h, served_by=None, tid=None):
     tid = tid or p.db.add_task("r", "s", kind="code", tier="standard")
     end = time.time() - ago_h * _RH
     note = json.dumps({"route": {"quota_alt": {"from": "zai-org/GLM-5.3", "until": end + 1, "why": "empty",
-                                               "to": served_by}}}) if served_by else "{}"
+                                               "to": served_by}}}) if served_by else json.dumps({"route": _ROUTED})
     for i in range(n):
         p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,?)",
                (tid, "worker", "chat", model, "failed" if i < failed else "done", end - 5, end, note))
@@ -1124,8 +1131,24 @@ def test_a_run_that_handed_its_task_on_is_not_a_failed_run_of_the_route(env):
         _ro_glm_run(p, tid, "failed", 1 + i / 100, note or None)
     got = _flag_health(p, "glm_code")
     assert got["runs"] == 21 and got["failed"] == 7, got   # only the 7 plain failures
-    p.db.x("UPDATE runs SET note=NULL WHERE provider='chat'")
+    p.db.x("UPDATE runs SET note=? WHERE provider='chat'", (json.dumps({"route": _ROUTED}),))
     assert _flag_health(p, "glm_code")["failed"] == 21, "before: every hand-off counted as failed"
+
+
+@pytest.mark.parametrize("flag, route, other", [("glm_work", "glm_work", "code_arm"), ("glm_code", "code_arm", "glm_work"),
+                                                ("glm_quota_wait", "glm_work", None)])
+def test_a_glm_flag_is_blamed_only_for_runs_it_routed(env, flag, route, other):
+    # cells: glm_work, glm_code, glm_quota_wait
+    p = make(env)
+    _ro_task_runs(p, 400, 4, 100, glm=False)                          # the project's baseline: 1% failed
+    _ro_task_runs(p, 25, 25, 1, glm=True, routed={})                  # fixed config sent these to GLM: no flag's run
+    if other:                                                         # another flag's route took these
+        _ro_task_runs(p, 25, 25, 1, glm=True, routed={other: "glm"})
+    got = _flag_health(p, flag)
+    assert got["failing"] == [] and got["runs"] == 0, got
+    _ro_task_runs(p, 20, 20, 1, glm=True, routed={route: "glm"})
+    got = _flag_health(p, flag)
+    assert got["runs"] == 20 and any(s.startswith("failed runs 100% against ") for s in got["failing"]), got
 
 
 def test_a_revert_counts_against_the_quota_alternate_only_when_the_alternate_ran_the_change(env):
@@ -1147,8 +1170,9 @@ def test_a_model_route_flag_is_blamed_for_landings_only_when_its_arm_ran_the_tas
     def landed(took_h, cost, ago_h, glm):
         _ro_landed(p, took_h, cost, ago_h)
         tid = p.db.one("SELECT MAX(id) id FROM tasks")["id"]
-        p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,'{}')",
-               (tid, "worker", "chat" if glm else "claude", "glm-5.3" if glm else "opus", "done", 1, 2))
+        p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,?)",
+               (tid, "worker", "chat" if glm else "claude", "glm-5.3" if glm else "opus", "done", 1, 2,
+                json.dumps({"route": _ROUTED})))
     for i in range(20):
         landed(1, 2.0, 100 + i, glm=False)
         landed(3, 9.0, 1 + i / 10, glm=False)          # slow and dear, all on Claude
@@ -1173,9 +1197,9 @@ def test_a_stuck_task_counts_against_a_glm_flag_only_when_its_own_glm_run_stalle
     def stuck(*glm):
         tid = p.db.add_task("s", "s", kind="code")
         for i, g in enumerate(glm):
-            p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,'{}')",
+            p.db.x("INSERT INTO runs(task,role,provider,model,status,started,ended,note) VALUES(?,?,?,?,?,?,?,?)",
                    (tid, "worker", "chat" if g else "claude", "glm-5.3" if g else "opus",
-                    "fallback" if g else "done", stale - 100 + i, stale - 50 + i))
+                    "fallback" if g else "done", stale - 100 + i, stale - 50 + i, json.dumps({"route": _ROUTED})))
         p.db.x("UPDATE tasks SET status='running', updated=? WHERE id=?", (stale, tid))
         return tid
     bounced = stuck(True, False)                       # a GLM run bounced to Claude, which ran last

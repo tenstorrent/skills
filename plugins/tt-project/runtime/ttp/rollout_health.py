@@ -20,19 +20,24 @@ is not its run); a landing or a stuck task counts only
 when the task's latest run was on the arm. Work it never ran is left out, and a stuck task left out is listed
 under "reported", never "failing". A flag whose arm runs are coordinator turns (FLAGS "runs": "coordinator")
 is judged on those turns; no landing or stuck task is its. A flag with no arm changes how every task runs, so
-its signals stay project-wide. A run a host reboot or crash cut counts toward no flag (_runs). A task waiting
+its signals stay project-wide. A GLM flag is blamed only for runs it routed (flag_routed): the run note's route
+entry names glm_work's, glm_code's and glm_quota_wait's own route, so a GLM run the project's fixed config sent
+there is no flag's run.
+
+A run that handed its task on deliberately (a hand-off that stands, or a bounce to Opus) is not a failed run of
+the route, for every flag (_handed_off): GLM is meant to bounce work that needs deep thinking, and the bounce
+rate is watched apart. A run a host reboot or crash cut counts toward no flag (_runs). A task waiting
 in a live batch run (batchrun.held) is never stuck: its lead runs for it.
 """
 from __future__ import annotations
 
-import json
 import re
 import statistics
 import subprocess
 import time
 from pathlib import Path
 
-from . import postland, pushq, rollout
+from . import postland, pushq, rollout, util
 
 DEFAULTS = {"failed_runs_pts": 5.0, "min_runs": 20, "land_time_x": 1.5, "cost_x": 1.3, "min_landings": 20,
             "stuck_h": 2.0, "baseline_days": 7.0, "soak_h_0": 1.0, "soak_h_1": 24.0, "max_window_h": 72.0}
@@ -88,12 +93,19 @@ def _group(r) -> str:
 
 
 def flag_routed(flag: str | None, r) -> bool:
-    """Whether the run was routed by `flag`'s arm: a GLM run, and for a flag with its own quota judge only one
-    the alternate itself served (the run note's route entry names it)."""
-    from . import glmshare, modelquota
+    """Whether the run was routed by `flag`'s arm: a GLM run; glm_work, glm_code and glm_quota_wait only one whose
+    route entry carries that flag's own route; a flag with its own quota judge only one the alternate itself
+    served."""
+    from . import codearm, glmshare, glmwait, glmwork, modelquota, route
     if rollout.FLAGS.get(flag or "", {}).get("judge") == "quota":
         return bool(modelquota.served_by(r["note"]))
-    return glmshare.on_glm(r["provider"], r["model"], r["note"])
+    if not glmshare.on_glm(r["provider"], r["model"], r["note"]):
+        return False
+    entry = route.of(r["note"]) or {}
+    if flag == glmwait.FLAG:
+        return glmwait.picked(entry)
+    key = {"glm_work": glmwork.KEY, "glm_code": codearm.KEY}.get(flag or "")
+    return entry.get(key) == "glm" if key else True
 
 
 class _Scope:
@@ -124,18 +136,14 @@ class _Scope:
 def _handed_off(note) -> bool:
     """A run that deliberately handed its task on (a hand-off that stands, or a bounce to Opus): an outcome."""
     from . import route
-    try:
-        flagged = json.loads(note or "{}").get("not_waste") == "handoff"
-    except (ValueError, AttributeError):
-        flagged = False
-    return flagged or (route.of(note) or {}).get("fallback") == route.BOUNCE
+    return util.loads_dict(note).get("not_waste") == "handoff" or (route.of(note) or {}).get("fallback") == route.BOUNCE
 
 
 def _runs(db, a: float, b: float, scope: _Scope | None = None) -> dict[str, list[int]]:
     """{kind/tier: [runs, failed]} of the worker runs that ended in [a, b) in `scope` (a coordinator-turn arm:
     its coordinator turns), login failures and runs a host reboot or crash cut (finish_run's lost_to_reboot,
     lost_to_crash) left out: the host failed them, not the route; their reruns count on their own outcome. A run
-    that handed its task on deliberately (_handed_off) counts as a run, never as a failed one."""
+    that handed its task on (_handed_off) counts as a run, never as a failed one."""
     scope = scope or _Scope(None)
     role = "r.role='coordinator'" if scope.arm and scope.coord else "r.role!='coordinator'"
     out: dict[str, list[int]] = {}
