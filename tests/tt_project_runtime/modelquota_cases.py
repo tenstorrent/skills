@@ -712,6 +712,7 @@ def test_model_quota_a_minute_hold_on_a_run_that_does_not_fit_still_takes_the_qu
     modelquota.mark(_RT_MODEL, {"reset": time.time() + 40, "window_s": 60})
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="too big now")
     assert prov != "chat" and note[route.KEY]["fallback"] == "quota", note
+    assert note[route.KEY][modelquota.KEY]["until"] > time.time() + 60 and "minute" not in note[route.KEY][modelquota.KEY]
 
 
 def test_model_quota_an_hourly_429_still_marks_the_bucket_to_the_hours_reset(env, monkeypatch):
