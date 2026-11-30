@@ -81,3 +81,7 @@ code +8: the `ttp ci` line says the hang check is not run through a gh bridge
 every +11: the same `ttp ci` gh-bridge words (the line counts in every prompt)
 code +93: the gh-queue line says a held read's answer is handed out once
 every +93: the same gh-queue words (the line counts in every prompt)
+code +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
+question +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
+every +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong
+system +23: the answer rule's pinned wording: side details the reader can live without, and when numbers, lists or internal ids belong

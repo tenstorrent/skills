@@ -27437,6 +27437,8 @@ def test_durable_write_syncs_renames_and_keeps_the_mode(env, monkeypatch):
 # Every place the runtime writes a file directly, and why it need not survive a power cut. Anything
 # else goes through project.durable_write / durable_append / write_json.
 DURABLE_EXEMPT = {
+    ("linkpost.py", 'path.write_text("".join(json.dumps(x)'): "the trim of the unresolved-reference log, a count kept as a hint; a cut file only loses old counts, never state",
+    ("linkpost.py", 'path.open("a")'): "the unresolved-reference log, a count kept as a hint; a cut line only loses one count, never state",
     ("project.py", "HOLD_PID).write_text("): "the holder pid in a merge's runtime copy, removed when the merge ends; a cut pid only makes the launcher run the harness tree as before; never state",
     ("__init__.py", 'open(marks, "a")'): "a process noting itself on the runtime hold copy it runs from; a cut line only loses one stale-user note, never state",
     ("ghqueue.py", '(Path(t) / "b.bundle").write_bytes('): "the bundle to publish, in a temporary folder removed when the publish ends; never state",
