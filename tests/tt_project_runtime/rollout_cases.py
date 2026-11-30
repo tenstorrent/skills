@@ -1151,6 +1151,16 @@ def test_a_glm_flag_is_blamed_only_for_runs_it_routed(env, flag, route, other):
     assert got["runs"] == 20 and any(s.startswith("failed runs 100% against ") for s in got["failing"]), got
 
 
+def test_a_glm_flags_baseline_is_the_work_that_ran_off_glm(env):
+    # cells: unrouted_glm_failures_in_the_baseline
+    p = make(env)
+    _ro_task_runs(p, 400, 4, 100, glm=False)                          # baseline: 1% failed
+    _ro_task_runs(p, 400, 400, 100, glm=True, routed={})              # fixed-config GLM runs, all failed: not the baseline
+    _ro_task_runs(p, 20, 4, 1, glm=True, routed={"glm_work": "glm"})  # the flag's own: 20% failed
+    got = _flag_health(p, "glm_work")
+    assert any(s.startswith("failed runs 20% against 1%") for s in got["failing"]), got
+
+
 def test_a_revert_counts_against_the_quota_alternate_only_when_the_alternate_ran_the_change(env):
     # cells: flash_run_not_the_alternates, alternate_run_is
     from ttp import rollout_health as rh

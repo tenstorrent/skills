@@ -93,7 +93,7 @@ import os
 import re
 import time
 
-from .util import task_labels
+from .util import num_in, task_labels
 
 KEY = "run_class"
 CLASSES = ("coordinator", "wake_decision", "screening", "worker_wake", "status_report", "rebase",
@@ -692,9 +692,7 @@ def guard_settings(cfg: dict) -> dict | None:
         return None
     pts = got.get("guard_pts")
     pts = float(pts) if isinstance(pts, (int, float)) and not isinstance(pts, bool) and pts >= 0 else GUARD_PTS
-    days = got.get("guard_clear_days")
-    days = int(days) if isinstance(days, (int, float)) and not isinstance(days, bool) and days >= 0 else GUARD_CLEAR_DAYS
-    return {"pts": pts, "clear_days": days}
+    return {"pts": pts, "clear_days": int(num_in(got.get("guard_clear_days"), 0, float("inf"), GUARD_CLEAR_DAYS))}
 
 
 def setting_mark(cfg: dict) -> str:
@@ -1023,7 +1021,7 @@ def guard_text(row: dict) -> str:
             f"Opus at high effort by more than {row['pts']:g} points, with at least {row['min_reviews']} reviews each. "
             f"{guard_line(row)}. Every code kind runs on Opus again and stays there until `route.code_sonnet` is "
             f"changed, or {row.get('clear_days', GUARD_CLEAR_DAYS)} daily checks in a row "
-            f"show no significant gap, a day with too few reviews to compare counting as one (`ttp stats --code-guard` shows the daily numbers).")
+            f"show no significant gap, a day with too few reviews to compare (all of them, while the hold keeps code on Opus) counting as one (`ttp stats --code-guard` shows the daily numbers).")
 
 
 def guard_report(db, cfg: dict, days: int = 14) -> dict:

@@ -22,7 +22,7 @@ under "reported", never "failing". A flag whose arm runs are coordinator turns (
 is judged on those turns; no landing or stuck task is its. A flag with no arm changes how every task runs, so
 its signals stay project-wide. A GLM flag is blamed only for runs it routed (flag_routed): the run note's route
 entry names glm_work's, glm_code's and glm_quota_wait's own route, so a GLM run the project's fixed config sent
-there is no flag's run.
+there is no flag's run. Their baseline stays the work that ran off GLM, so such runs do not raise the expected rate.
 
 A run that handed its task on deliberately (a hand-off that stands, or a bounce to Opus) is not a failed run of
 the route, for every flag (_handed_off): GLM is meant to bounce work that needs deep thinking, and the bounce
@@ -92,15 +92,17 @@ def _group(r) -> str:
     return f"{r['kind'] or '?'}/{r['tier'] or '?'}"
 
 
-def flag_routed(flag: str | None, r) -> bool:
+def flag_routed(flag: str | None, r, own: bool = True) -> bool:
     """Whether the run was routed by `flag`'s arm: a GLM run; glm_work, glm_code and glm_quota_wait only one whose
-    route entry carries that flag's own route; a flag with its own quota judge only one the alternate itself
-    served."""
+    route entry carries that flag's own route (`own` False: any GLM run, the baseline's cut); a flag with its own
+    quota judge only one the alternate itself served."""
     from . import codearm, glmshare, glmwait, glmwork, modelquota, route
     if rollout.FLAGS.get(flag or "", {}).get("judge") == "quota":
         return bool(modelquota.served_by(r["note"]))
     if not glmshare.on_glm(r["provider"], r["model"], r["note"]):
         return False
+    if not own:
+        return True
     entry = route.of(r["note"]) or {}
     if flag == glmwait.FLAG:
         return glmwait.picked(entry)
@@ -120,7 +122,7 @@ class _Scope:
     def run(self, r) -> bool:
         if not self.arm:
             return True
-        return (self.arm == "glm" and flag_routed(self.flag, r)) == self.on
+        return (self.arm == "glm" and flag_routed(self.flag, r, own=self.on)) == self.on
 
     def task(self, db, tid: int) -> bool:
         """The task's latest worker run is in scope; a coordinator-turn arm runs no task."""
