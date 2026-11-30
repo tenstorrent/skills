@@ -188,20 +188,55 @@ def _kinds_text(per: dict[str, dict]) -> str:
 _SPAN = re.compile(r"Forward revert of ([0-9a-f]*)\.\.([0-9a-f]+) by ")
 
 
-def _reverted_files(repo: str | None, spec: str) -> set[str] | None:
-    """The files the reverted span (a revert task's "Forward revert of <base>..<sha>") changed, read from git
-    in `repo`; None when the span or the repo cannot be read."""
+def _span_git(repo: str | None, spec: str, *flags: str, path: str | None = None) -> str | None:
+    """git's output for the reverted span (a revert task's "Forward revert of <base>..<sha>") in `repo`, with
+    `flags`, limited to `path` when given; None when the span or the repo cannot be read."""
     m = _SPAN.search(spec or "")
     if not m or not repo:
         return None
     base, sha = m.groups()
-    cmd = ["git", "-C", repo, "diff", "--name-only", base, sha] if base else \
-        ["git", "-C", repo, "show", "--name-only", "--format=", sha]
+    cmd = ["git", "-C", repo, "diff", *flags, base, sha] if base else \
+        ["git", "-C", repo, "show", "--format=", *flags, sha]
+    if path:
+        cmd += ["--", path]
     try:
         got = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
-    return set(got.stdout.split()) if got.returncode == 0 else None
+    return got.stdout if got.returncode == 0 else None
+
+
+def _reverted_files(repo: str | None, spec: str) -> set[str] | None:
+    """The files the reverted span changed; None when the span or the repo cannot be read."""
+    got = _span_git(repo, spec, "--name-only")
+    return None if got is None else set(got.split())
+
+
+# Modules most changes touch: a flag lists them for the code it keeps there, so a change to one says nothing alone.
+_COMMON = {"daemon.py", "db.py", "cli.py", "project.py"}
+
+
+def _own_hit(repo: str | None, spec: str, flag: str, files: set[str]) -> bool:
+    """Whether the reverted span changed the flag's own code. A file only this flag lists counts on any change.
+    A shared file (listed by more than one flag, or a common module) counts only when the span's changed lines
+    in it (git diff -U0, added and removed) name the flag's name or key, its leaf (when 5+ characters), or the module of
+    one of its code files other than a common one. A flag whose files are all shared keeps its non-common
+    files as its own. A diff that cannot be read counts for no file."""
+    meta = rollout.FLAGS[flag]
+    code = set(meta.get("code") or ())
+    shared = {f for f in code if f.rsplit("/", 1)[-1] in _COMMON
+              or sum(f in m.get("code", ()) for m in rollout.FLAGS.values()) > 1}
+    if files & ((code - shared) or {f for f in code if f.rsplit("/", 1)[-1] not in _COMMON}):
+        return True
+    leaf = meta["key"].rsplit(".", 1)[-1]
+    names = {flag, meta["key"], *([leaf] if len(leaf) >= 5 else ()),
+             *(f.rsplit("/", 1)[-1][:-3] for f in code if f.rsplit("/", 1)[-1] not in _COMMON)}
+    pat = re.compile("|".join(r"\b%s\b" % re.escape(n) for n in sorted(names)))
+    for f in sorted(files & shared):
+        diff = _span_git(repo, spec, "-U0", path=f)
+        if diff and any(pat.search(ln) for ln in diff.splitlines() if ln[:1] in "+-" and ln[:3] not in ("+++", "---")):
+            return True
+    return False
 
 
 def _by_arm(db, title: str, flag: str) -> bool:
@@ -239,7 +274,7 @@ def _tests_hit(db, repo: str | None, title: str, meta: dict) -> bool:
 
 def _reverts(db, since: float, now: float, flag: str | None, repo: str | None) -> tuple[list[str], list[str]]:
     """(the revert tasks that count against `flag`, those whose reverted commit cannot be resolved). A revert
-    counts only when the commit it reverted changed a file of the flag's gated code (rollout.FLAGS[flag]["code"]);
+    counts only when the span it reverted changed the flag's own code (_own_hit; rollout.FLAGS[flag]["code"]);
     an unresolved one counts against no flag. A model-route flag (its `arm`) also needs the change to have run
     on that arm (_by_arm) or a failing test to exercise its gated code (_tests_hit): a change made on another
     arm that only touched its files never counts."""
@@ -251,7 +286,7 @@ def _reverts(db, since: float, now: float, flag: str | None, repo: str | None) -
         files = _reverted_files(repo, r["spec"])
         if files is None:
             unknown.append(f"#{r['id']}")
-        elif code and files & code and (not meta.get("arm") or _by_arm(db, r["title"], flag)
+        elif code and _own_hit(repo, r["spec"], flag, files) and (not meta.get("arm") or _by_arm(db, r["title"], flag)
                                          or _tests_hit(db, repo, r["title"], meta)):
             hit.append(f"#{r['id']}")
     return hit, unknown

@@ -682,6 +682,31 @@ def test_a_revert_counts_only_against_a_flag_whose_gated_code_the_reverted_commi
     assert _revert_count(p, "coord_wake_settle", repo)["failing"] == [], "another flag's code is not this one's"
 
 
+def _ro_change_repo(tmp_path, file, lines):
+    """A throwaway repo whose one change rewrites runtime `file` with `lines`; returns (repo, spec)."""
+    from pathlib import Path
+    repo, spec = _ro_repo(tmp_path, "sched.py")
+    base = spec.split()[3].split("..")[0]
+    (Path(repo) / _RT / file).write_text(lines)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "change")
+    return repo, f"Forward revert of {base}..{_git(repo, 'rev-parse', 'HEAD')[:10]} by the post-landing checks."
+
+
+def test_a_revert_counts_for_a_shared_file_only_when_its_changed_lines_name_the_flags_own_code(env, tmp_path,
+                                                                                                monkeypatch):
+    # cells: unnamed_shared_change, named_shared_change, own_module_change, own_file_change
+    p = make(env)
+    cases = [("daemon.py", "y = 2\n", 0), ("daemon.py", "q = cfg('route.glm_work.quota_wait')\n", 1),
+             ("daemon.py", "import glmwait\n", 1), ("daemon.py", "# glm_quota_wait: hold\n", 1),
+             ("glmwait.py", "y = 2\n", 1)]
+    for n, (file, lines, count) in enumerate(cases):
+        repo, spec = _ro_change_repo(tmp_path / str(n), file, lines)
+        p.db.x("DELETE FROM tasks WHERE title LIKE 'Revert %' OR title LIKE 'Fix %'")
+        _ro_authored(p, monkeypatch, spec, "chat", "glm-5.3")
+        assert len(_revert_count(p, "glm_quota_wait", repo)["failing"]) == count, (file, lines)
+
+
 def _ro_authored(p, monkeypatch, spec, provider, model, failing=""):
     """A code task run on `provider`/`model`, then the post-landing revert of its landing (the span `spec`
     names) and the revert's fix task naming the failing tests, both written by postland.apply."""

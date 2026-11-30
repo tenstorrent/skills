@@ -5484,7 +5484,7 @@ window of costlier kinds of work never trips a flag. Also: a new alert in the fl
 alerts the router acts on itself by demoting the model; they never reach the alerts table and are not judged); `eta`, `device` and `review` raise no alert of their own, so they are judged
 on the generic signals alone); landing-path alerts do
 not roll back a flag of another area, whose landing health the generic signals already cover; a forward revert by the
-post-landing checks of a landed change that touched a file the flag gates (its `code` list; a member reverted
+post-landing checks of a landed change that touched the flag's own code (a file only that flag lists in its `code` list; a file several flags list, or a common module such as `daemon.py`, counts only when the reverted lines name the flag's key, its last part (5+ characters) or one of its modules, and a flag whose files are all shared keeps its non-common files as its own; a member reverted
 before landing is routine and not counted, and a revert whose commit cannot be read counts against no flag; a
 model-route flag such as `glm_code`, `glm_work` or `glm_coord` counts it only when the change ran on its model, by
 the run records of its task and review, or when a failing test lies in a gated module's case file or names the
