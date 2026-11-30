@@ -85,7 +85,7 @@ on chat or a cheap core model, and a wake gate that decided ALARM_MIN times with
 tt_unavailable names the classes that ran cheap on Claude because their route failed on the chat endpoint
 itself (a refused key, no answer, an error answer), with none on chat: quota, pacing and capacity fallbacks
 are per-run by design and raise nothing, and a class not meant for a cheap model (hard work stays on Opus)
-is no tt-model miss. The daemon tells it once per outage, never as a repeating alarm.
+is no tt-model miss. The daemon tells it once per failure spell, never as a repeating alarm.
 """
 from __future__ import annotations
 

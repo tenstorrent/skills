@@ -408,7 +408,7 @@ def test_quota_only_fallbacks_raise_no_tt_unavailable_alert(env):
         p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
                (task, "worker", "claude", model, now - 60, "ok", 0.05, json.dumps(note)))
 
-    for fell in ("quota", "paced"):   # the 18:03 PST alert: hard runs the GLM quota pushed back to Claude
+    for fell in ("quota", "paced"):   # hard runs the GLM quota pushed back to Claude
         fell_run(hard, "hard", fell)
     p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
            (hard, "worker", "claude", "opus", now - 30, "ok", 1.0, "{}"))
