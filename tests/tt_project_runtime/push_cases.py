@@ -23696,7 +23696,7 @@ def test_a_push_refused_before_any_remote_write_is_not_a_claim(env):
 def test_a_local_select_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_select_plugin(tmp_path):
     """A local rerun of failing tests (gatejudge.select_env) of a check that sets PYTHONPATH itself, as
     `PYTHONPATH=$PWD python3 -m pytest ...` does, still imports `-p ttp_pytest_select` and runs only the
-    selected test: select_env names the plugin's folder as pytest's pythonpath option too."""
+    selected test: check_argv puts the plugin's folder first in the PYTHONPATH the command sets."""
     from ttp import gatejudge, push
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_x.py").write_text("def test_fails():\n    assert 0\n\ndef test_other():\n    assert 0\n")
@@ -23711,8 +23711,8 @@ def test_a_local_select_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_
 def test_a_batch_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_select_plugin(tmp_path, monkeypatch):
     """The push queue's rerun of failing tests (Batch._run_ids) builds the check's argv from the env it
     runs with, so a check that sets PYTHONPATH itself still imports `-p ttp_pytest_select` and runs only
-    the selected test, an empty `PYTHONPATH=` too."""
-    from ttp import batch
+    the selected test; an empty `PYTHONPATH=` gets the plugin folder alone, no empty (cwd) entry."""
+    from ttp import batch, gatejudge, push
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_x.py").write_text("def test_fails():\n    assert 0\n\ndef test_other():\n    assert 0\n")
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
@@ -23724,6 +23724,8 @@ def test_a_batch_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_select_
         rc, tail = b._run_ids("h" * 40, f"{own} {sys.executable} -m pytest -q -p no:cacheprovider test_x.py",
                               ["test_x.py::test_other"], "head", clean, {})
         assert "ImportError" not in tail and rc == 1 and _passed_failed(tail) == (0, 1), tail
+    sel = gatejudge.select_env(["test_x.py::test_other"], clean)
+    assert push.check_argv("PYTHONPATH= pytest", None, sel)[-1].split()[0].endswith(os.sep + "pytest_resume")
 
 
 def _upstream_merged_both_sides(env, monkeypatch, n):

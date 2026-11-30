@@ -410,8 +410,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
         if isinstance(c, push.Check):
             c2.__dict__.update(c.__dict__)
         c2.env = tuple(sorted({"PYTHONPATH": f"{pushpass.PLUGIN_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
-                               "PYTEST_ADDOPTS": pushpass.select_opts(shlex.quote(str(pushpass.PLUGIN_DIR)),
-                                                                        "${PYTEST_ADDOPTS}"),
+                               "PYTEST_ADDOPTS": f"${{PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }}-p {pushpass.SELECT_PLUGIN}",
                                **_select(entries)}.items()))
         c2.targeted = True   # a part of the suite: never a verified-through marker
         c2.scope = sizes     # its size, and the full check it narrows, price its lane (checklane.cost)

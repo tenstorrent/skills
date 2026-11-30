@@ -69,7 +69,7 @@ def select_env(select: list[str], base: dict | None = None) -> dict[str, str]:
     from . import pushpass
     base = os.environ if base is None else base
     pp = os.pathsep.join(filter(None, (str(pushpass.PLUGIN_DIR), base.get("PYTHONPATH", ""))))
-    opts = pushpass.select_opts(shlex.quote(str(pushpass.PLUGIN_DIR)), base.get("PYTEST_ADDOPTS", ""))
+    opts = " ".join(filter(None, (base.get("PYTEST_ADDOPTS", ""), f"-p {pushpass.SELECT_PLUGIN}")))
     return {"PYTHONPATH": pp, "PYTEST_ADDOPTS": opts, "TTP_PYTEST_SELECT_FILES": "\n".join(select)}
 
 
