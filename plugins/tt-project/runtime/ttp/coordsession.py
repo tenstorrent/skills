@@ -957,11 +957,21 @@ def chat_lines(db, where, n: int = CHAT_EXCHANGES, cap: int = CHAT_CHARS) -> lis
     """The last `n` chat exchanges verbatim, oldest first: each handled user message (or relayer
     finding) and the replies and asks sent after it. The current batch's unhandled messages are the
     digest's. Over `cap` characters, the oldest whole exchanges are left out (said in the head)."""
+    kept, left = chat_exchanges(db, where, n, cap)
+    if not kept and not left:
+        return []
+    head = f"## Last {len(kept)} chat exchanges, verbatim (oldest first" + \
+        (f"; {left} older left out over {cap} characters)" if left else ")")
+    return [head] + [x for ex in kept for x in ex]
+
+
+def chat_exchanges(db, where, n: int = CHAT_EXCHANGES, cap: int = CHAT_CHARS) -> tuple[list[list[str]], int]:
+    """chat_lines' exchanges, oldest first, each a list of lines, and how many older ones `cap` left out."""
     from . import timefmt
     ins = db.q("SELECT id FROM messages WHERE direction='in' AND channel='chat' AND kind IN ('user','finding') "
                "AND handled=1 ORDER BY id DESC LIMIT ?", (int(n),))
     if not ins:
-        return []
+        return [], 0
     rows = db.q("SELECT id, ts, direction, chat, kind, text FROM messages WHERE id>=? AND channel='chat' AND "
                 "((direction='in' AND kind IN ('user','finding') AND handled=1) OR "
                 "(direction='out' AND kind IN ('reply','ask'))) ORDER BY id", (min(r["id"] for r in ins),))
@@ -979,10 +989,7 @@ def chat_lines(db, where, n: int = CHAT_EXCHANGES, cap: int = CHAT_CHARS) -> lis
             break
         kept.insert(0, ex)
         size += cost
-    left = len(exchanges) - len(kept)
-    head = f"## Last {len(kept)} chat exchanges, verbatim (oldest first" + \
-        (f"; {left} older left out over {cap} characters)" if left else ")")
-    return [head] + [x for ex in kept for x in ex]
+    return kept, len(exchanges) - len(kept)
 
 
 def seed(p, state, why: str, cached: str = "", now: float | None = None, agent: bool = False) -> str:

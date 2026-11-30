@@ -920,6 +920,36 @@ def test_a_resumed_runs_delta_shows_only_triaged_chat_and_none_when_chat_is_off(
     assert "### Order ledger" in off
 
 
+def test_the_disk_context_stays_under_its_cap_and_keeps_the_open_orders_and_newest_user_words(env):
+    """Long chats and a long note: the block fits DISK_CHARS, keeps the open order ledger whole, then the
+    newest exchange, then the note, and leaves the oldest chat out first. Its last line names a file
+    that holds the full text. A small context is passed whole, with no such line."""
+    from ttp import coordsession, ctxfork, obligations
+    p = make(env)
+    sid = str(uuid.uuid4())
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "cursor", "context_tokens": 5000})
+    obligations.add(p, "keep the flange gauge at 3 mm")
+    coordsession.save_note(p, sid, "decided: small note")
+    small = ctxfork.disk_block(p, {})
+    assert "keep the flange gauge at 3 mm" in small and "decided: small note" in small
+    assert "the full text:" not in small and len(small) < ctxfork.DISK_CHARS
+    coordsession.save_note(p, sid, "\n".join(f"decided: note line {i} " + "n" * 80 for i in range(40)))
+    for i in range(3):
+        p.db.x("INSERT INTO messages(ts,direction,chat,kind,text,handled) VALUES(?,?,?,?,?,1)",
+               (time.time() - 300 + i, "in", "web", "user", f"chat order {i} " + "c" * 1500))
+        p.db.x("INSERT INTO messages(ts,direction,chat,kind,text,handled) VALUES(?,?,?,?,?,1)",
+               (time.time() - 290 + i, "out", "web", "reply", f"reply {i} " + "r" * 900))
+    got = ctxfork.disk_block(p, {})
+    assert len(got) <= ctxfork.DISK_CHARS, len(got)
+    order, newest, note = (got.index(x) for x in ("keep the flange gauge at 3 mm", "chat order 2 ",
+                                                  "decided: note line 0 "))
+    assert order < newest < note and "chat order 0 " not in got
+    tail = got.splitlines()[-1]
+    assert "the full text: " in tail
+    full = pathlib.Path(tail.split("the full text: ", 1)[1].rstrip(")")).read_text()
+    assert "chat order 0 " in full and "decided: note line 39 " in full and "keep the flange gauge" in full
+
+
 def test_forked_runs_send_the_coordinator_prefix_and_keep_their_own_text_after_it(env, monkeypatch, tmp_path):
     """The cache matches tools, then the system prompt, then the history. Two forks with a
     different task, run id and worktree send the coordinator's last launch's system prompt, answer
