@@ -76,6 +76,7 @@
   PR branch, fast-forward only. Never publish another task's `ttp/t<id>-...` branch: the push refuses
   one the spec's `pr_branch:` line does not name. Hand off `blocked` saying which branch is missing.
   A head the PR branch already has reports `pushed` at once, with no checks run again.
+<!-- ttp:if push_queue -->
 - It prints `marker:` and `retry_when:` lines and returns at once. Hand off `waiting` with that
   `retry_when`, `next_step` "report the push" and `retry_after_s` 900. On resume, run that
   `retry_when`: report `ttp push: pushed <sha> to <branch>`, or `ttp push: not pushed` with its exit code and log tail. One that
@@ -84,6 +85,11 @@
   edit you may make; commit, rerun. 4: a check failed; hand off `failed` with the output. 5: the
   branch kept moving, or 75: another push held its turn too long; hand off `waiting` with the
   `retry_when` it printed. 2 or 6: refused or rejected; hand off `blocked` with its message.
+<!-- /ttp:if push_queue -->
+<!-- ttp:if !push_queue -->
+- Its hand-off, resume and exit codes are those of `ttp push --detach` in the next section, but
+  exit 4 always hands off `failed`: never bump past the branch's version here.
+<!-- /ttp:if !push_queue -->
 
 ## Pushing a reviewed change (only when the spec asks for it, without the push queue)
 

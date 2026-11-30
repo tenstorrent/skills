@@ -145,3 +145,27 @@ def test_a_system_prompt_inlined_into_the_prompt_counts_once(env):
     inline = _add_sized_run(p, "worker", system + "\n\n" + "w" * 3000 + "\n\n" + task, system=system)
     assert promptdrift.counted_bytes(p, inline) - promptdrift.counted_bytes(p, own) == len("\n\n")
 
+
+def test_a_worker_run_sees_each_rule_sentence_once_across_its_system_prompt_and_task(env):
+    """No rule sentence of worker.md or a kind prompt reaches a code, review or work run twice, in the
+    system prompt and the task message together: each keeps one copy. The kind sections ride in the
+    task message, so a provider that inlines the system prompt or has none still sees every rule."""
+    import re
+    from ttp.prompts import worker_system, worker_task
+    p = _capped_project(env)
+    system = worker_system(p)
+    for kind in ("code", "review", "work"):
+        t = p.db.task(p.db.add_task(f"tune the flange path {kind}", "Edit src/flange.py only.", kind=kind,
+                                    tier="standard", origin="user"))
+        task = worker_task(p, t, str(p.root), "b")
+        if kind != "work":
+            assert f"# {kind.capitalize()} task" in task and f"# {kind.capitalize()} task" not in system
+        seen, twice = set(), []
+        for part in (system, task):
+            for s in re.split(r"(?<=[.:;!?])\s+", re.sub(r"\s+", " ", part)):
+                s = s.lstrip("- ")
+                if len(s) >= 60 and not s.startswith("#"):
+                    if s in seen:
+                        twice.append(s)
+                    seen.add(s)
+        assert not twice, (kind, twice[:3])

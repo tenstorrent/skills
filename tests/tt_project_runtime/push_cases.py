@@ -8749,6 +8749,10 @@ def test_the_review_prompt_keeps_the_own_publish_step_when_the_push_queue_is_on(
     p.set_config("delivery.push_queue", False)
     off = worker_task(p, rev, str(p.root), None)
     assert "## Publishing onto its own PR branch" in off and "## Approving into the push queue" not in off
+    # ...where it points at the plain push section's hand-off and exit codes instead of repeating them.
+    own = off[off.index("## Publishing onto its own PR branch"):off.index("## Pushing a reviewed change")]
+    assert "those of `ttp push --detach` in the next section" in own and "3: rebase conflict" not in own
+    assert off.count("3: rebase conflict") == 1 and off.count("2 or 6: refused") == 1
 
 
 def test_the_review_of_a_task_whose_pr_branch_is_absent_from_the_remote_delivers_to_the_push_branch(

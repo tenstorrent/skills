@@ -181,8 +181,11 @@ OWN_SECTION = "## Publishing onto its own PR branch"   # kind-review.md's `ttp p
 def _sections(text: str, cfg: dict) -> str:
     """A kind prompt without the push section that does not apply: the plain push's or the queue's,
     the `ttp push --own` advice while own pushes are off (delivery.own_push), its upstream note
-    rules while this project does not read the upstream inbox (upstream.ingest)."""
+    rules while this project does not read the upstream inbox (upstream.ingest), and the own-branch
+    section's copy of the detached push's exit codes while the plain push section carries them."""
     on = {"upstream_ingest"} if (cfg.get("upstream") or {}).get("ingest") else set()
+    if push_queue_on(cfg):   # else kind-review.md's own-branch section points at the plain push's exit codes
+        on.add("push_queue")
     text = feature_blocks(text, on)
     text = drop_section(text, REVIEW_PUSH_SECTIONS[0 if push_queue_on(cfg) else 1])
     return own_off(drop_section(text, OWN_SECTION)) if own_push(cfg) == "off" else text
