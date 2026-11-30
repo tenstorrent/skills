@@ -121,6 +121,9 @@ RETRY_AFTER_RE = re.compile(r"retry\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*s", re.I)
 NEVER_FITS_RE = re.compile(r"request too large|insufficient.{0,20}(?:credit|quota|balance)", re.I)   # waiting cannot help
 # A 429 whose body says code quota_exceeded: the endpoint's token quota is used up until its resets_at
 # (an hourly window). Waiting inside the run cannot help: the runner ends the run for a provider fallback.
+# A short window (a per-minute request cap, or a resets_at at most QUOTA_SHORT_S away) is waited out inside
+# the run instead, QUOTA_JITTER_S past its reset, up to QUOTA_WAIT_MAX_S per run; past that the run stops as above.
+QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, QUOTA_JITTER_S = 90.0, 300.0, (1.0, 5.0)
 QUOTA_RE = re.compile(r'"code"\s*:\s*"quota_exceeded"')
 RESETS_RE = re.compile(r'"resets_at"\s*:\s*"([^"\s]+)"')   # read with a pattern: a cut-off body keeps it
 
@@ -135,6 +138,18 @@ def quota_until(detail: str, now: float | None = None) -> float | None:
         return datetime.fromisoformat(RESETS_RE.search(detail).group(1).replace("Z", "+00:00")).timestamp()
     except (AttributeError, ValueError):   # no resets_at, or one that does not parse
         return now + 3600 - now % 3600
+
+
+def short_quota_wait(detail: str, now: float | None = None) -> float | None:
+    """Seconds until a short-window quota 429 (a minute window, or a resets_at within QUOTA_SHORT_S)
+    resets; None for any other body (an hourly one, a far or past reset, no quota at all)."""
+    if not QUOTA_RE.search(detail or ""):
+        return None
+    now = time.time() if now is None else now
+    got = glmquota.parse(detail)
+    minute = got.get("window_s") == 60
+    left = (got.get("reset") or (now - now % 60 + 60 if minute else 0)) - now
+    return max(left, 0.0) if left <= QUOTA_SHORT_S and (minute or left > 0) else None
 
 
 REASONING_FIELDS = ("reasoning", "reasoning_content")   # where Chat Completions servers put a turn's reasoning
@@ -1104,6 +1119,7 @@ class Bridge:
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "scanned": 0}
         self.busy = {"waits": 0, "waited_s": 0.0, "gave_up": 0}   # capacity waits (busy_wait), for stats()
         self.quota_until = None   # the first quota 429's window end (quota_until): the runner stops on it
+        self.quota_waited = 0.0   # seconds this run waited out short quota windows (short_quota_wait)
         self.quota_hit: dict = {}   # that 429's numbers only (glmquota.parse: limit, used, reset, window_s): stats()["quota"]
         # The endpoint's shared quota count (glmquota.py: {key, window_s, count_cached}); none: not counted.
         self.quota = quota if isinstance(quota, dict) and quota.get("key") else None
@@ -1294,6 +1310,7 @@ class Bridge:
                 **({"upstream": dict(self.upstream)} if self.upstream else {}),
                 **({"quota_until": self.quota_until} if self.quota_until else {}),
                 **({"quota": dict(self.quota_hit)} if self.quota_hit else {}),
+                **({"quota_waited_s": round(self.quota_waited, 1)} if self.quota_waited else {}),
                 **({"effort": self.effort, "fields": dict(self.fields), "rejected": self.rejected}
                    if self.fields else {}),
                 **({"mid_run": [dict(m) for m in self.mid_run], "model": self.model} if self.mid_run else {}),
@@ -1317,6 +1334,9 @@ class Bridge:
         """_open, timed as one call of `h` (its first byte is marked when the stream's first line is read),
         holding one of the host's in-flight slots (inflight.py) until the call ends (_end_call)."""
         self._end_call(h, 0, "other")   # an earlier attempt of the same request that failed
+        if pace := glmquota.pace(req.get("model")):   # the model's per-minute request cap: wait for room, slot-free
+            self.calls.sleep_wait(pace)
+            self._sleep(pace)
         slot = inflight.acquire(self.timeout)
         with self._swap_lock:
             if slot is None:
@@ -1380,6 +1400,17 @@ class Bridge:
             self.busy["waited_s"] += wait
         return wait
 
+    def _quota_wait(self, model: str, detail: str, left: float) -> float | None:
+        """The wait before a call a short quota window refused goes out again, `left` plus jitter; None once
+        this run's quota waits would pass QUOTA_WAIT_MAX_S. The model's minute is marked full (glmquota.pace)."""
+        wait = left + random.uniform(*QUOTA_JITTER_S)
+        with self._swap_lock:
+            if self.quota_waited + wait > QUOTA_WAIT_MAX_S:
+                return None
+            self.quota_waited += wait
+        glmquota.pace_full(model, glmquota.parse(detail))
+        return wait
+
     def _send(self, h: _Handler, make) -> tuple | None:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
         field's retry and swaps: (response, request sent), or None once an error was answered to `h`."""
@@ -1420,6 +1451,11 @@ class Bridge:
                         detail = e.read(2000).decode("utf-8", "replace")
                     except Exception:
                         detail = ""
+                left = short_quota_wait(detail) if e.code == 429 else None
+                if left is not None and (wait := self._quota_wait(used, detail, left)) is not None:
+                    self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
+                    self._sleep(wait)
+                    continue
                 quota = quota_until(detail) if e.code == 429 else None
                 if quota and self.quota_until is None:
                     self.quota_until = quota
@@ -1427,7 +1463,7 @@ class Bridge:
                     try:
                         got = glmquota.parse(detail, e.headers)
                         self.quota_hit = self.quota_hit or {**got, "reset": got.get("reset") or quota}
-                        if self.quota:
+                        if self.quota and left is None:   # that store counts tokens, not a minute's requests
                             glmquota.sync(self.quota["key"], got, float(self.quota.get("window_s") or 3600),
                                           spent=True)
                         modelquota.mark(self.model, self.quota_hit)

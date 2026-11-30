@@ -383,6 +383,52 @@ def parse(detail: str, headers=None) -> dict:
     return out
 
 
+PACE_KEY = "requests"   # per-model request counts per minute, shared by every run on this host
+PACE_LIMIT, PACE_MARGIN, PACE_AHEAD, PACE_KEEP_S = 25, 2, 5, 86400
+
+
+def pace_full(model: str, got: dict, now: float | None = None) -> None:
+    """A per-minute quota 429 for `model`: its limit (else PACE_LIMIT) paces its calls from now on
+    (pace), and this minute counts as full. Any error is ignored."""
+    try:
+        now = time.time() if now is None else now
+        with _locked(PACE_KEY) as path:
+            st = _read(path)
+            limit = int(got.get("limit") or PACE_LIMIT)
+            mins = dict((st.get(str(model)) or {}).get("min") or {})
+            k = str(int(now - now % 60))
+            mins[k] = max(int(mins.get(k, 0)), limit)
+            st[str(model)] = {"limit": limit, "at": now, "min": mins}
+            _write(path, st)
+    except Exception:
+        pass
+
+
+def pace(model, now: float | None = None) -> float:
+    """Seconds a call to `model` waits so the host's calls stay under its per-minute limit less PACE_MARGIN,
+    counting the call in the first minute with room, at most PACE_AHEAD minutes out (past that: 0, uncounted).
+    Only a model a minute 429 named in the last PACE_KEEP_S is paced; any error is 0 (never blocks a call)."""
+    try:
+        now = time.time() if now is None else now
+        with _locked(PACE_KEY) as path:
+            st = _read(path)
+            m = st.get(str(model))
+            if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
+                return 0.0
+            cap, start = max(int(m["limit"]) - PACE_MARGIN, 1), now - now % 60
+            mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
+            for i in range(PACE_AHEAD + 1):
+                k = str(int(start + 60 * i))
+                if mins.get(k, 0) < cap:
+                    mins[k] = mins.get(k, 0) + 1
+                    st[str(model)] = {**m, "min": mins}
+                    _write(path, st)
+                    return max(start + 60 * i - now, 0.0)
+            return 0.0
+    except Exception:
+        return 0.0
+
+
 def sync(key: str, got: dict, window_s: float = 3600, now: float | None = None, spent: bool = False) -> None:
     """Take a quota 429's numbers (parse): its size, its reset, and used = max(ours, the server's). `spent`
     (a quota_exceeded answer): the window is used up; with no limit given, the tokens we had counted in it
