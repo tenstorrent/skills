@@ -45,6 +45,7 @@ KEY = "quota_alt"              # the route entry's {"from", "until", "why", "to"
 FILE = "_models"               # glmquota's file key: quota/_models.json
 TALLY = "_tally"               # quota/_tally.json: today's chat run counts per project
 RUNNING = "_running"           # quota/_running.json: {"<project>:<run>": {model, need, at}} for every project's GLM runs
+READ_KEEP_S = 30               # an unchanged reading is rewritten at most this often
 RUNNING_S = 2 * 3600           # a register entry this old is a run whose end was never recorded: ignored
 ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alternates list
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
@@ -138,8 +139,10 @@ def note(model: str, headers, now: float | None = None) -> None:
     if left:
         with glmquota._locked(FILE) as path:
             st = glmquota._read(path)
-            m = st.get(model) or {}
-            st[model] = {**m, "remaining": min(left), "read_at": time.time() if now is None else now,
+            m, at = st.get(model) or {}, time.time() if now is None else now
+            if m.get("remaining") == min(left) and at - float(m.get("read_at") or 0) < READ_KEEP_S:
+                return   # the same reading again: no rewrite
+            st[model] = {**m, "remaining": min(left), "read_at": at,
                          **({"streak": 0} if min(left) > 0 else {})}   # tokens left: the backoff starts over
             glmquota._write(path, st)
 

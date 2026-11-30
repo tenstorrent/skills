@@ -6789,7 +6789,7 @@ class Daemon:
         if r["provider"] == route.TO:
             modelquota.finish(p.name, r["id"])
         if r["provider"] == route.TO and status in ("ok", "limit"):
-            if usage.extra.get("minute_cut_until"):   # its restart after the minute is the same start, not a cut
+            if status == "limit" and usage.extra.get("minute_cut_until"):   # its restart after the minute is the same start, not a cut
                 modelquota.tally(p.name, "started", n=-1, model=r["model"] or "")
             else:
                 modelquota.tally(p.name, status, model=r["model"] or "")
@@ -14656,7 +14656,8 @@ class Daemon:
         try:
             got = modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
                                    lambda t: timefmt.long(t, self.p), self.p.name, tier, self._quota_on())
-            if got and task.get("id") and task["id"] not in self._quota_held:   # held by admission: once per task
+            if got and not modelquota.until(model, now) and task.get("id") and task["id"] not in self._quota_held:
+                # held by the fit check (not an empty bucket): once per task
                 self._quota_held.add(task["id"])
                 modelquota.tally(self.p.name, "held")
             return got
@@ -14666,15 +14667,18 @@ class Daemon:
 
     def _required_model_down(self, task: dict, provider: str, now: float) -> str:
         """Why a task whose required model pin (failover.required) on chat is down (modelrank.down) waits,
-        else '': such a pin is never swapped for a ranked model. With glm_quota_alt on, any model pin on chat
-        waits while that model's (else its tier's chat model's) quota bucket is empty (modelquota.py)."""
+        else '': such a pin is never swapped for a ranked model. Any model pin on chat waits while that model's
+        (else its tier's chat model's) quota bucket is empty or the run does not fit its remaining tokens
+        (modelquota.py), with glm_quota_alt on or off."""
         model = str(task.get("model") or "")
         if provider != route.TO:
             return ""
         tier = (((self.cfg.get("providers") or {}).get(route.TO) or {}).get("tiers") or {}).get(task.get("tier"))
         m = model or str(tier.get("model") or "" if isinstance(tier, dict) else "")
-        if m and self._quota_on() and (t := modelquota.until(m, now)):   # never dispatched to an empty bucket
-            return f"its model {m}'s quota bucket on {route.TO} is empty until {timefmt.long(t, self.p)}"
+        t = max(modelquota.until(m, now), modelquota.fit_until(self.p.db, m, str(task.get("kind") or ""),
+                                                               str(task.get("tier") or ""), now)) if m else 0
+        if t:   # never dispatched to an empty bucket, nor one the run does not fit
+            return f"its model {m}'s quota on {route.TO} has no room for it until {timefmt.long(t, self.p)}"
         if not model:
             return ""
         try:

@@ -145,13 +145,27 @@ def test_model_quota_a_chat_model_pin_waits_while_its_bucket_is_empty(env, monke
     now = time.time()
     assert d._required_model_down({"model": "pinned-m"}, "chat", now) == ""
     modelquota.mark("pinned-m", now=now)
-    assert "pinned-m's quota bucket on chat is empty until" in d._required_model_down({"model": "pinned-m"}, "chat", now)
+    assert "pinned-m's quota on chat has no room for it until" in d._required_model_down({"model": "pinned-m"}, "chat", now)
     assert d._required_model_down({"model": "pinned-m"}, "claude", now) == ""
     assert d._required_model_down({"model": "pinned-m"}, "chat", modelquota.until("pinned-m") + 1) == ""
     # An unpinned run on chat starts on its tier's model: it waits while that bucket is empty too.
     assert d._required_model_down({"tier": "light"}, "chat", now) == ""
     modelquota.mark(_RT_MODEL, now=now)
-    assert f"{_RT_MODEL}'s quota bucket on chat is empty until" in d._required_model_down({"tier": "light"}, "chat", now)
+    assert f"{_RT_MODEL}'s quota on chat has no room for it until" in d._required_model_down({"tier": "light"}, "chat", now)
+
+
+def test_model_quota_a_chat_model_pin_waits_for_room_with_glm_quota_alt_off_too(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch, on=False)
+    now = time.time()
+    task = {"model": "pinned-m", "kind": "work", "tier": "light"}
+    _mq_runs(p, "pinned-m", 4, 1_000_000)
+    _mq_reading("pinned-m", 1_500_000)
+    assert d._required_model_down(task, "chat", now) == "", "the reading covers the run"
+    _mq_reading("pinned-m", 400_000)
+    assert "pinned-m's quota on chat has no room for it until" in d._required_model_down(task, "chat", now)
+    modelquota.mark("pinned-m", now=now)
+    assert "pinned-m's quota on chat has no room for it until" in d._required_model_down(task, "chat", now)
 
 
 def test_model_quota_stop_with_an_alternate_free_neither_pauses_nor_cools_the_endpoint(env, monkeypatch):
@@ -654,3 +668,47 @@ def test_model_quota_status_counts_a_projects_glm_runs_started_ok_cut_and_held(e
     assert modelquota.tally_line("proj-b", now).startswith("GLM runs today: 0 started")
     assert modelquota.tally_line("proj-a", now + 86400 + 10) == "", "a new UTC day starts over"
     assert modelquota.tally_line("nobody", now) == ""
+
+
+def test_model_quota_an_ok_run_that_met_a_minute_cap_still_counts_as_ok_and_a_start(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("done", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 40
+    modelquota.tally(p.name, "started")
+    run, task = _route_finish(p, d, tid, {"rc": 0, "bridge": {
+        "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end, "window_s": 60}}},
+        result={"status": "done", "summary": "finished before the minute ended"})
+    assert run["status"] == "ok", "it handed off: the work is done"
+    assert "1 started, 1 ok" in modelquota.tally_line(p.name), modelquota.tally_line(p.name)
+
+
+def test_model_quota_status_counts_held_by_admission_only_for_a_fit_check_not_an_empty_bucket(env, monkeypatch):
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch)
+    now = time.time()
+    task = {"id": 1, "kind": "work", "tier": "light"}
+    modelquota.mark(_RT_MODEL, now=now)
+    assert d._quota_alt(task, _RT_MODEL, "worker", now, "light")
+    assert "0 held by admission" in modelquota.tally_line(p.name) or not modelquota.tally_line(p.name)
+    modelquota.glmquota._write(modelquota.glmquota._file(modelquota.FILE), {})   # the bucket is open again
+    _mq_runs(p, _RT_MODEL, 4, 1_000_000)
+    _mq_reading(_RT_MODEL, 400_000)
+    assert d._quota_alt(task, _RT_MODEL, "worker", now, "light")
+    assert d._quota_alt(task, _RT_MODEL, "worker", now, "light")
+    assert "1 held by admission" in modelquota.tally_line(p.name), modelquota.tally_line(p.name)
+
+
+def test_model_quota_an_unchanged_reading_is_not_rewritten_within_half_a_minute(env, monkeypatch):
+    from ttp import modelquota
+    _mq_home(env, monkeypatch)
+    now = 1.8e9
+    _mq_reading("m", 900, now)
+    path = modelquota.glmquota._file(modelquota.FILE)
+    before = path.stat().st_mtime_ns
+    _mq_reading("m", 900, now + 10)
+    assert path.stat().st_mtime_ns == before and modelquota._state()["m"]["read_at"] == now, "same reading, under 30 s"
+    _mq_reading("m", 800, now + 11)
+    assert modelquota._state()["m"]["remaining"] == 800 and modelquota._state()["m"]["read_at"] == now + 11
+    _mq_reading("m", 800, now + 11 + modelquota.READ_KEEP_S + 1)
+    assert modelquota._state()["m"]["read_at"] == now + 11 + modelquota.READ_KEEP_S + 1, "an old one is refreshed"
