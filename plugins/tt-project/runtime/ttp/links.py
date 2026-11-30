@@ -62,14 +62,14 @@ REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<r
 # after a singular word only '#N' items join the list ('PR #4 and #5'; 'PR 4, 12 checks' is a
 # clause). Bare 'pull' is a PR only with '#': 'pull 2 images' is a verb. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
-UNIT = (r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year|time|run|test|file|line)s?"
-        r"|ms)\b)")
+UNIT = r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year)s?|ms)\b)"
 NUM = r"(?:#\d+|\d+(?!" + UNIT + r"))" + AFTER
-PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+)?)\s+)?(?<![\w])"
+PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+(?<!\.))?)\s+)?(?<![\w])"
              r"(?P<pword>(?i:(?:PR|pull request|issue)(?P<pl>s)?|pull(?=\s*#)))\s*:?\s*(?P<pnum>" + NUM + ")"
              r"(?P<plist>(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or|&)\s+)(?(pl)" + NUM + r"|#\d+" + AFTER + "))*)")
 COMMIT = r"(?P<cpre>(?i:\b(?:commit|landed as|sha)\s+)|\b\d+(?:\.\d+)+\s*\()(?P<sha>[0-9a-f]{7,40})(?![\w-])"
-REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?=#\d|\s+(?i:PRs?|issues?|pull)\b)|github\.com/([\w.-]+/[\w.-]+)")
+REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?<!\.)(?=#\d|\s+(?i:PRs?|issues?|pull)\b)"
+                        r"|github\.com/([\w.-]+/[\w.-]+)(?<!\.)")
 # A tt-project id: bare '#N', or with its kind word ('task #N', 'run 20240', 'review #N', 'ask #N',
 # 'tasks #N, #M and #K': a list's ids share its word). Resolution (cfg's ref_url) decides whether it
 # links; 'review' names the review task, 'ask' its message row. 'Re'/'msg'/'message' name a chat
@@ -241,32 +241,35 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
     repos = _repos(cfg)
     named = _github_named(cfg, repos)
     taken: list[tuple[int, int]] = [m.span() for m in PROTECTED.finditer(text)]   # never linked, never reported
+
+    def hit(m: re.Match) -> bool:   # overlaps a protected or reported span: 'PR 46 (url)' is linked
+        return any(a < m.end() and m.start() < b for a, b in taken)
     for m in re.finditer(REF, text):
-        if any(a <= m.start() < b for a, b in taken):
+        if hit(m):
             continue
         if "/" not in m.group("rname") and not repos.get(m.group("rname").lower()):
             out.append(f"{m.group(0)} names no configured repo (links.repos)")
         taken.append(m.span())
     for m in re.finditer(PR_PHRASE, text):
-        if any(a <= m.start() < b for a, b in taken) or _is_count(m):
+        if hit(m) or _is_count(m):
             continue
         if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
     for m in re.finditer(COMMIT, text):
-        if any(a <= m.start() < b for a, b in taken) or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
+        if hit(m) or not cfg.get("commit_ok") or not _is_sha(m.group("sha")):
             continue
         if not cfg.get("single_repo") and cfg["commit_ok"](m.group("sha")):
             out.append(f"commit {m.group('sha')}: the project's repo is unknown (set links.repo)")
     file_url = cfg.get("file_url")
     for m in re.finditer(PATH, text) if files else ():
-        if any(a <= m.start() < b for a, b in taken):
+        if hit(m):
             continue
         if cfg.get("is_file") and cfg["is_file"](m.group("p")) and not (file_url and file_url(m.group("p"))):
             out.append(f"project file {m.group('p')} has no link (no web app file view)")
     ref = cfg.get("ref_ok") or cfg.get("ref_url")
     for m in ID_REF_RE.finditer(text):
-        if any(a <= m.start() < b for a, b in taken):
+        if hit(m):
             continue
         taken.append(m.span())
         word = (m.group("ikind") or m.group("kkind") or "").lower()
@@ -316,8 +319,7 @@ def config(p, db=None, base=UNSET) -> dict:
     def commit_ok(sha: str) -> bool:
         args = ("cat-file", "-e", f"{sha}^{{commit}}")
         try:
-            return gitmemo.run(["git", "-C", str(p.root), *args], capture_output=True,
-                               timeout=gitmemo.timeout(None, args)).returncode == 0
+            return gitmemo.run(["git", "-C", str(p.root), *args], capture_output=True).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -380,15 +382,21 @@ def readable(p, path: str) -> Path | None:
     return None
 
 
+def _set_base(p) -> str | None:
+    """links.web_base as a link base ('.../'), None when unset."""
+    set_ = str((p.config().get("links") or {}).get("web_base") or "").rstrip("/")
+    return f"{set_}/" if set_ else None
+
+
 def _web_base(p, db) -> str | None:
     """The web app's address, never its token: a link reaches chats, alerts and `ttp status`, which
     workers read, and the browser already holds the token. None when there is no web app.
     links.web_base is the address the user opens the web app at, when it differs from what the
     web app itself reports."""
     try:
-        set_ = str((p.config().get("links") or {}).get("web_base") or "").rstrip("/")
+        set_ = _set_base(p)
         if set_:
-            return f"{set_}/"
+            return set_
         from . import weblink
         return weblink.page(p, db)
     except Exception:
@@ -442,9 +450,9 @@ def show_base(p, db=None, passed: str | None = None) -> str | None:
     printed for a base that does not answer as this project, and a host never gives its own port
     to a viewer on another machine, where that port is a different app's."""
     from . import weblink
-    set_ = str((p.config().get("links") or {}).get("web_base") or "").rstrip("/")
+    set_ = _set_base(p)
     if set_:
-        return f"{set_}/"   # the user's own declared address for this project's web app
+        return set_   # the user's own declared address for this project's web app
     passed = weblink.local_base(passed or "")
     if passed:
         return passed   # the viewer's side checked it; its loopback is not this host's to check
@@ -487,10 +495,8 @@ def link_repair(p, text: str) -> tuple[str, list[str]]:
     has no link, one line each. A task page link needs `links.web_base`: without it a task id stays as
     written and is linked by the viewer's side (the listener, the web app) with the address it reaches
     the app at, so no link here ever carries a wrong address or the web token. Files with no URL stay text."""
-    set_ = str((p.config().get("links") or {}).get("web_base") or "").rstrip("/")
-    cfg = config(p, base=f"{set_}/" if set_ else None)
-    out = linkify(text, cfg)
-    return out, problems(out, cfg, files=False)
+    cfg = config(p, base=_set_base(p))
+    return linkify(text, cfg), problems(text, cfg, files=False)   # both read the raw text: a URL linkify wrote names no repo
 
 
 def link_checked(p, text: str, what: str) -> str:

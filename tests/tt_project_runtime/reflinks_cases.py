@@ -105,6 +105,8 @@ def test_reflinks_a_count_with_a_unit_is_no_pr(env):
     for text in texts:
         assert links.link_repair(p, text) == (text, [])
     assert links.link_repair(p, "PR 46 is green")[0] == f"[PR 46](https://github.com/{_RL_REPO}/pull/46) is green"
+    for text in ("PR 46 tests pass", "PR 46 runs green"):   # a count word that is no unit keeps the reference
+        assert links.link_repair(p, text)[0].startswith(f"[PR 46](https://github.com/{_RL_REPO}/pull/46) "), text
     p.set_config("links.repo", "")
     for text in texts:   # nor is one reported when no repo is known
         assert links.link_repair(p, text) == (text, [])
@@ -169,3 +171,21 @@ def test_reflinks_urgent_reply_exits_non_zero_on_a_bare_reference(env, monkeypat
     assert "PR 46" in capsys.readouterr().err and _rl_sent(p) == []
     cli.main(["urgent-reply", "c1", "example-org/example-repo PR 46 is merged"])
     assert "](https://github.com/example-org/example-repo/pull/46)" in _rl_sent(p)[-1]
+
+
+def test_reflinks_a_repo_name_ends_before_a_full_stop(env):
+    from ttp import links
+    p = _rl_project(env)
+    out, bad = links.link_repair(p, "Merged into other-org/other-repo. PR 46 is next.")
+    assert bad == [] and out == f"Merged into other-org/other-repo. [PR 46](https://github.com/{_RL_REPO}/pull/46) is next."
+
+
+def test_reflinks_problems_read_the_text_as_written(env):
+    from ttp import links
+    p = _rl_project(env, repo="")
+    p.set_config("links.repos", {"tools": "example-org/tools"})
+    out, bad = links.link_repair(p, "tools PR 5 and PR 46")   # the URL written for PR 5 names no repo for PR 46
+    assert out == "[tools PR 5](https://github.com/example-org/tools/pull/5) and PR 46", out
+    assert bad == ["PR 46: name its repo (owner/repo PR N)"], bad
+    text = "PR 46 (https://github.com/example-org/example-repo/pull/46) is green"   # linked already
+    assert links.link_repair(p, text) == (text, [])
