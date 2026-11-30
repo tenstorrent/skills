@@ -922,8 +922,7 @@ def _jobs(config, items) -> int:
     opt = config.option
     if (not hasattr(os, "fork") or opt.collectonly or getattr(opt, "usepdb", False) or opt.maxfail
             or getattr(opt, "capture", "fd") == "no" or getattr(opt, "stepwise", False)
-            or getattr(opt, "stepwise_skip", False) or getattr(opt, "numprocesses", None)
-            or os.environ.get("PYTEST_XDIST_WORKER")):
+            or getattr(opt, "stepwise_skip", False) or _under_xdist(config)):
         return 1
     if raw:
         return max(1, int(raw)) if raw.isdigit() else 1
