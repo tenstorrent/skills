@@ -791,3 +791,20 @@ def test_a_reboot_never_replays_a_job_whose_tasks_spec_changed_while_it_slept(en
     p.db.update_task(tid2, result=json.dumps({**prev, "spec_seen": spec_digest(p.db.task(tid2))}))
     _boot_daemon(p, boot="a-third-boot")
     assert not _woken(p, tid2) and len(_job_relaunches(p, tid2)) == 1
+
+
+def test_a_reboot_wake_records_when_it_woke_the_wait_as_its_ready_time(env, tmp_path):
+    """The wake clears the retry timer; the hand-off's reboot woke_at is its ready time, so the queue
+    time it measures starts at the wake, not at the earlier run's end."""
+    from ttp import unstarted
+    p = make(env)
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
+    rc, _ = _resumable_job_cut_by_reboot(p, tmp_path, tid)
+    script = rc.parent / "gate.sh"
+    script.write_text(f'#!/bin/sh\ntest -s "$1" && kill -0 {_dead_pid()}\n')
+    _wait_on(p, tid, f"{script} {rc}")
+    before = time.time()
+    _boot_daemon(p)
+    t = p.db.task(tid)
+    assert _woken(p, tid), dict(t)
+    assert unstarted.ready_since(p.db, t) >= before, (json.loads(t["result"]), unstarted.ready_since(p.db, t))

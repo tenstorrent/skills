@@ -1992,3 +1992,56 @@ def test_throughput_report_names_the_lost_runner_replacement_gap(env):
     p.db.x("DELETE FROM runs")
     assert "Lost runners" not in throughput.text({**throughput.review(p, p.config(), gates={}, now=now),
                                                   "changes": [], "kept": []})
+
+
+def test_throughput_a_first_wait_no_ready_check_saw_is_unknown_and_idle_slot_waits_open_no_task(env, monkeypatch):
+    """A first wait whose run's ready_wait has a daemon_gap cause (a dependency dropped since, or a stopped
+    daemon: no ready check saw it ready) counts as capacity unknown, never idle slots; and a worker_slots
+    lane whose waits over threshold were each idle or unknown is kept as information only, so the speed
+    complaint path opens no throughput task for it."""
+    from ttp import slowcomplaint, throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 4)
+    monkeypatch.setattr(throughput, "cpu_free", lambda: (True, ""))
+    held = _tp_task(p, "held then", now - 8 * 3600)
+    note = {"ready_wait": {"since": now - 8 * 3600, "causes": {"daemon_gap": 6 * 3600 - 60, "dispatch": 60}}}
+    p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
+           (held, "worker", now - 2 * 3600, now - 3600, "ok", json.dumps(note)))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (held,))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    w = _tp_lane(rep, "worker_slots")
+    assert (w["unknown"], w["idle"], w["at_limit"]) == (1, 0, 0), w
+    idle = _tp_task(p, "idle slots", now - 8 * 3600)
+    _tp_run(p, idle, now - 2 * 3600, now - 3600)
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (idle,))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    assert (_tp_lane(rep, "worker_slots")["unknown"], _tp_lane(rep, "worker_slots")["idle"]) == (1, 1), rep
+    _, kept = throughput.plan(p.db, p.config(), rep)
+    ws = next(k for k in kept if k["lane"] == "worker_slots")
+    assert ws.get("info"), ws
+    assert slowcomplaint._followups(p.db, {**rep, "kept": kept}, [1], now=now)["opened"] is None
+
+
+def test_throughput_the_hosts_downtime_inside_a_retry_wait_is_its_own_blocked_lane(env):
+    """A re-queue wait a reboot cut through: from the boot record's last heartbeat to the boot it is a
+    host_outage wait (blocked, never judged), and only the rest is the task's own retry condition."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    t = _tp_task(p, "soak", now - 23 * 3600)
+    _tp_run(p, t, now - 23 * 3600, now - 22 * 3600)
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
+           (now - 22 * 3600, f"task:{t}", "task_waiting", "low", f"#{t} soak: job running",
+            json.dumps({"wait": "external", "why": "hand-off", "for": "the soak"}), "handled", t))
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status) VALUES(?,?,?,?,?,?,?)",
+           (now - 18 * 3600, "host", "boot", "normal", "the host rebooted",
+            json.dumps({"boot": "b2", "last_heartbeat": now - 20 * 3600, "lost": []}), "record"))
+    note = {"ready_wait": {"since": now - 17 * 3600, "causes": {"dispatch": 60}}}
+    p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
+           (t, "worker", now - 17 * 3600 + 60, now - 16 * 3600, "ok", json.dumps(note)))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t,))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    out, rw = _tp_lane(rep, "host_outage"), _tp_lane(rep, "retry_wait")
+    assert (out["kind"], out["slow"], out["count"], out["p90_s"]) == ("blocked", False, 1, 7200), out
+    assert abs(rw["p90_s"] - 3 * 3600) <= 1, rw

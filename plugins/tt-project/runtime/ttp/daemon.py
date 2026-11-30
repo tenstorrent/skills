@@ -17141,7 +17141,7 @@ class Daemon:
                 # Its detached job may be what takes the host down: stop waking it.
                 self._block_after_reboot(t, prev, f"lost to a host reboot {n} times; it may be causing them")
                 continue
-            reboot = {"at": self.boot_at}
+            reboot = {"at": self.boot_at, "woke_at": time.time()}   # its ready time (unstarted.ready_since)
             if cycle:
                 reboot["planned"] = str(cycle.get("reason") or "no reason recorded")[:300]
             woke = {"woke": "the host rebooted", waketier.KEY: "reboot"}

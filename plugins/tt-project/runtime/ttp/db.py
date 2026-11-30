@@ -1290,23 +1290,27 @@ END""")
 
     def unmet_dependencies(self, tasks: list[dict]) -> dict[int, list]:
         """Task id -> the dependencies it still waits on. Only 'done' satisfies a dependency, with
-        two exceptions: a review's dependency on the task it reviews, while that task waits in
-        'review' (only the review can move it on, so waiting for 'done' would stall both; any other
+        two exceptions: a review's dependency on the task it reviews while that task waits for
+        something only the review or the outside world ends (review_may_start; any other
         prerequisite of the review still has to finish), and a harness task in 'review' whose commit
         the daemon found merged into the harness (HARNESS_MERGED_KEY): its work is live already."""
         # Only the tasks depended on are read: an idle daemon asks this several times a tick, mostly
         # for tasks that depend on nothing, and the done tasks of a long-lived project are thousands.
         want = sorted({d for t in tasks for d in dependency_ids(t) if d is not None})
         states = {r["id"]: r for r in self.q(
-            "SELECT id, status, kind, branch FROM tasks WHERE status IN ('done','review') "
+            "SELECT id, status, kind, branch, CASE WHEN status='queued' THEN result END AS result, "
+            "CASE WHEN status='queued' AND result LIKE '%waiting%' "
+            "THEN (SELECT MAX(started) FROM runs WHERE task=tasks.id) END AS ran "
+            "FROM tasks WHERE status IN ('done','review','queued') "
             "AND id IN (SELECT value FROM json_each(?))", (json.dumps(want),))} if want else {}
         merged = (self.kv(HARNESS_MERGED_KEY, {}) or {}) if any(
             r["status"] == "review" and r["kind"] == "harness" for r in states.values()) else {}
         out: dict[int, list] = {}
         for t in tasks:
             out[t["id"]] = [d for d in dependency_ids(t) if d not in states or (
-                states[d]["status"] != "done" and not (t.get("kind") == "review" and reviews_task(t, states[d]))
-                and not (states[d]["kind"] == "harness" and str(d) in merged))]
+                states[d]["status"] != "done" and not review_may_start(t, states[d])
+                and not (states[d]["status"] == "review" and states[d]["kind"] == "harness"
+                         and str(d) in merged))]
         return out
 
     def dead_dependencies(self) -> list[tuple[dict, Any, str]]:
@@ -1526,6 +1530,22 @@ def review_subject(review: dict) -> int | None:
             return int(lb[12:])
     m = REVIEW_TITLE.match(review.get("title") or "")
     return int(m.group(1)) if m else None
+
+
+def review_may_start(review: dict, task: dict) -> bool:
+    """True when `review` may start on `task` (a row read by DB.unmet_dependencies) before it is done:
+    the task waits in 'review', which only the review can move on, or it waits queued on a hand-off
+    that something outside its own work ends (unblock.classify_wait not 'self') with no run started
+    since the review was queued, so the head the review names still stands. A later run may move it."""
+    if review.get("kind") != "review" or not reviews_task(review, task):
+        return False
+    if task["status"] == "review":
+        return True
+    if task["status"] != "queued" or (task.get("ran") or 0) > (review.get("created") or 0):
+        return False
+    from .unblock import classify_wait
+    result = load_result(task.get("result"))
+    return result.get("status") == "waiting" and classify_wait(result)[0] != "self"
 
 
 def reviews_task(review: dict, task: dict) -> bool:

@@ -330,12 +330,15 @@ def backlog_words(prov: str, depth: int, free: int, live: str, rec: dict, limit:
 
 def ready_since(db, task: dict) -> float:
     """When a queued task became ready by its records: made, its last run ended, its start_after came, its
-    last dependency was done, or the push queue last moved its approved head (a review sent back to
-    the queue: its time in 'pushing' was no wait for a worker), whichever is latest."""
+    last dependency was done, the push queue last moved its approved head (a review sent back to
+    the queue: its time in 'pushing' was no wait for a worker), or the daemon woke its wait after a host
+    reboot (the hand-off's reboot "woke_at": the wake clears its retry timer), whichever is latest."""
     ended = db.one("SELECT MAX(ended) e FROM runs WHERE task=?", (task["id"],))
     pushed = db.one("SELECT MAX(updated) u FROM push_queue WHERE task=?", (task["id"],))
+    reboot = load_result(task.get("result")).get("reboot")
+    woke = reboot.get("woke_at") if isinstance(reboot, dict) else None
     at = max(float(task["created"] or 0), float((ended or {}).get("e") or 0), float(task["not_before"] or 0),
-             float((pushed or {}).get("u") or 0))
+             float((pushed or {}).get("u") or 0), float(woke) if isinstance(woke, (int, float)) else 0.0)
     deps = dependency_ids(task)
     if deps:
         row = db.one(f"SELECT MAX(updated) u FROM tasks WHERE id IN ({','.join('?' * len(deps))})", deps)

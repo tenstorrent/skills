@@ -528,3 +528,24 @@ def test_a_failed_reviews_finish_says_its_fix_was_deferred(env, monkeypatch):
     ev = _fail_review(env, p, rev["id"], followups=[{"title": "bug", "spec": "fix it"}])
     assert "Fix deferred: its branch was not read (git time budget)" in ev["text"]
     assert f"after {FIX_RETRY_MAX} cut reads" in ev["text"] and "No automatic fix" not in ev["text"]
+
+
+def test_a_sweep_queued_review_of_a_task_waiting_on_an_external_probe_is_ready_until_the_task_runs_again(env):
+    """The task stays queued through its wait, so the review's dependency on it held the review back
+    until the wait ended. A run started after the review was queued may move the head: the review waits."""
+    from ttp import daemon as dm
+    p = make(env)
+    tid, branch, head = _unreviewed(env, p, "waits on a board", status="queued", age=7200, result={
+        "status": "waiting", "summary": "x", "retry_when": "test -e /tmp/example-board-ready",
+        "wait_kind": "external"})
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [tid]
+    (rev,) = _daemon_reviews(p, tid)
+    assert rev["id"] in {t["id"] for t in p.db.ready_tasks()}
+    # The task's own checks wait is no reason to review it before it ends.
+    selfwait = _unreviewed(env, p, "waits on its checks", status="queued", age=7200, result={
+        "status": "waiting", "summary": "x", "retry_when": "ttp checks --result x", "wait_kind": "self"})[0]
+    held = p.db.add_task(f"Review #{selfwait}: waits on its checks", "s", kind="review", depends_on=[selfwait])
+    assert held not in {t["id"] for t in p.db.ready_tasks()}
+    p.db.x("INSERT INTO runs(task,role,provider,started,ended,status) VALUES(?,'worker','claude',?,NULL,'running')",
+           (tid, rev["created"] + 1))
+    assert rev["id"] not in {t["id"] for t in p.db.ready_tasks()}

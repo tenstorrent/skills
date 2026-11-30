@@ -85,10 +85,11 @@ to its first run, or to now for one still queued:
   ready check saw it ready (the next run's runs.note ready_wait "since", readywait.take; for a task still
   queued, its passed retry timer), and the rest a worker_slots wait judged like any other. With no ready
   record the two are not told apart: the whole wait stays retry_wait, counted as capacity unknown and never
-  against worker slots.
+  against worker slots. Its part while the host was down (a boot record's last heartbeat to its boot) is
+  host_outage instead.
 
 Each lane has a `kind` (wait_kind): blocked (dependency, deferral, landed_chain, provider_gate, hold,
-retry_wait: the task could not start), execution (own_job: its own detached job or checks ran) or eligible
+retry_wait, host_outage: the task could not start), execution (own_job: its own detached job or checks ran) or eligible
 (queue time while it could start). Only an eligible lane is ever slow or judged against capacity: blocked and
 execution time are reported with their label, never read as idle capacity.
 
@@ -151,7 +152,8 @@ FLOORS = {"review.sweep_after_s": 300, "delivery.push_batch_s": 60}
 # deferral or landed chain, a provider hold, a pause, its own retry condition), time it ran its own detached job
 # or checks (execution), or queue time while it could start (eligible). Only eligible time is judged against
 # capacity: a blocked or execution lane is reported with its label, never slow, never a sign of idle capacity.
-BLOCKED_LANES = frozenset({"dependency", "deferral", "landed_chain", "provider_gate", "hold", "retry_wait"})
+BLOCKED_LANES = frozenset({"dependency", "deferral", "landed_chain", "provider_gate", "hold", "retry_wait",
+                           "host_outage"})
 EXECUTION_LANES = frozenset({"own_job"})
 
 
@@ -160,14 +162,31 @@ def wait_kind(lane: str) -> str:
     return "blocked" if lane in BLOCKED_LANES else "execution" if lane in EXECUTION_LANES else "eligible"
 
 
-def _ready_since(run: dict | None) -> float | None:
-    """When the task of `run` became ready to start, as the daemon's ready check recorded it on the run
-    (its note's "ready_wait" "since", readywait.take), or None where no such record exists."""
+def _ready_wait(run: dict | None) -> dict:
+    """The run note's "ready_wait" (readywait.take: {"since", "causes"}), {} where no such record exists."""
     try:
         rw = (json.loads((run or {}).get("note") or "{}") or {}).get("ready_wait")
-        return float(rw["since"]) if isinstance(rw, dict) and rw.get("since") is not None else None
-    except (ValueError, TypeError, KeyError, AttributeError):
+    except (ValueError, TypeError, AttributeError):
+        return {}
+    return rw if isinstance(rw, dict) else {}
+
+
+def _ready_since(run: dict | None) -> float | None:
+    """When the task of `run` became ready to start, as the daemon's ready check recorded it on the run
+    (its note's "ready_wait" "since"), or None where no such record exists."""
+    try:
+        since = _ready_wait(run).get("since")
+        return float(since) if since is not None else None
+    except (ValueError, TypeError):
         return None
+
+
+def _unseen(run: dict | None) -> bool:
+    """Whether no ready check saw the task of `run` ready for part of its wait (a "daemon_gap" cause on
+    its ready_wait): a hold since lifted (a dependency dropped from depends_on) or a stopped daemon, which
+    the task's records now cannot tell from a slot wait."""
+    causes = _ready_wait(run).get("causes")
+    return isinstance(causes, dict) and bool(causes.get("daemon_gap"))
 
 
 def safe(key: str) -> bool:
@@ -447,6 +466,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     runs = db.q("SELECT task, started, ended, status, note FROM runs WHERE role!='coordinator' AND started IS NOT NULL "
                 "AND (ended IS NULL OR ended>?) ORDER BY started DESC LIMIT ?", (t0 - DAY, ROWS))
     spans = [(float(r["started"]), float(r["ended"] or now)) for r in runs]
+    outages = [(float(b["last_heartbeat"]), float(b["ts"])) for b in db.boots(t0 - DAY)
+               if isinstance(b.get("last_heartbeat"), (int, float)) and b["last_heartbeat"] < b["ts"]]
     starts = sorted(s for s, _ in spans)
     first: dict[int, float] = {}
     last_end: dict[int, list[float]] = {}
@@ -876,9 +897,12 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     add(lane("worker_slots", "budget.max_parallel_workers", workers), end - w0, prio, w0,
                         end, workers, queued, known)
             elif not by_rule(t, d, why, max([base, *[x for x in dones if x is not None]]), end, prio, queued):
+                # Its dependencies are read as they are now: one dropped since may have held it, which only a
+                # ready check that never saw it ready shows (_unseen); such a wait is unknown, never idle.
                 ready = max([base, *[x for x in dones if x is not None]])
+                run1 = next((r for r in by_task.get(t["id"], ()) if float(r["started"]) == start), None)
                 add(lane("worker_slots", "budget.max_parallel_workers", workers), max(0.0, end - ready), prio, ready,
-                    end, workers, queued, known)
+                    end, workers, queued, known and not _unseen(run1))
         # Re-queue waits: from each task_waiting event (a waiting hand-off) to the task's next run, and
         # the current one from the last run's end to now while the task still waits.
         trs = by_task.get(t["id"], [])
@@ -949,9 +973,15 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     cut = min(max(ready, w0), w1) if ready is not None else None
                     if cut is None:
                         rl["unknown"] += 1
-                    if (cut if cut is not None else w1) > w0:
-                        add(rl, (cut if cut is not None else w1) - w0, prio, w0, cut if cut is not None else w1, None,
-                            queued and cut is None)
+                    r1 = cut if cut is not None else w1
+                    # The host was down (its last heartbeat to its next boot): neither the retry condition
+                    # nor a slot held it then.
+                    down = [(max(a, w0), min(b, r1)) for a, b in outages if min(b, r1) > max(a, w0)]
+                    for a, b in down:
+                        lane("host_outage", None, None)["note"] = "the host was down: no limit"
+                        add(lanes["host_outage"], b - a, prio, a, b, None, False)
+                    if r1 > w0:
+                        add(rl, r1 - w0 - sum(b - a for a, b in down), prio, w0, r1, None, queued and cut is None)
                     if cut is not None and w1 > cut:
                         add(lane("worker_slots", "budget.max_parallel_workers", workers), w1 - cut, prio, cut, w1,
                             workers, queued, known)
@@ -1169,7 +1199,8 @@ def headroom(db: DB, cfg: dict, report: dict) -> tuple[bool, str]:
 def plan(db: DB, cfg: dict, report: dict) -> tuple[list[dict], list[dict]]:
     """(changes [{key, old, new, why}], kept [{lane, key, why, info?}]) for the slow lanes; `info` marks a
     kept lane reported as information only (no change is ever proposed from it: it opens no task), as is the
-    checks lane the tried-work ledger settled in the last day with no own wait since (_settled)."""
+    checks lane the tried-work ledger settled in the last day with no own wait since (_settled), and the
+    worker_slots lane when no wait over threshold met every slot (each one idle, unknown or before a raise)."""
     ok, why_not = headroom(db, cfg, report)
     try:
         paused = set(db.paused_resources())
@@ -1227,11 +1258,11 @@ def plan(db: DB, cfg: dict, report: dict) -> tuple[list[dict], list[dict]]:
                        + (f"; {raised}" if raised else "") if idle > ln.get("raised", 0)
                        else f"{raised}: the raise is in force, measure again once the window runs under it"
                        + (f"; {idle} wait(s) found slots idle" if idle else ""))
-                kept.append({"lane": name, "key": key, "why": why})
+                kept.append({"lane": name, "key": key, "info": True, "why": why})
             elif not ln["at_limit"]:
                 # No wait over threshold met every slot (none, or each one's cap or eligibility unknown):
-                # nothing shows the slot count held work back.
-                kept.append({"lane": name, "key": key, "why": "no wait over threshold met every slot"
+                # nothing shows the slot count held work back. Neither case is a setting's to fix: no task.
+                kept.append({"lane": name, "key": key, "info": True, "why": "no wait over threshold met every slot"
                              + (f" ({ln['unknown']} with the cap then in force or the task's eligibility not on "
                                 "record)" if ln.get("unknown") else "") + ": the slot count is not shown to be the cause"})
             elif not (cpu := cpu_free())[0]:
