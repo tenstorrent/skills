@@ -24,8 +24,10 @@ or rollback (rollout.outage_refusal):
 Runs already going keep running: pacing only moves new starts.
 Settings (`providers.chat.quota`, every key optional): on (default true; false: no counting, no pacing),
 size, window_s (3600), reserve (0.1), count_cached (true), pace_per_minute (23: the host's calls a minute to
-a model once a minute 429 named its cap, ~/.tt-project/quota/_requests.json, see pace; 0: unpaced). They are a project's and steer its bridge runs
-only; the off-bridge posts (`answer`, `note`) carry no project and always record, cached tokens at full weight.
+a model once a minute 429 named its cap, ~/.tt-project/quota/_requests.json, see pace; 0: unpaced),
+pace_adaptive (true: a minute 429 lowers that pace to the host's own count in the minute, see pace_full).
+They are a project's and steer its bridge runs only; the off-bridge posts (`answer`, `note`) carry no
+project and always record, cached tokens at full weight.
 
 The org's remaining and our own hourly cap: the quota is the org's (every employee's use shares it), not
 ours. Every successful answer on every route (the bridge, and the off-bridge posts through `answer` and
@@ -62,7 +64,10 @@ from pathlib import Path
 
 DIR = "quota"
 # pace_per_minute: the host's calls a minute to a model a minute 429 named (pace), a little under the cap; 0: unpaced
-DEFAULTS = {"on": True, "size": 0, "window_s": 3600, "reserve": 0.1, "count_cached": True, "pace_per_minute": 23}
+# pace_adaptive: a minute 429 lowers that pace to the host's own count in the minute (the cap is shared with
+# other senders), and it climbs back one call every PACE_RAISE_S; false: the fixed pace_per_minute
+DEFAULTS = {"on": True, "size": 0, "window_s": 3600, "reserve": 0.1, "count_cached": True, "pace_per_minute": 23,
+            "pace_adaptive": True}
 REASON = "paced"                    # the route entry's fallback while the quota is short (route.REASONS)
 SHORT_KINDS = ("question", "plan", "review")
 SLACK = 0.02                        # share of the window's budget used ahead of an even spread before pacing acts
@@ -388,12 +393,20 @@ def parse(detail: str, headers=None) -> dict:
 
 PACE_KEY = "_requests"   # per-model request counts per minute, shared by every run on this host
 PACE_LIMIT, PACE_AHEAD, PACE_KEEP_S = 25, 2, 86400   # a booked wait is at most PACE_AHEAD minutes: the agent client times a call out at 600 s
+PACE_RAISE_S = 60   # a lowered pace climbs one call this often (replayed on run records: 300 s costs more wait than it saves)
 PACE_JITTER_S = 2.0   # a call booked in a later minute goes out up to this long past its start, not all at once
 
 
-def pace_full(model: str, got: dict, now: float | None = None) -> None:
+def _adapted(adapt: dict, now: float) -> int:
+    """A lowered pace (`to` at `at`) as it has climbed back by `now`: one call per PACE_RAISE_S."""
+    return int(adapt["to"]) + int((now - float(adapt["at"])) // PACE_RAISE_S)
+
+
+def pace_full(model: str, got: dict, now: float | None = None, adaptive: bool = True) -> None:
     """A per-minute quota 429 for `model`: its limit (else PACE_LIMIT) paces its calls from now on
-    (pace), and this minute counts as full. Any error is ignored."""
+    (pace), and this minute counts as full. `adaptive`: the first 429 of a minute in which this host
+    counted calls also lowers the pace to the calls it sent before the refused one (at least 1, never
+    above the pace as it stands). Any error is ignored."""
     try:
         now = time.time() if now is None else now
         with _locked(PACE_KEY) as path:
@@ -401,16 +414,19 @@ def pace_full(model: str, got: dict, now: float | None = None) -> None:
             limit = int(got.get("limit") or PACE_LIMIT)
             mins = dict((st.get(str(model)) or {}).get("min") or {})
             k = str(int(now - now % 60))
+            adapt = (st.get(str(model)) or {}).get("adapt")
+            if adaptive and 0 < int(mins.get(k, 0)) < limit:
+                adapt = {"to": max(min(int(mins[k]) - 1, _adapted(adapt, now) if adapt else limit), 1), "at": now}
             mins[k] = max(int(mins.get(k, 0)), limit)
-            st[str(model)] = {"limit": limit, "at": now, "min": mins}
+            st[str(model)] = {"limit": limit, "at": now, "min": mins, **({"adapt": adapt} if adapt else {})}
             _write(path, st)
     except Exception:
         pass
 
 
-def pace(model, now: float | None = None, target=None) -> float:
-    """Seconds a call to `model` waits so the host's calls a minute stay within `target` (pace_per_minute)
-    and its limit,
+def pace(model, now: float | None = None, target=None, adaptive: bool = True) -> float:
+    """Seconds a call to `model` waits so the host's calls a minute stay within `target` (pace_per_minute),
+    its limit and, when `adaptive`, the pace a minute 429 lowered it to (pace_full),
     counting the call in the first minute with room, at most PACE_AHEAD minutes out (past that: 0, uncounted);
     a later minute's wait ends up to PACE_JITTER_S past its start.
     Only a model a minute 429 named in the last PACE_KEEP_S is paced; any error is 0 (never blocks a call)."""
@@ -425,6 +441,8 @@ def pace(model, now: float | None = None, target=None) -> float:
             if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
                 return 0.0
             cap, start = min(int(m["limit"]), per), now - now % 60
+            if adaptive and m.get("adapt"):
+                cap = min(cap, _adapted(m["adapt"], now))
             mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
             for i in range(PACE_AHEAD + 1):
                 k = str(int(start + 60 * i))

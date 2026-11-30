@@ -236,7 +236,7 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
             **({"effort": effort, "standins": alts, "served": [str(d) for d in served]} if alts and served else {}),
             **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy,
             **({k: False for k in ("emission_guard", "loop_guard") if entry.get(k) is False}),
-            **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute")}} if (q := glmquota.conf(cfg)) else {}),
+            **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute", "pace_adaptive")}} if (q := glmquota.conf(cfg)) else {}),
             **({"junk_patterns": dict(entry["junk_patterns"])}
                if isinstance(entry.get("junk_patterns"), dict) and not _junk_problems(entry["junk_patterns"]) else {})}
 
@@ -1124,7 +1124,7 @@ class Bridge:
         self.quota_until = None   # the first quota 429's window end (quota_until): the runner stops on it
         self.quota_waited = 0.0   # seconds this run waited out short quota windows (short_quota_wait)
         self.quota_hit: dict = {}   # that 429's numbers only (glmquota.parse: limit, used, reset, window_s): stats()["quota"]
-        # The endpoint's shared quota count (glmquota.py: {key, window_s, count_cached, pace_per_minute}); none: not counted.
+        # The endpoint's shared quota count (glmquota.py: {key, window_s, count_cached, pace_per_minute, pace_adaptive}); none: not counted.
         self.quota = quota if isinstance(quota, dict) and quota.get("key") else None
         # After this many model_missing answers, later calls get the 404 here, never upstream (0: no cap; a
         # bench row sets it so a withdrawn model's agents stop calling the endpoint: tbcycle.MISSING_MAX).
@@ -1337,7 +1337,8 @@ class Bridge:
         """_open, timed as one call of `h` (its first byte is marked when the stream's first line is read),
         holding one of the host's in-flight slots (inflight.py) until the call ends (_end_call)."""
         self._end_call(h, 0, "other")   # an earlier attempt of the same request that failed
-        pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute", 0))
+        pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute", 0),
+                             adaptive=(self.quota or {}).get("pace_adaptive", True))
         if pace:   # the model's per-minute request cap: wait for room, holding no in-flight slot
             if held is not None:
                 held[0] += pace
@@ -1425,7 +1426,7 @@ class Bridge:
                 return None
             self.quota_waited += wait
         if self.quota and got.get("window_s") == 60:   # an hourly body near its reset: no minute cap; quota off: no pacing
-            glmquota.pace_full(model, got)
+            glmquota.pace_full(model, got, adaptive=self.quota.get("pace_adaptive", True))
         return wait
 
     def _send(self, h: _Handler, make) -> tuple | None:

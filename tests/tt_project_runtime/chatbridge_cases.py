@@ -363,7 +363,7 @@ def test_chatbridge_settings_and_config(env, monkeypatch):
     assert chatbridge.settings(cfg, "light", "small-model") == {
         "endpoint": "cloud", "base_url": "https://api.example.com/v1", "model": "small-model", "max_tokens": 4096,
         "quota": {"key": "cloud", "window_s": 3600, "count_cached": True,
-                  "pace_per_minute": 23}}   # the endpoint's shared count (glmquota.py)
+                  "pace_per_minute": 23, "pace_adaptive": True}}   # the endpoint's shared count (glmquota.py)
     assert chatbridge.settings(cfg, "standard", "m")["max_tokens"] == 8192
     assert chatbridge.config_problems(cfg) == [] and chatbridge.config_problems({}) == []
     bad = chatbridge.config_problems({"providers": {"chat": {"endpoint": "a b", "base_url": "ftp://x",
@@ -4974,6 +4974,88 @@ def test_one_calls_pace_and_quota_waits_together_stay_under_the_agent_clients_ti
         _post(b, _HI)
     # The call's waits (each pace and quota wait slept) stop before another pace could pass the call hold.
     assert slept and sum(slept) + maxpace <= CALL_HOLD_MAX_S < UPSTREAM_TIMEOUT_S, slept
+
+
+def _book(glmquota, model, n, now, target=23):
+    for _ in range(n):
+        glmquota.pace(model, now, target=target)
+
+
+def test_a_minute_429_lowers_the_pace_to_this_hosts_count_and_it_climbs_back_slowly(monkeypatch, tmp_path):
+    from ttp import glmquota, project
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    m, t0 = "example/model", 1_800_000_030.0
+    got = {"limit": 25, "window_s": 60}
+    adapt = lambda: glmquota._read(glmquota._file(glmquota.PACE_KEY)).get(m, {}).get("adapt")
+    glmquota.pace_full(m, got, t0 - 120)
+    assert adapt() is None   # no call counted in that minute: nothing to lower to
+    _book(glmquota, m, 9, t0)
+    glmquota.pace_full(m, got, t0)   # the 429 came after 9 of this host's calls: the others sent 16
+    assert adapt() == {"to": 8, "at": t0}
+    # A second 429 in the already-full minute does not lower it again.
+    glmquota.pace_full(m, got, t0 + 1)
+    assert adapt() == {"to": 8, "at": t0}
+    # The next calls a minute on fit the pace as it has climbed (9): 9 start at once, the rest wait for a minute with room.
+    t1 = t0 + glmquota.PACE_RAISE_S
+    assert sum(glmquota.pace(m, t1, target=23) == 0 for _ in range(12)) == 9
+    # It climbs one call every PACE_RAISE_S; the settings' target and the limit stay its ceiling.
+    t2 = t0 + 3 * glmquota.PACE_RAISE_S + 1
+    assert glmquota._adapted(adapt(), t2) == 11
+    assert glmquota._adapted(adapt(), t0 + glmquota.PACE_RAISE_S - 1) == 8
+    assert sum(glmquota.pace(m, t2, target=23) == 0 for _ in range(30)) == 11
+    assert sum(glmquota.pace(m, t2 + 600, target=10) == 0 for _ in range(30)) == 10
+
+
+def test_a_second_lowering_never_passes_the_pace_as_it_stands_nor_drops_below_one(monkeypatch, tmp_path):
+    from ttp import glmquota, project
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    m, t0 = "example/model", 1_800_000_030.0
+    got = {"limit": 25, "window_s": 60}
+    adapt = lambda: glmquota._read(glmquota._file(glmquota.PACE_KEY)).get(m, {}).get("adapt")
+    glmquota.pace_full(m, got, t0 - 120)
+    _book(glmquota, m, 6, t0)
+    glmquota.pace_full(m, got, t0)
+    assert adapt()["to"] == 5
+    # Two minutes on: 12 calls counted (booked with the lowering off), but the pace stands at 5, so it is not raised to 11.
+    t1 = t0 + 2 * 60
+    for _ in range(12):
+        glmquota.pace(m, t1, adaptive=False)
+    glmquota.pace_full(m, got, t1)
+    assert adapt() == {"to": glmquota._adapted({"to": 5, "at": t0}, t1), "at": t1} and adapt()["to"] < 11
+    # One call counted: the lowered pace stays at 1.
+    t2 = t0 + 3600
+    glmquota.pace_full(m, got, t2 - 120)
+    st = glmquota._read(glmquota._file(glmquota.PACE_KEY))
+    st[m].pop("adapt", None)
+    glmquota._write(glmquota._file(glmquota.PACE_KEY), st)
+    _book(glmquota, m, 1, t2)
+    glmquota.pace_full(m, got, t2)
+    assert adapt()["to"] == 1
+
+
+def test_pace_adaptive_off_keeps_the_fixed_pace_and_the_bridge_passes_the_setting(monkeypatch, tmp_path, mock_chat):
+    from ttp import glmquota, project
+    from ttp.chatbridge import Bridge
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    m, t0 = "example/model", 1_800_000_030.0
+    got = {"limit": 25, "window_s": 60}
+    glmquota.pace_full(m, got, t0 - 120)
+    _book(glmquota, m, 9, t0)
+    glmquota.pace_full(m, got, t0, adaptive=False)
+    assert "adapt" not in glmquota._read(glmquota._file(glmquota.PACE_KEY))[m]
+    assert sum(glmquota.pace(m, t0 + 60, target=23, adaptive=False) == 0 for _ in range(30)) == 23
+    assert glmquota.conf({"providers": {"chat": {"endpoint": "cloud"}}})["pace_adaptive"] is True
+    # Through the bridge: the call that is refused by the minute cap lowers the pace, or not as the setting says.
+    for adaptive in (True, False):
+        glmquota._write(glmquota._file(glmquota.PACE_KEY), {})
+        glmquota.pace_full("example/bridge", got, time.time() - 120)
+        up = mock_chat((429, _minute_body(time.time() + 30)), _OK)
+        q = {"key": "cloud", "window_s": 3600, "pace_per_minute": 23, "pace_adaptive": adaptive}
+        with Bridge(up.url, _CB_KEY, "example/bridge", quota=q) as b:
+            b._sleep = lambda s: None
+            _post(b, _HI)
+        st = glmquota._read(glmquota._file(glmquota.PACE_KEY))["example/bridge"]
+        assert ("adapt" in st) == adaptive, (adaptive, st)
 
 
 def test_a_zero_pace_target_never_takes_the_lock_and_quota_off_never_marks_a_minute_full(

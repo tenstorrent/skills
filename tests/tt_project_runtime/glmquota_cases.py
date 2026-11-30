@@ -99,7 +99,7 @@ def test_glm_quota_bridge_counts_each_answer_and_syncs_a_quota_429(mock_chat, mo
     from ttp import chatbridge, glmquota
     _gq_home(monkeypatch, tmp_path)
     assert chatbridge.settings(_GQ_CFG, "light", "m")["quota"] == {"key": "cloud", "window_s": 3600, "count_cached": True,
-                                                                  "pace_per_minute": 23}
+                                                                  "pace_per_minute": 23, "pace_adaptive": True}
     up = mock_chat((200, {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}],
                           "usage": {"prompt_tokens": 1000, "completion_tokens": 50,
                                     "prompt_tokens_details": {"cached_tokens": 900}}}),
