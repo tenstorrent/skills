@@ -125,21 +125,20 @@ def end_unheld(db, cfg: dict, project: str, now: float, ready: set) -> None:
     window passed and another gate kept the task since), or its waits reached that bound in total, so
     the task falls back at once."""
     all_w = waits(db, now)
+    if not all_w:
+        return
     tot = totals(db, now)
-    ended = False
     for tid, w in list(all_w.items()):
         t = db.task(int(tid)) if tid.isdigit() else None
         held = bool(t) and t.get("status") == "queued" and t["id"] in ready
         bound = float(tot.get(tid, {}).get("s") or 0) + _waited(w, now) >= max_s(cfg)
         if held and not bound and now - float(w["since"]) < max_s(cfg):
-            continue   # the wait is the task's own hold, within the bound in total and in age
+            continue   # its task is ready, within the bound in total and in age: gate ends or renews the wait
         all_w.pop(tid)
-        ended = True
+        db.set_kv(KV, all_w)   # before its record, as in gate: a record that fails is not counted again
         own = held and bound
         _record(db, project, t or {"id": int(tid)}, None, w, now, (w.get("reason") or "quota") if own
                 else "other hold", outcome_v="sonnet" if own else "held")
-    if ended:
-        db.set_kv(KV, all_w)
 
 
 def outcome(routed: dict) -> str:
@@ -156,7 +155,8 @@ def _waited(w: dict, now: float) -> float:
 
 def _record(db, project: str, task: dict, routed: dict | None, w: dict, now: float, end: str,
             outcome_v: str | None = None) -> None:
-    """`outcome_v` overrides the outcome: a wait `end_unheld` ends does not end on a model."""
+    """`outcome_v` overrides the outcome: a wait `end_unheld` ends has no start routed, so it is "held"
+    (another gate holds its task) or "sonnet" (its waits reached the bound)."""
     from . import blockledger
     waited = round(_waited(w, now), 1)
     tot = totals(db, now)

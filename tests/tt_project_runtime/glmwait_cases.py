@@ -317,6 +317,27 @@ def test_a_wait_older_than_the_bound_ends_with_only_its_window_while_a_slot_hold
     assert glmwait.totals(p.db, now)[k]["s"] == 300, "35 minutes without a slot are not GLM wait"
 
 
+def test_a_wait_end_whose_record_fails_is_not_counted_again_at_the_next_pass(env, monkeypatch):
+    # cells: stale-entry-ended
+    from ttp import blockledger, glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    cfg, now = d.cfg, 1_000_000.0
+    t = p.db.task(p.db.add_task("sum the logs"))
+    assert glmwait.gate(p.db, cfg, p.name, t, _gw_routed("quota", now + 5 * 60), now, False, True)
+    now += 10 * 60   # another gate holds it: it is not ready
+
+    def full(*a, **k):
+        raise OSError("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(blockledger, "append", full)
+        with pytest.raises(OSError):
+            glmwait.end_unheld(p.db, cfg, p.name, now, set())
+    glmwait.end_unheld(p.db, cfg, p.name, now + 60, set())   # the next pass
+    assert glmwait.waits(p.db, now) == {}
+    assert glmwait.totals(p.db, now)[str(t["id"])]["s"] == 300, "a wait whose record failed is not counted twice"
+    assert len(_gw_record(p)) == 1
+
+
 def test_a_start_past_a_wait_window_counts_only_the_window_when_it_ends_or_waits_again(env, monkeypatch):
     # cells: other-hold-not-counted
     from ttp import glmwait
