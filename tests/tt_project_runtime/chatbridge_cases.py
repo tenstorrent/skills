@@ -450,6 +450,7 @@ def test_runner_runs_a_chat_agent_through_its_bridge_and_stops_it_at_the_end(env
                    timeout=_load_scaled(120))
     info = json.loads((run_dir / "exit.json").read_text())
     assert info["rc"] == 0, (run_dir / "runner.log").read_text() if (run_dir / "runner.log").exists() else info
+    assert info["bridge"]["spill"]["arm"] in ("spill", "control")   # the runner turns the spill on for a chat-bridge run
     got = json.loads(seen.read_text())
     assert got["reply"]["content"] == [{"type": "text", "text": "pong"}]
     assert got["url"].startswith("http://127.0.0.1:") and _port_closed(got["url"])
