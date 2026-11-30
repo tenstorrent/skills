@@ -188,13 +188,18 @@ def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_
     monkeypatch.setattr(d._slack, "_pages", lambda *a, **k: [{"ts": "7.0", "bot_id": "B1", "text": sent}])
     d.deliver_outbound()
     assert len(fake.delivered) == 1 and p.db.one("SELECT ext_id FROM messages WHERE id=?", (mid,))["ext_id"] == "7.0"
+    # a private address: the id goes as its plain label too
+    p.set_config("links.web_base", "http://10.0.0.5:8123")
+    p.db.post("out", f"task #{task} is next", kind="alert", severity="high")
+    d.deliver_outbound()
+    assert f"task #{task} is next" in fake.delivered[1] and "10.0.0.5" not in fake.delivered[1], fake.delivered[1]
     # a public address the user declared: the id links there, and the web token never goes out
     base = "https://example.com/app/"
     p.set_config("links.web_base", base.rstrip("/"))
     p.db.post("out", f"[the plan](https://example.com/plan#token=abc123) and task #{task}", kind="alert",
               severity="high")
     d.deliver_outbound()
-    sent = fake.delivered[1]
+    sent = fake.delivered[2]
     assert "<https://example.com/plan|the plan>" in sent and "](" not in sent, sent
     assert f"<{base}#task={task}|task #{task}>" in sent and "token" not in sent.lower(), sent
 

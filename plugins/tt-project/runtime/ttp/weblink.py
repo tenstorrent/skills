@@ -11,6 +11,7 @@ broken instead, and the command exits UNVERIFIED.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from . import sshcmd
 
@@ -103,6 +105,18 @@ def checked_base(base: str | None, name: str) -> str | None:
         return None
     _ANSWERED[base] = name
     return base
+
+
+def public_url(url: str) -> bool:
+    """Whether a reader on another machine can open `url`: its host is a name other than localhost, or an
+    address outside the loopback, private and link-local ranges. Decided from the text alone, with no probe,
+    so a message gets the same answer after a restart: a Slack post links only such pages (slacklink)."""
+    from .netwait import loopback
+    host = urlsplit(url).hostname or ""
+    try:
+        return not ipaddress.ip_address(host).is_private   # loopback and link-local ranges count as private
+    except ValueError:
+        return bool(host) and not loopback(host)
 
 
 def tunnel_base(name: str) -> str | None:

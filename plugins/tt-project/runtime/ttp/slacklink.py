@@ -4,17 +4,18 @@
 
 The stored text is what the chat, the web app and `ttp status` show (markdown), linked when it was
 posted (DB.post) with the user-set `links.web_base`. Slack does not read markdown links, so
-`deliver_outbound` sends this instead. It only rewrites links, so one stored text always gives one
-Slack text (find_post still matches it after a restart): a link to a loopback address, which a Slack
-reader cannot open, goes as its plain label, so with no reachable `links.web_base` a task, run or
-message id stays plain there. The web token never enters a link.
+`deliver_outbound` sends this instead. A Slack post reaches people with no forward to the web app,
+so a link to a loopback or private address (weblink.public_url) goes as its plain label: by design, a
+task, run or message id links in Slack only when `links.web_base` is a public address, and PR, issue,
+ticket and commit links stay links. Only the stored text decides, with no probe, so one stored text
+always gives one Slack text (find_post still matches it after a restart). The web token never enters
+a link.
 """
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
 
-from . import netwait
+from . import weblink
 
 _MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
 
@@ -30,8 +31,9 @@ def labels(text: str) -> str:
 
 
 def mrkdwn(text: str) -> str:
-    """`text` for a Slack post: each markdown link becomes `<url|label>`, one to a loopback address its label."""
+    """`text` for a Slack post: each markdown link becomes `<url|label>`, one to a page other machines cannot
+    open its label."""
     def one(m: re.Match) -> str:
         label, url = _label(m.group(1)), m.group(2).split("#token=")[0]
-        return label if netwait.loopback(urlsplit(url).hostname or "") else f"<{url}|{label}>"
+        return f"<{url}|{label}>" if weblink.public_url(url) else label
     return _MD_LINK.sub(one, text)

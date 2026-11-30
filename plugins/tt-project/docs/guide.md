@@ -4265,8 +4265,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   so a browser on any machine opens the same project. The check asks the web app's token-free
   `/api/name`, which answers with the project's name (and nothing else) to whoever can already
   reach the web app's port. A Slack post carries Slack's own `<url|label>` links, rewritten from the
-  stored message without a probe: a link to a loopback address goes as its plain label, so a task,
-  run or message id links in Slack only with a `web_base` a Slack reader can open. `ttp links` reports references today's messages left
+  stored message without a probe: a link to a loopback or private address goes as its plain label,
+  so a task, run or message id links in Slack only when `web_base` is a public address. `ttp links` reports references today's messages left
   unlinked. Set account-wide (`ttp config --account links.jira_base ...`) so every project on a
   host links the same tickets.
 - `delivery.ai_tag` (default `[Authored by AI]`, matched in any case; `""` turns it off) is the
