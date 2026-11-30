@@ -948,6 +948,7 @@ def test_the_disk_context_stays_under_its_cap_and_keeps_the_open_orders_and_newe
     assert "the full text: " in tail
     full = pathlib.Path(tail.split("the full text: ", 1)[1].rstrip(")")).read_text()
     assert "chat order 0 " in full and "decided: note line 39 " in full and "keep the flange gauge" in full
+    assert coordsession.latest_note(p, skip=sid) == ("", "")   # never read back as a session note
 
 
 def test_forked_runs_send_the_coordinator_prefix_and_keep_their_own_text_after_it(env, monkeypatch, tmp_path):

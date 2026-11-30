@@ -84,7 +84,8 @@ FORK_HEAD = "# FORKED FROM THE COORDINATOR'S SESSION"
 RESUME_HEAD = "# RESUMED FROM AN EARLIER RUN'S SESSION"
 DISK_HEAD = "# COORDINATOR CONTEXT (from disk)"
 DISK_CHARS = 4000   # a disk_block's size; over it the oldest chat goes first and DISK_FULL keeps the whole
-DISK_FULL = "worker-context.md"
+DISK_FULL = ("worker-context", "latest.md")   # under state/, apart from the session notes
+EARLIER_HEAD = "## Earlier chat exchanges, verbatim (newest first)"
 HOP_CAP_KIND = "review_hop_cap"
 HOP_MAX = 2   # review.hop_max unset or unreadable
 
@@ -136,11 +137,11 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
     earlier = list(reversed(exchanges[:-1]))
     whole = fixed + ["\n".join(x) for x in (latest, note_lines) if x]
     if earlier:
-        whole.append("\n".join(["## Earlier chat exchanges, verbatim (newest first)", *(x for ex in earlier for x in ex)]))
+        whole.append("\n".join([EARLIER_HEAD, *(x for ex in earlier for x in ex)]))
     full = "\n\n".join(whole)
     if len(full) <= DISK_CHARS:
         return full
-    path = p.state / coordsession.NOTE_DIR / DISK_FULL
+    path = p.state.joinpath(*DISK_FULL)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}")
     tmp.write_text(full + "\n")
@@ -161,7 +162,7 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
         if len(got) > 1:
             out.append("\n".join(got))
             room -= 1
-    got = ["## Earlier chat exchanges, verbatim (newest first)"]
+    got = [EARLIER_HEAD]
     room -= len(got[0]) + 2
     for ex in earlier:   # whole exchanges, newest first: the oldest are the ones left out
         size = sum(len(x) + 1 for x in ex)

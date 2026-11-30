@@ -88,7 +88,7 @@
 <!-- /ttp:if push_queue -->
 <!-- ttp:if !push_queue -->
 - Its hand-off, resume and exit codes are those of `ttp push --detach` in the next section, but
-  exit 4 always hands off `failed`: never bump past the branch's version here.
+  rerun `ttp push --own --detach`, and exit 4 always hands off `failed`: never bump the version here.
 <!-- /ttp:if !push_queue -->
 
 ## Pushing a reviewed change (only when the spec asks for it, without the push queue)
