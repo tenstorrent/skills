@@ -21,6 +21,12 @@ def _label(text: str) -> str:
     return re.sub(r"[<>|]", " ", text).strip() or "link"
 
 
+def labels(text: str) -> str:
+    """`text` with each markdown link cut to its label: what a reader of the Slack post sees, so a check
+    that reads a post back (prguard) compares words, not link syntax."""
+    return _MD_LINK.sub(lambda m: _label(m.group(1)), text)
+
+
 def mrkdwn(p, text: str) -> str:
     """`text` for a Slack post: references still bare are linked, markdown links become `<url|label>`."""
     set_ = links._set_base(p)

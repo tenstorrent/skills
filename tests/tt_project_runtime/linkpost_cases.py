@@ -157,3 +157,16 @@ def test_linkpost_a_slack_outbound_post_goes_out_as_slack_links_without_the_web_
     p.db.post("out", f"task #{task} again, [the plan](https://example.com/plan)", kind="alert", severity="high")
     d.deliver_outbound()
     assert len(fake.delivered) == 2 and "app" not in fake.delivered[1] and "<https://example.com/plan|the plan>" in fake.delivered[1]
+
+
+def test_linkpost_an_ask_sent_to_slack_with_links_still_backs_a_pr_approval():
+    from ttp import prguard
+
+    class Stub:
+        def message(self, ts):
+            return {"ts": ts, "bot_id": "B1", "text": "[demo] Mark acme/widgets#7 ready? See <https://example.com/x|the PR>"}
+
+        def bot_id(self):
+            return "B1"
+    ask = {"id": 5, "ext_id": "1.0", "text": "Mark acme/widgets#7 ready? See [the PR](https://example.com/x)"}
+    assert prguard._check_ask(ask, "acme/widgets#7", "demo", Stub()) == "1.0"
