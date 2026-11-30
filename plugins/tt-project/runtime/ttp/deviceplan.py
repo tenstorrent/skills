@@ -915,8 +915,12 @@ def _ttp_bad(w: list[str]) -> str:
 def _needs(st: dict, segs) -> list[list[str]]:
     """The segments of a check or submit step that need a source: those whose program is no plain tool, no
     harness command (`ttp`, whose use `_ttp_bad` checks) and no read-only git call; none for a step that is
-    neither a check nor a submit."""
-    if not (st.get("check") or any(SUBMIT & set(w) for w in segs) or risky(st["command"])):
+    neither a check nor a submit, and none for an `edit <file> ...` step (the plan's note for an edit of a
+    worktree file, its prose no shell command) that is no submit and holds no risky word."""
+    submit = any(SUBMIT & set(w) for w in segs)
+    if st["command"].split()[:1] == ["edit"] and not submit and not risky(st["command"]):
+        return []
+    if not (st.get("check") or submit or risky(st["command"])):
         return []
     return [w for w in segs if os.path.basename(w[0]) not in PLAIN and w[0] != "ttp" and not _git_read(w)
             and not re.search(r"[$=#]", w[0])]

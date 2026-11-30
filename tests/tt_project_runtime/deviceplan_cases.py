@@ -840,6 +840,29 @@ def test_the_source_window_counts_done_device_runs_not_every_run_folder(tmp_path
                                   "check": True}], deviceplan.copy_sources(cur, {}), "", None), "the check is not open"
 
 
+_PROSE_EDIT = ("edit bin/tool.py in place (no git command): add a helper that finds an unexpired outage(now) record; "
+               "append 'recorded outage until <time> (<owner>)' when it matches; keep only open tasks naming the host")
+
+
+def _edit_plan(command):
+    return [{"n": 1, "command": command, "check": True, "source": "bin/tool.py (a named script)"}]
+
+
+def test_a_prose_edit_step_of_a_worktree_file_needs_no_source():
+    """Replay of a handed-back run's step: an `edit <file> ...` step marked check was refused for matching no
+    listed command, though it is no shell command."""
+    from ttp import deviceplan
+    assert not deviceplan.unsourced(_edit_plan(_PROSE_EDIT), [{"cmd": "ls /srv/state"}], "")
+
+
+def test_a_real_reset_step_still_needs_a_source_beside_or_without_an_edit():
+    from ttp import deviceplan
+    srcs = [{"cmd": "ls /srv/state"}]
+    for cmd in ("tt-smi -glx_reset", "edit bin/tool.py; tt-smi -glx_reset", _PROSE_EDIT + "; tt-smi -glx_reset"):
+        assert deviceplan.risky(cmd)
+        assert "matches no listed command" in deviceplan.unsourced(_edit_plan(cmd), srcs, ""), cmd
+
+
 # Today's pilot and device-run plans, replayed with a placeholder box, repo and paths (the plans of the read-only
 # device runs of a project that runs the device route).
 _REPLAY_READ_ONLY_GIT = [
