@@ -1334,7 +1334,7 @@ class Bridge:
         """_open, timed as one call of `h` (its first byte is marked when the stream's first line is read),
         holding one of the host's in-flight slots (inflight.py) until the call ends (_end_call)."""
         self._end_call(h, 0, "other")   # an earlier attempt of the same request that failed
-        pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute"))
+        pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute", 0))
         if pace:   # the model's per-minute request cap: wait for room, holding no in-flight slot
             self.calls.sleep_wait(pace)
             self._sleep(pace)

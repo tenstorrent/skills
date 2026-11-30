@@ -23,7 +23,8 @@ or rollback (rollout.outage_refusal):
 - once the whole quota is spent, every run, until the reset.
 Runs already going keep running: pacing only moves new starts.
 Settings (`providers.chat.quota`, every key optional): on (default true; false: no counting, no pacing),
-size, window_s (3600), reserve (0.1), count_cached (true). They are a project's and steer its bridge runs
+size, window_s (3600), reserve (0.1), count_cached (true), pace_per_minute (23: the host's calls a minute to
+a model once a minute 429 named its cap, ~/.tt-project/quota/_requests.json, see pace; 0: unpaced). They are a project's and steer its bridge runs
 only; the off-bridge posts (`answer`, `note`) carry no project and always record, cached tokens at full weight.
 
 The org's remaining and our own hourly cap: the quota is the org's (every employee's use shares it), not

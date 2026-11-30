@@ -4964,10 +4964,21 @@ def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open
     assert Counter((later + glmquota.pace("example/model", later, target=10)) // 60 for _ in range(12))[later // 60] == 10
     assert sum(glmquota.pace("example/model", later + 120, target=40) == 0 for _ in range(30)) == 25
     assert glmquota.pace("example/model", later + 240, target=0) == 0
+    # Through the bridge: a model whose minute is full holds the next call until the next minute, with the
+    # quota's pace_per_minute (its setting, glmquota.conf); quota off (no quota) paces nothing.
+    q = {"key": "cloud", "window_s": 3600, "pace_per_minute": 23}
+    glmquota.pace_full("example/full", {"limit": 25, "window_s": 60})
+    for quota, paced in ((q, True), (None, False)):
+        with Bridge("http://127.0.0.1:9", _CB_KEY, "example/full", quota=quota) as b:
+            slept = []
+            b._sleep = slept.append
+            b._open = lambda req: (_ for _ in ()).throw(urllib.error.URLError("refused"))
+            _post(b, _HI)
+        assert (bool(slept) and 0 < slept[0] <= 62) == paced, (quota, slept)
     # A counting error never holds a call: pace answers 0 and the bridge sends it.
     monkeypatch.setattr(glmquota, "_locked", lambda key: (_ for _ in ()).throw(OSError("disk full")))
     assert glmquota.pace("example/model", now) == 0
-    with Bridge("http://127.0.0.1:9", _CB_KEY, "example/model") as b:
+    with Bridge("http://127.0.0.1:9", _CB_KEY, "example/model", quota=q) as b:
         b._sleep = lambda s: pytest.fail(f"paced {s} s on a counting error")
         b._open = lambda req: (_ for _ in ()).throw(urllib.error.URLError("refused"))
         assert _post(b, _HI)[0] != 200   # it went to _open, no pacing wait
