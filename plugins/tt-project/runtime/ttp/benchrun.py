@@ -1137,7 +1137,8 @@ def plan_step(tmp: Path, ws: Path, task: dict, arm: dict, opts: dict, cfg: dict,
 
 def bench_spill(opts: dict) -> dict:
     """The tool-result spill of a bench cell: off, so every cell of an arm sees whole results, unless the bench
-    config sets `tool_spill_ab_pct`, which then picks each cell's arm as it does for a live run."""
+    config sets `tool_spill_ab_pct`, which then picks each cell's arm as it does for a live run (the live
+    `tool_spill_chars` still applies, so `0` there keeps it off)."""
     from . import chatbridge
     pct = opts.get("tool_spill_ab_pct")
     return {"tool_spill_ab_pct": pct} if chatbridge._spill_ok("tool_spill_ab_pct", pct) else {"tool_spill_chars": 0}
