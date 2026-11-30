@@ -10425,15 +10425,13 @@ def cmd_bench(a) -> None:
 
 def _server_opts(p, conf: dict) -> dict:
     """The server-wait rules (serverhealth.py) as bench options: the limit counts the agent's own time;
-    `bench.server` holds the knobs, `bench.harness_versions` the harness pins, `bench.tool_spill_ab_pct` the
-    chat bridge's tool-result spill arm (unset: off)."""
+    `bench.server` holds the knobs, `bench.harness_versions` the harness pins."""
     srv = conf.get("server") or {}
     o = {"agent_time": srv.get("agent_time", True), "ceiling_factor": srv.get("ceiling_factor"),
          "server_factor": srv.get("factor"), "server_window": srv.get("window"), "server_min_calls": srv.get("min_calls"),
          "capacity_refusal_max": srv.get("capacity_refusal_max"), "probe_every_s": srv.get("probe_every_s"), "probe_max_s": srv.get("probe_max_s"),
          "server_history": str(Path(srv.get("history") or p.state / "bench-server-history.json").expanduser()),
-         "harness_versions": dict(conf.get("harness_versions") or {}),
-         "tool_spill_ab_pct": conf.get("tool_spill_ab_pct")}
+         "harness_versions": dict(conf.get("harness_versions") or {})}
     return o
 
 
