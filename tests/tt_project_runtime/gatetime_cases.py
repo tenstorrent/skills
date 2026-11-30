@@ -364,6 +364,51 @@ def test_post_land_driver_that_died_without_a_result_is_rerun_on_the_same_range_
     assert st["dead"] == 0 and len(spawned) == postland.DEAD_RETRIES + 1
     assert postland.tend(p, p.config()) == "", "reported once; the landing is settled"
 
+def _pl_dead(monkeypatch):
+    """spawn() stub whose driver is never alive; returns the spawned job paths."""
+    from ttp import postland
+    spawned = []
+    monkeypatch.setattr(postland, "spawn", lambda p_, job: spawned.append(job) or 999999999)
+    return spawned
+
+
+def test_post_land_retry_of_an_express_range_reads_the_current_checks_not_the_frozen_list(env, tmp_path, monkeypatch):
+    import json as _json
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "echo old-check")
+    p.db.x("UPDATE push_queue SET batch='express-b1' WHERE batch='b1'")
+    p.db.x("UPDATE push_batches SET id='express-b1' WHERE id='b1'")
+    spawned = _pl_dead(monkeypatch)
+    postland.tend(p, p.config())
+    first = _json.loads(spawned[0].read_text())
+    assert "old-check" in _json.dumps(first["checks"])
+    p.set_config("delivery.post_land_checks", ["echo new-check"])
+    assert "retried" in postland.tend(p, p.config())
+    again = _json.loads(spawned[1].read_text())
+    assert "new-check" in _json.dumps(again["checks"]) and "old-check" not in _json.dumps(again["checks"])
+    assert (again["sha"], again["good"], again["points"]) == (first["sha"], first["good"], first["points"])
+
+
+def test_post_land_retry_moves_to_the_newest_landing_and_keeps_good_and_the_points(env, tmp_path, monkeypatch):
+    import json as _json
+    from ttp import postland
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    spawned = _pl_dead(monkeypatch)
+    postland.tend(p, p.config())
+    first = _json.loads(spawned[0].read_text())
+    (p.root / "pl9.txt").write_text("ok\n"); g("add", "pl9.txt"); g("commit", "-qm", "newer")
+    newer = g("rev-parse", "HEAD")
+    g("push", "-q", "up", "HEAD:refs/heads/main")
+    now = time.time()
+    p.db.x("INSERT INTO push_batches(id,marker,target,started,ended,outcome,pushed_sha,tip,finalized) "
+           "VALUES(?,?,?,?,?,?,?,?,?)", ("b2", "m", "up/main", now - 10, now - 5, "pushed", newer, pushed, now - 5))
+    assert f"post-landing checks on {pushed[:10]}" in postland.tend(p, p.config())
+    again = _json.loads(spawned[1].read_text())
+    assert again["sha"] == newer and again["batch"] == "b2" and again["good"] == first["good"]
+    assert [x["sha"] for x in again["points"]] == [x["sha"] for x in first["points"]] + [newer]
+    assert p.db.kv(postland.KEY)["job"]["sha"] == newer
+
+
 def test_post_land_busy_retry_on_the_first_run_keeps_that_landings_range(env, tmp_path, monkeypatch):
     import json as _json
     from ttp import postland

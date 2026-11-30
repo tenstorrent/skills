@@ -86,18 +86,15 @@ def _event(db, text: str, kind: str = "observation", queued: bool = True) -> Non
 def tend(p: Project, cfg: dict, now: float | None = None) -> str:
     """One daemon pass: settle a finished run, else start one for what landed since the last. Returns
     what it did ('' when nothing)."""
-    from . import push, pushq
+    from . import push
     now = time.time() if now is None else now
     d = cfg.get("delivery") or {}
     plc = push.check_list(d.get("post_land_checks"))
     db = p.db
     st = db.kv(KEY, {}) or {}
     job = st.get("job")
-    # An express landing ran only its smoke and touched tests: its full push checks run here even in a
-    # project with no post-landing checks of its own.
-    only = "" if plc else f" AND id LIKE '{pushq.EXPRESS_PREFIX}%'"
-    if not plc and not job and not db.one(f"SELECT 1 FROM push_batches WHERE outcome='pushed' AND finalized IS NOT "
-                                          f"NULL AND ended>?{only}", (st.get("since") or 0,)):
+    if not plc and not job and not db.one("SELECT 1 FROM push_batches WHERE outcome='pushed' AND finalized IS NOT "
+                                          f"NULL AND ended>?{_only(plc)}", (st.get("since") or 0,)):
         return ""
     if job:
         res = Path(job["path"]).with_suffix(".result.json")
@@ -111,14 +108,14 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
         else:
             dead = int(st.get("dead") or 0) + 1
             if dead <= DEAD_RETRIES:   # its range was never checked: rerun this very job, never skip past it
-                again = retry(p, job, f"d{dead}")
+                again = retry(p, _renew(p, st, job, plc, d), f"d{dead}")
                 db.set_kv(KEY, {**st, "job": again, "dead": dead})
                 return f"post-landing checks on {job['sha'][:10]}: the driver ended without a result, retried"
             got = {"outcome": "error", "why": f"the driver ended without a result {dead} times (a reboot, a kill "
                                               "or a crash)"}
         busy = int(st.get("busy") or 0) + 1 if got.get("outcome") == "busy" else 0
         if busy and busy < BUSY_PASSES:   # the test lock admitted nothing: rerun this very job (same range)
-            again = retry(p, job, busy)
+            again = retry(p, _renew(p, st, job, plc, d), busy)
             db.set_kv(KEY, {**st, "job": again, "busy": busy})
             return f"post-landing checks on {job['sha'][:10]}: busy, retried"
         if busy:
@@ -126,11 +123,37 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
         db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
-    batches = db.q(f"SELECT * FROM push_batches WHERE outcome='pushed' AND finalized IS NOT NULL AND ended>?{only} "
-                   "ORDER BY ended, started", (st.get("since") or 0,))
-    own = own_landings(p, st.get("since") or 0) if plc else []
-    if not batches and not own:
+    job = _job(p, st, plc, d, st.get("since") or 0, "since" not in st)
+    if not job:
         return ""
+    durable_write(Path(job["path"]), json.dumps(job))
+    job["pid"] = spawn(p, Path(job["path"]))
+    db.set_kv(KEY, {**st, "job": job, "since": st.get("since", 0)})
+    return f"post-landing checks started on {job['sha'][:10]}"
+
+
+def _only(plc: list) -> str:
+    """The SQL filter of the landings to check: with no post-landing checks only express landings, whose full
+    push checks run here."""
+    from . import pushq
+    return "" if plc else f" AND id LIKE '{pushq.EXPRESS_PREFIX}%'"
+
+
+def _express_checks(p: Project, d: dict, plc: list) -> list:
+    """An express landing ran only its smoke: its full push checks, then the post-landing checks."""
+    from . import push
+    return [c.config() for c in push.check_list(push.repo_checks(d, p.root, p)[0]) + plc]
+
+
+def _job(p: Project, st: dict, plc: list, d: dict, since: float, first: bool) -> dict | None:
+    """The job (not yet written or started) for the landings since `since`, None when there are none to check."""
+    from . import pushq
+    db = p.db
+    batches = db.q(f"SELECT * FROM push_batches WHERE outcome='pushed' AND finalized IS NOT NULL AND ended>?{_only(plc)} "
+                   "ORDER BY ended, started", (since,))
+    own = own_landings(p, since) if plc else []
+    if not batches and not own:
+        return None
     if not plc:
         batches = batches[:1]    # express landings only: one at a time, its own range
     units = [("batch", b["pushed_sha"], b["ended"], b) for b in batches] + \
@@ -142,8 +165,8 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
         units = sorted((u for u in units if u[1] in at), key=lambda u: at[u[1]])
         if not units:
             db.set_kv(KEY, {**st, "since": ended})   # none of them is on the branch any longer
-            return ""
-    if plc and "since" not in st:
+            return None
+    if plc and first:
         units = units[-1:]   # first run: this landing only, not the project's history
     points, prev = [], ""
     for kind, sha, _, b in units:
@@ -174,14 +197,9 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
     good = (units[0][3]["tip"] or "") if units[0][0] == "batch" else points[0]["base"]
     job = {"path": str(path), "batch": name, "sha": sha, "good": good,
            "points": points, "target": last["target"], "ended": ended, "repo": str(p.root)}
-    batches = [u[3] for u in units if u[0] == "batch"]
-    if any(pushq.is_express(b["id"]) for b in batches):
-        full = push.check_list(push.repo_checks(d, p.root, p)[0])
-        job["checks"] = [c.config() for c in full + plc]
-    durable_write(path, json.dumps(job))
-    job["pid"] = spawn(p, path)
-    db.set_kv(KEY, {**st, "job": job, "since": st.get("since", 0)})
-    return f"post-landing checks started on {job['sha'][:10]}"
+    if any(pushq.is_express(u[3]["id"]) for u in units if u[0] == "batch"):
+        job["checks"] = _express_checks(p, d, plc)
+    return job
 
 
 LINE = 2000   # commits of the push branch's first-parent line read back from its newest landing
@@ -220,8 +238,20 @@ def _before(p: Project, line: list[str], sha: str) -> str:
     return next((c for c in older if c in known), older[0] if older else "")
 
 
+def _renew(p: Project, st: dict, job: dict, plc: list, d: dict) -> dict:
+    """`job` for a rerun: the landings since its range join it (the newest is the target; `good` and the
+    points before stay, so a failure still blames one change), and an express job's frozen checks are read
+    again from the settings."""
+    new = _job(p, st, plc, d, job["ended"], False)
+    if new:
+        job = {**job, **{k: new[k] for k in ("batch", "sha", "target", "ended")}, "points": job["points"] + new["points"]}
+    if "checks" in job or (new and "checks" in new):
+        job["checks"] = _express_checks(p, d, plc)
+    return job
+
+
 def retry(p: Project, job: dict, attempt: int | str) -> dict:
-    """The same job (its sha, range and points) again under its own attempt's file, so its result, log and
+    """The job again under its own attempt's file, so its result, log and
     driver never meet an earlier attempt's: the result the next pass reads is this attempt's own."""
     base = Path(job["path"])
     path = base.parent / f"{job.get('batch') or base.stem.split('.')[0]}.{attempt}.json"
