@@ -1504,9 +1504,10 @@ def test_a_quota_stopped_routed_run_falls_back_and_chat_takes_no_new_run_until_t
     assert (prov, tier, note[route.KEY]["fallback"]) == (core, "light", "quota")
     p.db.set_kv(route.COOL + "chat", {"until": time.time() - 1, "reason": "quota"})
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="still held")
-    assert (prov, note[route.KEY]["fallback"]) == (core, "busy")
+    assert prov == core and note[route.KEY]["fallback"] in ("busy", "quota")   # the pause, or the model's own hold
     # ... and the tier routes to chat again once the window resets.
     p.db.set_kv("limited:chat", {"until": time.time() - 1, "note": e["cause"]})
+    monkeypatch.setattr(time, "time", lambda real=time.time: real() + 2500)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="after")
     assert prov == "chat" and note[route.KEY]["fallback"] == "none"
 

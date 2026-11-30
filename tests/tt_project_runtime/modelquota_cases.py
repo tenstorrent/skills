@@ -78,15 +78,17 @@ def test_model_quota_bucket_is_set_by_a_429_or_an_empty_header_and_clears_at_its
     assert modelquota.until("neg-model", now=7200.5) == 10800
 
 
-def test_model_quota_flag_off_by_default_and_routing_unchanged_while_off(env, monkeypatch):
+def test_model_quota_flag_off_by_default_and_never_sends_a_run_to_an_alternate_while_off(env, monkeypatch):
     from ttp import modelquota, rollout, route
     assert modelquota.FLAG in rollout.FLAGS and rollout.level(modelquota.FLAG) == "off"
     assert rollout.FLAGS[modelquota.FLAG]["key"] == "route.glm_work.quota_alt"
     p, d = _mq_setup(env, monkeypatch, on=False)
     assert modelquota.alternates() == [(1, "alt-a"), (2, "alt-b")]
-    modelquota.mark(_RT_MODEL)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="off")
     assert prov == "chat" and note[route.KEY]["model"] == _RT_MODEL and modelquota.KEY not in note[route.KEY]
+    modelquota.mark(_RT_MODEL)   # an empty bucket holds the run all the same, but never sends it to an alternate
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="off, empty")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and "to" not in note[route.KEY][modelquota.KEY]
 
 
 def test_model_quota_empty_bucket_takes_the_first_served_alternate_with_room(env, monkeypatch):
@@ -447,13 +449,13 @@ def test_model_quota_a_flash_tier_model_is_used_only_while_its_refusal_rule_pass
 # runs already in flight there, covers the run's expected size (the p75 of the project's own finished runs of its
 # kind and tier); a run the quota cut holds new starts off the model past its reset.
 
-def _mq_runs(p, model, n, tokens, kind="work", tier="light", status="ok", running=False):
+def _mq_runs(p, model, n, tokens, kind="work", tier="light", status="ok"):
     now = time.time()
     for _ in range(n):
         tid = p.db.add_task("h", "", kind=kind, tier=tier, priority=3, budget_usd=1.0, labels=[])
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,input_tokens,cache_read_tokens,output_tokens) "
-               "VALUES(?,?,?,?,?,?,?,?,?,?)", (tid, "worker", "chat", model, now - 100, None if running else now - 50,
-                                               "running" if running else status, tokens // 2, tokens // 4, tokens - tokens // 2 - tokens // 4))
+               "VALUES(?,?,?,?,?,?,?,?,?,?)", (tid, "worker", "chat", model, now - 100, now - 50,
+                                               status, tokens // 2, tokens // 4, tokens - tokens // 2 - tokens // 4))
 
 
 def _mq_reading(model, remaining, now=None):
@@ -485,21 +487,76 @@ def test_model_quota_a_run_that_does_not_fit_the_remaining_tokens_does_not_start
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", time.time() + 2 * 3600) == 0.0
 
 
-def test_model_quota_runs_in_flight_count_against_the_remaining_tokens(env, monkeypatch):
+def test_model_quota_runs_in_flight_of_every_project_count_against_the_remaining_tokens(env, monkeypatch):
     from ttp import modelquota
     p, d = _mq_setup(env, monkeypatch)
     _mq_runs(p, _RT_MODEL, 4, 1_000_000)
     now = time.time()
     _mq_reading(_RT_MODEL, 2_500_000, now)
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", now) == 0.0
-    _mq_runs(p, _RT_MODEL, 2, 1_000_000, running=True)   # two in flight: 2M of the 2.5M is spoken for
-    assert modelquota.inflight(p.db, _RT_MODEL) == 2_000_000
+    # Two runs in flight, one of them another project's (the register is account-wide): 2M of the 2.5M is spoken for.
+    modelquota.begin(p.db, p.name, 1, _RT_MODEL, "work", "light", now)
+    modelquota.begin(p.db, "other-project", 9, _RT_MODEL, "work", "light", now)
+    modelquota.begin(p.db, "other-project", 10, "another-model", "work", "light", now)
+    assert modelquota.inflight(_RT_MODEL, now) == 2_000_000
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", now) > now
     # A reading of an earlier hour awaits the next answer while one is in flight; with none in flight a start may go.
-    late = now + 2 * 3600
+    late = now + 3700
     assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", late) > late
-    p.db.x("UPDATE runs SET status='ok', ended=? WHERE status='running'", (now,))
-    assert modelquota.fit_until(p.db, _RT_MODEL, "work", "light", late) == 0.0
+    # An entry whose end was never recorded stops counting after RUNNING_S; an unreadable one counts for nothing.
+    glmquota_state = modelquota.glmquota._read(modelquota.glmquota._file(modelquota.RUNNING))
+    modelquota.glmquota._write(modelquota.glmquota._file(modelquota.RUNNING), {**glmquota_state, "bad:1": {"model": _RT_MODEL, "need": "x"}})
+    assert modelquota.inflight(_RT_MODEL, now) == 2_000_000
+    assert modelquota.inflight(_RT_MODEL, now + modelquota.RUNNING_S + 1) == 0
+    modelquota.finish(p.name, 1)
+    modelquota.finish("other-project", 9)
+    assert modelquota.inflight(_RT_MODEL, now) == 0 and modelquota.fit_until(p.db, _RT_MODEL, "work", "light", late) == 0.0
+
+
+def test_model_quota_a_glm_start_registers_as_in_flight_and_its_end_takes_it_off(env, monkeypatch):
+    from ttp import modelquota, redact, route
+
+    class Built(Exception):
+        pass
+    seen = []
+
+    def private_dir(path):   # the run row and its register entry exist; no agent process starts
+        seen.append(modelquota.inflight(_RT_MODEL))
+        raise Built()
+    monkeypatch.setattr(redact, "private_dir", private_dir)
+    p, d = _mq_setup(env, monkeypatch)
+    tid = p.db.add_task("t", "s", kind="work", tier="light", priority=3)
+    with pytest.raises(Built):
+        d.start_run("worker", "go", "chat", "light", str(p.root), task=p.db.task(tid),
+                    note={route.KEY: {"to": "chat", "model": _RT_MODEL, "fallback": "none"}})
+    assert seen == [modelquota.DEFAULT_NEED]
+    assert modelquota.inflight(_RT_MODEL) == 0   # a start that launched nothing leaves no entry
+    rid = p.db.x("INSERT INTO runs(task,role,provider,model,started,status,note) VALUES(?,?,?,?,?,?,?)",
+                 (tid, "worker", "chat", _RT_MODEL, time.time() - 30, "running", "{}"))
+    modelquota.begin(p.db, p.name, rid, _RT_MODEL, "work", "light")
+    assert modelquota.inflight(_RT_MODEL) == modelquota.DEFAULT_NEED
+    (p.runs / str(rid)).mkdir(parents=True)
+    d.finish_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)),
+                 {"rc": 1, "started": time.time() - 30, "ended": time.time()})
+    assert modelquota.inflight(_RT_MODEL) == 0
+
+
+def test_model_quota_admission_and_the_cut_hold_apply_with_the_alternate_flag_off(env, monkeypatch):
+    """glm_quota_alt only lets a held run take an alternate: a project without it is held off the model all the same,
+    goes to the core provider (or the bounded wait) and its limit end marks the bucket."""
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch, on=False)
+    assert not d._quota_on()
+    _mq_runs(p, _RT_MODEL, 4, 1_000_000)
+    _mq_reading(_RT_MODEL, 400_000)
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="flag off", kind="work")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and "to" not in note[route.KEY][modelquota.KEY]
+    assert " 0 held by admission" not in modelquota.tally_line(p.name)
+    tid = p.db.add_task("build", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    end = time.time() + 3000
+    _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "quota_until": end, "quota": {"limit": 25, "used": 25, "reset": end}}})
+    assert modelquota.until(_RT_MODEL) >= end
 
 
 def test_model_quota_a_limit_end_holds_new_starts_to_its_reset_for_every_project_and_backs_off(env, monkeypatch):

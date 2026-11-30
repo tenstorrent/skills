@@ -1,11 +1,11 @@
-"""Per-model quota buckets on the chat endpoint (release flag `glm_quota_alt`, rollout.py; off by default).
+"""Per-model quota buckets on the chat endpoint (admission and the cut hold always; the alternates are release flag `glm_quota_alt`, rollout.py, off by default).
 
 A quota 429 (chatbridge.quota_until) on a model, or an answer whose per-model rate-limit or quota header says
 none remain, marks that model's bucket empty until its reset, in one account-wide file (~/.tt-project/quota/_models.json,
 under a lock) every project on the host reads; an entry past its reset is ignored. The 429 body names a resource
 and a window, not a model: the bucket is the model the request asked for.
 
-While the flag is on, no run is dispatched to a model whose bucket is empty: a routed run on the chat provider
+No run is dispatched to a model whose bucket is empty, flag or not. With the flag on, a routed run on the chat provider
 takes the first model of the account setting providers.chat.quota_alternates (an ordered list, empty by default;
 an entry is a model id, or {"model": id, "tiers": ["light"]} for one that serves only those tiers of run: a malformed
 entry is ignored)
@@ -19,13 +19,13 @@ windows, with no reset: an empty one marks the bucket to the end of the hour. Wh
 next run there takes one 429, whose reset then marks the real end (accepted: one refused call an hour at most).
 
 Admission: each answer's reading is kept (`remaining`, `read_at`). A run starts on a model only when that reading,
-less the expected size of this project's runs already in flight there, covers the run's own expected size
+less the expected size of every project's runs already in flight there (the register quota/_running.json, written at a run's start and removed at its end, an entry ignored after RUNNING_S), covers the run's own expected size
 (expected(): the p75 of tokens, cached included, of the project's finished runs of its kind and tier on the model,
 DEFAULT_NEED with fewer than MIN_RUNS). One that does not fit is routed like an empty bucket (alternate, then the
 bounded wait, then the core provider) until the hour's end, or when the reading is from an earlier hour, when one run may probe and read it again;
 a model never read is not held. A 429's reset can be seconds away, and the bucket then reopens nearly empty: a cut
 (`cut`) holds it at least BACKOFF_S, doubling per cut in a row up to BACKOFF_MAX_S, until an answer shows tokens
-left; a 429 naming a window of MINUTE_S or less (the per-minute cap) marks nothing. In-flight runs of other projects are not counted: their databases are theirs, their readings are shared.
+left; a 429 naming a window of MINUTE_S or less (the per-minute cap) marks nothing.
 
 Each mark also keeps the bucket's empty windows (`empty`: [start, end] pairs, kept EMPTY_S): empty_minutes()
 gives the minutes per UTC hour each model's bucket was empty, for the daily GLM-share lines (glmshare.report).
@@ -44,6 +44,8 @@ FLAG = "glm_quota_alt"
 KEY = "quota_alt"              # the route entry's {"from", "until", "why", "to"?, "n"?}
 FILE = "_models"               # glmquota's file key: quota/_models.json
 TALLY = "_tally"               # quota/_tally.json: today's chat run counts per project
+RUNNING = "_running"           # quota/_running.json: {"<project>:<run>": {model, need, at}} for every project's GLM runs
+RUNNING_S = 2 * 3600           # a register entry this old is a run whose end was never recorded: ignored
 ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alternates list
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
@@ -200,10 +202,44 @@ def expected(db, model: str, kind: str, tier: str) -> int:
     return n[min(len(n) - 1, len(n) * 3 // 4)] if len(n) >= MIN_RUNS else DEFAULT_NEED
 
 
-def inflight(db, model: str) -> int:
-    """The expected tokens of this project's runs now running on `model`."""
-    return sum(expected(db, model, r["kind"], r["tier"]) for r in db.q(
-        "SELECT t.kind, t.tier FROM runs r JOIN tasks t ON t.id=r.task WHERE r.model=? AND r.status='running'", (model,)))
+def _live(st: dict, now: float) -> dict:
+    out = {}
+    for k, v in st.items():
+        try:
+            if now - float(v["at"]) < RUNNING_S and int(v["need"]) >= 0 and v["model"]:
+                out[k] = v
+        except (KeyError, TypeError, ValueError):
+            pass   # an unreadable entry counts for nothing
+    return out
+
+
+def begin(db, project: str, run_id: int, model: str, kind: str, tier: str, now: float | None = None) -> None:
+    """Register a GLM run of `project` as in flight on `model` with its expected size (read by inflight)."""
+    now = time.time() if now is None else now
+    try:
+        with glmquota._locked(RUNNING) as path:
+            st = _live(glmquota._read(path), now)
+            st[f"{project}:{run_id}"] = {"model": model, "need": expected(db, model, kind, tier), "at": now}
+            glmquota._write(path, st)
+    except OSError:   # a count only: the run goes on
+        pass
+
+
+def finish(project: str, run_id: int) -> None:
+    """Take the run off the in-flight register."""
+    try:
+        with glmquota._locked(RUNNING) as path:
+            st = glmquota._read(path)
+            if st.pop(f"{project}:{run_id}", None) is not None:
+                glmquota._write(path, st)
+    except OSError:
+        pass
+
+
+def inflight(model: str, now: float | None = None) -> int:
+    """The expected tokens of every project's registered runs now running on `model`."""
+    st = _live(glmquota._read(glmquota._file(RUNNING)), time.time() if now is None else now)
+    return sum(int(v["need"]) for v in st.values() if v["model"] == model)
 
 
 def fit_until(db, model: str, kind: str, tier: str, now: float, st: dict | None = None) -> float:
@@ -213,7 +249,7 @@ def fit_until(db, model: str, kind: str, tier: str, now: float, st: dict | None 
     m = (_state() if st is None else st).get(model) or {}
     if m.get("remaining") is None:
         return 0.0
-    busy, end = inflight(db, model), _hour_end(now)
+    busy, end = inflight(model, now), _hour_end(now)
     stale = float(m.get("read_at") or 0) < end - 3600   # a reading from an earlier hour says nothing of this one's
     if stale and not busy:
         return 0.0
@@ -303,10 +339,10 @@ def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, p
 
 
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
-          project: str = "", tier: str | None = None) -> dict | None:
+          project: str = "", tier: str | None = None, alternate: bool = True) -> dict | None:
     """None while `model`'s bucket has room and the run fits its remaining tokens; else the route entry's KEY record:
-    {"from", "until", "why"} plus "to" and "n" (its place in the list, from 1) when an alternate has room. `fmt`
-    shows a time."""
+    {"from", "until", "why"} plus "to" and "n" (its place in the list, from 1) when an alternate has room and
+    `alternate` (the glm_quota_alt flag) lets the run take one. `fmt` shows a time."""
     st, kind = _state(), str(task.get("kind") or "")
     t, fit = until(model, now, st), 0.0
     if not t and not (fit := fit_until(db, model, kind, tier or "", now, st)):
@@ -314,7 +350,7 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
     fmt = fmt or (lambda x: time.strftime("%H:%M UTC", time.gmtime(x)))
     rec = {"from": model, "until": t or fit, "why": f"{model} quota bucket empty until {fmt(t)}" if t else
            f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}"}
-    if eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
+    if alternate and eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
     return {**rec, "why": f"{rec['why']}: no alternate for its tier has room, fallback to the core provider"}

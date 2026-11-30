@@ -4229,6 +4229,8 @@ class Daemon:
         if provider == route.TO:
             modelquota.tally(self.p.name, "started", model=model or "")
             self._quota_held.discard(task["id"] if task else 0)
+            if task and model:
+                modelquota.begin(db, self.p.name, run_id, model, task["kind"], task["tier"])
         prompt = prompt.replace(RUN_DIR_MARK, str(run_dir))
         if prefix_now is not None:   # acknowledged once the wake ends ok (coordsession.ack_prefix)
             try:
@@ -4475,6 +4477,8 @@ class Daemon:
                 runner.remove_files(private)
                 shorttmp.remove(tmp_env.get("TMPDIR"))
                 cursorhook.undo(run_dir)
+            if provider == route.TO:
+                modelquota.finish(self.p.name, run_id)
             raise
         with spawning:
             try:
@@ -6593,7 +6597,7 @@ class Daemon:
             usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
             if float((exit_info["bridge"].get("quota") or {}).get("window_s") or 3600) <= modelquota.MINUTE_S:
                 usage.extra["minute_cut_until"] = quota   # the per-minute cap: its task waits for that reset (_finish_worker)
-            elif self._quota_on():   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
+            else:   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
                 modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
                                                       if k in ("used", "limit", "window_s")}, "reset": quota}, cut=True)
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
@@ -6780,6 +6784,8 @@ class Daemon:
         swapped = ""   # the stand-in a mid-run swap finished on: runs.model, never the asked-for model's run
         if mid := (exit_info.get("bridge") or {}).get("mid_run"):
             swapped = self._rank_mid_run(r, note, mid, str((exit_info.get("bridge") or {}).get("model") or ""))
+        if r["provider"] == route.TO:
+            modelquota.finish(p.name, r["id"])
         if r["provider"] == route.TO and status in ("ok", "limit"):
             if usage.extra.get("minute_cut_until"):   # its restart after the minute is the same start, not a cut
                 modelquota.tally(p.name, "started", n=-1, model=r["model"] or "")
@@ -14643,12 +14649,11 @@ class Daemon:
             return None
 
     def _quota_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
-        """With the glm_quota_alt flag on, the route entry's modelquota record while `model`'s bucket is empty."""
-        if not self._quota_on():
-            return None
+        """The route entry's modelquota record while `model`'s bucket is empty or the run does not fit its remaining
+        tokens; an alternate is offered only with the glm_quota_alt flag on."""
         try:
             got = modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
-                                   lambda t: timefmt.long(t, self.p), self.p.name, tier)
+                                   lambda t: timefmt.long(t, self.p), self.p.name, tier, self._quota_on())
             if got and task.get("id") and task["id"] not in self._quota_held:   # held by admission: once per task
                 self._quota_held.add(task["id"])
                 modelquota.tally(self.p.name, "held")
