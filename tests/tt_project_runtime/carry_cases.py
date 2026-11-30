@@ -301,6 +301,42 @@ def test_a_carry_tasks_done_hand_off_queues_no_review_task_but_pins_its_head_for
     assert f"Independently review the change of code task #{tid}" in spec["spec"] and head[:12] in spec["spec"]
 
 
+def _reply_due(p, tid):
+    return p.db.q("SELECT id FROM events WHERE task=? AND kind='reply_due'", (tid,))
+
+
+def _armed(p):
+    from ttp import chatdigest
+    return p.db.kv(chatdigest.FALLBACK_KV) or []
+
+
+def test_a_carry_tasks_run_end_raises_no_reply_due_and_arms_no_fallback_line(env):
+    from ttp import chatdigest
+    p = make(env)
+    p.set_config("review.inline", "all")
+    _with_origin(env, clone=False)
+    tid, _, _, _ = _finish_code(env, p, "carried", {"app.py": 20},
+                                before=lambda t, h: p.db.update_task(t, reply_chat="c1"))
+    assert p.db.task(tid)["status"] == "queued" and not _reply_due(p, tid) and not _armed(p)
+    assert chatdigest.fallbacks(p, time.time() + 10 * chatdigest.DEFAULT_FALLBACK_S) == []
+
+
+def test_a_carry_tasks_landing_raises_its_one_reply_due(env):
+    p = make(env)
+    t, b = _pushing(p, reply_chat="c1")
+    assert not _reply_due(p, t["id"])
+    _settle_it(p, t, b)
+    assert len(_reply_due(p, t["id"])) == 1 and len(_armed(p)) == 1
+
+
+def test_a_non_carry_reply_chat_tasks_done_hand_off_still_raises_its_reply_due(env):
+    p = make(env)
+    _with_origin(env, clone=False)
+    tid, _, _, _ = _finish_code(env, p, "plain", {}, kind="work",
+                                before=lambda t, h: p.db.update_task(t, reply_chat="c1"))
+    assert len(_armed(p)) == 1 and _armed(p)[0]["task"] == tid
+
+
 def test_a_non_carry_task_still_gets_its_review_task(env):
     from ttp import carry
     p = make(env)

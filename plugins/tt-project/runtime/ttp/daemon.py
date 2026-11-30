@@ -9188,7 +9188,7 @@ class Daemon:
             text += f"\nReview #{review[0]} " + ("queued by the daemon." if review[1] else
                                                  "already accepted this head: no new review." if known and
                                                  known["status"] == "done" else "was already queued.")
-        if reply_text is not None:
+        if reply_text is not None and not piped:   # a carry task's reply is its landing's or failure's (pushq._reply)
             self._hold_reply(task, reply_text, bool(
                 split or review and (review[1] or not known or known["status"] != "done")))
         # A review that failed with fix specs gets its fix and re-review from the daemon, and what waited
