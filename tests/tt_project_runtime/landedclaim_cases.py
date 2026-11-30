@@ -452,21 +452,23 @@ def test_a_coordinator_reply_and_ask_carry_the_footer_and_never_an_inline_tag(en
     also counts a failed `claims` item; a reply with nothing to flag goes out unchanged."""
     from ttp import claimcheck, coordinator as coord
     p, repo, head = _claim_replay_setup(env, monkeypatch, landed=True)
+    p.set_config("links.repo", "example-org/example-repo")
     side = _side(repo, head)
     receipt = {"pid": os.getpid(), "commit": head, "version": "0.1.1"}
     (p.state / "heartbeat").write_text(json.dumps({"pid": os.getpid(), "receipt": receipt}))
     text = f"The fix is live (commit {side[:10]})."
+    linked = text.replace(side[:10], f"[{side[:10]}](https://github.com/example-org/example-repo/commit/{side[:10]})")
     acts = [{"type": "reply", "chat": "c1", "text": text,
              "claims": [{"text": "the fix is live", "expect": "false"}]}]
     claimcheck.prerun(p, acts)   # the daemon runs the probes before the batch
     coord.apply(p, acts)
     (sent,) = p.db.q("SELECT text FROM messages WHERE direction='out' AND kind='reply'")
-    assert sent["text"] == (f"{text}\n\nUnverified: 1 status claim did not hold, "
+    assert sent["text"] == (f"{linked}\n\nUnverified: 1 status claim did not hold, "
                             f"{side[:10]} not in running 0.1.1"), sent["text"]
     coord.apply(p, [{"type": "ask_user", "text": f"{text} May I close the task?", "blocking": "spend",
                      "recommendation": "yes"}])
     ask = p.db.one("SELECT text FROM messages WHERE kind='ask'")["text"]
-    assert ask.startswith(f"{text} May I close the task?"), ask
+    assert ask.startswith(f"{linked} May I close the task?"), ask
     assert ask.endswith(f"\n\nUnverified: {side[:10]} not in running 0.1.1") and ask.count("Unverified:") == 1, ask
     coord.apply(p, [{"type": "reply", "chat": "c1", "text": "I'll tell you when the fix is live here."}])
     last = p.db.q("SELECT text FROM messages WHERE direction='out' AND kind='reply' ORDER BY id DESC LIMIT 1")
