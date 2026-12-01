@@ -1421,7 +1421,7 @@ _SHELL_FILLS = re.compile(r"(?<!\\)(?:\\\\)*\$")   # a `$` the shell expands ins
 _CMD_SUBST = re.compile(r"\$\(")
 
 
-def _bare(view: str, end: int) -> bool:
+def _shell_word_at(view: str, end: int) -> bool:
     """`view[:end]` ends in no open quote and no comment: a command word there is the shell's own."""
     quote, i = "", 0
     while i < end:
@@ -1454,7 +1454,7 @@ def _audited_code(view: str, env, text_only: bool = False) -> str:
         return view
 
     def blank(m) -> str:
-        if filled.search(m[3]) or not _bare(view, m.start(1)):
+        if filled.search(m[3]) or not _shell_word_at(view, m.start(1)):
             return m[0]   # a `python -c` inside a quoted string is text of the shell's own words, not a command
         return m[1] + m[2] + '"' + " " * len(m[3]) + '"'
     return _PY_C.sub(blank, view)

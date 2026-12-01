@@ -2477,7 +2477,7 @@ def test_glm_guard_lets_a_python_dict_key_name_tmpdir_and_still_refuses_a_real_t
 
 
 def test_glm_guard_expansion_rule_reads_no_python_text_or_grep_pattern_as_a_shell_expansion(monkeypatch, tmp_path):
-    """cells: guard-fp-21140, guard-fp-21618. A `$T lock` held in the text of a python `-c` (run with a `PYTHONPATH=`
+    """A `$T lock` held in the text of a python `-c` (run with a `PYTHONPATH=`
     prefix) or of a script a `cat` heredoc wrote and a bare python runs (with an assignment before it), and a backtick or
     `$(` in a single-quoted `grep` pattern, are text, not an expansion. Where the same text is shell (`bash -c`, a script
     a shell also runs, a `PATH=` or `sudo` python, a `$T` outside the python or pattern) it stays refused."""
