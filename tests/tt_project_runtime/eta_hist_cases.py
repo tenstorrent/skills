@@ -594,5 +594,3 @@ def test_a_promoted_estimate_never_keeps_a_conservative_end_below_its_end(monkey
     out = eta.promoted(None, e, [7], 1000.0, None)
     assert out["end"] == 9000.0 and out["walk_end"] == 5000.0, out
     assert out["p90_end"] == 9000.0 and out["conservative"] == 9500.0, out
-
-

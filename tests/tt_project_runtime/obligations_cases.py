@@ -1873,7 +1873,6 @@ def _promise_slack_seed(p, o):
     p.db.set_kv(ob.KV, st)
 
 
-
 def test_a_quoted_due_more_than_twice_the_estimated_finish_is_flagged(env):
     """A quoted due more than 2x the estimator's likely finish raises one promise_slack flag; one
     within 2x raises none, and neither does a default due (the estimator set it)."""
@@ -1989,5 +1988,3 @@ def test_a_default_due_never_lands_in_the_past_or_behind_an_estimator_error(env,
     for name in ("owners_estimate", "obligation_estimate"):
         monkeypatch.setattr(eta, name, boom)
     assert ob.default_due(p.db, [1], now, 6.0) == pytest.approx(now + 6 * 3600)
-
-
