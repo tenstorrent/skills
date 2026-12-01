@@ -146,6 +146,28 @@ def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path
     assert d.by == "event" and "again" in d.reason, d
 
 
+def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_path):
+    """Replay of the recorded chains: a planned check no rule or Jev judged slept twice, and the turn
+    that later woke (a fallback or the cap) found work every time. Now the second blind sleep is the
+    plan's own check, run as a turn."""
+    p = make(env)
+    from ttp import waitgate
+    # a probe shape no mechanical rule can read (a shell script), as the recorded misses had
+    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="jev")
+    woke = []
+    d = None
+    for _ in range(3):   # the plan's interim check, then its end check, due again after each skip
+        d = _gate_decide(p, tid, probe=(1, "still running"))
+        woke.append(d.wake)
+        if d.wake:
+            break
+        prev = json.loads(p.db.task(tid)["result"])
+        p.db.update_task(tid, result=json.dumps({**waitgate.skipped(prev, d, time.time()),
+                                                 "plan_by": "jev"}))
+    assert woke == [False, True], woke
+    assert d.by == "event" and "planned check" in d.reason, d
+
+
 def test_the_daily_wake_gate_line_splits_skip_misses_by_decider(env):
     p = make(env)
     from ttp import waitgate

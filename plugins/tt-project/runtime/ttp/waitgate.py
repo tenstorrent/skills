@@ -19,7 +19,8 @@ passed, or another wake path made it due). In this order:
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
    holder, `ttp checks --result` / `ttp push --result` still pending, and a probe that passed with the
    same answer the last turn already saw and handed the same wait back on (no new evidence), once: the
-   next pass of it in a row is a real turn.
+   next pass of it in a row is a real turn. A planned check that no rule or Jev judged sleeps once the
+   same way; its next blind sleep runs the plan's own check as a turn.
    A wait on its own `ttp checks --result` run is held before the events of step 1 (checks_hold): while
    those checks are queued, or run and their log still advances (within `waiting.wake_gate.checks_stall_s`), a
    timer, a planned check, a spec change or a changed progress line starts no turn (a spec change
@@ -67,6 +68,7 @@ DEFAULTS = {"enabled": True,
             "jev_skip_below": 0.25,  # Jev skips only when its "a turn would find work" score is below this
             "checks_stall_s": 1800}  # running checks whose log has not advanced this long are no longer held
 SAME_ANSWER = "its probe passed with the answer its last turn already saw and waited on"
+PLAN_SLEEP = "a planned check no rule or Jev judged: no event, so it sleeps"
 SOFT_WOKE = ("", "probe passed")     # wake reasons that are no event on their own
 JEV_TIMEOUT_S = 10.0
 # A wake the daemon could not start yet (slots full, a hold): (db path, task) -> (fingerprint, at,
@@ -432,12 +434,18 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             if planby and (d is None or d.by == "fallback"):
                 # A planned check is no event: with no Jev verdict it takes the plain rule, and with
                 # no rule either it sleeps; the probe's pass or failure still wakes it on its own path.
-                try:
-                    why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"))
-                except Exception:
-                    why = None
-                d = Decision(False, "rule", why or "a planned check no rule or Jev judged: no event, so it sleeps"
-                             + (f" ({d.reason})" if d else ""))
+                if gate.get("blind_plan"):   # the gate lives on one wait chain: a fresh wait starts no skips
+                    # A blind sleep looks at nothing, so a repeated one cannot see the wait move: the
+                    # plan's own check is the turn that looks. Recorded chains: every wait whose
+                    # interim check slept blind and then slept again missed the work it found later.
+                    d = Decision(True, "event", "its planned check came due again with no rule or Jev verdict")
+                else:
+                    try:
+                        why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"))
+                    except Exception:
+                        why = None
+                    d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
+                                 extra={"blind_plan": not why})
             d = d or Decision(True, "fallback", "no rule or Jev decided")
     d.seen = seen
     if not d.wake:
@@ -497,6 +505,8 @@ def skipped(prev: dict, d: Decision, now: float) -> dict:
         out["wake_gate"]["end_skips"] = int(gate.get("end_skips") or 0) + bool(d.extra.get("ended"))
     if prev.get("plan_by") or gate.get("plan_skips"):   # a planned check's skip brings no cap wake closer
         out["wake_gate"]["plan_skips"] = int(gate.get("plan_skips") or 0) + bool(prev.get("plan_by"))
+    if d.extra.get("blind_plan"):
+        out["wake_gate"]["blind_plan"] = True
     return out
 
 
