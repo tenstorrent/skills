@@ -153,7 +153,7 @@ def checks_hold(cfg: dict, probe: Any, now: float, answer: tuple | None = None) 
     return "running", "its checks still run and their log advances"
 
 
-def pending(p, cfg: dict, probe: Any, since: float = 0.0) -> str | None:
+def pending(p, cfg: dict, probe: Any, since: float = 0.0, now: float | None = None) -> str | None:
     """Why what a wait probe waits on is mechanically still pending, or None when no rule can tell. `since`
     is when a turn last looked at the wait: a detached job counts as stalled only `checks_stall_s` after it."""
     if not isinstance(probe, str) or not probe.strip():
@@ -187,7 +187,7 @@ def pending(p, cfg: dict, probe: Any, since: float = 0.0) -> str | None:
             # exit code is no evidence.
             last = detach.last_progress(probe)
             stall = float(settings(cfg)["checks_stall_s"])
-            if last is not None and stall and time.time() - max(last, since) >= stall:
+            if last is not None and stall and (time.time() if now is None else now) - max(last, since) >= stall:
                 return None
             return f"its detached job{'s' if len(rcs) > 1 else ''} still run{'' if len(rcs) > 1 else 's'} with no exit code"
         return None
@@ -431,7 +431,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     else:
         try:
             why = ("its probe's output still matches its probe_match wait" if matchwait
-                   else None if planby == "jev" else pending(p, cfg, prev.get("retry_when"), ended))
+                   else None if planby == "jev" else pending(p, cfg, prev.get("retry_when"), ended, now))
         except Exception:   # a rule that cannot tell decides nothing
             why = None
         if why:
@@ -450,7 +450,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                     d = Decision(True, "event", "its planned check came due again with no rule or Jev verdict")
                 else:
                     try:
-                        why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended)
+                        why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
                     except Exception:
                         why = None
                     d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
