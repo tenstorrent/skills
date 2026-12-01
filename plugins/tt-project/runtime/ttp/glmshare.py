@@ -6,7 +6,7 @@ Model-free: it reads the project's own runs, tasks, events, ledger and kv.
 Share (report): every run started in the window, coordinator turns included, by role (ROLES: coordinator, a
 worker run's task kind, device for device work (tierfloor.device_run), other for a run with no task) as
 model-hours (wall time, started to ended or the window's end) and as runs. A run is on GLM when the model
-that served its calls (served(): its note's records, else the last model its output.jsonl names) is a GLM
+that served its calls (served_model(): its note's records, else the last model its output.jsonl names) is a GLM
 model on the chat provider (route.TO): the runs row keeps naming the asked-for model while the endpoint may
 have answered with another (a capacity fallback), so the served model decides, not the row.
 
@@ -115,7 +115,7 @@ LOOP_KEYS = {"loop_nudges": "nudges", "loop_stops": "stops"}   # chatbridge stat
 BAD_DAYS = 7
 
 
-def served(model: str, note, run_dir=None) -> str:
+def served_model(model: str, note, run_dir=None) -> str:
     """The model that served a run's calls: its note's records (a mid-run swap's stand-in, or the model
     recorded at its end when the endpoint's fallback answered in its place), else the last model its
     output.jsonl names, else the model its runs row names. An endpoint that falls back for capacity
@@ -128,12 +128,12 @@ def served(model: str, note, run_dir=None) -> str:
 
 def on_glm(provider, model: str, note) -> bool:
     """The run ran on the chat provider with a GLM model (a mid-run swap: its stand-in)."""
-    return provider == route.TO and "glm" in served(model, note).lower()
+    return provider == route.TO and "glm" in served_model(model, note).lower()
 
 
 def row_on_glm(r: dict) -> bool:
     """`r` (a runs row with note and dir) was served by a GLM model."""
-    return str(r.get("provider") or "") == route.TO and "glm" in served(str(r.get("model") or ""), r.get("note"), r.get("dir")).lower()
+    return str(r.get("provider") or "") == route.TO and "glm" in served_model(str(r.get("model") or ""), r.get("note"), r.get("dir")).lower()
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names)
