@@ -909,6 +909,19 @@ def _gs_sig_q(passed, reviewed):
             "fix_rounds_per_reviewed": 0.0, "bounce_pct": 0.0, "done_per_day": 1.0}
 
 
+def test_record_served_marks_a_run_the_row_names_wrong(tmp_path):
+    from ttp import glmshare
+    d = tmp_path / "990"
+    d.mkdir()
+    (d / "output.jsonl").write_text('{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}\n')
+    note = {}
+    glmshare.record_served("zai-org/GLM-5.3", note, d)     # the row keeps the asked-for model
+    assert note == {"model_used": "claude-sonnet-5-5"}
+    note = {"model_used": "zai-org/GLM-4.5"}               # an earlier record stands
+    glmshare.record_served("zai-org/GLM-5.3", note, d)
+    assert note == {"model_used": "zai-org/GLM-4.5"}
+
+
 def test_a_first_review_gap_past_the_rollback_margin_is_worse_only_when_it_is_significant():
     from ttp import glmshare
     st = glmshare.settings({})
