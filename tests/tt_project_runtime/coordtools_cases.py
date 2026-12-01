@@ -1625,7 +1625,9 @@ REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12
                 "ttp gh-queue run pr --help", "ttp sandbox install --help",
                 "ttp machines change --help", "ttp rollout arm --help", "ttp checks park --help",
                 "ttp pool-admit pool-shard --help",   # a help flag after subcommand words: a catch-all positional may swallow it and the command run
-                "ttp clip -- run --help", "ttp detach -- ttp checks --help"]   # after `--` the flag is a wrapped command's
+                "ttp clip -- run --help", "ttp detach -- ttp checks --help",
+                "echo v1 | xargs git tag", "echo x | xargs git branch", "echo rm f | xargs env",
+                "echo k v | xargs ttp config demo"]   # xargs appends the piped words to its command   # after `--` the flag is a wrapped command's
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():

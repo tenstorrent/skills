@@ -500,8 +500,8 @@ def _words_read(w: list[str], depth: int) -> bool:
         return args[:1] == ["show"]
     if name == "dmesg":
         return not any(DMESG_WRITES.fullmatch(a) for a in args)
-    if name == "xargs":   # the words are the command it runs over the piped input
-        return _words_read(args, depth)
+    if name == "xargs":   # the words are the command it runs, with the piped words (one or more) appended
+        return _words_read(args + ["ARG", "ARG"], depth)
     return False
 
 
