@@ -411,9 +411,11 @@ def watcher_conditions(source: str, text: str, whole: bool = False) -> list[tupl
     """(subject, item, cleared) for each item of a command-watcher observation; None for anything
     else, which keeps one issue per normalized text. `whole` (a JSON line with "whole": true) keeps the
     line as one item: it is never split at '; ', and its title is truncated instead. A multi-line
-    observation is one item keyed by its first line, so a change in the lines below it opens no new issue."""
+    observation is one item keyed by its first line, so a change in the lines below it opens no new issue.
+    A watcher's own error line (watcher-error:<name>) gets the same subject when kept whole (keyed or
+    "whole": true); its other error text is never split."""
     line = text.strip()
-    if not source.startswith("watcher:") or not line:
+    if not (source.startswith("watcher:") or whole and source.startswith("watcher-error:")) or not line:
         return None
     if "\n" in line:
         line, whole = _first_line(line), True

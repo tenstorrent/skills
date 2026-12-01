@@ -185,3 +185,44 @@ def test_a_tag_note_of_none_or_show_never_overwrites_a_note(env, capsys):
     with pytest.raises(SystemExit):
         main(["machines", "tag-note", "--help"])
     assert "leave it out to show the note" in " ".join(capsys.readouterr().out.split())
+
+
+def test_watcher_error_lines_about_different_items_stay_apart_and_clear_on_their_own(env, monkeypatch):
+    """Keyed error lines naming different items (`<owner>/<repo>#<number>:<what>`) are distinct conditions:
+    each keeps its subject and its own group, only the one that recovered clears, and its recurrence follows
+    the reraise window. Diagnostics in a key (a count, a request id) do not make a new identity."""
+    from ttp import watchdup
+    from ttp import screen as scr
+    run, _issues, p = _json_watcher(env, monkeypatch)
+    log = lambda: (p.logs / "daemon.log").read_text() if (p.logs / "daemon.log").exists() else ""
+    err = lambda n, why="timed out": {"text": f"org/repo#{n}: query failed ({why})", "severity": "normal",
+                                      "key": f"org/repo#{n}:query-error", "error": True, "whole": True}
+    rows = lambda: {r["watch_key"]: r for r in p.db.q("SELECT * FROM issues WHERE source='watcher-error:q'")}
+    for _ in range(2):
+        run("q", err(101), err(202), err(303), {"text": "all other items fine", "severity": "info"})
+    assert {k: (r["status"], r["subject"]) for k, r in rows().items()} == {
+        f"org/repo#{n}:query-error": ("open", "org/repo#<n>") for n in (101, 202, 303)}
+    assert {(s, len(keys)) for s, _k, keys in watchdup.groups(p.db, "watcher-error:q", time.time())} == {
+        ("org/repo#<n>", 1)}
+    assert {k for _s, k, _keys in watchdup.groups(p.db, "watcher-error:q", time.time())} == {
+        f"org/repo#{n}:query-error" for n in (101, 202, 303)}
+    # One item recovers while the others continue: only it clears.
+    run("q", err(101, "rate limited"), err(303, "request r-9f2"), {"text": "all other items fine", "severity": "info"})
+    assert {k: r["status"] for k, r in rows().items()} == {
+        "org/repo#101:query-error": "open", "org/repo#202:query-error": "fixed", "org/repo#303:query-error": "open"}
+    assert rows()["org/repo#202:query-error"]["cleared_why"] == scr.REPAIRED_WHY
+    # It comes back within the reraise window: counted, not reopened; later, it reopens.
+    run("q", err(101), err(202), err(303), {"text": "all other items fine", "severity": "info"})
+    assert rows()["org/repo#202:query-error"]["status"] == "fixed"
+    p.db.x("UPDATE issues SET closed=closed-? WHERE watch_key='org/repo#202:query-error'",
+           (scr.reraise_window_s({}) + 60,))
+    run("q", err(101), err(202), err(303), {"text": "all other items fine", "severity": "info"})
+    assert rows()["org/repo#202:query-error"]["status"] == "open"
+    assert "watcher-error:q opened" not in log()
+    # One item whose key changes only in a count or a request id is one identity, one kind.
+    kind = watchdup.key_kind
+    assert kind("org/repo#101:query-error:3", "org/repo#<n>") == kind("org/repo#101:query-error:req-4f2a91",
+                                                                      "org/repo#<n>") == "org/repo#101:query-error"
+    assert kind("org/repo#101:query-error (2 retries)") == kind("org/repo#101:query-error (5 retries)")
+    assert kind("org/repo#101:query-error") != kind("org/repo#202:query-error") != kind("org/other#202:query-error")
+    assert kind("hold#7", "box-a") == kind("box-c hold#2", "box-c") == "hold"   # a bare '#N' stays an episode

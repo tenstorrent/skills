@@ -24,7 +24,9 @@ when it came and was seen on one run only, i.e. the watcher starts a new episode
 condition never clears: a new episode after the previous one closed (cleared, or closed after a quiet run)
 is a distinct real occurrence, as references/watchers.md asks watchers to report, and so is one after an
 episode reported on several runs (a changing set, such as queued requests, whose episode names its newest
-member): neither is churn. The supersede itself is
+member): neither is churn. An item a key names explicitly, '<owner>/<repo>#<number>', is identity and keeps
+its digits: 'org/repo#101:query-error' and 'org/repo#202:query-error' are distinct kinds, while a count or
+request id after it is masked or dropped as above (a bare '#<number>', as in 'hold#7', is still an episode). The supersede itself is
 not a reopen. The warning lists the keys it counted (the first STORED_KEYS are kept), so a reader can tell
 duplicates from distinct conditions."""
 from __future__ import annotations
@@ -52,6 +54,7 @@ STORED_KEYS = 20             # keys kept per warning; n counts them all
 _SEP = re.compile(r"[:/#]")
 _DIGITS = re.compile(r"\d+")
 _NUMBER = re.compile(r"\d|<(?:n|hex|ts|dur)>")   # a segment holding a number, raw or masked by normalize
+_ITEM = re.compile(r"[\w.-]+/[\w.-]+#\d+")   # an explicit item reference: <owner>/<repo>#<number>
 
 
 def threshold(cfg: dict) -> int:
@@ -63,9 +66,10 @@ def threshold(cfg: dict) -> int:
 
 def key_kind(key: str | None, subject: str = "") -> str:
     """The condition class of a watcher key (see the module doc); NO_KEY for none."""
-    k = screen.normalize(key or "")
+    items = list(dict.fromkeys(_ITEM.findall((key or "").lower())))
+    k = screen.normalize(_ITEM.sub(" ", key or "")) if items else screen.normalize(key or "")
     if not k:
-        return NO_KEY
+        return ":".join(items) or NO_KEY
     subj = screen.normalize(subject or "")   # an issue's subject is stored normalized; the key must match it
     if subj and k.startswith(subj) and len(k) > len(subj) and (_SEP.match(k, len(subj)) or k[len(subj)] == " "):
         k = k[len(subj) + 1:].strip() or k
@@ -73,7 +77,7 @@ def key_kind(key: str | None, subject: str = "") -> str:
     parts = [x for x in parts if x and x != subj] or [k]
     while len(parts) > 1 and _NUMBER.search(parts[-1]):
         parts.pop()
-    return _DIGITS.sub("<n>", ":".join(parts))
+    return ":".join(items + [_DIGITS.sub("<n>", ":".join(parts))])
 
 
 def groups(db: DB, source: str, now: float, window_s: float = WINDOW_S) -> list[tuple[str, str, list[str]]]:

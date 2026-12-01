@@ -430,3 +430,34 @@ def test_the_digest_folds_a_held_machines_changes_and_collapses_an_unchanged_pau
     again, _ = coord.digest_parts(alpha, gates, [], [], seen)
     assert dict(again)["paused"].count("\n") == 0 and "(as last turn)" in dict(again)["paused"]
     ml.clear_outage(_HM_BOX)
+
+
+def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the_limit(env):
+    """Many open tasks, machine changes and schedules on the machine: the owner's note gives a count of
+    each kind and the commands that list them instead of every item, so it fits the note limit."""
+    import argparse
+    from ttp import machine_ledger as ml
+    from ttp import schedule as sched
+    from ttp import upstream as up
+    from ttp.cli import _machine_outage
+    alpha, beta = _hm_setup(env)   # beta owns the machine's first open task
+    for n in range(40):
+        tid = beta.db.add_task(f"soak run {n} of the long device sweep on the box", "", kind="work",
+                               tier="standard", priority=3, budget_usd=1.0)
+        beta.db.x("UPDATE tasks SET labels=? WHERE id=?", (json.dumps([f"exclusive:{_HM_BOX}"]), tid))
+        ml.add_change(_HM_BOX, f"service unit {n} installed for the long device sweep",
+                      f"systemctl disable --now sweep-{n}", by="beta", expires="1h")
+    for n in range(5):
+        sched.upsert(beta.db, f"watch-{n}", "command", "10m", payload={"command": f"check {_HM_BOX} part {n}"})
+    inbox = pathlib.Path(up.path())
+    before = inbox.read_text() if inbox.exists() else ""
+    _machine_outage(argparse.Namespace(alias=_HM_BOX, why="board repair", by="alpha", expires="1h",
+                                       owner="", covers=None, json=False, clear=False))
+    after = inbox.read_text() if inbox.exists() else ""
+    new = [json.loads(ln) for ln in after[len(before):].strip().splitlines()] if len(after) > len(before) else []
+    to_beta = [n["spec"] for n in new if n.get("to") == "beta"]
+    assert len(to_beta) == 1, new
+    spec = to_beta[0]
+    assert len(spec) <= up.SPEC_CHARS and f"{_HM_BOX} has a known outage" in spec, spec
+    assert "40 open machine changes" in spec and "5 schedules" in spec and "41 open tasks" in spec, spec
+    assert f"`ttp machines change list {_HM_BOX}`" in spec and "`ttp status`" in spec, spec

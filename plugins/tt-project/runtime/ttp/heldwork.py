@@ -298,27 +298,48 @@ def still_on_line(alias: str, its: list[dict], fold_changes: bool = False) -> st
     return "still on " + alias + ": " + "; ".join(shown)
 
 
-def notes(p, its: list[dict], why: str = "") -> tuple[list[str], list[str]]:
-    """One note per owner project naming its items: `upstream.send_or_queue` in the placing
+FOLDED = {"lock": "device lock slots held", "task": "open tasks", "change": "open machine changes",
+          "schedule": "schedules"}
+
+
+def _note_body(why: str, alias: str, items: list[dict]) -> str:
+    """The note to one owner project: its items, or, past the note limit (upstream.SPEC_CHARS), a count
+    of each kind and the commands that list them, so a machine with many items still gets its notice."""
+    from . import upstream
+    head = f"{why or 'A machine is held machine-wide'}; still on it from your project: "
+    tail = (". Your runs cannot reach it while it is held: ask the user or the machine's owner to stop what "
+            "runs or is installed there, or reply why not.")
+    body = head + "; ".join(i["text"] for i in items) + tail
+    if len(" ".join(body.split())) <= upstream.SPEC_CHARS:
+        return body
+    n: dict[str, int] = {}
+    for i in items:
+        n[i["kind"]] = n.get(i["kind"], 0) + 1
+    lists = "`ttp status` shows them all" + (f"; `ttp machines change list {alias}` lists the changes"
+                                             if n.get("change") and alias else "")
+    return head + ", ".join(f"{k} {FOLDED.get(kind, kind)}" for kind, k in sorted(n.items())) + f" ({lists})" + tail
+
+
+def notes(p, its: list[dict], why: str = "", alias: str = "") -> tuple[list[str], list[str]]:
+    """One note per owner project naming its items (counted, when they do not fit one note):
+    `upstream.send_or_queue` in the placing
     project's context, `upstream.send` when none exists (a project-less CLI call). The placing
     project's own items are returned instead of a note to itself. A note that is refused (a full
     outbox, a raise) gets one retry as a direct high-severity send, and the second failure is
     returned as a "note to <project> failed" line, so it is never lost silently. An `unread` item is no
     work of its project's on the machine: it stays in the status line and is never put in a note."""
     from . import upstream
-    by: dict[str, list[str]] = {}
+    by: dict[str, list[dict]] = {}
     for i in its:
         if i.get("kind") != "unread":
-            by.setdefault(i["project"], []).append(i["text"])
+            by.setdefault(i["project"], []).append(i)
     mine: list[str] = []
     failed: list[str] = []
-    for owner, texts in sorted(by.items()):
+    for owner, items in sorted(by.items()):
         if owner == getattr(p, "name", None):
-            mine += texts
+            mine += [i["text"] for i in items]
             continue
-        body = (f"{why or 'A machine is held machine-wide'}; still on it from your project: "
-                + "; ".join(texts) + ". Your runs cannot reach it while it is held: ask the user or the "
-                  "machine's owner to stop what runs or is installed there, or reply why not.")
+        body = _note_body(why, alias, items)
         try:
             if p is None:
                 got = upstream.send("user", None, owner, body, "normal")
