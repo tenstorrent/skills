@@ -672,7 +672,8 @@ def _git_word(args: list[str]) -> str:
     return ""
 
 
-GIT_WRITES = frozenset({"reset", "update-ref", "commit", "merge", "rebase", "cherry-pick", "revert", "clean"})
+GIT_WRITES = frozenset({"reset", "update-ref", "commit", "merge", "rebase", "cherry-pick", "revert",
+                         "am", "clean"})
 GIT_LISTS = frozenset({"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--format"})
 
 
@@ -686,6 +687,8 @@ def _git_writes(sub: str, rest: list[str]) -> bool:
                    or not w.startswith("-") for w in rest)
     if sub in ("worktree", "stash"):
         return rest[:1] not in (["list"], ["show"])
+    if sub == "symbolic-ref":
+        return len([w for w in rest if not w.startswith("-")]) >= 2   # a read prints HEAD; a write sets it
     return sub in GIT_WRITES
 
 

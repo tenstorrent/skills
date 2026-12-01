@@ -3673,7 +3673,8 @@ def test_glm_guard_refuses_a_git_write_aimed_at_another_repository_and_allows_it
         assert run(cmd) is None, cmd
     for cmd in (f"git -C {other} status", f"git -C {other} log --oneline -3", f"cd {other} && git diff", f"git -C {other} show HEAD",
                 f"git -C {other} fetch origin", f"git -C {other} ls-remote origin", f"git -C {other} rev-parse HEAD",
-                f"git -C {other} branch --list 'ttp/*'", f"git -C {other} branch --format '%(refname)'", f"git -C {other} branch", f"git -C {other} worktree list", f"git -C {other} tag -l"):
+                f"git -C {other} branch --list 'ttp/*'", f"git -C {other} branch --format '%(refname)'", f"git -C {other} branch", f"git -C {other} worktree list", f"git -C {other} tag -l",
+                f"git -C {other} symbolic-ref HEAD"):
         assert run(cmd) is None, cmd
     assert glmguard.classify(run(f"git -C {other} branch x"), str(rd))[:2] == ("git_repo", glmguard.REDIRECTED)
 
