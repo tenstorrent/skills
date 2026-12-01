@@ -505,7 +505,7 @@ def skipped(prev: dict, d: Decision, now: float) -> dict:
         out["wake_gate"]["end_skips"] = int(gate.get("end_skips") or 0) + bool(d.extra.get("ended"))
     if prev.get("plan_by") or gate.get("plan_skips"):   # a planned check's skip brings no cap wake closer
         out["wake_gate"]["plan_skips"] = int(gate.get("plan_skips") or 0) + bool(prev.get("plan_by"))
-    if d.extra.get("blind_plan"):
+    if d.extra.get("blind_plan") or gate.get("blind_plan"):   # one blind sleep per wait, not per skip
         out["wake_gate"]["blind_plan"] = True
     return out
 

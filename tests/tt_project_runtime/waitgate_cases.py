@@ -146,14 +146,15 @@ def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path
     assert d.by == "event" and "again" in d.reason, d
 
 
-def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_path):
+@pytest.mark.parametrize("plan_by", ["jev", "plain"])
+def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_path, plan_by):
     """Replay of the recorded chains: a planned check no rule or Jev judged slept twice, and the turn
     that later woke (a fallback or the cap) found work every time. Now the second blind sleep is the
     plan's own check, run as a turn."""
     p = make(env)
     from ttp import waitgate
     # a probe shape no mechanical rule can read (a shell script), as the recorded misses had
-    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="jev")
+    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by=plan_by)
     woke = []
     d = None
     for _ in range(3):   # the plan's interim check, then its end check, due again after each skip
@@ -163,9 +164,21 @@ def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_p
             break
         prev = json.loads(p.db.task(tid)["result"])
         p.db.update_task(tid, result=json.dumps({**waitgate.skipped(prev, d, time.time()),
-                                                 "plan_by": "jev"}))
+                                                 "plan_by": plan_by}))
     assert woke == [False, True], woke
     assert d.by == "event" and "planned check" in d.reason, d
+
+
+def test_a_blind_plan_sleep_survives_another_skip_in_between(env):
+    """The blind-sleep mark lives on the wait chain: a skip that is not a planned check between two
+    planned checks must not reset it, or the wait blind-sleeps twice again."""
+    p = make(env)
+    from ttp import waitgate
+    hand = {"status": "waiting", "waiting_for": "the job", "retry_after_s": 60,
+            "wake_gate": {"log": [5], "seen": "ab", "blind_plan": True}}
+    out = waitgate.skipped(hand, waitgate.Decision(False, "rule", "the lock is still held"), 1.0)
+    assert out["wake_gate"]["blind_plan"] is True
+    assert waitgate.skipped(out, waitgate.Decision(False, "babysit", "skip"), 2.0)["wake_gate"]["blind_plan"]
 
 
 def test_the_daily_wake_gate_line_splits_skip_misses_by_decider(env):
