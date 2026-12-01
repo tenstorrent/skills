@@ -1148,23 +1148,23 @@ def fix_head(p: Project, review: dict) -> str | None:
     names a review in the chain (the review itself or one it continues), whether or not that task is
     still a dependency. None when no such task's branch resolves here."""
     from .db import review_subject
-    from .util import task_labels
     chain, task = {review.get("id")}, review
     while task is not None and (cid := continues_id(task)) is not None and cid not in chain:
         chain.add(cid)
         task = p.db.task(cid)
-    rows = [{"id": r["id"], "branch": r["branch"]} for r in p.db.q(
-        "SELECT id, branch, labels FROM tasks WHERE kind='code' AND branch IS NOT NULL AND branch!='' "
-        "AND labels LIKE '%\"review_fix:%'")
-        if any(lb == f"review_fix:{c}" for lb in task_labels(r) for c in chain)]
+    ids = sorted((i for i in chain if i is not None))
+    rows = list(p.db.q("SELECT id, branch FROM tasks WHERE kind='code' AND branch IS NOT NULL "
+                       "AND branch!='' AND (" + " OR ".join(["labels LIKE ?"] * len(ids)) + ")",
+                       tuple(f'%"review_fix:{i}"%' for i in ids))) if ids else []
     if (subj := review_subject(review)) is not None and (row := p.db.one(
             "SELECT id, branch FROM tasks WHERE kind='code' AND id=?", (subj,))):
         rows.append(row)
-    fix = max(rows, key=lambda r: r["id"], default=None)
-    if not fix:
-        return None
-    found = _resolve(p, [fix["branch"], f"origin/{fix['branch']}"])
-    return next((found[n] for n in (fix["branch"], f"origin/{fix['branch']}") if found.get(n)), None)
+    for fix in sorted(rows, key=lambda r: -r["id"]):
+        found = _resolve(p, [fix["branch"], f"origin/{fix['branch']}"])
+        head = found.get(fix["branch"]) or found.get(f"origin/{fix['branch']}")
+        if head:
+            return head
+    return None
 
 
 def review_workdir(p: Project, review: dict, prefer: str = "") -> Path | None:
