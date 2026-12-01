@@ -1520,9 +1520,10 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     # The share line's window moves with every wake, so it stays out of the section's identity;
     # the collapsed one-liner carries it, so a wake that needs it still gets it.
     body = got[1:]   # the state line first, then the share and ledger lines
-    share = next((x for x in body[1:] if x.startswith("- GLM share")), "")
+    from .glmshare import SHARE_PREFIX
+    share = next((x for x in body[1:] if x.startswith(SHARE_PREFIX)), "")
     share_txt = share.removeprefix("- ")
-    section("rollout", got, "\n".join(x for x in body if not x.startswith("- GLM share")),
+    section("rollout", got, "\n".join(x for x in body if not x.startswith(SHARE_PREFIX)),
             "## Rollout flags: unchanged (as last turn)" + (f"; {share_txt}" if share else ""))
     lines = []
     if pause := projpause.current(db, now):

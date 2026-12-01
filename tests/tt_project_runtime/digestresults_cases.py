@@ -148,11 +148,13 @@ def test_digest_results_show_a_lead_tasks_spec_result_line_over_its_hold_note(en
     assert "the stored summary" in got and "measured 3 of 3" not in got
 
 
-def test_digest_results_carry_a_named_result_list(env, tmp_path):
+def test_digest_results_carry_a_named_result_list(env, monkeypatch, tmp_path):
     """A result list the coordinator would open the result file for (the replay lines a rollout fix
     did not run) is in the digest entry, so no wake needs a call to read it."""
     from ttp import coordinator as coord
+    from ttp import rollout
     p = make(env)
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p})   # never the host's real registry
     p.db.x("UPDATE events SET status='handled'")
     tid = p.db.add_task("fix the rollout", "s", kind="code")
     p.db.update_task(tid, status="done", result=json.dumps(

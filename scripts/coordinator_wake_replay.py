@@ -22,7 +22,7 @@ BIG = 8            # a wake with this many calls or more is the class the digest
 DAY_S = 86400.0
 ROTATIONS = 9         # daemon log rotations kept
 DEFAULT_DAYS = 3.0    # the measurement window, in days
-STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
+STALL_S = 1800.0   # waitgate.settings()['checks_stall_s'] default: the window a detached job may go quiet
 WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
 USD_PLACES = 2          # cents precision for the saved_usd figures
 

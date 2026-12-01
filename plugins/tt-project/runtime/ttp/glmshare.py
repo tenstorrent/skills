@@ -530,6 +530,9 @@ def pct_str(g: float, h: float) -> str:
     return f"{100.0 * g / h:.1f}%" if h else "no runs"
 
 
+SHARE_PREFIX = "- GLM share"   # the line's identity: rollout collapses the section on it
+
+
 def share_line(p, since: float, now: float) -> str:
     """One digest line: this project's GLM share of model-hours, every local project's, and the same
     share without the largest one, so a wake needs no `ttp stats --glm-share` call for it."""
@@ -550,7 +553,7 @@ def share_line(p, since: float, now: float) -> str:
     hours_wo = sum(v["hours"] for k, v in without)
     glm_wo = sum(v["glm_hours"] for k, v in without)
 
-    return (f"- GLM share of model-hours ({(now - since) / DAY_S:g} d): this project "
+    return (f"{SHARE_PREFIX} of model-hours ({(now - since) / DAY_S:g} d): this project "
             f"{pct_str(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
             f"{pct_str(glm, hours)}"
             + (f"; without {top} {pct_str(glm_wo, hours_wo)}" if without else "")
