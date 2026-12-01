@@ -690,6 +690,32 @@ def test_the_select_plugin_puts_back_the_ini_pythonpath_its_override_replaced_fr
     assert str(tmp_path / "src") not in sys.path
 
 
+def test_the_select_plugin_unwraps_pytest9s_configvalue_wrapped_override(tmp_path, monkeypatch):
+    """A pytest 9 inicfg value is a ConfigValue object even when it holds our own `-o` override:
+    the override is spotted (resolved it equals what getini returns) and the run's own value is
+    then read from the ini file, not the override's entries."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    plug = str(tmp_path / "plug")
+    cfg = _cfg(tmp_path, "[pytest]\npythonpath = own-file-entry\n", _ConfigValue(f"'{plug}' own"),
+               "pytest.ini", given=[plug, str(tmp_path / "own")])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[0] == str(tmp_path / "own-file-entry")
+
+
+def test_the_select_plugin_unwraps_pytest9s_configvalue_wrapped_own_value(tmp_path, monkeypatch):
+    """A pytest 9 inicfg value holding the ini file's own entries (not the override) is used as it
+    is once unwrapped, restoring those entries, never dropped for being a ConfigValue object."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    plug = str(tmp_path / "plug")
+    cfg = _cfg(tmp_path, "", _ConfigValue("own-entry"), "pytest.ini", given=[plug, str(tmp_path / "elsewhere")])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[0] == str(tmp_path / "own-entry")
+
+
 def test_the_select_option_names_the_plugin_folder_then_the_projects_own_ini_pythonpath(tmp_path):
     """The option carries the plugin folder first and the ini's own entries after it, so a `-p` plugin loaded
     from them imports before the plugin could restore them (pytest 8.4+); with no ini it names the folder only."""
@@ -739,13 +765,20 @@ def test_a_narrowed_check_on_a_spill_host_names_the_shipped_plugin_folder_in_eve
     assert opt.startswith("pythonpath='$PWD/" + remotecheck.SHIP_DIR + "'"), opt
 
 
-def _cfg(tmp_path, ini_text, inicfg_value, ininame):
+def _cfg(tmp_path, ini_text, inicfg_value, ininame, given=None):
     from types import SimpleNamespace
     (tmp_path / ininame).write_text(ini_text)
-    return SimpleNamespace(getini=lambda name: [str(tmp_path / "plug")],
+    return SimpleNamespace(getini=lambda name: given or [str(tmp_path / "plug")],
                            inicfg={"pythonpath": inicfg_value},
                            inipath=tmp_path / ininame, invocation_params=SimpleNamespace(dir=tmp_path),
                            add_cleanup=lambda fn: None)
+
+
+class _ConfigValue:
+    """A pytest 9 inicfg value: every one is a ConfigValue object holding the raw value, not the
+    str or list pytest 8 and older keep in inicfg."""
+    def __init__(self, value):
+        self.value = value
 
 
 def test_the_select_plugin_restores_a_setup_cfg_pythonpath(tmp_path, monkeypatch):

@@ -125,6 +125,7 @@ def pytest_load_initial_conftests(early_config):
         return [str(top / p) for p in (raw if isinstance(raw, list) else [])]
 
     raw = early_config.inicfg.get("pythonpath")
+    raw = getattr(raw, "value", raw)   # pytest 9 wraps every inicfg value in a ConfigValue
     if raw is None or [os.path.realpath(p) for p in resolved_paths(raw)] == given:
         # pytest 9 merges `-o` overrides into the config's inicfg, so the project's
         # own value survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
