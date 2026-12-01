@@ -143,9 +143,10 @@ def _fill_why(e: dict, summary: str = "") -> None:
 def save_summary(run_dir: str | Path, summary: str) -> None:
     """Keep the summary line a coordinator wake ended with in its run dir, for entries(); a run dir
     that is gone keeps none."""
-    if summary := " ".join(str(summary or "").split()):
+    from .project import durable_write
+    if (summary := " ".join(str(summary or "").split())) and Path(run_dir).is_dir():
         try:
-            (Path(run_dir) / SUMMARY).write_text(summary[:400] + "\n")
+            durable_write(Path(run_dir) / SUMMARY, summary[:400] + "\n")
         except OSError:
             pass
 
