@@ -317,26 +317,19 @@ def _pct(xs: list[float], q: float) -> float:
     return xs[int(round(q * (len(xs) - 1)))] if xs else 0.0
 
 
-def gap_by_cause(rows: list[dict]) -> dict[str, float]:
-    """The landings' wall time between runs by cause ("run" left out), largest first."""
-    out: dict[str, float] = {}
-    for r in rows:
-        first = r["landed"] - r["total_s"] + r["queue_first_s"]
-        for a, b, c in r["segments"]:
-            if a >= first - 1e-6 and c != "run":
-                out[c] = out.get(c, 0.0) + (b - a)
-    return dict(sorted(out.items(), key=lambda x: -x[1]))
-
-
 def summary(rows: list[dict], top: int = 5) -> dict:
     """Totals, shares and percentiles over `landed()` rows."""
     tot = [r["total_s"] for r in rows]
     n = len(rows)
     causes: dict[str, float] = {}
+    gaps: dict[str, float] = {}
     for r in rows:
+        first = r["landed"] - r["total_s"] + r["queue_first_s"]
         for c, s in r["causes"].items():
             causes[c] = causes.get(c, 0.0) + s
-    gap_by = gap_by_cause(rows)
+        for a, b, c in r["segments"]:
+            if a >= first - 1e-6 and c != "run":
+                gaps[c] = gaps.get(c, 0.0) + (b - a)
     total = sum(tot)
     steps = {}
     for name, cs in STEPS.items():
@@ -348,7 +341,7 @@ def summary(rows: list[dict], top: int = 5) -> dict:
             "p90_s": _pct(tot, 0.9), "mean_s": total / n if n else 0.0,
             "steps": steps, "causes": {c: {"s": s, "share": s / total if total else 0.0}
                                        for c, s in sorted(causes.items(), key=lambda x: -x[1])},
-            "gaps": {"total_s": gap_total, "by_cause": gap_by},
+            "gaps": {"total_s": gap_total, "by_cause": dict(sorted(gaps.items(), key=lambda x: -x[1]))},
             "runs_per_task": {"mean": sum(r["runs"] for r in rows) / n if n else 0.0,
                               "three_or_more": sum(r["runs"] >= 3 for r in rows)},
             "slowest": [{"task": r["task"], "title": r["title"][:90], "total_s": r["total_s"],
@@ -436,22 +429,12 @@ def event_counts(db, since: float) -> dict[str, int]:
 
 # the daily review -----------------------------------------------------------------------------------
 FIX_TITLE = "landing time: "
-# The last change to how a stage's delay is measured: cause -> (commit, its commit time, the
-# earliest the new rule could measure a landing). A stage's delay counts only landings from that
-# moment on, so a fix is never graded on landings the rule in force before it painted (the window
-# cut the ETA calibration uses for its correction). A change here updates its stage's entry.
-STAGE_FIX = {"review": ("037ba5da", 1796023251)}
-
-
-def stage_rows(rows: list[dict], cause: str) -> list[dict]:
-    """The landings `cause` is measured on: those landed since its measurement last changed."""
-    return [r for r in rows if r["landed"] >= STAGE_FIX.get(cause, ("", 0.0))[1]]
 
 
 def fix_covered(db, cause: str, now: float) -> bool:
-    """Whether a task about `cause` is open, or is recent (created in the last 7 days) because its
-    fix's window still holds landings measured the old way. A task names the stage in its title or
-    its spec (the review adds one only when none does)."""
+    """Whether a task about `cause` covers the stage: open, or done in the last 7 days (the window
+    still holds landings from before its fix). A task names the stage in its title or its spec (the
+    review adds one only when none does)."""
     like = f"%{FIX_TITLE}{cause}%"
     return bool(db.q("SELECT 1 FROM tasks WHERE (status NOT IN ('done','failed','cancelled') "
                      "OR (status='done' AND MAX(created, updated)>=?)) AND (title LIKE ? OR spec LIKE ?) "
@@ -461,7 +444,7 @@ def fix_covered(db, cause: str, now: float) -> bool:
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
     """The daily review's lines: the slowest landings of 24 h with their dominant cause, the top
     recurring cause over 7 days with the instruction to queue one fix task for it (never a second
-    while one is open or recent), and the per-landing delay of each stage a fix landed for."""
+    while one is open or recent), and that cause's delay per landing over 24 h and 7 d."""
     day = landed(db, now - DAY_S, now, p=p)
     out = []
     if day:
@@ -470,25 +453,18 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             f"#{r['task']} {dur(r['total_s'])} mostly {dominant(r)}" for r in slow))
     week = landed(db, now - WEEK_S, now, p=p)
     if week:
-        pool: dict[str, tuple[float, list]] = {}
-        for cause in {c for r in week for c in r["causes"] if c not in ("run", "queue")}:
-            rows = stage_rows(week, cause)
-            if s := gap_by_cause(rows).get(cause, 0.0):
-                pool[cause] = (s, rows)
+        sm = summary(week)
+        pool = {c: s for c, s in sm["gaps"]["by_cause"].items() if c not in ("run", "queue")}
         if pool:
-            cause, (s, rows) = max(pool.items(), key=lambda x: x[1][0])
-            sm = summary(rows)
+            cause, s = next(iter(pool.items()))
             share = s / sm["total_s"] if sm["total_s"] else 0.0
             line = (f"top recurring landing delay, 7 d: {cause} {dur(s)} ({share:.0%} of {sm['count']} landings' "
                     f"time; median created to landed {dur(sm['median_s'])}, p90 {dur(sm['p90_s'])})")
-            if fix := STAGE_FIX.get(cause):
-                line += f"; measured since {fix[0]}, n={len(rows)}"
             line += ("; a task for it is open or recent" if fix_covered(db, cause, now) else
                      f"; no task for it is open or recent: queue one fix task titled '{FIX_TITLE}{cause}', at most one")
             out.append(line)
-        for cause, (commit, _ts) in STAGE_FIX.items():
-            rows = stage_rows(week, cause)
-            s = gap_by_cause(rows).get(cause, 0.0)
-            out.append(f"{cause} delay since its fix {commit}: no landing yet" if not rows else
-                       f"{cause} delay since its fix {commit}: {dur(s / len(rows))} per landing (n={len(rows)})")
+            per = [f"{label} {dur(g / len(rows))} per landing (n={len(rows)})" if rows else f"{label} no landing"
+                   for label, rows in (("24 h", day), ("7 d", week))
+                   for g in [summary(rows)["gaps"]["by_cause"].get(cause, 0.0) if rows else 0.0]]
+            out.append(f"{cause} delay: " + ", ".join(per))
     return out
