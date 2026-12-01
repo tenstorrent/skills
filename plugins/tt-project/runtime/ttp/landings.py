@@ -20,6 +20,7 @@ CAUSES = ("run", "checks run", "checks slot", "review", "push queue or batch", "
 PRIORITY = {c: i for i, c in enumerate(CAUSES)}
 CLOSED = ("done", "failed", "cancelled")
 DAY_S = 86400
+WEEK_S = 7 * DAY_S
 EVENTS = ("task_waiting", "queue_wait", "checks_slot_wait", "urgent_check_wait", "ready_not_started",
           "lane_wait", "start_when_passed", "task_failed", "task_requeued", "task_blocked", "task_queued")
 _WAITED = re.compile(r"waited (?:(\d+) h )?(\d+) min|ready (\d+) min")
@@ -454,7 +455,7 @@ def fix_covered(db, cause: str, now: float) -> bool:
     like = f"%{FIX_TITLE}{cause}%"
     return bool(db.q("SELECT 1 FROM tasks WHERE (status NOT IN ('done','failed','cancelled') "
                      "OR (status='done' AND MAX(created, updated)>=?)) AND (title LIKE ? OR spec LIKE ?) "
-                     "LIMIT 1", (now - 7 * DAY_S, like, like)))
+                     "LIMIT 1", (now - WEEK_S, like, like)))
 
 
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
@@ -467,7 +468,7 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
         slow = sorted(day, key=lambda r: -r["total_s"])[:top]
         out.append(f"slowest landings, 24 h ({len(day)} landed): " + "; ".join(
             f"#{r['task']} {dur(r['total_s'])} mostly {dominant(r)}" for r in slow))
-    week = landed(db, now - 7 * DAY_S, now, p=p)
+    week = landed(db, now - WEEK_S, now, p=p)
     if week:
         pool: dict[str, tuple[float, list]] = {}
         for cause in {c for r in week for c in r["causes"] if c not in ("run", "queue")}:
@@ -476,11 +477,10 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
                 pool[cause] = (s, rows)
         if pool:
             cause, (s, rows) = max(pool.items(), key=lambda x: x[1][0])
-            tot = [r["total_s"] for r in rows]
-            total = sum(tot)
-            share = s / total if total else 0.0
-            line = (f"top recurring landing delay, 7 d: {cause} {dur(s)} ({share:.0%} of {len(rows)} landings' "
-                    f"time; median created to landed {dur(_pct(tot, 0.5))}, p90 {dur(_pct(tot, 0.9))})")
+            sm = summary(rows)
+            share = s / sm["total_s"] if sm["total_s"] else 0.0
+            line = (f"top recurring landing delay, 7 d: {cause} {dur(s)} ({share:.0%} of {sm['count']} landings' "
+                    f"time; median created to landed {dur(sm['median_s'])}, p90 {dur(sm['p90_s'])})")
             if fix := STAGE_FIX.get(cause):
                 line += f"; measured since {fix[0]}, n={len(rows)}"
             line += ("; a task for it is open or recent" if fix_covered(db, cause, now) else
