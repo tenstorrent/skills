@@ -679,6 +679,32 @@ def test_superseded_refuses_an_old_commit_of_a_rebased_and_landed_branch(env, mo
     assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
 
 
+def test_superseded_refuses_a_foreign_commit_inside_a_rebased_and_landed_branch(env, monkeypatch):
+    """A rebased-and-landed branch still needs the file-overlap rule: a commit of someone else's work
+    that landed between the hand-off and the rebase changes none of the files the handed-off head
+    changed, so it is refused."""
+    from ttp import landed, integrate
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, path, branch = _code_task(p, "the fix")
+    _commit(path, "fix.txt", "a change with a line long enough to hold\n")
+    hand = _git_out(path, "rev-parse", "HEAD")
+    integrate.record_member_head(repo, tid, hand)
+    (other / "unrelated.txt").write_text("someone else's work\n")
+    _git_out(other, "add", "unrelated.txt")
+    _git_out(other, "commit", "-qm", "someone else's change")
+    foreign = _git_out(other, "rev-parse", "HEAD")
+    (other / "fix.txt").write_text("a change settled on a different line\n")
+    _git_out(other, "add", "fix.txt")
+    _git_out(other, "commit", "-qm", "the fix rebased")
+    rebased = _git_out(other, "rev-parse", "HEAD")
+    _git_out(other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    _git_out(repo, "update-ref", f"refs/heads/{branch}", rebased)
+    with pytest.raises(ValueError, match="changes none of the files"):
+        landed.record_superseded(p, tid, foreign)
+    assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
+
+
 def test_a_task_whose_change_landed_under_another_commit_gets_no_review_or_fix(env, monkeypatch):
     """Replay of a duplicate: a code task's one commit (its change plus a version bump and changeset)
     sits in review while a fix chain of another task rebased the change and the push queue landed it

@@ -940,7 +940,7 @@ def _close_review(p, task: dict, sha: str, landed: bool = True) -> str:
     return "; it was in review and is now done"
 
 
-def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, handed: str = "") -> tuple[str, bool]:
+def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, handed: str) -> tuple[str, bool]:
     """The acceptance rules a candidate landing `full` of `branch` passes or is refused by: the
     landing check's words, and whether the sha is the branch's own rebased landing. Each refusal
     raises ValueError with its reason. `handed`: the head the task handed off. Returns (words, as_rebased)."""
@@ -974,15 +974,16 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, ha
                   and _git(repo, "merge-base", "--is-ancestor", full, handed).returncode != 0)
     if in_branch and not as_rebased:
         raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
-    base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""
+    work = handed if as_rebased else head   # a rebased branch's own head is the landed commit
+    base = _git(repo, "merge-base", work, tip).stdout.strip() if tip else ""
     if not base:
         raise ValueError(f"not recorded: branch {branch} shares no history with {ref or 'the push branch'}")
     theirs = set(_git(repo, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "--root", "-m",
                       "--first-parent", "-z", full).stdout.split("\0")) - {""}
-    mine = set(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).stdout.split("\0")) - {""}
+    mine = set(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, work).stdout.split("\0")) - {""}
     on_ref = bool(ref) and any(_commit(repo, r) and _git(repo, "merge-base", "--is-ancestor", full, r).returncode == 0
                                for r in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}", ref))
-    if not on_ref and not own_head and not as_rebased and not theirs & mine:
+    if not on_ref and not own_head and not theirs & mine:
         raise ValueError(f"not recorded: {full[:10]} changes none of the files branch {branch} changes "
                          f"(compared: the files of {full[:10]} against the files branch {branch} changed since it left "
                          f"{ref or 'the push branch'}); if the work landed earlier on a branch, pass it with "
