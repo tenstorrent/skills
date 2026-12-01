@@ -66,7 +66,7 @@ Promises: a coordinator `reply` or `notify` that commits to a deliverable or a t
 sha by 15:00", "ETA 18:30") is recorded as an obligation with a `promise` field (record_promises, called
 when the turn's actions are applied): the chat, the message, the promised sentences, the due time (the
 first time named, in the project's home zone; else the history estimator's finish for its owner
-tasks (estimated_due), falling back to coordinator.promise_default_h, PROMISE_DEFAULT_H) and the tasks of the same batch that will reply to that chat (task_add or task_update
+tasks (default_due), falling back to coordinator.promise_default_h, PROMISE_DEFAULT_H) and the tasks of the same batch that will reply to that chat (task_add or task_update
 with that `reply_chat`). A promise no batch task owns, from a reply with no `owners` or `delivers`, is
 attached to the one open task (queued, running, waiting or blocked) the reply names as `#<id>` whose
 `reply_chat` is that chat, as a manual attach would, and the attach is kept in its `history` (_named_owner;
@@ -1574,22 +1574,20 @@ def promise_due(text: str, now: float, tz) -> float | None:
     return when.timestamp()
 
 
-def estimated_due(db, owners, now: float) -> float | None:
-    """The finish a promise or order owned by `owners` is due at: the history estimator's when it may
-    speak, the corrected walk's end when it may not (eta.owners_estimate, the one rule), None with no
-    owner or no estimate: the caller falls back to the configured default (promise_default_h)."""
-    from . import eta
-    if not owners:
-        return None
-    e = eta.owners_estimate(db, [int(t) for t in owners], now)
-    end = float(e["end"]) if e and e.get("end") else None
-    return end if end and end > now else None   # a due at or before now is no due: the default applies
-
-
 def default_due(db, owners, now: float, hours: float) -> float:
-    """The due a promise or order naming no time gets: the estimator's finish when it can speak
-    (estimated_due), the configured `hours` otherwise."""
-    return estimated_due(db, owners, now) or now + hours * 3600
+    """The due a promise or order naming no time gets: the estimator's finish for its owners when it
+    can speak, the configured `hours` with no estimate at all. An estimator error is the configured
+    hours too: the due is set inside the write transaction, so an error must never roll the batch back."""
+    from . import eta
+    try:
+        if owners:
+            e = eta.owners_estimate(db, [int(t) for t in owners], now)
+            end = float(e["end"]) if e and e.get("end") else None
+            if end and end > now:   # a due at or before now is no due: the default applies
+                return end
+    except Exception:
+        pass
+    return now + hours * 3600
 
 
 def default_h(cfg: dict) -> float:

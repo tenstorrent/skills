@@ -765,8 +765,8 @@ def promoted(db, e: dict, owners, now: float, h: dict | None = None) -> dict:
     kept as `walk_end`, the shadow the ledger records. `owners`: the owner task ids the estimate is
     for. The caller passes only plain work no owner has started: a hold, a gate, a planned start, a
     long job or a run in progress is better read by the walk. A task's own ETA stays on the walk: a
-    7-day replay of 268 delivered task ETAs shows the history estimate no better than it (median
-    actual/promised 1.55 vs 1.59; median absolute error 31.4 vs 31.3 min)."""
+    7-day replay of 260 delivered task ETAs gives the history estimate a median actual/promised nearer
+    1 (1.26 vs the walk's 1.55) but a worse median absolute error (36.1 vs 29.1 min)."""
     from . import etaledger
     try:
         hs = etaledger.hist_shown_ids(db, list(owners), now, h, [None], {})
@@ -835,7 +835,7 @@ def owners_estimate(db, ids, now: float | None = None, est: _Est | None = None,
     """The expected finish of owner tasks `ids`: each owner's walk estimate corrected alone (a planned
     wait is never scaled, so raw ends do rank them), the latest one kept; promoted to the history
     estimator when every owner is plain work no run has begun. The one rule that decides that
-    (obligations.estimated_due records dues with it; obligation_estimate reads obligations)."""
+    (obligations.default_due records dues with it; obligation_estimate reads obligations)."""
     if not ids:
         return {"done": None, "end": None, "path": [], "legs": [], "why": "no owner task", "overrun": False}
     est = est or _Est(db, time.time() if now is None else now, core=core, delivery=delivery)

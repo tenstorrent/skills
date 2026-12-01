@@ -464,6 +464,34 @@ def test_eta_replay_corrects_each_promise_by_its_owner_task_kinds_not_the_promis
     assert "promise 1 delivered" in capsys.readouterr().out
 
 
+def test_eta_replay_learns_its_factor_from_obligation_rows_as_the_live_code_does(env):
+    """The replay's per-kind factor is the live factors() rule, one helper for both: obligation rows
+    (which carry their owner task's kind) alone give the kind its hist factor, and the replay's
+    after-value quotes the same corrected estimate the live code would have given."""
+    import time
+    from ttp import etaledger, obligations as ob
+    p = make(env)
+    now = time.time()
+    _eh_runs(p, now, "code", [600])          # history: wait 100, run 600
+    owner = p.db.add_task("the step", "s", kind="code", status="queued")
+    oid = ob.add(p, "the result here", [owner])
+    rows = []
+    for i in range(10):       # delivered obligation rows of kind "code": history 1000 s, took 2000 s
+        ts = now - 3 * 86400 + i
+        rows += [{"ts": ts, "ref": f"o{30 + i}", "kind": "code", "src": "state", "likely": ts + 1000,
+                  "shown": ts + 1000, "hist": ts + 1000},
+                 {"ts": ts + 2000, "ref": f"o{30 + i}", "delivered": ts + 2000}]
+    ts = now - 5 * 3600       # in the window: quoted 400 s; the owner's history says 700 s x2
+    rows += [{"ts": ts, "ref": oid, "kind": "promise", "src": "state", "likely": ts + 400, "shown": ts + 400},
+             {"ts": ts + 2000, "ref": oid, "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    assert etaledger.factors(p.db, p, now)["hist_factors"] == {"code": 2.0}
+    rp = etaledger.replay_estimates(p.db, now, 1)
+    assert rp["count"] == {"promise": 1}, rp
+    assert rp["before"]["promise"] == pytest.approx(2000 / 400)
+    assert rp["after"]["promise"] == pytest.approx(2000 / 1400, abs=0.01), rp
+
+
 def test_eta_replay_applies_the_live_default_rule_and_measures_computed_rows(env):
     """A default due takes the corrected history when no owner ran at its ETA and the recorded time
     when one did (the walk or the fixed default); a computed task row is corrected by its own kind's

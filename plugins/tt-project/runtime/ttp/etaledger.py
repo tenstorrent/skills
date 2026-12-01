@@ -484,7 +484,7 @@ def calibration(db, now: float, c: dict | None = None, days: float = 7.0, from_f
             "by_kind": {k: {"count": len(v), "median_ratio": statistics.median(v)} for k, v in sorted(kinds.items())}}
 
 
-def replay_estimates(db, now: float, days: float = WINDOW_D) -> dict:
+def replay_estimates(db, now: float, days: float = WINDOW_D, c: dict | None = None) -> dict:
     """The median actual/promised per source, "before" (as recorded) and "after" (as the shipped
     estimator would have quoted the same ETA). Each after-value applies the live rule: the corrected
     history estimate (each owner task's own kind's factor as known then, the same hist_shown rule)
@@ -495,15 +495,17 @@ def replay_estimates(db, now: float, days: float = WINDOW_D) -> dict:
     median absolute error in minutes, [before, after]."""
     from . import obligations
     from . import eta
+    lo, hi, need = _basis(c or {})
     allp = pairs(read(db), now - days * DAY_S - WEEK_S)   # a week more before the window: the factors' history
     ps = [p for p in allp if p["ts"] >= now - days * DAY_S]
     untimed = {o["id"] for o in obligations.items(db) if (o.get("promise") or {}).get("timed") is False}
-    seen = sorted((p["ts"] + p["actual"], p["kind"], p["actual"] / max(p["hraw"], MIN_PAIR_S))
-                  for p in allp if p["hraw"] and not p["quoted"] and p["ref"].startswith("t"))
+    fs_at: dict[float, dict] = {}
 
     def factor_at(kind: str, at: float) -> float | None:
-        v = [r for t, k, r in seen if k == kind and t <= at]
-        return min(CLAMP[1], max(CLAMP[0], statistics.median(v))) if len(v) >= MIN_SAMPLES else None
+        # the live hist_factors rule (same clamp, min_samples and trailing week), cached per time
+        if at not in fs_at:
+            fs_at[at] = hist_factors(allp, at, lo, hi, need)
+        return fs_at[at].get(kind)
 
     def ids_of(p: dict) -> list[int]:
         o = obligations.get(db, p["ref"])
@@ -634,15 +636,35 @@ def _clamp(c: dict) -> tuple[float, float]:
         return CLAMP
 
 
-def factors(db, where, now: float) -> dict:
-    """The per-kind correction: the trailing 7-day median of actual / raw estimate, bounded, used from
-    `min_samples` deliveries on."""
-    c = cfg(where)
+def _basis(c: dict) -> tuple[float, float, int]:
+    """The correction's configured clamp bounds and minimum samples; a bad value keeps its default."""
     lo, hi = _clamp(c)
     try:
         need = max(1, int(c.get("min_samples", MIN_SAMPLES)))
     except (TypeError, ValueError):
         need = MIN_SAMPLES
+    return lo, hi, need
+
+
+def hist_factors(ps: list[dict], at: float, lo: float, hi: float, need: int) -> dict:
+    """The history estimator's own per-kind correction as known at `at`: the median of actual / raw
+    history finish over the delivered pairs whose ETA lies in the trailing WEEK_S before `at` and
+    whose delivery had happened by then, clamped to [lo, hi], from `need` pairs on. The one rule
+    behind the kv's `hist_factors` (factors) and the replay's factor as known then."""
+    by: dict[str, list[float]] = {}
+    for p in ps:
+        if p["kind"] != "promise" and p["hraw"] and at - WEEK_S <= p["ts"] <= at \
+                and p["ts"] + p["actual"] <= at:   # what the ETA could have known: never a future delivery
+            by.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], MIN_PAIR_S))
+    return {k: round(min(hi, max(lo, statistics.median(v))), ROUND_DIGITS)
+            for k, v in by.items() if len(v) >= need}
+
+
+def factors(db, where, now: float) -> dict:
+    """The per-kind correction: the trailing 7-day median of actual / raw estimate, bounded, used from
+    `min_samples` deliveries on."""
+    c = cfg(where)
+    lo, hi, need = _basis(c)
     ps = [p for p in pairs(read(db), now - WEEK_S) if p["kind"] != "promise"]
     by: dict[str, list[float]] = {}
     for p in ps:
@@ -653,11 +675,7 @@ def factors(db, where, now: float) -> dict:
     if len(ps) >= need:
         rs = sorted(p["actual"] / p["promised"] for p in ps)
         cons = round(min(6.0, max(1.25, rs[min(len(rs) - 1, int(0.8 * len(rs)))])), 3)
-    hby: dict[str, list[float]] = {}   # the history estimator's own miss: actual / its raw finish
-    for p in ps:
-        if p["hraw"]:
-            hby.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], MIN_PAIR_S))
-    hist = {k: round(min(hi, max(lo, statistics.median(v))), ROUND_DIGITS) for k, v in hby.items() if len(v) >= need}
+    hist = hist_factors(ps, now, lo, hi, need)   # the history estimator's own miss: actual / its raw finish
     return {"on": c.get("correction") is not False, "factors": out, "hist_factors": hist, "conservative_x": cons,
             "at": now, "samples": len(ps), "basis": [lo, hi, need]}
 

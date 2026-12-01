@@ -1874,7 +1874,6 @@ def _promise_slack_seed(p, o):
 
 
 
-
 def test_a_quoted_due_more_than_twice_the_estimated_finish_is_flagged(env):
     """A quoted due more than 2x the estimator's likely finish raises one promise_slack flag; one
     within 2x raises none, and neither does a default due (the estimator set it)."""
@@ -1915,19 +1914,80 @@ def _promise_slack_texts(p):
     return [r["text"] for r in p.db.q("SELECT text FROM events WHERE kind='promise_slack'")]
 
 
-def test_a_default_due_never_lands_in_the_past(env, monkeypatch):
-    """A measured finish already in the past is no due to record (the promise would be instantly
-    overdue): the configured default hours apply instead."""
+def test_a_due_the_user_moved_is_never_flagged_as_a_far_quote(env):
+    """A due the user moved at their own word (the last move names their message) is their time,
+    never a quote of ours: the same due that raises the quote flag raises nothing once moved."""
+    import time
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    for d in (600, 900):
+        tid = p.db.add_task(f"past {d}", "s", kind="work", status="done")
+        c = now - 86400
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (c, tid))
+        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+               (tid, c + 120, c + 120 + d))
+    p.db.set_kv("eta_factors", {"hist_factors": {"work": 1.0}})
+    owner = p.db.add_task("the step", "s", kind="work", reply_chat="c1", status="queued")
+    _footer_reply(p, now, "I'll post the result here.", {owner: "c1"})
+    o = ob.open_promises(p.db)[0]
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"].update(due=now + 4 * 3600, timed=True, set_at=now)   # ~13x the estimate
+    p.db.set_kv(ob.KV, st)
+    ob.check(p, now + 60)
+    assert any("sits far beyond its work" in e for e in _promise_slack_texts(p))
+    # The same due, moved at the user's word, is their own time and raises nothing.
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"]["moves"] = [{"at": now, "from": now + 20 * 60, "to": now + 4 * 3600,
+                                                "user": 12, "plan": None, "via": "reply"}]
+    p.db.set_kv(ob.KV, st)
+    p.db.x("DELETE FROM events WHERE kind='promise_slack'")
+    ob.check(p, now + 120)
+    assert not _promise_slack_texts(p)
+
+
+def test_a_raising_estimator_still_records_the_promise_with_the_fixed_default_due(env, monkeypatch):
+    """default_due runs inside record_promises' and add_order's write transaction: an estimator that
+    raises must not roll the batch back, and the promise is still recorded with the configured due."""
     import time
     from ttp import eta, obligations as ob
     p = make(env)
-    past = {"end": time.time() - 1000.0, "why": None}
-    future = {"end": time.time() + 900.0, "why": None}
-    for name in ("owners_estimate", "obligation_estimate"):   # the seam estimated_due reads
+    now = time.time()
+    owner = p.db.add_task("the step", "s", kind="work", reply_chat="c1", status="queued")
+
+    def boom(*a):
+        raise RuntimeError("estimator down")
+    for name in ("owners_estimate", "obligation_estimate"):
+        monkeypatch.setattr(eta, name, boom)
+    mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,1)",
+                 (now, "out", "reply", "I'll post the result here."))
+    notes = ob.record_promises(p, [(mid, "c1", "I'll post the result here.")], {owner: "c1"}, now=now)
+    pr = ob.open_promises(p.db)[0]["promise"]
+    assert pr["timed"] is False and pr["due"] == pytest.approx(now + 6 * 3600), (pr, notes)
+    assert notes and any("recorded" in n for n in notes), notes   # the write committed
+
+
+def test_a_default_due_never_lands_in_the_past_or_behind_an_estimator_error(env, monkeypatch):
+    """A measured finish already in the past is no due to record (the promise would be instantly
+    overdue), and an estimator that raises never rolls the batch back: the configured default hours
+    apply instead."""
+    import time
+    from ttp import eta, obligations as ob
+    p = make(env)
+    now = time.time()
+    past = {"end": now - 1000.0, "why": None}
+    future = {"end": now + 900.0, "why": None}
+    for name in ("owners_estimate", "obligation_estimate"):   # the seam default_due reads
         monkeypatch.setattr(eta, name, lambda *a, e=past: e)
-    assert ob.estimated_due(p.db, [1], time.time()) is None, "a past finish is no due"
+    assert ob.default_due(p.db, [1], now, 6.0) == pytest.approx(now + 6 * 3600), "a past finish is no due"
     for name in ("owners_estimate", "obligation_estimate"):
         monkeypatch.setattr(eta, name, lambda *a, e=future: e)
-    assert ob.estimated_due(p.db, [1], time.time()) == pytest.approx(time.time() + 900.0)
+    assert ob.default_due(p.db, [1], now, 6.0) == pytest.approx(now + 900.0)
+
+    def boom(*a):
+        raise RuntimeError("estimator down")
+    for name in ("owners_estimate", "obligation_estimate"):
+        monkeypatch.setattr(eta, name, boom)
+    assert ob.default_due(p.db, [1], now, 6.0) == pytest.approx(now + 6 * 3600)
 
 

@@ -2905,7 +2905,7 @@ def cmd_eta(a) -> None:
         die("no tt-project project here; name one: `ttp eta <task> <name>`")
     now = time.time()
     if a.replay:
-        rp = etaledger.replay_estimates(p.db, now, a.days)
+        rp = etaledger.replay_estimates(p.db, now, a.days, etaledger.cfg(p))
         print(json.dumps(rp, indent=1) if a.json else
               "\n".join(f"{src} {rp['count'].get(src, 0)} delivered: median actual/promised "
                          f"{rp['before'].get(src)} -> {rp['after'].get(src)}, median error "
