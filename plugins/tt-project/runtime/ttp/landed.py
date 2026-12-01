@@ -935,7 +935,7 @@ def _close_review(p, task: dict, sha: str, landed: bool = True) -> str:
     return "; it was in review and is now done"
 
 
-def _record_gates(p, repo: Path, tid: int, branch: str, ref: str, head: str, full: str) -> tuple[str, bool]:
+def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str) -> tuple[str, bool]:
     """The acceptance rules a candidate landing `full` of `branch` passes or is refused by: the
     landing check's words, and whether the sha is the branch's own rebased landing. Each refusal
     raises ValueError with its reason. Returns (words, as_rebased)."""
@@ -1026,7 +1026,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         raise ValueError(f"no commit {sha} in {repo}, the repository with branch {branch} "
                          f"(searched {', '.join(map(str, dict.fromkeys([*repos, p.root])))}; "
                          "run from the repository that has it, or pass --repo <path>)")
-    words, as_rebased = _record_gates(p, repo, tid, branch, ref, head, full)
+    words, as_rebased = _record_gates(p, repo, branch, ref, head, full)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
         from . import integrate   # late: integrate loads worktree, whose imports reach this module
         head = integrate.member_head(repo, tid) or head
