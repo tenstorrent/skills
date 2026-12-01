@@ -619,8 +619,20 @@ def lease_problem(sent: list[str], cwd: str | None) -> str:
                              "lease, with delivery.never_force off")
 
 
-def _key(repo: str, sent: list[str], data: bytes) -> str:
-    return hashlib.sha256(json.dumps([repo, sent, base64.b64encode(data).decode()]).encode()).hexdigest()[:32]
+def _key(repo: str, sent: list[str], data: bytes, new: str = "") -> str:
+    parts = [repo, sent, base64.b64encode(data).decode(), *([new] if new else [])]   # no word: today's keys
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+
+NEW_ENV = "TTP_GH_NEW"   # a caller's word for a new dispatch of an identical write; its retries keep the same word
+
+
+def _ago(at) -> str:
+    try:
+        m = max(0, int(time.time() - float(at))) // 60
+    except (TypeError, ValueError):
+        return "an unknown time"
+    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
 NOT_LISTED = "is not on the workstation's allowlist"
@@ -648,7 +660,7 @@ def _older_bridge(sent: list[str], data: bytes, got: dict) -> str:
 
 def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what: str, key: str = "") -> int:
     """The answer to an allowed call if it is in (its output on ours), else the call queued once (HELD_RC)."""
-    key = key or _key(repo, sent, data)
+    key = key or _key(repo, sent, data, os.environ.get(NEW_ENV, ""))
     d = outbox(home)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     prune(d)
@@ -659,6 +671,10 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         sys.stderr.write(said)
         if not got.get("write") or said != str(got.get("stderr") or ""):
             done.unlink(missing_ok=True)   # a read is answered once; so is an old bridge's refusal, made before gh ran: the retry after the update asks again
+        else:
+            print(f"gh-queue: replayed the stored answer of an identical write from {_ago(got.get('at'))} ago; "
+                  f"nothing was sent. To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new "
+                  f"<word>`) and keep that word on its retries.", file=sys.stderr)
         mark(True, via=WORKSTATION)
         return int(got.get("rc", 1)) if str(got.get("rc", 1)).lstrip("-").isdigit() else 1
     if not (d / f"{key}.q").exists() and not (d / f"{key}.taken").exists():

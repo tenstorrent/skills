@@ -3108,7 +3108,12 @@ def cmd_gh_queue(a) -> None:
     """`ttp gh-queue run|take|put` on the box: the workstation's gh queue (ghqueue)."""
     from . import ghqueue
     if a.action == "run":
-        args = a.args[1:] if a.args[:1] == ["--"] else a.args
+        args = a.args
+        if args[:1] == ["--new"]:   # a new dispatch of an identical write; its retries pass the same word
+            if len(args) < 2 or not args[1] or args[1] == "--":
+                die("ttp gh-queue run --new WORD -- <gh args>: give the word, and the same word on its retries")
+            os.environ[ghqueue.NEW_ENV], args = args[1], args[2:]
+        args = args[1:] if args[:1] == ["--"] else args
         sys.exit(ghqueue.enqueue(args, ghqueue.run_input(args, sys.stdin), os.getcwd()))
     if a.action == "take":
         print(json.dumps(ghqueue.take()))
@@ -17024,8 +17029,8 @@ def ttp_parser():
 
     s = sub.add_parser("gh-queue", help="the gh calls this host queues for the user's workstation "
                        "(delivery.gh_route \"workstation\"; the workstation's `ttp bridge gh-pull` takes and answers them)")
-    s.add_argument("action", choices=["run", "take", "put"], help="run -- <gh args>: the answer if in, else queue it "
-                   "(exit 75); take: claim queued calls (JSON); put: store answers (JSON on stdin)")
+    s.add_argument("action", choices=["run", "take", "put"], help="run [--new WORD] -- <gh args>: the answer if in, else queue it "
+                   "(exit 75; --new WORD sends an identical write again, same word on its retries); take: claim queued calls (JSON); put: store answers (JSON on stdin)")
     s.add_argument("args", nargs=argparse.REMAINDER, help="for run: -- then the gh arguments")
     s.set_defaults(fn=cmd_gh_queue)
 

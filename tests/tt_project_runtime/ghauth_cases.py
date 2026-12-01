@@ -2057,3 +2057,65 @@ def test_gh_queue_run_reads_stdin_only_for_a_call_that_reads_it(monkeypatch):
         with pytest.raises(SystemExit):
             cli.cmd_gh_queue(argparse.Namespace(action="run", args=["--", *args]))
     assert [d for _, d in got] == [None, None, b"hi", b"bundle"], got
+
+
+def test_gh_queue_says_when_a_write_is_replayed_and_a_new_word_dispatches_it_again(env, monkeypatch, capfd):
+    """A write's stored answer is handed back with one stderr line giving its age (none on a fresh call or a
+    read); TTP_GH_NEW (or `ttp gh-queue run --new WORD`) sends an identical write again through the same
+    checks, its retries keep the word, and a plain repeat still replays."""
+    import time
+    from ttp import ghqueue, ghroute
+    cfg, repo, gh, ws_calls = _workstation(env, monkeypatch)
+    run = ["pr", "comment", "3", "--body", f"Rerun.\n\n{ghqueue.aitag.DEFAULT}"]
+    assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == ghroute.HELD_RC
+    assert "replayed" not in capfd.readouterr().err   # a fresh call
+    assert ghqueue.pull("lab-box", gh) == "lab-box: answered 1 gh call(s)"
+    (done,) = ghqueue.outbox().glob("*.done")
+    got = json.loads(done.read_text())
+    ghqueue._write(done, {**got, "at": time.time() - (3 * 3600 + 12 * 60 + 5)})
+    capfd.readouterr()
+    assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == 0   # plain repeat: the stored answer
+    err = capfd.readouterr().err
+    assert "replayed the stored answer of an identical write from 3 h 12 min ago; nothing was sent" in err
+    assert "TTP_GH_NEW" in err and "--new" in err
+    monkeypatch.setenv("TTP_GH_NEW", "second-run")
+    for _ in range(2):   # the new word queues once; its retry is the same call
+        assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == ghroute.HELD_RC
+    assert len(list(ghqueue.outbox().glob("*.q"))) == 1 and done.exists()
+    assert ghqueue.pull("lab-box", gh) == "lab-box: answered 1 gh call(s)"
+    assert sum(ln.startswith("pr comment") for ln in ws_calls.read_text().splitlines()) == 2
+    capfd.readouterr()
+    assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == 0   # the word's retry gets its own answer
+    assert "from 0 min ago" in capfd.readouterr().err
+    monkeypatch.delenv("TTP_GH_NEW")
+    assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == 0   # without it: the first answer still
+    assert "3 h 12 min ago" in capfd.readouterr().err
+    assert ghqueue.pull("lab-box", gh) == "lab-box: no gh calls queued"
+    # the new word goes through the same checks as a first call
+    monkeypatch.setenv("TTP_GH_NEW", "again")
+    assert ghqueue.enqueue(["pr", "merge", "3"], cwd=str(repo)) == 1
+    assert not list(ghqueue.outbox().glob("*.q"))
+    monkeypatch.delenv("TTP_GH_NEW")
+    # a read's answer says nothing about a replay
+    view = ["pr", "view", "3"]
+    assert ghroute.run("gh", view, cfg=cfg, cwd=str(repo)) == ghroute.HELD_RC
+    ghqueue.pull("lab-box", gh)
+    capfd.readouterr()
+    assert ghroute.run("gh", view, cfg=cfg, cwd=str(repo)) == 0
+    assert "replayed" not in capfd.readouterr().err
+
+
+def test_gh_queue_run_new_word_sets_the_dispatch_word(env, monkeypatch):
+    """`ttp gh-queue run --new WORD -- <gh args>` passes WORD as the new-dispatch word; no word is refused."""
+    import argparse
+    from ttp import cli, ghqueue
+    seen = []
+    monkeypatch.delenv("TTP_GH_NEW", raising=False)
+    monkeypatch.setattr(ghqueue, "enqueue", lambda args, *a, **k: seen.append((args, os.environ.get("TTP_GH_NEW"))) or 0)
+    monkeypatch.setattr(ghqueue, "run_input", lambda args, stdin: None)
+    with pytest.raises(SystemExit):
+        cli.cmd_gh_queue(argparse.Namespace(action="run", args=["--new", "w1", "--", "workflow", "run", "ci.yml"]))
+    assert seen == [(["workflow", "run", "ci.yml"], "w1")]
+    with pytest.raises(SystemExit):
+        cli.cmd_gh_queue(argparse.Namespace(action="run", args=["--new", "--", "workflow", "run", "ci.yml"]))
+    assert len(seen) == 1
