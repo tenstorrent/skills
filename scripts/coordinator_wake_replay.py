@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Replay a project's coordinator wakes and price the model-free rules this change adds.
+"""Replay a project's coordinator wakes and measure the two cells this change reports.
 
 `wakes_8plus_calls`: each wake's tool calls from its run folder; the calls the new digest lines
 answer (a GLM share lookup, a result.json key read) are removed, and the wakes at or past BIG
 calls are counted before and after.
-`no_decision_usd`: the wakes whose actions were empty or only `noop`, priced from their usage.
-An unchanged idle wake with an empty batch is the class the quiet gate would settle model-free.
 `detached_job_misses`: every wake-gate skip on a detached job, replayed against the job's log
 progress: a skip whose job had stopped writing before it (past checks_stall_s) was a miss.
 """
@@ -29,7 +27,7 @@ WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a sk
 
 def wake(runs_dir: str, run: str) -> tuple[int, list[str]]:
     """(tool calls, bash commands) of one wake, from its run folder."""
-    calls, actions = [], 0
+    n, commands = 0, []
     try:
         with open(os.path.join(runs_dir, run, "output.jsonl"), errors="replace") as f:
             for line in f:
@@ -41,18 +39,16 @@ def wake(runs_dir: str, run: str) -> tuple[int, list[str]]:
                 if j.get("type") == "assistant" and isinstance(m, dict):
                     for c in m.get("content") or []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
-                            inp = c.get("input") or {}
-                            if c.get("name") == "StructuredOutput":
-                                actions = len(inp.get("actions") or [])   # actions are calls too
-                            elif c.get("name") == "Bash":
-                                calls.append(str(inp.get("command") or ""))
+                            n += 1   # every tool call counts, not only the Bash ones
+                            if c.get("name") == "Bash":
+                                commands.append(str((c.get("input") or {}).get("command") or ""))
     except OSError:
         return 0, []
-    return len(calls) + actions, calls
+    return n, commands
 
 
 def wake_table(runs_dir: str, days: float) -> list[dict]:
-    """One row per coordinator wake in the window: its calls, price and bash commands."""
+    """One row per coordinator wake in the window: its calls and bash commands."""
     now, out = time.time(), []
     for run in sorted(os.listdir(runs_dir)):
         p = os.path.join(runs_dir, run)
@@ -61,10 +57,10 @@ def wake_table(runs_dir: str, days: float) -> list[dict]:
                 continue   # only a coordinator turn's run.json records task_add
             if os.path.getmtime(os.path.join(p, "output.jsonl")) < now - days * DAY_S:
                 continue
-            calls, commands = wake(runs_dir, run)
+            ncalls, commands = wake(runs_dir, run)
         except OSError:
             continue
-        out.append({"run": run, "calls": calls, "commands": commands})
+        out.append({"run": run, "calls": ncalls, "commands": commands})
     return out
 
 
