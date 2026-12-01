@@ -688,7 +688,7 @@ def _git_writes(sub: str, rest: list[str]) -> bool:
     if sub in ("worktree", "stash"):
         return rest[:1] not in (["list"], ["show"])
     if sub == "symbolic-ref":
-        return len([w for w in rest if not w.startswith("-")]) >= 2   # a read prints HEAD; a write sets it
+        return len([w for w in rest if not w.startswith("-")]) > 1    # a read prints HEAD; a write sets it
     return sub in GIT_WRITES
 
 
