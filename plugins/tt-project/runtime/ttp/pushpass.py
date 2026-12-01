@@ -468,6 +468,14 @@ def ini_pythonpath(root: str | None, sha: str = "") -> list[str]:
         return []
 
 
+def _shell_word(entry: str) -> str:
+    """`entry` as a shell word, quoted even when its path needs no quoting: the folder the select
+    option names stays one entry however its path is spelled — a shipped copy's `$PWD/...` name a
+    remote run folder expands — as both pytest's ini `paths` split and the plugin's own recognizer
+    read the option."""
+    return "'" + entry.replace("'", "'\\''") + "'"
+
+
 def select_opts(folder: str, opts: str = "", root: str | None = None, sha: str = "") -> str:
     """PYTEST_ADDOPTS that load the select plugin from `folder` after `opts`. The folder goes in as
     pytest's pythonpath option entry, with the project's own ini pythonpath entries after it
@@ -476,7 +484,7 @@ def select_opts(folder: str, opts: str = "", root: str | None = None, sha: str =
     the folder on PYTHONPATH), and an ini addopts `-p plugin` importing from an ini pythonpath
     folder still imports. The option value is one shell word with each entry quoted in it (a `$PWD/...`
     folder a remote run folder expands stays one word however its path is spelled)."""
-    option = "pythonpath=" + shlex.join([folder, *ini_pythonpath(root, sha)])
+    option = "pythonpath=" + " ".join([_shell_word(folder), *map(shlex.quote, ini_pythonpath(root, sha))])
     return " ".join(filter(None, (f"-o {shlex.quote(option)}", opts, f"-p {SELECT_PLUGIN}")))
 
 

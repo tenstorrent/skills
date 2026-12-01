@@ -697,7 +697,7 @@ def test_the_select_option_names_the_plugin_folder_then_the_projects_own_ini_pyt
     (tmp_path / "sub").mkdir()
     (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = src 'my lib'\n")
     opts = shlex.split(pushpass.select_opts("/plug in", "-x", str(tmp_path / "sub")))
-    assert opts[:2] == ["-o", "pythonpath=" + shlex.join(["/plug in", "src", "my lib"])] and opts[2:] == ["-x", "-p", pushpass.SELECT_PLUGIN]
+    assert opts[:2] == ["-o", "pythonpath='/plug in' src 'my lib'"] and opts[2:] == ["-x", "-p", pushpass.SELECT_PLUGIN]
     assert shlex.split(pushpass.select_opts("/plug in"))[:2] == ["-o", "pythonpath='/plug in'"]
 
 
@@ -734,7 +734,9 @@ def test_a_narrowed_check_on_a_spill_host_names_the_shipped_plugin_folder_in_eve
     local = str(pushpass.PLUGIN_DIR)
     env, py = push._ship_plugins({"PYTHONPATH": local, "PYTEST_ADDOPTS": pushpass.select_opts(local)}, ())
     assert py and not any(local in v for v in env.values())
-    assert shlex.split(shlex.split(env["PYTEST_ADDOPTS"])[1])[0] == "pythonpath=$PWD/" + remotecheck.SHIP_DIR
+    opt = shlex.split(env["PYTEST_ADDOPTS"])[1]   # the option's raw value: one word in PYTEST_ADDOPTS
+    assert shlex.split(opt)[0] == "pythonpath=$PWD/" + remotecheck.SHIP_DIR
+    assert opt.startswith("pythonpath='$PWD/" + remotecheck.SHIP_DIR + "'"), opt
 
 
 def _cfg(tmp_path, ini_text, inicfg_value, ininame):
@@ -795,3 +797,43 @@ def test_the_select_plugin_recognizes_its_own_override_through_a_symlinked_plugi
     monkeypatch.setattr(sys, "path", list(sys.path))
     mod.pytest_load_initial_conftests(cfg)
     assert sys.path[0] == str(tmp_path / "src")
+
+
+def test_a_select_rerun_from_a_nested_folder_imports_the_runs_own_ini_pythonpath(tmp_path):
+    """The select option carries the tree top's ini pythonpath, which pytest resolves against the
+    run's own ini folder: a rerun run from a nested folder (cd sub && pytest) still imports what
+    its own ini's pythonpath names, not only the top's entries."""
+    from ttp import pushpass
+    t = tmp_path / "proj"
+    (t / "lib").mkdir(parents=True)
+    (t / "pytest.ini").write_text("[pytest]\npythonpath = lib\n")
+    (t / "sub" / "src").mkdir(parents=True)
+    (t / "sub" / "pytest.ini").write_text("[pytest]\npythonpath = src\n")
+    (t / "sub" / "src" / "inner_mod.py").write_text("X = 1\n")
+    (t / "sub" / "tests" / "test_sub.py").parent.mkdir(parents=True)
+    (t / "sub" / "tests" / "test_sub.py").write_text("import inner_mod\n\ndef test_sub():\n    assert inner_mod.X == 1\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_"))}
+    env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR),
+                "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR), "", str(t))})
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                       cwd=t / "sub", env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_select_rerun_under_another_ini_imports_that_inis_own_pythonpath(tmp_path):
+    """A rerun told to run under another ini (`pytest -c other.ini`) keeps that ini's own pythonpath
+    too: the plugin restores it, as the option only replaced it with the tree top's entries."""
+    from ttp import pushpass
+    t = tmp_path / "proj"
+    (t / "src").mkdir(parents=True)
+    (t / "pytest.ini").write_text("[pytest]\npythonpath = lib\n")
+    (t / "other.ini").write_text("[pytest]\npythonpath = src\n")
+    (t / "src" / "inner_mod.py").write_text("X = 1\n")
+    (t / "tests").mkdir()
+    (t / "tests" / "test_c.py").write_text("import inner_mod\n\ndef test_c():\n    assert inner_mod.X == 1\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_"))}
+    env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR),
+                "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR), "", str(t))})
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "other.ini", "tests"],
+                       cwd=t, env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout + r.stderr

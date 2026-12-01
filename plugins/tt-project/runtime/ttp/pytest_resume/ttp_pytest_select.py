@@ -21,7 +21,7 @@ TTP_PYTEST_SELECT* settings and its folder on PYTHONPATH out of the environment,
 starts runs without it. The folder stays while PYTEST_ADDOPTS still loads another plugin from it. An xdist controller, which runs no test, keeps them: its workers, started after
 it loads, load the plugin from the environment they inherit and get the settings from the controller.
 Loaded through pytest's pythonpath option naming its folder (pushpass.select_opts: a check script may set
-its own PYTHONPATH), it puts the project's own ini pythonpath, which that option replaced, back on sys.path."""
+its own PYTHONPATH), it puts the run's own ini pythonpath, which that option replaced, back on sys.path."""
 from __future__ import annotations
 
 import base64
@@ -102,25 +102,40 @@ def _ours(words: list, here: str) -> bool:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_load_initial_conftests(early_config):
-    """Loaded through pytest's pythonpath option naming only this folder: the ini's own pythonpath back
-    first on sys.path, as pytest puts it, before any conftest imports from it."""
+    """Loaded through pytest's pythonpath option naming this folder first (pushpass.select_opts): the
+    option's copy of the tree top's ini pythonpath is resolved against the run's own ini folder, so the
+    run's own ini pythonpath, which the option replaced — a run under another ini (a nested folder's
+    own ini, `-c`) would otherwise lose its own entries — goes back on sys.path, as pytest puts it,
+    before any conftest imports from it. Entries pytest already put on sys.path are left as they are."""
     here = os.path.dirname(os.path.realpath(__file__))
     try:
-        if [os.path.realpath(p) for p in early_config.getini("pythonpath")] != [here]:
-            return
+        given = [os.path.realpath(p) for p in early_config.getini("pythonpath")]
     except ValueError:   # a pytest older than its pythonpath option
         return
-    raw = early_config.inicfg.get("pythonpath")
-    vals = shlex.split(raw) if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
-    if raw is None or [os.path.realpath(p) for p in vals] == [here]:
-        # pytest 9 merges `-o` overrides into the config's inicfg, so the project's own value
-        # survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
-        raw = _ini_pythonpath(early_config.inipath)
-    raw = shlex.split(raw) if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    if not given or given[0] != here:
+        return
     top = early_config.inipath.parent if early_config.inipath else early_config.invocation_params.dir
-    paths = [str(top / p) for p in raw]
-    sys.path[:0] = paths
-    early_config.add_cleanup(lambda: [sys.path.remove(p) for p in paths if p in sys.path])
+
+    def resolved_paths(raw):
+        """An ini pythonpath value as path strings, resolved the way pytest resolves it (against the
+        ini's own folder), as its `-o` override is resolved too. A list value (toml) holds each entry
+        by itself; a string, and each entry pytest 9 merges into inicfg from the option, is split and
+        unquoted as the ini `paths` type is."""
+        if isinstance(raw, str):
+            raw = shlex.split(raw)
+        raw = [e for p in (raw if isinstance(raw, list) else []) for e in
+               (shlex.split(p) if isinstance(p, str) else [p])]
+        return [str(top / p) for p in raw]
+
+    raw = early_config.inicfg.get("pythonpath")
+    if raw is None or [os.path.realpath(p) for p in resolved_paths(raw)] == given:
+        # pytest 9 merges `-o` overrides into the config's inicfg, so the project's
+        # own value survives only in the ini file (pytest 8 and older keep inicfg as the file's own).
+        raw = _ini_pythonpath(early_config.inipath)
+    had = {os.path.realpath(p) for p in sys.path}
+    add = [p for p in resolved_paths(raw) if os.path.realpath(p) not in had]
+    sys.path[:0] = add
+    early_config.add_cleanup(lambda: [sys.path.remove(p) for p in add if p in sys.path])
 
 
 def _loads_from(words: list, folder: str) -> bool:
