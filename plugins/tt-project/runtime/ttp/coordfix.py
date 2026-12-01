@@ -111,7 +111,7 @@ def intent(run_dir: str | Path) -> dict:
 
 
 _REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
-        (re.compile(r"\b(?:task\s*#?|t)(\d{2,})\b"), "task{0}"),   # `task N`, `task #N`, `tN`; never `t 30 s`
+        (re.compile(r"(?i)\b(?:task\s*#?|t)(\d{2,})\b"), "task{0}"),   # `task N`, `task #N`, `tN`; never `t 30 s`
         (re.compile(r"(?<![\w&])#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest ...
 _NOT_TASK = re.compile(r"(?i)\b(?:prs?|pulls?|pull\s+requests?|issues?)\s*$")   # ... unless a PR or issue's
 
@@ -450,6 +450,11 @@ def _ssh_reads(args: list[str], depth: int) -> bool:
     return bool(rest) and reads_only(" ".join(rest), depth + 1)
 
 
+# commands that only read whatever words they get, so xargs may append unseen piped words to them
+XARGS_READS = frozenset({"cat", "head", "tail", "wc", "ls", "stat", "grep", "md5sum", "sha1sum", "sha256sum",
+                         "echo", "printf", "cut", "du", "realpath", "basename", "dirname", "readlink"})
+
+
 def _words_read(w: list[str], depth: int) -> bool:
     while w and re.fullmatch(r"[A-Za-z_]\w*=.*", w[0]):
         w = w[1:]   # VAR=value
@@ -502,9 +507,8 @@ def _words_read(w: list[str], depth: int) -> bool:
         return args[:1] == ["show"]
     if name == "dmesg":
         return not any(DMESG_WRITES.fullmatch(a) for a in args)
-    if name == "xargs":   # the words are the command it runs, with the piped words (any, flags too) appended:
-        return (bool(args) and args[0] in PLAIN_READS - set(WRAPPERS) - {"tree", "date", "hostname"}   # reads whatever they are
-                and _words_read(args + ["ARG", "ARG"], depth))
+    if name == "xargs":   # the words are the command it runs, with the piped words (any, flags too) appended
+        return bool(args) and args[0] in XARGS_READS and _words_read(args + ["ARG", "ARG"], depth)
     return False
 
 

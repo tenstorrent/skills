@@ -1628,7 +1628,8 @@ REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12
                 "ttp clip -- run --help", "ttp detach -- ttp checks --help",   # after `--` the flag is a wrapped command's
                 "echo v1 | xargs git tag", "echo x | xargs git branch", "echo rm f | xargs env",
                 "echo k v | xargs ttp config demo", "echo --ack 5 | xargs ttp alerts demo",
-                "echo -i f | xargs sed s/a/b/", "echo x | xargs git log", "cat f | xargs tree"]   # xargs appends the piped words to its command
+                "echo -i f | xargs sed s/a/b/", "echo x | xargs git log", "cat f | xargs tree",
+                "ls | xargs uniq", "ls | xargs xxd", "ls | xargs rg x", "echo -s | xargs sensors"]   # xargs appends the piped words to its command
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():
@@ -1670,8 +1671,8 @@ def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_ca
     assert [coordfix._named_order(t) for t in ("Merged PR #18234", "merged pr #412", "PRs #41 merged",
                                                 "pull request #77 green", "closed issue #31", "set t 30 s on the probe")] \
         == [None] * 6, "a PR, pull request or issue number, or a `t 30` timeout, is no task"
-    assert [coordfix._named_order(t) for t in ("requeued t10617", "task 10617 waits", "Task #10617", "PR #5 for #10617")] \
-        == ["task #10617"] * 4
+    assert [coordfix._named_order(t) for t in ("requeued t10617", "task 10617 waits", "Task #10617", "Task 10617 waits", "T10617 stuck",
+                                                      "PR #5 for #10617")] == ["task #10617"] * 6
     assert "task #10617 (2)" in coordfix.audit_line(p.db, now - 60)
     assert "why: Requeued #10617 for the stuck wait (inferred)" in coordfix.fixes_text(p.db, now - 60, None)
 
