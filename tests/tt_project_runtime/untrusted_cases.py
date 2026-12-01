@@ -936,3 +936,43 @@ def test_a_run_can_neither_set_nor_clear_untrusted_write(env, monkeypatch):
     assert any("only the coordinator" in n for n in notes), notes
     made = p.db.one("SELECT * FROM tasks WHERE title='post more'")
     assert made is None or untrusted.WRITE_LABEL not in json.loads(made["labels"] or "[]")
+
+
+def test_an_untrusted_input_run_reads_with_a_query_only_graphql_call_and_writes_nothing(
+        env, tmp_path, monkeypatch):
+    """`gh api graphql` with one inline query document holding no mutation or subscription is a read: the hook
+    lets it run and the wrapper's real argv passes. A mutation (after a query too), a `query=@file`, an
+    --input body, a PUT and a non-graphql POST stay writes. A `$` in the hook's view may be a shell
+    expansion: the hook leaves it to the wrapper only when the call reaches it."""
+    from ttp import ghhold, hook, untrusted
+    _untrusted_run(env, tmp_path, monkeypatch, ["untrusted_input"])
+    doc = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+           "{pullRequest(number:$number){reviewThreads(first:50){nodes{id isResolved}}}}}")
+    read = ["api", "graphql", "-f", f"query={doc}", "-f", "owner=o", "-f", "name=r", "-F", "number=1"]
+    assert untrusted.gh_refusal(read) is None
+    assert untrusted.gh_refusal(["-R", "o/r", "api", "graphql", "--paginate", "--raw-field=query={viewer{login}}",
+                                 "-X", "GET", "--jq", ".data"]) is None
+    assert "untrusted_input" not in _why(tmp_path, "Bash", {"command": f"gh {shlex.join(read)} | jq .data"})
+    writes = [["api", "graphql", "-f", "query=mutation{x}"],
+              ["api", "graphql", "-f", "query=query{a} mutation{b}"],
+              ["api", "graphql", "-f", "query={a} subscription{b}"],
+              ["api", "graphql", "-f", "query=@q.graphql"],
+              ["api", "graphql", "-F", "query={a}", "-F", "v=@f"],
+              ["api", "graphql", "--input", "q.json"],
+              ["api", "graphql", "-X", "PUT", "-f", "query={a}"],
+              ["api", "graphql", "-p", "x", "-f", "query={a}"],
+              ["api", "graphql", "-f", "query={a}", "-f", "query={b}"],
+              ["api", "repos/o/r/issues", "-X", "POST", "-f", "title=x"]]
+    for args in writes:
+        assert untrusted.gh_refusal(args) and "untrusted_input" in untrusted.gh_refusal(args), args
+        assert "untrusted_input" in _why(tmp_path, "Bash", {"command": f"gh {shlex.join(args)}"}), args
+    assert untrusted.gh_refusal(["api", "graphql", "-f", "query=mutation{x}", "-f", "a=$b"])
+    expanded = 'gh api graphql -f query="$Q"'
+    assert "untrusted_input" not in _why(tmp_path, "Bash", {"command": expanded})
+    for cmd in (f"PATH=/usr/bin {expanded}", f"hash -p /x/gh gh; {expanded}", f"command {expanded}",
+                f'gh(){{ /x/gh "$@"; }}; {expanded}', f"/x/{expanded}"):
+        assert untrusted.bash_refusal(hook._all_segments(cmd), hook._segments(cmd, strip=False), str(tmp_path)), cmd
+    assert not untrusted.gh_write(["api", "graphql", "-f", "query=query($o:ID){a}"], rechecked=True)
+    assert untrusted.gh_write(["api", "graphql", "-f", "query=query($o:ID){a}"])
+    ghhold.mark(tmp_path, "test")   # a run whose first gh is no wrapper: no expansion passes the hook
+    assert "untrusted_input" in _why(tmp_path, "Bash", {"command": expanded})

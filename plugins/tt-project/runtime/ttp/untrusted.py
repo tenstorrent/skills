@@ -290,19 +290,52 @@ def gh_refusal(args: list[str]) -> str | None:
     if not os.environ.get("TTP_RUN_DIR") or not active():
         return None
     try:
-        return write_refusal("gh") if gh_write(args) and not writes_allowed() else None
+        return write_refusal("gh") if gh_write(args, rechecked=True) and not writes_allowed() else None
     except Exception as e:
         return f"refused: the untrusted-input guard failed ({type(e).__name__})"
 
 
-def gh_write(args: list[str]) -> bool:
+GQL_VALUE_FLAGS = ("-f", "-F", "--field", "--raw-field", "-X", "--method", "-q", "--jq", "-t", "--template", "-H",
+                   "--header", "--cache", "--hostname")
+GQL_SWITCHES = ("--paginate", "--slurp", "--silent", "-i", "--include")
+
+
+def _graphql_read(args: list[str], rechecked: bool) -> bool:
+    """`api graphql` with one inline query document holding no `mutation` or `subscription` (any case),
+    no file (`@`) or --input body, method POST or GET: a read (else a write, an unknown flag included). A `$` or backquote in the document is a GraphQL variable or a shell expansion: read
+    only when `rechecked` (the wrapper sees the expanded document)."""
+    docs, i = [], 2
+    while i < len(args):
+        flag, eq, val = args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
+        i += 1
+        if flag in GQL_SWITCHES and not eq:
+            continue
+        if flag not in GQL_VALUE_FLAGS or not (eq or i < len(args)):
+            return False
+        if not eq:
+            val, i = args[i], i + 1
+        if flag in ("-X", "--method") and val.upper() not in ("GET", "POST"):
+            return False
+        if flag in ("-f", "-F", "--field", "--raw-field"):
+            name, eq, value = val.partition("=")
+            if not eq or value.startswith("@"):
+                return False
+            docs += [value] if name == "query" else []
+    return len(docs) == 1 and not re.search("mutation|subscription", docs[0], re.I) and (
+        rechecked or not re.search("[$`]", docs[0]))
+
+
+def gh_write(args: list[str], rechecked: bool = False) -> bool:
     """gh `args` (after `gh`) may write to GitHub: an api call with a write method, body or mutation,
-    or any other subcommand that is no read (READ_GROUPS, READ_VERBS)."""
+    or any other subcommand that is no read (READ_GROUPS, READ_VERBS). `rechecked`: the run's gh
+    wrapper checks the real argv when it runs (_graphql_read)."""
     args = _strip_repo(args)
     words = [a for a in args if not a.startswith("-")]
     if not words or words[0] in READ_GROUPS:
         return False
     if words[0] == "api":
+        if args[:2] == ["api", "graphql"]:
+            return not _graphql_read(args, rechecked)
         from .hook import _gh_write
         return _gh_write(["gh", *args])
     if words[0] == "auth":   # `gh auth token` is a credential read, refused by credguard
@@ -480,6 +513,16 @@ def _env_dump(argv: list[str]) -> bool:
     return name == "set" and len(argv) == 1
 
 
+def _wrapped(s: list[str], raw: list[list[str]]) -> bool:
+    """The gh call `s` reaches the run's gh wrapper, which checks its real argv again: gh by its name in a
+    run whose first gh is the wrapper (ghhold), the command setting no PATH and defining no gh of its own."""
+    from . import ghhold
+    return s[0] == "gh" and not ghhold.marked(os.environ.get("TTP_RUN_DIR")) and not any(
+        "PATH" in w or (os.path.basename(w) == "gh" or w.startswith("gh(")) and (j or len(r) < 2)
+        or r[0] in ("hash", "alias", "eval", "source", ".", "function", "builtin", "enable")
+        for r in raw for j, w in enumerate(r))
+
+
 def bash_refusal(segments: list[list[str]], raw: list[list[str]], cwd: str) -> str | None:
     """Why an untrusted run's Bash call is refused (see the module doc), else None. `segments`: its simple
     commands without prefixes, also those in `sh -c` strings; `raw`: with them (a bare env)."""
@@ -498,7 +541,7 @@ def bash_refusal(segments: list[list[str]], raw: list[list[str]], cwd: str) -> s
     allowed = writes_allowed()
     for s in segments:
         name = os.path.basename(s[0])
-        if name == "gh" and not allowed and gh_write(s[1:]):
+        if name == "gh" and not allowed and gh_write(s[1:], rechecked=_wrapped(s, raw)):
             return write_refusal("gh")
         if name in ("curl", "wget") and not allowed and http_write(s):
             return write_refusal(name)
