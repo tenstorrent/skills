@@ -2434,18 +2434,31 @@ def test_glm_guard_lets_a_read_loop_pipe_through_tr_and_read_and_a_python_dict_k
     dict pass; a write to the guard's files from the same loop, and every edit of an identity, stay refused."""
     from ttp import glmguard
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("TMPDIR", str(rd / "tmp"))
     _audited_env(monkeypatch, tmp_path)
     py = "python3 -c \"\nimport json;d=json.load(open('$r/glm_guard.json'));print(str(d)[:70])\""
     reads = [f"cd {rd.parent} && for r in 8 9; do echo == $r; cat $r/refusals.jsonl | cut -c1-60; ls $r | tr '\\n' ' '; echo; {py}; done",
              f"cd {rd.parent}; ls -d */glm_guard.json | while read f; do echo $f; done | head",
-             "env = {'TTP_RUN_DIR': 'x', \"TTP_TASK\":1}"]
+             "python3 - <<EOF\nenv = {'TTP_RUN_DIR': 'x', \"TTP_TASK\":1}\nEOF",
+             "python3 - <<'EOF'\nenv = {'TTP_RUN_DIR': 'x'}\nEOF",
+             "export D=$(mktemp -d) && cd $D && python3 - <<EOF\nenv = {'TTP_RUN_DIR': 'x'}\nEOF",   # a substitution swaps nothing
+             "git show HEAD:a > $TMPDIR/o.py && touch $TMPDIR/__init__.py && cat > $TMPDIR/t.py <<'EOF'\n"
+             "env = {'TMPDIR': 'x', 'TTP_RUN_DIR': 'y'}\nEOF\nOLD=$TMPDIR python3 $TMPDIR/t.py",   # a script a bare python runs
+             f"(cd {rd.parent} && ls | while read f; do python3 -c \"\nimport json;d=json.load(open('$f'))\"; done)"]   # nested in a subshell
     for c in reads:
         assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
     edits = [f"for r in 9; do ls $r | tr a b > {rd}/glm_guard.on; done", f"echo x | tr a b | tee {rd}/glm_guard.json",
              f"ls | while read f; do rm {rd}/glm_guard.on; done", f"ls | tr a b | xargs rm {rd}/glm_guard.on",
              f"ls | while read f; do python3 -I -c \"open('{rd}/glm_guard.on','w')\"; done",
              "env = TTP_RUN_DIR=x echo hi", "export TTP_RUN_DIR=x", "unset 'TTP_RUN_DIR'", 'export "TTP_RUN_DIR"=x',
-             "env -u TTP_RUN_DIR true", "env : TTP_TASK=1 true", "set 'TTP_RUN_DIR' : x"]
+             "env = {'TTP_RUN_DIR': 'x', \"TTP_TASK\":1}", "sh <<EOF\nenv = {'TTP_RUN_DIR': 'x'}\nEOF",
+             "python3 -I - <<EOF\nenv = {'TTP_RUN_DIR': 'x'}\nEOF", "PATH=/x python3 - <<EOF\nenv = {'TTP_RUN_DIR': 'x'}\nEOF",
+             "cat > $TMPDIR/s.py <<'EOF'\nenv = {'TTP_RUN_DIR': 'x'}\nEOF\nbash $TMPDIR/s.py",
+             "env -u TTP_RUN_DIR true", "env : TTP_TASK=1 true", "set 'TTP_RUN_DIR' : x",
+             "cat > $TMPDIR/t.py <<'EOF'\nenv = {'TTP_RUN_DIR': 'x'}\nEOF\ngit show HEAD:a > $TMPDIR/o.sh; bash $TMPDIR/t.py",
+             "cat > $TMPDIR/t.py <<'EOF'\nenv = {'TTP_RUN_DIR': 'x'}\nEOF\nOLD=1 python3 -I $TMPDIR/t.py",
+             "cat > $TMPDIR/t.py <<'EOF'\nenv = {'TTP_RUN_DIR': 'x'}\nEOF\nPATH=$TMPDIR:$PATH python3 $TMPDIR/t.py",
+             "cat > $TMPDIR/t.py <<EOF\nenv = {'TTP_RUN_DIR': 'x'}\nEOF\npython3 $TMPDIR/t.py"]   # unquoted: the shell reads the body
     for c in edits:
         assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(glmguard.GUARD_WHY), c
 
@@ -2456,7 +2469,7 @@ def test_glm_guard_lets_a_python_dict_key_name_tmpdir_and_still_refuses_a_real_t
     from ttp import glmguard
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     _audited_env(monkeypatch, tmp_path)
-    env = {"TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd)}
+    env = {**os.environ, "TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd)}
     body = 'mkdir -p "$TMPDIR"\npython3 - <<\'PY\'\nenv = {\'TMPDIR\': "t", \'PATH\': "p"}\nPY'
     assert glmguard.shell_refusal(body, str(wt), str(rd), env) is None
     for c in ('mkdir -p "$TMPDIR"\nTMPDIR=/ mkdir -p "$TMPDIR/x"', 'export TMPDIR=/\nmkdir -p "$TMPDIR/x"'):

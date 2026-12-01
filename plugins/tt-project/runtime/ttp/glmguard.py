@@ -123,7 +123,7 @@ _ENV_I_RUNS = (r"""(?:["']?\$|["']?(?:\S*/)?(?:ttp|[a-z]*sh|python[\d.]*|perl|no
                r"""eval|source|nohup|setsid|nice|time|timeout|stdbuf|xargs|command|builtin)(?![\w.-]))""")
 TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR="$TTP_RUN_DIR/tmp"`), not a name set
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
-    + _IDS + r"\b(?!['\"]:)|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
+    + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
 # the guard's own files: a command line of plain readers only may name them (`cat <run>/glm_guard.json 2>&1`,
 # another run's too); one with any other command is refused, and a write to one is a run record's write (writes_outside, _run_record)
@@ -202,8 +202,8 @@ def _scratch_naming(cmd: str, run_dir: str, env) -> tuple[bool, bool, list[str] 
     home = str(env.get("HOME") or os.path.expanduser("~"))
     told, values = False, []
     for m in _SCRATCH_SET.finditer(cmd):
-        if m.start() in own | keep or re.match(r"['\"]\s*:(?!=)", cmd[m.end():]) and cmd[m.start() - 1:m.start()] in "'\"":
-            continue   # a quoted dict key (`{'TMPDIR': x}`) names it without setting it
+        if m.start() in own | keep:
+            continue
         told = True
         if m.start() in sets:
             v = re.sub(r"\$\{?TTP_RUN_DIR\}?(?!\w)", run_dir, sets[m.start()])
@@ -1419,7 +1419,26 @@ def _no_judge(view: str, env) -> str:
 
 _SHELL_FILLS = re.compile(r"(?<!\\)(?:\\\\)*\$")   # a `$` the shell expands inside double quotes (an even run of `\` before it)
 _CMD_SUBST = re.compile(r"\$\(")
-_STARTS = ("", "(", "do", "then", "else")   # what may stand before a command in its piece
+
+
+def _bare(view: str, end: int) -> bool:
+    """`view[:end]` ends in no open quote and no comment: a command word there is the shell's own."""
+    quote, i = "", 0
+    while i < end:
+        c = view[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or view[i - 1] in " \t\n;&|("):
+            i = view.find("\n", i)
+            if i < 0 or i >= end:
+                return False
+        i += 1
+    return not quote
 
 
 def _audited_code(view: str, env, text_only: bool = False) -> str:
@@ -1433,11 +1452,9 @@ def _audited_code(view: str, env, text_only: bool = False) -> str:
         filled = _SHELL_FILLS
     else:
         return view
-    starts = [(s, e) for s, e, _ in hook._pieces(view)]
 
     def blank(m) -> str:
-        at = m.end(1) + len(m[2]) - len(m[2].lstrip())
-        if filled.search(m[3]) or not any(s <= at <= e and view[s:at].strip() in _STARTS for s, e in starts):
+        if filled.search(m[3]) or not _bare(view, m.start(1)):
             return m[0]   # a `python -c` inside a quoted string is text of the shell's own words, not a command
         return m[1] + m[2] + '"' + " " * len(m[3]) + '"'
     return _PY_C.sub(blank, view)
@@ -1475,16 +1492,16 @@ def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bo
 
 # what could make a `python` word run something else (the expansion rule's read of a python script's text): a PATH or
 # loader assignment, a function, a wrapper, a command or process substitution
-_PY_STAND_IN = re.compile(r"(?:^|[\s;&|(])(?:PATH|LD_\w+|BASH_ENV|ENV|SHELL)=|\w\s*\(\)|\b(?:sudo|doas|exec|su|env|hash|alias|function)\s"
-                          r"|\$\(|`|[<>]\(")
+_PY_SWAP = re.compile(r"(?:^|[\s;&|(])(?:PATH|LD_\w+|BASH_ENV|ENV|SHELL)=|\w\s*\(\)|\b(?:sudo|doas|exec|su|env|hash|alias|function)\s")
+_PY_STAND_IN = re.compile(_PY_SWAP.pattern + r"|\$\(|`|[<>]\(")   # (a substitution runs in a subshell: it swaps nothing)
 
 
-def _python_run_body(cmd: str, lines: list[str], i: int, pos: int) -> bool:
+def _python_run_body(cmd: str, lines: list[str], i: int, pos: int, judged: bool = False) -> bool:
     """For the expansion rule only: the quoted heredoc at `pos` of `lines[i]` is `cat > FILE <<'EOF'` (one file), a
     bare `python FILE` of the command runs that file, and no other word of the command names it (`bash FILE`, `cp`,
     `chmod`): python text, whose `$T` is no expansion of the shell's. It reads no program text and needs no run-time
-    judge; every other check of the command still runs."""
-    from . import hook
+    judge; every other check of the command still runs. `judged`: each `python` also keeps the judge (no `-I`)."""
+    from . import hook, pyproof
     piece = hook._piece_at(lines[i], pos)[0]
     words = hook._split(cmd)[0]
     files = [os.path.basename(m[2]) for m in hook.REDIRECT_RE.finditer(piece)]
@@ -1495,11 +1512,33 @@ def _python_run_body(cmd: str, lines: list[str], i: int, pos: int) -> bool:
     for argv in hook._all_segments(words):
         if argv[0] in _SCRIPT_LINE | {"touch"} or argv[:1] == ["git"] and argv[1:2] in (["show"], ["diff"], ["log"]):
             continue
-        if not (re.fullmatch(r"python[\d.]*", argv[0])
+        if not (re.fullmatch(r"python[\d.]*", argv[0]) and (not judged or pyproof._keeps_site(argv))
                 and [os.path.basename(f) for f in hook._run_files(argv)] == files):
             return False   # any other command could run the file as shell text (`sh < f`, `bash f`, `xargs -a f sh`)
         runs += 1
     return runs > 0
+
+
+# a quoted dict key naming an identity or TMPDIR (`{'TTP_RUN_DIR': x}`)
+_KEY = re.compile(r"""(['"])(?:TTP_CODE_ARM_GUARD|TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID|TMPDIR|TMP|TEMP)\1(?=\s*:(?!=))""")
+
+
+def _python_keys(cmd: str, env) -> str:
+    """`cmd` with the quoted dict keys that name an identity or TMPDIR blanked in the body of a heredoc a bare python
+    reads (`python3 - <<EOF`, quoted or not) or a quoted one a bare `python FILE` runs (`cat > FILE <<'EOF'`), only while
+    the run-time judge loads and nothing could stand in for that python (_PY_SWAP): python text, which sets nothing. In
+    shell text the same words stay a name set, and in a body a shell reads (`bash FILE`, an unquoted `cat > f`) too."""
+    from . import hook, pyproof
+    lines, bodies = hook._heredocs(cmd)
+    words = hook._split(cmd)[0]
+    if not bodies or not _judge_loads(words, env) or _PY_SWAP.search(words + "\n".join(lines)):
+        return cmd
+    for i, body, pos in bodies:
+        argv = list(hook._first_argv(hook._piece_at(lines[i], pos)[0]))
+        if (argv and re.fullmatch(r"python[\d.]*", argv[0]) and argv[1:] in ([], ["-"]) and pyproof._keeps_site(argv)
+                and hook.HEREDOC_RE.match(lines[i], pos)) or _python_run_body(cmd, lines, i, pos, judged=True):
+            cmd = cmd.replace("\n".join(body), "\n".join(_KEY.sub(lambda m: " " * len(m[0]), ln) for ln in body), 1)
+    return cmd
 
 
 def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool = False, writes: bool = True,
@@ -1512,6 +1551,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     host. `writes` and `services`: False skips those checks (a step of Opus's plan, deviceplan._static)."""
     from . import credguard, deviceplan, hook, pathguard
     e = os.environ if env is None else env
+    cmd = _python_keys(cmd, e)
     lines, bodies = hook._heredocs(cmd)
     named = code_text(cmd, py_code=True)
     # the command words: the quoted text of commands that only print, search for or record it, and their quoted
