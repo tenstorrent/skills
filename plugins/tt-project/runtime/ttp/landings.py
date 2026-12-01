@@ -435,9 +435,10 @@ def event_counts(db, since: float) -> dict[str, int]:
 
 # the daily review -----------------------------------------------------------------------------------
 FIX_TITLE = "landing time: "
-# The last change to how a stage's delay is measured: cause -> (commit, unix time it landed). A
-# stage's delay counts only landings from that moment on, so a fix is never graded on landings the
-# rule in force before it painted (the window cut the ETA calibration uses for its correction).
+# The last change to how a stage's delay is measured: cause -> (commit, its commit time, the
+# earliest the new rule could measure a landing). A stage's delay counts only landings from that
+# moment on, so a fix is never graded on landings the rule in force before it painted (the window
+# cut the ETA calibration uses for its correction). A change here updates its stage's entry.
 STAGE_FIX = {"review": ("037ba5da", 1796023251)}
 
 
@@ -452,8 +453,8 @@ def fix_covered(db, cause: str, now: float) -> bool:
     its spec (the review adds one only when none does)."""
     like = f"%{FIX_TITLE}{cause}%"
     return bool(db.q("SELECT 1 FROM tasks WHERE (status NOT IN ('done','failed','cancelled') "
-                     "OR (status='done' AND created>=?)) AND (title LIKE ? OR spec LIKE ?) LIMIT 1",
-                     (now - 7 * DAY_S, like, like)))
+                     "OR (status='done' AND MAX(created, updated)>=?)) AND (title LIKE ? OR spec LIKE ?) "
+                     "LIMIT 1", (now - 7 * DAY_S, like, like)))
 
 
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:

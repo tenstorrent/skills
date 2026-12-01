@@ -221,7 +221,7 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     now = time.time()
     _landed_code(p, now, created=-7200, runs=((-7000, -6500),), pushed=-600, title="slow landing")
     rid = p.db.add_task(landings.FIX_TITLE + "unknown", "s", kind="code", status="done")
-    p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 86400, rid))
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 8 * 86400, now - 86400, rid))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert top and "a task for it is open or recent" in top[0]
     assert "queue one fix task" not in top[0]
@@ -236,6 +236,11 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     p.db.x("UPDATE tasks SET spec=? WHERE id=?", ("this task also covers the 'landing time: unknown' follow-up", fid))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" not in top[0]
+    # what counts is when a done fix finished, not when it was created
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now - 8 * 86400, fid))
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 9 * 86400, now - 8 * 86400, fid))
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
 
 
 def test_the_post_fix_review_delay_is_reported_per_landing(env, monkeypatch):
