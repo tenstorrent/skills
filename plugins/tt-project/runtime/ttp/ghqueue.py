@@ -29,7 +29,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, aitag
+from . import __version__, aitag, outagemsg
 from .ghroute import HELD_RC, SETTING, WORKSTATION, _with_repo, is_write, local_inputs, mark, repo_of
 
 OUTBOX = "gh-outbox"
@@ -627,14 +627,6 @@ def _key(repo: str, sent: list[str], data: bytes, new: str = "") -> str:
 NEW_ENV = "TTP_GH_NEW"   # a caller's word for a new dispatch of an identical write; its retries keep the same word
 
 
-def _ago(at) -> str:
-    try:
-        m = max(0, int(time.time() - float(at))) // 60
-    except (TypeError, ValueError):
-        return "an unknown time"
-    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
-
-
 NOT_LISTED = "is not on the workstation's allowlist"
 NO_INPUTS = "takes one workflow, --ref and --repo, no inputs"   # an older release's refusal of `-f` inputs
 
@@ -674,7 +666,7 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         else:
             again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
                      f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
-            print(f"gh-queue: replayed the stored answer of an identical write from {_ago(got.get('at'))} ago; "
+            print(f"gh-queue: replayed the stored answer of an identical write from {outagemsg.duration(time.time() - float(got.get('at') or time.time()))} ago; "
                   f"nothing was sent.{again}", file=sys.stderr)
         mark(True, via=WORKSTATION)
         return int(got.get("rc", 1)) if str(got.get("rc", 1)).lstrip("-").isdigit() else 1

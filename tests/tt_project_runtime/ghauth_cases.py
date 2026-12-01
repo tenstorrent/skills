@@ -2076,7 +2076,7 @@ def test_gh_queue_says_when_a_write_is_replayed_and_a_new_word_dispatches_it_aga
     capfd.readouterr()
     assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == 0   # plain repeat: the stored answer
     err = capfd.readouterr().err
-    assert "replayed the stored answer of an identical write from 3 h 12 min ago; nothing was sent" in err
+    assert "replayed the stored answer of an identical write from 3.2 h ago; nothing was sent" in err
     assert "TTP_GH_NEW" in err and "--new" in err
     monkeypatch.setenv("TTP_GH_NEW", "second-run")
     for _ in range(2):   # the new word queues once; its retry is the same call
@@ -2089,7 +2089,7 @@ def test_gh_queue_says_when_a_write_is_replayed_and_a_new_word_dispatches_it_aga
     assert "from 0 min ago" in capfd.readouterr().err
     monkeypatch.delenv("TTP_GH_NEW")
     assert ghroute.run("gh", run, cfg=cfg, cwd=str(repo)) == 0   # without it: the first answer still
-    assert "3 h 12 min ago" in capfd.readouterr().err
+    assert "3.2 h ago" in capfd.readouterr().err
     assert ghqueue.pull("lab-box", gh) == "lab-box: no gh calls queued"
     # the new word goes through the same checks as a first call
     monkeypatch.setenv("TTP_GH_NEW", "again")
