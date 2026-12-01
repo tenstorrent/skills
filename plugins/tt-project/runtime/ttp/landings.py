@@ -433,10 +433,11 @@ FIX_TITLE = "landing time: "
 
 def fix_covered(db, cause: str, now: float) -> bool:
     """Whether a task about `cause` covers the stage: open, or done in the last 7 days (the window
-    still holds landings from before its fix). A task names the stage in its title or its spec (the
+    still holds landings from before its fix). A scheduled task never covers it (the daily review
+    quotes the line in its spec). A task names the stage in its title or its spec (the
     review adds one only when none does)."""
     like = f"%{FIX_TITLE}{cause}%"
-    return bool(db.q("SELECT 1 FROM tasks WHERE (status NOT IN ('done','failed','cancelled') "
+    return bool(db.q("SELECT 1 FROM tasks WHERE origin<>'schedule' AND (status NOT IN ('done','failed','cancelled') "
                      "OR (status='done' AND MAX(created, updated)>=?)) AND (title LIKE ? OR spec LIKE ?) "
                      "LIMIT 1", (now - WEEK_S, like, like)))
 
@@ -463,8 +464,8 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             line += ("; a task for it is open or recent" if fix_covered(db, cause, now) else
                      f"; no task for it is open or recent: queue one fix task titled '{FIX_TITLE}{cause}', at most one")
             out.append(line)
-            per = [f"{label} {dur(g / len(rows))} per landing (n={len(rows)})" if rows else f"{label} no landing"
-                   for label, rows in (("24 h", day), ("7 d", week))
-                   for g in [summary(rows)["gaps"]["by_cause"].get(cause, 0.0) if rows else 0.0]]
-            out.append(f"{cause} delay: " + ", ".join(per))
+            gap = {"24 h": (day, summary(day) if day else None), "7 d": (week, sm)}
+            out.append(f"{cause} delay: " + ", ".join(
+                f"{k} {dur(m['gaps']['by_cause'].get(cause, 0.0) / len(rows))} per landing (n={len(rows)})"
+                if rows else f"{k} no landing" for k, (rows, m) in gap.items()))
     return out

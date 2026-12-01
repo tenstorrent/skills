@@ -225,6 +225,11 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (rid,))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]
+    # the daily review's own task quotes the line in its spec: it covers nothing
+    sid = p.db.add_task("daily review", "queue one fix task titled 'landing time: unknown', at most one",
+                        kind="work", status="done", origin="schedule")
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
     # a task names its stage in its spec too
     p.db.x("UPDATE tasks SET status='done', title='ETA calibration', spec=? WHERE id=?",
            ("this task also covers the 'landing time: unknown' follow-up", fid))
