@@ -2707,6 +2707,7 @@ def test_an_outage_check_whose_resource_is_paused_neither_escalates_nor_reports_
     assert "paused" not in heal.run(d, "svc", spec, now + 3 * heal.OUTAGE_S + 60)[0]
     assert "box-a:down" in ml.conditions()
 
+
 def test_an_outage_check_whose_machine_alias_is_paused_is_held_like_one_whose_resource_is(env):
     from ttp import heal
     from ttp import machines as mm

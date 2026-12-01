@@ -304,13 +304,13 @@ def revert_failed(db, task: dict, failing: list[str], why: str) -> str:
         return ""
     fix = db.q("SELECT * FROM tasks WHERE title=? AND status='queued' ORDER BY id DESC LIMIT 1",
                ("Fix " + title.removeprefix("Revert "),))
-    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {why[:400]}; "
+    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {why[-400:]}; "
             f"it did not land, so the change is still on the push branch")
     if not fix or f"start_when:landed:#{task['id']}" not in str(fix[0]["labels"] or ""):
         return said + "; no fix task waits on it"
     f = fix[0]
     db.update_task(f["id"], labels=without_deferral(json.loads(f["labels"] or "[]")),
-                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({why[:400]}): "
+                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({why[-400:]}): "
                         f"start from the tip of the push branch and fix the change forward, passing its own tests "
                         f"and those the revert's checks named.")
     return said + f"; fix task #{f['id']} no longer waits for it and fixes forward from the tip"

@@ -41,7 +41,7 @@ or a timeout, is unknown too and reported as an error of the schedule. Each run 
   episode; a finding told before stays quiet. `suppress` exiting 0 tells no one here either. Moving escalation to the coordinator closes an earlier user alert with its reason. Adding a
   known fault that covers the current confirmed failure does the same, without claiming recovery.
 
-An outage check whose `resource` this project paused (its own pause or a shared one) is not fixed,
+An outage check whose `resource` (or `machine` alias) this project paused (its own pause or a shared one) is not fixed,
 alerts nobody and reports nothing to the machine ledger while the pause lasts. It stays silent for
 the whole pause when the user set it, or when the pause's reason names the check: that outage is known
 here. Any other pause (this project's or another project's, for a different reason) keeps it silent
