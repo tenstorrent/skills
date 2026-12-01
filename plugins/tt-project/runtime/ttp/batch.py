@@ -2112,8 +2112,8 @@ class Batch:
             self._set(i, "landed")
             self.landed_at[i] = tip if top == base else on
             return h
-        subjects = [leakfile.scrub(s) for s in _git(self.repo, "log", "--no-merges", "--reverse", "--format=%s",
-                                                    f"{base}..{top}").stdout.splitlines() if s.strip()]
+        subjects = [s for s in _git(self.repo, "log", "--no-merges", "--reverse", "--format=%s",
+                                    f"{base}..{top}").stdout.splitlines() if s.strip()]
         brings = bool(csdir) and any(f.endswith(".md") for f in _git(
             self.repo, "diff", "--name-only", "--diff-filter=A", base, top, "--", csdir).stdout.split())
         if csdir and (csfile := self.cfg.get("changeset_file") or "") and not brings:
@@ -2492,7 +2492,7 @@ class Batch:
             raise Refused(f"{e}; not pushing") from None
 
         def subjects(i: int) -> list[str]:
-            out = [re.sub(rf"^{re.escape(package)}: ", "", s) if package else s
+            out = [leakfile.scrub(re.sub(rf"^{re.escape(package)}: ", "", s) if package else s)
                    for s in self.info.get(i, {}).get("subjects") or []]
             return out or ["update"]
         first = subjects(carried[0][0])[-1]

@@ -15174,6 +15174,22 @@ def test_a_push_batch_with_changeset_file_adds_to_the_release_changeset(env, mon
     assert sets() == [rel] and "e4:" not in text and text.endswith("\n- written by hand\n- e5: edit plugins/p/f5.txt")
 
 
+def test_a_push_batch_changeset_and_bump_subject_never_carry_a_local_leak_pattern(env, monkeypatch, tmp_path):
+    """A commit subject naming a word the local pattern file lists lands in the batch changeset and the bump
+    subject with the word replaced, never verbatim."""
+    from ttp import leakfile
+    pats = tmp_path / "pats.txt"
+    pats.write_text("zorblax\\w*\n")
+    monkeypatch.setenv(leakfile.ENV, str(pats))
+    p, repo, origin, other = _bump_setup(env, monkeypatch, ["true"])
+    heads = [_entry(repo, "zorblaxer", {"plugins/p/f1.txt": "1\n"})]
+    rc, m = _run_batch(p, _batch_marker(p, heads), monkeypatch)
+    assert rc == 0 and _statuses(m) == ["pushed"], m
+    assert _bump_commits(origin) == ["p: 0.1.1 (project: edit plugins/p/f1.txt)"]
+    assert "project: edit" in _git_out(origin, "show", "proj:.changeset/p-b1.md")
+    assert "zorblax" not in _git_out(origin, "show", "proj:.changeset/p-b1.md")
+
+
 def test_a_code_tasks_run_never_pushes_to_the_push_branch_while_code_tasks_may_push_is_off(env, monkeypatch, capsys):
     # Replays `ttp doctor --loop claude`: with delivery.code_tasks_may_push off (push queue and review on),
     # a light code worker whose spec said "land it on the push branch" pushed its commit there itself

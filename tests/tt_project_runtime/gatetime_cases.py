@@ -294,7 +294,6 @@ def test_batch_changeset_and_version_bump_never_carry_a_local_leak_pattern(tmp_p
 
 def test_failed_forward_revert_releases_its_fix_task_to_fix_forward_and_names_the_failing_test_once(
         env, tmp_path, monkeypatch):
-    import inspect
     from ttp import postland, pushq
     p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch,
                                      f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\"", n=3, bad_at=0)
@@ -309,7 +308,16 @@ def test_failed_forward_revert_releases_its_fix_task_to_fix_forward_and_names_th
     assert "start_when" not in got["labels"] and got["status"] == "queued"
     assert "fix the change forward" in got["spec"]
     assert postland.revert_failed(p.db, p.db.task(p.db.add_task("Ordinary", kind="review")), ["t"], "x") == ""
-    assert "revert_failed(" in inspect.getsource(pushq._settle_check_failed)
+    fix2 = p.db.add_task("Fix #9 ch9: post-landing tests fail", kind="code",
+                         labels=["start_when:landed:#77", "start_after:2d"])
+    rev2 = p.db.add_task("Revert #9 ch9: post-landing tests fail", kind="review", status="pushing")
+    p.db.update_task(fix2, labels=[f"start_when:landed:#{rev2}"])
+    row = {"status": "check_failed", "branch": "ttp/postland-revert-x", "head": "a" * 40,
+           "detail": json.dumps({"cmd": "chk", "tail": "FAILED tests/t.py::test_y - bad\n= 1 failed in 0.1s ="})}
+    pushq._settle_check_failed(p, p.db.task(rev2), {"id": "b9"}, {}, {}, "ok", "up/main", [row])
+    (ev,) = p.db.q("SELECT * FROM events WHERE task=? AND kind='task_failed'", (rev2,))
+    assert ev["status"] == "queued" and "tests/t.py::test_y" in ev["text"] and f"fix task #{fix2}" in ev["text"], ev
+    assert f"start_when:landed:#{rev2}" not in p.db.task(fix2)["labels"]
 
 
 def _pl_own(p, g, name, content, ts):
