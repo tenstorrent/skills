@@ -11,7 +11,7 @@ to), keeps a host out of every project's spill on this machine: an alias, its ma
 machines list's `hostname` for it (full or short name) matches (banned), a project or pool list naming one is
 refused at config time, and `ttp checks status` shows the list. `delivery.checks_spill_exclude` (ssh aliases or
 host names, default none) keeps named hosts out of this project's routes, the pool and checks.spill_beside_device
-included: an alias or the machines list's `hostname` for it matches (excluded), and the pick says it skipped them.
+included: an alias or the machines list's `hostname` for it matches (is_excluded), and the pick says it skipped them.
 A project's own empty list (`[]`)
 keeps its checks here, the pool too; with neither, checks never leave this machine. A `ttp checks` run that may spill tries the listed hosts in
 order before it takes a place here (`delivery.checks_spill_first`, default true: first), so this machine keeps
@@ -132,9 +132,10 @@ from pathlib import Path
 from typing import Any
 
 from . import remotecheck, util
+from .liveness import alive as _alive   # the one place that decides "not known dead"; the alias keeps the name callers use
 
 KEY = "checks_spill_hosts"
-EXCLUDE_KEY = "checks_spill_exclude"   # delivery.checks_spill_exclude: hosts the project keeps out of every route (excluded)
+EXCLUDE_KEY = "checks_spill_exclude"   # delivery.checks_spill_exclude: hosts the project keeps out of every route (is_excluded)
 ACCOUNT_KEY = "checks.spill_hosts"   # the account's pool (project.ACCOUNT_KEYS), after a project's own list
 NO_SPILL_KEY = "checks.no_spill_hosts"   # the account's ban list: hosts no project's checks spill to (banned)
 BESIDE_KEY = "spill_beside_device"   # checks.spill_beside_device: hosts a device job keeps no spill off (beside_device)
@@ -368,7 +369,7 @@ def _excludes(cfg: dict | None) -> set[str]:
         return set()
 
 
-def excluded(cfg: dict | None, alias: str, known: dict | None = None) -> bool:
+def is_excluded(cfg: dict | None, alias: str, known: dict | None = None) -> bool:
     """Whether delivery.checks_spill_exclude keeps spill host `alias` out: it names the alias, its machine or
     ssh host (target), or the machines list's `hostname` for either (full or short name)."""
     out = _excludes(cfg)
@@ -390,7 +391,7 @@ def excluded_hosts(cfg: dict | None) -> list[str]:
         return []
     from . import machines
     known = machines.load()
-    return [h for h in _listed(cfg) if excluded(cfg, h, known)]
+    return [h for h in _listed_hosts(cfg) if is_excluded(cfg, h, known)]
 
 
 def exclude_lines(cfg: dict | None) -> list[str]:
@@ -446,7 +447,7 @@ def no_spill_of(v: Any) -> list[str]:
         raise ValueError(str(e).replace(f"delivery.{KEY}", NO_SPILL_KEY)) from None
 
 
-def _names(x: str) -> set[str]:
+def _name_forms(x: str) -> set[str]:
     """A host name and its short form (first label), lower-cased; an address keeps no short form."""
     x = str(x).strip().lower()
     short = x.split(".")[0]
@@ -471,10 +472,10 @@ def banned(alias: str, known: dict | None = None, ban: list[str] | None = None) 
     from . import machines
     known = machines.load() if known is None else known
     machine, host = target(alias, known)
-    names = set().union(*(_names(n) for n in (alias, machine, host)))
+    names = set().union(*(_name_forms(n) for n in (alias, machine, host)))
     for n in (machine, host):
-        names |= _names((known.get(n) or {}).get("hostname") or "")
-    return next((b for b in ban if _names(b) & names), "")
+        names |= _name_forms((known.get(n) or {}).get("hostname") or "")
+    return next((b for b in ban if _name_forms(b) & names), "")
 
 
 def banned_in(v: Any, known: dict | None = None) -> list[str]:
@@ -535,18 +536,18 @@ def account_hosts() -> list[str]:
 
 def hosts(cfg: dict | None) -> list[str]:
     """The project's spill hosts in order, then the account's pool, less those checks.no_spill_hosts bans and
-    those delivery.checks_spill_exclude keeps out (excluded); [] when the project's own list is empty (it keeps
+    those delivery.checks_spill_exclude keeps out (is_excluded); [] when the project's own list is empty (it keeps
     its checks here) or malformed (config_problems names it)."""
-    listed = _listed(cfg)
+    listed = _listed_hosts(cfg)
     if not listed or not _excludes(cfg):
         return listed
     from . import machines
     known = machines.load()
-    return [h for h in listed if not excluded(cfg, h, known)]
+    return [h for h in listed if not is_excluded(cfg, h, known)]
 
 
-def _listed(cfg: dict | None) -> list[str]:
-    """hosts() before delivery.checks_spill_exclude."""
+def _listed_hosts(cfg: dict | None) -> list[str]:
+    """The hosts before delivery.checks_spill_exclude: hosts()."""
     own = ((cfg or {}).get("delivery") or {}).get(KEY)
     try:
         mine = hosts_of(own) if own is not None else []
@@ -582,7 +583,7 @@ def off_list(project_dir: str, alias: str) -> str:
             f"{NO_SPILL_KEY}); no check starts there")
 
 
-def _own(cfg: dict | None) -> list[str]:
+def _own_hosts(cfg: dict | None) -> list[str]:
     try:
         return hosts_of(((cfg or {}).get("delivery") or {}).get(KEY) or [])
     except ValueError:
@@ -591,7 +592,7 @@ def _own(cfg: dict | None) -> list[str]:
 
 def _source(cfg: dict | None, alias: str) -> str:
     """Which setting lists `alias`: the project's own list, else the account's pool."""
-    if alias in _own(cfg):
+    if alias in _own_hosts(cfg):
         return f"delivery.{KEY}"
     return f"{ACCOUNT_KEY}, the account's pool"
 
@@ -1098,12 +1099,12 @@ def allowed(p, cfg: dict, alias: str) -> str:
         return "retired in the machines list"
     if ban := banned(alias, known):
         return f"banned for every project by the account's {NO_SPILL_KEY} ({ban})"
-    if excluded(cfg, alias, known):
+    if is_excluded(cfg, alias, known):
         return f"excluded by the project (delivery.{EXCLUDE_KEY})"
-    if alias not in _own(cfg) and alias not in account_hosts() and machine not in account_hosts():
+    if alias not in _own_hosts(cfg) and alias not in account_hosts() and machine not in account_hosts():
         name = getattr(p, "name", "") or "<project>"
         return (f"not a spill host of this project (add it with `ttp config {name} delivery.{KEY} "
-                f"'{json.dumps([*_own(cfg), alias])}'`)")
+                f"'{json.dumps([*_own_hosts(cfg), alias])}'`)")
     for n in dict.fromkeys([machine, host]):
         if (held := lockprobe.pause(p, cfg, n)) is not None:
             return f"paused{': ' + str(held.get('reason')) if isinstance(held, dict) and held.get('reason') else ''}"
@@ -1282,7 +1283,7 @@ def _lock_held(p, cfg: dict, res: str, shared_too: bool = True) -> str:
 
 
 def _spill_only(d, res: str, paths: list) -> bool:
-    """Whether lock `res` in `d` is held only by pool check runs (_hold's label has SPILL_MARK), with nobody
+    """Whether lock `res` in `d` is held only by pool check runs (_take_hold's label has SPILL_MARK), with nobody
     waiting for it or reserving it: such a hold is no device job. A taken slot whose label lacks the mark or
     does not read, or no holder found at all, is not."""
     from . import locks
@@ -1487,7 +1488,7 @@ def skip_lines(now: float | None = None) -> list[str]:
     return out
 
 
-def _hold(p, cfg: dict, alias: str, what: str):
+def _take_hold(p, cfg: dict, alias: str, what: str):
     """The run's hold of `alias`'s machine lock (shared, exclusive on a device lock), or None if taken."""
     from . import hold, locks, shared
     res = locks.canonical(cfg, alias)
@@ -1926,29 +1927,14 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     return True
 
 
-def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") -> Claim | None:
-    """The first spill host that is allowed, reachable and has a free slot, and that the project's pre-run hook
-    (pre_check) lets the run go to, claimed; None when none is. One host of a machine with several (target) is
-    probed, claimed and held by its own name, its machine's lock held too. Each host skipped is told with why.
-    `off`: OFF_ENV's value, whose hosts (kept_off) are skipped. `why_here`: why the run tries them now (default:
-    the slots here stayed busy). The claim's `workers` are sized to the host's idle cores at its probe less the
-    workers this machine's runs were granted there in the last hold_s, under the host's reservation lock
-    (<host>.reserve in claim_dir), which also skips a host near its cores by then (_near).
-    LAST_BUSY lists after it the hosts skipped only as busy (a lock, a device job, the hook's "not now", full
-    slots), never one not allowed, paused, kept off or out of reach (_OUT_OF_REACH)."""
-    LAST_BUSY.clear()
-    rec = {"project": p.name, "task": os.environ.get("TTP_TASK") or "", "run": os.environ.get("TTP_RUN_ID") or "",
-           "pid": os.getpid(), "since": time.time(), "what": what[:300]}
-    skipped, keep = [*(f"{h} (banned by the account's {NO_SPILL_KEY})" for h in banned_listed(cfg)),
-                     *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
-    if env := env_off(off, cfg):
-        tell(f"no spill host could take the checks, waiting here: {env}")
-        _note_pick(p.name, "", [f"{alias} ({env})" for alias in hosts(cfg)])
-        return None
-    mine, now = holders(), time.time()
+def _gate_hosts(p, cfg: dict, off: str, keep: set, mine: list, skipped: list[str]) -> list:
+    """Each listed spill host as (alias, machine, host, why it cannot take the run before any probe,
+    usable, device note, beside_device), in the spread order: hosts these checks did not fail on
+    yet, then those not backed off, then the emptiest (its load and this machine's runs there over
+    its cores: used_share), so runs follow free cores. A host the gate keeps out for a reason of
+    its own is told in `skipped` with why."""
+    now = time.time()
     tried = [e.rpartition(":")[0] for e in off.split(",")]
-    # Spread: hosts these checks did not fail on yet, then those not backed off, then the emptiest (its load
-    # and this machine's runs there over its cores: used_share) first, so runs follow free cores.
     gated = []   # (alias, machine, host, why before the probe, usable, dev, beside)
     for alias in sorted(hosts(cfg), key=lambda h: (h in tried, bool(backed_off(target(h)[1], now)),
                                                   used_share(target(h)[1], mine, now))):
@@ -1978,9 +1964,17 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
         if not why and (why := pre_check(p, cfg, alias)):
             _note_skip(host, why, p.name)
         gated.append((alias, machine, host, why, usable, dev, beside))
-    # Every host left is probed (at once), and the run goes to the one with the most free capacity: the
-    # most free slots less this machine's claims not yet running there (_inflight), then the most test
-    # workers it would get there (workers_why); ties keep the spread order above.
+    return gated
+
+
+def _rank_hosts(p, cfg: dict, mine: list, gated: list) -> tuple[list, list]:
+    """Every host the gate left open, probed at once (_probe_all) and each sized under its own
+    limits (limits, runs_per_host, _size), ranked for the claim: the hosts that cannot take the
+    run go first, only to be told as skipped; then the free ones, those running none of this
+    project's checks first (a suite may serialize per host), then the most free slots less this
+    machine's claims not yet running there (_inflight), then the most test workers it would get
+    there (workers_why); ties keep the gate's spread order. Returns (the hosts in the order to
+    try, the hosts that can take it)."""
     probed = _probe_all([(host, beside) for _, _, host, why, _, _, beside in gated if not why])
     per = runs_per_host(cfg)
     own = lambda host: sum(1 for r in mine if r.get("host") == host and r.get("project") == p.name)   # noqa: E731
@@ -2002,10 +1996,32 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
         dev = dev[len(DEVICE_WHY):] if dev.startswith(DEVICE_WHY) else dev
         cands.append((alias, machine, host, why, usable, dev, free, note, size, i))
     first = [c for c in cands if not c[3]]
-    # The hosts that cannot take it go first, only to be told as skipped; then the free ones: those running none
-    # of this project's checks (a suite may serialize per host), then the most free.
     order = [c for c in cands if c[3]] + sorted(first, key=lambda c: (own(c[2]) > 0, -(c[6] - _inflight(c[2])),
                                                                       -c[8][0], c[9]))
+    return order, first
+
+
+def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") -> Claim | None:
+    """The first spill host that is allowed, reachable and has a free slot, and that the project's pre-run hook
+    (pre_check) lets the run go to, claimed; None when none is. One host of a machine with several (target) is
+    probed, claimed and held by its own name, its machine's lock held too. Each host skipped is told with why.
+    `off`: OFF_ENV's value, whose hosts (kept_off) are skipped. `why_here`: why the run tries them now (default:
+    the slots here stayed busy). The claim's `workers` are sized to the host's idle cores at its probe less the
+    workers this machine's runs were granted there in the last hold_s, under the host's reservation lock
+    (<host>.reserve in claim_dir), which also skips a host near its cores by then (_near).
+    LAST_BUSY lists after it the hosts skipped only as busy (a lock, a device job, the hook's "not now", full
+    slots), never one not allowed, paused, kept off or out of reach (_OUT_OF_REACH)."""
+    LAST_BUSY.clear()
+    rec = {"project": p.name, "task": os.environ.get("TTP_TASK") or "", "run": os.environ.get("TTP_RUN_ID") or "",
+           "pid": os.getpid(), "since": time.time(), "what": what[:300]}
+    skipped, keep = [*(f"{h} (banned by the account's {NO_SPILL_KEY})" for h in banned_listed(cfg)),
+                     *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
+    if env := env_off(off, cfg):
+        tell(f"no spill host could take the checks, waiting here: {env}")
+        _note_pick(p.name, "", [f"{alias} ({env})" for alias in hosts(cfg)])
+        return None
+    mine = holders()
+    order, first = _rank_hosts(p, cfg, mine, _gate_hosts(p, cfg, off, keep, mine, skipped))
     for alias, machine, host, why, usable, dev, free, note, size, _ in order:
         got = None
         if not why:
@@ -2023,7 +2039,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                                               **({"beside": dev[:300]} if dev else {}),
                                               **({"workers": size[0]} if size[0] else {})})   # its cores (_run_cores)
         if got is not None:
-            got.lock = _hold(p, cfg, machine, what)
+            got.lock = _take_hold(p, cfg, machine, what)
             if got.lock is None:
                 got.close()
                 skipped.append(f"{alias} (busy: its lock was taken just now)")
@@ -2088,13 +2104,7 @@ def pick_lines(project_name: str, now: float | None = None) -> list[str]:
                for w in r.get("skipped") or []])
 
 
-def _alive(pid: Any) -> bool:
-    """Not known dead: a claim whose pid this process cannot judge (liveness.UNKNOWN) stays live."""
-    from .liveness import pid_state, DEAD
-    return pid_state(pid) != DEAD
-
-
-def _held(path: Path) -> bool:
+def _claim_held(path: Path) -> bool:
     """Whether a run still holds claim file `path` (its flock, _claim). A record a killed run left (a crash or a
     reboot: its flock went with it) is no claim, even when its pid was reused or cannot be judged; such
     records counted as this machine's runs there shrank a spilled run to one test worker (workers)."""
@@ -2111,7 +2121,7 @@ def _held(path: Path) -> bool:
 
 
 def holders(project_name: str | None = None) -> list[dict]:
-    """The live claims on spill hosts (of `project_name`'s runs when given): a held claim file (_held) whose pid
+    """The live claims on spill hosts (of `project_name`'s runs when given): a held claim file (_claim_held) whose pid
     is not known dead. Read only."""
     out = []
     for f in sorted(claim_dir().glob("*.json")) if claim_dir().is_dir() else []:
@@ -2119,7 +2129,7 @@ def holders(project_name: str | None = None) -> list[dict]:
             r = json.loads(f.read_text() or "{}")
         except (OSError, ValueError):
             continue
-        if isinstance(r, dict) and r.get("host") and _alive(r.get("pid")) and _held(f) \
+        if isinstance(r, dict) and r.get("host") and _alive(r.get("pid")) and _claim_held(f) \
                 and (project_name is None or r.get("project") == project_name):
             out.append(r)
     return out
@@ -2268,7 +2278,7 @@ def _unspilled(c: Any, was: Any) -> Any:
     return c
 
 
-# Quarantine of a spill host whose own environment fails runs (#2226): model-free, per project.
+# Quarantine of a spill host whose own environment fails runs: model-free, per project.
 STRIKES_KV = "checks_spill_strikes"   # project state: each spill host's strikes, recent spilled failures, quarantines
 QUARANTINE_KEY = "spill_quarantine_after"   # checks.spill_quarantine_after: strikes in a row that take a host off
 QUARANTINE_AFTER = 3
@@ -2360,7 +2370,7 @@ def strike_fail(p, host: str, head: str, sig: str, now: float | None = None) -> 
 def strike_settle(p, cfg: dict | None, head: str, passed_on: str = "", now: float | None = None) -> list[str]:
     """`head` passed (on spill host `passed_on`, else here). `passed_on`'s strikes reset. Each spill host whose
     run of `head` failed (strike_fail) takes a strike, unless that failure's signature hit CONFIG_FAULT_HOSTS
-    hosts within CONFIG_WINDOW_S with no spilled pass between: a project-wide config fault (one incident, no
+    hosts within CONFIG_WINDOW_S with no spilled pass between: a project-wide config fault (one fault, no
     strike, those hosts' strikes reset, and a host quarantined earlier for that signature lifted); a bare
     `exit <rc>` signature never matches (remotecheck.shared_sig). A host at quarantine_after strikes in a row is
     quarantined (pick skips it), with one event and a machine ledger entry whose until-probe (known_good) lifts it
@@ -2391,7 +2401,7 @@ def strike_settle(p, cfg: dict | None, head: str, passed_on: str = "", now: floa
                         hosts.setdefault(h, {})["n"] = 0
                     # A host quarantined earlier for this failure was never at fault: it comes back.
                     freed.update(k for k, v in hosts.items() if (v.get("off") or {}).get("sig") == sig)
-                    # One incident, one event: env_event's fingerprint (a spill env fault already told for this
+                    # One fault, one event: env_event's fingerprint (a spill env fault already told for this
                     # checks config is not told again).
                     fp = f"checkspill:env:{_env_key(cfg)}"
                     if sig not in seen and not p.db.q("SELECT 1 FROM events WHERE fingerprint=? LIMIT 1", (fp,)):

@@ -53,6 +53,11 @@ def pid_state(pid: Any, ns: str | None = None) -> str:
     return ALIVE
 
 
+def alive(pid: Any) -> bool:
+    """Not known dead: a pid this process cannot judge (UNKNOWN) may live, so it stays live."""
+    return pid_state(pid) != DEAD
+
+
 def pid_alive(pid: Any) -> bool:
     """Whether kill(pid, 0) finds the process here (a zombie counts; a foreign PID namespace is not
     checked: see pid_state). A pid that exists but is not ours to signal is alive; one that is no
