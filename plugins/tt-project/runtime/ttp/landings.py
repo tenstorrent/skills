@@ -448,10 +448,12 @@ def stage_rows(rows: list[dict], cause: str) -> list[dict]:
 
 def fix_covered(db, cause: str, now: float) -> bool:
     """Whether a task about `cause` is open, or is recent (created in the last 7 days) because its
-    fix's window still holds landings measured the old way (the review adds one only when none is)."""
+    fix's window still holds landings measured the old way. A task names the stage in its title or
+    its spec (the review adds one only when none does)."""
+    like = f"%{FIX_TITLE}{cause}%"
     return bool(db.q("SELECT 1 FROM tasks WHERE (status NOT IN ('done','failed','cancelled') "
-                     "OR (status='done' AND created>=?)) AND title LIKE ? LIMIT 1",
-                     (now - 7 * DAY_S, f"{FIX_TITLE}{cause}%")))
+                     "OR (status='done' AND created>=?)) AND (title LIKE ? OR spec LIKE ?) LIMIT 1",
+                     (now - 7 * DAY_S, like, like)))
 
 
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:

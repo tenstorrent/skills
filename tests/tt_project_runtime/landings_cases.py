@@ -231,6 +231,11 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (rid,))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]
+    # a task names its stage in its spec too: the fix that covered the review stage did
+    p.db.x("UPDATE tasks SET status='done', title='ETA calibration' WHERE id=?", (fid,))
+    p.db.x("UPDATE tasks SET spec=? WHERE id=?", ("this task also covers the 'landing time: unknown' follow-up", fid))
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" not in top[0]
 
 
 def test_the_post_fix_review_delay_is_reported_per_landing(env, monkeypatch):
