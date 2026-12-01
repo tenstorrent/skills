@@ -720,11 +720,20 @@ def test_the_select_option_names_the_plugin_folder_then_the_projects_own_ini_pyt
     """The option carries the plugin folder first and the ini's own entries after it, so a `-p` plugin loaded
     from them imports before the plugin could restore them (pytest 8.4+); with no ini it names the folder only."""
     from ttp import pushpass
-    (tmp_path / "sub").mkdir()
     (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = src 'my lib'\n")
-    opts = shlex.split(pushpass.select_opts("/plug in", "-x", str(tmp_path / "sub")))
+    opts = shlex.split(pushpass.select_opts("/plug in", "-x", str(tmp_path)))
     assert opts[:2] == ["-o", "pythonpath='/plug in' src 'my lib'"] and opts[2:] == ["-x", "-p", pushpass.SELECT_PLUGIN]
     assert shlex.split(pushpass.select_opts("/plug in"))[:2] == ["-o", "pythonpath='/plug in'"]
+
+
+def test_ini_pythonpath_never_reads_an_ini_above_the_tree_root_itself(tmp_path):
+    """The tree pytest runs in is the unit: pytest's config search walks up, so an ini in a folder
+    above the tree root (a parent of the checkout) is never the tree's own ini, plain read as sha read."""
+    from ttp import pushpass
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = above\n")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    assert pushpass.ini_pythonpath(str(tree)) == []
 
 
 def test_the_select_option_reads_the_ini_pythonpath_of_the_commit_a_remote_base_rerun_copies(tmp_path):

@@ -459,7 +459,7 @@ def ini_pythonpath(root: str | None, sha: str = "") -> list[str]:
                     if r.returncode == 0:
                         (at / name).write_bytes(r.stdout)
             found = locate(at, [])
-            if not found[1] or sha and found[1].parent != at:
+            if not found[1] or found[1].parent != at:   # only the tree's own ini, never one above it
                 return []
             raw = found[2].get("pythonpath")
             raw = getattr(raw, "value", raw)
