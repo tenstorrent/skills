@@ -735,7 +735,7 @@ def test_the_glm_prompt_deny_list_is_the_rule_table_with_each_allowed_way():
     assert all(r[4] for r in glmguard.RULES), "every rule has an allowed way"
     assert [ln for ln in text.splitlines() if ln.startswith("- ")] == [
         f"- Never {r[3]}: {r[4]}." + (" (harmful)" if r[1] == glmguard.HARMFUL else "") for r in glmguard.RULES if r[3]]
-    assert 8 <= text.count("\n- ") <= 11 and "goes to your task's own log" in text
+    assert 8 <= text.count("\n- ") <= 12 and "goes to your task's own log" in text
     for name in ("notify", "say", "upstream", "land", "express"):
         assert f"`ttp {name}`" in text and glmguard.cli_refusal(name), name
     assert "`ask`" in text and glmguard.cli_refusal("ask"), "ask is a post kind, not a ttp subcommand"

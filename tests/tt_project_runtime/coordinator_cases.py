@@ -23354,11 +23354,13 @@ def test_agent_mode_accepts_the_owners_agents_restrictions_change_as_the_owners_
     db.x("UPDATE messages SET handled=1 WHERE direction='in'")
     ban = "Never run device tests. (user msg #1)"
     base = p.charter_path.read_text() + f"\n## Restrictions\n- {ban}\n"
-    order = "run the top priority device test on box-q7 until 2026-12-01"
-    forms = (("loosen", {"quote": ban, "text": "- Never run device tests, except on box-q7 until 2026-12-01."}),
+    from datetime import datetime, timedelta
+    until = (datetime.now() + timedelta(days=30)).date().isoformat()
+    order = f"run the top priority device test on box-q7 until {until}"
+    forms = (("loosen", {"quote": ban, "text": f"- Never run device tests, except on box-q7 until {until}."}),
              ("excepts", {"excepts": "Never run device tests.",
-                          "text": "- Device tests may run on box-q7 until 2026-12-01."}),
-             ("both_hold", {"both_hold": True, "expires": "2026-12-01",
+                          "text": f"- Device tests may run on box-q7 until {until}."}),
+             ("both_hold", {"both_hold": True, "expires": until,
                             "text": "- Device tests may run on box-q7."}))
     n = [100]
 
@@ -23394,7 +23396,7 @@ def test_agent_mode_accepts_the_owners_agents_restrictions_change_as_the_owners_
                   context="Order: let device tests wipe the shared scratch disk")
     assert len(err) == 1 and "(a) a step that could affect people badly" in err[0] and ban in p.charter_path.read_text()
     # A safety note in the new text is still class (a); the refusal names the resend without it.
-    _, err = send({"both_hold": True, "expires": "2026-12-01",
+    _, err = send({"both_hold": True, "expires": until,
                    "text": "- Device tests may run on box-q7 (no other tenant; not shared)."})
     assert len(err) == 1 and "(a) a step that could affect people badly" in err[0], err
     assert "resend the item without it" in err[0] and "machine change ledger" in err[0], err
@@ -23409,7 +23411,7 @@ def test_agent_mode_accepts_the_owners_agents_restrictions_change_as_the_owners_
         p.charter_path.write_text(base_t)
         n[0] += 1
         err = coord.apply(p, [{"type": "charter_update", "section": "Restrictions", "both_hold": True,
-                               "expires": "2026-12-01", "text": t,
+                               "expires": until, "text": t,
                                "source": json.dumps({"origin": "relayer", "msg": mid, "quote": t[2:]})}],
                           user_turn=coord.user_turn(db, [mid]), messages=[mid], turn=n[0])
         text = p.charter_path.read_text()
