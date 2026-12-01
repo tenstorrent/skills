@@ -1715,31 +1715,33 @@ def test_the_why_ask_names_the_change_just_made_and_the_why_then_covers_it(tmp_p
 
 
 def test_backfill_keeps_a_line_the_hook_appends_as_it_rewrites(tmp_path, monkeypatch):
-    """`ttp audit why` rewrites the audit file while the hook may append a line to it; a line
-    appended after backfill read the file is carried over into the rewrite, never dropped."""
-    from ttp import coordfix, coordtools, project
-    run = tmp_path / "run"
-    run.mkdir()
+    """`ttp audit why` rewrites the audit file while the hook may append a line to it: a tool call
+    that ends while backfill is between its read and its rename gets its line into the rewritten
+    file, never into the copy the rename replaces."""
+    import threading
+    from ttp import coordfix, coordtools
+    _, _, run = _full_env(tmp_path, monkeypatch)
     audit = run / coordtools.AUDIT
     entries = [{"ts": 1.0, "tool": "Bash", "target": "rm -rf build", "what": "Bash rm -rf build", "exit": 0},
                {"ts": 2.0, "tool": "Edit", "target": "/p/a.md", "what": "Edit /p/a.md", "exit": 0}]
     audit.write_text("".join(json.dumps(e) + "\n" for e in entries))
-    late = {"ts": 3.0, "tool": "Bash", "target": "git commit -am x", "what": "Bash git commit -am x", "exit": 0}
-    real_reads = coordfix._reads
+    (run / coordtools.ASKED).write_text("")   # the turn's why ask was made: the hook only logs
+    real_reads, hook = coordfix._reads, []
 
-    def reads_a_change_and_appends_the_hooks_line(e):
-        out = real_reads(e)
-        if not out and not appended:   # a tool call ends now: the hook appends its line once
-            appended.append(True)
-            project.durable_append(audit, json.dumps(late) + "\n")
-        return out
+    def a_tool_call_ends_mid_rewrite(e):
+        if not hook:
+            hook.append(threading.Thread(target=coordtools.post_tool_use,
+                                         args=({"tool_name": "Bash", "tool_input": {"command": "make install"}},)))
+            hook[0].start()
+            hook[0].join(0.5)   # unlocked, its append lands now, in the copy about to be replaced
+        return real_reads(e)
 
-    appended = []
-
-    monkeypatch.setattr(coordfix, "_reads", reads_a_change_and_appends_the_hooks_line)
+    monkeypatch.setattr(coordfix, "_reads", a_tool_call_ends_mid_rewrite)
     assert coordfix.backfill(run, {"why": "the build dir was stale", "serves": "o3", "undo": "u"}) == 2
+    hook[0].join(10)
     rows = [json.loads(line) for line in audit.read_text().splitlines()]
-    assert rows == [{**e, "why": "the build dir was stale", "serves": "o3", "undo": "u"} for e in entries] + [late]
+    assert rows[:2] == [{**e, "why": "the build dir was stale", "serves": "o3", "undo": "u"} for e in entries]
+    assert [r["target"] for r in rows[2:]] == ["make install"]
 
 
 def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch):

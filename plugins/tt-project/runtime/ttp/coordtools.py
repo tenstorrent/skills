@@ -68,6 +68,8 @@ import os
 import re
 import shlex
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from .coordlimits import positive
 
@@ -123,6 +125,20 @@ EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval", "ssh", "su", "sudo", "script"}
 # Anything a shell would act on: operators, redirects, substitutions, globs, comments, escapes.
 SHELL_META = re.compile(r"[;&|<>`$\\(){}*?\[\]!#\n\r]")
+
+
+@contextmanager
+def audit_locked(run: str | Path):
+    """One writer at a time on the run's AUDIT file: the hook's append and coordfix.backfill's
+    rewrite (which renames a new copy over it) both hold this, so no appended line lands in the
+    copy being replaced."""
+    import fcntl
+    fd = os.open(str(Path(run) / (AUDIT + ".lock")), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def session(cfg: dict) -> dict:
@@ -695,9 +711,10 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
         from .project import durable_append
         said = " ".join(str(args.get("description") or "").split())[:300] if tool == "Bash" else ""
         why = coordfix.intent(run)   # the why, order and undo declared before it (coordfix.py)
-        durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": what[:2000],
-                                                      "what": said or f"{tool} {what[:300]}", "exit": code,
-                                                      **({"reads": True} if reads else {}), **why}) + "\n")
+        with audit_locked(run):
+            durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": what[:2000],
+                                                          "what": said or f"{tool} {what[:300]}", "exit": code,
+                                                          **({"reads": True} if reads else {}), **why}) + "\n")
         line = " ".join(what.split())[:200]
         tag = (f" (why: {why['why'][:120]}; serves {why['serves']})" if why
                else " (read-only)" if reads else " (no why recorded)")

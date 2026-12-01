@@ -28,7 +28,7 @@ import shlex
 import time
 from pathlib import Path
 
-from .coordtools import AUDIT, READ_COMMANDS
+from .coordtools import AUDIT, READ_COMMANDS, audit_locked
 from .sidefx import HARMLESS, classify_paths
 
 INTENT = "coord-intent.json"   # in the run dir: the why the next mutating calls carry
@@ -79,26 +79,21 @@ def backfill(run_dir: str | Path, rec: dict) -> int:
     entries with a why stay as they are; every other line is kept as it was. Returns the count."""
     from .project import durable_write
     path, out, n = Path(run_dir) / AUDIT, [], 0
-    try:
-        lines = path.read_text(errors="replace").splitlines()
-    except OSError:
-        return 0
-    for line in lines:
+    with audit_locked(run_dir):   # the hook appends under it, so no line lands in the copy replaced
         try:
-            e = json.loads(line)
-        except ValueError:
-            e = None
-        if isinstance(e, dict) and not e.get("why") and not _reads(e):
-            line, n = json.dumps({**e, **{k: rec[k] for k in ("why", "serves", "undo")}}), n + 1
-        out.append(line)
-    if n:
-        # A tool call ending right now appends its line between the read above and the rewrite
-        # below; carry over what the file has gained, so the rewrite drops no line.
-        try:
-            out += path.read_text(errors="replace").splitlines()[len(lines):]
+            lines = path.read_text(errors="replace").splitlines()
         except OSError:
-            pass
-        durable_write(path, "\n".join(out) + "\n")
+            return 0
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                e = None
+            if isinstance(e, dict) and not e.get("why") and not _reads(e):
+                line, n = json.dumps({**e, **{k: rec[k] for k in ("why", "serves", "undo")}}), n + 1
+            out.append(line)
+        if n:
+            durable_write(path, "\n".join(out) + "\n")
     return n
 
 
