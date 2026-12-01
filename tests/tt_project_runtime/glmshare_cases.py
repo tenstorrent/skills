@@ -1019,9 +1019,8 @@ def test_the_digest_line_gives_the_share_with_and_without_the_largest_project(en
     other = make({**env, "repo": str(tmp_path / "repo2")}, name="demo2")  # a second project, 3 Claude hours
     for _ in range(3):
         _gs_run(other, _gs_task(other), now - 3600, 1, provider="claude", model="opus")
-    seen = {}
     from ttp import rollout as _r
-    monkeypatch.setattr(_r, "local_projects", lambda: {**seen, p.name: p, other.name: other})
+    monkeypatch.setattr(_r, "local_projects", lambda: {p.name: p, other.name: other})
     line = glmshare.share_line(p, now - 86400, now)
     assert f"this project 100.0% of 1.0h" in line and "all projects 25.0%" in line, line
     assert f"without {other.name} 100.0%" in line, line

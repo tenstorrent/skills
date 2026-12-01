@@ -73,7 +73,7 @@ def _entry(db, t: dict, tag: str, clip) -> str:
     if summary:
         lines.append("  " + spans.wrap(summary, f"result of #{t['id']}", tag))
     for key in RESULT_LISTS:
-        items = [str(x) for x in (r.get(key) or []) if str(x or "").strip()]
+        items = [str(x) for x in r[key] if str(x or "").strip()] if isinstance(r.get(key), list) else []
         if items:   # the lists a wake reads the result file for, already in the record
             lines.append(f"  {key} ({len(items)}): " + clip("; ".join(items), 3 * SUMMARY))
     lines.append(f"  result: {path}" + (f"; push {push['status']}" + (f" {push['sha'][:10]}" if push["sha"] else "")
