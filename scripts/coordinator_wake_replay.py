@@ -10,7 +10,6 @@ progress: a skip whose job had stopped writing before it (past checks_stall_s) w
 from __future__ import annotations
 
 import argparse
-import calendar
 import glob
 import json
 import os
@@ -113,7 +112,7 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     m = pat.match(line)
                     if not m:
                         continue
-                    ts = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+                    ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))   # daemon stamps are local time
                     if ts < cutoff:
                         continue
                     total += 1
