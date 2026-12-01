@@ -759,16 +759,17 @@ def plain(e: dict) -> bool:
         all(str(k).split()[0] in ("queue", "run", "review", "landing") for k, _ in e["legs"])
 
 
-def promoted(db, e: dict, oid: str, now: float, h: dict | None = None) -> dict:
-    """Obligation estimate `e` with the history estimator's finish (etaledger.hist_shown: this
-    project's measured medians, corrected by each owner kind's factor) as its `end`; the walk's own
-    finish is kept as `walk_end`, the shadow the ledger records. The caller passes only plain work
-    no owner has started: a hold, a gate, a planned start, a long job or a run in progress is better
-    read by the walk. A task's own ETA stays on the walk: a replay of the delivered ones shows the
-    history estimate no nearer than it."""
+def promoted(db, e: dict, owners, now: float, h: dict | None = None) -> dict:
+    """Estimate `e` with the history estimator's finish (etaledger.hist_shown_ids: this project's
+    measured medians, corrected by each owner kind's factor) as its `end`; the walk's own finish is
+    kept as `walk_end`, the shadow the ledger records. `owners`: the owner task ids the estimate is
+    for. The caller passes only plain work no owner has started: a hold, a gate, a planned start, a
+    long job or a run in progress is better read by the walk. A task's own ETA stays on the walk: a
+    7-day replay of 268 delivered task ETAs shows the history estimate no better than it (median
+    actual/promised 1.55 vs 1.59; median absolute error 31.4 vs 31.3 min)."""
     from . import etaledger
     try:
-        hs = etaledger.hist_shown(db, oid, now, h, [None], {})
+        hs = etaledger.hist_shown_ids(db, list(owners), now, h, [None], {})
     except Exception:
         return e
     if hs is None:
@@ -826,21 +827,17 @@ def delivery_of(where) -> dict | None:
         return None
 
 
-def obligation_estimate(db, o: dict, now: float | None = None, est: _Est | None = None,
-                        core: str | None = None, delivery: dict | None = None) -> dict:
-    """The expected finish of an obligation or promise: the latest landing of its live owner tasks
-    (obligations.live_owner_ids; `core`: the project's core provider, for owner tasks with none, and
-    `delivery` its delivery config, when no `est` is given)."""
-    from .obligations import _owner_ids, live_owner_ids
-    est = est or _Est(db, time.time() if now is None else now, core=core, delivery=delivery)
-    if not _owner_ids(o):
-        return {"done": None, "end": None, "path": [], "legs": [], "why": "no owner task", "overrun": False}
-    ids = live_owner_ids(db, o)   # a cancelled or replaced owner never hides a live one's estimate
+def owners_estimate(db, ids, now: float | None = None, est: _Est | None = None,
+                    core: str | None = None, delivery: dict | None = None) -> dict:
+    """The expected finish of owner tasks `ids`: each owner's walk estimate corrected alone (a planned
+    wait is never scaled, so raw ends do rank them), the latest one kept; promoted to the history
+    estimator when every owner is plain work no run has begun. The one rule that decides that
+    (obligations.estimated_due records dues with it; obligation_estimate reads obligations)."""
     if not ids:
-        return {"done": None, "end": None, "path": [], "legs": [], "overrun": False,
-                "why": "no live owner task (all cancelled or replaced)"}
+        return {"done": None, "end": None, "path": [], "legs": [], "why": "no owner task", "overrun": False}
+    est = est or _Est(db, time.time() if now is None else now, core=core, delivery=delivery)
     worst, cons, plain_all = None, [], True
-    for tid in ids:   # each owner corrected alone: a planned wait is never scaled, so raw ends do not rank them
+    for tid in ids:
         e = est.task(tid)
         if e["why"]:
             return e
@@ -853,7 +850,22 @@ def obligation_estimate(db, o: dict, now: float | None = None, est: _Est | None 
     if not plain_all or db.one("SELECT 1 FROM runs WHERE task IN (%s) AND role!='coordinator'"
                                % ",".join("?" * len(ids)), ids):
         return worst
-    return promoted(db, worst, o["id"], est.now, getattr(est, "h", None))
+    return promoted(db, worst, ids, est.now, getattr(est, "h", None))
+
+
+def obligation_estimate(db, o: dict, now: float | None = None, est: _Est | None = None,
+                        core: str | None = None, delivery: dict | None = None) -> dict:
+    """The expected finish of an obligation or promise: the latest landing of its live owner tasks
+    (obligations.live_owner_ids; `core`: the project's core provider, for owner tasks with none, and
+    `delivery` its delivery config, when no `est` is given)."""
+    from .obligations import _owner_ids, live_owner_ids
+    if not _owner_ids(o):
+        return {"done": None, "end": None, "path": [], "legs": [], "why": "no owner task", "overrun": False}
+    ids = live_owner_ids(db, o)   # a cancelled or replaced owner never hides a live one's estimate
+    if not ids:
+        return {"done": None, "end": None, "path": [], "legs": [], "overrun": False,
+                "why": "no live owner task (all cancelled or replaced)"}
+    return owners_estimate(db, ids, now, est, core, delivery)
 
 
 def _dur(s: float) -> str:

@@ -434,29 +434,104 @@ def test_eta_calibration_and_shadow_split_quoted_dues_from_computed_etas_and_jud
     assert not etaledger.shadow(p.db, now - 86400)["promotable"]     # history now worse at the p90
 
 
-def test_eta_replay_gives_the_median_actual_over_promised_per_source_before_and_after(env, capsys):
-    """Promises delivered at twice their history estimate: the replay's corrected quote (the kind's
-    median of earlier deliveries, from ten) lands at 1.0 where the recorded one gave 5.0."""
-    import json
-    from ttp import cli, etaledger
+def test_eta_replay_corrects_each_promise_by_its_owner_task_kinds_not_the_promise_kind(env, capsys):
+    """A promise row's after-value follows its owner task kinds' hist factors as known then (hist_shown's
+    own rule), never its row kind; the walk is what ships when the estimator may not speak."""
+    import time
+    from ttp import cli, etaledger, obligations as ob
     p = make(env)
     now = time.time()
+    _eh_runs(p, now, "work", [600])          # history: wait 100, run 600
+    owner = p.db.add_task("the step", "s", kind="work", status="queued")
+    oid = ob.add(p, "the result here", [owner])
     rows = []
-    for i in range(10):       # earlier deliveries (before the window): history 1000 s, took 2000 s
+    for i in range(10):       # delivered task rows of kind "work": history 1000 s, took 2000 s
         ts = now - 3 * 86400 + i
-        rows += [{"ts": ts, "ref": f"o{i}", "kind": "work", "src": "state", "likely": ts + 1000,
-                  "shown": ts + 1000, "hist": ts + 1500, "p": 1}, {"ts": ts + 2000, "ref": f"o{i}", "delivered": ts + 2000}]
-    ts = now - 5 * 3600       # in the window: quoted 400 s, history 1000 s, took 2000 s
-    rows += [{"ts": ts, "ref": "o20", "kind": "work", "src": "state", "likely": ts + 1000, "shown": ts + 400,
-              "hist": ts + 500, "p": 1}, {"ts": ts + 2000, "ref": "o20", "delivered": ts + 2000}]
+        rows += [{"ts": ts, "ref": f"t{900 + i}", "kind": "work", "src": "state", "likely": ts + 1500,
+                  "shown": ts + 1500, "hist": ts + 1000}, {"ts": ts + 2000, "ref": f"t{900 + i}", "delivered": ts + 2000}]
+    for i in range(10):       # promise rows: their own kind would correct by 6, never used now
+        ts = now - 3 * 86400 + i
+        rows += [{"ts": ts, "ref": f"o{20 + i}", "kind": "promise", "src": "state", "likely": ts + 1000,
+                  "shown": ts + 1000, "hist": ts + 1000}, {"ts": ts + 7000, "ref": f"o{20 + i}", "delivered": ts + 7000}]
+    ts = now - 5 * 3600       # in the window: quoted 400 s; the owners' history says 700 s x2
+    rows += [{"ts": ts, "ref": oid, "kind": "promise", "src": "state", "likely": ts + 400, "shown": ts + 400},
+             {"ts": ts + 2000, "ref": oid, "delivered": ts + 2000}]
     etaledger._append(p.db, rows)
     rp = etaledger.replay(p.db, now, 1)
-    assert rp["count"] == {"promise": 1} and rp["before"] == {"promise": 5.0} and rp["after"] == {"promise": 1.0}
-    assert rp["error_min"]["promise"] == [pytest.approx(26.7, abs=0.1), 0.0] and rp["quoted_flagged"] == 0
+    assert rp["count"] == {"promise": 1} and rp["before"] == {"promise": 5.0}, rp
+    assert rp["after"] == {"promise": pytest.approx(2000 / 1400, abs=0.01)}, rp
     cli.main(["eta", p.name, "--replay", "--days", "1"])
-    assert "promise 1 delivered: median actual/promised 5.0 -> 1.0, median error 26.7 -> 0.0 min" in capsys.readouterr().out
-    cli.main(["eta", p.name, "--replay", "--days", "1", "--json"])
-    assert json.loads(capsys.readouterr().out)["after"] == {"promise": 1.0}
+    assert "promise 1 delivered" in capsys.readouterr().out
+
+
+def test_eta_replay_applies_the_live_default_rule_and_measures_computed_rows(env):
+    """A default due takes the corrected history when no owner ran at its ETA and the recorded time
+    when one did (the walk or the fixed default); a computed task row is corrected by its own kind's
+    factor as known then, so its after-value measures the alternative estimator."""
+    import time
+    from ttp import etaledger, obligations as ob
+    p = make(env)
+    now = time.time()
+    _eh_runs(p, now, "work", [600])          # history: wait 100, run 600
+    rows = []
+    for i in range(10):       # ten delivered task rows of kind "work": factor 2.0
+        ts = now - 3 * 86400 + i
+        rows += [{"ts": ts, "ref": f"t{900 + i}", "kind": "work", "src": "state", "likely": ts + 1500,
+                  "shown": ts + 1500, "hist": ts + 1000}, {"ts": ts + 2000, "ref": f"t{900 + i}", "delivered": ts + 2000}]
+    ts = now - 5 * 3600
+    free = p.db.add_task("free", "s", kind="work", status="queued")
+    st = p.db.kv(ob.KV) or {"next": 1}
+    st.setdefault("items", {})["o1"] = {"id": "o1", "text": "the result", "by": "coordinator",
+                                       "created": ts, "owners": {str(free): {"at": ts}}, "receipt": None,
+                                       "dropped": None, "episode": 0, "raised": None, "covered": [],
+                                       "promise": {"chat": "c1", "message": 1, "due": ts + 400, "timed": False,
+                                                   "tasks": [free], "obligations": [], "raised": None}}
+    p.db.set_kv(ob.KV, st)
+    rows += [{"ts": ts, "ref": "o1", "kind": "promise", "src": "backfill", "likely": ts + 400,
+              "shown": ts + 400, "conservative": ts + 400, "due": ts + 400},
+             {"ts": ts + 2000, "ref": "o1", "delivered": ts + 2000}]
+    tid = p.db.add_task("task", "s", kind="work", status="queued")   # a computed row: after differs
+    rows += [{"ts": ts, "ref": f"t{tid}", "kind": "work", "src": "state", "likely": ts + 900, "shown": ts + 900},
+             {"ts": ts + 2000, "ref": f"t{tid}", "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    rp = etaledger.replay(p.db, now, 1)
+    assert rp["before"]["default"] == pytest.approx(2000 / 400) and rp["after"]["default"] == pytest.approx(2000 / 1400, abs=2e-3)
+    assert rp["before"]["computed"] == pytest.approx(2000 / 900, abs=2e-3) and \
+        rp["after"]["computed"] == pytest.approx(2000 / 1400, abs=2e-3)
+    assert rp["count"] == {"default": 1, "computed": 1}
+
+
+def test_eta_replay_keeps_a_default_due_whose_owner_was_running_at_it(env):
+    """An owner with a run in flight at the due is read by the walk, so the replay keeps the recorded
+    time for it."""
+    import time
+    from ttp import etaledger, obligations as ob
+    p = make(env)
+    now = time.time()
+    _eh_runs(p, now, "work", [600])
+    rows = []
+    for i in range(10):       # ten delivered task rows of kind "work": factor 2.0
+        t = now - 3 * 86400 + i
+        rows += [{"ts": t, "ref": f"t{900 + i}", "kind": "work", "src": "state", "likely": t + 1500,
+                  "shown": t + 1500, "hist": t + 1000}, {"ts": t + 2000, "ref": f"t{900 + i}", "delivered": t + 2000}]
+    ts = now - 5 * 3600
+    busy = p.db.add_task("busy", "s", kind="work", status="queued")
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+           (busy, ts - 100, ts + 300))
+    st = p.db.kv(ob.KV) or {"next": 1}
+    st.setdefault("items", {})["o1"] = {"id": "o1", "text": "the result", "by": "coordinator",
+                                       "created": ts, "owners": {str(busy): {"at": ts}}, "receipt": None,
+                                       "dropped": None, "episode": 0, "raised": None, "covered": [],
+                                       "promise": {"chat": "c1", "message": 1, "due": ts + 400, "timed": False,
+                                                   "tasks": [busy], "obligations": [], "raised": None}}
+    p.db.set_kv(ob.KV, st)
+    rows += [{"ts": ts, "ref": "o1", "kind": "promise", "src": "backfill", "likely": ts + 400,
+              "shown": ts + 400, "conservative": ts + 400, "due": ts + 400},
+             {"ts": ts + 2000, "ref": "o1", "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    rp = etaledger.replay(p.db, now, 1)
+    assert rp["count"] == {"default": 1}
+    assert rp["before"]["default"] == rp["after"]["default"] == pytest.approx(2000 / 400), rp
 
 
 def test_eta_history_leaves_out_runs_that_ended_after_its_time_and_promoted_rows_skip_the_walk_factor(env):

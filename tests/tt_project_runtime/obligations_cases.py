@@ -1801,6 +1801,80 @@ def test_default_dues_come_from_the_estimator_not_the_fixed_hours(env):
     assert pr3["due"] == pytest.approx(now + 6 * 3600) and pr3["timed"] is False
 
 
+def test_default_dues_fall_back_to_the_walk_estimate_for_running_or_deferred_owners(env):
+    """An owner the history estimator may not model (a run in progress, a planned start) still gets a
+    due from the walk's own estimate, not the fixed default hours."""
+    import time
+    from ttp import obligations as ob, eta
+    p = make(env)
+    now = time.time()
+    for d in (600, 900):   # two done work runs: median run 750; first-start wait median 120
+        tid = p.db.add_task(f"past {d}", "s", kind="work", status="done")
+        c = now - 86400
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (c, tid))
+        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+               (tid, c + 120, c + 120 + d))
+    p.db.set_kv("eta_factors", {"hist_factors": {"work": 1.0}})
+    # A running owner: the walk's time left of the measured runs, not the default 6 h.
+    running = p.db.add_task("running", "s", kind="work", reply_chat="c1", status="running")
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, NULL, 'running')",
+           (running, now - 30))
+    mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,1)",
+                 (now, "out", "reply", "I'll post the result here."))
+    ob.record_promises(p, [(mid, "c1", "I'll post the result here.")], {running: "c1"}, now=now)
+    pr = next(o["promise"] for o in ob.open_promises(p.db) if o["promise"]["chat"] == "c1")
+    walk = eta.estimate(p.db, running, now)
+    assert pr["timed"] is False and pr["due"] == pytest.approx(walk["end"]), (pr["due"], walk)
+    assert 600 < pr["due"] - now < 900, pr["due"] - now        # the default 6 h it replaced
+    # An owner deferred to a planned start: the walk waits it out and adds its measured run.
+    p.db.x("DELETE FROM runs WHERE task=? AND ended IS NULL", (running,))
+    p.db.update_task(running, status="queued")
+    p.db.x("UPDATE tasks SET not_before=? WHERE id=?", (now + 3600, running))
+    mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,1)",
+                 (now + 1, "out", "reply", "I'll post the result here."))
+    ob.record_promises(p, [(mid, "c2", "I'll post the result here.")], {running: "c2"}, now=now + 1)
+    pr2 = next(o["promise"] for o in ob.open_promises(p.db) if o["promise"]["chat"] == "c2")
+    assert pr2["timed"] is False and pr2["due"] == pytest.approx(now + 3600 + 120 + 750), pr2["due"] - now
+
+
+def test_a_quoted_due_with_no_estimate_left_raises_no_quote_flag(env):
+    """A promise whose likely finish has already passed (an overdue landing) raises no quote flag, and
+    a time named in the user's order is never the coordinator's own quote."""
+    import time
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    for gap in (600, 900):   # two landed rows: median landing 750
+        p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated) "
+               "VALUES(?,?,?,?,?,?,?)", (1, "b", "h", "t", "pushed", now - 100000, now - 100000 + gap))
+    # An owner whose push row has overrun every measured landing: the walk says it is due now.
+    owner = p.db.add_task("the fix", "s", kind="code", reply_chat="c1", status="pushing")
+    p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated) "
+           "VALUES(?,?,?,?,?,?,?)", (owner, "b", "h", "t", "pushing", now - 2000, now - 2000))
+    o = {"id": "o1", "text": "t", "by": "coordinator", "created": now, "owners": {str(owner): {"at": now}},
+         "receipt": None, "dropped": None, "episode": 0, "raised": None, "covered": [],
+         "promise": {"chat": "c1", "message": 1, "due": now + 4 * 3600, "timed": True, "tasks": [owner],
+                     "obligations": [], "raised": None, "set_at": now}}
+    _promise_slack_seed(p, o)
+    ob.check(p, now + 60)
+    assert not any("quoted due" in t for t in _promise_slack_texts(p)), _promise_slack_texts(p)
+    # A due named in the user's order is the user's own time, never a quote to flag.
+    p.db.x("DELETE FROM events WHERE kind='promise_slack'")
+    o["promise"].update(order=1, start_by=now + 3600)
+    _promise_slack_seed(p, o)
+    ob.check(p, now + 120)
+    assert not _promise_slack_texts(p)
+
+
+def _promise_slack_seed(p, o):
+    from ttp import obligations as ob
+    st = p.db.kv(ob.KV) or {"next": 1}
+    st.setdefault("items", {})[o["id"]] = o
+    p.db.set_kv(ob.KV, st)
+
+
+
+
 def test_a_quoted_due_more_than_twice_the_estimated_finish_is_flagged(env):
     """A quoted due more than 2x the estimator's likely finish raises one promise_slack flag; one
     within 2x raises none, and neither does a default due (the estimator set it)."""

@@ -220,22 +220,31 @@ def hist_end(db, ref: str, now: float, h: dict | None = None, jh: list | None = 
 
 
 def hist_shown(db, ref: str, now: float, h: dict | None = None, jh: list | None = None,
-               cache: dict | None = None) -> dict | None:
+               cache: dict | None = None, factors: dict | None = None) -> dict | None:
     """hist_end with the kind's own correction (the kv's `hist_factors`, measured from delivered ETAs
-    as actual / history estimate: the medians run short of what a task takes in a queue): the finish to
-    quote, {"end", "raw_end", "factor", "kind", "conservative"}. A promise ref takes its latest
-    owner's. None where hist_end gives none, nothing is left or the kind has no measured factor."""
+    as actual / history estimate: the medians run short of what a task takes in a queue), or the
+    factors a caller passes (`factors`, the replay's as-known-then ones): the finish to quote,
+    {"end", "raw_end", "factor", "kind", "conservative"}. A promise ref takes its latest owner's.
+    None where hist_end gives none, nothing is left or the kind has no measured factor."""
     if ref.startswith("o"):
         from . import obligations
         o = obligations.get(db, ref)
-        got = [hist_shown(db, f"t{t}", now, h, jh, cache) for t in (obligations.live_owner_ids(db, o) if o else [])]
-        return max((g for g in got if g), key=lambda g: g["end"], default=None) if all(got) else None
+        return hist_shown_ids(db, obligations.live_owner_ids(db, o) if o else [], now, h, jh, cache, factors)
     t = db.task(int(ref[1:])) if ref[1:].isdigit() else None
-    f = ((db.kv(KEY) or {}).get("hist_factors") or {}).get(t["kind"]) if t else None
+    fs = factors if factors is not None else ((db.kv(KEY) or {}).get("hist_factors") or {})
+    f = fs.get(t["kind"]) if t else None
     he = hist_end(db, ref, now, h, jh, cache) if f else None
     if he is None or he <= now:
         return None
     return shown(db, {"end": he}, now, t["kind"], float(f))
+
+
+def hist_shown_ids(db, ids, now: float, h: dict | None = None, jh: list | None = None,
+                   cache: dict | None = None, factors: dict | None = None) -> dict | None:
+    """hist_shown of each task in `ids` (the live owners of an obligation), the latest one's: each
+    owner corrected by its own kind's factor. None when one owner has none."""
+    got = [hist_shown(db, f"t{t}", now, h, jh, cache, factors) for t in ids]
+    return max((g for g in got if g), key=lambda g: g["end"], default=None) if all(got) else None
 
 
 def rowable(e: dict, now: float) -> bool:
@@ -471,52 +480,63 @@ def calibration(db, now: float, c: dict | None = None, days: float = 7.0, from_f
 
 
 def replay(db, now: float, days: float = 7.0) -> dict:
-    """The median actual/promised per source, "before" (as recorded) and "after" (as the promoted
-    estimator would have quoted the same ETA). The history estimate of each is corrected by its kind's
-    factor as known when it was made: the median of actual / history over the same kind's ETAs
-    already delivered then (from MIN_SAMPLES of them; fewer: the recorded ETA stands). A computed
-    promise's history estimate is its recorded one (a task's own ETA stays on the walk); a default due
-    (a promise or order whose time nobody named) takes its owners' at the moment it was made; a quoted due is the coordinator's own time
-    and stays (the change only flags it): "quoted_flagged" counts those more than twice the
-    corrected estimate. "error_min": the median absolute error in minutes, [before, after]."""
+    """The median actual/promised per source, "before" (as recorded) and "after" (as the shipped
+    estimator would have quoted the same ETA). Each after-value applies the live rule: the corrected
+    history estimate (each owner task's own kind's factor as known then, the same hist_shown rule)
+    when the estimator may speak - no owner's run had begun by the ETA, the one thing the ledger can
+    still see - and the recorded walk or default otherwise; a task row ("computed") is corrected
+    by its own kind's factor. A quoted due is the coordinator's own time and stays (the change only
+    flags it): "quoted_flagged" counts those more than twice the corrected estimate. "error_min": the
+    median absolute error in minutes, [before, after]."""
     from . import obligations
+    from . import eta
     allp = pairs(read(db), now - (days + 7) * 86400)   # a week more before the window: the factors' history
     ps = [p for p in allp if p["ts"] >= now - days * 86400]
     untimed = {o["id"] for o in obligations.items(db) if (o.get("promise") or {}).get("timed") is False}
     seen = sorted((p["ts"] + p["actual"], p["kind"], p["actual"] / max(p["hraw"], 60.0))
-                  for p in allp if p["hraw"] and not p["quoted"])
+                  for p in allp if p["hraw"] and not p["quoted"] and p["ref"].startswith("t"))
 
     def factor_at(kind: str, at: float) -> float | None:
         v = [r for t, k, r in seen if k == kind and t <= at]
         return min(CLAMP[1], max(CLAMP[0], statistics.median(v))) if len(v) >= MIN_SAMPLES else None
 
-    def estimated(p: dict) -> float | None:
-        """Seconds the corrected history estimate gives a promise at its first ETA, None without one."""
+    def ids_of(p: dict) -> list[int]:
         o = obligations.get(db, p["ref"])
-        ends = []
-        for tid in (obligations.live_owner_ids(db, o) if o else []):
+        return obligations.live_owner_ids(db, o) if o else []
+
+    def corrected(p: dict, h) -> float | None:
+        """Seconds the corrected history estimate gives the row's owners at its first ETA: each owner
+        task's own kind's factor as known then (hist_shown_ids, the live rule), None without one."""
+        ids = ids_of(p)
+        factors = {}
+        for tid in ids:
             t = db.task(tid)
-            try:
-                he = hist_end(db, f"t{tid}", p["ts"])
-            except Exception:
-                he = None
-            f = factor_at(t["kind"], p["ts"]) if t and he else None
-            if f:
-                ends.append(f * (he - p["ts"]))
-        return max(ends) if ends else None
+            if t and (f := factor_at(t["kind"], p["ts"])):
+                factors[t["kind"]] = f
+        hs = hist_shown_ids(db, ids, p["ts"], h, factors=factors)
+        return None if hs is None else hs["end"] - p["ts"]
 
     before, after, flagged, err = {}, {}, 0, {}
     for p in ps:
         k = ("default" if p["ref"] in untimed else "quoted") if p["quoted"] else \
             "promise" if p["ref"][0] == "o" else "computed"
         promised = p["promised"]
-        if k == "promise" and p["hraw"] and (f := factor_at(p["kind"], p["ts"])):
-            promised = f * p["hraw"]
-        elif k in ("default", "quoted") and (est := estimated(p)):
-            if k == "default":
+        if k in ("default", "promise", "quoted"):
+            h = eta.history(db, p["ts"])   # built once per row: hist_end would rebuild it per owner
+        if k in ("default", "promise"):
+            # the live rule: the history estimator when it may speak (an owner's run begun by the
+            # ETA is the one thing the ledger can still see), the recorded walk or default otherwise
+            if (est := corrected(p, h)) is not None and not obligations.run_begun(db, ids_of(p), p["ts"]):
                 promised = est
-            elif p["promised"] > obligations.QUOTE_X * est:
-                flagged += 1
+        elif k == "quoted" and (est := corrected(p, h)) and p["promised"] > obligations.QUOTE_X * est:
+            flagged += 1
+        elif k == "computed" and (f := factor_at(p["kind"], p["ts"])):
+            try:
+                he = hist_end(db, p["ref"], p["ts"], eta.history(db, p["ts"]))
+            except Exception:
+                he = None
+            if he:
+                promised = max(shown_at(he, None, p["ts"], f) - p["ts"], 60.0)
         before.setdefault(k, []).append(p["actual"] / p["promised"])
         after.setdefault(k, []).append(p["actual"] / max(promised, 60.0))
         err.setdefault(k, [[], []])[0].append(abs(p["actual"] - p["promised"]))

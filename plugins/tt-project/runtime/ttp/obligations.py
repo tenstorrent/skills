@@ -1575,19 +1575,14 @@ def promise_due(text: str, now: float, tz) -> float | None:
 
 
 def estimated_due(db, owners, now: float) -> float | None:
-    """The history estimator's finish for a promise or order owned by `owners` (the latest owner's
-    corrected end, etaledger.hist_shown), None with no owner, no measured history, or an owner the
-    history does not model (eta.plain: a gate, hold or planned start; a run already begun): the caller
-    falls back to the configured default (promise_default_h)."""
-    from . import eta, etaledger
-    ends = []
-    for t in owners or []:
-        if not eta.plain(eta.estimate(db, t, now)) or db.one(
-                "SELECT 1 FROM runs WHERE task=? AND role!='coordinator'", (t,)):
-            return None
-        if g := etaledger.hist_shown(db, f"t{t}", now):
-            ends.append(g["end"])
-    return max(ends) if ends else None
+    """The finish a promise or order owned by `owners` is due at: the history estimator's when it may
+    speak, the corrected walk's end when it may not (eta.owners_estimate, the one rule), None with no
+    owner or no estimate: the caller falls back to the configured default (promise_default_h)."""
+    from . import eta
+    if not owners:
+        return None
+    e = eta.owners_estimate(db, [int(t) for t in owners], now)
+    return max(float(e["end"]), now) if e and e.get("end") else None   # a due is never in the past
 
 
 def default_h(cfg: dict) -> float:
@@ -1911,8 +1906,10 @@ def _likely_end(db, o: dict, now: float) -> float | None:
 def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     """(fingerprint, text) when open promise or order `o` sits far beyond its work before any owner
     starts: due over SLACK_S after it was made for work under SHORT_WORK_S, its due moved SLACK_MOVES
-    times (not at the user's word), or a quoted due more than QUOTE_X the estimator's likely finish;
-    None once an owner started, the due passed or `justify` recorded the rule that holds it."""
+    times (not at the user's word), or a due the coordinator itself quoted more than QUOTE_X the
+    estimator's likely finish (an order's due is the user's own time and is never flagged; a likely
+    finish already passed raises nothing); None once an owner started, the due passed or `justify`
+    recorded the rule that holds it."""
     from . import eta, timefmt
     pr = o["promise"]
     got = eta.due_made(o, "promise", pr, now)
@@ -1928,7 +1925,8 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     elif due - made > SLACK_S and (work := eta.work_s(p.db, ids, now)) is not None and work < SHORT_WORK_S:
         why = (f"it is due {int((due - made) // 60)} min after it was made for about {max(1, round(work / 60))} "
                f"min of work, and {owners} has not started")
-    elif pr.get("timed") and (e := _likely_end(p.db, o, now)) is not None and due - now > QUOTE_X * (e - now):
+    elif pr.get("timed") and pr.get("order") is None and (e := _likely_end(p.db, o, now)) is not None \
+            and e > now and due - now > QUOTE_X * (e - now):
         why = (f"its quoted due is {int((due - now) // 60)} min out while the measured finish is about "
                f"{max(1, round((e - now) / 60))} min away")
     else:
@@ -2597,6 +2595,17 @@ def first_run(db, tids, at: float) -> float | None:
     r = db.one(f"SELECT MIN(MAX(started, ?)) AS s FROM runs WHERE task IN ({q}) AND role!='coordinator' "
                f"AND started IS NOT NULL AND (ended IS NULL OR ended>=?)", (at, *tids, at))
     return float(r["s"]) if r and r["s"] is not None else None
+
+
+def run_begun(db, tids, at: float) -> bool:
+    """Whether any task in `tids` had a run begun by `at`: the history estimator models work that has
+    not begun, so an owner whose run started is read by the walk (the promotion rule's own check,
+    read at a past time)."""
+    if not tids:
+        return False
+    q = ",".join("?" * len(tids))
+    return bool(db.one(f"SELECT 1 FROM runs WHERE task IN ({q}) AND role!='coordinator' "
+                       f"AND (started IS NULL OR started<?)", (*tids, at)))
 
 
 def _held_by_design(db, tids, at: float) -> bool:
