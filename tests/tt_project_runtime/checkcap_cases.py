@@ -8434,6 +8434,7 @@ def test_a_parked_owed_run_takes_its_projects_next_freed_slot_before_older_aged_
     monkeypatch.setattr(testslots, "load_guard", lambda: "")
     used = [8]
     monkeypatch.setattr(testslots, "_held", lambda paths: min(used[0], len(paths)))
+    monkeypatch.setattr(checkcap, "limit", lambda: 4)   # the host's own check cap never sizes the budget
     now = time.time()
     d, P = checkcap.slot_dir(), checkcap.PARKED
     p2s = [locks.enqueue(d, P, f"pa task #{i} (run {i})", since=now - 9000 + i, group="pa", priority=2)
