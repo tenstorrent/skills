@@ -749,7 +749,7 @@ def with_p90(est: _Est, e: dict, tid: int) -> dict:
     return {**e, "p90_end": hi, "p90_deferred": p90.get("deferred")}
 
 
-def plain(e: dict) -> bool:
+def plain_shape(e: dict) -> bool:
     """Whether a walk estimate is the plain queue/run/review/landing shape the history estimator
     models on its own: no gate, hold, planned start, overrun or job legs."""
     if e.get("why") or not e.get("end") or e.get("deferred") or e.get("overrun") or e.get("held") \
@@ -843,12 +843,12 @@ def owners_estimate(db, ids, now: float | None = None, est: _Est | None = None,
             return e
         e = corrected(db, with_p90(est, e, tid), est.now)
         cons.append(e.get("conservative") or e["end"])
-        plain_all = plain_all and plain(e)
+        plain_all = plain_all and plain_shape(e)
         if worst is None or e["end"] > worst["end"]:
             worst = e
     worst = {**worst, "conservative": max(cons)} if "conservative" in worst else worst
-    if not plain_all or db.one("SELECT 1 FROM runs WHERE task IN (%s) AND role!='coordinator'"
-                               % ",".join("?" * len(ids)), ids):
+    from .obligations import run_begun
+    if not plain_all or run_begun(db, ids, est.now):
         return worst
     return promoted(db, worst, ids, est.now, getattr(est, "h", None))
 

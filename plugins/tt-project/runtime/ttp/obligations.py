@@ -1585,6 +1585,12 @@ def estimated_due(db, owners, now: float) -> float | None:
     return max(float(e["end"]), now) if e and e.get("end") else None   # a due is never in the past
 
 
+def default_due(db, owners, now: float, hours: float) -> float:
+    """The due a promise or order naming no time gets: the estimator's finish when it can speak
+    (estimated_due), the configured `hours` otherwise."""
+    return estimated_due(db, owners, now) or now + hours * 3600
+
+
 def default_h(cfg: dict) -> float:
     try:
         v = float(((cfg or {}).get("coordinator") or {}).get("promise_default_h", PROMISE_DEFAULT_H))
@@ -1743,10 +1749,9 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
             notes += replan.flag_reply(p, st, chat, mid, due, owners, full.get(mid, ""), plans, now)
             oid = f"o{st['next']}"
             st["next"] += 1
-            untimed_due = None if due else estimated_due(p.db, owners, now) or now + hours * 3600
             st["items"][oid] = {"id": oid, "text": text, "by": "coordinator", "created": now, "owners": {},
                                 "receipt": None, "dropped": None, "episode": 0, "raised": None, "covered": [],
-                                "promise": {"chat": chat, "message": mid, "due": due if due else untimed_due,
+                                "promise": {"chat": chat, "message": mid, "due": due if due else default_due(p.db, owners, now, hours),
                                             "timed": due is not None, "tasks": owners, "obligations": links,
                                             "raised": None, **({"by_task": int(by_task)} if by_task else {})}}
             if named is not None:
@@ -1890,6 +1895,7 @@ SLACK_S = 900        # a promise due this long after it was made ...
 SHORT_WORK_S = 600   # ... for work expected to run less than this alarms (PROMISE_SLACK_KIND)
 SLACK_MOVES = 2      # as does a due moved this often before its work starts
 QUOTE_X = 2.0         # a quoted due this many times the estimator's likely finish is flagged
+MINUTE_S = 60          # seconds a minute has, for the slack text's minutes
 
 
 def _likely_end(db, o: dict, now: float) -> float | None:
@@ -1927,8 +1933,8 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
                f"min of work, and {owners} has not started")
     elif pr.get("timed") and pr.get("order") is None and (e := _likely_end(p.db, o, now)) is not None \
             and e > now and due - now > QUOTE_X * (e - now):
-        why = (f"its quoted due is {int((due - now) // 60)} min out while the measured finish is about "
-               f"{max(1, round((e - now) / 60))} min away")
+        why = (f"its quoted due is {int((due - now) // MINUTE_S)} min out while the measured finish is about "
+               f"{max(1, round((e - now) / MINUTE_S))} min away")
     else:
         return None
     text = (f"Promise {o['id']} (due {timefmt.long(due, p)}) sits far beyond its work: {why}. Start it now "
@@ -2515,8 +2521,7 @@ def add_order(p, text: str, message: int, owners=(), due=None, start_by=None, ac
                 "id": oid, "text": text, "by": "coordinator", "created": now, "owners": {}, "receipt": None,
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": _chat(chat or row["chat"]), "message": int(message),
-                            "due": due_at if due_at is not None else
-                            (estimated_due(p.db, ids, now) or now + _hours(p) * 3600),
+                            "due": due_at if due_at is not None else default_due(p.db, ids, now, _hours(p)),
                             "timed": due_at is not None, "tasks": ids, "obligations": [], "raised": None,
                             "set_at": now, "order": int(message), "class": action_class, "start_by": start_at,
                             "started": None, "late": None, "reason": oldorders.one_line(reason),

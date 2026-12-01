@@ -42,7 +42,11 @@ KEY = "eta_factors"
 CLAMP = (0.7, 6.0)   # the high end is above the usual measured miss, so the factor tracks it instead of sitting at the cap
 MIN_SAMPLES = 10
 CONSERVATIVE_X = 2.0
-WEEK_S = 7 * 86400
+DAY_S = 86400
+WEEK_S = 7 * DAY_S
+MIN_PAIR_S = 60.0   # a promised time is never read as under a minute (the pairs' floor)
+WINDOW_D = 7.0     # the trailing days a replay reads
+ROUND_DIGITS = 3   # the digits the medians are rounded to
 MOVE_S = 900
 REPEAT_S = 3600
 REFRESH_S = 600
@@ -432,7 +436,7 @@ def pairs(rows: list[dict], since: float) -> list[dict]:
         p = r["shown"] - r["ts"]
         if p < 60:
             continue
-        out.append({"ref": ref, "kind": r.get("kind") or "", "ts": r["ts"], "promised": p, "raw": max(r["likely"] - r["ts"], 60.0),
+        out.append({"ref": ref, "kind": r.get("kind") or "", "ts": r["ts"], "promised": p, "raw": max(r["likely"] - r["ts"], MIN_PAIR_S),
                     "conservative": (r.get("conservative") or r["shown"]) - r["ts"],
                     "due": (r["due"] - r["ts"]) if r.get("due") else None, "actual": max(done[ref] - r["ts"], 0.0),
                     "hist": max(r["hist"] - r["ts"], 0.0) if r.get("hist") else None,
@@ -479,7 +483,7 @@ def calibration(db, now: float, c: dict | None = None, days: float = 7.0, from_f
             "by_kind": {k: {"count": len(v), "median_ratio": statistics.median(v)} for k, v in sorted(kinds.items())}}
 
 
-def replay(db, now: float, days: float = 7.0) -> dict:
+def replay_estimates(db, now: float, days: float = WINDOW_D) -> dict:
     """The median actual/promised per source, "before" (as recorded) and "after" (as the shipped
     estimator would have quoted the same ETA). Each after-value applies the live rule: the corrected
     history estimate (each owner task's own kind's factor as known then, the same hist_shown rule)
@@ -490,10 +494,10 @@ def replay(db, now: float, days: float = 7.0) -> dict:
     median absolute error in minutes, [before, after]."""
     from . import obligations
     from . import eta
-    allp = pairs(read(db), now - (days + 7) * 86400)   # a week more before the window: the factors' history
-    ps = [p for p in allp if p["ts"] >= now - days * 86400]
+    allp = pairs(read(db), now - days * DAY_S - WEEK_S)   # a week more before the window: the factors' history
+    ps = [p for p in allp if p["ts"] >= now - days * DAY_S]
     untimed = {o["id"] for o in obligations.items(db) if (o.get("promise") or {}).get("timed") is False}
-    seen = sorted((p["ts"] + p["actual"], p["kind"], p["actual"] / max(p["hraw"], 60.0))
+    seen = sorted((p["ts"] + p["actual"], p["kind"], p["actual"] / max(p["hraw"], MIN_PAIR_S))
                   for p in allp if p["hraw"] and not p["quoted"] and p["ref"].startswith("t"))
 
     def factor_at(kind: str, at: float) -> float | None:
@@ -536,9 +540,9 @@ def replay(db, now: float, days: float = 7.0) -> dict:
             except Exception:
                 he = None
             if he:
-                promised = max(shown_at(he, None, p["ts"], f) - p["ts"], 60.0)
+                promised = max(shown_at(he, None, p["ts"], f) - p["ts"], MIN_PAIR_S)
         before.setdefault(k, []).append(p["actual"] / p["promised"])
-        after.setdefault(k, []).append(p["actual"] / max(promised, 60.0))
+        after.setdefault(k, []).append(p["actual"] / max(promised, MIN_PAIR_S))
         err.setdefault(k, [[], []])[0].append(abs(p["actual"] - p["promised"]))
         err[k][1].append(abs(p["actual"] - promised))
 
@@ -651,8 +655,8 @@ def factors(db, where, now: float) -> dict:
     hby: dict[str, list[float]] = {}   # the history estimator's own miss: actual / its raw finish
     for p in ps:
         if p["hraw"]:
-            hby.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], 60.0))
-    hist = {k: round(min(hi, max(lo, statistics.median(v))), 3) for k, v in hby.items() if len(v) >= need}
+            hby.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], MIN_PAIR_S))
+    hist = {k: round(min(hi, max(lo, statistics.median(v))), ROUND_DIGITS) for k, v in hby.items() if len(v) >= need}
     return {"on": c.get("correction") is not False, "factors": out, "hist_factors": hist, "conservative_x": cons,
             "at": now, "samples": len(ps), "basis": [lo, hi, need]}
 

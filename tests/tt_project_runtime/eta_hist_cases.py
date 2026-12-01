@@ -457,7 +457,7 @@ def test_eta_replay_corrects_each_promise_by_its_owner_task_kinds_not_the_promis
     rows += [{"ts": ts, "ref": oid, "kind": "promise", "src": "state", "likely": ts + 400, "shown": ts + 400},
              {"ts": ts + 2000, "ref": oid, "delivered": ts + 2000}]
     etaledger._append(p.db, rows)
-    rp = etaledger.replay(p.db, now, 1)
+    rp = etaledger.replay_estimates(p.db, now, 1)
     assert rp["count"] == {"promise": 1} and rp["before"] == {"promise": 5.0}, rp
     assert rp["after"] == {"promise": pytest.approx(2000 / 1400, abs=0.01)}, rp
     cli.main(["eta", p.name, "--replay", "--days", "1"])
@@ -494,7 +494,7 @@ def test_eta_replay_applies_the_live_default_rule_and_measures_computed_rows(env
     rows += [{"ts": ts, "ref": f"t{tid}", "kind": "work", "src": "state", "likely": ts + 900, "shown": ts + 900},
              {"ts": ts + 2000, "ref": f"t{tid}", "delivered": ts + 2000}]
     etaledger._append(p.db, rows)
-    rp = etaledger.replay(p.db, now, 1)
+    rp = etaledger.replay_estimates(p.db, now, 1)
     assert rp["before"]["default"] == pytest.approx(2000 / 400) and rp["after"]["default"] == pytest.approx(2000 / 1400, abs=2e-3)
     assert rp["before"]["computed"] == pytest.approx(2000 / 900, abs=2e-3) and \
         rp["after"]["computed"] == pytest.approx(2000 / 1400, abs=2e-3)
@@ -529,7 +529,7 @@ def test_eta_replay_keeps_a_default_due_whose_owner_was_running_at_it(env):
               "shown": ts + 400, "conservative": ts + 400, "due": ts + 400},
              {"ts": ts + 2000, "ref": "o1", "delivered": ts + 2000}]
     etaledger._append(p.db, rows)
-    rp = etaledger.replay(p.db, now, 1)
+    rp = etaledger.replay_estimates(p.db, now, 1)
     assert rp["count"] == {"default": 1}
     assert rp["before"]["default"] == rp["after"]["default"] == pytest.approx(2000 / 400), rp
 
