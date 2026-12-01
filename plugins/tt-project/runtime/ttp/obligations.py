@@ -1909,12 +1909,19 @@ def _likely_end(db, o: dict, now: float) -> float | None:
         return None
 
 
+def _user_set(pr: dict) -> bool:
+    """Whether the promise's current due was set by the user's own ask (its last move names their
+    message): their time is never flagged as a quote gone far."""
+    ms = pr.get("moves") or []
+    return bool(ms) and ms[-1].get("user") is not None
+
+
 def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     """(fingerprint, text) when open promise or order `o` sits far beyond its work before any owner
     starts: due over SLACK_S after it was made for work under SHORT_WORK_S, its due moved SLACK_MOVES
     times (not at the user's word), or a due the coordinator itself quoted more than QUOTE_X the
-    estimator's likely finish (an order's due is the user's own time and is never flagged; a likely
-    finish already passed raises nothing); None once an owner started, the due passed or `justify`
+    estimator's likely finish (an order's due or one the user moved is the user's own time and is never
+    flagged; a likely finish already passed raises nothing); None once an owner started, the due passed or `justify`
     recorded the rule that holds it."""
     from . import eta, timefmt
     pr = o["promise"]
@@ -1931,8 +1938,8 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     elif due - made > SLACK_S and (work := eta.work_s(p.db, ids, now)) is not None and work < SHORT_WORK_S:
         why = (f"it is due {int((due - made) // 60)} min after it was made for about {max(1, round(work / 60))} "
                f"min of work, and {owners} has not started")
-    elif pr.get("timed") and pr.get("order") is None and (e := _likely_end(p.db, o, now)) is not None \
-            and e > now and due - now > QUOTE_X * (e - now):
+    elif pr.get("timed") and pr.get("order") is None and not _user_set(pr) \
+            and (e := _likely_end(p.db, o, now)) is not None and e > now and due - now > QUOTE_X * (e - now):
         why = (f"its quoted due is {int((due - now) // MINUTE_S)} min out while the measured finish is about "
                f"{max(1, round((e - now) / MINUTE_S))} min away")
     else:
