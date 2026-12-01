@@ -985,10 +985,9 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         if rc != 0:
             raise ValueError(f"not recorded: {words} in {repo}")
         tip = _tip(repo, onto, False)[0]
-        # A branch that landed as rebased (the push branch, not a --ref: its tip is `onto` only
-        # then) points its ref at the landed commit, so its head is an ancestor of the push tip.
-        landed_as_rebased = not ref and bool(tip) and bool(head) and \
-            _git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0
+        # A branch that landed as rebased points its ref at the landed commit, so its head is on
+        # the push branch (only there: with --ref, onto is the named ref, not the push branch).
+        landed_as_rebased = not ref and on_push(p, repo, [head], tip) if head else False
     else:
         holders = [h for h in _git(repo, "for-each-ref", "--contains", full, "--format=%(refname:short)",
                                    "refs/heads", "refs/remotes").stdout.split() if h != branch]
@@ -1002,12 +1001,9 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
     # the holders above may be only the branch's own tracking ref, which proves no landing.
     own_head = bool(ref) and full == head
     in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
-    # In a branch that landed as rebased, a sha of the branch's own range (its head, or a commit back
-    # to where the branch was created: _start) is the work landing, not a commit that predates it.
-    as_rebased = landed_as_rebased and in_branch and (
-        full == head or (start := _start(repo, branch)) and not
-        _git(repo, "merge-base", "--is-ancestor", full, start).returncode == 0
-        and _git(repo, "merge-base", "--is-ancestor", start, full).returncode == 0)
+    # In a branch that landed as rebased, a sha of the branch is the work landing, not a commit
+    # that predates it: the queue landed the very tip a review's rebase left the branch at.
+    as_rebased = landed_as_rebased and in_branch
     if in_branch and not as_rebased:
         raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
     base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""

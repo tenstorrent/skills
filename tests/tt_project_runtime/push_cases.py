@@ -641,21 +641,32 @@ def _rebased_setup(env, monkeypatch):
     return p, repo, tid, hand, branch, rebased
 
 
+def test_superseded_refuses_an_old_commit_of_a_branch_that_did_not_land(env, monkeypatch):
+    """A branch whose head is on no push branch still refuses a commit of the branch that predates
+    its work: `predates the work`."""
+    from ttp import landed
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    branch = "ttp/t7-old"
+    _git_out(repo, "checkout", "-q", "-b", branch, "origin/proj")
+    _commit(repo, "fix.txt", "the work\n")
+    _git_out(repo, "checkout", "-q", "master")
+    tid = p.db.add_task("the fix", "s", kind="code", origin="user")
+    p.db.update_task(tid, status="done", branch=branch)
+    with pytest.raises(ValueError, match="predates the work"):
+        landed.record_superseded(p, tid, _git_out(repo, "rev-parse", "origin/proj"))
+    assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
+
+
 def test_superseded_records_a_rebased_and_landed_branch_against_the_handed_off_head(env, monkeypatch):
     """A review rebased the task's branch onto the push-branch tip and the push queue landed that
     rebased tip, so the branch ref points at the landed commit itself: `ttp task superseded` accepts
-    a sha that is in the task's branch and records it against the head the task handed off, while a
-    commit older than the branch's base is still refused as predating the work."""
+    a sha that is in the task's branch and records it against the head the task handed off. """
     from ttp import landed
     p, repo, tid, hand, branch, rebased = _rebased_setup(env, monkeypatch)
     out = landed.record_superseded(p, tid, rebased[:12])
     assert "recorded as superseded" in out, out
     assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
-    p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
-    old = _git_out(repo, "rev-list", "--max-parents=0", "HEAD")
-    with pytest.raises(ValueError, match="predates the work"):
-        landed.record_superseded(p, tid, old)
-    assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
+
 
 
 def test_a_task_whose_change_landed_under_another_commit_gets_no_review_or_fix(env, monkeypatch):
