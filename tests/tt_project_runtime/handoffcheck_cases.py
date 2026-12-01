@@ -1067,9 +1067,17 @@ def test_a_clean_diff_passes_at_once_and_the_off_switch_turns_the_gate_off(env):
     commit("src/gate.py", _SLOPPY)
     git("checkout", "-q", "-")
     p.set_config("worker.handoff_slop_check", False)
-    assert handoffcheck.verdict(p, {}, _slop_task(p, "claude", "opus", "ttp/sloppy", fork),
+    assert handoffcheck.verdict(p, p.config(), _slop_task(p, "claude", "opus", "ttp/sloppy", fork),
                                 {"status": "done"}, None) == {}
     p.set_config("worker.handoff_slop_check", True)
+    got = handoffcheck.verdict(p, p.config(), _slop_task(p, "claude", "opus", "ttp/sloppy", fork),
+                               {"status": "done"}, None)
+    assert "de-slop scan" in got["failed"]["output"], got
+    # the gate reads the config it is given, as every other hand-off check does, never the project's own
+    off = {"worker": {"handoff_slop_check": False}}
+    assert handoffcheck.verdict(p, off, _slop_task(p, "claude", "opus", "ttp/sloppy", fork),
+                                {"status": "done"}, None) == {}
+    p.set_config("worker.handoff_slop_check", False)
     got = handoffcheck.verdict(p, {}, _slop_task(p, "claude", "opus", "ttp/sloppy", fork), {"status": "done"}, None)
     assert "de-slop scan" in got["failed"]["output"], got
 
@@ -1124,6 +1132,48 @@ def test_the_slop_scan_gets_only_the_time_left_before_the_checks_deadline(env, m
     assert budgets[-1] == handoffcheck.SLOP_BUDGET_S, budgets
     got = handoffcheck.run(p, {}, task, {"status": "done"}, None, time.monotonic() - 1)
     assert len(budgets) == 2 and "time budget" in got["notes"][0], (budgets, got)
+
+
+def test_inside_a_tick_step_the_slop_scan_gets_a_share_of_the_steps_time_left(env, monkeypatch):
+    """The daemon's prefetch runs the checks inside its tick step: the slop scan there gets at most
+    SLOP_STEP_SHARE of the time left before the step is stopped, never its full SLOP_BUDGET_S, so one
+    hand-off's scan never runs the step into its hard stop."""
+    from ttp import handoffcheck, slop, stepclock
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop8")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop8", fork)
+    budgets = []
+    monkeypatch.setattr(slop, "delta", lambda *a, **k: budgets.append(a[5]) or {
+        "base": a[1], "head": a[2], "subsystems": {}, "new_duplicates": [], "new_noisy": []})
+    stepclock.begin("reap_runs", 20, 4)
+    try:
+        handoffcheck.prefetch(p, {}, task, {"status": "done"}, None)
+    finally:
+        stepclock.end()
+    assert len(budgets) == 1 and 0 < budgets[0] <= 24 * handoffcheck.SLOP_STEP_SHARE, budgets
+    handoffcheck.prefetch(p, {}, task, {"status": "done"}, None)   # off a step: its own time box
+    assert budgets[-1] == handoffcheck.SLOP_BUDGET_S, budgets
+
+
+def test_a_glm_runs_findings_name_a_flagged_comment_once_whatever_the_gates_wording(env, monkeypatch):
+    """The comment-hygiene part of a GLM run's check drops the comments the slop gate's line lists by
+    their place in the diff, not by the gate's wording: a reworded findings line still lists each once."""
+    from ttp import handoffcheck, route, slop
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop9")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    real = slop.delta_lines
+    monkeypatch.setattr(slop, "delta_lines", lambda d, show=20: [
+        l.replace("comment line ", "comment at ") for l in real(d, show)])
+    got = handoffcheck.verdict(p, {}, _slop_task(p, route.TO, "example-org/glm-x", "ttp/slop9", fork),
+                               {"status": "done"}, None)
+    out = got["failed"]["output"]
+    assert "comment at " in out and out.count(_SLOPPY.rsplit("# ", 1)[1].strip()) == 1, out
 
 
 def test_a_glm_runs_findings_list_a_flagged_comment_once(env):

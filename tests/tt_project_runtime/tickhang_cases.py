@@ -525,6 +525,50 @@ def test_a_step_stopped_at_its_budget_naming_no_item_names_the_code_line_it_was_
     assert d._step_stuck["slow_plan"][0].startswith("code at deslop.py:")
 
 
+def test_a_step_stopped_at_its_budget_names_the_callers_of_the_line_it_was_on(env, monkeypatch):
+    """The innermost line alone did not say which caller kept reaching it: the stop names the runtime's
+    frames innermost first, up to STOP_FRAMES, out to the step itself."""
+    p = make(env)
+    from ttp import daemon as dmod, deslop, slop
+    d = dmod.Daemon(p.base)
+    monkeypatch.setattr(dmod, "STEP_BUDGET_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_HARD_SLACK_S", 0.05)
+    monkeypatch.setattr(slop, "scan_files", lambda *a, **k: time.sleep(30))
+    d._run_step(lambda: deslop.plan(p, {"deslop": {"enabled": True}}), "slow_plan")
+    [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
+    held = d._step_stuck["slow_plan"][0]
+    assert held.startswith("code at deslop.py:") and " < daemon.py:" in held and "in _run_step" in held, held
+    assert held.index("in plan") < held.index("in _run_step") and held in ev["text"], ev["text"]
+
+
+def test_a_step_stopped_inside_a_db_query_names_its_sql_and_never_its_arguments(env, monkeypatch):
+    """A stop inside DB.q/one/x named only db.py: it names the query's SQL text, cut to STOP_SQL_CHARS,
+    and never the values bound to it."""
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    monkeypatch.setattr(dmod, "STEP_BUDGET_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_HARD_SLACK_S", 0.05)
+
+    class Slow:
+        def execute(self, sql, args):
+            time.sleep(30)
+
+    def step():
+        real, p.db.conn = p.db.conn, Slow()
+        try:
+            p.db.q("SELECT id FROM tasks\n   WHERE title=? AND spec LIKE ?" + " " * 400 + "-- tail", ("arg-value-1", "arg-2"))
+        finally:
+            p.db.conn = real
+    d._run_step(step, "slow_query")
+    [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
+    held = d._step_stuck["slow_query"][0]
+    assert held.startswith("code at db.py:") and "in q <" in held, held
+    assert "SQL: SELECT id FROM tasks WHERE title=? AND spec LIKE ?" in ev["text"], ev["text"]
+    assert "arg-value-1" not in ev["text"] and "arg-2" not in held
+    assert len(held.split("SQL: ", 1)[1]) <= dmod.STOP_SQL_CHARS
+
+
 def test_a_step_stop_python_swallowed_in_a_weakref_callback_fires_again_outside_it():
     """The case behind it: under load the stop landed in a garbage-collector weakref callback, which
     swallows exceptions, and the step ran on for 30 s past its budget."""

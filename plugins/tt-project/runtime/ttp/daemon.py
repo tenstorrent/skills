@@ -418,6 +418,8 @@ STEP_BUDGET_S = 30
 # the step the review starts at the tier it was given, so slow diff reads never hold back ready work.
 REVIEW_DIFF_LEFT = 0.5
 STEP_HARD_SLACK_S = 5
+STOP_FRAMES = 6         # code frames a stop names, innermost first (_stopped_at)
+STOP_SQL_CHARS = 200    # SQL text a stop inside a DB query names
 # Git a step runs is capped by time, not per call site (gitmemo.bounded): each read under
 # gitmemo.TICK_GIT_S, and all git inside a finish transaction within gitmemo.TX_GIT_S. The library reads
 # that had 120-300 s timeouts take the cap through gitmemo.run(), git's one choke point: worktree._git, inspect, _ignored,
@@ -2346,7 +2348,7 @@ class Daemon:
         text = f"Daemon tick step {name} took {took:.0f} s (budget {self._step_budget():g} s): {held}."
         log(self.p, text)
         self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
-                    (now, "daemon", "tick_step_slow", "low", text[:500], "handled", task))
+                    (now, "daemon", "tick_step_slow", "low", text[:900], "handled", task))
 
     def _step_incident(self, name: str, now: float) -> None:
         """Count an overrun of step `name`; at STEP_INCIDENT_N within STEP_INCIDENT_WINDOW_S, one queued
@@ -23828,14 +23830,20 @@ def _watcher_timeout(payload: dict) -> int:
 
 
 def _stopped_at(tb) -> str:
-    """The innermost frame of this package (stepclock aside) in traceback `tb`, as 'code at file:line in fn'."""
-    here, at = os.path.dirname(os.path.abspath(__file__)), ""
+    """The STOP_FRAMES innermost frames of this package (stepclock aside) in traceback `tb`, innermost
+    first, as 'code at file:line in fn < file:line in fn ...', and when the stop is inside a DB query
+    its first STOP_SQL_CHARS of SQL text (never its arguments)."""
+    here, frames, sql = os.path.dirname(os.path.abspath(__file__)), [], ""
     while tb is not None:
-        f = tb.tb_frame.f_code.co_filename
-        if os.path.dirname(os.path.abspath(f)) == here and os.path.basename(f) != "stepclock.py":
-            at = f"code at {os.path.basename(f)}:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}"
+        code = tb.tb_frame.f_code
+        if os.path.dirname(os.path.abspath(code.co_filename)) == here and os.path.basename(code.co_filename) != "stepclock.py":
+            frames.append(f"{os.path.basename(code.co_filename)}:{tb.tb_lineno} in {code.co_name}")
+            if os.path.basename(code.co_filename) == "db.py" and isinstance(tb.tb_frame.f_locals.get("sql"), str):
+                sql = " ".join(tb.tb_frame.f_locals["sql"].split())[:STOP_SQL_CHARS]
         tb = tb.tb_next
-    return at
+    if not frames:
+        return ""
+    return "code at " + " < ".join(frames[::-1][:STOP_FRAMES]) + (f"; SQL: {sql}" if sql else "")
 
 
 def _schedule_label(s: dict, payload: dict) -> str:
