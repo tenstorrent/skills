@@ -1038,7 +1038,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
     handed = integrate.member_head(repo, tid)
     words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
-        head = handed or head
+        head = handed
     _record_superseded(p.db, tid, head, full)
     return f"task #{tid}: branch {branch} at {head[:10]} recorded as superseded by {full[:10]} ({words})"
 
