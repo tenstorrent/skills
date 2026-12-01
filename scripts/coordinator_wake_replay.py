@@ -97,6 +97,8 @@ def job_status(runs_dir: str, task: str, ts: float) -> str:
                     and os.path.exists(j["log"]) \
                     and (best is None or os.path.getmtime(j["log"]) > os.path.getmtime(best)):
                 best = j["log"]
+    if best is None:   # the skip's job record is gone: no judgment either way
+        return "unknown"
     try:
         return "miss" if ts - os.path.getmtime(best) >= STALL_S else "hold"
     except OSError:
