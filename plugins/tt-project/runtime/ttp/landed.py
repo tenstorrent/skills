@@ -935,6 +935,53 @@ def _close_review(p, task: dict, sha: str, landed: bool = True) -> str:
     return "; it was in review and is now done"
 
 
+def _record_gates(p, repo: Path, tid: int, branch: str, ref: str, head: str, full: str) -> tuple[str, bool]:
+    """The acceptance rules a candidate landing `full` of `branch` passes or is refused by: the
+    landing check's words, and whether the sha is the branch's own rebased landing. Each refusal
+    raises ValueError with its reason. Returns (words, as_rebased)."""
+    if repo == p.root or ref:
+        onto = ref or _push_ref(p, repo)
+        rc, words = check(p, repo, full, onto=onto)
+        if rc != 0:
+            raise ValueError(f"not recorded: {words} in {repo}")
+        tip = _tip(repo, onto, False)[0]
+        # A branch that landed as rebased points its ref at the landed commit, so its head is on
+        # the push branch (only there: with --ref, onto is the named ref, not the push branch).
+        landed_as_rebased = not ref and on_push(p, repo, [head], tip) if head else False
+    else:
+        holders = [h for h in _git(repo, "for-each-ref", "--contains", full, "--format=%(refname:short)",
+                                   "refs/heads", "refs/remotes").stdout.split() if h != branch]
+        if not holders:
+            raise ValueError(f"not recorded: {full[:10]} is on no branch of {repo} but {branch}; "
+                             "name the ref that holds it with --ref")
+        tip, words = full, f"{full[:10]} is on {holders[0]} in {repo}"
+        landed_as_rebased = False
+    # The task's own head, already on the --ref target (its own push was cancelled and the work landed
+    # another way), is the work itself; any older commit of the branch still predates it. Without --ref
+    # the holders above may be only the branch's own tracking ref, which proves no landing.
+    own_head = bool(ref) and full == head
+    in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
+    # In a branch that landed as rebased, a sha of the branch is the work landing, not a commit
+    # that predates it: the queue landed the very tip a review's rebase left the branch at.
+    as_rebased = landed_as_rebased and in_branch
+    if in_branch and not as_rebased:
+        raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
+    base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""
+    if not base:
+        raise ValueError(f"not recorded: branch {branch} shares no history with {ref or 'the push branch'}")
+    theirs = set(_git(repo, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "--root", "-m",
+                      "--first-parent", "-z", full).stdout.split("\0")) - {""}
+    mine = set(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).stdout.split("\0")) - {""}
+    on_ref = bool(ref) and any(_commit(repo, r) and _git(repo, "merge-base", "--is-ancestor", full, r).returncode == 0
+                               for r in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}", ref))
+    if not on_ref and not own_head and not as_rebased and not theirs & mine:
+        raise ValueError(f"not recorded: {full[:10]} changes none of the files branch {branch} changes "
+                         f"(compared: the files of {full[:10]} against the files branch {branch} changed since it left "
+                         f"{ref or 'the push branch'}); if the work landed earlier on a branch, pass it with "
+                         "--ref <branch>: a commit already on that local or remote-tracking ref is accepted")
+    return words, as_rebased
+
+
 def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> str:
     """record_superseded for a task's branch, or with `ref` for one that never had a branch."""
     tid = task["id"]
@@ -979,46 +1026,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         raise ValueError(f"no commit {sha} in {repo}, the repository with branch {branch} "
                          f"(searched {', '.join(map(str, dict.fromkeys([*repos, p.root])))}; "
                          "run from the repository that has it, or pass --repo <path>)")
-    if repo == p.root or ref:
-        onto = ref or _push_ref(p, repo)
-        rc, words = check(p, repo, full, onto=onto)
-        if rc != 0:
-            raise ValueError(f"not recorded: {words} in {repo}")
-        tip = _tip(repo, onto, False)[0]
-        # A branch that landed as rebased points its ref at the landed commit, so its head is on
-        # the push branch (only there: with --ref, onto is the named ref, not the push branch).
-        landed_as_rebased = not ref and on_push(p, repo, [head], tip) if head else False
-    else:
-        holders = [h for h in _git(repo, "for-each-ref", "--contains", full, "--format=%(refname:short)",
-                                   "refs/heads", "refs/remotes").stdout.split() if h != branch]
-        if not holders:
-            raise ValueError(f"not recorded: {full[:10]} is on no branch of {repo} but {branch}; "
-                             "name the ref that holds it with --ref")
-        tip, words = full, f"{full[:10]} is on {holders[0]} in {repo}"
-        landed_as_rebased = False
-    # The task's own head, already on the --ref target (its own push was cancelled and the work landed
-    # another way), is the work itself; any older commit of the branch still predates it. Without --ref
-    # the holders above may be only the branch's own tracking ref, which proves no landing.
-    own_head = bool(ref) and full == head
-    in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
-    # In a branch that landed as rebased, a sha of the branch is the work landing, not a commit
-    # that predates it: the queue landed the very tip a review's rebase left the branch at.
-    as_rebased = landed_as_rebased and in_branch
-    if in_branch and not as_rebased:
-        raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
-    base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""
-    if not base:
-        raise ValueError(f"not recorded: branch {branch} shares no history with {ref or 'the push branch'}")
-    theirs = set(_git(repo, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "--root", "-m",
-                      "--first-parent", "-z", full).stdout.split("\0")) - {""}
-    mine = set(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).stdout.split("\0")) - {""}
-    on_ref = bool(ref) and any(_commit(repo, r) and _git(repo, "merge-base", "--is-ancestor", full, r).returncode == 0
-                               for r in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}", ref))
-    if not on_ref and not own_head and not as_rebased and not theirs & mine:
-        raise ValueError(f"not recorded: {full[:10]} changes none of the files branch {branch} changes "
-                         f"(compared: the files of {full[:10]} against the files branch {branch} changed since it left "
-                         f"{ref or 'the push branch'}); if the work landed earlier on a branch, pass it with "
-                         "--ref <branch>: a commit already on that local or remote-tracking ref is accepted")
+    words, as_rebased = _record_gates(p, repo, tid, branch, ref, head, full)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
         from . import integrate   # late: integrate loads worktree, whose imports reach this module
         head = integrate.member_head(repo, tid) or head
