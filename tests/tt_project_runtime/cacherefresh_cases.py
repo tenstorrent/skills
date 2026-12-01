@@ -2,8 +2,11 @@
 # namespace (see _include_cases there): helpers, fixtures and imports come from that file.
 
 
-def _recorded_wake(p, argv, cwd, **spec):
-    """A recorded ok coordinator wake: run.json with `argv`, `cwd` and any extra `spec` keys."""
+def _recorded_wake(p, argv, cwd, ttl="1h", **spec):
+    """A recorded ok coordinator wake that went at cache lifetime `ttl`: run.json with `argv`, `cwd`
+    and any extra `spec` keys, and the session's cache record."""
+    from ttp import cachettl, coordsession
+    p.db.set_kv(coordsession.KEY, cachettl.session_record(p.db.kv(coordsession.KEY), "new", ttl, 1.0))
     run = p.state / "runs" / "970"
     run.mkdir(parents=True, exist_ok=True)
     (run / "run.json").write_text(json.dumps({"argv": argv, "cwd": cwd, **spec}))
@@ -14,10 +17,10 @@ def _recorded_wake(p, argv, cwd, **spec):
 def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monkeypatch):
     """The refresh replays the recorded argv (its --resume id replaced by the session the kv
     knows) with a one-line answer prompt on stdin, and books its spend."""
-    from ttp import cacherefresh, coordsession
+    from ttp import cacherefresh, cachettl, coordsession
     p = make(env)
     _recorded_wake(p, ["agent", "--resume", "sid-old", "--flag"], str(p.base))
-    p.db.set_kv(coordsession.KEY, {"id": "sid-now"})
+    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "id": "sid-now"})
     ran = {}
 
     def fake_run(argv, input, timeout, capture_output, cwd, env):
@@ -37,28 +40,39 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
     assert row and row["usd"] > 0 and row["tokens_in"] == 3, dict(row)
     kv = p.db.kv(cacherefresh.KEY)
     assert kv["n"] == 1 and kv["at"] > 0
+    # The next wake judges its lifetime on this 1h write.
+    assert p.db.kv(coordsession.KEY)[cachettl.SESSION]["h1"] == kv["at"]
     assert any("kept the session's prompt cache warm" in m for m in logs), logs
 
 
-def test_a_failed_refresh_books_nothing_and_counts_toward_the_limit(env, monkeypatch):
-    """A CLI error or an empty usage books no spend; the attempt still counts, so failures stop at the limit."""
-    from ttp import cacherefresh
+def test_a_failed_refresh_books_nothing_and_keeps_the_caches_last_use(env, monkeypatch):
+    """A CLI error or an empty usage books no spend and leaves the last good refresh time alone (the
+    retry stays inside the cache window); the attempt still counts, so failures stop at the limit."""
+    from ttp import cacherefresh, cachettl, coordsession
     p = make(env)
     _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
+    p.db.set_kv(cacherefresh.KEY, {"at": 123.0, "n": 0})
     for n, (rc, out) in enumerate(((1, b""), (0, b'{"type": "result"}\n')), start=1):
-        done = {}
-
         def fake_run(argv, input, timeout, capture_output, cwd, env):
-            done["proc"] = subprocess.CompletedProcess(argv, rc, stdout=out, stderr=b"boom")
-            return done["proc"]
+            return subprocess.CompletedProcess(argv, rc, stdout=out, stderr=b"boom")
 
         monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
         logs = []
         cacherefresh.fire(p, p.config(), logs.append, background=False)
         kv = p.db.kv(cacherefresh.KEY)
-        assert kv["n"] == n and kv["at"] > 0, "a failed attempt is not recorded: the next tick would fire again"
+        assert kv["n"] == n and kv["fail"] > 0, "a failed attempt is not recorded: the next tick would fire again"
+        assert kv["at"] == 123.0, "a failed refresh moved the cache's last use"
         assert logs and "cache refresh failed" in logs[0], logs
         assert not p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
+        assert p.db.kv(coordsession.KEY)[cachettl.SESSION]["h1"] == 1.0, "a failure refreshed the session record"
+
+
+def test_fire_skips_a_session_whose_last_wake_went_at_5m(env):
+    """A 5m wake's tail is gone by the refresh: a 1h-lifetime request would re-write it."""
+    from ttp import cacherefresh
+    p = make(env)
+    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base), ttl="5m")
+    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
 
 
 def test_fire_skips_when_nothing_can_be_replayed(env):

@@ -21,12 +21,13 @@ import threading
 import time
 from pathlib import Path
 
-from . import coordsession, db as dbm, localspend
+from . import cachettl, coordsession, db as dbm, localspend
 from .coordroute import OWN_SQL   # a lane or shadow turn resumes no session
 
-KEY = "cache_refresh"     # kv: {"at": when the last refresh ran, "n": refreshes in a row}
+KEY = "cache_refresh"     # kv: {"at": the last refresh that kept the cache warm, "fail": the last that did not, "n": in a row}
+RETRY_S = 120.0           # a failed refresh is retried this much later, inside the same cache window
 PROMPT = "Answer with the single word ok.\n"
-TIMEOUT_S = 300.0
+TIMEOUT_S = 90.0
 SOURCE = "cache-refresh"
 
 _lock = threading.Lock()
@@ -34,9 +35,12 @@ _inflight: set[str] = set()   # run dirs whose refresh is under way
 
 
 def last_run(db) -> tuple[list[str], dict, Path, str] | None:
-    """(recorded argv, recorded env, cwd) of the last ok coordinator wake that left a session to
-    refresh; None when the newest ok wake recorded no resumable session, or one whose argv names
-    private files (an MCP config) the run deleted when it ended."""
+    """(recorded argv, recorded env, run dir, cwd) of the last ok coordinator wake that left a 1h
+    cache to refresh; None when the session's last wake went at 5m (its 1h-lifetime refresh would
+    re-write the tail), the newest ok wake recorded no resumable session, or its argv names private
+    files (an MCP config) the run deleted when it ended."""
+    if (db.kv(coordsession.KEY) or {}).get(cachettl.SESSION, {}).get("ttl") != "1h":
+        return None
     row = db.one("SELECT dir FROM runs WHERE role='coordinator' AND status='ok' AND dir IS NOT NULL AND "
                  + OWN_SQL + " ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1")
     if not row or not row["dir"]:
@@ -71,7 +75,7 @@ def fire(p, cfg, log, background: bool = True):
             _book(p, proc, cfg, log)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"cache refresh failed: {type(e).__name__}: {e}"[:400])
-            _record(p)
+            _record(p, False)
         finally:
             with _lock:
                 _inflight.discard(str(run_dir))
@@ -121,13 +125,17 @@ def busy() -> bool:
         return bool(_inflight)
 
 
-def _record(p) -> None:
-    """Remember a refresh attempt (the next refresh and the next wake wait from it, and a run of
-    failures stops at coordinator.cache_wake_max like a run of successes)."""
+def _record(p, ok: bool) -> None:
+    """Remember a refresh attempt: a success is the cache's last use (the next refresh and the next
+    wake wait from it); a failure leaves that time alone, so its retry stays inside the same cache
+    window, and counts toward coordinator.cache_wake_max like a success."""
+    now = time.time()
     d = dbm.DB(p.db.path)
     try:
         prev = d.kv(KEY) or {}
-        d.set_kv(KEY, {"at": time.time(), "n": int(prev.get("n") or 0) + 1})
+        d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": int(prev.get("n") or 0) + 1})
+        if ok:   # the next wake judges its lifetime on this 1h write (cachettl.choose_session)
+            d.set_kv(coordsession.KEY, cachettl.session_record(d.kv(coordsession.KEY), "resume", "1h", now))
     finally:
         d.close()
 
@@ -143,11 +151,12 @@ def _book(p, proc, cfg, log) -> None:
             if isinstance(at.get("usage"), dict):
                 usage = at["usage"]
                 model = str(msg.get("model") or model)
-    _record(p)
     if proc.returncode != 0 or not usage:
         why = (proc.stderr or b"no usage in its output").decode(errors="replace").strip()[:200]
         log(f"cache refresh failed (exit {proc.returncode}): {why}")
+        _record(p, False)
         return
+    _record(p, True)
     usd, _ = localspend.price(model or "opus", usage)
     d = dbm.DB(p.db.path)
     try:

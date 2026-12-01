@@ -15723,6 +15723,7 @@ def test_the_idle_wake_and_plain_done_hold_default_inside_the_1h_prompt_cache(en
 
 def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_hour(env, monkeypatch):
     from ttp.daemon import idle_wake
+    from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
     t0 = clock[0]
     tid = p.db.add_task("long run", "s", kind="work", status="running")
@@ -15751,6 +15752,10 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a third refresh in a row"
     p.db.set_kv("last_coordinator_turn", t0 + 200)   # a turn since starts the count over
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
+    # A failed refresh is retried inside the same window, not at once and not later than it.
+    p.db.set_kv("cache_refresh", {"fail": t0 + 3300, "n": 1})
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a retry the moment it failed"
+    assert idle_wake(p, d.cfg, {}, t0 + 3300 + cacherefresh.RETRY_S + 5)["due"] == "cache"
 
 
 def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
@@ -15766,7 +15771,7 @@ def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     # A refresh that cannot fire marks the retries away: no fire loop on every tick.
     monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: False)
     d.maybe_coordinate()
-    assert p.db.kv(cacherefresh.KEY) == {"at": clock[0], "n": 2}
+    assert p.db.kv(cacherefresh.KEY) == {"fail": clock[0], "n": 2}
 
 
 def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkeypatch):
@@ -15787,6 +15792,7 @@ def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkey
 
 def test_cache_wake_s_0_or_a_5m_cache_turns_the_cache_wake_off(env, monkeypatch):
     from ttp.daemon import idle_wake
+    from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch)
     p.db.add_task("long run", "s", kind="work", status="running")
     now = clock[0] + 3030
