@@ -941,7 +941,7 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     p.db.set_kv(f"glm_work_arm:{glm}", {"arm": "glm", "why": "covered", "ts": 1000.0})
     p.db.set_kv(f"glm_work_arm:{claude}", {"arm": "holdout", "why": "holdout", "ts": 1000.0})
     # The GLM-arm task's run row names the asked-for model; a capacity fallback served Claude instead.
-    _gs_run(p, glm, 2000.0, 1, note={"served": "claude-sonnet-5-5"})
+    _gs_run(p, glm, 2000.0, 1, note={"model_used": "claude-sonnet-5-5"})
     _gs_run(p, claude, 2000.0, 1, provider="claude", model="opus")
     d = p.runs / "990"                     # a second GLM-arm task whose served model only its output.jsonl names
     d.mkdir(parents=True)
@@ -972,7 +972,7 @@ def test_the_share_counts_the_model_that_served_each_run(env):
     from ttp import glmshare
     p = make(env)
     now = 1_000_000.0
-    _gs_run(p, None, 1000.0, 2, role="coordinator", note={"served": "claude-sonnet-5-5"})
+    _gs_run(p, None, 1000.0, 2, role="coordinator", note={"model_used": "claude-sonnet-5-5"})
     _gs_run(p, None, 1000.0, 1, role="coordinator")                     # GLM served this one
     d = p.runs / "991"
     d.mkdir(parents=True)

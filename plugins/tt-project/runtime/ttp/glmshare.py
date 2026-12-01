@@ -91,7 +91,7 @@ ADVANCE_ROUNDS, ROLLBACK_ROUNDS = 0.25, 0.5
 ADVANCE_BOUNCE_PTS, ROLLBACK_BOUNCE_PTS = 10.0, 25.0
 HOLD_DONE_PCT, HOLD_CORRECTIONS, CORR_DAYS = 25.0, 3, 7
 WORSE_P = 0.05                    # the highest one-sided two-proportion p a "worse" verdict tolerates
-SERVED = "served"                 # a run note's record of the model that served its calls
+MODEL_USED = "model_used"         # a run note's record of the model its session served
 TAIL_BYTES = 262144               # the output.jsonl tail read for a run with no served-model record
 # The wave gate's signals: (name, quality() key, higher is worse, advance setting, rollback setting,
 # the arm counts that make the rate: (success keys, trials key), None for a signal that is no proportion).
@@ -122,7 +122,7 @@ def served_model(model: str, note, run_dir=None) -> str:
     serves another model while the row keeps naming the asked-for one."""
     from . import modelrank
     n = _note(note)
-    got = str((n.get(modelrank.KEY) or {}).get("ran") or n.get(SERVED) or "")
+    got = str((n.get(modelrank.KEY) or {}).get("ran") or n.get(MODEL_USED) or "")
     return got or (_last_model(Path(run_dir) / "output.jsonl") if run_dir else "") or str(model or "")
 
 
@@ -136,15 +136,16 @@ def row_on_glm(r: dict) -> bool:
     return str(r.get("provider") or "") == route.TO and "glm" in served_model(str(r.get("model") or ""), r.get("note"), r.get("dir")).lower()
 
 
-_TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names)
+_TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
+_TAIL_CAP = 512                 # entries kept: a tail is re-read at most once per changed file
 
 
 def record_served(model: str, note: dict, run_dir) -> None:
     """Record the model that served a chat run in its note when its row's model is not it: an endpoint
     that falls back for capacity serves another model while the row keeps the asked-for one."""
     m = _last_model(Path(run_dir) / "output.jsonl")
-    if m and m != str(model or ""):
-        note[SERVED] = m
+    if m and m != str(model or "") and str(note.get(MODEL_USED) or model or "") == str(model or ""):
+        note[MODEL_USED] = m   # the session-reported model was only the asked-for one
 
 
 def _last_model(path: Path) -> str:
@@ -175,6 +176,8 @@ def _last_model(path: Path) -> str:
                     out = str(m)
     except OSError:
         return ""
+    if len(_TAILS) >= _TAIL_CAP:
+        _TAILS.pop(next(iter(_TAILS)))
     _TAILS[str(path)] = ((st.st_size, st.st_mtime), out)
     return out
 
@@ -826,7 +829,7 @@ def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: 
         sig = {"signal": name, "glm": gv, "base": bv, "worse_by": by, "advance": st[adv], "rollback": st[back],
                "verdict": "worse" if by > st[back] and (p is None or p <= st["worse_p"])
                else "hold" if by > st[adv] else "ok"}
-        if p is not None:
+        if p is not None and by > 0:
             sig["p"] = round(p, 4)
         out.append(sig)
     bd, ad = before.get("done_per_day"), after.get("done_per_day")

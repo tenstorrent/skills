@@ -44,8 +44,8 @@ from . import (   # one name per line: two changes adding names merge without a 
     carry,
     deviceplan,
     glmassist,
-    glmquota,
     glmshare,
+    glmquota,
     handback,
     landgate,
     prbabysit,
@@ -6791,8 +6791,6 @@ class Daemon:
         swapped = ""   # the stand-in a mid-run swap finished on: runs.model, never the asked-for model's run
         if mid := (exit_info.get("bridge") or {}).get("mid_run"):
             swapped = self._rank_mid_run(r, note, mid, str((exit_info.get("bridge") or {}).get("model") or ""))
-        if r["provider"] == route.TO and not swapped:
-            glmshare.record_served(r["model"], note, run_dir)   # a capacity fallback the row names wrong
         if r["provider"] == route.TO:
             modelquota.finish(p.name, r["id"])
         if r["provider"] == route.TO and status in ("ok", "limit"):
@@ -6891,6 +6889,8 @@ class Daemon:
         note["cache_telemetry"] = usage.extra.get("cache_telemetry", {"complete": False, "requests": None})
         if usage.extra.get("model"):   # the model the agent's session reported, beside the requested one
             note["model_used"] = str(usage.extra["model"])[:120]
+        if r["provider"] == route.TO and not swapped:
+            glmshare.record_served(r["model"], note, run_dir)   # a capacity fallback the row names wrong
         if isinstance(usage.extra.get("subagents_spawned"), int):   # Agent calls (providers/claude.parse)
             note["subagents_spawned"] = usage.extra["subagents_spawned"]
             if usage.extra.get("subagent_types"):
