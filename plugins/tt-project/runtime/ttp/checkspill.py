@@ -132,7 +132,7 @@ from pathlib import Path
 from typing import Any
 
 from . import remotecheck, util
-from .liveness import not_dead as _alive   # the one place that decides "not known dead"; the alias keeps the name callers use
+from .liveness import not_dead as _alive   # the one rule, imported under the name callers use
 
 KEY = "checks_spill_hosts"
 EXCLUDE_KEY = "checks_spill_exclude"   # delivery.checks_spill_exclude: hosts the project keeps out of every route (is_excluded)
