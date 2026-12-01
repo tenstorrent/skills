@@ -328,7 +328,7 @@ def test_verdict_reuse_needs_the_same_patches_on_every_covered_head(env, monkeyp
     assert reviewreuse.rebased_away(p, {"id": None, "spec": "", "depends_on": json.dumps([tid])}, old) == ""
 
 
-def _failed_review(p, monkeypatch):
+def _failed_review_row(p, monkeypatch):
     """A review that started on its code task's head and then failed with a finding:
     (daemon, the ids its dispatch started, first id, code task id, branch, head)."""
     tid, path, branch = _code_task(p, "make it")
@@ -342,7 +342,7 @@ def _failed_review(p, monkeypatch):
     return d, started, first, tid, branch, head
 
 
-def _re_review(p, fix_tid, fbranch, first, old, tid, branch):
+def _re_review_row(p, fix_tid, fbranch, first, old, tid, branch):
     """The daemon's re-review of a failed review: it names the fix branch beside the failed head its
     spec still quotes, and follows the fix through its auto_review/continues labels."""
     spec = (f"Re-review after review #{first} failed. Fix task #{fix_tid} (branch {fbranch}, built on "
@@ -357,13 +357,13 @@ def test_a_re_review_of_a_fix_rebuilt_off_the_failed_head_reviews_the_fix_head(e
     never carried onto it."""
     from ttp import reviewreuse, worktree
     p = make(env)
-    d, started, first, tid, branch, old = _failed_review(p, monkeypatch)
+    d, started, first, tid, branch, old = _failed_review_row(p, monkeypatch)
     _commit_file(p.root, "moved")   # the base the fix is rebuilt on
     ftid, fpath, fbranch = _code_task(p, "fix it", status="failed")
     _commit_file(fpath, "fix")
     fix = _git_out(fpath, "rev-parse", "HEAD")
     p.db.update_task(ftid, labels=[f"continues:{tid}", f"review_fix:{first}"])
-    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    rr = _re_review_row(p, ftid, fbranch, first, old, tid, branch)
     assert worktree.reviewed_head(p, rr) == fix, "the rebuilt fix head, not the failed head it replaced"
     assert worktree.fix_head(p, rr) == fix, "the fix task the re-review follows"
     assert not reviewreuse.carryable(p, rr, old), "the failed head's verdict never judged the fix head"
@@ -375,23 +375,23 @@ def test_a_re_review_of_a_fix_rebuilt_off_the_failed_head_reviews_the_fix_head(e
 def test_a_fix_on_top_of_the_failed_head_still_resolves_the_fix_head(env, monkeypatch):
     from ttp import worktree
     p = make(env)
-    _, _, first, tid, branch, old = _failed_review(p, monkeypatch)
+    _, _, first, tid, branch, old = _failed_review_row(p, monkeypatch)
     ftid, fpath, fbranch = _code_task(p, "fix it")
     _git_out(fpath, "reset", "-q", "--hard", old)   # the fix builds on the failed head
     _commit_file(fpath, "fix")
     fix = _git_out(fpath, "rev-parse", "HEAD")
-    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    rr = _re_review_row(p, ftid, fbranch, first, old, tid, branch)
     assert worktree.reviewed_head(p, rr) == fix, "the head that contains the failed one"
 
 
 def test_an_unchanged_head_still_carries_the_failed_verdict(env, monkeypatch):
     from ttp import reviewreuse, worktree
     p = make(env)
-    d, started, first, tid, branch, old = _failed_review(p, monkeypatch)
+    d, started, first, tid, branch, old = _failed_review_row(p, monkeypatch)
     ftid, fpath, fbranch = _code_task(p, "fix it", status="failed")
     _git_out(fpath, "reset", "-q", "--hard", old)   # the fix adds no commit: the head is unchanged
     p.db.update_task(ftid, labels=[f"continues:{tid}", f"review_fix:{first}"])
-    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    rr = _re_review_row(p, ftid, fbranch, first, old, tid, branch)
     assert worktree.reviewed_head(p, rr) == old
     d.dispatch()
     assert started == [first], "no run: the unchanged head keeps the failed verdict"
