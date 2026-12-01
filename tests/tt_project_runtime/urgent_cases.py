@@ -915,9 +915,13 @@ def test_a_follow_up_a_coordinator_spec_folds_is_held_from_a_second_task(env):
     assert fupfold.held_by(p.db, add["title"], add["spec"]) is None
     p.db.update_task(owner, status="cancelled")
     assert fupfold.held_by(p.db, add["title"], add["spec"]) is None, "a cancelled owner did not do the work"
-    p.db.update_task(owner, status="queued")
-    assert not coord.apply(p, [{**add, "force": True,
-                                "spec": f"Do follow-up {ev['id']}; differs from #{owner}: only the index file."}])
+    assert not coord.apply(p, [add])
+    (new,) = p.db.q("SELECT id FROM tasks WHERE title=?", (add["title"],))
+    again = {**add, "title": "Prune the cache again"}
+    (why,) = coord.apply(p, [again])
+    assert f"already folded into #{new['id']} (queued)" in why, "the task that took it over owns it now"
+    assert not coord.apply(p, [{**again, "force": True,
+                                "spec": f"Do follow-up {ev['id']}; differs from #{new['id']}: only the index file."}])
 
 
 def test_an_unfolded_follow_up_is_still_added_and_then_owned(env):

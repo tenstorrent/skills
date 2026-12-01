@@ -212,14 +212,19 @@ def open_followups(db, now: float) -> list[dict]:
                   "AND task IS NOT NULL AND text NOT LIKE '%(folded into #%' "
                   "AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%' "
                   "ORDER BY id", (now - MAX_AGE_S,)):
-        fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups")
-        title = next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
-                      and _names(e["text"], f["title"])), None) if isinstance(fups, list) else None
+        title = fup_title(db, e)
         if not title or OWNED_TITLE.match(title):
             continue
         if not _taken_by(db.q("SELECT id, title, spec FROM tasks WHERE id>?", (e["task"],)), title):
             out.append({"id": e["id"], "task": e["task"], "title": title})
     return out
+
+
+def fup_title(db, e) -> str:
+    """The title of the follow-up a followup_proposed event `e` (task, text) is about, from its task's hand-off; "" if none."""
+    fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups") if e["task"] else None
+    return next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
+                 and _names(e["text"] or "", f["title"])), "") if isinstance(fups, list) else ""
 
 
 def _names(text: str, title) -> bool:

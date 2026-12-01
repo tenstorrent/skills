@@ -32,7 +32,7 @@ import json
 import re
 import time
 from . import chaincap, overlap, settled, upstream, urgent, urgentfup, worktree
-from .db import deferral, load_result
+from .db import TERMINAL_TASK_STATES, deferral, load_result
 
 SETTING = "fold_followups"   # chains.fold_followups
 MAX_OPEN = 200               # open tasks read per hand-off
@@ -167,7 +167,7 @@ def named(db, title: str, spec: str, now: float | None = None) -> list[tuple[dic
     """The follow-ups proposed in the last FOLDED_DAYS that a task titled `title` with `spec` takes up:
     [(its followup_proposed event, its title)]. One counts when the title or spec names its id, or names
     its source task (#N) and either is the follow-up's title or quotes it whole (QUOTE_MIN)."""
-    from .unstarted import _names
+    from .unstarted import fup_title
     text = f"{title}\n{spec}"
     ids, srcs = {int(m) for m in _FUP_ID.findall(text)}, {int(m) for m in _TASK_REF.findall(text)}
     if not ids and not srcs:
@@ -178,9 +178,7 @@ def named(db, title: str, spec: str, now: float | None = None) -> list[tuple[dic
     out, low = [], text.lower()
     for e in db.q(f"SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND ts>=? "
                   f"AND (id IN ({marks}) OR task IN ({marks})) ORDER BY id", (now - FOLDED_DAYS * 86400, *keys, *keys)):
-        fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups") if e["task"] else None
-        ft = next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
-                   and _names(e["text"] or "", f["title"])), "") if isinstance(fups, list) else ""
+        ft = fup_title(db, e)
         if e["id"] in ids or (ft and e["task"] in srcs and (ft.lower() == title.strip().lower()
                                                            or (len(ft) >= QUOTE_MIN and ft.lower() in low))):
             out.append((e, ft))
@@ -204,7 +202,7 @@ def held_by(db, title: str, spec: str, skip=(), now: float | None = None) -> tup
     for e, ft in named(db, title, spec, now):
         into = owner(e)
         t = db.task(into) if into is not None and str(into) not in {str(s) for s in skip} else None
-        if t and (t["status"] not in ("done", "failed", "cancelled")
+        if t and (t["status"] not in TERMINAL_TASK_STATES
                   or (t["status"] == "done" and float(t.get("updated") or t.get("created") or 0)
                       >= now - FOLDED_DAYS * 86400)):
             return e, ft, t
@@ -213,11 +211,13 @@ def held_by(db, title: str, spec: str, skip=(), now: float | None = None) -> tup
 
 def mark(db, task_id: int, title: str, spec: str, now: float | None = None) -> list[int]:
     """Record that task `task_id` took up each follow-up its title or spec names (named) and no task owns
-    yet: handled, data folded_into. Returns the follow-up ids marked."""
+    yet, or whose owner failed or was cancelled: handled, data folded_into. Returns the follow-up ids marked."""
     out = []
     for e, _ in named(db, title, spec, now):
-        data = load_result(e["data"])
-        if owner(e) is None and "dropped" not in data and e["task"] != task_id:
+        data, into = load_result(e["data"]), owner(e)
+        prev = db.task(into) if into is not None else None
+        if (not prev or prev["status"] in ("failed", "cancelled")) and into != task_id \
+                and "dropped" not in data and e["task"] != task_id:
             db.x("UPDATE events SET status='handled', data=? WHERE id=?",
                  (json.dumps({**data, "folded_into": task_id}), e["id"]))
             out.append(e["id"])
