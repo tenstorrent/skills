@@ -136,7 +136,10 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     m = pat.match(line)
                     if not m:
                         continue
-                    ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))   # daemon stamps are local time
+                    try:   # a malformed stamp skips its line, not the rest of the log
+                        ts = time.mktime(time.strptime(m.group("stamped"), "%Y-%m-%dT%H:%M:%S"))   # daemon stamps are local time
+                    except ValueError:
+                        continue
                     if ts < cutoff:
                         continue
                     total += 1
