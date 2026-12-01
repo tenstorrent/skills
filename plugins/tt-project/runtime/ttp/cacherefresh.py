@@ -77,6 +77,8 @@ def fire(p, cfg, log, background: bool = True):
     if not got:
         return False
     argv, recorded_env, run_dir, cwd = got
+    argv = _argv_for(argv, p.db)   # kv read here: the thread must not touch the daemon's db
+    stdin = stdin_bytes(run_dir)
     with _lock:
         if str(run_dir) in _inflight:
             return None
@@ -84,7 +86,7 @@ def fire(p, cfg, log, background: bool = True):
 
     def work():
         try:
-            proc = subprocess.run(_argv_for(argv, p.db), input=stdin_bytes(run_dir), capture_output=True,
+            proc = subprocess.run(argv, input=stdin, capture_output=True,
                                   timeout=TIMEOUT_S, cwd=cwd, env=_env(cfg, recorded_env))
             _book(p, proc, cfg, log)
         except (OSError, subprocess.SubprocessError) as e:
