@@ -23660,8 +23660,8 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
     without a turn is a repeat too, and the next wait counts from it. Explicit check-backs use
     schedules.
 
-    While tasks are queued or running there is no idle wake, but the cache refresh (cache_wake_at)
-    can come: a cheap replay of the last session wake's request just before the coordinator's
+    While tasks are queued or running, or a look is pending, there is no idle wake, but the cache refresh
+    (cache_refresh_at) can come: a cheap replay of the last session wake's request just before the coordinator's
     prompt cache expires, so the next turn reads it.
 
     Returns `at` (next wake, possibly past), `due` ("idle", "starve", "cache" or None at `now`), `held`
@@ -23670,10 +23670,9 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
     # SQLite connection works only in the thread that opened it.
     db, c = db or p.db, cfg["coordinator"]
     gate = gates.get(cfg.get("core_provider", "claude"))
-    if nxt := looks.pending(db):   # the coordinator chose its next look: no fixed wake meanwhile
+    if nxt := looks.pending(db):   # the coordinator chose its next look: no idle wake meanwhile
         # The look's own time stays the wake time when it is earlier than a cache refresh.
-        cache_at = cache_wake_at(db, c, 0.0) if (gate is None or gate["allow_optional"]) and (
-            db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now)) else None
+        cache_at = cache_refresh_at(db, c, gate, now, 0.0)
         live = cache_at is not None and now < cache_at + CACHE_WAKE_WINDOW_S
         return {"at": min(nxt[0]["at"], cache_at) if live else nxt[0]["at"],
                 "due": "cache" if live and cache_at < now else None, "held": None,
@@ -23698,11 +23697,7 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
             idle_at = min(last + max(idle_s, backoff), cap)
         else:
             held = f"held by the budget gate ({gate['level']})"
-    # A cheap refresh (cacherefresh.refresh) keeps the session's prompt cache warm while work is open
-    # or a look is due within the hour, so the next wake reads its context instead of re-writing
-    # it. Work only waiting on its gates for hours, with nothing due, may let the cache go cold.
-    if gate_ok and (open_work or cachettl.due_soon(db, now)):
-        cache_at = cache_wake_at(db, c, skipped)
+    cache_at = cache_refresh_at(db, c, gate, now, skipped)
     starve = starve_state(db, cfg, gate, now)
     starve_at = min(last + max(backoff, starve["wait"]), cap) if starve else None
     due = "idle" if idle_at is not None and now > idle_at else \
@@ -23712,6 +23707,17 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
         ([cache_at] if cache_at is not None and now < cache_at + CACHE_WAKE_WINDOW_S else [])
     return {"at": min(times) if times else None, "due": due, "held": None if times else held,
             "wake": {"fp": fp, "n": repeats + 1}, "starve": starve}
+
+
+def cache_refresh_at(db, c: dict, gate: dict | None, now: float, skipped: float) -> float | None:
+    """When a cheap refresh (cacherefresh.refresh) keeps the session's prompt cache warm, or None: only
+    while the budget gate allows optional work and work is open or a look is due within the hour, so the
+    next wake reads its context instead of re-writing it. Work only waiting on its gates for hours, with
+    nothing due, may let the cache go cold."""
+    if (gate is None or gate["allow_optional"]) and (
+            db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now)):
+        return cache_wake_at(db, c, skipped)
+    return None
 
 
 # A cache wake this late past its time no longer finds the cache: it is dropped (cache_wake_at).
