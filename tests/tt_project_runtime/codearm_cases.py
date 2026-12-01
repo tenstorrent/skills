@@ -3665,7 +3665,7 @@ def test_glm_guard_refuses_a_git_write_aimed_at_another_repository_and_allows_it
                 f"git -C {other} checkout main",
                 f"git -C {other} revert HEAD",
                 f"sh -c 'git -C {other} branch x'", f"bash -c \"git -C {other} revert HEAD\"",
-                f"export GIT_DIR={other}/.git; git branch x",
+                f"export GIT_DIR={other}/.git; git branch x", f"GIT_DIR={other}/.git sh -c 'git branch x'",
                 f"git --git-dir={other}/.git --work-tree={wt} branch x", f"GIT_DIR={other}/.git GIT_WORK_TREE={wt} git branch x"):
         assert "your own worktree" in (run(cmd) or ""), cmd
     for cmd in ("git branch x", f"git -C {wt} checkout -b x", f"cd {wt} && git commit -m x", f"git -C {tmp_path}/main worktree add ../w -b y",

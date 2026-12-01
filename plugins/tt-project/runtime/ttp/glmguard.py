@@ -713,18 +713,31 @@ def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
     start = (glm_run(e) or {}).get("cwd") or cwd
     tt = _tt_dir(run_dir)
     own += [c for c in (_worktree_origin(start), str(tt.parent) if tt else "", _scratch(run_dir, e)) if c]
-    cur, exported = cwd, {}
-    for seg in hook._all_segments(commands, strip=False):
-        words = hook._strip_prefix(seg)
-        envs = dict(w.split("=", 1) for w in seg[:len(seg) - len(words)] if re.match(r"[A-Za-z_]\w*=", w))
-        if words[:1] == ["cd"]:
-            cur = sidefx._expand((words[1:2] or ["~"])[0], home, cur, run_dir)
-        elif not words:                     # a bare assignment keeps its value for later commands
-            exported |= envs
-        elif words[0] in ("export", "declare", "local"):   # `export GIT_DIR=...; git branch x`
-            exported |= dict(w.split("=", 1) for w in words[1:] if re.match(r"[A-Za-z_]\w*=", w))
+    exported: dict[str, str] = {}
+
+    def scan(text: str, cur: str, envs: dict) -> str | None:
+        """Each simple command in `text`; a shell or eval body inherits its caller's env and cwd."""
+        for seg in hook._segments(text, strip=False):
+            words = hook._strip_prefix(seg)
+            seg_envs = dict(w.split("=", 1) for w in seg[:len(seg) - len(words)] if re.match(r"[A-Za-z_]\w*=", w))
+            envs = {**envs, **seg_envs}
+            if words[:1] == ["cd"]:
+                cur = sidefx._expand((words[1:2] or ["~"])[0], home, cur, run_dir)
+            elif not words:                     # a bare assignment keeps its value for later commands
+                exported.update(envs)
+            elif words[0] in ("export", "declare", "local"):   # `export GIT_DIR=...; git branch x`
+                exported.update(w.split("=", 1) for w in words[1:] if re.match(r"[A-Za-z_]\w*=", w))
+            why = git_write(words, envs, cur)
+            if why:
+                return why
+            body = hook._shell_body(words)
+            if body and (why := scan(body, cur, envs)):
+                return why
+        return None
+
+    def git_write(words: list[str], envs: dict, cur: str) -> str | None:
         if not words or os.path.basename(words[0]) != "git":
-            continue
+            return None
         args, base = words[1:], cur
         where = {"dir": {**exported, **envs}.get("GIT_DIR", ""), "tree": {**exported, **envs}.get("GIT_WORK_TREE", "")}
         i = 0
@@ -744,7 +757,9 @@ def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
                 if not any(target == r or target.startswith(r.rstrip("/") + "/") for r in own):
                     return (f"{GIT_REPO_WHY}, and `git {args[i]}` here aims at {target}: work in your own worktree, "
                             "and hand back saying which other repository the task needs")
-    return None
+        return None
+
+    return scan(commands, cwd, {})
 
 
 def _dry_push(seg: list[str]) -> bool:

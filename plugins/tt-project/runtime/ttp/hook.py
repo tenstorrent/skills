@@ -995,14 +995,22 @@ def _gh_write(argv: list[str]) -> bool:
     return (method or ("POST" if fields else "GET")).upper() not in ("GET", "HEAD")
 
 
+def _shell_body(argv: list[str]) -> str | None:
+    """The string `argv` hands to `sh -c`/eval: the word after its -c option, or eval's joined words."""
+    if not argv:
+        return None
+    name = os.path.basename(argv[0])
+    if name in SHELLS:
+        return next((argv[i + 1] for i, a in enumerate(argv[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
+    return " ".join(argv[1:]) if name == "eval" else None
+
+
 def _all_segments(commands: str, depth: int = 0, strip: bool = True) -> list[list[str]]:
     """The simple commands in `commands`, and those in the strings it hands to `sh -c` or eval."""
     out = []
     for argv in _segments(commands, strip=strip):
         out.append(argv)
-        name = os.path.basename(argv[0])
-        inner = next((argv[i + 1] for i, a in enumerate(argv[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)),
-                     None) if name in SHELLS else " ".join(argv[1:]) if name == "eval" else None
+        inner = _shell_body(_strip_prefix(argv))   # wrappers and assignments are not part of the command
         if inner and depth < 3:
             out += _all_segments(inner, depth + 1, strip)
     return out
