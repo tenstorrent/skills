@@ -278,7 +278,7 @@ def digest_lines(p, since: float, now: float | None = None) -> list[str]:
     from . import glmshare
     from .coordinator import safe_eta   # imported here: coordinator imports this module lazily
     now = time.time() if now is None else now
-    share = safe_eta(lambda: glmshare.share_line(p, since, now), None)
+    share = safe_eta(lambda: glmshare.share_line(p, now, raw), None)
     return [DIGEST_HEADER, "- " + state_line(p.name, raw)] + ([share] if share else []) \
         + [f"- {line}" for line in change_lines(p.name, since, raw, now)]
 

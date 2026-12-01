@@ -264,6 +264,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # Task results and the last push batch in each wake's digest, once per change
                     # (digestresults.py; false: off).
                     "digest_results": True,
+                    # The rollout digest's GLM share line: its trailing window in days, and the one
+                    # project its "without" figure leaves out (empty: the largest contributor).
+                    "share_window_d": 1.0,
+                    "share_exclude": "",
                     # A project's own harness/prompts/worker.md over this many times the template's size is
                     # flagged to its coordinator, in doctor and the daily review (promptdrift.py; 0: off).
                     "prompt_drift_ratio": 1.5,

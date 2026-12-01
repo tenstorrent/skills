@@ -79,9 +79,9 @@ from pathlib import Path
 
 from . import codearm, costlevers, glmassist, modelquota, route, runclass
 from .db import load_result
+from .util import task_labels
 
 DAY_S = 86400.0   # seconds per day: window lengths and per-day rates
-from .util import task_labels
 
 ROLES = ("coordinator", "plan", "review", "code", "work", "question", "harness", "device", "other")
 KINDS = ("plan", "review", "code", "work", "question", "harness")
@@ -533,9 +533,18 @@ def pct_str(g: float, h: float) -> str:
 SHARE_PREFIX = "- GLM share"   # the line's identity: rollout collapses the section on it
 
 
-def share_line(p, since: float, now: float) -> str:
-    """One digest line: this project's GLM share of model-hours, every local project's, and the same
-    share without the largest one, so a wake needs no `ttp stats --glm-share` call for it."""
+SHARE_WINDOW_DEFAULT_D = 1.0   # the share line's trailing window, matching `ttp stats --glm-share --all --days 1`
+
+
+def share_line(p, now: float, cfg: dict | None = None) -> str:
+    """One digest line: this project's GLM share of model-hours over a fixed trailing window
+    (coordinator.share_window_d days, whatever the wake's own span), every local project's, and the
+    same share without one project (coordinator.share_exclude; unset: the largest contributor),
+    so a wake needs no `ttp stats --glm-share` call for it."""
+    c = ((cfg if cfg is not None else p.config()).get("coordinator") or {})
+    window = c.get("share_window_d")
+    window_d = float(window) if isinstance(window, (int, float)) and window > 0 else SHARE_WINDOW_DEFAULT_D
+    since = now - window_d * DAY_S
     mine = _hour_shares(p, since, now)["total"]
     shares = {p.name: mine}
     dropped = []
@@ -548,12 +557,13 @@ def share_line(p, since: float, now: float) -> str:
                 dropped.append(name)
     hours = sum(v["hours"] for v in shares.values())
     glm = sum(v["glm_hours"] for v in shares.values())
-    top = max(shares, key=lambda n: shares[n]["hours"])
+    named = str(c.get("share_exclude") or "")
+    top = named if named in shares else max(shares, key=lambda n: shares[n]["hours"])
     without = [(k, v) for k, v in shares.items() if k != top]
     hours_wo = sum(v["hours"] for k, v in without)
     glm_wo = sum(v["glm_hours"] for k, v in without)
 
-    return (f"{SHARE_PREFIX} of model-hours ({(now - since) / DAY_S:g} d): this project "
+    return (f"{SHARE_PREFIX} of model-hours ({window_d:g} d): this project "
             f"{pct_str(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
             f"{pct_str(glm, hours)}"
             + (f"; without {top} {pct_str(glm_wo, hours_wo)}" if without else "")

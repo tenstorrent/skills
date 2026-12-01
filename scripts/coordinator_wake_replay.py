@@ -5,19 +5,24 @@
 answer (a GLM share lookup, a result.json key read) are removed, and the wakes at or past BIG
 calls are counted before and after.
 `detached_job_misses`: every wake-gate skip on a detached job, replayed against the job's log
-progress: a skip whose job had stopped writing before it (past checks_stall_s) was a miss.
+progress: a skip whose job had stopped writing before it (past checks_stall_s) was a miss. The
+skips split at the log-progress rule's landing: the misses after it are the after cell, measured.
 """
 from __future__ import annotations
 
 import argparse
+import calendar
 import glob
 import json
 import os
 import re
 import time
 
-SHARE_LOOKUP = ("--glm-share",)              # a stats lookup, answered by the rollout section's share line
-RESULT_READ = ("result.json",)               # a result.json read, answered by the digest's result lists
+SHARE_LOOKUP = "--glm-share"    # a stats lookup, answered by the rollout section's share line
+RESULT_READ = "result.json"     # a result.json read, answered by the digest's result lists
+SHARE_WINDOW_D = 1.0           # the share line's window (coordinator.share_window_d default)
+# The log-progress rule's landing (commit e2dcd73320), in UTC: skips after it ran under the rule.
+RULE_LANDED = calendar.timegm(time.strptime("2026-12-01T09:27:56", "%Y-%m-%dT%H:%M:%S"))
 BIG = 8            # a wake with this many calls or more is the class the digest answers
 DAY_S = 86400.0
 ROTATIONS = 9         # daemon log rotations kept
@@ -66,14 +71,23 @@ def wake_table(runs_dir: str, days: float) -> list[dict]:
     return out
 
 
+def share_covered(command: str) -> bool:
+    """A --glm-share lookup the digest's share line answers: every local project's share over the
+    line's own window. A --projects lookup asks for named projects' own shares, which the line
+    does not carry."""
+    if SHARE_LOOKUP not in command or "--projects" in command:
+        return False
+    m = re.search(r"--days[= ](\d+(?:\.\d+)?)", command)
+    return bool(m) and float(m.group(1)) == SHARE_WINDOW_D
+
+
 def wake_replay(runs_dir: str, days: float) -> dict:
     rows = wake_table(runs_dir, days)
     big = [r for r in rows if r["calls"] >= BIG]
     after = []
     for r in big:   # the digest answers the calls the new lines cover
         r["covered"] = sum(1 for c in r["commands"]
-                           if any(k in c for k in SHARE_LOOKUP)
-                           or (any(k in c for k in RESULT_READ) and "rollout_fixed" in c))
+                           if share_covered(c) or (RESULT_READ in c and "rollout_fixed" in c))
         if r["calls"] - r["covered"] >= BIG:
             after.append(r)
     return {"window_days": days, "wakes": len(rows), "wakes_8plus_calls": [len(big), len(after)],
@@ -106,12 +120,13 @@ def job_status(runs_dir: str, task: str, ts: float) -> str:
 
 
 def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
-    """Every wake-gate skip on a detached job, judged by the log-progress rule at its own time."""
-    cutoff, misses, held = time.time() - days * DAY_S, [], {}
+    """Every wake-gate skip on a detached job, judged by the log-progress rule at its own time.
+    The skips split at the rule's landing: the misses after it are the after cell, both measured."""
+    cutoff, miss_n, held = time.time() - days * DAY_S, [0, 0], {}
     pat = re.compile(r"^(\S+) task (\d+) wake gate: skip \(rule: its detached job")
     logs = [daemon_log] if os.path.isfile(daemon_log) else []
     logs += sorted(f"{daemon_log}.{i}" for i in range(1, ROTATIONS) if os.path.isfile(f"{daemon_log}.{i}"))
-    total = 0
+    total, misses = 0, []
     for log in logs:
         try:
             with open(log, errors="replace") as f:
@@ -123,18 +138,22 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     if ts < cutoff:
                         continue
                     total += 1
+                    era = ts >= RULE_LANDED   # 1: under the log-progress rule, 0: before it
                     if job_status(runs_dir, m.group(2), ts) == "miss":
+                        miss_n[era] += 1
                         misses.append((m.group(1), m.group(2)))
                         held.pop(m.group(2), None)   # the newest skip decides: a miss is not a saved wake
                     else:   # a skip that held saved one wake; one per task, the newest skip
-                        held[m.group(2)] = WAKE_COST_USD
+                        held[m.group(2)] = (era, WAKE_COST_USD)
         except OSError:
             pass
-    saved = round(sum(held.values()), USD_PLACES)
+    saved = [0.0, 0.0]
+    for era, usd in held.values():
+        saved[era] += usd
     return {"detached_job_skips": total,
-            "detached_job_misses": {"measured_before": len(misses), "after_under_rule": 0},
-            "saved_usd": {"measured_before": saved,
-                          "after_under_rule": round(saved + len(misses) * WAKE_COST_USD, USD_PLACES)},
+            "detached_job_misses": {"measured_before": miss_n[0], "after_under_rule": miss_n[1]},
+            "saved_usd": {"measured_before": round(saved[0], USD_PLACES),
+                          "after_under_rule": round(saved[1], USD_PLACES)},
             "misses": misses}
 
 

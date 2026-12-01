@@ -211,6 +211,58 @@ def test_a_repeated_blind_planned_check_looks_at_the_wait_first(env, monkeypatch
         assert d.by == "rule" and d.reason == pending_answer, d
 
 
+def _wake_replay_mod():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("coordinator_wake_replay",
+                                                  RUNTIME.parents[2] / "scripts" / "coordinator_wake_replay.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_wake_replay_covers_a_share_lookup_only_at_the_share_lines_window(tmp_path):
+    """A --glm-share lookup counts as answered by the digest's share line only when it asks for the
+    line's own window (and every project's share): a bare lookup, on the 7-day default, is not."""
+    mod = _wake_replay_mod()
+
+    def wake(run, command):
+        d = tmp_path / run
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps({"task_add": "wake"}))
+        read = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}}) + "\n"
+        bash = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n"
+        (d / "output.jsonl").write_text(read * 7 + bash)
+
+    wake("1", "ttp stats --glm-share --all --days 1")   # the line's window: the call it answers
+    wake("2", "ttp stats --glm-share --all")            # the 7-day default window: still its own call
+    got = mod.wake_replay(str(tmp_path), 3)
+    assert got["wakes_8plus_calls"] == [2, 1], got     # the bare lookup's wake stays big
+
+
+def test_the_replay_measures_both_halves_of_the_detached_skips(tmp_path):
+    """The skips split at the log-progress rule's landing: a miss before it is the before cell, a
+    skip that held after it the after cell, both measured from the records."""
+    mod = _wake_replay_mod()
+    before = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mod.RULE_LANDED - 3600))
+    after = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mod.RULE_LANDED + 3600))
+    for task, stamp, stalled in ((11, before, True), (12, after, False)):
+        d = tmp_path / f"r{task}"
+        d.mkdir()
+        log = d / "job.log"
+        log.write_text("x")
+        (d / "detached.json").write_text(json.dumps([{"task": task, "log": str(log)}]))
+        ts = time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))
+        quiet = mod.STALL_S + 1 if stalled else mod.STALL_S - 60   # the job's last write before the skip
+        os.utime(log, (ts - quiet, ts - quiet))
+    (tmp_path / "daemon.log").write_text(
+        f"{before} task 11 wake gate: skip (rule: its detached job still runs); asleep until later\n"
+        f"{after} task 12 wake gate: skip (rule: its detached job still runs); asleep until later\n")
+    got = mod.detach_replay(str(tmp_path), str(tmp_path / "daemon.log"), 30)
+    assert got["detached_job_misses"] == {"measured_before": 1, "after_under_rule": 0}, got
+    assert got["saved_usd"] == {"measured_before": 0.0, "after_under_rule": 0.05}, got
+
+
 def test_a_blind_plan_sleep_survives_another_skip_in_between(env):
     """The blind-sleep mark lives on the wait chain: a skip that is not a planned check between two
     planned checks must not reset it, or the wait blind-sleeps twice again."""

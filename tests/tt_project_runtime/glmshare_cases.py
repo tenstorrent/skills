@@ -1021,6 +1021,39 @@ def test_the_digest_line_gives_the_share_with_and_without_the_largest_project(en
         _gs_run(other, _gs_task(other), now - 3600, 1, provider="claude", model="opus")
     from ttp import rollout as _r
     monkeypatch.setattr(_r, "local_projects", lambda: {p.name: p, other.name: other})
-    line = glmshare.share_line(p, now - 86400, now)
+    line = glmshare.share_line(p, now)
     assert "this project 100.0% of 1.0h" in line and "all projects 25.0%" in line, line
     assert f"without {other.name} 100.0%" in line, line
+
+
+def test_the_digest_share_line_covers_its_own_day_not_the_wake_span(env, monkeypatch, tmp_path):
+    """The share line's window is a fixed trailing day (the `ttp stats --glm-share --all --days 1`
+    lookup a wake makes), never the minutes since the last wake: a digest called with
+    since=now-60 still reports the day's share, and runs outside the day stay out."""
+    from ttp import rollout
+    p = make(env)
+    now = 1_000_000_000.0
+    _gs_run(p, _gs_task(p), now - 3600, 1)                        # inside the line's day
+    old = make({**env, "repo": str(tmp_path / "repo3")}, name="demo3")
+    for _ in range(3):                                             # outside it: left out
+        _gs_run(old, _gs_task(old), now - 30 * 3600, 1, provider="claude", model="opus")
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p, old.name: old})
+    share = next(l for l in rollout.digest_lines(p, now - 60, now) if l.startswith("- GLM share"))
+    assert "(1 d)" in share and "this project 100.0% of 1.0h" in share, share
+    assert "all projects 100.0%" in share, share
+
+
+def test_the_share_line_leaves_out_the_project_the_setting_names(env, monkeypatch, tmp_path):
+    """coordinator.share_exclude names the project the line's 'without' figure drops; unset, the
+    largest contributor is dropped as before."""
+    from ttp import rollout
+    p = make(env)
+    now = 1_000_000_000.0
+    _gs_run(p, _gs_task(p), now - 3600, 1)                        # 1 GLM hour here
+    other = make({**env, "repo": str(tmp_path / "repo4")}, name="demo4")
+    for _ in range(3):                                             # 3 Claude hours, the largest
+        _gs_run(other, _gs_task(other), now - 3600, 1, provider="claude", model="opus")
+    p.set_config("coordinator.share_exclude", other.name)
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p, other.name: other})
+    share = next(l for l in rollout.digest_lines(p, now - 60, now) if l.startswith("- GLM share"))
+    assert f"without {other.name} 100.0%" in share and "all projects 25.0%" in share, share
