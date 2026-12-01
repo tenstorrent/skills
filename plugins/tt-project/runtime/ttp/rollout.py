@@ -275,7 +275,11 @@ def digest_lines(p, since: float, now: float | None = None) -> list[str]:
     """The coordinator's rollout section: each flag's state for this project, and every ledger change
     since its last wake. Model-free, from the shared ledger; the project's own settings still win."""
     raw = p.raw_config()
-    return [DIGEST_HEADER, "- " + state_line(p.name, raw)] \
+    from . import glmshare
+    from .coordinator import safe_eta   # imported here: coordinator imports this module lazily
+    now = time.time() if now is None else now
+    share = safe_eta(lambda: glmshare.share_line(p, since, now), None)
+    return [DIGEST_HEADER, "- " + state_line(p.name, raw)] + ([share] if share else []) \
         + [f"- {line}" for line in change_lines(p.name, since, raw, now)]
 
 

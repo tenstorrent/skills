@@ -497,9 +497,9 @@ def held(p, since: float, now: float) -> dict:
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["hours"]))
 
 
-def report(p, since: float, now: float) -> dict:
-    """The project's GLM share by role and quality per arm over [since, now) (the module doc)."""
-    days, db, cfg = max(0.0, now - since) / 86400, p.db, p.config()
+def _hour_shares(p, since: float, now: float) -> dict:
+    """{total, roles} shares plus the `rows` they were tallied from (report reuses them)."""
+    db, cfg = p.db, p.config()
     rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
     tasks = _tasks(db, (r["task"] for r in rows))
@@ -520,6 +520,42 @@ def report(p, since: float, now: float) -> dict:
         v["hours"], v["glm_hours"] = round(v["hours"], 3), round(v["glm_hours"], 3)
         v["hour_pct"] = round(100.0 * v["glm_hours"] / v["hours"], 1) if v["hours"] else None
         v["run_pct"] = round(100.0 * v["glm_runs"] / v["runs"], 1) if v["runs"] else None
+    return {"total": total, "roles": roles, "rows": rows}
+
+
+def share_line(p, since: float, now: float) -> str:
+    """One digest line: this project's GLM share of model-hours, every local project's, and the same
+    share without the largest one, so a wake needs no `ttp stats --glm-share` call for it."""
+    mine = _hour_shares(p, since, now)["total"]
+    shares = {p.name: mine}
+    dropped = []
+    from .rollout import local_projects
+    for name, q in local_projects().items():
+        if name != p.name:
+            try:
+                shares[name] = _hour_shares(q, since, now)["total"]
+            except Exception:
+                dropped.append(name)
+    hours = sum(v["hours"] for v in shares.values())
+    glm = sum(v["glm_hours"] for v in shares.values())
+    top = max(shares, key=lambda n: shares[n]["hours"])
+    without = [(k, v) for k, v in shares.items() if k != top]
+    hours_wo = sum(v["hours"] for k, v in without)
+    glm_wo = sum(v["glm_hours"] for k, v in without)
+    pct = lambda g, h: f"{100.0 * g / h:.1f}%" if h else "no runs"   # noqa: E731
+    return (f"- GLM share of model-hours ({(now - since) / 86400:g} d): this project "
+            f"{pct(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
+            f"{pct(glm, hours)}"
+            + (f"; without {top} {pct(glm_wo, hours_wo)}" if without else "")
+            + (f" ({len(dropped)} project(s) unreadable and left out)" if dropped else ""))
+
+
+def report(p, since: float, now: float) -> dict:
+    """The project's GLM share by role and quality per arm over [since, now) (the module doc)."""
+    days, db, cfg = max(0.0, now - since) / 86400, p.db, p.config()
+    tallies = _hour_shares(p, since, now)
+    total, roles, rows = tallies["total"], tallies["roles"], tallies["rows"]
+    tasks = _tasks(db, (r["task"] for r in rows))
     work_ids = {t for t, x in tasks.items() if x.get("kind") != "review"}
     runs = _worker_runs(db, work_ids)
     firsts = {t for t in work_ids if runs.get(t) and since <= float(runs[t][0]["started"] or 0) < now}

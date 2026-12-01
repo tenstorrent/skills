@@ -1289,7 +1289,8 @@ def test_the_coordinator_digest_shows_flag_states_and_a_rearm_since_the_last_wak
     p = make(env)
     last_wake = time.time() - 5
     got = rollout.digest_lines(p, last_wake)
-    assert got[0] == rollout.DIGEST_HEADER and len(got) == 2, "nothing changed: only the state line"
+    assert got[0] == rollout.DIGEST_HEADER and len(got) == 3 and "GLM share" in got[2], \
+        "nothing changed: the state line and the GLM share line"
     assert "glm_device: off" in got[1] and "glm_code: off" in got[1]
     # The wave gate rolls the project back for the flag, then the user re-arms it from the terminal.
     rollout.stop_project("glm_device", p.name, "a step GLM took on its own")
@@ -1302,7 +1303,8 @@ def test_the_coordinator_digest_shows_flag_states_and_a_rearm_since_the_last_wak
     assert "glm_code set to 2" in text
     assert not any("eta_history" in line for line in got[2:]), "older entries stay out"
     # The next wake again: only newer moves show.
-    assert rollout.digest_lines(p, time.time()) == [got[0], got[1]], "its change lines age out"
+    aged = [l for l in rollout.digest_lines(p, time.time()) if "GLM share" not in l]   # the share line's window moves
+    assert aged == [got[0], got[1]], "its change lines age out"
     # The coordinator's digest itself carries the section.
     from ttp import coordinator as coord
     secs = dict(coord.digest_parts(p, {}, [], [])[0])

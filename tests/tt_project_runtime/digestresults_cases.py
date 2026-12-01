@@ -146,3 +146,20 @@ def test_digest_results_show_a_lead_tasks_spec_result_line_over_its_hold_note(en
     p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "the stored summary"}))
     got = dr._entry(p.db, p.db.task(tid), "tag", clip)
     assert "the stored summary" in got and "measured 3 of 3" not in got
+
+
+def test_digest_results_carry_a_named_result_list(env, tmp_path):
+    """A result list the coordinator would open the result file for (the replay lines a rollout fix
+    did not run) is in the digest entry, so no wake needs a call to read it."""
+    from ttp import coordinator as coord
+    p = make(env)
+    p.db.x("UPDATE events SET status='handled'")
+    tid = p.db.add_task("fix the rollout", "s", kind="code")
+    p.db.update_task(tid, status="done", result=json.dumps(
+        {"status": "done", "summary": "fixed", "rollout_fixed_lines_not_run":
+         ["ttp rollout fixed glm_work --fix 1 --runs 2", "ttp rollout fixed glm_work --fix 3 --runs 4"]}))
+    p.db.x("INSERT INTO runs(task, role, dir, status) VALUES(?,?,?,?)", (tid, "worker", str(tmp_path / "r"), "done"))
+    parts, _ = coord.digest_parts(p, {}, [], [], {})
+    got = _dr_section(parts)
+    assert "rollout_fixed_lines_not_run (2)" in got, got
+    assert "ttp rollout fixed glm_work --fix 1 --runs 2" in got

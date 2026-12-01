@@ -24,6 +24,7 @@ KEEP = 300              # seen ids kept
 NAMED_RE = re.compile(r"(?<!msg )(?<!message )(?:#|\btask:)(\d+)\b")
 HEAD = "## Task results (named this wake or recently finished; each once per change; full result at its path)"
 CLEAN = ("pushed", "landed", "nothing")
+RESULT_LISTS = ("rollout_fixed_lines_not_run",)   # result lists a wake reads the file for
 
 
 def on(cfg: dict) -> bool:
@@ -71,6 +72,10 @@ def _entry(db, t: dict, tag: str, clip) -> str:
     lines = [f"- #{t['id']} {task_outcome(t)}: {clip(t['title'], 90)}"]
     if summary:
         lines.append("  " + spans.wrap(summary, f"result of #{t['id']}", tag))
+    for key in RESULT_LISTS:
+        items = [str(x) for x in (r.get(key) or []) if str(x or "").strip()]
+        if items:   # the lists a wake reads the result file for, already in the record
+            lines.append(f"  {key} ({len(items)}): " + clip("; ".join(items), 3 * SUMMARY))
     lines.append(f"  result: {path}" + (f"; push {push['status']}" + (f" {push['sha'][:10]}" if push["sha"] else "")
                                         if push else ""))
     return "\n".join(lines)

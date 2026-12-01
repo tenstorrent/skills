@@ -1007,3 +1007,21 @@ def test_glm_share_counts_the_model_that_served_a_run_not_the_one_its_row_asked_
     assert (s["total"]["glm_runs"], s["total"]["glm_hours"], s["total"]["hour_pct"]) == (1, 1.0, 20.0), s["total"]
     assert s["reviews_on_glm"] == [] and s["bad_output"] == []
     assert sum(v["runs"] for v in s["held"].values()) == 2, s["held"]
+
+
+def test_the_digest_line_gives_the_share_with_and_without_the_largest_project(env, monkeypatch, tmp_path):
+    """The rollout digest's GLM share line: this project's share, every local project's, and the same
+    figure without the largest contributor, so a wake needs no `ttp stats --glm-share` call."""
+    from ttp import glmshare
+    p = make(env)
+    now = 1_000_000_000.0
+    _gs_run(p, _gs_task(p), now - 3600, 1)                       # 1 GLM hour here
+    other = make({**env, "repo": str(tmp_path / "repo2")}, name="demo2")  # a second project, 3 Claude hours
+    for _ in range(3):
+        _gs_run(other, _gs_task(other), now - 3600, 1, provider="claude", model="opus")
+    seen = {}
+    from ttp import rollout as _r
+    monkeypatch.setattr(_r, "local_projects", lambda: {**seen, p.name: p, other.name: other})
+    line = glmshare.share_line(p, now - 86400, now)
+    assert f"this project 100.0% of 1.0h" in line and "all projects 25.0%" in line, line
+    assert f"without {other.name} 100.0%" in line, line
