@@ -5281,11 +5281,11 @@ def test_spill_never_fails_a_request_on_a_result_the_base_sends(tmp_path, mock_c
 def test_spill_arm_is_a_stable_hash_of_the_run_id_and_control_counts_without_cutting(tmp_path):
     from ttp.chatbridge import Spill, to_chat
     runs = [tmp_path / str(n) for n in range(200)]
-    arms = [Spill.for_run({}, d).arm for d in runs]
-    assert arms == [Spill.for_run({}, d).arm for d in runs] and 60 < arms.count("spill") < 140   # default 50%
-    assert {Spill.for_run({"tool_spill_ab_pct": 100}, d).arm for d in runs} == {"spill"}
+    assert {Spill.for_run({}, d).arm for d in runs} == {"spill"}, "the default puts every run in the spill arm"
+    half = [Spill.for_run({"tool_spill_ab_pct": 50}, d).arm for d in runs]
+    assert half == [Spill.for_run({"tool_spill_ab_pct": 50}, d).arm for d in runs] and 60 < half.count("spill") < 140
     assert {Spill.for_run({"tool_spill_ab_pct": 0}, d).arm for d in runs} == {"control"}
-    assert {Spill.for_run({"tool_spill_ab_pct": 150}, d).arm for d in runs} == {"spill", "control"}   # the default
+    assert {Spill.for_run({"tool_spill_ab_pct": 150}, d).arm for d in runs} == {"spill"}   # an invalid share: the default
     ctl = Spill(tmp_path, 100, "control")
     text = "c" * 5000
     assert _tool_msgs(to_chat(_results(("t1", text)), "m", spill=ctl)) == [text] and not (tmp_path / "t1.txt").exists()

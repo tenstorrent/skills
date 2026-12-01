@@ -663,7 +663,7 @@ def _image_part(b: dict) -> dict | None:
     return None
 
 
-SPILL_CHARS, SPILL_AB_PCT, SPILL_SENT = 4000, 50, 1500   # tool_spill_chars, tool_spill_ab_pct; chars the model gets
+SPILL_CHARS, SPILL_AB_PCT, SPILL_SENT = 4000, 100, 1500   # tool_spill_chars, tool_spill_ab_pct; chars the model gets
 SPILL_KEYS = {"tool_spill_chars": (SPILL_CHARS, None), "tool_spill_ab_pct": (SPILL_AB_PCT, 100)}   # key: (default, top)
 
 
