@@ -432,6 +432,44 @@ def test_draft_guard_allows_a_path_that_keeps_the_harness_bin_first(env, tmp_pat
         assert denied(cmd), cmd
 
 
+def test_draft_guard_counts_a_path_change_only_where_it_reaches_gh(env, tmp_path, monkeypatch):
+    """A script may run one command in a clean environment and call gh by its name, or through the harness
+    queue, on another; a PATH change on the gh call, one that outlives its command, or one the hook cannot
+    place stays refused."""
+    from ttp import hook
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj"))
+    monkeypatch.delenv("TTP_TASK", raising=False)
+    clean = "env -i HOME=/tmp/x PATH=/usr/local/bin:/usr/bin:/bin python3 -c 'print(1)'\n"
+
+    def denied(script):
+        (tmp_path / "s.sh").write_text(script)
+        out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": "bash s.sh"}, "cwd": str(tmp_path)})
+        return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    allowed = [clean + "ttp gh-queue run -- git-publish\n", clean + "gh pr view 1\n",
+               "# a clean env -i run; gh calls go through the queue\n" + clean
+               + "Q='ttp gh-queue run --'\n$Q api repos/o/r/releases/tags/t\necho \"no gh call here\"\n",
+               "env -i PATH=/usr/bin make test && gh pr ready 1\n",
+               clean + "ttp gh-queue run -- gh pr create --draft --title t --body b\n"]
+    for script in allowed:
+        assert not denied(script), script
+    refused = ["PATH=/tmp/x gh pr ready 1\n", "env -i PATH=/usr/bin gh pr ready 1\n", "/usr/bin/gh pr ready 1\n",
+               "env PATH=/x gh pr ready 1\n", clean + "export PATH=/x\ngh pr ready 1\n", "PATH=/x\ngh pr ready 1\n",
+               "PATH=/x :\ngh pr ready 1\n", "if true; then PATH=/x; fi\ngh pr ready 1\n",
+               'E=(env -i PATH=/x)\n"${E[@]}" gh pr ready 1\n', "f() { gh pr ready 1; }\nenv -i PATH=/x f\n",
+               "shopt -s expand_aliases\nalias f='gh pr ready 1'\nPATH=/x f\n",
+               "f() { gh pr ready 1; }\nexport -f f\nenv PATH=/x bash -c f\n",
+               "n=f\neval \"$n() { gh pr ready 1; }\"\nPATH=/x f\n",
+               "shopt -s expand_aliases\nali\"\"as f='gh pr ready 1'\nPATH=/x f\n",
+               "C='gh pr ready 1'\nenv -i PATH=/x GC=\"$C\" python3 run.py\n",
+               "env -i PATH=/x python3 \\\n  -c 'import os; os.system(\"gh pr ready 1\")'\n",
+               "echo 'gh pr ready 1' | env -i PATH=/x bash\n",
+               "python3 - <<EOF\nx = 'env -i PATH=/x true'\nos.system(x.replace('true', 'gh pr ready 1'))\nEOF\n"]
+    for script in refused:
+        assert denied(script), script
+
+
 # --- the form of every PR body (prguard.body_form_problem) -------------------------------------------
 
 def test_pr_body_internal_refs_are_ids_not_github_refs_counts_or_versions():

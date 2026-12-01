@@ -578,6 +578,13 @@ STDIN_SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:python[\d.]*|[a-z]*sh|node|ruby|
 INERT = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "rg"}
 INERT_RE = re.compile(r"\b(?:echo|printf|cat|e?grep|fgrep|rg|git|ttp)\b")
 READERS = INERT - {"echo", "printf"} | {"head", "tail", "sort", "uniq", "wc", "cut", "less", "more"}
+# gh named where a command runs it, by name, by path or through the harness queue (gh-queue)
+GH_NAME_RE = re.compile(r"(?<![\w.-])gh(?![\w.])")
+# Commands an assignment before them outlives (POSIX special builtins, declarations) or that run other code
+KEEPS_PATH = {":", "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset", "declare",
+              "typeset", "local", "builtin", "break", "continue"}
+# Script text that makes a command name run other code: a function or alias, eval, a sourced file
+RUNS_OTHER_RE = re.compile(r"\b(?:alias|eval|function|source)\b|(?<![\w.-])\.\s|\(\s*\)\s*[{(]|\b(?:export|declare)\s+-\w*f")
 GH_WORD_RE = re.compile(r"(?<![\w./-])gh(?![\w.-])")
 GUARDED_RE = re.compile(r"(?<![\w./-])" + GUARDED)
 # A variable in command position running a guarded gh command: `G=...; $G pr ready 7`
@@ -1058,21 +1065,56 @@ def path_change(text: str, trusted: bool | None = None) -> bool:
     value does not visibly start with it (_keeps_harness_first; appending to $PATH is fine), `env -i`,
     `env -u` or `unset PATH`. `trusted`: `$TTP_PROJECT` is the run's (default: judged from `text`)."""
     trusted = _project_trusted(text) if trusted is None else trusted
-    return any(not (m.group().endswith("PATH=") and _keeps_harness_first(text, m.end(), trusted))
-               for m in PATH_CHANGE_RE.finditer(text))
+    return bool(_path_changes(text, trusted))
+
+
+def _path_changes(text: str, trusted: bool) -> list[int]:
+    """Where `text` changes PATH (path_change): the last character of each change."""
+    return [m.end() - 1 for m in PATH_CHANGE_RE.finditer(text)
+            if not (m.group().endswith("PATH=") and _keeps_harness_first(text, m.end(), trusted))]
+
+
+def _gh_path_change(text: str, full: str, trusted: bool) -> bool:
+    """A PATH change in `text` (the _split scan of script `full`) can reach a gh call. One cannot only in
+    a comment, or on one plain command that names no gh (`env -i PATH=/x make`) and leaves PATH alone
+    after it; where the hook cannot tell (a heredoc body, input from a pipe or a redirect, an expansion,
+    more than one command, a script that defines a function or alias or runs eval or a sourced file), it can."""
+    changes = _path_changes(text, trusted)
+    if not changes:
+        return False
+    comments, pieces = _comment_starts(text, _quoting(text)), _pieces(text)
+    bodies = {line for _, body, _ in _heredocs(full)[1] for line in body}
+    code = text
+    for c in sorted(comments, reverse=True):
+        stop = text.find("\n", c)
+        code = code[:c] + (code[stop:] if stop >= 0 else "")
+    runs_other = bool(RUNS_OTHER_RE.search(re.sub(r"[\"'\\]", "", code)))
+    for pos in changes:
+        start, end = text.rfind("\n", 0, pos) + 1, text.find("\n", pos)
+        if any(start <= c <= pos for c in comments):
+            continue
+        k = next(k for k, (s, e, _) in enumerate(pieces) if s <= pos <= e)
+        piece = text[pieces[k][0]:pieces[k][1]]
+        segs = _segments(piece, strip=False)
+        argv = _strip_prefix(segs[0]) if len(segs) == 1 else []
+        if (text[start:None if end < 0 else end] in bodies or not argv or GH_NAME_RE.search(piece)
+                or re.search(r"[$`<]", piece) or k and pieces[k - 1][2] in ("|", "|&")
+                or not re.fullmatch(r"[\w./+-]+", argv[0]) or os.path.basename(argv[0]) in KEEPS_PATH or runs_other):
+            return True
+    return False
 
 
 def draft_bypass(text: str, path_changed: bool = False, trusted: bool = True) -> str | None:
     """Why `text` (a command line or a script it runs) gets around the gh draft guard, else None.
     `path_changed`: the command line that runs this script changes PATH (`PATH=/x bash s.sh`).
     `trusted`: that command line leaves TTP_PROJECT alone, so the script's `$TTP_PROJECT` is the run's."""
-    full = text
+    full, trusted = text, trusted and _project_trusted(text)
     commands, text = _split(text)
     if PATH_GH_RE.search(text):
         return "call gh by its name only: every gh call, reads included, goes through the harness's gh"
     if (GUARDED_RE.search(text) and ((OTHER_GH_RE.search(text) and GH_WORD_RE.search(text)) or VAR_GH_RE.search(text))
-            or (path_changed or path_change(text, trusted and _project_trusted(full)))
-            and (GH_ARGV_RE.search(text) or _gh_writes(commands, text))):
+            or (GH_ARGV_RE.search(text) or _gh_writes(commands, text))
+            and (path_changed or _gh_path_change(text, full, trusted))):
         return ("call gh by its name, with PATH as the run set it: every gh call, reads included, goes through "
                 "the harness's gh first")
     if _api_draft_change(text, full):
