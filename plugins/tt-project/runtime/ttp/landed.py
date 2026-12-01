@@ -940,10 +940,10 @@ def _close_review(p, task: dict, sha: str, landed: bool = True) -> str:
     return "; it was in review and is now done"
 
 
-def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str) -> tuple[str, bool]:
+def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, handed: str = "") -> tuple[str, bool]:
     """The acceptance rules a candidate landing `full` of `branch` passes or is refused by: the
     landing check's words, and whether the sha is the branch's own rebased landing. Each refusal
-    raises ValueError with its reason. Returns (words, as_rebased)."""
+    raises ValueError with its reason. `handed`: the head the task handed off. Returns (words, as_rebased)."""
     if repo == p.root or ref:
         onto = ref or _push_ref(p, repo)
         rc, words = check(p, repo, full, onto=onto)
@@ -967,8 +967,11 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str) ->
     own_head = bool(ref) and full == head
     in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
     # In a branch that landed as rebased, a sha of the branch is the work landing, not a commit
-    # that predates it: the queue landed the very tip a review's rebase left the branch at.
-    as_rebased = landed_as_rebased and in_branch
+    # that predates it: the queue landed the very tip a review's rebase left the branch at. A commit
+    # the handed-off head already holds (the branch's base or older) still predates the work, and
+    # without a handed-off head there is nothing to tell the two apart.
+    as_rebased = (landed_as_rebased and in_branch and bool(handed)
+                  and _git(repo, "merge-base", "--is-ancestor", full, handed).returncode != 0)
     if in_branch and not as_rebased:
         raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
     base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""
@@ -1031,10 +1034,11 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         raise ValueError(f"no commit {sha} in {repo}, the repository with branch {branch} "
                          f"(searched {', '.join(map(str, dict.fromkeys([*repos, p.root])))}; "
                          "run from the repository that has it, or pass --repo <path>)")
-    words, as_rebased = _record_gates(p, repo, branch, ref, head, full)
+    from . import integrate   # late: integrate loads worktree, whose imports reach this module
+    handed = integrate.member_head(repo, tid)
+    words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
-        from . import integrate   # late: integrate loads worktree, whose imports reach this module
-        head = integrate.member_head(repo, tid) or head
+        head = handed or head
     _record_superseded(p.db, tid, head, full)
     return f"task #{tid}: branch {branch} at {head[:10]} recorded as superseded by {full[:10]} ({words})"
 
