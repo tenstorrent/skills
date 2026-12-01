@@ -191,6 +191,20 @@ def _sections(text: str, cfg: dict) -> str:
     return own_off(drop_section(text, OWN_SECTION)) if own_push(cfg) == "off" else text
 
 
+LANDING_SECTION, PR_SECTION = "## Landing on the project's branch", "## Pull requests"   # kind-code.md's
+
+
+def _code_sections(p: Project, text: str, task: dict, cfg: dict) -> str:
+    """kind-code.md less the push sections its task cannot use while own pushes are off (no branch but the
+    push branch can be published): the landing one unless it may land its own work (task_may_self_land),
+    the pull request one unless it carries a PR branch (carried_branch) or a PR."""
+    if own_push(cfg) != "off":
+        return text
+    if not task_may_self_land(p, task["id"], cfg):
+        text = drop_section(text, LANDING_SECTION)
+    return text if carried_branch(task) or task.get("pr_url") else drop_section(text, PR_SECTION)
+
+
 # kind-code.md's advice for a push refused as based on another branch, and its stand-in with own pushes off.
 OWN_REFUSAL = re.compile(r"else publish it with\s+`ttp push --own --detach`\.")
 OWN_REFUSAL_OFF = "else hand off `blocked` with its message (own pushes are off: delivery.own_push)."
@@ -1031,10 +1045,12 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
                  "workers, so do not install into it; its editable installs import the project root's code, not "
                  "yours; need other packages? make a venv of your own in the working directory)\n") if venv else ""
     memory, rules = worker_memory_block(p), worker_rules(p, task)
+    kind_text = _sections(_raw(p, f"kind-{kind}.md"), cfg)
+    kind_text = _code_sections(p, kind_text, task, cfg) if kind == "code" else kind_text
     parts = [
         restart_block(p, prev),
         streamguard.prompt_block(prev),
-        _sections(_raw(p, f"kind-{kind}.md"), cfg).replace("{ponytail_skill}", skill_file())
+        kind_text.replace("{ponytail_skill}", skill_file())
         .replace("{ponytail_pin}", pinned(cfg, provider or task.get("provider"))),
         memory,
         rules,

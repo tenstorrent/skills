@@ -169,3 +169,37 @@ def test_a_worker_run_sees_each_rule_sentence_once_across_its_system_prompt_and_
                         twice.append(s)
                     seen.add(s)
         assert not twice, (kind, twice[:3])
+
+
+
+def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_and_stays_under_the_cap(env):
+    """Own pushes off (only the push branch can be published): a code run that may not land itself is sent
+    neither kind-code.md's landing section nor its pull request one, while the shared-branch push ban and
+    worker.md's PR rules still reach it once each; a run that may land itself keeps the landing section, one
+    that carries a PR branch the PR section. A code run of a project with a long charter and memory counts
+    under the prompt cap."""
+    from ttp import promptdrift, prompts
+    p = _capped_project(env, goals=30)
+    p.set_config("delivery.own_push", "off")
+    t = _a_task(p)
+
+    def sent(task, branch="ttp/t1-x"):
+        prompt = prompts.worker_task(p, task, str(p.root), branch)
+        return prompts.worker_system(p, task) + "\n\n" + prompt, prompt
+
+    full, prompt = sent(t)
+    assert prompts.LANDING_SECTION not in full and prompts.PR_SECTION not in full, prompt
+    for rule in ("NEVER push to or force-push a shared branch", "NEVER mark a PR ready for review"):
+        assert " ".join(full.split()).count(rule) == 1, rule
+    p.set_config("delivery.push_branch", "dev/widget")
+    p.set_config("delivery.code_tasks_may_push", True)
+    full, prompt = sent(t)
+    assert prompts.LANDING_SECTION in prompt and prompts.PR_SECTION not in prompt
+    assert full.count("Exit codes (of `ttp push --detach`") == 1
+    p.db.update_task(t["id"], pr_url="https://github.com/acme/widgets/pull/7")
+    assert prompts.PR_SECTION in sent(p.db.task(t["id"]))[1]
+    run = p.runs / "sized"
+    run.mkdir(parents=True)
+    (run / "system.md").write_text(prompts.worker_system(p, t))
+    (run / "prompt.md").write_text(prompts.worker_task(p, p.db.task(t["id"]), str(p.root), "ttp/t1-x"))
+    assert promptdrift.counted_bytes(p, run) < prompts.PROMPT_MAX_BYTES

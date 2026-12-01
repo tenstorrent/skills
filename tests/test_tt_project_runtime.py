@@ -41436,6 +41436,11 @@ def test_own_push_off_keeps_own_out_of_the_code_prompt_and_pr_fix_specs(env):
     t = p.db.task(p.db.add_task("Speed up the loader", "Make it faster.", kind="code"))
     assert "--own" in worker_task(p, t, str(p.root), "ttp/t1-x")
     p.set_config("delivery.own_push", "off")
+    # A task that may land itself and carries a PR keeps both push sections (_code_sections).
+    p.set_config("delivery.push_branch", "dev/widget")
+    p.set_config("delivery.code_tasks_may_push", True)
+    p.db.update_task(t["id"], pr_url="https://github.com/acme/widgets/pull/3")
+    t = p.db.task(t["id"])
     # Its kind's rules, without worker.md's for its kind (worker_rules, as in the system prompt before).
     kind_part = lambda task, branch: worker_task(p, task, str(p.root), branch).replace(worker_rules(p, task), "")
     prompt = kind_part(t, "ttp/t1-x")
