@@ -507,14 +507,9 @@ def replay_estimates(db, now: float, days: float = WINDOW_D, c: dict | None = No
             fs_at[at] = hist_factors(allp, at, lo, hi, need)
         return fs_at[at].get(kind)
 
-    def ids_of(p: dict) -> list[int]:
-        o = obligations.get(db, p["ref"])
-        return obligations.live_owner_ids(db, o) if o else []
-
-    def corrected(p: dict, h) -> float | None:
+    def corrected(p: dict, ids: list[int], h) -> float | None:
         """Seconds the corrected history estimate gives the row's owners at its first ETA: each owner
         task's own kind's factor as known then (hist_shown_ids, the live rule), None without one."""
-        ids = ids_of(p)
         factors = {}
         for tid in ids:
             t = db.task(tid)
@@ -528,18 +523,19 @@ def replay_estimates(db, now: float, days: float = WINDOW_D, c: dict | None = No
         k = ("default" if p["ref"] in untimed else "quoted") if p["quoted"] else \
             "promise" if p["ref"][0] == "o" else "computed"
         promised = p["promised"]
-        if k in ("default", "promise", "quoted"):
-            h = eta.history(db, p["ts"])   # built once per row: hist_end would rebuild it per owner
+        h = eta.history(db, p["ts"])   # built once per row: hist_end would rebuild it per owner
+        o = obligations.get(db, p["ref"])
+        ids = obligations.live_owner_ids(db, o) if o else []
         if k in ("default", "promise"):
             # the live rule: the history estimator when it may speak (an owner's run begun by the
             # ETA is the one thing the ledger can still see), the recorded walk or default otherwise
-            if (est := corrected(p, h)) is not None and not obligations.run_begun(db, ids_of(p), p["ts"]):
+            if (est := corrected(p, ids, h)) is not None and not obligations.run_begun(db, ids, p["ts"]):
                 promised = est
-        elif k == "quoted" and (est := corrected(p, h)) and p["promised"] > obligations.QUOTE_X * est:
+        elif k == "quoted" and (est := corrected(p, ids, h)) and p["promised"] > obligations.QUOTE_X * est:
             flagged += 1
         elif k == "computed" and (f := factor_at(p["kind"], p["ts"])):
             try:
-                he = hist_end(db, p["ref"], p["ts"], eta.history(db, p["ts"]))
+                he = hist_end(db, p["ref"], p["ts"], h)
             except Exception:
                 he = None
             if he:

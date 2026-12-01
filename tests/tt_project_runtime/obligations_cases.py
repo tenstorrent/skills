@@ -1988,3 +1988,19 @@ def test_a_default_due_never_lands_in_the_past_or_behind_an_estimator_error(env,
     for name in ("owners_estimate", "obligation_estimate"):
         monkeypatch.setattr(eta, name, boom)
     assert ob.default_due(p.db, [1], now, 6.0) == pytest.approx(now + 6 * 3600)
+
+
+def test_run_begun_reads_a_never_started_run_row_only_while_it_is_live_at_that_time(env):
+    """A run row with no start time is a run being set up: begun while unended or ended after the
+    asked time, never begun once its setup ended before it (the walk's first_run reads it the same way)."""
+    import time
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    tid = p.db.add_task("the step", "s", kind="work", status="queued")
+    assert not ob.run_begun(p.db, [tid], now)
+    p.db.x("INSERT INTO runs(task, role, status, started, ended) VALUES(?, 'worker', 'failed', NULL, ?)", (tid, now - 100))
+    assert ob.run_begun(p.db, [tid], now - 200), "set up and still live at that time"
+    assert not ob.run_begun(p.db, [tid], now), "its setup ended before that time"
+    p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', NULL)", (tid,))
+    assert ob.run_begun(p.db, [tid], now), "an unended setup is begun"

@@ -1935,7 +1935,7 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     if moves >= SLACK_MOVES:
         why = f"its due moved {moves} times before {owners} started"
     elif due - made > SLACK_S and (work := eta.work_s(p.db, ids, now)) is not None and work < SHORT_WORK_S:
-        why = (f"it is due {int((due - made) // 60)} min after it was made for about {max(1, round(work / 60))} "
+        why = (f"it is due {int((due - made) // MINUTE_S)} min after it was made for about {max(1, round(work / MINUTE_S))} "
                f"min of work, and {owners} has not started")
     elif pr.get("timed") and pr.get("order") is None and not _user_set(pr) \
             and (e := _likely_end(p.db, o, now)) is not None and e > now and due - now > QUOTE_X * (e - now):
@@ -2611,13 +2611,14 @@ def first_run(db, tids, at: float) -> float | None:
 def run_begun(db, tids, at: float) -> bool:
     """Whether any task in `tids` had a run begun by `at`: the history estimator models work that has
     not begun, so an owner whose run started is read by the walk (the promotion rule's own check,
-    read at a past time). A run row with no start time counts as begun: its run is being set up, and
-    the walk, never the history estimator, is what reads a task from that moment on."""
+    read at a past time). A run row with no start time counts as begun only while it is unended or
+    ended after `at`: its run is being set up, and the walk, never the history estimator, reads a task
+    then; a setup that ended before `at` never began, as first_run reads it."""
     if not tids:
         return False
     q = ",".join("?" * len(tids))
     return bool(db.one(f"SELECT 1 FROM runs WHERE task IN ({q}) AND role!='coordinator' "
-                       f"AND (started IS NULL OR started<?)", (*tids, at)))
+                       f"AND (started<? OR (started IS NULL AND (ended IS NULL OR ended>=?)))", (*tids, at, at)))
 
 
 def _held_by_design(db, tids, at: float) -> bool:
