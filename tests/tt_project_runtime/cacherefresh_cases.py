@@ -46,12 +46,41 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
     assert any("kept the session's prompt cache warm" in m for m in logs), logs
 
 
+def test_a_failed_refresh_books_nothing_and_keeps_the_record(env, monkeypatch):
+    """A CLI error or an empty usage books no spend and does not advance the refresh record."""
+    from ttp import cacherefresh
+    p = make(env)
+    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
+    p.db.set_kv(cacherefresh.KEY, {"at": 123.0, "n": 1})
+    for rc, out in ((1, b""), (0, b'{"type": "result"}\n')):
+        done = {}
+
+        def fake_run(argv, input, timeout, capture_output, cwd, env):
+            done["proc"] = subprocess.CompletedProcess(argv, rc, stdout=out, stderr=b"boom")
+            return done["proc"]
+
+        monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
+        logs = []
+        cacherefresh.fire(p, p.config(), logs.append, background=False)
+        assert p.db.kv(cacherefresh.KEY) == {"at": 123.0, "n": 1}, "the record moved on a failure"
+        assert logs and "cache refresh failed" in logs[0], logs
+        assert not p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
+
+
 def test_fire_skips_when_nothing_can_be_replayed(env):
     from ttp import cacherefresh
     p = make(env)
     assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
-    _recorded_wake(p, ["agent"], str(p.base))
+    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
     assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is True
+
+
+def test_fire_skips_a_recorded_wake_with_no_session_to_refresh(env, monkeypatch):
+    """A one-shot recording (no --resume) refreshes a prefix no wake reads, so it never fires."""
+    from ttp import cacherefresh
+    p = make(env)
+    _recorded_wake(p, ["agent", "--flag"], str(p.base))
+    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
 
 
 def test_stdin_bytes_keeps_cached_blocks_and_drops_the_wake_message(env, tmp_path):

@@ -13054,8 +13054,9 @@ class Daemon:
                 if w["due"] == "cache":
                     # The cheap refresh keeps the session's prompt cache warm (cacherefresh.py);
                     # nothing else wakes a turn, so an unfireable refresh stops the retries too.
-                    if not cacherefresh.fire(self.p, self.cfg, lambda m: log(self.p, m)):
-                        db.set_kv(cacherefresh.KEY, {"at": now, "n": int(c.get("cache_wake_max", 2) or 2)})
+                    fired = cacherefresh.fire(self.p, self.cfg, lambda m: log(self.p, m))
+                    if fired is False:   # None: one is already under way
+                        db.set_kv(cacherefresh.KEY, {"at": now, "n": max(int(c.get("cache_wake_max", 2) or 0), 0)})
                     return
                 if w["due"] == "starve":
                     db.set_kv("starve", w["starve"])

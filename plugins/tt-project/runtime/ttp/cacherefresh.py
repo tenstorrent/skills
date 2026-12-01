@@ -32,15 +32,18 @@ _lock = threading.Lock()
 _inflight: set[str] = set()   # run dirs whose refresh is under way
 
 
-def last_run(db) -> tuple[list[str], Path, str] | None:
-    """(recorded argv, run dir, cwd) of the last ok coordinator wake that left an argv, else None."""
+def last_run(db) -> tuple[list[str], dict, Path, str] | None:
+    """(recorded argv, recorded env, run dir, cwd) of the last ok coordinator wake that left a
+    session to refresh; None when the newest ok wake recorded no resumable session."""
     row = db.one("SELECT dir FROM runs WHERE role='coordinator' AND status='ok' AND dir IS NOT NULL "
                  "ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1")
     if not row or not row["dir"]:
         return None
     try:
         spec = json.loads((Path(row["dir"]) / "run.json").read_text())
-        return spec["argv"], Path(row["dir"]), spec["cwd"]
+        if "--resume" not in spec["argv"]:   # a one-shot run refreshes a prefix no wake reads
+            return None
+        return spec["argv"], spec.get("env") or {}, Path(row["dir"]), spec["cwd"]
     except (OSError, ValueError, KeyError):
         return None
 
@@ -66,23 +69,24 @@ def stdin_bytes(run_dir: Path) -> bytes:
     return PROMPT.encode()
 
 
-def fire(p, cfg, log, background: bool = True) -> bool:
-    """Start the refresh in the background; False when nothing can be replayed, or a refresh for
-    the same wake is already under way. `background=False` runs it in the caller's thread (tests)."""
+def fire(p, cfg, log, background: bool = True):
+    """Start the refresh in the background. False when nothing can be replayed, None while one
+    for the same wake is already under way. `background=False` runs it in the caller's thread
+    (tests)."""
     got = last_run(p.db)
     if not got:
         return False
-    argv, run_dir, cwd = got
+    argv, recorded_env, run_dir, cwd = got
     with _lock:
         if str(run_dir) in _inflight:
-            return False
+            return None
         _inflight.add(str(run_dir))
 
     def work():
         try:
-            out = subprocess.run(_argv_for(argv, p.db), input=stdin_bytes(run_dir), capture_output=True,
-                                 timeout=TIMEOUT_S, cwd=cwd, env=ttl_env(cfg))
-            _book(p, out.stdout, log)
+            proc = subprocess.run(_argv_for(argv, p.db), input=stdin_bytes(run_dir), capture_output=True,
+                                  timeout=TIMEOUT_S, cwd=cwd, env=_env(cfg, recorded_env))
+            _book(p, proc, cfg, log)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"cache refresh failed: {type(e).__name__}: {e}"[:400])
         finally:
@@ -115,24 +119,38 @@ def _argv_for(argv: list[str], db) -> list[str]:
 
 def ttl_env(cfg: dict) -> dict:
     from .providers import get_provider
-    return {**os.environ, **get_provider(cfg.get("core_provider") or "claude").cache_env("1h")}
+    return get_provider(cfg.get("core_provider") or "claude").cache_env("1h")
 
 
-def _book(p, out: bytes, log) -> None:
+def _env(cfg: dict, recorded: dict) -> dict:
+    """The daemon's environment with the recorded run's request-shaping entries (the CLI's own
+    flags and PATH; the run's identity variables stay the daemon's) and the 1-hour lifetime."""
+    keep = {k: v for k, v in (recorded or {}).items()
+            if k.startswith("CLAUDE_") or k == "PATH" or k.startswith("GIT_CONFIG_")}
+    keep.pop("CLAUDE_CODE_PROMPT_CACHE_TTL", None)   # this request goes at 1h
+    return {**os.environ, **keep, **ttl_env(cfg)}
+
+
+def _book(p, proc, cfg, log) -> None:
     """Book the refresh's spend through a connection of its own and remember when it ran (the
-    next refresh and the next wake wait from it)."""
+    next refresh and the next wake wait from it). A run that failed or booked no usage kept
+    nothing warm: the record stays as it was, so the wake is not counted as a success."""
     usage, model = {}, ""
-    for line in out.decode(errors="replace").splitlines():
+    for line in proc.stdout.decode(errors="replace").splitlines():
         j = _json(line) or {}
         msg = j.get("message") if isinstance(j.get("message"), dict) else {}
         for at in (j, msg):   # the call's usage: nested in a message, or on the result event
             if isinstance(at.get("usage"), dict):
                 usage = at["usage"]
                 model = str(msg.get("model") or model)
+    if proc.returncode != 0 or not usage:
+        why = (proc.stderr or b"no usage in its output").decode(errors="replace").strip()[:200]
+        log(f"cache refresh failed (exit {proc.returncode}): {why}")
+        return
     usd, _ = localspend.price(model or "opus", usage)
     d = dbm.DB(p.db.path)
     try:
-        d.spend("claude", usd, SOURCE, account=model or "opus",
+        d.spend(cfg.get("core_provider") or "claude", usd, SOURCE, account=model or "opus",
                 tokens_in=int(usage.get("input_tokens") or 0), tokens_out=int(usage.get("output_tokens") or 0))
         prev = d.kv(KEY) or {}
         d.set_kv(KEY, {"at": time.time(), "n": int(prev.get("n") or 0) + 1})
