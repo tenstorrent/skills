@@ -28,9 +28,10 @@ gate. A check sees AT_ENV=stop there, with the run's own variables (RUN_VARS) le
 A code task's hand-off also meets one built-in check (builtin_check, no setting): it must show a run line
 of its new tests failing on the base commit (new_test_gap), whatever ran it, and, adding more non-test lines than
 review.stack_lines, either be a stacked part or say `why this size:` (size_gap); and every code hand-off meets the
-slop scan of its diff (slop_gate): the first one with findings is sent back with them, a later one goes through
-with them noted for the reviewer, and a scan that cannot run or finish never holds the hand-off. the tests count only the tests its own
-commits add (_own_tests: never those a known base or the accepted head it continues already reaches); a run on the GLM model is checked
+slop scan of its diff (slop_gate): the first one with findings is sent back with them, a later one goes
+through with them noted for the reviewer, and a scan that cannot run or finish never holds the hand-off.
+The tests count only the tests its own commits add (_own_tests: never those a known base or the accepted
+head it continues already reaches); a run on the GLM model is checked
 further: its branch's added test lines must not name the real /tmp, /home, ~ or Path.home()
 (glm_test_hygiene), its added comments and docstrings must state the rule and never tell what happened
 (slop.new_noisy), and its hand-off must name each numbered spec step (handoff_gaps), and with the glm_probes flag on, a treatment-arm hand-off that
