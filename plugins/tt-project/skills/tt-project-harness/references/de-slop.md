@@ -30,6 +30,14 @@ The scan flags are findings for the reviewer to judge: a named, necessary consta
 The shipped code-worker prompt says the same before the worker writes code.
 The daily review's quality line quotes the scan numbers per subsystem.
 
+## The hand-off gate
+
+A code run's hand-off meets the same scan first: the harness runs the model-free delta of the run's
+diff against its base at every hand-off (see `docs/guide.md`, hand-off checks). A first hand-off with
+findings is sent back with them listed; the next one goes through with them noted for the reviewer,
+and a scan that cannot run or finish never holds the hand-off. `worker.handoff_slop_check` set to
+false turns the gate off.
+
 ## Settings (`ttp config <project> deslop.<key>`)
 
 | Key | Default | Meaning |
