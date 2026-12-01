@@ -265,18 +265,23 @@ def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | No
     return None
 
 
-def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int) -> tuple[str | None, str]:
+def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int,
+              deadline: float | None = None) -> tuple[str | None, str]:
     """The de-slop scan of the run's diff (slop.delta, model-free) as a hand-off gate: the first
     hand-off whose diff adds what the scan counts is sent back with the findings listed, a later one
     goes through with them left for the reviewer (the review spec carries its own slop block). A
-    scan that cannot run or finish in its time box never holds a hand-off: it passes with a note.
+    scan that cannot run or finish in its time box (SLOP_BUDGET_S, cut to what is left before
+    `deadline`, time.monotonic) never holds a hand-off: it passes with a note.
     `worker.handoff_slop_check` set to false turns the gate off (it is on by default)."""
     from . import slop
     cfg = p.config()
     if (cfg.get("worker") or {}).get("handoff_slop_check") is False:
         return None, ""
+    budget = SLOP_BUDGET_S if deadline is None else min(SLOP_BUDGET_S, deadline - time.monotonic())
     try:
-        d = slop.delta(root, fork, head, cfg.get("deslop"), str(p.state / "slop-cache.json"), SLOP_BUDGET_S)
+        if budget <= 0:   # slop.delta reads a budget of 0 as none
+            raise slop.Deadline()
+        d = slop.delta(root, fork, head, cfg.get("deslop"), str(p.state / "slop-cache.json"), budget)
     except slop.Deadline:
         return None, "the hand-off's slop scan did not finish in its time budget; the hand-off stands with its findings unchecked"
     except Exception as e:
@@ -366,11 +371,12 @@ def _own_tests(p: Project, task: dict, root: Path, head: str, fork: str) -> set 
         return None
 
 
-def builtin_check(p: Project, task: dict, handoff, run_dir: Path | None = None) -> tuple[dict | None, list[str]]:
+def builtin_check(p: Project, task: dict, handoff, run_dir: Path | None = None,
+                  deadline: float | None = None) -> tuple[dict | None, list[str]]:
     """The built-in check's ({name, output}, notes for the log) on a code task's hand-off: glm_test_hygiene,
     slop.new_noisy and handoff_gaps on a GLM run's branch diff, else only its new tests' base-failing run
     line (new_test_gap); the slop gate adds its line on every provider. None when it passes, does not
-    apply or git cannot tell."""
+    apply or git cannot tell. The slop scan stops by `deadline` (time.monotonic), as run's checks do."""
     if not builtin_applies(task, handoff):
         return None, []
     got = _branch_diff(p, task)
@@ -379,7 +385,7 @@ def builtin_check(p: Project, task: dict, handoff, run_dir: Path | None = None) 
     root, head, diff, fork = got
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
-    line, note = slop_gate(p, root, fork, head, _sendbacks(task, run_dir)) if done else (None, "")
+    line, note = slop_gate(p, root, fork, head, _sendbacks(task, run_dir), deadline) if done else (None, "")
     notes = [note] if note else []
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
@@ -391,6 +397,7 @@ def builtin_check(p: Project, task: dict, handoff, run_dir: Path | None = None) 
         noisy = slop.new_noisy(root, fork, head)
     except (OSError, RuntimeError, subprocess.SubprocessError):   # git cannot tell: the rest of the check still stands
         noisy = []
+    noisy = [n for n in noisy if f"comment line {n['at']}: " not in (line or "")]   # the slop gate's line already lists it
     bad = glm_test_hygiene(diff)
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
@@ -461,7 +468,7 @@ def run(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | None, deadli
     None, "broken": [{name, run, why, output}], "notes": lines for the log}; {} when none apply. By `deadline`
     (time.monotonic) each check's timeout is cut to the time left, and none starts after it."""
     notes: list[str] = []
-    bad, gate_notes = builtin_check(p, task, handoff, run_dir)
+    bad, gate_notes = builtin_check(p, task, handoff, run_dir, deadline)
     notes += gate_notes
     if bad:
         return {"failed": bad, "broken": [], "notes": notes}

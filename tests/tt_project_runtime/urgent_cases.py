@@ -871,6 +871,75 @@ def test_a_follow_up_on_an_open_tasks_file_branch_or_lineage_folds_into_it(env):
     assert json.loads(p.db.task(hop)["labels"]) == [f"continues:{root}"]
 
 
+def test_a_follow_up_folded_into_an_open_task_is_never_added_as_its_own_task(env):
+    """A follow-up the daemon folded into a queued task, then added by a coordinator task_add whose title
+    carries the follow-up's title and whose spec names its source task, is refused, naming the task that
+    owns it: no second task builds the same change. It never shows as an open follow-up."""
+    from ttp import coordinator as coord, unstarted
+    p = make(env)
+    target = p.db.add_task("cache work", "Edit plugins/x/runtime/cache.py.", kind="harness", origin="coordinator")
+    fup = "next step: reuse the cached encoding when a clip repeats its inputs"
+    tid = _urgent_done(env, p, "Find the repeats", [{"title": fup, "spec": "Reuse it in runtime/cache.py."}])
+    (ev,) = _proposed(p, tid)
+    assert f"(folded into #{target}" in ev["text"] and f"Folded follow-up from #{tid}" in p.db.task(target)["spec"]
+    before = p.db.one("SELECT MAX(id) n FROM tasks")["n"]
+    problems = coord.apply(p, [{"type": "task_add", "title": f"{fup} (sized)", "kind": "harness",
+                                "spec": f"Finding of the finished task #{tid}: build the reuse."}])
+    assert len(problems) == 1 and f"follow-up {ev['id']} of #{tid}" in problems[0] \
+        and f"already folded into #{target} (queued)" in problems[0], problems
+    assert p.db.one("SELECT MAX(id) n FROM tasks")["n"] == before
+    assert ev["id"] not in [f["id"] for f in unstarted.open_followups(p.db, time.time())]
+
+
+def test_a_follow_up_a_coordinator_spec_folds_is_held_from_a_second_task(env):
+    """A task_update spec naming a follow-up's id folds it into that task (the event records folded_into and
+    leaves the open list); a later task_add naming it is refused while the owner is open or done within
+    FOLDED_DAYS. Force passes only with 'differs from #owner'; a cancelled owner frees it again."""
+    import json
+    from ttp import coordinator as coord, fupfold, unstarted
+    p = make(env)
+    tid = _urgent_done(env, p, "Survey the cache", [{"title": "next step: drop the stale cache entries", "spec": "x"}])
+    (ev,) = _proposed(p, tid)
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+    owner = p.db.add_task("cache cleanup", "Clean the cache.", kind="harness", origin="coordinator")
+    assert not coord.apply(p, [{"type": "task_update", "id": owner, "spec": f"Also fold follow-up {ev['id']}."}])
+    assert json.loads(p.db.one("SELECT data FROM events WHERE id=?", (ev["id"],))["data"])["folded_into"] == owner
+    assert ev["id"] not in [f["id"] for f in unstarted.open_followups(p.db, time.time())]
+    add = {"type": "task_add", "title": "Prune the cache", "kind": "harness", "spec": f"Do follow-up {ev['id']}."}
+    (why,) = coord.apply(p, [add])
+    assert f"already folded into #{owner} (queued)" in why, why
+    p.db.update_task(owner, status="done")
+    (why,) = coord.apply(p, [add])
+    assert f"already folded into #{owner} (done)" in why, why
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() - (fupfold.FOLDED_DAYS + 1) * 86400, owner))
+    assert fupfold.held_by(p.db, add["title"], add["spec"]) is None
+    p.db.update_task(owner, status="cancelled")
+    assert fupfold.held_by(p.db, add["title"], add["spec"]) is None, "a cancelled owner did not do the work"
+    p.db.update_task(owner, status="queued")
+    assert not coord.apply(p, [{**add, "force": True,
+                                "spec": f"Do follow-up {ev['id']}; differs from #{owner}: only the index file."}])
+
+
+def test_an_unfolded_follow_up_is_still_added_and_then_owned(env):
+    """A follow-up no task holds is added as before (source task plus its title); the new task then owns it,
+    so a second add of it is refused. A sibling follow-up of the same source stays open, and a task naming
+    the source with another title is not matched (never on loose wording)."""
+    from ttp import coordinator as coord, unstarted
+    p = make(env)
+    a, b = "next step: index the cache by clip id", "next step: expire the cache after a day"
+    tid = _urgent_done(env, p, "Plan the cache", [{"title": a, "spec": "x"}, {"title": b, "spec": "y"}])
+    p.db.x("UPDATE events SET status='handled' WHERE task=? AND kind='followup_proposed'", (tid,))
+    assert not coord.apply(p, [{"type": "task_add", "title": a, "kind": "harness",
+                                "spec": f"Follow-up from #{tid}: index it."}])
+    (new,) = p.db.q("SELECT id FROM tasks WHERE title=?", (a,))
+    assert [f["title"] for f in unstarted.open_followups(p.db, time.time())] == [b]
+    (why,) = coord.apply(p, [{"type": "task_add", "title": "Index the cache", "kind": "harness",
+                              "spec": f"From #{tid}: {a}."}])
+    assert f"already folded into #{new['id']}" in why, why
+    assert not coord.apply(p, [{"type": "task_add", "title": "Compress the cache", "kind": "harness",
+                                "spec": f"Seen in #{tid}: compress what it stores."}])
+
+
 def test_a_follow_up_folds_only_into_a_ready_queued_task_of_its_urgency(env):
     """fupfold targets: an urgent task's next step naming a file of a deferred priority-5 task, of one with an
     unmet dependency, or of a running one (whose run may already have handed off) is not folded: the

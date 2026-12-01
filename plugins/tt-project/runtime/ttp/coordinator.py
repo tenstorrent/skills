@@ -65,6 +65,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     ends,
     failover,
     forbidden,
+    fupfold,
     gatewake,
     gitmemo,
     heal,
@@ -3124,6 +3125,15 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 except (TypeError, ValueError):
                     skip = set()
                 skip.add(str(a.get("continues")))
+                # A follow-up already folded into another task (fupfold.held_by) is that task's work.
+                if fold := fupfold.held_by(db, title, a.get("spec") or "", skip=skip):
+                    if not (a.get("force") and tried.differs(a.get("spec") or "", fold[2])):
+                        raise InfoRejection(
+                            f"follow-up {fold[0]['id']} of #{fold[0]['task']} ({fold[1][:120]!r}) is already folded "
+                            f"into #{fold[2]['id']} ({fold[2]['status']}): update that task; if this is other work, "
+                            f"add 'differs from #{fold[2]['id']}: <how>' to the spec and force: true")
+                    notes.append(f"task_add {title[:80]!r}: forced past follow-up {fold[0]['id']} folded into "
+                                 f"#{fold[2]['id']}")
                 hit = tried.match(db, title, a.get("spec") or "", p, skip=skip)
                 if hit and hit["outcome"] in (*tried.REACHED, "done") and not a.get("force"):
                     notes.append(f"task_add {title[:80]!r}: not queued, already done: {tried.describe(hit, p)}; "
@@ -3433,6 +3443,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"an owner's work on")
                 if uo_note := _user_order(p, a, new_id, f"{title}\n{a.get('spec') or ''}", messages):
                     notes.append(f"task_add: #{new_id} {uo_note}")
+                if folds := fupfold.mark(db, new_id, title, a.get("spec") or ""):
+                    notes.append(f"task_add: #{new_id} takes up follow-up {', '.join(map(str, folds))}: marked folded")
                 try:   # advice only: a spec whose history estimate is long (overlapdep.split_note)
                     if sn := overlapdep.split_note(p, kind, tier, a.get("spec") or ""):
                         notes.append(f"task_add: #{new_id}: {sn}")
@@ -3799,6 +3811,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     dispatchguard.record_cancel(db, task["id"], task["status"], "coordinator")
                 if upd.get("spec"):
                     userorder.respec(db, task["id"])
+                    if folds := fupfold.mark(db, task["id"], "", spec):
+                        notes.append(f"task_update: #{task['id']} takes up follow-up {', '.join(map(str, folds))}: "
+                                     f"marked folded")
                 if upd.get("status", task["status"]) not in TERMINAL_TASK_STATES \
                         and (uo_note := _user_order(p, a, task["id"], spec, messages)):
                     notes.append(f"task_update: #{task['id']} {uo_note}")

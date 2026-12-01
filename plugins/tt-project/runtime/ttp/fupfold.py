@@ -19,16 +19,29 @@ Never folded: upstream notes, deferred follow-ups (start_after, start_when), pos
 review or an approval, and any whose kind no open task shares. A follow-up is never dropped: one
 that does not fold stays proposed, and each fold is logged, named in the task's hand-off event
 ('folded into #N') and its followup_proposed event, which is marked handled.
-`chains.fold_followups` false turns this off (default on). Model-free, no git call."""
+`chains.fold_followups` false turns this off (default on). Model-free, no git call.
+
+A coordinator's task_add or task_update folds a follow-up too when its title or spec names it (named):
+by its id ('follow-up 123'), or by its source task (#N) together with its whole title. mark() records
+the fold on the follow-up's event (data folded_into), so it leaves the open list; held_by() refuses a
+later task_add of a follow-up already folded into another task that is open or done within FOLDED_DAYS,
+naming that task."""
 from __future__ import annotations
 
 import json
+import re
+import time
 from . import chaincap, overlap, settled, upstream, urgent, urgentfup, worktree
-from .db import deferral
+from .db import deferral, load_result
 
 SETTING = "fold_followups"   # chains.fold_followups
 MAX_OPEN = 200               # open tasks read per hand-off
 SPEC_CHARS = 4000            # of a folded follow-up's spec carried into its target
+FOLDED_DAYS = 14             # a follow-up folded into a task done this recently is still that task's work
+QUOTE_MIN = 20               # a title shorter than this matches only as the whole new title
+_INTO = re.compile(r"\(folded into #(\d+)")
+_FUP_ID = re.compile(r"(?i)\bfollow-?up\s+(?:id\s+)?#?(\d+)\b")
+_TASK_REF = re.compile(r"#(\d+)\b")
 
 
 def enabled(cfg: dict) -> bool:
@@ -147,4 +160,65 @@ def fold(p, cfg: dict, task: dict, fups: list[dict], skip: set[int], log=None) -
         if log:
             log(f"task {task['id']}: follow-up {str(f.get('title'))[:80]!r} folded into #{t['id']} "
                 f"({cur['status']}; {why})")
+    return out
+
+
+def named(db, title: str, spec: str, now: float | None = None) -> list[tuple[dict, str]]:
+    """The follow-ups proposed in the last FOLDED_DAYS that a task titled `title` with `spec` takes up:
+    [(its followup_proposed event, its title)]. One counts when the title or spec names its id, or names
+    its source task (#N) and either is the follow-up's title or quotes it whole (QUOTE_MIN)."""
+    from .unstarted import _names
+    text = f"{title}\n{spec}"
+    ids, srcs = {int(m) for m in _FUP_ID.findall(text)}, {int(m) for m in _TASK_REF.findall(text)}
+    if not ids and not srcs:
+        return []
+    now = time.time() if now is None else now
+    keys = sorted(ids | srcs)
+    marks = ",".join("?" * len(keys))
+    out, low = [], text.lower()
+    for e in db.q(f"SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND ts>=? "
+                  f"AND (id IN ({marks}) OR task IN ({marks})) ORDER BY id", (now - FOLDED_DAYS * 86400, *keys, *keys)):
+        fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups") if e["task"] else None
+        ft = next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
+                   and _names(e["text"] or "", f["title"])), "") if isinstance(fups, list) else ""
+        if e["id"] in ids or (ft and e["task"] in srcs and (ft.lower() == title.strip().lower()
+                                                           or (len(ft) >= QUOTE_MIN and ft.lower() in low))):
+            out.append((e, ft))
+    return out
+
+
+def owner(e: dict) -> int | None:
+    """The task follow-up event `e` was folded into (mark's data, or the daemon's fold in its text), else None."""
+    into = load_result(e.get("data")).get("folded_into")
+    if into is not None:
+        return int(into)
+    m = _INTO.search(e.get("text") or "")
+    return int(m.group(1)) if m else None
+
+
+def held_by(db, title: str, spec: str, skip=(), now: float | None = None) -> tuple[dict, str, dict] | None:
+    """(event, follow-up title, owner task) when a new task would repeat a follow-up already folded into
+    another task, open or done within FOLDED_DAYS; `skip` holds the task ids it continues. A failed or
+    cancelled owner did not do the work: the follow-up may be added again."""
+    now = time.time() if now is None else now
+    for e, ft in named(db, title, spec, now):
+        into = owner(e)
+        t = db.task(into) if into is not None and str(into) not in {str(s) for s in skip} else None
+        if t and (t["status"] not in ("done", "failed", "cancelled")
+                  or (t["status"] == "done" and float(t.get("updated") or t.get("created") or 0)
+                      >= now - FOLDED_DAYS * 86400)):
+            return e, ft, t
+    return None
+
+
+def mark(db, task_id: int, title: str, spec: str, now: float | None = None) -> list[int]:
+    """Record that task `task_id` took up each follow-up its title or spec names (named) and no task owns
+    yet: handled, data folded_into. Returns the follow-up ids marked."""
+    out = []
+    for e, _ in named(db, title, spec, now):
+        data = load_result(e["data"])
+        if owner(e) is None and "dropped" not in data and e["task"] != task_id:
+            db.x("UPDATE events SET status='handled', data=? WHERE id=?",
+                 (json.dumps({**data, "folded_into": task_id}), e["id"]))
+            out.append(e["id"])
     return out

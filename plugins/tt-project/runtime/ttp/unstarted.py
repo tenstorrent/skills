@@ -210,7 +210,8 @@ def open_followups(db, now: float) -> list[dict]:
     out = []
     for e in db.q("SELECT id, task, text FROM events WHERE kind='followup_proposed' AND status='handled' AND ts>=? "
                   "AND task IS NOT NULL AND text NOT LIKE '%(folded into #%' "
-                  "AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' ORDER BY id", (now - MAX_AGE_S,)):
+                  "AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%' "
+                  "ORDER BY id", (now - MAX_AGE_S,)):
         fups = load_result((db.task(e["task"]) or {}).get("result")).get("followups")
         title = next((str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")
                       and _names(e["text"], f["title"])), None) if isinstance(fups, list) else None
