@@ -61,21 +61,23 @@ def _copy(src: Path, dest: Path) -> None:
     shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
 
 
-def select_env(select: list[str], base: dict | None = None) -> dict[str, str]:
+def select_env(select: list[str], base: dict | None = None, root: str | None = None) -> dict[str, str]:
     """The environment that has a plain pytest run collect only `select` ("path::name") through the
     ttp_pytest_select plugin of the plugin running now, laid over `base` (default this process's env).
+    `root`, the tree the run happens in, names whose ini pythonpath the option also carries
+    (pushpass.select_opts), so a `-p` plugin its ini addopts load from it still imports.
     Added at run time, never stored in a cell: a cell names no host path, so it still scores once the
     folder that built it is gone."""
     from . import pushpass
     base = os.environ if base is None else base
     pp = os.pathsep.join(filter(None, (str(pushpass.PLUGIN_DIR), base.get("PYTHONPATH", ""))))
-    opts = pushpass.select_opts(str(pushpass.PLUGIN_DIR), base.get("PYTEST_ADDOPTS", ""))
+    opts = pushpass.select_opts(str(pushpass.PLUGIN_DIR), base.get("PYTEST_ADDOPTS", ""), root)
     return {"PYTHONPATH": pp, "PYTEST_ADDOPTS": opts, "TTP_PYTEST_SELECT_FILES": "\n".join(select)}
 
 
 def _run(cmd: list[str], cwd: Path, timeout: float, select: list[str] | None = None) -> int | None:
     """The exit code of `cmd` in `cwd` (only the `select` tests, if given), or None when it timed out."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(select_env(select) if select else {})}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(select_env(select, root=str(cwd)) if select else {})}
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env).returncode
     except subprocess.TimeoutExpired:

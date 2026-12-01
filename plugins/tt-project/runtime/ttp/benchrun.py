@@ -759,7 +759,7 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
     argv, select = bench._held_cmd(test_cmd, list(task["tests"]))
     if select:
         base = dict(os.environ if env is None else env)
-        env = {**base, **benchcells.select_env(select, base)}
+        env = {**base, **benchcells.select_env(select, base, root=str(ws))}
     env = env or dict(os.environ)
     env.setdefault("PYTEST_ADDOPTS", "")
     if xdist_n := grade_workers(env):

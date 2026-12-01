@@ -239,6 +239,18 @@ def test_bench_cells_refuses_a_changed_bench_and_caps_seeded_cells(env, tmp_path
     assert not (tmp_path / "c2").exists()
 
 
+def test_a_scored_cells_select_option_carries_the_cell_trees_own_ini_pythonpath(tmp_path):
+    """A scored cell runs in its own tree copy: its select option carries that tree's ini pythonpath
+    (pushpass.select_opts), so a `-p` plugin the ini addopts load from it still imports."""
+    from ttp import benchcells, pushpass
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "myplug.py").write_text("")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = lib\naddopts = -p myplug\n")
+    (tmp_path / "test_a.py").write_text("def test_a():\n    pass\n")
+    assert benchcells._run(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"], tmp_path, 120,
+                           ["test_a.py::test_a"]) == 0
+
+
 def test_bench_cells_runs_a_held_out_case_file_test_where_its_aggregator_collects_it(tmp_path):
     from ttp import bench, benchcells
     (tmp_path / "tests" / "cases").mkdir(parents=True)
