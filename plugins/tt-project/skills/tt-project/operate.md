@@ -122,7 +122,9 @@ unprofiled totals reconcile (the worker prompt says so). Send back a profile rep
   Slurm calls onto nodes or jobs another user holds (`guards.slurm` true), raw `git push` to the
   push branch, its landing branches or channel tags, and replaying the undo of a machine change
   recorded with `--user-msg`. `ttp guards` lists them; `ttp stats --guards` counts fires per rule
-  and model; only the user sets `guards.off`. Details in the guide.
+  and model; only the user sets `guards.off`. A read-only GitHub API script the draft check refuses
+  runs once its sha256 is in `guards.readonly_api_scripts` (set by the coordinator or user, never a
+  worker; an edit needs a new hash). Details in the guide.
 
 ## Boxes real users share
 

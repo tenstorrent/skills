@@ -705,3 +705,55 @@ def test_hidden_github_writes_stay_refused():
     from ttp import hook
     for cmd in HIDDEN_WRITES:
         assert hook.draft_bypass(cmd), cmd
+
+
+_GET_CLIENT = '''#!/usr/bin/env python3
+"""List a repository's open pull requests. Usage: prs.py OWNER/REPO [--json]"""
+import json, sys, urllib.request
+
+API = "https://api.github.com"
+
+
+def main():
+    req = urllib.request.Request(f"{API}/repos/{sys.argv[1]}/pulls?state=open")
+    with urllib.request.urlopen(req) as r:
+        rows = json.load(r)
+    print(json.dumps(rows) if "--json" in sys.argv else "\\n".join(str(x["number"]) for x in rows))
+
+
+main()
+'''
+_DRAFT_PATCH = '''import json, sys, urllib.request
+req = urllib.request.Request("https://api.github.com/repos/x/y/pulls/7", method="PATCH",
+                             data=json.dumps({"draft": False}).encode())
+urllib.request.urlopen(req)
+'''
+
+
+def _script_verdict(cwd, cmd):
+    from ttp import hook
+    out = hook._pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd)})[0]
+    return bool(out and out["hookSpecificOutput"]["permissionDecision"] == "deny")
+
+
+def test_a_read_only_api_script_runs_only_while_its_hash_is_listed(env, tmp_path, monkeypatch):
+    """guards.readonly_api_scripts frees exactly the listed content: an edited copy, a draft-changing script
+    and inline draft changes stay refused."""
+    import hashlib
+    p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
+    (tmp_path / "prs.py").write_text(_GET_CLIENT)
+    (tmp_path / "flip.py").write_text(_DRAFT_PATCH)
+    runs = ("python3 prs.py x/y --json", "python3 prs.py --help")
+    assert all(_script_verdict(tmp_path, c) for c in runs)
+    p.set_config("guards.readonly_api_scripts", [hashlib.sha256(_GET_CLIENT.encode()).hexdigest()])
+    assert not any(_script_verdict(tmp_path, c) for c in runs)
+    assert _script_verdict(tmp_path, "python3 flip.py")
+    assert _script_verdict(tmp_path, "python3 prs.py --help; python3 flip.py")
+    for inline in ("python3 -c 'import urllib.request as u; u.urlopen(u.Request(\"https://api.github.com/repos/x/y/"
+                   "pulls/7\", method=\"PATCH\", data=b\"{\\\"draft\\\":false}\"))'",
+                   "curl -X PATCH -d '{\"draft\":false}' https://api.github.com/repos/x/y/pulls/7"):
+        assert _script_verdict(tmp_path, inline), inline
+    (tmp_path / "prs.py").write_text(_GET_CLIENT.replace("open", "opeN", 1))
+    assert all(_script_verdict(tmp_path, c) for c in runs)

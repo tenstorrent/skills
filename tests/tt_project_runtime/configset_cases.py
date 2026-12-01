@@ -838,3 +838,24 @@ def test_bench_keys_the_runtime_reads_are_known_and_the_spill_pct_range_checked(
     cli.main(["doctor", "demo"])
     assert any(line.startswith("project.json: bench.tool_spill_ab_pct") for line in
                capsys.readouterr().out.splitlines())
+
+
+def test_only_the_coordinator_or_user_pins_read_only_api_scripts(env, monkeypatch, capsys):
+    """guards.readonly_api_scripts takes sha256 digests; a worker run may not set or remove it, nor the guards
+    section holding it."""
+    from ttp import cli, configwho
+    p = make(env)
+    digest = "AB" * 32
+    cli.main(["config", "demo", "guards.readonly_api_scripts", json.dumps([digest])])
+    assert p.raw_config()["guards"]["readonly_api_scripts"] == [digest.lower()]
+    with pytest.raises(SystemExit):
+        cli.main(["config", "demo", "guards.readonly_api_scripts", '["not-a-digest"]'])
+    monkeypatch.setattr(configwho, "from_env", lambda: {"by": "worker", "task": 7})
+    for key, val in (("guards.readonly_api_scripts", json.dumps(["cd" * 32])), ("guards.readonly_api_scripts", ""),
+                     ("guards", "")):
+        with pytest.raises(SystemExit):
+            cli.main(["config", "demo", key, val])
+        assert "never by a worker" in capsys.readouterr().err
+    assert p.raw_config()["guards"]["readonly_api_scripts"] == [digest.lower()]
+    from ttp.coordinator import USER_SETTABLE
+    assert USER_SETTABLE["guards.readonly_api_scripts"]([digest]) == [digest.lower()]

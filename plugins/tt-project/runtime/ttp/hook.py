@@ -81,6 +81,7 @@ Otherwise it fails open: any error prints nothing, and the run goes on unchanged
 from __future__ import annotations
 
 import functools
+import hashlib
 import itertools
 import json
 import operator
@@ -1223,6 +1224,20 @@ def _run_files(argv: list[str]) -> list[str]:
     return [first] if "/" in first else []
 
 
+def script_pins(v) -> list[str]:
+    """guards.readonly_api_scripts as `ttp config` and config_set store it: a JSON list of sha256 hex digests
+    (lowercased). Anything else raises ValueError."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = None
+    if not isinstance(v, list) or not all(isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{64}", d) for d in v):
+        raise ValueError("guards.readonly_api_scripts: give a JSON list of sha256 hex digests "
+                         "(`sha256sum <script>`)")
+    return [d.lower() for d in v]
+
+
 def _scripts(segments: list[list[str]], cwd: str) -> list[Path]:
     """Script files the commands run (see _run_files) that exist and are small enough to read."""
     found = []
@@ -1655,12 +1670,18 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
         from . import aitag
         why = aitag.http_problem(segments, str(payload.get("cwd") or os.getcwd()))
     if not why:
+        from . import aitag
         path_changed, trusted = path_change(scan), _project_trusted(cmd)
+        # read-only GitHub API scripts the coordinator or user vouched for, by the sha256 of their content
+        pins = set((aitag.project_config().get("guards") or {}).get("readonly_api_scripts") or [])
         for f in _scripts(segments, str(payload.get("cwd") or os.getcwd())):
             try:
-                why = draft_bypass(f.read_text(errors="replace"), path_changed, trusted)
+                data = f.read_bytes()
             except OSError:
                 continue
+            if hashlib.sha256(data).hexdigest() in pins:
+                continue
+            why = draft_bypass(data.decode(errors="replace"), path_changed, trusted)
             if why:
                 why = f"{f.name}: {why}"
                 break

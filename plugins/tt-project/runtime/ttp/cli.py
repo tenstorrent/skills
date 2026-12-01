@@ -14040,6 +14040,25 @@ def cmd_config(a) -> None:
         print(f"warning: {warn}", file=sys.stderr)
 
 
+# Keys a worker run never sets or removes (nor a section holding them): only the user or the coordinator.
+WORKER_REFUSED = {"runner.host_commands": "the commands `ttp host-run` may run outside the sandbox",
+                  "guards.readonly_api_scripts": "the scripts the draft check skips by their sha256"}
+
+
+def _worker_refused(key: str, val=None, removing: bool = False) -> str | None:
+    """Why a worker run may not set (or remove) `key`, else None: it is a WORKER_REFUSED key, under one, or a
+    section holding one that the change removes or sets."""
+    from . import configwho
+    for k, what in WORKER_REFUSED.items():
+        rest = k[len(key) + 1:] if k.startswith(key + ".") else None
+        if (key == k or key.startswith(k + ".")
+                or rest and (removing or configwho.at(val, rest) is not configwho._ABSENT)) \
+                and configwho.from_env()["by"] == "worker":
+            return (f"{k} ({what}) is set only by the user or the coordinator, never by a worker: name the exact "
+                    f"value in your hand-off")
+    return None
+
+
 def config_value(p, key: str, val):
     """`val` as `ttp config` stores it at `key`, after that key's own checks; ValueError saying why not. A
     coordinator config_set of a key the coordinator sets in its own shell (coordinator.ShellKey) runs them too."""
@@ -14075,13 +14094,13 @@ def config_value(p, key: str, val):
             val = checks_of(val) if key == "delivery.push_checks" else checks_by_repo_of(val)
         except ValueError as e:
             raise ValueError(str(e) if key == "delivery.push_checks" else f"{key}: {e}") from None
+    if why := _worker_refused(key, val):
+        raise ValueError(why)
+    if key == "guards.readonly_api_scripts":
+        from .hook import script_pins
+        val = script_pins(val)
     if key.split(".")[:2] == ["runner", "host_commands"] or key == "runner" and isinstance(val, dict) \
             and "host_commands" in val:
-        from . import configwho
-        if configwho.from_env()["by"] == "worker":
-            raise ValueError("runner.host_commands (the commands `ttp host-run` may run outside the sandbox) is set "
-                             "only by the user or the coordinator, never by a worker: name the exact command in your "
-                             "hand-off")
         from . import hostrun
         # the list itself (a JSON list of valid entries, as config_set takes it), or one entry under it
         if key == "runner" or key == hostrun.KEY:
@@ -14108,10 +14127,8 @@ def _config_remove(p, key: str, run) -> None:
     """`ttp config NAME KEY ''`: remove KEY from project.json so it reads its default again (as '' does for
     --account settings), never store "" over a list or object. The same who-may gates as setting it."""
     from . import configwho
-    if (key == "runner.host_commands" or "runner.host_commands".startswith(key + ".")
-            or key.startswith("runner.host_commands.")) and configwho.from_env()["by"] == "worker":
-        die("runner.host_commands (the commands `ttp host-run` may run outside the sandbox) is set only by "
-            "the user or the coordinator, never by a worker: name the exact command in your hand-off")
+    if why := _worker_refused(key, removing=True):
+        die(why)
     if run and (k := _user_only_change(p.raw_config(), key, None)):
         _refuse_user_only_in_run(k)
     was = configwho.at(p.raw_config(), key)

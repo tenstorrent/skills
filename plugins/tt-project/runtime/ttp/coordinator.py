@@ -344,6 +344,11 @@ def _repo_list(v: Any) -> list[str]:
     return out
 
 
+def _script_pins(v):
+    from .hook import script_pins
+    return script_pins(v)
+
+
 def _checks_nice(v):
     """checks.nice as config_set takes it: a whole number 0-19, or false (check commands at normal priority)."""
     if v is False or str(v).strip().lower() in ("false", "off", "no"):
@@ -438,6 +443,8 @@ USER_SETTABLE = {
     "runner.pin_verify": pin_verify_mode,
     # What `ttp host-run` may run on the host outside the sandbox: stored only as a list hostrun accepts.
     "runner.host_commands": hostrun.check_list,
+    # Read-only GitHub API scripts the draft check skips, by sha256 (hook.py); never set by a worker run.
+    "guards.readonly_api_scripts": _script_pins,
     # Check commands' CPU and IO priority (testslots.nice_level, ionice_args): nice 0-19; ionice idle or best-effort[:0-7].
     "checks.nice": lambda v: _checks_nice(v),
     "checks.ionice": lambda v: _checks_ionice(v),

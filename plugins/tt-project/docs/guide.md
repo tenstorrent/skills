@@ -5186,6 +5186,9 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   `GH_CONFIG_DIR` instead. Not caught: a path the code builds at run time from parts no word of
   the command names, and a git hook, git config or ssh config an earlier, separate command
   planted that a later key use runs: a write those make is not blocked. Which tools each provider covers is in providers.md.
+- A script a command runs is read for direct GitHub PR writes too, unless the sha256 of its content is
+  in `guards.readonly_api_scripts` (a read-only API client the coordinator or user vouched for; a
+  worker run may not set it, and any edit changes the hash). Inline code, curl and `gh api` stay checked.
 - A project's own rule checks (ruleguard.py) run in the same hook, for every provider and model,
   GLM runs included. They read settings only, never charter wording, and all but `host_reboot`
   ship empty or off:
