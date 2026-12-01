@@ -93,11 +93,12 @@ def test_fire_skips_a_recorded_wake_with_no_session_to_refresh(env, monkeypatch)
     assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
 
 
-def test_fire_skips_a_wake_whose_argv_names_deleted_private_files(env):
+def test_fire_skips_a_wake_whose_argv_names_deleted_private_files(env, tmp_path):
     """An MCP config a finished run deleted cannot be replayed."""
     from ttp import cacherefresh
     p = make(env)
-    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base), private_files=["/tmp/gone.json"])
+    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base),
+                   private_files=[str(tmp_path / "gone.json")])
     assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
 
 

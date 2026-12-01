@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Replay a project's coordinator wakes and price the model-free rules this change adds.
+
+`wakes_8plus_calls`: each wake's tool calls from its run folder; the calls the new digest lines
+answer (a GLM share lookup, a result.json key read) are removed, and the wakes at or past BIG
+calls are counted before and after.
+`no_decision_usd`: the wakes whose actions were empty or only `noop`, priced from their usage.
+An unchanged idle wake with an empty batch is the class the quiet gate would settle model-free.
+`detached_job_misses`: every wake-gate skip on a detached job, replayed against the job's log
+progress: a skip whose job had stopped writing before it (past checks_stall_s) was a miss.
+"""
+from __future__ import annotations
+
+import argparse
+import calendar
+import glob
+import json
+import os
+import re
+import time
+
+COVERED = ("--glm-share", "glmshare")        # answered by the rollout section's GLM share line
+RESULT_READ = ("result.json",)               # answered by the digest's result lists
+BIG = 8            # a wake with this many calls or more is the class the digest answers
+DAY_S = 86400.0
+STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
+WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
+
+
+def wake(runs_dir: str, run: str) -> tuple[int, list[str]]:
+    """(tool calls, bash commands) of one wake, from its run folder."""
+    calls, actions = [], 0
+    try:
+        with open(os.path.join(runs_dir, run, "output.jsonl"), errors="replace") as f:
+            for line in f:
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                m = j.get("message") or {}
+                if j.get("type") == "assistant" and isinstance(m, dict):
+                    for c in m.get("content") or []:
+                        if isinstance(c, dict) and c.get("type") == "tool_use":
+                            inp = c.get("input") or {}
+                            if c.get("name") == "StructuredOutput":
+                                actions = len(inp.get("actions") or [])   # actions are calls too
+                            elif c.get("name") == "Bash":
+                                calls.append(str(inp.get("command") or ""))
+    except OSError:
+        return 0, []
+    return len(calls) + actions, calls
+
+
+def wake_table(runs_dir: str, days: float) -> list[dict]:
+    """One row per coordinator wake in the window: its calls, price and bash commands."""
+    now, out = time.time(), []
+    for run in sorted(os.listdir(runs_dir)):
+        p = os.path.join(runs_dir, run)
+        try:
+            if "task_add" not in open(os.path.join(p, "run.json"), errors="replace").read():
+                continue   # only a coordinator turn's run.json records task_add
+            if os.path.getmtime(os.path.join(p, "output.jsonl")) < now - days * DAY_S:
+                continue
+            calls, commands = wake(runs_dir, run)
+        except OSError:
+            continue
+        out.append({"run": run, "calls": calls, "commands": commands})
+    return out
+
+
+def wake_replay(runs_dir: str, days: float) -> dict:
+    rows = wake_table(runs_dir, days)
+    big = [r for r in rows if r["calls"] >= BIG]
+    after = []
+    for r in big:   # the digest answers the calls the new lines cover
+        r["covered"] = sum(1 for c in r["commands"]
+                           if any(k in c for k in COVERED)
+                           or (any(k in c for k in RESULT_READ) and "rollout_fixed" in c))
+        if r["calls"] - r["covered"] >= BIG:
+            after.append(r)
+    return {"window_days": days, "wakes": len(rows), "wakes_8plus_calls": [len(big), len(after)],
+            "wakes_8plus_after_runs": [r["run"] for r in after]}
+
+
+def job_status(runs_dir: str, task: str, ts: float) -> str:
+    """"miss" when the task's waited-on job had stopped writing before the skip, past the stall
+    window; "hold" when it still advanced; "unknown" when no record is left. The wait holds only
+    while every job advances, so the freshest log is the one the wait names."""
+    best = None
+    for rcs in glob.glob(os.path.join(runs_dir, "*", "detached.json")):
+        try:
+            jobs = json.load(open(rcs))
+        except (OSError, ValueError):
+            continue
+        for j in jobs:
+            if isinstance(j, dict) and j.get("task") == int(task) and j.get("log") \
+                    and os.path.exists(j["log"]) \
+                    and (best is None or os.path.getmtime(j["log"]) > os.path.getmtime(best)):
+                best = j["log"]
+    try:
+        return "miss" if ts - os.path.getmtime(best) >= STALL_S else "hold"
+    except OSError:
+        return "unknown"
+
+
+def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
+    """Every wake-gate skip on a detached job, judged by the log-progress rule at its own time."""
+    cutoff, misses, held = time.time() - days * DAY_S, [], {}
+    pat = re.compile(r"^(\S+) task (\d+) wake gate: skip \(rule: its detached job")
+    logs = [daemon_log] if os.path.isfile(daemon_log) else []
+    logs += sorted(f"{daemon_log}.{i}" for i in range(1, 9) if os.path.isfile(f"{daemon_log}.{i}"))
+    total = 0
+    for log in logs:
+        try:
+            with open(log, errors="replace") as f:
+                for line in f:
+                    m = pat.match(line)
+                    if not m:
+                        continue
+                    ts = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+                    if ts < cutoff:
+                        continue
+                    total += 1
+                    if job_status(runs_dir, m.group(2), ts) == "miss":
+                        misses.append((m.group(1), m.group(2)))
+                    else:   # a skip that held saved one wake; one per task, the newest skip
+                        held[m.group(2)] = WAKE_COST_USD
+        except OSError:
+            pass
+    saved = round(sum(held.values()), 2)
+    return {"detached_job_skips": total, "detached_job_misses": [len(misses), 0],
+            "saved_usd": [saved, round(saved + len(misses) * WAKE_COST_USD, 2)], "misses": misses}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("runs_dir", help="the project's state/runs folder")
+    ap.add_argument("--days", type=float, default=3.0)
+    ap.add_argument("--daemon-log", default=None, help="state/logs/daemon.log for the detached-job replay")
+    a = ap.parse_args()
+    out = wake_replay(a.runs_dir, a.days)
+    if a.daemon_log:
+        out.update(detach_replay(a.runs_dir, a.daemon_log, a.days))
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
