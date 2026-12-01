@@ -772,6 +772,17 @@ def test_the_select_plugin_keeps_the_ini_value_pytest8_reads_from_a_toml_file(tm
     assert sys.path[0] == str(tmp_path / "src")
 
 
+def test_the_select_plugin_restores_a_toml_lists_entries_whole(tmp_path, monkeypatch):
+    """A toml pythonpath is a list whose each element is one entry, as pytest's ini `paths` type
+    reads it: an entry with a space in it is restored whole, never split into bogus folders."""
+    import sys
+    mod = _select_module(tmp_path / "plug")
+    cfg = _cfg(tmp_path, "", ["src", "my lib"], "pyproject.toml")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod.pytest_load_initial_conftests(cfg)
+    assert sys.path[:2] == [str(tmp_path / "src"), str(tmp_path / "my lib")]
+
+
 def test_the_select_plugin_restores_nothing_when_it_cannot_read_the_ini_file(tmp_path, monkeypatch):
     """A merged inicfg (pytest 9) whose ini file has no readable value — a toml ini has no Python
     3.9 parser, a missing file none at all — restores nothing, never its own override value."""

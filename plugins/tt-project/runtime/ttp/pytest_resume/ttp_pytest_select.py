@@ -118,14 +118,11 @@ def pytest_load_initial_conftests(early_config):
 
     def resolved_paths(raw):
         """An ini pythonpath value as path strings, resolved the way pytest resolves it (against the
-        ini's own folder), as its `-o` override is resolved too. A list value (toml) holds each entry
-        by itself; a string, and each entry pytest 9 merges into inicfg from the option, is split and
-        unquoted as the ini `paths` type is."""
+        ini's own folder), as its `-o` override is resolved too: a string is split as the ini
+        `paths` type splits it; a list value (toml) holds each entry by itself."""
         if isinstance(raw, str):
             raw = shlex.split(raw)
-        raw = [e for p in (raw if isinstance(raw, list) else []) for e in
-               (shlex.split(p) if isinstance(p, str) else [p])]
-        return [str(top / p) for p in raw]
+        return [str(top / p) for p in (raw if isinstance(raw, list) else [])]
 
     raw = early_config.inicfg.get("pythonpath")
     if raw is None or [os.path.realpath(p) for p in resolved_paths(raw)] == given:
