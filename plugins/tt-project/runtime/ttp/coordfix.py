@@ -111,8 +111,9 @@ def intent(run_dir: str | Path) -> dict:
 
 
 _REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
-        (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"),
-        (re.compile(r"(?<![\w&])(?<![Pp][Rr] )(?<![Pp][Rr]s )#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
+        (re.compile(r"\b(?:task\s*#?|t)(\d{2,})\b"), "task{0}"),   # `task N`, `task #N`, `tN`; never `t 30 s`
+        (re.compile(r"(?<![\w&])#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest ...
+_NOT_TASK = re.compile(r"(?i)\b(?:prs?|pulls?|pull\s+requests?|issues?)\s*$")   # ... unless a PR or issue's
 
 
 def _named_order(text: str) -> str | None:
@@ -121,8 +122,9 @@ def _named_order(text: str) -> str | None:
     record. Only the summary line is scanned: a command's words (a branch name, a run id) are no
     reference."""
     for pat, shape in _REF:
-        if m := pat.search(text):
-            return serves(shape.format(m.group(1)))
+        for m in pat.finditer(text):
+            if not _NOT_TASK.search(text[:m.start()]):
+                return serves(shape.format(m.group(1)))
     return None
 
 

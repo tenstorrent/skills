@@ -1667,7 +1667,11 @@ def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_ca
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True),
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True), ("recorded", "o1", False)]
     assert coordfix.digest_lines(p.db, now - 60) == []
-    assert [coordfix._named_order(f"Merged {pr} #412") for pr in ("PR", "pr", "PRs")] == [None] * 3, "a PR is no task"
+    assert [coordfix._named_order(t) for t in ("Merged PR #18234", "merged pr #412", "PRs #41 merged",
+                                                "pull request #77 green", "closed issue #31", "set t 30 s on the probe")] \
+        == [None] * 6, "a PR, pull request or issue number, or a `t 30` timeout, is no task"
+    assert [coordfix._named_order(t) for t in ("requeued t10617", "task 10617 waits", "Task #10617", "PR #5 for #10617")] \
+        == ["task #10617"] * 4
     assert "task #10617 (2)" in coordfix.audit_line(p.db, now - 60)
     assert "why: Requeued #10617 for the stuck wait (inferred)" in coordfix.fixes_text(p.db, now - 60, None)
 
