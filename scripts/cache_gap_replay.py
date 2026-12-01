@@ -63,7 +63,7 @@ def rows(runs_dir: str, days: float) -> list[dict]:
             ex = json.load(open(os.path.join(runs_dir, d, "exit.json")))
         except (OSError, ValueError):
             continue
-        if not ex.get("started") or ex["started"] < now - days * 86400:
+        if not ex.get("started") or not ex.get("ended") or ex["started"] < now - days * 86400:
             continue
         u = tokens_of(d, runs_dir)
         if not u:

@@ -23726,8 +23726,7 @@ def cache_wake_at(db, c: dict, skipped: float) -> float | None:
     if wait <= 0 or wait + CACHE_WAKE_WINDOW_S > coord.cache_ttl_s(c) + 1:
         return None
     ref = db.kv(cacherefresh.KEY) or {}
-    row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + coordroute.OWN_SQL)
-    turn = float(row["t"] or 0) if row else 0.0   # the session's own turns: a lane turn resumes no session
+    turn = cacherefresh.last_turn(db)
     n = cacherefresh.in_a_row(ref, turn)
     if n >= int(c.get("cache_wake_max", 2) or 0):
         return None

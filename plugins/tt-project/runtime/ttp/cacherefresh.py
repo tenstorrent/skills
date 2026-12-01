@@ -118,6 +118,13 @@ def _env(cfg: dict, recorded: dict) -> dict:
     return {**os.environ, **keep, **ttl_env(cfg)}
 
 
+def last_turn(db) -> float:
+    """When the session's last own turn ended (a lane turn resumes no session): the cache's last use
+    but for a refresh."""
+    row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + OWN_SQL)
+    return float(row["t"] or 0) if row else 0.0
+
+
 def in_a_row(ref: dict, turn: float) -> int:
     """Refreshes in a row in kv record `ref`: a coordinator turn (at `turn`) since the last attempt
     starts the count over."""
@@ -139,8 +146,7 @@ def _record(p, ok: bool) -> None:
     d = dbm.DB(p.db.path)
     try:
         prev = d.kv(KEY) or {}
-        row = d.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + OWN_SQL)
-        n = in_a_row(prev, float(row["t"] or 0) if row else 0.0) + 1
+        n = in_a_row(prev, last_turn(d)) + 1
         d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": n})
         if ok:   # the next wake judges its lifetime on this 1h write (cachettl.choose_session)
             d.set_kv(coordsession.KEY, cachettl.session_record(d.kv(coordsession.KEY), "resume", "1h", now))
