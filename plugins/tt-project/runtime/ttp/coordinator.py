@@ -1517,7 +1517,7 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     section("loop_health", overseer.digest_lines(p, now))   # results, from the overseer's last pass
     from . import rollout
     got = safe_eta(lambda: rollout.digest_lines(p, float(db.kv("last_coordinator_turn", 0) or 0), now), [])
-    # The share line's window moves with every wake, so it stays out of the section's identity;
+    # The share line's numbers change with every wake, so it stays out of the section's identity;
     # the collapsed one-liner carries it, so a wake that needs it still gets it.
     body = got[1:]   # the state line first, then the share and ledger lines
     from .glmshare import SHARE_PREFIX

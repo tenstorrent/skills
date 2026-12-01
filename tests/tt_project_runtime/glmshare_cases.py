@@ -1044,8 +1044,8 @@ def test_the_digest_share_line_covers_its_own_day_not_the_wake_span(env, monkeyp
 
 
 def test_the_share_line_leaves_out_the_project_the_setting_names(env, monkeypatch, tmp_path):
-    """coordinator.share_exclude names the project the line's 'without' figure drops; unset, the
-    largest contributor is dropped as before."""
+    """coordinator.share_exclude names the project the line's 'without' figure drops, largest or
+    not; unset, the largest contributor is dropped as before."""
     from ttp import rollout
     p = make(env)
     now = 1_000_000_000.0
@@ -1053,7 +1053,12 @@ def test_the_share_line_leaves_out_the_project_the_setting_names(env, monkeypatc
     other = make({**env, "repo": str(tmp_path / "repo4")}, name="demo4")
     for _ in range(3):                                             # 3 Claude hours, the largest
         _gs_run(other, _gs_task(other), now - 3600, 1, provider="claude", model="opus")
-    p.set_config("coordinator.share_exclude", other.name)
-    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p, other.name: other})
+    named = make({**env, "repo": str(tmp_path / "repo5")}, name="demo5")
+    t = _gs_task(named)                                            # 2 hours, a smaller project
+    _gs_run(named, t, now - 3600, 1)
+    _gs_run(named, t, now - 3600, 1, provider="claude", model="opus")
+    p.set_config("coordinator.share_exclude", named.name)
+    monkeypatch.setattr(rollout, "local_projects",
+                        lambda: {p.name: p, other.name: other, named.name: named})
     share = next(l for l in rollout.digest_lines(p, now - 60, now) if l.startswith("- GLM share"))
-    assert f"without {other.name} 100.0%" in share and "all projects 25.0%" in share, share
+    assert f"without {named.name} 25.0%" in share and "all projects 33.3%" in share, share

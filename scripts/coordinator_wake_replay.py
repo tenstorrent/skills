@@ -145,15 +145,18 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     total += 1
                     task = m.group("task")
                     rows.append((ts, m.group("stamped"), task, ts >= RULE_LANDED,
-                                 job_status(runs_dir, task, ts) == "miss"))
+                                 job_status(runs_dir, task, ts)))
         except OSError:
             pass
     rows.sort()   # a task's newest skip decides: a miss is not a saved wake
-    misses = []
-    for _ts, stamped, task, era, miss in rows:
-        if miss:
+    misses, unknown = [], 0
+    for _ts, stamped, task, era, status in rows:
+        if status == "miss":
             miss_n[era] += 1
             misses.append((stamped, task))
+            held.pop(task, None)
+        elif status == "unknown":   # the job record is gone: judged neither way
+            unknown += 1
             held.pop(task, None)
         else:   # a skip that held saved one wake; one per task
             held[task] = (era, WAKE_COST_USD)
@@ -161,6 +164,7 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
     for era, usd in held.values():
         saved[era] += usd
     return {"detached_job_skips": total,
+            "detached_job_unknown_skips": unknown,
             "detached_job_misses": {"measured_before": miss_n[0], "after_under_rule": miss_n[1]},
             "saved_usd": {"measured_before": round(saved[0], USD_PLACES),
                           "after_under_rule": round(saved[1], USD_PLACES)},

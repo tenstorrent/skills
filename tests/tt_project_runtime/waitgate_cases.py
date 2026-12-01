@@ -263,6 +263,27 @@ def test_the_replay_measures_both_halves_of_the_detached_skips(tmp_path):
     assert got["saved_usd"] == {"measured_before": 0.0, "after_under_rule": 0.05}, got
 
 
+def test_a_skip_whose_job_record_is_gone_is_neither_saved_nor_a_miss(tmp_path):
+    """A skip whose job record is gone is neither a miss nor a held one: it is counted on its own
+    and leaves the saved figure to the skips the records still judge."""
+    mod = _wake_replay_mod()
+    after = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mod.RULE_LANDED + 3600))
+    d = tmp_path / "r12"
+    d.mkdir()
+    log = d / "job.log"
+    log.write_text("x")
+    ts = time.mktime(time.strptime(after, "%Y-%m-%dT%H:%M:%S"))
+    os.utime(log, (ts - mod.STALL_S + 60, ts - mod.STALL_S + 60))   # still writing: a hold
+    (d / "detached.json").write_text(json.dumps([{"task": 12, "log": str(log)}]))
+    (tmp_path / "daemon.log").write_text(
+        f"{after} task 12 wake gate: skip (rule: its detached job still runs); asleep until later\n"
+        f"{after} task 21 wake gate: skip (rule: its detached job still runs); asleep until later\n")
+    got = mod.detach_replay(str(tmp_path), str(tmp_path / "daemon.log"), 30)
+    assert got["detached_job_skips"] == 2 and got["detached_job_unknown_skips"] == 1, got
+    assert got["detached_job_misses"] == {"measured_before": 0, "after_under_rule": 0}, got
+    assert got["saved_usd"] == {"measured_before": 0.0, "after_under_rule": mod.WAKE_COST_USD}, got
+
+
 def test_a_blind_plan_sleep_survives_another_skip_in_between(env):
     """The blind-sleep mark lives on the wait chain: a skip that is not a planned check between two
     planned checks must not reset it, or the wait blind-sleeps twice again."""
