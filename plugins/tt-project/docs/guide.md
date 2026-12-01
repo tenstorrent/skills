@@ -1007,7 +1007,10 @@ coordinator with that evidence.
   the slowest landings with their dominant cause. `ttp status` and the web app's task rows show each open
   task's current step and how long it has been in it. The daily review lists the 5 slowest landings of 24 h
   and the top recurring cause of 7 days, and queues one fix task titled `landing time: <cause>` for that
-  cause, never a second while one is open.
+  cause, never a second while one is open or recent. Each cause is counted from the last change to how
+  it is measured (the line names the commit and its landings), so a landed fix is not graded on
+  landings the rule in force before it painted, and each stage a fix landed for reports its
+  per-landing delay.
 - Per-task time breakdown (timeline.py, `ttp timeline <project> <task>`), model-free from the
   records the harness already keeps: the task row, its runs, each run folder's detached-job registry
   and files, and its wait events. It lists creation and queueing, each run's dispatch, worker start

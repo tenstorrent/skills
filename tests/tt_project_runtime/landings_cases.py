@@ -177,6 +177,71 @@ def test_landings_audit_lines_name_the_dominant_cause_and_queue_one_fix_only(env
     assert cause
 
 
+
+
+def _landed_with_review(p, now, landed_at, review_wait_s, title="reviewed change"):
+    """A landed code task created (review_wait_s + 1000) before its landing, with a review that waits
+    `review_wait_s` between the code run and its own run: its landing time is all explained."""
+    created = landed_at - (review_wait_s + 1000)
+    tid = p.db.add_task(title, "s", kind="code", status="done")
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (created, landed_at, tid))
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+           (tid, created + 100, created + 400))
+    rid = p.db.add_task(f"Review #{tid}", "s", kind="review", status="done", depends_on=[tid])
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?",
+           (created + 400, created + 700 + review_wait_s, rid))
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+           (rid, created + 400 + review_wait_s, created + 700 + review_wait_s))
+    p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,pushed_sha) VALUES(?,?,?,?,?,?,?,?)",
+           (tid, "b", "h", "t", "pushed", landed_at - 300, landed_at, "abc1234"))
+    return tid
+
+
+def test_the_landing_delay_line_counts_a_stage_only_from_its_measurement_fix(env, monkeypatch):
+    # A stage is graded from the last change to how it is measured: landings before that change are
+    # left out, and the line names the commit and how many landings it counted.
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    monkeypatch.setattr(landings, "STAGE_FIX", {"review": ("deadbee0", now - 2 * 86400)})
+    _landed_with_review(p, now, now - 3 * 86400, 6000)   # before the fix: a 6300 s review wait
+    _landed_with_review(p, now, now - 86400, 600)         # after it: a 900 s one
+    out = landings.audit_lines(p.db, now)
+    top = [x for x in out if x.startswith("top recurring landing delay")]
+    assert top and "measured since deadbee0, n=1" in top[0]
+    assert "review 15 min" in top[0]          # only the post-fix landing's review wait
+    assert "1.8 h" not in top[0]              # the pre-fix landing's 6300 s is not graded
+
+
+def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
+    # A fix task from the last 7 days counts even when it is done: the line stops asking for a task
+    # while the window still holds landings measured the old way.
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    _landed_code(p, now, created=-7200, runs=((-7000, -6500),), pushed=-600, title="slow landing")
+    rid = p.db.add_task(landings.FIX_TITLE + "unknown", "s", kind="code", status="done")
+    p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 86400, rid))
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert top and "a task for it is open or recent" in top[0]
+    assert "queue one fix task" not in top[0]
+
+
+def test_the_post_fix_review_delay_is_reported_per_landing(env, monkeypatch):
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    monkeypatch.setattr(landings, "STAGE_FIX", {"review": ("deadbee0", now - 2 * 86400)})
+    _landed_with_review(p, now, now - 3 * 86400, 6000)
+    _landed_with_review(p, now, now - 86400, 600)
+    out = landings.audit_lines(p.db, now)
+    delay = [x for x in out if x.startswith("review delay since its fix")]
+    assert delay == ["review delay since its fix deadbee0: 15 min per landing (n=1)"]
+    monkeypatch.setattr(landings, "STAGE_FIX", {"review": ("deadbee0", now)})
+    out = landings.audit_lines(p.db, now)
+    assert "review delay since its fix deadbee0: no landing yet" in out
+
+
 def test_landings_push_batch_deaths_are_counted_by_cause(env):
     from ttp import landings
     p = make(env)
