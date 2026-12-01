@@ -472,7 +472,7 @@ def test_eta_replay_learns_its_factor_from_obligation_rows_as_the_live_code_does
     from ttp import etaledger, obligations as ob
     p = make(env)
     now = time.time()
-    _eh_runs(p, now, "code", [600])          # history: first-start wait 100 s, work run 600 s
+    _eh_runs(p, now, "code", [600])          # history: 100 s first-start wait, 600 s work time
     owner = p.db.add_task("the step", "s", kind="code", status="queued")
     oid = ob.add(p, "the result here", [owner])
     rows = []
