@@ -94,13 +94,13 @@ def main() -> None:
     a = ap.parse_args()
     rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
     if a.cells:
-        # cache_hit_after_gap: the cache-read share of a post-gap wake's prompt tokens, as recorded
-        # (before) and as the refresh rule replays it (after: the wake reads what it re-wrote cold).
-        rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
+        # cache_hit_after_gap: the cache-read share of a post-gap wake's prompt tokens as recorded
+        # (before), and as the refresh replays it (after): the wake reads what it re-wrote cold.
         prompt = sum(r["read"] + r["w1"] + r["w5"] + r["in"] for r in rs)
         read = sum(r["read"] for r in rs)
+        warm = read + sum(r["w1"] + r["w5"] for r in rs)
         print(json.dumps({"cache_hit_after_gap": {"before": round(read / max(prompt, 1), 3),
-                                                  "after": "the wake reads its context from cache"}}))
+                                                  "after": round(warm / max(prompt, 1), 3)}}))
         return
     if a.json:
         print(json.dumps(rs))

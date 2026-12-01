@@ -15769,6 +15769,22 @@ def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     assert p.db.kv(cacherefresh.KEY) == {"at": clock[0], "n": 2}
 
 
+def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkeypatch):
+    """A refresh and a turn both resume the session's transcript: the turn starts once it ends."""
+    from ttp import cacherefresh
+    p, d, clock, turns = _plain_hold_setup(env, monkeypatch)
+    p.db.x("INSERT INTO messages(ts,direction,chat,text,handled) VALUES(?,?,?,?,0)", (clock[0], "in", "web", "hi"))
+    cacherefresh._inflight.add("a-run-dir")
+    try:
+        clock[0] += 60
+        d.maybe_coordinate()
+        assert not turns, "a turn started beside a refresh"
+    finally:
+        cacherefresh._inflight.discard("a-run-dir")
+    d.maybe_coordinate()
+    assert turns, "the turn did not start once the refresh ended"
+
+
 def test_cache_wake_s_0_or_a_5m_cache_turns_the_cache_wake_off(env, monkeypatch):
     from ttp.daemon import idle_wake
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch)

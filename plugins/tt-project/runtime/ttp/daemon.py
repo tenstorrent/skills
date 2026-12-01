@@ -12968,6 +12968,8 @@ class Daemon:
         db, c = self.p.db, self.cfg["coordinator"]
         if db.one("SELECT id FROM runs WHERE role='coordinator' AND status='running' AND " + coordroute.NOT_SHADOW_SQL):
             return   # a shadow turn (coordroute.py) holds no wake back
+        if cacherefresh.busy():
+            return   # a cache refresh resumes the session: the turn starts once it ends
         now = time.time()
         if now < float(db.kv("coordinator_backoff_until", 0)) and not (
                 int(db.kv("coordinator_failures", 0)) <= URGENT_RETRY_FAILS and msgurgent.next_turn_due(db, self.cfg)):

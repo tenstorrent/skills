@@ -2,26 +2,21 @@
 # namespace (see _include_cases there): helpers, fixtures and imports come from that file.
 
 
-def _recorded_wake(p, argv, cwd, blocks=None):
-    """A recorded ok coordinator wake: run.json with `argv` and `cwd`, input.jsonl when `blocks`."""
+def _recorded_wake(p, argv, cwd, **spec):
+    """A recorded ok coordinator wake: run.json with `argv`, `cwd` and any extra `spec` keys."""
     run = p.state / "runs" / "970"
     run.mkdir(parents=True, exist_ok=True)
-    (run / "run.json").write_text(json.dumps({"argv": argv, "cwd": cwd}))
-    if blocks is not None:
-        msg = {"type": "user", "message": {"role": "user", "content": blocks}}
-        (run / "input.jsonl").write_text(json.dumps(msg) + "\n")
+    (run / "run.json").write_text(json.dumps({"argv": argv, "cwd": cwd, **spec}))
     p.db.x("INSERT INTO runs(role, status, dir) VALUES('coordinator', 'ok', ?)", (str(run),))
     return run
 
 
 def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monkeypatch):
     """The refresh replays the recorded argv (its --resume id replaced by the session the kv
-    knows) with the wake's cached blocks and a one-line answer prompt, and books its spend."""
+    knows) with a one-line answer prompt on stdin, and books its spend."""
     from ttp import cacherefresh, coordsession
     p = make(env)
-    blocks = [{"type": "text", "text": "cached context", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
-              {"type": "text", "text": "the wake's own message"}]
-    _recorded_wake(p, ["agent", "--resume", "sid-old", "--flag"], str(p.base), blocks)
+    _recorded_wake(p, ["agent", "--resume", "sid-old", "--flag"], str(p.base))
     p.db.set_kv(coordsession.KEY, {"id": "sid-now"})
     ran = {}
 
@@ -37,8 +32,7 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
     assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]
     assert ran["cwd"] == str(p.base)
     assert cacherefresh.ttl_env({"core_provider": "claude"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
-    blocks = json.loads(ran["input"])["message"]["content"]
-    assert [b["text"] for b in blocks] == ["cached context", cacherefresh.PROMPT], "the wake message is dropped, the cached block stays"
+    assert ran["input"] == cacherefresh.PROMPT.encode()
     row = p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
     assert row and row["usd"] > 0 and row["tokens_in"] == 3, dict(row)
     kv = p.db.kv(cacherefresh.KEY)
@@ -46,13 +40,12 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
     assert any("kept the session's prompt cache warm" in m for m in logs), logs
 
 
-def test_a_failed_refresh_books_nothing_and_keeps_the_record(env, monkeypatch):
-    """A CLI error or an empty usage books no spend and does not advance the refresh record."""
+def test_a_failed_refresh_books_nothing_and_counts_toward_the_limit(env, monkeypatch):
+    """A CLI error or an empty usage books no spend; the attempt still counts, so failures stop at the limit."""
     from ttp import cacherefresh
     p = make(env)
     _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
-    p.db.set_kv(cacherefresh.KEY, {"at": 123.0, "n": 1})
-    for rc, out in ((1, b""), (0, b'{"type": "result"}\n')):
+    for n, (rc, out) in enumerate(((1, b""), (0, b'{"type": "result"}\n')), start=1):
         done = {}
 
         def fake_run(argv, input, timeout, capture_output, cwd, env):
@@ -62,7 +55,8 @@ def test_a_failed_refresh_books_nothing_and_keeps_the_record(env, monkeypatch):
         monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
         logs = []
         cacherefresh.fire(p, p.config(), logs.append, background=False)
-        assert p.db.kv(cacherefresh.KEY) == {"at": 123.0, "n": 1}, "the record moved on a failure"
+        kv = p.db.kv(cacherefresh.KEY)
+        assert kv["n"] == n and kv["at"] > 0, "a failed attempt is not recorded: the next tick would fire again"
         assert logs and "cache refresh failed" in logs[0], logs
         assert not p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
 
@@ -83,12 +77,23 @@ def test_fire_skips_a_recorded_wake_with_no_session_to_refresh(env, monkeypatch)
     assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
 
 
-def test_stdin_bytes_keeps_cached_blocks_and_drops_the_wake_message(env, tmp_path):
+def test_fire_skips_a_wake_whose_argv_names_deleted_private_files(env):
+    """An MCP config a finished run deleted cannot be replayed."""
     from ttp import cacherefresh
-    blocks = [{"type": "text", "text": "cached", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
-              {"type": "text", "text": "wake message"}]
-    (tmp_path / "input.jsonl").write_text(json.dumps({"message": {"content": blocks}}) + "\n")
-    out = json.loads(cacherefresh.stdin_bytes(tmp_path).decode())
-    assert [b["text"] for b in out["message"]["content"]] == ["cached", cacherefresh.PROMPT]
-    (tmp_path / "input.jsonl").unlink()
-    assert cacherefresh.stdin_bytes(tmp_path) == cacherefresh.PROMPT.encode()
+    p = make(env)
+    _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base), private_files=["/tmp/gone.json"])
+    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
+
+
+def test_a_lane_turn_recorded_after_the_session_wake_does_not_hide_it(env):
+    """A routine-lane or shadow turn resumes no session: the refresh replays the wake before it."""
+    from ttp import cacherefresh, coordroute
+    p = make(env)
+    run = _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
+    lane = p.state / "runs" / "971"
+    lane.mkdir(parents=True)
+    (lane / "run.json").write_text(json.dumps({"argv": ["agent", "--model", "cheap"], "cwd": str(p.base)}))
+    p.db.x("INSERT INTO runs(role, status, dir, note) VALUES('coordinator', 'ok', ?, ?)",
+           (str(lane), json.dumps({coordroute.LANE: "routine"})))
+    assert cacherefresh.last_run(p.db)[2] == run
+    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is True
