@@ -1628,7 +1628,7 @@ REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12
                 "ttp clip -- run --help", "ttp detach -- ttp checks --help",   # after `--` the flag is a wrapped command's
                 "echo v1 | xargs git tag", "echo x | xargs git branch", "echo rm f | xargs env",
                 "echo k v | xargs ttp config demo", "echo --ack 5 | xargs ttp alerts demo",
-                "echo -i f | xargs sed s/a/b/", "echo x | xargs git log"]   # xargs appends the piped words to its command
+                "echo -i f | xargs sed s/a/b/", "echo x | xargs git log", "cat f | xargs tree"]   # xargs appends the piped words to its command
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():
@@ -1667,7 +1667,7 @@ def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_ca
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True),
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True), ("recorded", "o1", False)]
     assert coordfix.digest_lines(p.db, now - 60) == []
-    assert coordfix._named_order("Merged PR #412 after its checks") is None, "a PR number is no task"
+    assert [coordfix._named_order(f"Merged {pr} #412") for pr in ("PR", "pr", "PRs")] == [None] * 3, "a PR is no task"
     assert "task #10617 (2)" in coordfix.audit_line(p.db, now - 60)
     assert "why: Requeued #10617 for the stuck wait (inferred)" in coordfix.fixes_text(p.db, now - 60, None)
 

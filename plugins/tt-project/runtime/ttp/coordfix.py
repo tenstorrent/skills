@@ -112,7 +112,7 @@ def intent(run_dir: str | Path) -> dict:
 
 _REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
         (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"),
-        (re.compile(r"(?<![\w&])(?<!PR )#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
+        (re.compile(r"(?<![\w&])(?<![Pp][Rr] )(?<![Pp][Rr]s )#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
 
 
 def _named_order(text: str) -> str | None:
@@ -156,7 +156,7 @@ def entries(db, since: float, until: float | None = None) -> list[dict]:
     its run id; a run dir that is gone or a bad line is skipped. A call with no recorded why gets
     one inferred from its run's turn summary line (save_summary), when it has one (marked inferred)."""
     until = time.time() + 1 if until is None else until
-    rows = db.q("SELECT id, dir, ended FROM runs WHERE role='coordinator' AND dir IS NOT NULL AND started<? "
+    rows = db.q("SELECT id, dir FROM runs WHERE role='coordinator' AND dir IS NOT NULL AND started<? "
                 "AND (ended IS NULL OR ended>=?) ORDER BY id", (until, since))
     out = []
     for r in rows:
@@ -501,7 +501,7 @@ def _words_read(w: list[str], depth: int) -> bool:
     if name == "dmesg":
         return not any(DMESG_WRITES.fullmatch(a) for a in args)
     if name == "xargs":   # the words are the command it runs, with the piped words (any, flags too) appended:
-        return (bool(args) and args[0] in PLAIN_READS - set(WRAPPERS)   # only one that reads whatever they are
+        return (bool(args) and args[0] in PLAIN_READS - set(WRAPPERS) - {"tree", "date", "hostname"}   # reads whatever they are
                 and _words_read(args + ["ARG", "ARG"], depth))
     return False
 
