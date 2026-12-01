@@ -36,7 +36,7 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
     assert cacherefresh.fire(p, p.config(), logs.append, background=False) is True
     assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]
     assert ran["cwd"] == str(p.base)
-    assert cacherefresh._env({"core_provider": "claude"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
+    assert cacherefresh.ttl_env({"core_provider": "claude"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
     blocks = json.loads(ran["input"])["message"]["content"]
     assert [b["text"] for b in blocks] == ["cached context", cacherefresh.PROMPT], "the wake message is dropped, the cached block stays"
     row = p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))

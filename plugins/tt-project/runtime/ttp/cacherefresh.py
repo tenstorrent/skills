@@ -81,7 +81,7 @@ def fire(p, cfg, log, background: bool = True) -> bool:
     def work():
         try:
             out = subprocess.run(_argv_for(argv, p.db), input=stdin_bytes(run_dir), capture_output=True,
-                                 timeout=TIMEOUT_S, cwd=cwd, env=_env(cfg))
+                                 timeout=TIMEOUT_S, cwd=cwd, env=ttl_env(cfg))
             _book(p, out.stdout, log)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"cache refresh failed: {type(e).__name__}: {e}"[:400])
@@ -113,7 +113,7 @@ def _argv_for(argv: list[str], db) -> list[str]:
     return out
 
 
-def _env(cfg: dict) -> dict:
+def ttl_env(cfg: dict) -> dict:
     from .providers import get_provider
     return {**os.environ, **get_provider(cfg.get("core_provider") or "claude").cache_env("1h")}
 

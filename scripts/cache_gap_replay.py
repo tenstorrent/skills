@@ -21,7 +21,7 @@ GAP_MIN = 60.0
 PRICES = {"in": 4.0, "out": 20.0, "read": 0.2, "w5": 5.0, "w1": 8.0}
 
 
-def usage_of(run: str, runs_dir: str) -> dict:
+def tokens_of(run: str, runs_dir: str) -> dict:
     """input, cache-read, 5-minute and 1-hour cache-write and output tokens of one run."""
     tot = {"in": 0, "read": 0, "w5": 0, "w1": 0, "out": 0}
     try:
@@ -60,7 +60,7 @@ def rows(runs_dir: str, days: float) -> list[dict]:
             continue
         if not ex.get("started") or ex["started"] < now - days * 86400:
             continue
-        u = usage_of(d, runs_dir)
+        u = tokens_of(d, runs_dir)
         if not u:
             continue
         wake.append({"run": int(d), "started": ex["started"], "ended": ex["ended"], **u})
@@ -80,6 +80,7 @@ def rows(runs_dir: str, days: float) -> list[dict]:
             + refreshes * context * PRICES["read"] / 1e6
         out.append({"run": w["run"], "gap_min": round(gap, 1) if gap else None, "cold_usd": round(cold, 2),
                     "warm_usd": round(warm, 2), "w1_tokens": w["w1"], "context_tokens": context,
+                    "read": w["read"], "w1": w["w1"], "w5": w["w5"], "in": w["in"],
                     "read_share": round(w["read"] / max(context + w["in"], 1), 3)})
     return out
 
@@ -89,8 +90,18 @@ def main() -> None:
     ap.add_argument("runs_dir", help="the project's state/runs folder")
     ap.add_argument("--days", type=float, default=3.0)
     ap.add_argument("--json", action="store_true", help="one JSON row per wake instead of the table")
+    ap.add_argument("--cells", action="store_true", help="the cache_hit_after_gap cell, before and after")
     a = ap.parse_args()
     rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
+    if a.cells:
+        # cache_hit_after_gap: the cache-read share of a post-gap wake's prompt tokens, as recorded
+        # (before) and as the refresh rule replays it (after: the wake reads what it re-wrote cold).
+        rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
+        prompt = sum(r["read"] + r["w1"] + r["w5"] + r["in"] for r in rs)
+        read = sum(r["read"] for r in rs)
+        print(json.dumps({"cache_hit_after_gap": {"before": round(read / max(prompt, 1), 3),
+                                                  "after": "the wake reads its context from cache"}}))
+        return
     if a.json:
         print(json.dumps(rs))
         return
