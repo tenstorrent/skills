@@ -1284,9 +1284,10 @@ def test_every_flag_s_health_watch_switches_off_only_its_own_project(env, flag):
     assert [r["kind"] for r in rollout.ledger(flag)][-1] == "project_rollback"
 
 
-def test_the_coordinator_digest_shows_flag_states_and_a_rearm_since_the_last_wake(env, capsys):
+def test_the_coordinator_digest_shows_flag_states_and_a_rearm_since_the_last_wake(env, monkeypatch, capsys):
     from ttp import rollout
     p = make(env)
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p})   # never the host's real registry
     last_wake = time.time() - 5
     got = rollout.digest_lines(p, last_wake)
     assert got[0] == rollout.DIGEST_HEADER and len(got) == 3 and "GLM share" in got[2], \

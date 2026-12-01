@@ -22,8 +22,6 @@ BIG = 8            # a wake with this many calls or more is the class the digest
 DAY_S = 86400.0
 ROTATIONS = 9         # daemon log rotations kept
 DEFAULT_DAYS = 3.0    # the measurement window, in days
-ROTATIONS = 9           # daemon.log rotations kept
-DEFAULT_DAYS = 3.0
 STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
 WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
 USD_PLACES = 2          # cents precision for the saved_usd figures
@@ -85,7 +83,9 @@ def wake_replay(runs_dir: str, days: float) -> dict:
 def job_status(runs_dir: str, task: str, ts: float) -> str:
     """"miss" when the task's waited-on job had stopped writing before the skip, past the stall
     window; "hold" when it still advanced; "unknown" when no record is left. The wait holds only
-    while every job advances, so the freshest log is the one the wait names."""
+    while every job advances, so the freshest log is the one the wait names. Progress is read as the
+    log's last write: a skip whose job wrote again after it is a "hold", since progress at the skip
+    itself is not recoverable from records (the gate read the live mtime; only today's mtime is left)."""
     best = None
     for rcs in glob.glob(os.path.join(runs_dir, "*", "detached.json")):
         try:
@@ -123,13 +123,17 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     total += 1
                     if job_status(runs_dir, m.group(2), ts) == "miss":
                         misses.append((m.group(1), m.group(2)))
+                        held.pop(m.group(2), None)   # the newest skip decides: a miss is not a saved wake
                     else:   # a skip that held saved one wake; one per task, the newest skip
                         held[m.group(2)] = WAKE_COST_USD
         except OSError:
             pass
     saved = round(sum(held.values()), USD_PLACES)
-    return {"detached_job_skips": total, "detached_job_misses": [len(misses), 0],
-            "saved_usd": [saved, round(saved + len(misses) * WAKE_COST_USD, USD_PLACES)], "misses": misses}
+    return {"detached_job_skips": total,
+            "detached_job_misses": {"measured_before": len(misses), "after_under_rule": 0},
+            "saved_usd": {"measured_before": saved,
+                          "after_under_rule": round(saved + len(misses) * WAKE_COST_USD, USD_PLACES)},
+            "misses": misses}
 
 
 def main() -> int:
