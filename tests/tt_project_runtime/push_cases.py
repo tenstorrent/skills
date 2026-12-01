@@ -18130,7 +18130,7 @@ def test_a_push_batch_rerun_selects_each_failing_test_by_its_full_node_id(tmp_pa
         "@pytest.mark.parametrize('v', ['one two', 'a[b]', 'three'])\n"
         "def test_p(v):\n    assert v != 'one two'\n")
     (proj / "tests" / "test_b.py").write_text("def test_same():\n    pass\n")
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
     monkeypatch.setattr(batch.Batch, "_checkout", lambda self, head: None)
     monkeypatch.setattr(batch.Batch, "_urgent_mark", lambda self: False)
     b = batch.Batch.__new__(batch.Batch)
@@ -23802,7 +23802,7 @@ def test_a_local_select_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_
     from ttp import gatejudge, push
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_x.py").write_text("def test_fails():\n    assert 0\n\ndef test_other():\n    assert 0\n")
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
     env = {**clean, "PWD": str(tmp_path), **gatejudge.select_env(["test_x.py::test_other"], clean)}
     argv = push.check_argv("PYTHONPATH=$PWD python3 -m pytest -q -p no:cacheprovider test_x.py", None, env)
     r = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
@@ -23817,7 +23817,7 @@ def test_a_batch_rerun_of_a_check_that_sets_its_own_pythonpath_loads_the_select_
     from ttp import batch
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_x.py").write_text("def test_fails():\n    assert 0\n\ndef test_other():\n    assert 0\n")
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
     monkeypatch.setattr(batch.Batch, "_checkout", lambda self, head: None)
     monkeypatch.setattr(batch.Batch, "_urgent_mark", lambda self: False)
     b = batch.Batch.__new__(batch.Batch)

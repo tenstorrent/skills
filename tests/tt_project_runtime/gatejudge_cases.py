@@ -208,7 +208,7 @@ def test_gate_rerun_selects_each_failing_id_by_its_full_node_id(tmp_path):
     (proj / "tests" / "test_a.py").write_text("def test_other():\n    pass\n\ndef test_z():\n    assert 0\n")
     (proj / "tests" / "test_b.py").write_text("def test_x():\n    pass\n\ndef test_z():\n    pass\n")
     (proj / "tests" / "test_c.py").write_text("def test_y():\n    pass\n")
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
 
     def run(at, ids, cwd=proj):
         e = {**clean, **gatejudge.select_env(ids, clean)}
@@ -279,7 +279,7 @@ def test_gate_rerun_selection_stays_in_its_own_pytest_run(tmp_path):
         "                       capture_output=True, text=True, timeout=120)\n"
         "    assert r.returncode == 0 and '3 passed' in r.stdout, r.stdout + r.stderr\n"
         "def test_other():\n    pass\n")
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
     env = {**clean, **gatejudge.select_env(["tests/test_outer.py::test_starts_pytest"], clean)}
     xdist = [["-n", "2"]] if importlib.util.find_spec("xdist") else []
     for extra in [[], ["-p", "no:xdist"], *xdist]:
@@ -1371,7 +1371,7 @@ def test_gate_rerun_selection_never_reaches_a_pytest_the_test_starts(tmp_path):
     (proj / "pytest.ini").write_text("[pytest]\n")
     (proj / "tests" / "test_n.py").write_text(_NESTED.replace("{body}", "pass"))
     seen = tmp_path / "seen.jsonl"
-    clean = _pytest_child_env()
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
     e = {**clean, **gatejudge.select_env(["tests/test_n.py::test_nested"], clean), "NESTED_ENV_OUT": str(seen)}
     e["PYTEST_ADDOPTS"] = "-p no:randomly " + e["PYTEST_ADDOPTS"]
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--rootdir={proj}"],

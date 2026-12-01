@@ -506,13 +506,6 @@ def _temp_home(tmp_path_factory, monkeypatch):
     _point_home(home, monkeypatch.setenv, lambda var: monkeypatch.delenv(var, raising=False))
     monkeypatch.setenv("TTP_TEST_NO_TAILSCALE", "1")   # unreachable-host messages never ask this host's Tailscale (tailnet.py)
     monkeypatch.setenv("TTP_REMOTE_LINK_RETRY_S", "0")   # a failed first login is tried again at once (remotecheck.login)
-    # A pytest this test starts numbers, removes and cleans up its temp folders in a root of this test's
-    # own: in the session's per-user root, pytest's exit cleanup of a folder whose number a new session
-    # just took can unlink that session's lock, and the next cleanup then removed the live session's
-    # whole temp folder, failing every later test of it.
-    roots = tmp_path_factory.getbasetemp() / "temproots"
-    roots.mkdir(mode=0o700, exist_ok=True)
-    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", tempfile.mkdtemp(dir=roots))
     if os.environ.get("GIT_CONFIG_GLOBAL"):   # a `git config --global` of its own: tests never share one
         own = Path(home, ".gitconfig")   # a copy, not an include: see _git_global_config
         own.write_bytes(_session_git_config(os.environ["GIT_CONFIG_GLOBAL"]))

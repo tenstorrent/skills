@@ -865,7 +865,7 @@ def test_a_select_rerun_from_a_nested_folder_imports_the_runs_own_ini_pythonpath
     (t / "sub" / "src" / "inner_mod.py").write_text("X = 1\n")
     (t / "sub" / "tests" / "test_sub.py").parent.mkdir(parents=True)
     (t / "sub" / "tests" / "test_sub.py").write_text("import inner_mod\n\ndef test_sub():\n    assert inner_mod.X == 1\n")
-    env = _pytest_child_env()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_"))}
     env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR),
                 "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR), "", str(t))})
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
@@ -884,7 +884,7 @@ def test_a_select_rerun_under_another_ini_imports_that_inis_own_pythonpath(tmp_p
     (t / "src" / "inner_mod.py").write_text("X = 1\n")
     (t / "tests").mkdir()
     (t / "tests" / "test_c.py").write_text("import inner_mod\n\ndef test_c():\n    assert inner_mod.X == 1\n")
-    env = _pytest_child_env()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_"))}
     env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR),
                 "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR), "", str(t))})
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "other.ini", "tests"],

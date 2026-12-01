@@ -109,7 +109,7 @@ def test_failing_ids_reads_real_pytest_q_output(tmp_path):
     (tmp_path / "test_tiny.py").write_text("def test_ok():\n    pass\n\ndef test_bad():\n    assert 0\n")
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_tiny.py"],
                        cwd=tmp_path, capture_output=True, text=True, timeout=120,
-                       env=_pytest_child_env())
+                       env={k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")})
     assert r.returncode == 1, r.stdout + r.stderr
     assert sharedchecks.failing_ids(r.stdout) == (["test_tiny.py::test_bad"], True), r.stdout
 
@@ -160,7 +160,7 @@ def test_failure_signatures_read_real_pytest_q_output(tmp_path):
             f"    def test_bad(self, n):\n        assert not ['{why}:{k}: open(x, \"a\")']\n")
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_tiny.py"],
                            cwd=run, capture_output=True, text=True, timeout=120,
-                           env=_pytest_child_env())
+                           env={k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")})
         assert r.returncode == 1, r.stdout + r.stderr
         ids, complete = sharedchecks.failing_ids(r.stdout)
         assert ids == ["test_tiny.py::TestX::test_bad[1]"] and complete, r.stdout
@@ -356,7 +356,7 @@ def test_failure_sigs_read_real_pytest_tracebacks(tmp_path):
     def run(w):
         return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_g.py"],
                               cwd=tmp_path, capture_output=True, text=True, timeout=120,
-                              env=_pytest_child_env(W=w)).stdout
+                              env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}, "W": w}).stdout
     i = ["test_g.py::TestK::test_bad"]
     a, b, c = (sharedchecks.failure_sigs(run(w), i)[i[0]] for w in ("a.py:12", "a.py:345", "b.py:12"))
     assert a and a == b != c
