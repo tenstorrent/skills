@@ -166,8 +166,10 @@ def _last_model(path: Path) -> str:
                     ev = json.loads(line)
                 except ValueError:
                     continue
-                m = ev.get("model") if isinstance(ev, dict) else None
-                if not m and isinstance((ev or {}).get("message"), dict):
+                if not isinstance(ev, dict):
+                    continue
+                m = ev.get("model")
+                if not m and isinstance(ev.get("message"), dict):
                     m = ev["message"].get("model")
                 if m:
                     out = str(m)
