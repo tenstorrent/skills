@@ -26,6 +26,7 @@ ROTATIONS = 9           # daemon.log rotations kept
 DEFAULT_DAYS = 3.0
 STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
 WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
+USD_PLACES = 2          # cents precision for the saved_usd figures
 
 
 def wake_calls(runs_dir: str, run: str) -> tuple[int, list[str]]:
@@ -126,9 +127,9 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                         held[m.group(2)] = WAKE_COST_USD
         except OSError:
             pass
-    saved = round(sum(held.values()), 2)
+    saved = round(sum(held.values()), USD_PLACES)
     return {"detached_job_skips": total, "detached_job_misses": [len(misses), 0],
-            "saved_usd": [saved, round(saved + len(misses) * WAKE_COST_USD, 2)], "misses": misses}
+            "saved_usd": [saved, round(saved + len(misses) * WAKE_COST_USD, USD_PLACES)], "misses": misses}
 
 
 def main() -> int:
