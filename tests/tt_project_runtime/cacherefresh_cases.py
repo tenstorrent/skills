@@ -131,3 +131,22 @@ def test_the_gap_replay_counts_a_call_once_however_many_content_blocks_it_logged
         [event("a", 0, 1000), event("a", 0, 1000), event("b", 1000, 10), event("b", 1000, 10)]))
     got = mod.tokens_of("7", str(tmp_path))
     assert (got["read"], got["w1"], got["f1"], got["in"], got["out"]) == (1000, 1010, 1000, 2, 4), got
+
+
+def test_the_wake_that_started_the_session_is_refreshed_by_resuming_it(env, monkeypatch):
+    """A wake launched with --session-id (the session's first) leaves a cache the next wake
+    resumes: its refresh resumes the session the kv knows."""
+    from ttp import cacherefresh, coordsession
+    p = make(env)
+    _recorded_wake(p, ["agent", "--session-id", "sid-first", "--flag"], str(p.base))
+    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "id": "sid-now"})
+    ran = {}
+
+    def fake_run(argv, input, timeout, capture_output, cwd, env):
+        ran["argv"] = argv
+        line = json.dumps({"type": "assistant", "message": {"model": "opus-x", "usage": {"input_tokens": 1}}})
+        return subprocess.CompletedProcess(argv, 0, stdout=(line + "\n").encode(), stderr=b"")
+
+    monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is True
+    assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]

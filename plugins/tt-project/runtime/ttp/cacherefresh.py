@@ -47,7 +47,7 @@ def last_run(db) -> tuple[list[str], dict, Path, str] | None:
         return None
     try:
         spec = json.loads((Path(row["dir"]) / "run.json").read_text())
-        if "--resume" not in spec["argv"] or spec.get("private_files"):   # a one-shot run refreshes a prefix no wake reads
+        if not {"--resume", "--session-id"} & set(spec["argv"]) or spec.get("private_files"):   # a one-shot run refreshes a prefix no wake reads
             return None
         return spec["argv"], spec.get("env") or {}, Path(row["dir"]), spec["cwd"]
     except (OSError, ValueError, KeyError):
@@ -95,12 +95,14 @@ def _parse_line(line: str):
 
 
 def _argv_for(argv: list[str], db) -> list[str]:
-    """The recorded argv, its --resume session id replaced by the session the kv knows."""
+    """The recorded argv resuming the session the kv knows: a --resume id is replaced, and the
+    --session-id of the wake that started the session becomes --resume."""
     out = list(argv)
     sid = str((db.kv(coordsession.KEY) or {}).get("id") or "")
     for i, a in enumerate(out[:-1]):
-        if a == "--resume" and sid and out[i + 1] != sid:
-            out[i + 1] = sid
+        if a in ("--resume", "--session-id") and sid:
+            out[i:i + 2] = ["--resume", sid]
+            break
     return out
 
 
