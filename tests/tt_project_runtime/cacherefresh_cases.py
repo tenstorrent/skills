@@ -31,10 +31,10 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
 
     monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
     logs = []
-    assert cacherefresh.fire(p, p.config(), logs.append, background=False) is True
+    assert cacherefresh.fire(p, {**p.config(), "core_provider": "claude"}, logs.append, background=False) is True
     assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]
     assert ran["cwd"] == str(p.base)
-    assert cacherefresh.ttl_env({"core_provider": "claude"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
+    assert ran["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h", "the refresh did not ask for the 1h lifetime"
     assert ran["input"] == cacherefresh.PROMPT.encode()
     row = p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
     assert row and row["usd"] > 0 and row["tokens_in"] == 3, dict(row)
@@ -111,3 +111,23 @@ def test_a_lane_turn_recorded_after_the_session_wake_does_not_hide_it(env):
            (str(lane), json.dumps({coordroute.LANE: "routine"})))
     assert cacherefresh.last_run(p.db)[2] == run
     assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is True
+
+
+def test_the_gap_replay_counts_a_call_once_however_many_content_blocks_it_logged(tmp_path):
+    """The CLI logs one assistant event per content block, each repeating its call's usage."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cache_gap_replay", RUNTIME.parents[2] / "scripts" / "cache_gap_replay.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def event(mid, read, write):
+        return json.dumps({"type": "assistant", "message": {"id": mid, "usage": {
+            "input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": read,
+            "cache_creation": {"ephemeral_1h_input_tokens": write}}}})
+
+    run = tmp_path / "7"
+    run.mkdir()
+    (run / "output.jsonl").write_text("\n".join(
+        [event("a", 0, 1000), event("a", 0, 1000), event("b", 1000, 10), event("b", 1000, 10)]))
+    got = mod.tokens_of("7", str(tmp_path))
+    assert (got["read"], got["w1"], got["f1"], got["in"], got["out"]) == (1000, 1010, 1000, 2, 4), got

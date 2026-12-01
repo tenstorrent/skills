@@ -23717,7 +23717,7 @@ def cache_wake_at(db, c: dict, skipped: float) -> float | None:
     """When a cache refresh (cacherefresh.fire) keeps the coordinator's prompt cache warm while
     work is open or a look is due within the hour, or None. The cache lives coord.cache_ttl_s
     after its last use, the later of the last turn's start, its end and the last refresh; a wake
-    re-writing it costs ~40x one reading it (measured on the 1h cache: $2.18-2.79 vs $0.05-0.10).
+    re-writing it costs ~40x one reading it (replay of 3 days: $1.09-1.40 cold vs $0.06-0.25 kept warm).
     So the refresh comes coordinator.cache_wake_s (default 3000, 0: off) after that use, inside the
     TTL with room for dispatch, and only within CACHE_WAKE_WINDOW_S of it (later, the cache is
     likely gone). At most coordinator.cache_wake_max (default 2) refreshes run in a row; a

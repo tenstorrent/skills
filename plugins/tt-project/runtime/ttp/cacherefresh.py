@@ -8,7 +8,7 @@ context (a 1-hour cache write at 8x input). The refresh replays the last ok sess
 recorded request instead: the same argv and cwd its run.json holds, a one-line answer prompt on
 stdin, and the 1-hour cache lifetime, so the request's prefix is byte-identical, reads the
 cached entry at the read price and refreshes its window. A replay of three days of this
-project's wakes priced the 2 that followed a gap over an hour at $4.97 cold and $2.93 kept
+project's wakes priced the 2 that followed a gap over an hour at $2.49 cold and $0.31 kept
 warm (scripts/cache_gap_replay.py). The refresh replaces the turn-based cache wake;
 coordinator.cache_wake_s (0: off) still gates it, coordinator.cache_wake_max bounds refreshes
 in a row, and its spend is booked in the ledger under the "cache-refresh" source."""
