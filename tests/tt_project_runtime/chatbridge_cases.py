@@ -4963,18 +4963,28 @@ def test_a_calls_pace_and_quota_waits_stay_under_the_agent_clients_timeout(monke
 
 def test_one_calls_pace_and_quota_waits_together_stay_under_the_agent_clients_timeout(
         monkeypatch, tmp_path, mock_chat):
-    from ttp import glmquota, project
-    from ttp.chatbridge import CALL_HOLD_MAX_S, UPSTREAM_TIMEOUT_S, Bridge
+    import random
+    from ttp import chatbridge, glmquota, project
+    from ttp.chatbridge import CALL_HOLD_MAX_S, QUOTA_JITTER_S, UPSTREAM_TIMEOUT_S, Bridge
     monkeypatch.setattr(project, "HOME_DIR", tmp_path)
     maxpace = glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S
     monkeypatch.setattr(glmquota, "pace", lambda *a, **k: maxpace)   # every attempt is booked the longest wait
-    up = mock_chat(*[(429, _minute_body(time.time() + 80))] * 8, _OK)   # and still refused by the minute cap
+    # The minute cap resets 80 s after the bridge's clock reads the 429, and each quota wait draws the
+    # longest jitter: the call's waits are then the same on every run, however busy the host.
+    now = 1_800_000_000.0
+    real = chatbridge.short_quota_wait
+    monkeypatch.setattr(chatbridge, "short_quota_wait", lambda detail, got, at=None: real(detail, got, now))
+    monkeypatch.setattr(random, "uniform", lambda a, b: b)
+    up = mock_chat(*[(429, _minute_body(now + 80))] * 8, _OK)   # and still refused by the minute cap
     with Bridge(up.url, _CB_KEY, "example/model", quota={"key": "cloud", "window_s": 3600}) as b:
         slept = []
         b._sleep = slept.append
         _post(b, _HI)
-    # The call's waits (each pace and quota wait slept) stop before another pace could pass the call hold.
-    assert slept and sum(slept) + maxpace <= CALL_HOLD_MAX_S < UPSTREAM_TIMEOUT_S, slept
+    # A pace, the first quota wait, the second pace; the next quota wait would pass the call hold with one
+    # more pace after it, so the call stops there.
+    assert slept == [maxpace, 80 + QUOTA_JITTER_S[1], maxpace], slept
+    assert sum(slept) <= CALL_HOLD_MAX_S < UPSTREAM_TIMEOUT_S, slept
+    assert sum(slept) + 80 + QUOTA_JITTER_S[1] + maxpace > CALL_HOLD_MAX_S, slept
 
 
 def _book(glmquota, model, n, now, target=23):

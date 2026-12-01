@@ -1811,23 +1811,110 @@ def _tmpfs_root(given_basetemp, environ, platform: str = sys.platform, path: str
     return real
 
 
+TMPFS_SESSION_PREFIX = "ttp-pytest-"
+
+
+def _proc_start(pid: int) -> str:
+    """The start time of process pid in clock ticks since boot (/proc/<pid>/stat field 22), or ""."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def _tmpfs_session_alive(folder: str) -> bool:
+    """Whether the session that made this tmpfs folder still runs: its owner file names its pid and
+    that pid's start time, so a reused pid does not count."""
+    try:
+        with open(os.path.join(folder, "owner"), encoding="utf-8") as f:
+            pid, start = f.read().split()
+        return bool(start) and _proc_start(int(pid)) == start
+    except (OSError, ValueError):
+        return False
+
+
+def _prune_tmpfs_sessions(root: str) -> None:
+    """Removes this account's tmpfs session folders whose session ended, keeping the newest of them,
+    which holds the last failed session's temp files (tmp_path_retention_count = 1)."""
+    import shutil
+    import stat
+    prefix = f"{TMPFS_SESSION_PREFIX}{os.getuid()}-"
+    try:
+        names = [n for n in os.listdir(root) if n.startswith(prefix)]
+    except OSError:
+        return
+    dead = []
+    for name in names:
+        folder = os.path.join(root, name)
+        try:
+            st = os.lstat(folder)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not _tmpfs_session_alive(folder):
+            dead.append((st.st_mtime, folder))
+    for _, folder in sorted(dead)[:-1]:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _tmpfs_session(root: str) -> str:
+    """A folder of this session's own in the tmpfs root to hold pytest's temp root. pytest numbers its
+    session folders in one pytest-of-<user> folder per account and, at each session's exit, removes the
+    older ones whose lock is gone; every session of the account on the host (other checkouts, other
+    checks, nested sessions) shares that folder, so a live session's temp root could vanish under its
+    running tests. Here only this session's numbered folder lives under it."""
+    import tempfile
+    _prune_tmpfs_sessions(root)
+    folder = tempfile.mkdtemp(prefix=f"{TMPFS_SESSION_PREFIX}{os.getuid()}-", dir=root)
+    with open(os.path.join(folder, "owner"), "w", encoding="utf-8") as f:
+        f.write(f"{os.getpid()} {_proc_start(os.getpid())}\n")
+    return folder
+
+
+def _drop_tmpfs_session(folder: str, pid: int) -> None:
+    """Removes the session's tmpfs folder once pytest removed its temp root (the tests passed); a failed
+    session's stays for inspection until a later session prunes it."""
+    import shutil
+    if os.getpid() != pid:
+        return
+    runs = os.path.join(folder, f"pytest-of-{_user()}")
+    try:
+        if any(n != "pytest-current" for n in os.listdir(runs) if n.startswith("pytest-")):
+            return
+    except OSError:
+        pass
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _user() -> str:
+    """The name pytest gives this account's pytest-of-<user> folder."""
+    from _pytest.tmpdir import get_user
+    return get_user() or "unknown"
+
+
 def _use_tmpfs(config) -> None:
-    """Puts the session's base temp under the tmpfs _tmpfs_root picks, in this process only: an
-    exported PYTEST_DEBUG_TEMPROOT would also move the temp root of a nested pytest that a test
-    starts. pytest still numbers, retains and removes the folders as usual. config._ttp_tmpfs tells
-    the _short_tmp fixture the same root."""
+    """Puts the session's base temp under the tmpfs _tmpfs_root picks, in a folder of the session's
+    own (_tmpfs_session), in this process only: an exported PYTEST_DEBUG_TEMPROOT would also move the
+    temp root of a nested pytest that a test starts. pytest still numbers, retains and removes the
+    folders as usual. config._ttp_tmpfs tells the _short_tmp fixture the tmpfs root."""
     factory = getattr(config, "_tmp_path_factory", None)
     root = _tmpfs_root(getattr(factory, "_given_basetemp", None), os.environ) if factory is not None else None
     config._ttp_tmpfs = root
     if root is None:
         return
+    import functools
     import tempfile
     default = factory.getbasetemp
+    own: list[str] = []
 
     def getbasetemp():
         if factory._basetemp is not None:
             return factory._basetemp
-        saved, tempfile.tempdir = tempfile.tempdir, root   # pytest's temp root is tempfile.gettempdir()
+        if not own:
+            own.append(_tmpfs_session(root))
+            if hasattr(config, "add_cleanup"):
+                config.add_cleanup(functools.partial(_drop_tmpfs_session, own[0], os.getpid()))
+        saved, tempfile.tempdir = tempfile.tempdir, own[0]   # pytest's temp root is tempfile.gettempdir()
         try:
             return default()
         finally:

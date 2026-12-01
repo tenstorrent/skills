@@ -2270,6 +2270,56 @@ def test_the_suite_puts_its_temp_files_on_a_free_tmpfs_on_linux_only(tmp_path, p
         assert "PYTEST_DEBUG_TEMPROOT" not in os.environ
 
 
+def test_a_tmpfs_session_temp_root_is_out_of_reach_of_other_sessions_cleanup(tmp_path, monkeypatch):
+    """A session's tmpfs temp root sits in a folder of its own: pytest prunes the numbered folders of
+    the account's shared pytest-of-<user> folder at each session's exit, and a concurrent session's
+    exit removed a running session's temp root there, failing its remaining tests. The folder goes
+    once its tests passed; a failed session's stays until a later session finds it ended, the newest
+    such one kept."""
+    import importlib.util
+    import time
+    from types import SimpleNamespace
+    from _pytest.pathlib import cleanup_numbered_dir
+    spec = importlib.util.spec_from_file_location("ttp_conftest_copy", pathlib.Path(__file__).with_name("conftest.py"))
+    conf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conf)
+    shm = tmp_path / "shm"
+    shm.mkdir()
+    monkeypatch.setattr(conf, "_tmpfs_root", lambda *a, **k: str(shm))
+
+    def session():
+        cleanups = []
+        factory = pytest.TempPathFactory(None, 1, "failed", trace=lambda *a: None, _ispytest=True)
+        config = SimpleNamespace(_tmp_path_factory=factory, add_cleanup=cleanups.append)
+        conf._use_tmpfs(config)
+        return factory, factory.getbasetemp(), cleanups
+
+    _, live, live_cleanups = session()
+    assert live.is_dir() and str(live).startswith(str(shm) + os.sep), live
+    from _pytest.tmpdir import get_user
+    shared = shm / f"pytest-of-{get_user() or 'unknown'}"
+    assert shared not in live.parents, "the account's shared folder, where every session prunes"
+    (live / ".lock").unlink()   # however its lock went, another session's exit cannot reach it
+    for folder in [shared, *shm.glob("*/pytest-of-*")]:
+        cleanup_numbered_dir(folder, "pytest-", 1, time.time())
+    assert live.is_dir(), "a concurrent session's exit removed a running session's temp root"
+
+    ended = []
+    for _ in range(3):   # three sessions that ended with their temp roots kept (failed)
+        _, kept, _ = session()
+        (kept.parent.parent / "owner").write_text("999999999 1\n")
+        ended.append(kept.parent.parent)
+    session()   # the next session prunes ended ones but the newest
+    assert not ended[0].exists() and not ended[1].exists() and ended[2].is_dir()
+    assert live.is_dir(), "a running session's folder is never pruned"
+
+    import shutil
+    shutil.rmtree(live)   # the tests passed: pytest removed the temp root, then the folder goes
+    for fn in live_cleanups:
+        fn()
+    assert not live.parent.parent.exists()
+
+
 BOX_PROBE = PLUGIN / "template" / "bin" / "tt-box-clean-probe"
 PROBE_NOW = "2026-01-10T12:00:00"
 
