@@ -409,6 +409,11 @@ def test_coordsession_on_resumes_the_same_session_across_wakes_and_a_restart(env
     (sessions / f"{sid}.jsonl").unlink()
     r, argv, _, session = turn("EVENTS 6")
     assert "--resume" not in argv and session["why"] == "session not saved" and r["session_id"] != sid
+    from ttp import coordfix   # a wake's summary is kept in its own run dir, for the audit's inferred why
+    assert not (p.runs / str(r["id"]) / coordfix.SUMMARY).exists(), "a wake with no summary keeps none"
+    monkeypatch.setenv("TTP_FAKE_SUMMARY", "Requeued #7 for its review")
+    r, _, _, _ = turn("EVENTS 7")
+    assert (p.runs / str(r["id"]) / coordfix.SUMMARY).read_text() == "Requeued #7 for its review\n"
 
 
 def _cs_wake(p, d, deadline_s=30):

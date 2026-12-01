@@ -1616,7 +1616,7 @@ def test_a_provider_without_the_answer_hook_gets_one_second_pass_in_its_session(
 # many of them reads), and the forms beside them that really change state.
 REAL_READS = ["ttp rollout on glm_work tt-buddy; echo rc=$?",
               "ttp links demo 2>&1 | head -10", "ttp alerts demo --json --floor high",
-              "ttp web demo --url", "grep -rn flag plugins/ | xargs grep -ln x",
+              "ttp web demo", "grep -rn flag plugins/ | xargs grep -ln x",
               "ttp followup --help", "ttp task --help"]   # a help flag counts only right after the command
 REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12 --why done", "ttp web demo --tunnel",
                 "ttp note hi -h", "ttp urgent-reply c38 1 hello", "ttp rollout set glm_work off",
@@ -1625,9 +1625,10 @@ REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12
                 "ttp gh-queue run pr --help", "ttp sandbox install --help",
                 "ttp machines change --help", "ttp rollout arm --help", "ttp checks park --help",
                 "ttp pool-admit pool-shard --help",   # a help flag after subcommand words: a catch-all positional may swallow it and the command run
-                "ttp clip -- run --help", "ttp detach -- ttp checks --help",
+                "ttp clip -- run --help", "ttp detach -- ttp checks --help",   # after `--` the flag is a wrapped command's
                 "echo v1 | xargs git tag", "echo x | xargs git branch", "echo rm f | xargs env",
-                "echo k v | xargs ttp config demo"]   # xargs appends the piped words to its command   # after `--` the flag is a wrapped command's
+                "echo k v | xargs ttp config demo", "echo --ack 5 | xargs ttp alerts demo",
+                "echo -i f | xargs sed s/a/b/", "echo x | xargs git log"]   # xargs appends the piped words to its command
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():
@@ -1640,21 +1641,15 @@ def test_the_lookups_the_audit_counted_as_fixes_read_only():
     assert [c for c in REAL_CHANGES if coordfix.reads_only(c)] == []
 
 
-def _turn_summaries(p, *summaries):
-    """The coordinator's saved session record, `summaries` as [(at, text)] (coordsession.record keeps them)."""
-    from ttp import coordsession
-    p.db.set_kv(coordsession.KEY, {"recent": [{"at": at, "summary": text} for at, text in summaries]})
-
-
 def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_call(env):
-    """An entry with no recorded why gets one from its own turn's summary line (matched by time: the
-    first one saved after the call, within the run's end) and any task or order that line names; a
-    call's own description only restates it, so with no turn summary the entry stays without a why
-    and keeps flagging the digest."""
-    from ttp import coordfix
+    """An entry with no recorded why gets one from its own run's turn summary line (saved in the run
+    dir as the wake ends, so a run of any age keeps it, past the session's last few wakes) and any
+    task or order that line names; a call's own description only restates it, so with no turn
+    summary the entry stays without a why and keeps flagging the digest."""
+    from ttp import coordfix, coordsession
     p = make(env)
     now = time.time()
-    _fix_rows(p, [{"ts": now - 50, "tool": "Bash", "target": "ttp task demo requeue 10617",
+    rid = _fix_rows(p, [{"ts": now - 50, "tool": "Bash", "target": "ttp task demo requeue 10617",
                    "what": "Requeue task 10617 for the stuck wait", "exit": 0},
                   {"ts": now - 40, "tool": "Edit", "target": "/p/w.md", "what": "Edit /p/w.md", "exit": 0},
                   {"ts": now - 30, "tool": "Bash", "target": "ttp rollout set glm_work off",
@@ -1663,17 +1658,18 @@ def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_ca
     rows = coordfix.entries(p.db, now - 60)   # no turn summary saved: nothing to infer from
     assert [(r.get("why"), r.get("inferred", False)) for r in rows] == [(None, False), (None, False), ("recorded", False)]
     assert coordfix.digest_lines(p.db, now - 60)[0].startswith("## Hands-on changes with no recorded why: 2 ")
-    _turn_summaries(p, (now - 500, "an older turn: closed #99999"), (now + 10, "Requeued #10617 for the stuck wait"),
-                    (now + 4000, "a later turn"))
+    run = Path(p.db.q("SELECT dir FROM runs WHERE id=?", (rid,))[0]["dir"])
+    coordfix.save_summary(run, "  Requeued #10617\n for the stuck wait ")
+    p.db.set_kv(coordsession.KEY, {"recent": [{"at": now + 10 + i, "summary": f"later wake {i}"}
+                                              for i in range(coordsession.RECENT_WAKES)]})   # this turn long gone
     rows = coordfix.entries(p.db, now - 60)
     assert [(r.get("why"), r.get("serves"), r.get("inferred", False)) for r in rows] == [
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True),
         ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True), ("recorded", "o1", False)]
     assert coordfix.digest_lines(p.db, now - 60) == []
+    assert coordfix._named_order("Merged PR #412 after its checks") is None, "a PR number is no task"
     assert "task #10617 (2)" in coordfix.audit_line(p.db, now - 60)
     assert "why: Requeued #10617 for the stuck wait (inferred)" in coordfix.fixes_text(p.db, now - 60, None)
-    _turn_summaries(p, (now + 4000, "a turn long after this run ended"))   # not this run's turn
-    assert [r.get("why") for r in coordfix.entries(p.db, now - 60)] == [None, None, "recorded"]
 
 
 def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, monkeypatch):

@@ -42,6 +42,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     blindreview,
     budgetcarry,
     carry,
+    coordfix,
     deviceplan,
     glmassist,
     glmshare,
@@ -7413,6 +7414,8 @@ class Daemon:
             state = coordsession.record(state, usage, r.get("session_id") or "", session, ok, now,
                                         summary=str((out or {}).get("summary") or ""), compacted=compacted,
                                         noted=noted)
+            if ok:
+                coordfix.save_summary(r.get("dir") or self.p.runs / str(r["id"]), str((out or {}).get("summary") or ""))
             if ok and session.get("mode") in ("new", "resume"):
                 coordsession.ack_prefix(self.p, r.get("dir") or self.p.runs / str(r["id"]))
                 state = self._wake_cost(r, usage, session, state)

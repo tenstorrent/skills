@@ -33,6 +33,7 @@ from .coordtools import AUDIT, READ_COMMANDS, audit_locked
 from .sidefx import HARMLESS, classify_paths
 
 INTENT = "coord-intent.json"   # in the run dir: the why the next mutating calls carry
+SUMMARY = "turn-summary.txt"   # in the run dir: the summary line its wake ended with
 NO_WHY = "no why recorded"
 READS = "read-only lookups (no why needed)"
 SHOWN = 8   # entries per group in one line
@@ -59,9 +60,6 @@ def intent_check(why: str, serves_ref: str, undo: str) -> tuple[str, str, str]:
     if not undo:
         raise ValueError("--undo: the command or steps that undo it (`none: <why>` when nothing can)")
     return why, serves(serves_ref), undo
-
-
-TURN_SLACK_S = 300   # a turn's summary is saved this long after its run ended, at most
 
 
 def declare(run_dir: str | Path, why: str, serves_ref: str, undo: str) -> dict:
@@ -114,7 +112,7 @@ def intent(run_dir: str | Path) -> dict:
 
 _REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
         (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"),
-        (re.compile(r"(?<![\w&])#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
+        (re.compile(r"(?<![\w&])(?<!PR )#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
 
 
 def _named_order(text: str) -> str | None:
@@ -142,24 +140,21 @@ def _fill_why(e: dict, summary: str = "") -> None:
     e["inferred"] = True
 
 
-def _turn_summary(recent: list, ts: float, ended) -> str:
-    """The summary line of the turn that made a call at `ts`: the first one saved at or after it (a
-    turn's summary is saved as its wake ends), no later than a little after the run ended."""
-    for x in sorted((x for x in recent if isinstance(x, dict) and x.get("summary")), key=lambda x: x.get("at") or 0):
-        at = float(x.get("at") or 0)
-        if at >= ts:
-            return x["summary"] if ended is not None and at <= float(ended) + TURN_SLACK_S else ""
-    return ""
+def save_summary(run_dir: str | Path, summary: str) -> None:
+    """Keep the summary line a coordinator wake ended with in its run dir, for entries(); a run dir
+    that is gone keeps none."""
+    if summary := " ".join(str(summary or "").split()):
+        try:
+            (Path(run_dir) / SUMMARY).write_text(summary[:400] + "\n")
+        except OSError:
+            pass
 
 
 def entries(db, since: float, until: float | None = None) -> list[dict]:
     """The coordinator's logged mutating calls with since <= ts < until, oldest first, each with
     its run id; a run dir that is gone or a bad line is skipped. A call with no recorded why gets
-    one inferred from its turn's summary line, when the turn has one (marked inferred)."""
+    one inferred from its run's turn summary line (save_summary), when it has one (marked inferred)."""
     until = time.time() + 1 if until is None else until
-    from .coordsession import KEY
-    state = db.kv(KEY)
-    recent = state.get("recent") if isinstance(state, dict) and isinstance(state.get("recent"), list) else []
     rows = db.q("SELECT id, dir, ended FROM runs WHERE role='coordinator' AND dir IS NOT NULL AND started<? "
                 "AND (ended IS NULL OR ended>=?) ORDER BY id", (until, since))
     out = []
@@ -168,6 +163,10 @@ def entries(db, since: float, until: float | None = None) -> list[dict]:
             text = (Path(r["dir"]) / AUDIT).read_text(errors="replace")
         except OSError:
             continue
+        try:
+            summary = (Path(r["dir"]) / SUMMARY).read_text(errors="replace")
+        except OSError:
+            summary = ""
         for line in text.splitlines():
             try:
                 e = json.loads(line)
@@ -176,7 +175,7 @@ def entries(db, since: float, until: float | None = None) -> list[dict]:
                 continue
             if since <= ts < until:
                 e = {**e, "ts": ts, "run": r["id"]}
-                _fill_why(e, _turn_summary(recent, ts, r["ended"]))
+                _fill_why(e, summary)
                 out.append(e)
     return sorted(out, key=lambda e: e["ts"])
 
@@ -500,8 +499,9 @@ def _words_read(w: list[str], depth: int) -> bool:
         return args[:1] == ["show"]
     if name == "dmesg":
         return not any(DMESG_WRITES.fullmatch(a) for a in args)
-    if name == "xargs":   # the words are the command it runs, with the piped words (one or more) appended
-        return _words_read(args + ["ARG", "ARG"], depth)
+    if name == "xargs":   # the words are the command it runs, with the piped words (any, flags too) appended:
+        return (bool(args) and args[0] in PLAIN_READS - set(WRAPPERS)   # only one that reads whatever they are
+                and _words_read(args + ["ARG", "ARG"], depth))
     return False
 
 
