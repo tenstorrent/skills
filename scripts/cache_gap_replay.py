@@ -22,8 +22,10 @@ PRICES = {"in": 4.0, "out": 20.0, "read": 0.2, "w5": 5.0, "w1": 8.0}
 
 
 def tokens_of(run: str, runs_dir: str) -> dict:
-    """input, cache-read, 5-minute and 1-hour cache-write and output tokens of one run."""
-    tot = {"in": 0, "read": 0, "w5": 0, "w1": 0, "out": 0}
+    """input, cache-read, 5-minute and 1-hour cache-write and output tokens of one run, and (f5, f1)
+    the writes of its first call: after a gap that is the session's old context written again."""
+    tot = {"in": 0, "read": 0, "w5": 0, "w1": 0, "out": 0, "f5": 0, "f1": 0}
+    first = True
     try:
         with open(os.path.join(runs_dir, run, "output.jsonl"), errors="replace") as f:
             for line in f:
@@ -40,6 +42,9 @@ def tokens_of(run: str, runs_dir: str) -> dict:
                 tot["w5"] += c.get("ephemeral_5m_input_tokens") or 0
                 tot["w1"] += c.get("ephemeral_1h_input_tokens") or 0
                 tot["out"] += u.get("output_tokens") or 0
+                if first:
+                    tot["f5"], tot["f1"], first = (c.get("ephemeral_5m_input_tokens") or 0,
+                                                   c.get("ephemeral_1h_input_tokens") or 0, False)
     except OSError:
         return {}
     return tot
@@ -73,14 +78,15 @@ def rows(runs_dir: str, days: float) -> list[dict]:
         cold = (w["in"] * PRICES["in"] + w["read"] * PRICES["read"] + w["w5"] * PRICES["w5"]
                 + w["w1"] * PRICES["w1"] + w["out"] * PRICES["out"]) / 1e6
         # Keeping the cache warm: one refresh per further idle hour at the read price of the
-        # context, then the wake reads its prompt instead of writing it.
+        # context, then the wake's first call reads the old context instead of writing it (its later
+        # calls' writes of new tool results stay writes).
         refreshes = max(0, math.ceil(gap / 60) - 1) if gap else 0
         context = w["read"] + w["w1"] + w["w5"]
-        warm = cold - w["w1"] * PRICES["w1"] / 1e6 + w["w1"] * PRICES["read"] / 1e6 \
-            + refreshes * context * PRICES["read"] / 1e6
+        warm = cold - (w["f1"] * PRICES["w1"] + w["f5"] * PRICES["w5"]) / 1e6 \
+            + (w["f1"] + w["f5"]) * PRICES["read"] / 1e6 + refreshes * context * PRICES["read"] / 1e6
         out.append({"run": w["run"], "gap_min": round(gap, 1) if gap else None, "cold_usd": round(cold, 2),
-                    "warm_usd": round(warm, 2), "w1_tokens": w["w1"], "context_tokens": context,
-                    "read": w["read"], "w1": w["w1"], "w5": w["w5"], "in": w["in"],
+                    "warm_usd": round(warm, 2), "w1_tokens": w["f1"] + w["f5"], "context_tokens": context,
+                    "read": w["read"], "w1": w["w1"], "w5": w["w5"], "in": w["in"], "rewrite": w["f1"] + w["f5"],
                     "read_share": round(w["read"] / max(context + w["in"], 1), 3)})
     return out
 
@@ -95,10 +101,10 @@ def main() -> None:
     rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
     if a.cells:
         # cache_hit_after_gap: the cache-read share of a post-gap wake's prompt tokens as recorded
-        # (before), and as the refresh replays it (after): the wake reads what it re-wrote cold.
+        # (before), and as the refresh replays it (after): the first call reads the old context it re-wrote cold.
         prompt = sum(r["read"] + r["w1"] + r["w5"] + r["in"] for r in rs)
         read = sum(r["read"] for r in rs)
-        warm = read + sum(r["w1"] + r["w5"] for r in rs)
+        warm = read + sum(r["rewrite"] for r in rs)
         print(json.dumps({"cache_hit_after_gap": {"before": round(read / max(prompt, 1), 3),
                                                   "after": round(warm / max(prompt, 1), 3)}}))
         return
@@ -109,7 +115,7 @@ def main() -> None:
     warm = sum(r["warm_usd"] for r in rs)
     for r in rs:
         print(f"run {r['run']}: gap {r['gap_min']:.0f} min, cold ${r['cold_usd']:.2f}, "
-              f"keep-warm ${r['warm_usd']:.2f} (1h write {r['w1_tokens']} tokens, read share "
+              f"keep-warm ${r['warm_usd']:.2f} (re-written {r['w1_tokens']} tokens, read share "
               f"{r['read_share']:.0%})")
     print(f"total: {len(rs)} wake(s) after a gap over {GAP_MIN:.0f} min: cold ${cold:.2f} vs "
           f"keep-warm ${warm:.2f}")
