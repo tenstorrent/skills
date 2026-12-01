@@ -855,7 +855,7 @@ def test_read_only_calls_are_logged_but_never_flagged_for_a_missing_why(env, tmp
     _coord_post({"tool_name": "Bash", "tool_input": {"command": "git commit -am rebuild"}})
     rows2 = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]
     assert rows2[-1]["serves"] == "o3"
-    backfilled = rows2[rows.__len__():-1]   # the earlier changes, not the one after the declare
+    backfilled = rows2[len(rows):-1]   # the earlier changes, not the one after the declare
     assert backfilled and all(r["why"] == "the build dir was stale" and r["undo"] == "none: rebuilt on demand"
                               and r["serves"] == "o3" for r in backfilled), backfilled
     assert coordfix.digest_lines(p.db, now - 60) == [], "the declared why covers the change that asked for it"
@@ -1680,12 +1680,12 @@ def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, mo
     nothing."""
     from ttp import coordfix, coordtools
     _, _, run = _full_env(tmp_path, monkeypatch)
-    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git log -3"}})         in (None, (None, None)), "a read asks nothing"
+    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git log -3"}}) in (None, (None, None)), "a read asks nothing"
     first = coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
     assert _is_why_ask(first) and (run / "why-asked").exists()
-    assert coordtools.post_tool_use({"tool_name": "Edit", "tool_input": {"file_path": "/p/a"}})         in (None, (None, None)), "the ask is once a turn"
+    assert coordtools.post_tool_use({"tool_name": "Edit", "tool_input": {"file_path": "/p/a"}}) in (None, (None, None)), "the ask is once a turn"
     coordfix.declare(run, "the build dir was stale", "o3", "none: rebuilt on demand")
-    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git commit -am x"}})         in (None, (None, None)), "a declared why asks nothing"
+    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git commit -am x"}}) in (None, (None, None)), "a declared why asks nothing"
 
 
 def test_the_why_ask_names_the_change_just_made_and_the_why_then_covers_it(tmp_path, monkeypatch):
@@ -1758,3 +1758,8 @@ def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch
         got = coordtools._logged("Bash", {"command": cmd})   # the one check behind both
         assert (got is not None and not got[1]) == change, cmd
     assert coordtools._logged("Edit", {"file_path": "/p/a"}) == ("/p/a", False) and coordtools._logged("Read", {}) is None
+    calls = []
+    real = coordtools._logged
+    monkeypatch.setattr(coordtools, "_logged", lambda *a: calls.append(a) or real(*a))
+    coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+    assert len(calls) == 1, "the log and the ask read one answer"

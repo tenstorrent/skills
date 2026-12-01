@@ -681,25 +681,28 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
     """Put back what a full-tools coordinator's Bash call wrote to a protected file out of band (guard;
     its notice goes into the tool result), and log the coordinator's mutating call (Edit, Write, a Bash
     command off the read-only list) with its exit to the run's AUDIT file and progress.md (the web app's
-    run view); a Bash call that only reads (coordfix.reads_only) is marked `reads`, never flagged. A failed call's exit code is read from its error ("Exit code N"), else 1. Never blocks
-    the call."""
+    run view); a Bash call that only reads (coordfix.reads_only) is marked `reads`, never flagged. A
+    failed call's exit code is read from its error ("Exit code N"), else 1. Never blocks the call."""
     notice = None
     try:
         if os.environ.get(FULL_ENV) == "1" and payload.get("tool_name") == "Bash":
             notice = guard(payload)
     except Exception:
         pass
-    if ask := why_ask(payload):   # a mutating call with no why is asked for one in-turn, once a turn
+    tool = str(payload.get("tool_name") or "")
+    args = payload.get("tool_input") or {}
+    try:
+        logged = _logged(tool, args)
+    except Exception:
+        logged = None
+    if ask := why_ask(payload, logged):   # a mutating call with no why is asked for one in-turn, once a turn
         notice = f"{notice} — {ask}" if notice else ask
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure" if failed else "PostToolUse",
                                   "additionalContext": notice}} if notice else None
     try:
         run = os.environ.get("TTP_RUN_DIR")
-        tool = str(payload.get("tool_name") or "")
-        args = payload.get("tool_input") or {}
         if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id"):
             return out, None
-        logged = _logged(tool, args)
         if logged is None:
             return out, None   # `ttp audit why` itself, a listed read-only ttp command, or a tool not logged
         what, reads = logged
@@ -740,17 +743,15 @@ def _logged(tool: str, args: dict) -> tuple[str, bool] | None:
     return None if reads and bash_refusal(cmd) is None else (cmd, reads)
 
 
-def why_ask(payload: dict) -> str | None:
-    """The one in-turn ask for a why on a state-changing call that carries none: a notice in the
-    tool's own result (not a refusal), so the why is written before the turn ends. Once a run."""
+def why_ask(payload: dict, logged: tuple[str, bool] | None) -> str | None:
+    """The one in-turn ask for a why on a state-changing call that carries none (`logged`: its
+    _logged answer): a notice in the tool's own result (not a refusal), so the why is written before
+    the turn ends. Once a run."""
     from pathlib import Path
     from . import coordfix
     from .project import durable_write
     try:
         run = os.environ.get("TTP_RUN_DIR")
-        tool = str(payload.get("tool_name") or "")
-        args = payload.get("tool_input") or {}
-        logged = _logged(tool, args)
         if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id") or not logged or logged[1]:
             return None
         if coordfix.intent(run) or (Path(run) / ASKED).exists():

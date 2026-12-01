@@ -16,10 +16,11 @@ the tool result, never a refusal), and what still has none at the end of the tur
 the next coordinator digest (digest_lines), unless the turn's own record gives a why: an entry with
 no recorded why gets one inferred from its turn's summary line (and any task or order it named),
 marked inferred; a turn with no summary leaves it flagged. `ttp audit why` also gives its why to the
-run's earlier changes that have none (backfill). The daily review lists the day's fixes grouped by the order they serve (audit_line),
-and `ttp audit fixes [--since <time>]` prints them (fixes_text). A Bash call that only reads
-(reads_only: cat, git log, `ttp eta`, launchctl print, `ssh <alias> true`) is logged and listed
-apart as READS, never flagged; a command it cannot place counts as a change."""
+run's earlier changes that have none (backfill). The daily review lists the day's fixes grouped by
+the order they serve (audit_line), and `ttp audit fixes [--since <time>]` prints them (fixes_text).
+A Bash call that only reads (reads_only: cat, git log, `ttp eta`, launchctl print, `ssh <alias>
+true`) is logged and listed apart as READS, never flagged; a command it cannot place counts as a
+change."""
 from __future__ import annotations
 
 import json
