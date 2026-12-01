@@ -92,6 +92,12 @@ def backfill(run_dir: str | Path, rec: dict) -> int:
             line, n = json.dumps({**e, **{k: rec[k] for k in ("why", "serves", "undo")}}), n + 1
         out.append(line)
     if n:
+        # A tool call ending right now appends its line between the read above and the rewrite
+        # below; carry over what the file has gained, so the rewrite drops no line.
+        try:
+            out += path.read_text(errors="replace").splitlines()[len(lines):]
+        except OSError:
+            pass
         durable_write(path, "\n".join(out) + "\n")
     return n
 
@@ -203,25 +209,6 @@ TTP_READS = READ_COMMANDS + (("paths",), ("list",), ("show",), ("quarantine", "l
                              ("rollout", "on"), ("links",), ("links", "*"))
 # `rollout on FLAG PROJECT`: a wait's probe, an exit code only; links: the day's reference listing
 SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}   # lead a command; `done`/`fi` end one
-# `ttp CMD --help`: argparse prints help and exits; a word that is not a subcommand name or a
-# choice value before the flag is a positional (a note text, a file), so the call is no help request.
-# The set is every subcommand name and choice value of cli.ttp_parser() (a test keeps them equal); a
-# name missing here only makes that --help count as a change.
-SUBWORDS = frozenset("""abandon ack-wait activity add adopt adopt-branch advise alerts alive arm artifact_fresh attach audit babysit bench
-blind block-log blocked bridge broker-released cancel candidate carry cells cert change chat-load check check-plan
-checks checks-shard checks-yield ci claude clear clip close codex config connect consent coordinator course credential
-critical cursor daemon daily default demote deploy deployed detach device-code device-shadow devq doctor done drain
-drop drop-followup echoes edit end endpoint env eta express facts fake find fixed generate gh-pull gh-queue goal grace
-guards harness heal health high host-run hostcheck hours install install-check issues jev killscan land landed
-landings leftover-procs lift links list listen live lock logs low machines max medium memory minimal model model-bench
-model-trip move mute needs_review new no none normal note notifier notify obligation occupancy on openrouter outage
-overview park paths pause plan pool-admit pool-shard pool-wait pr prep probe progress promote prune push push-audit
-put quarantine reach receipt rejudge relink-fix remove reopen replay report requeue reread reset restart resume
-retire-tip review ring rollback rollout rule-gone run runs said sandbox say schedules scores secret selfchange
-service_up set set-when settle setup show sign-in skill slack slop spend-today ssh-preflight standard start stats
-status steer still stop store submit suite suite_green superseded svcscan tag-note take task terminalbench test
-throughput timeline toolprobe ttr tunnel typesafe uninstall unpark update upgrade upstream urgent-reply warmup waste
-watch waves web workers xhigh yes""".split())
 PY_NAMES = re.compile(r"python(3(\.\d+)?)?")
 # python -c code that may write or run something else (besides an open() whose mode is not a plain read
 # literal, _py_writes): an os.O_* write flag, subprocess, os calls that change files or run commands,
@@ -406,9 +393,6 @@ def _ttp_reads(args: list[str]) -> bool:
         return True   # the record itself (post_tool_use skips a plain one)
     if args[1:2] in (["--help"], ["-h"]):
         return True   # `ttp CMD --help`: argparse prints and exits (later, a positional may swallow it)
-    own = args[:args.index("--")] if "--" in args else args   # after a bare `--` the words belong to a wrapped command
-    if {"--help", "-h"} & set(own) and all(a in SUBWORDS or a.startswith("-") for a in own):
-        return True   # `<subcommands> --help`: argparse prints help and exits, whatever else the words pick
     if args[:1] == ["alerts"] and not any(a == "--ack" or a.startswith("--ack=") for a in args):
         return True   # the alert list; --ack closes an alert, a change
     if args[:1] == ["web"] and not ({"--tunnel", "--keep", "--unkeep"} & set(args)):

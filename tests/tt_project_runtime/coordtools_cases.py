@@ -1614,22 +1614,25 @@ def test_a_provider_without_the_answer_hook_gets_one_second_pass_in_its_session(
 
 # The lookup shapes the audit counted as fixes (0.2.1803: 36 hands-on fixes with no recorded why,
 # many of them reads), and the forms beside them that really change state.
-REAL_READS = ["ttp machines change --help", "ttp rollout arm --help",
-              "ttp rollout on glm_work tt-buddy; echo rc=$?",
+REAL_READS = ["ttp rollout on glm_work tt-buddy; echo rc=$?",
               "ttp links demo 2>&1 | head -10", "ttp alerts demo --json --floor high",
               "ttp web demo --url", "grep -rn flag plugins/ | xargs grep -ln x",
-              "ttp followup --help", "ttp task --help", "ttp checks park --help", "ttp pool-admit pool-shard --help"]
+              "ttp followup --help", "ttp task --help"]   # a help flag counts only right after the command
 REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12 --why done", "ttp web demo --tunnel",
                 "ttp note hi -h", "ttp urgent-reply c38 1 hello", "ttp rollout set glm_work off",
                 "ttp task demo abandon --help",   # a project name before the flag is a positional
+                "ttp lock on --help", "ttp detach run --help", "ttp clip run --help",
+                "ttp gh-queue run pr --help", "ttp sandbox install --help",
+                "ttp machines change --help", "ttp rollout arm --help", "ttp checks park --help",
+                "ttp pool-admit pool-shard --help",   # a help flag after subcommand words: a catch-all positional may swallow it and the command run
                 "ttp clip -- run --help", "ttp detach -- ttp checks --help"]   # after `--` the flag is a wrapped command's
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():
-    """A ttp help request whose words are all subcommand or choice words (SUBWORDS), `rollout on`
-    (a wait's probe), the links and alerts listings, the web link without a tunnel and a piped
-    xargs whose built command only read all count as reads; their ack, tunnel, note and set forms
-    stay changes."""
+    """A help flag directly after the command, `rollout on` (a wait's probe), the links and alerts
+    listings, the web link without a tunnel and a piped xargs whose built command only read all
+    count as reads; their ack, tunnel, note and set forms, and a help flag anywhere but right after
+    the command (a catch-all positional may swallow it and the command run), stay changes."""
     from ttp import coordfix
     assert [c for c in REAL_READS if not coordfix.reads_only(c)] == []
     assert [c for c in REAL_CHANGES if coordfix.reads_only(c)] == []
@@ -1639,29 +1642,6 @@ def _turn_summaries(p, *summaries):
     """The coordinator's saved session record, `summaries` as [(at, text)] (coordsession.record keeps them)."""
     from ttp import coordsession
     p.db.set_kv(coordsession.KEY, {"recent": [{"at": at, "summary": text} for at, text in summaries]})
-
-
-def _parser_words(ap, out):
-    """Every subcommand name and choice value of an argparse parser, its subparsers included."""
-    import argparse
-    for a in ap._actions:
-        if isinstance(a, argparse._SubParsersAction):
-            for name, sub in a.choices.items():
-                out.add(name)
-                _parser_words(sub, out)
-        elif a.choices:
-            out.update(str(c) for c in a.choices)
-    return out
-
-
-def test_the_help_request_words_are_the_parsers_own_names_and_choices():
-    """SUBWORDS is a copy of the ttp parser's subcommand names and choice values: a hyphenated name
-    split in two or one left out makes a real `--help` count as a change."""
-    from ttp import cli, coordfix
-    words = _parser_words(cli.ttp_parser()[0], set())
-    assert coordfix.SUBWORDS == words, (sorted(words - coordfix.SUBWORDS), sorted(coordfix.SUBWORDS - words))
-    assert {"pool-admit", "relink-fix", "ssh-preflight"} <= coordfix.SUBWORDS
-    assert not {"pool-", "relink-", "ssh-", "admit", "fix", "preflight"} & coordfix.SUBWORDS
 
 
 def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_call(env):
@@ -1732,6 +1712,34 @@ def test_the_why_ask_names_the_change_just_made_and_the_why_then_covers_it(tmp_p
     assert read["reads"] and "why" not in read
     assert not coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm y"}})[0]
     assert json.loads(audit.read_text().splitlines()[3])["why"] == "the build dir was stale"
+
+
+def test_backfill_keeps_a_line_the_hook_appends_as_it_rewrites(tmp_path, monkeypatch):
+    """`ttp audit why` rewrites the audit file while the hook may append a line to it; a line
+    appended after backfill read the file is carried over into the rewrite, never dropped."""
+    from ttp import coordfix, coordtools, project
+    run = tmp_path / "run"
+    run.mkdir()
+    audit = run / coordtools.AUDIT
+    entries = [{"ts": 1.0, "tool": "Bash", "target": "rm -rf build", "what": "Bash rm -rf build", "exit": 0},
+               {"ts": 2.0, "tool": "Edit", "target": "/p/a.md", "what": "Edit /p/a.md", "exit": 0}]
+    audit.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    late = {"ts": 3.0, "tool": "Bash", "target": "git commit -am x", "what": "Bash git commit -am x", "exit": 0}
+    real_reads = coordfix._reads
+
+    def reads_a_change_and_appends_the_hooks_line(e):
+        out = real_reads(e)
+        if not out and not appended:   # a tool call ends now: the hook appends its line once
+            appended.append(True)
+            project.durable_append(audit, json.dumps(late) + "\n")
+        return out
+
+    appended = []
+
+    monkeypatch.setattr(coordfix, "_reads", reads_a_change_and_appends_the_hooks_line)
+    assert coordfix.backfill(run, {"why": "the build dir was stale", "serves": "o3", "undo": "u"}) == 2
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert rows == [{**e, "why": "the build dir was stale", "serves": "o3", "undo": "u"} for e in entries] + [late]
 
 
 def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch):
