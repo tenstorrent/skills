@@ -33238,9 +33238,9 @@ def test_a_single_failure_on_a_busy_main_file_joins_another_lineage_only_where_t
     _git_out(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "core")
 
     def stack(title, fn):
-        def edit(path):
+        def edit(path):   # a fixed comment: a title naming a task (its #id) is slop the gate sends back
             src = (path / "core.py").read_text()
-            (path / "core.py").write_text(src.replace(f"    return {fn}\n", f"    return {fn}  # {title}\n"))
+            (path / "core.py").write_text(src.replace(f"    return {fn}\n", f"    return {fn}  # take\n"))
         _, _, _, (rev,) = _finish_code(env, p, title, {}, edit=edit)
         _fail_review(env, p, rev["id"], fups)
         return rev
@@ -33298,7 +33298,7 @@ def test_edits_to_different_methods_of_one_class_do_not_overlap(env):
         def edit(path):
             src = (path / "core.py").read_text()
             old = f"        return {fn}\n" if line == "return" else f"    def m{fn}(self):\n        x = 1\n"
-            (path / "core.py").write_text(src.replace(old, old.replace("\n", f"  # {title}\n", 1), 1))
+            (path / "core.py").write_text(src.replace(old, old.replace("\n", "  # take\n", 1), 1))
         _, _, _, (rev,) = _finish_code(env, p, title, {}, edit=edit)
         _fail_review(env, p, rev["id"], fups)
         return rev
