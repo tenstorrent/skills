@@ -681,8 +681,9 @@ def _git_writes(sub: str, rest: list[str]) -> bool:
     history or checkout: not its status, log, diff, show, fetch, a branch or tag list or a worktree or stash list."""
     if sub in ("branch", "tag"):
         return not GIT_LISTS & set(rest) and any(not w.startswith("-") for w in rest)
-    if sub in ("checkout", "switch"):
-        return any(w in ("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create") for w in rest)
+    if sub in ("checkout", "switch"):   # any operand: a branch or pathspec checkout moves HEAD or the worktree
+        return any(w in ("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create")
+                   or not w.startswith("-") for w in rest)
     if sub in ("worktree", "stash"):
         return rest[:1] not in (["list"], ["show"])
     return sub in GIT_WRITES

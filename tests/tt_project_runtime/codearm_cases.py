@@ -3662,6 +3662,7 @@ def test_glm_guard_refuses_a_git_write_aimed_at_another_repository_and_allows_it
                 f"git --git-dir {other}/.git branch x", f"git --work-tree {other} reset --hard",
                 f"GIT_DIR={other}/.git git switch -c x", f"GIT_WORK_TREE={other} git reset --hard", f"git -C {other} stash",
                 f"cd {other} && git -C sub commit -m x", f"git -C {tmp_path} -C other rebase main",
+                f"git -C {other} checkout main",
                 f"git -C {other} revert HEAD",
                 f"sh -c 'git -C {other} branch x'", f"bash -c \"git -C {other} revert HEAD\"",
                 f"export GIT_DIR={other}/.git; git branch x",
