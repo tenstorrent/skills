@@ -632,7 +632,14 @@ def test_full_tools_log_each_mutating_call(tmp_path, monkeypatch):
 
 def _coord_post(payload):
     from ttp import coordtools
-    assert coordtools.post_tool_use(payload) == (None, None)
+    out = coordtools.post_tool_use(payload)
+    assert out in (None, (None, None)) or _is_why_ask(out), out   # the one in-turn why ask is fine
+
+
+def _is_why_ask(out) -> bool:
+    """The notice post_tool_use returns for the turn's first mutating call with no why (coordfix)."""
+    return bool(out and isinstance(out, tuple) and len(out) == 2 and out[0]
+                and "record why" in out[0]["hookSpecificOutput"]["additionalContext"])
 
 
 def test_a_hands_on_fix_records_what_why_the_order_it_serves_and_its_undo(tmp_path, monkeypatch, capsys):
@@ -1593,3 +1600,64 @@ def test_a_provider_without_the_answer_hook_gets_one_second_pass_in_its_session(
     assert coordprecheck.after_turn(p, {"provider": "codex", "started": t0 + 5}, refused) == refused
     assert p.db.kv(coordprecheck.PASS_KEY) is None
     assert len(p.db.q("SELECT 1 FROM events WHERE kind='answer_precheck_pass'")) == 1
+
+
+# The lookup shapes the audit counted as fixes (0.2.1803: 36 hands-on fixes with no recorded why,
+# many of them reads), and the forms beside them that really change state.
+REAL_READS = ["ttp machines change --help", "ttp rollout arm --help",
+              "ttp rollout on glm_work tt-buddy; echo rc=$?",
+              "ttp links demo 2>&1 | head -10", "ttp alerts demo --json --floor high",
+              "ttp web demo --url", "grep -rn flag plugins/ | xargs grep -ln x",
+              "ttp followup --help", "ttp task --help"]
+REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp web demo --tunnel",
+                "ttp note hi -h", "ttp urgent-reply c38 1 hello", "ttp rollout set glm_work off",
+                "ttp task demo abandon --help"]   # a project name before the flag is a positional
+
+
+def test_the_lookups_the_audit_counted_as_fixes_read_only():
+    """A ttp help request whose words are all subcommand or choice words (SUBWORDS), `rollout on`
+    (a wait's probe), the links and alerts listings, the web link without a tunnel and a piped
+    xargs whose built command only read all count as reads; their ack, tunnel, note and set forms
+    stay changes."""
+    from ttp import coordfix
+    assert [c for c in REAL_READS if not coordfix.reads_only(c)] == []
+    assert [c for c in REAL_CHANGES if coordfix.reads_only(c)] == []
+
+
+def test_a_missing_why_is_filled_from_the_turn_and_marked_inferred(env):
+    """An entry with no recorded why gets one inferred model-free from its turn: its own summary
+    line and any task or order it named; an entry with no summary line (the generated
+    `TOOL target` form) stays unexplained and keeps flagging the digest."""
+    from ttp import coordfix
+    p = make(env)
+    now = time.time()
+    _fix_rows(p, [{"ts": now - 50, "tool": "Bash", "target": "ttp task demo show 10617",
+                   "what": "Check task 10617, relay tip, pushes", "exit": 0},
+                  {"ts": now - 40, "tool": "Edit", "target": "/p/w.md", "what": "Edit /p/w.md", "exit": 0},
+                  {"ts": now - 30, "tool": "Bash", "target": "ttp rollout set glm_work off",
+                   "what": "Check the flag", "why": "recorded", "serves": "o1", "undo": "u", "exit": 0}],
+              now - 60)
+    rows = coordfix.entries(p.db, now - 60)
+    assert [(r.get("why"), r.get("serves"), r.get("inferred", False)) for r in rows] == [
+        ("Check task 10617, relay tip, pushes (inferred)", "task #10617", True),
+        (None, None, False), ("recorded", "o1", False)]
+    lines = coordfix.digest_lines(p.db, now - 60)
+    assert len(lines) == 2 and lines[0].startswith("## Hands-on changes with no recorded why: 1 ")
+    assert "/p/w.md" in lines[1] and "10617" not in lines[1] and "flag" not in lines[1]
+    assert "task #10617 (1)" in coordfix.audit_line(p.db, now - 60)
+    row = coordfix.fixes_text(p.db, now - 60, None)
+    assert "why: Check task 10617, relay tip, pushes (inferred)" in row
+
+
+def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, monkeypatch):
+    """A state-changing call with no why is asked for one in-turn, as a notice in the tool result
+    (never a refusal), once a turn; a read-only call, a declared why and an agent's call ask
+    nothing."""
+    from ttp import coordfix, coordtools
+    _, _, run = _full_env(tmp_path, monkeypatch)
+    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git log -3"}})         in (None, (None, None)), "a read asks nothing"
+    first = coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+    assert _is_why_ask(first) and (run / "why-asked").exists()
+    assert coordtools.post_tool_use({"tool_name": "Edit", "tool_input": {"file_path": "/p/a"}})         in (None, (None, None)), "the ask is once a turn"
+    coordfix.declare(run, "the build dir was stale", "o3", "none: rebuilt on demand")
+    assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git commit -am x"}})         in (None, (None, None)), "a declared why asks nothing"

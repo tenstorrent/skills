@@ -111,6 +111,7 @@ PROTECTED_ENV = "TTP_COORD_PROTECTED"   # the files no tool writes directly, os.
 TIMEOUT_ENV = "TTP_COORD_TOOL_TIMEOUT_S"
 POST_EVENT, FAIL_EVENT = "CoordPostToolUse", "CoordPostToolUseFailure"
 AUDIT = "tool-audit.jsonl"   # in the run dir: one line per mutating tool call
+ASKED = "why-asked"   # in the run dir: the why ask was made this turn (once)
 GUARD_DIR = "coord-guard"   # in the run dir: each Bash call's snapshot of the protected files (snapshot, guard)
 GUARD_EVENT = "coord_protected_write"   # the event of a protected file guard put back
 PUT_BACK_DIR = "coord-put-back"   # in a project's state folder: content guard put back, by its sha256
@@ -672,6 +673,8 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
             notice = guard(payload)
     except Exception:
         pass
+    if notice is None:   # a mutating call with no why is asked for one in-turn, once a turn
+        notice = why_ask(payload)
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure" if failed else "PostToolUse",
                                   "additionalContext": notice}} if notice else None
     try:
@@ -707,6 +710,28 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
     except Exception:
         pass
     return out, None
+
+
+def why_ask(payload: dict) -> str | None:
+    """The one in-turn ask for a why on a state-changing call that carries none: a notice in the
+    tool's own result (not a refusal), so the why is written before the turn ends. Once a run."""
+    from pathlib import Path
+    from . import coordfix
+    from .project import durable_write
+    try:
+        run = os.environ.get("TTP_RUN_DIR")
+        tool = str(payload.get("tool_name") or "")
+        args = payload.get("tool_input") or {}
+        mutating = tool in EDITS or (tool == "Bash" and not coordfix.reads_only(str(args.get("command") or "")))
+        if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id") or not mutating:
+            return None
+        if coordfix.intent(run) or (Path(run) / ASKED).exists():
+            return None
+        durable_write(Path(run) / ASKED, "")
+        return ("record why for this change before the turn ends: run `ttp audit why \"<why>\" "
+                "--serves <o12|msg123|task456> --undo \"<how>\` first")
+    except Exception:
+        return None
 
 
 def _records_why(cmd: str) -> bool:
