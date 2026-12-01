@@ -2309,8 +2309,14 @@ def test_a_tmpfs_session_temp_root_is_out_of_reach_of_other_sessions_cleanup(tmp
         _, kept, _ = session()
         (kept.parent.parent / "owner").write_text("999999999 1\n")
         ended.append(kept.parent.parent)
+    starting = shm / f"{conf.TMPFS_SESSION_PREFIX}{os.getuid()}-starting"   # made, owner not yet written
+    starting.mkdir()
+    stale = shm / f"{conf.TMPFS_SESSION_PREFIX}{os.getuid()}-stale"   # an old one that never wrote it
+    stale.mkdir()
+    os.utime(stale, (time.time() - 120, time.time() - 120))
     session()   # the next session prunes ended ones but the newest
     assert not ended[0].exists() and not ended[1].exists() and ended[2].is_dir()
+    assert starting.is_dir() and not stale.exists(), "a session just starting is not an ended one"
     assert live.is_dir(), "a running session's folder is never pruned"
 
     import shutil

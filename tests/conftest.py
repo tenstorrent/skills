@@ -1839,6 +1839,7 @@ def _prune_tmpfs_sessions(root: str) -> None:
     which holds the last failed session's temp files (tmp_path_retention_count = 1)."""
     import shutil
     import stat
+    import time
     prefix = f"{TMPFS_SESSION_PREFIX}{os.getuid()}-"
     try:
         names = [n for n in os.listdir(root) if n.startswith(prefix)]
@@ -1851,8 +1852,12 @@ def _prune_tmpfs_sessions(root: str) -> None:
             st = os.lstat(folder)
         except OSError:
             continue
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not _tmpfs_session_alive(folder):
-            dead.append((st.st_mtime, folder))
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or _tmpfs_session_alive(folder):
+            continue
+        # a session writes its owner file just after making its folder: a young one without it is starting
+        if not os.path.exists(os.path.join(folder, "owner")) and time.time() - st.st_mtime < 60:
+            continue
+        dead.append((st.st_mtime, folder))
     for _, folder in sorted(dead)[:-1]:
         shutil.rmtree(folder, ignore_errors=True)
 
