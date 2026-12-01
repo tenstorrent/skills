@@ -27,7 +27,9 @@ gate. A check sees AT_ENV=stop there, with the run's own variables (RUN_VARS) le
 
 A code task's hand-off also meets one built-in check (builtin_check, no setting): it must show a run line
 of its new tests failing on the base commit (new_test_gap), whatever ran it, and, adding more non-test lines than
-review.stack_lines, either be a stacked part or say `why this size:` (size_gap); the tests count only the tests its own
+review.stack_lines, either be a stacked part or say `why this size:` (size_gap); and every code hand-off meets the
+slop scan of its diff (slop_gate): the first one with findings is sent back with them, a later one goes through
+with them noted for the reviewer, and a scan that cannot run or finish never holds the hand-off. the tests count only the tests its own
 commits add (_own_tests: never those a known base or the accepted head it continues already reaches); a run on the GLM model is checked
 further: its branch's added test lines must not name the real /tmp, /home, ~ or Path.home()
 (glm_test_hygiene), its added comments and docstrings must state the rule and never tell what happened
@@ -68,6 +70,7 @@ _seen: dict[tuple[str, int, str], tuple[float, dict]] = {}
 PROBE_KEYS = ("input", "output", "expected")
 GLM_CHECK = "glm hand-off check"   # a GLM run's full built-in check
 CODE_CHECK = "new-test check"        # any other run's: a new test must be shown failing on the base
+SLOP_BUDGET_S = 60                  # the slop scan's own time box at a hand-off
 # The real machine's paths in a test (a temp dir or the user's home): a string literal that opens with one, or
 # Path.home(); tmp_path or monkeypatch on the line clears it. Paths in docstrings, comments, the middle of a string
 # (fixture data) and an endswith/startswith comparison are text, not files the test touches.
@@ -260,6 +263,40 @@ def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | No
     return None
 
 
+def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int) -> tuple[str | None, str]:
+    """The de-slop scan of the run's diff (slop.delta, model-free) as a hand-off gate: the first
+    hand-off whose diff adds what the scan counts is sent back with the findings listed, a later one
+    goes through with them left for the reviewer (the review spec carries its own slop block). A
+    scan that cannot run or finish in its time box never holds a hand-off: it passes with a note.
+    `worker.handoff_slop_check` set to false turns the gate off (it is on by default)."""
+    from . import slop
+    cfg = p.config()
+    if (cfg.get("worker") or {}).get("handoff_slop_check") is False:
+        return None, ""
+    try:
+        d = slop.delta(root, fork, head, cfg.get("deslop"), str(p.state / "slop-cache.json"), SLOP_BUDGET_S)
+    except slop.Deadline:
+        return None, "the hand-off's slop scan did not finish in its time budget; the hand-off stands with its findings unchecked"
+    except Exception as e:
+        return None, f"the hand-off's slop scan did not run ({type(e).__name__}: {str(e)[:120]}); the hand-off stands"
+    if not (d["subsystems"] or d["new_duplicates"] or d["new_noisy"]):
+        return None, ""
+    lines = "\n".join(slop.delta_lines(d, show=20))
+    if sendbacks:
+        return None, "slop findings left for the reviewer: " + lines[:600]
+    return ("The de-slop scan of this change counts (findings to fix or answer, never verdicts):\n" + lines +
+            "\nFix each finding: reuse the function that already decides the rule, drop the copy or the layer "
+            "it does not need, and make each comment state the rule, never an incident. Or say in your hand-off "
+            "why each stays; the next hand-off goes through with what is left listed for the reviewer.", "")
+
+
+def _sendbacks(task: dict, run_dir: Path | None) -> int:
+    """The send-backs this task's hand-offs have used: the count its last recorded hand-off carries
+    (KEY) plus this run's Stop-hook refusals, so the slop gate never sends the same hand-off twice."""
+    from .db import load_result
+    return int(load_result(task.get("result")).get(KEY) or 0) + stop_sendbacks(run_dir)
+
+
 def _glm_run(p: Project, task: dict) -> bool:
     """Whether `task` is a code task whose last worker run ran on the GLM model (glmshare.on_glm)."""
     if task.get("kind") != "code" or not task.get("id"):
@@ -325,21 +362,26 @@ def _own_tests(p: Project, task: dict, root: Path, head: str, fork: str) -> set 
         return None
 
 
-def builtin_check(p: Project, task: dict, handoff) -> dict | None:
-    """The built-in check's failure ({name, output}) on a code task's hand-off: glm_test_hygiene, slop.new_noisy
-    and handoff_gaps on a GLM run's branch diff, else only its new tests' base-failing run line (new_test_gap).
-    None when it passes, does not apply or git cannot tell."""
+def builtin_check(p: Project, task: dict, handoff, run_dir: Path | None = None) -> tuple[dict | None, list[str]]:
+    """The built-in check's ({name, output}, notes for the log) on a code task's hand-off: glm_test_hygiene,
+    slop.new_noisy and handoff_gaps on a GLM run's branch diff, else only its new tests' base-failing run
+    line (new_test_gap); the slop gate adds its line on every provider. None when it passes, does not
+    apply or git cannot tell."""
     if not builtin_applies(task, handoff):
-        return None
+        return None, []
     got = _branch_diff(p, task)
     if got is None:
-        return None
+        return None, []
     root, head, diff, fork = got
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
+    line, note = slop_gate(p, root, fork, head, _sendbacks(task, run_dir)) if done else (None, "")
+    notes = [note] if note else []
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
-        return {"name": CODE_CHECK, "output": "\n".join(gaps)} if gaps else None
+        if line:
+            gaps.append(line)
+        return ({"name": CODE_CHECK, "output": "\n".join(gaps)}, notes) if gaps else (None, notes)
     from . import slop
     try:
         noisy = slop.new_noisy(root, fork, head)
@@ -350,8 +392,9 @@ def builtin_check(p: Project, task: dict, handoff) -> dict | None:
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
-        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff) if done else None] if gap]
-    return {"name": GLM_CHECK, "output": "\n".join(out)} if out else None
+        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff) if done else None] if gap] \
+        + ([line] if line else [])
+    return ({"name": GLM_CHECK, "output": "\n".join(out)}, notes) if out else (None, notes)
 
 
 def _digest(handoff: dict) -> str:
@@ -411,15 +454,18 @@ def _run_one(p: Project, check: dict, task: dict, path: Path,
 def run(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | None, deadline: float | None = None,
         base_env: dict | None = None) -> dict:
     """Runs builtin_check, then the checks that apply, in order, up to the first that fails. {"failed": {name, output} or
-    None, "broken": [{name, run, why, output}]}; {} when none apply. By `deadline` (time.monotonic)
-    each check's timeout is cut to the time left, and none starts after it."""
-    if bad := builtin_check(p, task, handoff):
-        return {"failed": bad, "broken": []}
+    None, "broken": [{name, run, why, output}], "notes": lines for the log}; {} when none apply. By `deadline`
+    (time.monotonic) each check's timeout is cut to the time left, and none starts after it."""
+    notes: list[str] = []
+    bad, gate_notes = builtin_check(p, task, handoff, run_dir)
+    notes += gate_notes
+    if bad:
+        return {"failed": bad, "broken": [], "notes": notes}
     checks = applies(cfg, task, handoff)
     if not checks:
-        return {}
+        return {"failed": None, "broken": [], "notes": notes} if notes else {}
     path = _input_file(handoff, run_dir)
-    got: dict = {"failed": None, "broken": []}
+    got: dict = {"failed": None, "broken": [], "notes": notes}
     for c in checks:
         if deadline is not None:
             left = deadline - time.monotonic()
