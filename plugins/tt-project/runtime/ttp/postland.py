@@ -56,6 +56,7 @@ DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a re
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
 # A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
+REASON_CHARS = 400
 REVERT_TITLE_TAIL = ": post-landing tests fail"
 # Its fix task is "Fix <who>" + the same tail; its spec names the failing tests on one line after this.
 FAILING_TESTS = "Its failing tests, the only ones to rerun: "
@@ -304,13 +305,14 @@ def revert_failed(db, task: dict, failing: list[str], why: str) -> str:
         return ""
     fix = db.q("SELECT * FROM tasks WHERE title=? AND status='queued' ORDER BY id DESC LIMIT 1",
                ("Fix " + title.removeprefix("Revert "),))
-    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {why[-400:]}; "
+    reason = why[-REASON_CHARS:]
+    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {reason}; "
             f"it did not land, so the change is still on the push branch")
     if not fix or f"start_when:landed:#{task['id']}" not in str(fix[0]["labels"] or ""):
         return said + "; no fix task waits on it"
     f = fix[0]
     db.update_task(f["id"], labels=without_deferral(json.loads(f["labels"] or "[]")),
-                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({why[-400:]}): "
+                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({reason}): "
                         f"start from the tip of the push branch and fix the change forward, passing its own tests "
                         f"and those the revert's checks named.")
     return said + f"; fix task #{f['id']} no longer waits for it and fixes forward from the tip"
@@ -701,7 +703,7 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # the bisect is long: a landing meanwhile may fix them
         return {"fixed_forward": True}
     for shas in tries:
-        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed, _label(p, e))
+        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed, _change_label(p, e))
         if "revert_head" in got:
             if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # likewise while the revert was checked
                 _git(repo, "branch", "-q", "-D", got["revert_branch"])
@@ -712,7 +714,7 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     return found | {"why": "; ".join(why)}
 
 
-def _label(p: Project, e: dict) -> str:
+def _change_label(p: Project, e: dict) -> str:
     """How a revert's commit message names the change: "#<task> <title>", else "" (its sha)."""
     t = p.db.task(int(e["task"])) if e.get("task") else None
     return f"#{t['id']} {t['title']}" if t else ""
