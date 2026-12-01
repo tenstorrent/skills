@@ -195,6 +195,22 @@ def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_p
     assert d.by == "event" and "planned check" in d.reason, d
 
 
+@pytest.mark.parametrize("pending_answer,expect_wake", [("its detached job still runs", False), (None, True)])
+def test_a_repeated_blind_planned_check_looks_at_the_wait_first(env, monkeypatch, tmp_path, pending_answer, expect_wake):
+    """A blind planned-check sleep looks at nothing; its repeat would wake as a turn even when the
+    wait is still mechanically pending. The wake re-checks pending() first (a free look): it defers
+    while a rule holds the wait and wakes only when nothing does."""
+    p = make(env)
+    from ttp import waitgate
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: pending_answer)
+    tid = _gate_task(p, tmp_path, "wait", plan_by="jev",
+                     wake_gate={"log": [1], "blind_plan": True})
+    d = _gate_decide(p, tid, probe=(1, "still running"))
+    assert d.wake is expect_wake, d
+    if not expect_wake:
+        assert d.by == "rule" and d.reason == pending_answer, d
+
+
 def test_a_blind_plan_sleep_survives_another_skip_in_between(env):
     """The blind-sleep mark lives on the wait chain: a skip that is not a planned check between two
     planned checks must not reset it, or the wait blind-sleeps twice again."""
@@ -221,7 +237,7 @@ def test_the_daily_wake_gate_line_splits_skip_misses_by_decider(env):
 def test_the_wake_gate_wakes_at_once_on_an_event_even_when_a_rule_would_skip(env, monkeypatch, tmp_path, case):
     p = make(env)
     from ttp import waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     tid = _gate_task(p, tmp_path, note={"spec_sha": "old"})
     assert not _gate_decide(p, tid, probe=(1, "running"), spec_sha="old").wake   # no event: the rule skips
     kw = {"probe": (1, "running"), "spec_sha": "old"}
@@ -243,7 +259,7 @@ def test_the_wake_gate_wakes_at_once_on_an_event_even_when_a_rule_would_skip(env
 def test_the_wake_gate_cap_wakes_after_max_skips_or_max_skip_h(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     tid = _gate_task(p, tmp_path, ended_ago=3600)
     _gate_set(p, tid, wake_gate={"log": [1, 2, 3]})
     assert not _gate_decide(p, tid).wake
@@ -261,7 +277,7 @@ def test_the_wake_gate_cap_wakes_after_max_skips_or_max_skip_h(env, monkeypatch,
 def test_the_wake_gate_backoff_doubles_within_max_backoff_s_and_the_cap(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import daemon as dmod, waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     dm = dmod.Daemon(p.base)
     tid = _gate_task(p, tmp_path, ended_ago=60)
     delays = []
@@ -311,7 +327,7 @@ class _GateWatcher:
 def test_the_wake_gate_cap_asks_the_watcher_which_may_skip_until_the_hard_ceiling(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     tid = _gate_task(p, tmp_path, ended_ago=4 * 3600 + 5)
     w = _GateWatcher("skip", delay_s=120)
     d = _gate_decide(p, tid, jev=w)   # at the soft cap the watcher, not the model-free rule, decides
@@ -346,7 +362,7 @@ def test_the_wake_gate_cap_asks_the_watcher_which_may_skip_until_the_hard_ceilin
 def test_a_wake_regated_before_its_turn_starts_is_the_same_wake_with_no_new_row_or_question(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import daemon as dmod, waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     dm = dmod.Daemon(p.base)
     dm.jev = w = _GateWatcher("wake")
     tid = _gate_task(p, tmp_path, ended_ago=4 * 3600 + 5)
@@ -410,7 +426,7 @@ def test_the_wake_gate_asks_jev_when_no_rule_decides_and_wakes_when_it_cannot(en
 def test_the_wake_gate_off_or_failing_wakes_the_model_as_before(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import daemon as dmod, waitgate
-    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since=0.0, now=None: "its detached job still runs")
+    monkeypatch.setattr(waitgate, "pending", lambda p_, cfg, probe, since, now: "its detached job still runs")
     dm = dmod.Daemon(p.base)
     tid = _gate_task(p, tmp_path)
     p.db.update_task(tid, not_before=time.time() - 1)

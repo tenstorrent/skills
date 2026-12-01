@@ -153,7 +153,7 @@ def checks_hold(cfg: dict, probe: Any, now: float, answer: tuple | None = None) 
     return "running", "its checks still run and their log advances"
 
 
-def pending(p, cfg: dict, probe: Any, since: float = 0.0, now: float | None = None) -> str | None:
+def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
     """Why what a wait probe waits on is mechanically still pending, or None when no rule can tell. `since`
     is when a turn last looked at the wait: a detached job counts as stalled only `checks_stall_s` after it."""
     if not isinstance(probe, str) or not probe.strip():
@@ -187,7 +187,7 @@ def pending(p, cfg: dict, probe: Any, since: float = 0.0, now: float | None = No
             # exit code is no evidence.
             last = detach.last_progress(probe)
             stall = float(settings(cfg)["checks_stall_s"])
-            if last is not None and stall and (time.time() if now is None else now) - max(last, since) >= stall:
+            if last is not None and stall and now - max(last, since) >= stall:
                 return None
             return f"its detached job{'s' if len(rcs) > 1 else ''} still run{'' if len(rcs) > 1 else 's'} with no exit code"
         return None
@@ -208,7 +208,7 @@ def own_checks(p, cfg: dict, result: dict) -> str | None:
         return None
     probe = result.get("retry_when")
     got = bud.result_wait(probe)
-    return pending(p, cfg, probe) if got and got[0] in ("checks", "push") else None
+    return pending(p, cfg, probe, 0.0, time.time()) if got and got[0] in ("checks", "push") else None
 
 
 def log(db: DB, task: int, d: Decision, avoided_usd: float = 0.0, now: float | None = None) -> int:
@@ -443,16 +443,19 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             if planby and (d is None or d.by == "fallback"):
                 # A planned check is no event: with no Jev verdict it takes the plain rule, and with
                 # no rule either it sleeps; the probe's pass or failure still wakes it on its own path.
+                # A blind sleep looks at nothing, so a repeated one cannot see the wait move: the
+                # plan's own check is the turn that looks. Recorded chains: every wait whose
+                # interim check slept blind and then slept again missed the work it found later.
+                # The wait may have become mechanically pending again since the blind sleep: a
+                # pending() call is free, so look before the wake.
+                try:
+                    why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
+                except Exception:
+                    why = None
                 if gate.get("blind_plan"):   # the gate lives on one wait chain: a fresh wait starts no skips
-                    # A blind sleep looks at nothing, so a repeated one cannot see the wait move: the
-                    # plan's own check is the turn that looks. Recorded chains: every wait whose
-                    # interim check slept blind and then slept again missed the work it found later.
-                    d = Decision(True, "event", "its planned check came due again with no rule or Jev verdict")
+                    d = Decision(False, "rule", why) if why else \
+                        Decision(True, "event", "its planned check came due again with no rule or Jev verdict")
                 else:
-                    try:
-                        why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
-                    except Exception:
-                        why = None
                     d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
                                  extra={"blind_plan": not why})
             d = d or Decision(True, "fallback", "no rule or Jev decided")
