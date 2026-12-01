@@ -357,6 +357,12 @@ def test_a_continue_that_runs_once_the_change_is_deployed_is_no_split_and_gets_i
         hop = {"title": "continue: run the record", "spec": f"Once this change {said}, run the live check and the record command."}
         assert not chaincap.code_hop(hop, 7), said
         assert chaincap.post_landing(hop, 7), said
+    # A bare 'it' may be a pin or a library, never taken for the change: these hops add code and still hold.
+    for spec in ("Install the new pybind version. Once it is installed, port the bindings and add the tests.",
+                 "Bump the upstream pin once it is released, then port the bindings on this branch.",
+                 "When it is live in the staging config, add the remaining handler tests on this branch."):
+        hop = {"title": "continue: port the bindings", "spec": spec}
+        assert chaincap.code_hop(hop, 7) and not chaincap.post_landing(hop, 7), spec
     p = make(env)
     tid, _, done, reviews = _finish_with_followups(env, p, "record fix", lambda tid: [
         {"title": "continue: run the record once this change is deployed",
@@ -430,6 +436,11 @@ def test_the_unreviewed_sweep_reviews_a_head_whose_only_open_continuer_runs_afte
     p.db.add_task("continue: more tests", "Add the missing tests on this branch.",
                   kind="code", origin="coordinator", labels=[f"continues:{t2}"])
     assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, t2)
+    t3, _, h3 = _unreviewed(env, p, "pin code")
+    _split_at(p, t3, h3)
+    p.db.add_task("continue: port the bindings", "Once it is installed, port the bindings on this branch.",
+                  kind="code", origin="coordinator", labels=[f"continues:{t3}"])
+    assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, t3)
 
 
 def test_hop_stall_counts_the_user_a_start_when_a_block_and_a_long_deferral_only():

@@ -118,12 +118,13 @@ WIP_SUBJECT = re.compile(r"(?:^|[\s(\[])WIP(?=$|[\s):\]])|\(work in progress\)")
 # the change, #<id>, or 'the <a few words>': 'after the parser fix lands') lands, or 'after landed:#<id>',
 # and a live step in its title or that sentence; a title that lands, reviews, pushes, fixes or finishes the
 # change still carries it forward.
-# 'Lands' in an own-task phrase: landed, pushed, or deployed, installed, live or released (it needs the change
-# on the push branch first, so it can never carry the change there).
-LANDS = (r"(?:lands|has\s+landed|is\s+landed|is\s+pushed|reaches\s+the\s+push\s+branch"
-         r"|is\s+(?:deployed|installed|live|released)|has\s+been\s+(?:deployed|installed|released))\b")
-AFTER_LANDING = re.compile(r"(?i)\b(?:after|once)\s+(?:(?:it|this\s+(?:task|change)|the\s+change|#(\d+))\s+"
-                           + LANDS +
+# What an own-task phrase says: it lands (landed, pushed), or, said of this task or change by name and never of a
+# bare 'it' (which may be a pin or a library), it is deployed, installed, live or released; either needs the change
+# on the push branch first, so it can never carry the change there.
+LANDS = (r"(?:lands|has\s+landed|is\s+landed|is\s+pushed|reaches\s+the\s+push\s+branch)\b")
+SHIPPED = (r"(?:is\s+(?:deployed|installed|live|released)|has\s+been\s+(?:deployed|installed|released))\b")
+OWN_TASK = (r"(?:it\s+" + LANDS + r"|(?:this\s+(?:task|change)|the\s+change|#(\d+))\s+(?:" + LANDS + "|" + SHIPPED + "))")
+AFTER_LANDING = re.compile(r"(?i)\b(?:after|once)\s+(?:" + OWN_TASK +
                            r"|landed:\s*#?(\d+)(?!\d)"
                            r"|the\s+(?:[a-z][\w.-]*\s+){1,4}(?:lands|has\s+landed|is\s+landed)\b)")
 SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
@@ -548,7 +549,7 @@ QUESTION_TITLE = re.compile(r"(?i)^\s*(?:continue|mechanical)\s*:\s*(?:then\s+)?
                             r"|find\s+out|(?:check|confirm|see)\s+(?:whether|if)|how\s+(?:much|many|often)"
                             r"|does|did|is|are|why)\b")
 # 'after' or 'once' this task lands or is deployed (AFTER_LANDING's own-task forms, any step).
-OWN_LANDING = re.compile(r"(?i)\b(?:after|once|when)\s+(?:it|this\s+(?:task|change)|the\s+change|#(\d+))\s+" + LANDS)
+OWN_LANDING = re.compile(r"(?i)\b(?:after|once|when)\s+" + OWN_TASK)
 
 
 # A `continue:` follow-up that only waits: on checks, CI, a detached job or run, a push or a landing (waits_only).
