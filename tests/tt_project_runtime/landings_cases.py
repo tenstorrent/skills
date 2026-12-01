@@ -225,6 +225,12 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert top and "a task for it is open or recent" in top[0]
     assert "queue one fix task" not in top[0]
+    # a recent task that failed fixed nothing and does not cover the stage
+    fid = p.db.add_task(landings.FIX_TITLE + "unknown", "s", kind="code", status="failed")
+    p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 86400, fid))
+    p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (rid,))
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
 
 
 def test_the_post_fix_review_delay_is_reported_per_landing(env, monkeypatch):
