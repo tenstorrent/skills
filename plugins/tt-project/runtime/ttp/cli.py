@@ -2656,7 +2656,7 @@ def cmd_audit(a) -> None:
             rec = coordfix.declare(run, " ".join(a.rest), a.serves or "", a.undo or "")
         except (ValueError, OSError) as e:
             die(str(e))
-        print(f"ttp audit why: recorded for this run's next changes (serves {rec['serves']}; undo: {rec['undo']})")
+        print(f"ttp audit why: recorded for this run's changes so far with no why and its next ones (serves {rec['serves']}; undo: {rec['undo']})")
         return
     fixes = a.name == "fixes"
     name = (a.rest[0] if a.rest else None) if fixes else a.name

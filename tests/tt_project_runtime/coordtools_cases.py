@@ -611,8 +611,12 @@ def test_full_tools_log_each_mutating_call(tmp_path, monkeypatch):
              ({"tool_name": "Bash", "tool_input": {"command": "ttp status"}}, False),   # a read: not logged
              ({"tool_name": "Read", "tool_input": {"file_path": "/x/y.py"}}, False),
              ({"tool_name": "Bash", "tool_input": {"command": "rm x"}, "agent_id": "a1"}, False)]
+    asks = []
     for payload, failed in calls:
-        assert coordtools.post_tool_use(payload, failed) == (None, None)
+        out = coordtools.post_tool_use(payload, failed)
+        assert out == (None, None) or _is_why_ask(out), out
+        asks.append(_is_why_ask(out))
+    assert asks == [True, False, False, False, False, False], "the first change is asked for its why, once"
     rows = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]
     assert [(r["tool"], r["target"], r["exit"]) for r in rows] == [
         ("Bash", "make install", 0), ("Bash", "ttp lock b -- false", 2), ("Edit", "/x/y.py", 0)]
@@ -658,9 +662,9 @@ def test_a_hands_on_fix_records_what_why_the_order_it_serves_and_its_undo(tmp_pa
                 "ttp audit why x\nrm y", "ttp audit why x#c;rm y", "ttp audit why x | sh"):
         _coord_post({"tool_name": "Bash", "tool_input": {"command": cmd}})
     rows = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]
-    assert len(rows) == 9 and "why" not in rows[0], "the first call came before any why"
+    assert len(rows) == 9 and rows[0]["target"] == "sed -i s/a/b/ x.md"   # made before any why: the why fills it in
     assert rows[1]["what"] == "fix the worker script's lock path" and rows[2]["what"] == "Edit /p/prompts/worker.md"
-    for r in rows[1:]:
+    for r in rows:
         assert (r["why"], r["serves"], r["undo"]) == ("the worker kept a stale lock path", "o171", "git revert abc1234")
         assert r["target"] and r["exit"] == 0 and r["ts"]
     assert "(why: the worker kept a stale lock path; serves o171)" in (run / "progress.md").read_text()
@@ -1059,7 +1063,9 @@ def _bash_guarded_call(p, tmp_path, cmd, n, between=None):
     if between:
         between()
     out, _ = coordtools.post_tool_use(payload)
-    return out["hookSpecificOutput"]["additionalContext"] if out else None
+    notice = out["hookSpecificOutput"]["additionalContext"] if out else None
+    # the once-a-turn why ask rides beside a guard notice: drop it, so the guard's own notice (or none) is checked
+    return notice and notice.split("record why")[0].rstrip(" —") or None
 
 
 def test_coordinator_bash_writes_to_protected_files_by_variable_glob_or_script_are_put_back(env, tmp_path, monkeypatch):
@@ -1608,10 +1614,11 @@ REAL_READS = ["ttp machines change --help", "ttp rollout arm --help",
               "ttp rollout on glm_work tt-buddy; echo rc=$?",
               "ttp links demo 2>&1 | head -10", "ttp alerts demo --json --floor high",
               "ttp web demo --url", "grep -rn flag plugins/ | xargs grep -ln x",
-              "ttp followup --help", "ttp task --help"]
+              "ttp followup --help", "ttp task --help", "ttp checks park --help", "ttp pool-admit pool-shard --help"]
 REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12 --why done", "ttp web demo --tunnel",
                 "ttp note hi -h", "ttp urgent-reply c38 1 hello", "ttp rollout set glm_work off",
-                "ttp task demo abandon --help"]   # a project name before the flag is a positional
+                "ttp task demo abandon --help",   # a project name before the flag is a positional
+                "ttp clip -- run --help", "ttp detach -- ttp checks --help"]   # after `--` the flag is a wrapped command's
 
 
 def test_the_lookups_the_audit_counted_as_fixes_read_only():
@@ -1624,10 +1631,40 @@ def test_the_lookups_the_audit_counted_as_fixes_read_only():
     assert [c for c in REAL_CHANGES if coordfix.reads_only(c)] == []
 
 
-def test_a_missing_why_is_filled_from_the_turn_and_marked_inferred(env):
-    """An entry with no recorded why gets one inferred model-free from its turn: its own summary
-    line and any task or order it named; an entry with no summary line (the generated
-    `TOOL target` form) stays unexplained and keeps flagging the digest."""
+def _turn_summaries(p, *summaries):
+    """The coordinator's saved session record, `summaries` as [(at, text)] (coordsession.record keeps them)."""
+    from ttp import coordsession
+    p.db.set_kv(coordsession.KEY, {"recent": [{"at": at, "summary": text} for at, text in summaries]})
+
+
+def _parser_words(ap, out):
+    """Every subcommand name and choice value of an argparse parser, its subparsers included."""
+    import argparse
+    for a in ap._actions:
+        if isinstance(a, argparse._SubParsersAction):
+            for name, sub in a.choices.items():
+                out.add(name)
+                _parser_words(sub, out)
+        elif a.choices:
+            out.update(str(c) for c in a.choices)
+    return out
+
+
+def test_the_help_request_words_are_the_parsers_own_names_and_choices():
+    """SUBWORDS is a copy of the ttp parser's subcommand names and choice values: a hyphenated name
+    split in two or one left out makes a real `--help` count as a change."""
+    from ttp import cli, coordfix
+    words = _parser_words(cli.ttp_parser()[0], set())
+    assert coordfix.SUBWORDS == words, (sorted(words - coordfix.SUBWORDS), sorted(coordfix.SUBWORDS - words))
+    assert {"pool-admit", "relink-fix", "ssh-preflight"} <= coordfix.SUBWORDS
+    assert not {"pool-", "relink-", "ssh-", "admit", "fix", "preflight"} & coordfix.SUBWORDS
+
+
+def test_a_missing_why_is_inferred_from_the_turns_summary_line_never_from_the_call(env):
+    """An entry with no recorded why gets one from its own turn's summary line (matched by time: the
+    first one saved after the call, within the run's end) and any task or order that line names; a
+    call's own description only restates it, so with no turn summary the entry stays without a why
+    and keeps flagging the digest."""
     from ttp import coordfix
     p = make(env)
     now = time.time()
@@ -1637,16 +1674,20 @@ def test_a_missing_why_is_filled_from_the_turn_and_marked_inferred(env):
                   {"ts": now - 30, "tool": "Bash", "target": "ttp rollout set glm_work off",
                    "what": "Check the flag", "why": "recorded", "serves": "o1", "undo": "u", "exit": 0}],
               now - 60)
+    rows = coordfix.entries(p.db, now - 60)   # no turn summary saved: nothing to infer from
+    assert [(r.get("why"), r.get("inferred", False)) for r in rows] == [(None, False), (None, False), ("recorded", False)]
+    assert coordfix.digest_lines(p.db, now - 60)[0].startswith("## Hands-on changes with no recorded why: 2 ")
+    _turn_summaries(p, (now - 500, "an older turn: closed #99999"), (now + 10, "Requeued #10617 for the stuck wait"),
+                    (now + 4000, "a later turn"))
     rows = coordfix.entries(p.db, now - 60)
     assert [(r.get("why"), r.get("serves"), r.get("inferred", False)) for r in rows] == [
-        ("Requeue task 10617 for the stuck wait (inferred)", "task #10617", True),
-        (None, None, False), ("recorded", "o1", False)]
-    lines = coordfix.digest_lines(p.db, now - 60)
-    assert len(lines) == 2 and lines[0].startswith("## Hands-on changes with no recorded why: 1 ")
-    assert "/p/w.md" in lines[1] and "10617" not in lines[1] and "flag" not in lines[1]
-    assert "task #10617 (1)" in coordfix.audit_line(p.db, now - 60)
-    row = coordfix.fixes_text(p.db, now - 60, None)
-    assert "why: Requeue task 10617 for the stuck wait (inferred)" in row
+        ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True),
+        ("Requeued #10617 for the stuck wait (inferred)", "task #10617", True), ("recorded", "o1", False)]
+    assert coordfix.digest_lines(p.db, now - 60) == []
+    assert "task #10617 (2)" in coordfix.audit_line(p.db, now - 60)
+    assert "why: Requeued #10617 for the stuck wait (inferred)" in coordfix.fixes_text(p.db, now - 60, None)
+    _turn_summaries(p, (now + 4000, "a turn long after this run ended"))   # not this run's turn
+    assert [r.get("why") for r in coordfix.entries(p.db, now - 60)] == [None, None, "recorded"]
 
 
 def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, monkeypatch):
@@ -1661,3 +1702,45 @@ def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, mo
     assert coordtools.post_tool_use({"tool_name": "Edit", "tool_input": {"file_path": "/p/a"}})         in (None, (None, None)), "the ask is once a turn"
     coordfix.declare(run, "the build dir was stale", "o3", "none: rebuilt on demand")
     assert coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git commit -am x"}})         in (None, (None, None)), "a declared why asks nothing"
+
+
+def test_the_why_ask_names_the_change_just_made_and_the_why_then_covers_it(tmp_path, monkeypatch):
+    """The ask fires after the call that triggered it was logged with no why; `ttp audit why` then
+    gives its why, order and undo to that earlier entry (never to a read, never losing a line), and
+    the ask says it records the why for the change just made."""
+    from ttp import coordtools
+    _, _, run = _full_env(tmp_path, monkeypatch)
+    audit = run / coordtools.AUDIT
+    asked = coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+    assert _is_why_ask(asked)
+    text = asked[0]["hookSpecificOutput"]["additionalContext"]
+    assert "change just made" in text and "before the next change" not in text and "for this change" not in text
+    coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "git log -3"}})   # a read, logged apart
+    with audit.open("a") as f:
+        f.write("not json\n")
+    assert [json.loads(x).get("why") for x in audit.read_text().splitlines()[:2]] == [None, None]
+    assert _ttp_main("audit", "why", "the build dir was stale", "--serves", "o3", "--undo", "none: rebuilt on demand") is None
+    lines = audit.read_text().splitlines()
+    assert len(lines) == 3 and lines[2] == "not json"
+    first, read = json.loads(lines[0]), json.loads(lines[1])
+    assert (first["target"], first["why"], first["serves"], first["undo"]) == (
+        "rm -rf build", "the build dir was stale", "o3", "none: rebuilt on demand")
+    assert read["reads"] and "why" not in read
+    assert not coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm y"}})[0]
+    assert json.loads(audit.read_text().splitlines()[3])["why"] == "the build dir was stale"
+
+
+def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch):
+    """One check serves both: a ttp command that changes state (an alert ack) is logged and asked
+    about like any change, a plain read-only one is neither, a `ttp audit why` is neither."""
+    from ttp import coordtools
+    cases = [("ttp alerts demo --ack=12 --why done", True), ("ttp status", False), ("ttp audit why x --serves o1 --undo u", False),
+             ("ttp task demo show 5", False), ("ttp checks park --task 5", True)]
+    for cmd, change in cases:
+        _, _, run = _full_env(tmp_path / cmd.split()[1], monkeypatch)
+        out = coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        logged = (run / coordtools.AUDIT).exists()
+        assert (logged, _is_why_ask(out)) == (change, change), cmd
+        got = coordtools._logged("Bash", {"command": cmd})   # the one check behind both
+        assert (got is not None and not got[1]) == change, cmd
+    assert coordtools._logged("Edit", {"file_path": "/p/a"}) == ("/p/a", False) and coordtools._logged("Read", {}) is None

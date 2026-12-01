@@ -683,14 +683,10 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
         args = payload.get("tool_input") or {}
         if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id"):
             return out, None
-        if tool == "Bash" and _records_why(str(args.get("command") or "")):
-            return None, None   # `ttp audit why` itself: the record, not a change
-        if tool == "Bash" and bash_refusal(str(args.get("command") or "")) is not None:
-            what = str(args.get("command") or "")
-        elif tool in EDITS:
-            what = str(args.get("file_path") or args.get("notebook_path") or "")
-        else:
-            return out, None
+        logged = _logged(tool, args)
+        if logged is None:
+            return out, None   # `ttp audit why` itself, a listed read-only ttp command, or a tool not logged
+        what, reads = logged
         m = re.search(r"[Ee]xit code (\d+)", str(payload.get("error") or ""))
         code = (int(m.group(1)) if m else 1) if failed else 0
         from pathlib import Path
@@ -699,7 +695,6 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
         from .project import durable_append
         said = " ".join(str(args.get("description") or "").split())[:300] if tool == "Bash" else ""
         why = coordfix.intent(run)   # the why, order and undo declared before it (coordfix.py)
-        reads = tool == "Bash" and coordfix.reads_only(what)   # logged, never flagged for a missing why
         durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": what[:2000],
                                                       "what": said or f"{tool} {what[:300]}", "exit": code,
                                                       **({"reads": True} if reads else {}), **why}) + "\n")
@@ -712,6 +707,22 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
     return out, None
 
 
+def _logged(tool: str, args: dict) -> tuple[str, bool] | None:
+    """What a coordinator call logs to AUDIT as (target, reads_only), or None when it is not logged
+    or asked about: a plain `ttp audit why` (the record), a listed read-only ttp command, a tool that
+    changes nothing. Shared by the log and the why ask, so they agree on what a change is."""
+    from . import coordfix
+    if tool in EDITS:
+        return str(args.get("file_path") or args.get("notebook_path") or ""), False
+    if tool != "Bash":
+        return None
+    cmd = str(args.get("command") or "")
+    if _records_why(cmd):
+        return None
+    reads = coordfix.reads_only(cmd)
+    return None if reads and bash_refusal(cmd) is None else (cmd, reads)
+
+
 def why_ask(payload: dict) -> str | None:
     """The one in-turn ask for a why on a state-changing call that carries none: a notice in the
     tool's own result (not a refusal), so the why is written before the turn ends. Once a run."""
@@ -722,14 +733,14 @@ def why_ask(payload: dict) -> str | None:
         run = os.environ.get("TTP_RUN_DIR")
         tool = str(payload.get("tool_name") or "")
         args = payload.get("tool_input") or {}
-        mutating = tool in EDITS or (tool == "Bash" and not coordfix.reads_only(str(args.get("command") or "")))
-        if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id") or not mutating:
+        logged = _logged(tool, args)
+        if not run or os.environ.get(FULL_ENV) != "1" or payload.get("agent_id") or not logged or logged[1]:
             return None
         if coordfix.intent(run) or (Path(run) / ASKED).exists():
             return None
         durable_write(Path(run) / ASKED, "")
-        return ("record why for this change before the turn ends: before the next change run "
-                "`ttp audit why \"<why>\" --serves <o12|msg123|task456> --undo \"<how>\"")
+        return ("record why for the change just made: run `ttp audit why \"<why>\" --serves <o12|msg123|task456> "
+                "--undo \"<how>\"` (it also covers this change and the ones after it)")
     except Exception:
         return None
 

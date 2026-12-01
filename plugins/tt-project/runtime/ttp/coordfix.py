@@ -14,8 +14,9 @@ show the shell-safe ones: an unquoted `#` starts a comment in bash) and the undo
 A state-changing call with no why is asked for one in-turn, once (coordtools.why_ask: a notice in
 the tool result, never a refusal), and what still has none at the end of the turn is flagged once in
 the next coordinator digest (digest_lines), unless the turn's own record gives a why: an entry with
-no recorded why gets one inferred from its turn (its summary line and any task or order it named),
-marked inferred. The daily review lists the day's fixes grouped by the order they serve (audit_line),
+no recorded why gets one inferred from its turn's summary line (and any task or order it named),
+marked inferred; a turn with no summary leaves it flagged. `ttp audit why` also gives its why to the
+run's earlier changes that have none (backfill). The daily review lists the day's fixes grouped by the order they serve (audit_line),
 and `ttp audit fixes [--since <time>]` prints them (fixes_text). A Bash call that only reads
 (reads_only: cat, git log, `ttp eta`, launchctl print, `ssh <alias> true`) is logged and listed
 apart as READS, never flagged; a command it cannot place counts as a change."""
@@ -59,13 +60,40 @@ def intent_check(why: str, serves_ref: str, undo: str) -> tuple[str, str, str]:
     return why, serves(serves_ref), undo
 
 
+TURN_SLACK_S = 300   # a turn's summary is saved this long after its run ended, at most
+
+
 def declare(run_dir: str | Path, why: str, serves_ref: str, undo: str) -> dict:
     """Write the run's intent (module doc); ValueError on a missing field or a bad --serves."""
     why, ref, undo = intent_check(why, serves_ref, undo)
     rec = {"ts": time.time(), "why": why[:500], "serves": ref, "undo": undo[:500]}
     from .project import durable_write
     durable_write(Path(run_dir) / INTENT, json.dumps(rec))
+    backfill(run_dir, rec)
     return rec
+
+
+def backfill(run_dir: str | Path, rec: dict) -> int:
+    """Give the why just declared (`rec`: why, serves, undo) to this run's earlier logged changes that
+    have none: the call that made the in-turn ask fire was logged before the why existed. Reads and
+    entries with a why stay as they are; every other line is kept as it was. Returns the count."""
+    from .project import durable_write
+    path, out, n = Path(run_dir) / AUDIT, [], 0
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            e = None
+        if isinstance(e, dict) and not e.get("why") and not _reads(e):
+            line, n = json.dumps({**e, **{k: rec[k] for k in ("why", "serves", "undo")}}), n + 1
+        out.append(line)
+    if n:
+        durable_write(path, "\n".join(out) + "\n")
+    return n
 
 
 def done(run_dir: str | Path) -> None:
@@ -83,7 +111,8 @@ def intent(run_dir: str | Path) -> dict:
 
 
 _REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
-        (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"))
+        (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"),
+        (re.compile(r"(?<![\w&])#(\d{2,})\b"), "task{0}"))   # a bare #N is a task, as in the digest
 
 
 def _named_order(text: str) -> str | None:
@@ -97,26 +126,39 @@ def _named_order(text: str) -> str | None:
     return None
 
 
-def _fill_why(e: dict) -> None:
-    """Fill a missing why from the turn's own record, marked inferred: its summary line (the call's
-    description; the generated `TOOL target` form is none) and any task or order it named. The
-    recorded why, when there is one, is never touched."""
-    text = " ".join(str(e.get("what") or "").split())
-    generated = f"{e.get('tool')} {str(e.get('target') or '')[:300]}"
-    if e.get("why") or _reads(e) or not text or " ".join(generated.split()) == text:
+def _fill_why(e: dict, summary: str = "") -> None:
+    """Fill a missing why from the turn's own summary line (`summary`, the one the call's turn ended
+    with), marked inferred, and the task or order that line names. A call's own description only
+    restates it, so with no turn summary the entry stays without a why. The recorded why, when there
+    is one, is never touched."""
+    summary = " ".join(str(summary or "").split())
+    if e.get("why") or _reads(e) or not summary:
         return   # a recorded why stays; a read-only call is listed apart, never flagged
-    e["why"] = f"{text} (inferred)"
-    if ref := _named_order(text):
+    e["why"] = f"{summary[:400]} (inferred)"
+    if ref := _named_order(summary):
         e["serves"] = ref
     e["inferred"] = True
+
+
+def _turn_summary(recent: list, ts: float, ended) -> str:
+    """The summary line of the turn that made a call at `ts`: the first one saved at or after it (a
+    turn's summary is saved as its wake ends), no later than a little after the run ended."""
+    for x in sorted((x for x in recent if isinstance(x, dict) and x.get("summary")), key=lambda x: x.get("at") or 0):
+        at = float(x.get("at") or 0)
+        if at >= ts:
+            return x["summary"] if ended is not None and at <= float(ended) + TURN_SLACK_S else ""
+    return ""
 
 
 def entries(db, since: float, until: float | None = None) -> list[dict]:
     """The coordinator's logged mutating calls with since <= ts < until, oldest first, each with
     its run id; a run dir that is gone or a bad line is skipped. A call with no recorded why gets
-    one inferred from the turn's own record (marked inferred)."""
+    one inferred from its turn's summary line, when the turn has one (marked inferred)."""
     until = time.time() + 1 if until is None else until
-    rows = db.q("SELECT id, dir FROM runs WHERE role='coordinator' AND dir IS NOT NULL AND started<? "
+    from .coordsession import KEY
+    state = db.kv(KEY)
+    recent = state.get("recent") if isinstance(state, dict) and isinstance(state.get("recent"), list) else []
+    rows = db.q("SELECT id, dir, ended FROM runs WHERE role='coordinator' AND dir IS NOT NULL AND started<? "
                 "AND (ended IS NULL OR ended>=?) ORDER BY id", (until, since))
     out = []
     for r in rows:
@@ -132,7 +174,7 @@ def entries(db, since: float, until: float | None = None) -> list[dict]:
                 continue
             if since <= ts < until:
                 e = {**e, "ts": ts, "run": r["id"]}
-                _fill_why(e)
+                _fill_why(e, _turn_summary(recent, ts, r["ended"]))
                 out.append(e)
     return sorted(out, key=lambda e: e["ts"])
 
@@ -163,21 +205,23 @@ TTP_READS = READ_COMMANDS + (("paths",), ("list",), ("show",), ("quarantine", "l
 SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}   # lead a command; `done`/`fi` end one
 # `ttp CMD --help`: argparse prints help and exits; a word that is not a subcommand name or a
 # choice value before the flag is a positional (a note text, a file), so the call is no help request.
-# The set mirrors cli.py's add_parser names and choices values; a name missing here only makes that
-# --help count as a change.
-SUBWORDS = frozenset("""abandon ack-wait activity add adopt adopt-branch advise alerts alive arm attach audit babysit bench blind block-log
-blocked bridge broker-released cancel candidate carry cells cert change chat-load check-plan checks checks-shard
-checks-yield ci claude clear clip close codex config consent course credential critical cursor daemon daily deployed
-detach device-code device-shadow devq doctor done drain drop drop-followup echoes edit end eta express facts fake find
-fixed gh-pull gh-queue goal grace guards harness heal high host-run hostcheck hours install install-check issues
-killscan land landed landings leftover-procs lift links list listen live lock low machines memory model model-bench
-model-trip move mute new no normal note notifier notify obligation occupancy on openrouter outage overview plan pool-
-admit pool-shard pool-wait pr prep probe progress promote push push-audit put quarantine reach receipt rejudge relink-
-fix remove reopen replay report requeue reread restart retire-tip ring rollback rollout rule-gone run runs said
-sandbox say schedules scores secret selfchange set set-when settle setup show sign-in skill slop spend-today ssh-
-preflight standard start stats status steer still stop submit suite superseded svcscan tag-note take task
-terminalbench test throughput timeline toolprobe ttr tunnel typesafe uninstall update upgrade upstream urgent-reply
-waste watch waves web yes""".split())
+# The set is every subcommand name and choice value of cli.ttp_parser() (a test keeps them equal); a
+# name missing here only makes that --help count as a change.
+SUBWORDS = frozenset("""abandon ack-wait activity add adopt adopt-branch advise alerts alive arm artifact_fresh attach audit babysit bench
+blind block-log blocked bridge broker-released cancel candidate carry cells cert change chat-load check check-plan
+checks checks-shard checks-yield ci claude clear clip close codex config connect consent coordinator course credential
+critical cursor daemon daily default demote deploy deployed detach device-code device-shadow devq doctor done drain
+drop drop-followup echoes edit end endpoint env eta express facts fake find fixed generate gh-pull gh-queue goal grace
+guards harness heal health high host-run hostcheck hours install install-check issues jev killscan land landed
+landings leftover-procs lift links list listen live lock logs low machines max medium memory minimal model model-bench
+model-trip move mute needs_review new no none normal note notifier notify obligation occupancy on openrouter outage
+overview park paths pause plan pool-admit pool-shard pool-wait pr prep probe progress promote prune push push-audit
+put quarantine reach receipt rejudge relink-fix remove reopen replay report requeue reread reset restart resume
+retire-tip review ring rollback rollout rule-gone run runs said sandbox say schedules scores secret selfchange
+service_up set set-when settle setup show sign-in skill slack slop spend-today ssh-preflight standard start stats
+status steer still stop store submit suite suite_green superseded svcscan tag-note take task terminalbench test
+throughput timeline toolprobe ttr tunnel typesafe uninstall unpark update upgrade upstream urgent-reply warmup waste
+watch waves web workers xhigh yes""".split())
 PY_NAMES = re.compile(r"python(3(\.\d+)?)?")
 # python -c code that may write or run something else (besides an open() whose mode is not a plain read
 # literal, _py_writes): an os.O_* write flag, subprocess, os calls that change files or run commands,
@@ -362,7 +406,8 @@ def _ttp_reads(args: list[str]) -> bool:
         return True   # the record itself (post_tool_use skips a plain one)
     if args[1:2] in (["--help"], ["-h"]):
         return True   # `ttp CMD --help`: argparse prints and exits (later, a positional may swallow it)
-    if {"--help", "-h"} & set(args) and all(a in SUBWORDS or a.startswith("-") for a in args):
+    own = args[:args.index("--")] if "--" in args else args   # after a bare `--` the words belong to a wrapped command
+    if {"--help", "-h"} & set(own) and all(a in SUBWORDS or a.startswith("-") for a in own):
         return True   # `<subcommands> --help`: argparse prints help and exits, whatever else the words pick
     if args[:1] == ["alerts"] and not any(a == "--ack" or a.startswith("--ack=") for a in args):
         return True   # the alert list; --ack closes an alert, a change
