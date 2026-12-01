@@ -8811,8 +8811,6 @@ class Daemon:
                 checked = handoffcheck.verdict(self.p, self.cfg, task, handoff, run_dir)
             except Exception:   # never lose a hand-off to the checks themselves
                 log(self.p, "hand-off checks failed: " + traceback.format_exc().replace("\n", " | ")[:1500])
-        for note in checked.get("notes") or []:
-            log(self.p, f"task {task['id']}: hand-off note: {note}")
         for b in checked.get("broken") or []:
             fp = handoffcheck.broken_fingerprint(b)
             log(self.p, f"task {task['id']}: hand-off check '{b['name']}' is broken ({b['why']}); accepted")

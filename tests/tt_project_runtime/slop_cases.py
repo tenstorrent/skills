@@ -92,12 +92,8 @@ def test_slop_choose_picks_the_worst_subsystem_not_refactored_lately():
 
 
 def test_the_review_spec_of_a_code_task_carries_the_scan_delta_and_the_deslop_rule(env):
-    from ttp import handoffcheck
     p = make(env)
-    def second_hand_off(tid, head):   # the slop gate sends a sloppy first hand-off back; the second one goes through
-        p.db.update_task(tid, result=json.dumps({handoffcheck.KEY: 1}))
-    _, _, _, (rev,) = _finish_code(env, p, "diary", {}, before=second_hand_off,
-        edit=lambda w: (w / "pkg").mkdir() or (w / "pkg" / "m.py").write_text(
+    _, _, _, (rev,) = _finish_code(env, p, "diary", {}, edit=lambda w: (w / "pkg").mkdir() or (w / "pkg" / "m.py").write_text(
         "def choose_box(b):\n    return b\n# seen on box07 on 2026-11-03\nSTORE = {}\n"))
     spec = rev["spec"]
     assert "Scan delta of this change" in spec and "De-slop rule" in spec, spec

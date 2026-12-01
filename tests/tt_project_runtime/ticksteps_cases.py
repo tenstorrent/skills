@@ -572,7 +572,7 @@ def test_a_daemon_queued_continue_hop_reads_no_git_inside_the_finish_transaction
     _finish_code(env, p, "another take", {}, edit=adds("\n\ndef take():\n    return 1\n"))   # unlanded, on core.py
     tid = p.db.add_task("parser", "spec of parser", kind="code", tier="standard", origin="coordinator")
     path, branch = worktree.ensure(p, p.db.task(tid))
-    adds("\n\ndef parse():\n    return None\n")(path)   # None: a bare literal is a slop finding the hand-off gate would send back
+    adds("\n\ndef parse():\n    return 2\n")(path)
     _git_out(path, "add", ".")
     _git_out(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "parser")
     p.db.update_task(tid, status="running", branch=branch)

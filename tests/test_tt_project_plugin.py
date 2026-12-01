@@ -5407,14 +5407,6 @@ def test_setup_box_migration_guide_orders_steps_and_keeps_defaults_on():
     assert "nothing to turn on" in text and "released\n   right after" in text
 
 
-def test_guide_documents_the_hand_off_slop_gate():
-    """The hand-off checks section names the slop gate, its switch and that it never holds on a slow scan."""
-    text = (PLUGIN / "docs" / "guide.md").read_text(encoding="utf-8")
-    checks = " ".join(text.split("- Hand-off checks (`worker.handoff_checks`", 1)[1].split("\n- ", 1)[0].split())
-    assert "slop gate (`worker.handoff_slop_check`, on by default; false turns it off)" in checks
-    assert "cut to what is left of the Stop hook's 120 s" in checks and "never holds the hand-off" in checks
-
-
 def test_guide_documents_the_product_defaults():
     """Caps, the plan line and its reserve, free Codex resets, light-tier models and Jev as an add-on."""
     text = (PLUGIN / "docs" / "guide.md").read_text(encoding="utf-8")
