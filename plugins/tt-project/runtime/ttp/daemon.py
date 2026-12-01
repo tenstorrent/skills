@@ -1699,6 +1699,12 @@ class Daemon:
                             + ", ".join(f"run {i} ${a:.2f}->${b:.2f}" for i, a, b in changed[:40]) + ")")
         except Exception:   # a spend correction must never keep the daemon from starting
             log(self.p, "coordinator session re-net error: " + traceback.format_exc().replace("\n", " | ")[:2000])
+        try:   # cache refreshes booked at the resumed session's running total, once
+            if changed := cacherefresh.renet(self.p.db):
+                log(self.p, f"re-netted {len(changed)} cache refresh(es): ${sum(c[1] for c in changed):.2f} "
+                            f"booked -> ${sum(c[2] for c in changed):.2f}")
+        except Exception:   # a spend correction must never keep the daemon from starting
+            log(self.p, "cache refresh re-net error: " + traceback.format_exc().replace("\n", " | ")[:2000])
         try:   # forked worker and review runs booked with the coordinator session's cost, once
             if changed := self.renet_fork_runs():
                 log(self.p, f"re-netted {len(changed)} forked run(s): "

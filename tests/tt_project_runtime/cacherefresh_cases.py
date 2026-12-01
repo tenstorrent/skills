@@ -174,3 +174,81 @@ def test_the_wake_that_started_the_session_is_refreshed_by_resuming_it(env, monk
     monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
     assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is True
     assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]
+
+
+def _session_refresh(monkeypatch, cacherefresh, total):
+    """subprocess.run replaced by a resumed refresh whose result reports the session's running `total`."""
+    def fake_run(argv, input, timeout, capture_output, cwd, env):
+        done = json.dumps({"type": "result", "subtype": "success", "total_cost_usd": total, "usage": {
+            "input_tokens": 3, "output_tokens": 4, "cache_read_input_tokens": 500}})
+        return subprocess.CompletedProcess(argv, 0, stdout=(done + "\n").encode(), stderr=b"")
+    monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
+
+
+def _wake_output(run, total, compacted=False):
+    """The replayed wake's output.jsonl: its last result reports the session's running `total`."""
+    lines = [{"type": "system", "subtype": "compact_boundary", "compact_metadata": {"pre_tokens": 181975}}] \
+        if compacted else []
+    lines.append({"type": "result", "subtype": "success", "total_cost_usd": total})
+    (run / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+def _refresh_booked(p):
+    return [round(r["usd"], 4) for r in p.db.q("SELECT usd FROM ledger WHERE source='cache-refresh' ORDER BY id")]
+
+
+def test_a_refresh_after_a_compacted_wake_books_what_the_session_total_rose_by(env, monkeypatch):
+    """The refresh resumes the session, so Claude Code reports its running total: after a wake that
+    compacted in place at 918.63, a refresh reporting 919.44 books about 0.81, not the whole total."""
+    from ttp import cacherefresh
+    p = make(env)
+    _wake_output(_recorded_wake(p, ["agent", "--resume", "sid"], str(p.base)), 918.63, compacted=True)
+    _session_refresh(monkeypatch, cacherefresh, 919.44)
+    assert cacherefresh.refresh(p, {**p.config(), "core_provider": "claude"}, lambda m: None, background=False)
+    assert _refresh_booked(p) == [0.81], _refresh_booked(p)
+
+
+def test_refreshes_in_a_row_net_against_each_other(env, monkeypatch):
+    """A second refresh of the same session nets against the first's report, not the replayed wake's."""
+    from ttp import cacherefresh
+    p = make(env)
+    _wake_output(_recorded_wake(p, ["agent", "--resume", "sid"], str(p.base)), 918.63)
+    for total in (919.44, 919.6):
+        _session_refresh(monkeypatch, cacherefresh, total)
+        p.db.set_kv(cacherefresh.KEY, {**(p.db.kv(cacherefresh.KEY) or {}), "n": 0})
+        assert cacherefresh.refresh(p, {**p.config(), "core_provider": "claude"}, lambda m: None, background=False)
+    assert _refresh_booked(p) == [0.81, 0.16], _refresh_booked(p)
+
+
+def test_a_refresh_reporting_below_the_last_total_books_as_it_stands(env, monkeypatch):
+    """A report below the session's last total (a restarted CLI's count) is the refresh's own cost."""
+    from ttp import cacherefresh
+    p = make(env)
+    _wake_output(_recorded_wake(p, ["agent", "--resume", "sid"], str(p.base)), 918.63)
+    _session_refresh(monkeypatch, cacherefresh, 0.4)
+    assert cacherefresh.refresh(p, {**p.config(), "core_provider": "claude"}, lambda m: None, background=False)
+    assert _refresh_booked(p) == [0.4], _refresh_booked(p)
+
+
+def test_the_refresh_renet_runs_once_and_only_lowers(env):
+    """Refreshes booked at the session's running total come down, by a negative ledger row at their own
+    time, to what the total rose by since the wake they replayed or an earlier refresh after it; one
+    below that base stays; a second pass changes nothing."""
+    from ttp import cacherefresh
+    p = make(env)
+    t0 = cacherefresh.RENET_SINCE + 3600
+    run = p.state / "runs" / "971"
+    run.mkdir(parents=True)
+    _wake_output(run, 918.63, compacted=True)
+    p.db.x("INSERT INTO runs(role, status, dir, started, ended) VALUES('coordinator', 'ok', ?, ?, ?)",
+           (str(run), t0 - 60, t0))
+    for dt, usd in ((600, 919.44), (1200, 919.6), (1800, 0.3)):
+        p.db.spend("claude", usd, cacherefresh.SOURCE, account="claude", ts=t0 + dt)
+    p.db.spend("claude", 5.0, cacherefresh.SOURCE, ts=cacherefresh.RENET_SINCE - 1)   # before the window
+    changed = cacherefresh.renet(p.db)
+    assert [(round(a, 2), round(b, 2)) for _, a, b in changed] == [(919.44, 0.81), (919.6, 0.16)], changed
+    total = p.db.one("SELECT ROUND(SUM(usd), 2) s FROM ledger WHERE source=?", (cacherefresh.SOURCE,))["s"]
+    assert total == round(0.81 + 0.16 + 0.3 + 5.0, 2), total
+    assert all(r["usd"] >= 0 or r["ts"] in (t0 + 600, t0 + 1200)
+               for r in p.db.q("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,)))
+    assert cacherefresh.renet(p.db) == [] and p.db.kv(cacherefresh.RENET_KEY)["rows"] == 2

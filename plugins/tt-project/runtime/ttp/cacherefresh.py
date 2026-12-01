@@ -11,7 +11,8 @@ cached entry at the read price and refreshes its window. A replay of three days 
 project's wakes priced the 2 that followed a gap over an hour at $2.49 cold and $0.31 kept
 warm (scripts/cache_gap_replay.py). The refresh replaces the turn-based cache wake;
 coordinator.cache_wake_s (0: off) still gates it, coordinator.cache_wake_max bounds refreshes
-in a row, and its spend is booked in the ledger under the "cache-refresh" source."""
+in a row, and its spend is booked in the ledger under the "cache-refresh" source. The replay resumes the session, so Claude Code reports
+the session's running total: a refresh books only what that total rose by (_book_run)."""
 from __future__ import annotations
 
 import json
@@ -30,6 +31,8 @@ RETRY_S = 120.0           # a failed refresh is retried this much later, inside 
 PROMPT = "Answer with the single word ok.\n"
 TIMEOUT_S = 90.0
 SOURCE = "cache-refresh"
+RENET_KEY = "renet_cache_refresh"   # kv: renet() ran once
+RENET_SINCE = 1795478400.0          # 2026-11-24 00:00 UTC: refreshes booked at the session's total since then
 
 _lock = threading.Lock()
 _inflight: set[str] = set()   # run dirs whose refresh is under way
@@ -64,6 +67,7 @@ def refresh(p, cfg, log, background: bool = True):
         return False
     argv, recorded_env, run_dir, cwd = got
     argv = _argv_for(argv, p.db)   # kv read here: the thread must not touch the daemon's db
+    base = _session_base(p.db, argv, run_dir)
     with _lock:
         if str(run_dir) in _inflight:
             return None
@@ -73,7 +77,7 @@ def refresh(p, cfg, log, background: bool = True):
         try:
             proc = subprocess.run(argv, input=PROMPT.encode(), capture_output=True,
                                   timeout=TIMEOUT_S, cwd=cwd, env=_refresh_env(cfg, recorded_env))
-            _book_run(p, proc, cfg, log)
+            _book_run(p, proc, cfg, log, base)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"cache refresh failed: {type(e).__name__}: {e}"[:400])
             _book_attempt(p, False)
@@ -150,9 +154,23 @@ def _book_attempt(p, ok: bool) -> None:
         d.close()
 
 
-def _book_run(p, proc, cfg, log) -> None:
+def _session_base(db, argv: list[str], run_dir: Path) -> float | None:
+    """The resumed session's running total before this refresh: the replayed wake's last reported
+    total, or the last refresh's of the same session when higher. None when neither shows one."""
+    from .providers import claude
+    sid = _flag(argv, "--resume")
+    ref = db.kv(KEY) or {}
+    totals = [claude.result_total(run_dir / "output.jsonl"),
+              ref.get("total") if sid and ref.get("session") == sid else None]
+    return max((float(t) for t in totals if t is not None), default=None)
+
+
+def _book_run(p, proc, cfg, log, base: float | None = None) -> None:
     """Book the refresh's spend (the provider's own reading of its output) through a connection of
-    its own and record the attempt. A run that failed or booked no usage books nothing."""
+    its own and record the attempt. A run that failed or booked no usage books nothing. The report
+    is the resumed session's running total: it books what that rose by since `base`
+    (_session_base), never below its own tokens at list price; a report below `base` (a restarted
+    count) books as it stands."""
     from .providers import get_provider
     core = cfg.get("core_provider") or "claude"
     with tempfile.NamedTemporaryFile(suffix=".jsonl") as f:
@@ -165,11 +183,52 @@ def _book_run(p, proc, cfg, log) -> None:
         _book_attempt(p, False)
         return
     _book_attempt(p, True)
-    usd = u.cost_usd
+    usd = reported = float(u.cost_usd or 0)
+    if base is not None and not u.estimated and reported - base >= -1e-6:
+        from .daemon import _list_cost
+        own = _list_cost({"provider": core, "model": _flag(proc.args, "--model")}, u)
+        usd = round(max(reported - base, own, 0.0), 6)
     d = dbm.DB(p.db.path)
     try:
+        if not u.estimated and reported > 0:   # the next refresh of this session nets against it
+            d.set_kv(KEY, {**(d.kv(KEY) or {}), "total": reported, "session": _flag(proc.args, "--resume")})
         d.spend(core, usd, SOURCE, account=core, estimated=u.estimated,
                 tokens_in=u.input_tokens, tokens_out=u.output_tokens)
     finally:
         d.close()
     log(f"cache refresh kept the session's prompt cache warm (${usd:.2f})")
+
+
+def _flag(argv, flag: str) -> str:
+    argv = list(argv or [])
+    return str(argv[argv.index(flag) + 1]) if flag in argv[:-1] else ""
+
+
+def renet(db) -> list[tuple[float, float, float]]:
+    """Once per project (kv RENET_KEY): refreshes since RENET_SINCE booked before _book_run netted
+    them carry the session's running total. Each gets a negative ledger row at its own time down to
+    what the total rose by since the wake it replayed (the last ok own coordinator wake before it)
+    or an earlier refresh after that wake. Only lowers; a report below that base stays. Returns
+    (ts, booked before, booked after) of each row changed."""
+    from .providers import claude
+    if db.kv(RENET_KEY):
+        return []
+    changed, seen = [], []
+    for row in db.q("SELECT * FROM ledger WHERE source=? AND ts>=? AND usd>0 ORDER BY ts, id", (SOURCE, RENET_SINCE)):
+        wake = db.one("SELECT dir, COALESCE(ended, started) t FROM runs WHERE role='coordinator' AND status='ok' "
+                      "AND dir IS NOT NULL AND COALESCE(ended, started)<=? AND " + OWN_SQL +
+                      " ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1", (row["ts"],))
+        totals = ([claude.result_total(Path(wake["dir"]) / "output.jsonl")] +
+                  [usd for ts, usd in seen if ts > float(wake["t"] or 0)]) if wake else []
+        seen.append((float(row["ts"]), float(row["usd"])))
+        base = max((t for t in totals if t is not None), default=None)
+        if base is None or not 1e-6 < base <= row["usd"] + 1e-6:
+            continue
+        after = round(row["usd"] - base, 6)
+        db.spend(row["provider"], after - row["usd"], SOURCE, account=row["account"] or "",
+                 estimated=bool(row["estimated"]), ts=float(row["ts"]))
+        changed.append((float(row["ts"]), float(row["usd"]), after))
+    db.set_kv(RENET_KEY, {"at": time.time(), "rows": len(changed),
+                          "usd_before": round(sum(c[1] for c in changed), 6),
+                          "usd_after": round(sum(c[2] for c in changed), 6)})
+    return changed
