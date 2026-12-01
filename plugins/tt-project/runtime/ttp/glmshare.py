@@ -151,7 +151,7 @@ def record_served(model: str, note: dict, run_dir) -> None:
 
 
 def _last_model(path: Path) -> str:
-    """The model the run's last recorded answer names, from its output.jsonl tail (bounded: the last
+    """The model the run's last main-thread answer names, from its output.jsonl tail (bounded: the last
     TAIL_BYTES); "" when it names none. The tail of a finished run does not change, so it is cached."""
     try:
         st = path.stat()
@@ -169,12 +169,12 @@ def _last_model(path: Path) -> str:
                     ev = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(ev, dict):
-                    continue
+                if not isinstance(ev, dict) or ev.get("parent_tool_use_id"):
+                    continue   # a subagent's turn names the subagent's model, not the run's
                 m = ev.get("model")
                 if not m and isinstance(ev.get("message"), dict):
                     m = ev["message"].get("model")
-                if m:
+                if m and m != "<synthetic>":   # the CLI's own error and interrupt messages
                     out = str(m)
     except OSError:
         return ""
@@ -807,9 +807,9 @@ def _worse_p(g: dict, b: dict, counts: tuple) -> float | None:
         return None
     gs, bs = sum(int(g[k]) for k in counts[0]), sum(int(b[k]) for k in counts[0])
     pool = (gs + bs) / (gn + bn)
-    se = (pool * (1 - pool) * (1.0 / gn + 1.0 / bn)) ** 0.5
-    if se <= 0:
+    if not 0 < pool < 1:   # no spread to test (or counts past their trials: failed and reopened both)
         return None
+    se = (pool * (1 - pool) * (1.0 / gn + 1.0 / bn)) ** 0.5
     # The continuity correction: a wave rolls back on a real gap, not on a small-sample tail
     z = (abs(gs / gn - bs / bn) - 0.5 * (1.0 / gn + 1.0 / bn)) / se
     return 0.5 * math.erfc(z / math.sqrt(2))

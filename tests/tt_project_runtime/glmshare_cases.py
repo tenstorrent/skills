@@ -913,7 +913,10 @@ def test_record_served_marks_a_run_the_row_names_wrong(tmp_path):
     from ttp import glmshare
     d = tmp_path / "990"
     d.mkdir()
-    (d / "output.jsonl").write_text('{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}\n')
+    (d / "output.jsonl").write_text(
+        '{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}\n'
+        '{"type": "assistant", "parent_tool_use_id": "t1", "message": {"model": "claude-opus-5-5"}}\n'   # a subagent
+        '{"type": "assistant", "message": {"model": "<synthetic>"}}\n')                                 # the CLI's own
     note = {}
     glmshare.record_served("zai-org/GLM-5.3", note, d)     # the row keeps the asked-for model
     assert note == {"model_used": "claude-sonnet-5-5"}
