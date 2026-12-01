@@ -831,7 +831,7 @@ def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: 
         sig = {"signal": name, "glm": gv, "base": bv, "worse_by": by, "advance": st[adv], "rollback": st[back],
                "verdict": "worse" if by > st[back] and (p is None or p <= st["worse_p"])
                else "hold" if by > st[adv] else "ok"}
-        if p is not None and by > 0:
+        if p is not None:
             sig["p"] = round(p, 4)
         out.append(sig)
     bd, ad = before.get("done_per_day"), after.get("done_per_day")
