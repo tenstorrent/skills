@@ -809,6 +809,12 @@ def _run_dir_repos(p, tid: int) -> list[Path]:
     return list(dict.fromkeys(r for r in map(_repo_of, dirs) if r is not None and r.resolve() != root))
 
 
+def _record_superseded(db, tid: int, head: str, sha: str) -> None:
+    """Save one `ttp task superseded` record: the branch head it replaces and the landed sha."""
+    db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+         (int(tid), head, sha, time.time()))
+
+
 def record_superseded(p, tid: int, sha: str, ref: str | None = None, repo: str | None = None) -> str:
     """Record that done task `tid`'s work landed as `sha` (re-landed under another commit, e.g. after
     a push conflict), so the local-only check stops flagging its branch at the head it has now. The
@@ -998,9 +1004,9 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
     in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
     # In a branch that landed as rebased, a sha of the branch's own range (its head, or a commit back
     # to where the branch was created: _start) is the work landing, not a commit that predates it.
-    start = _start(repo, branch)
     as_rebased = landed_as_rebased and in_branch and (
-        full == head or bool(start) and not _git(repo, "merge-base", "--is-ancestor", full, start).returncode == 0
+        full == head or (start := _start(repo, branch)) and not
+        _git(repo, "merge-base", "--is-ancestor", full, start).returncode == 0
         and _git(repo, "merge-base", "--is-ancestor", start, full).returncode == 0)
     if in_branch and not as_rebased:
         raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
@@ -1020,8 +1026,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
         from . import integrate   # late: integrate loads worktree, whose imports reach this module
         head = integrate.member_head(repo, tid) or head
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-           (tid, head, full, time.time()))
+    _record_superseded(p.db, tid, head, full)
     return f"task #{tid}: branch {branch} at {head[:10]} recorded as superseded by {full[:10]} ({words})"
 
 
@@ -1036,8 +1041,7 @@ def _record_branchless(p, tid: int, sha: str, ref: str, repos: list[Path]) -> st
     rc, words = check(p, repo, full, onto=ref)
     if rc != 0:
         raise ValueError(f"not recorded: {words} in {repo}")
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-           (tid, "", full, time.time()))
+    _record_superseded(p.db, tid, "", full)
     return f"task #{tid}: no branch; recorded as superseded by {full[:10]} ({words})"
 
 
@@ -1280,8 +1284,7 @@ def carried(p, repo: Path, tid: int, tip: str, shas: list[str] | None = None, sr
     if why and (head := rebased_head(p, repo, tid, tip, rows)) \
             and not _carried(p, repo, tid, tip, shas, src, head):
         from . import integrate   # late: integrate loads worktree, whose imports reach this module
-        p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-               (tid, integrate.member_head(repo, tid) or head, head, time.time()))
+        _record_superseded(p.db, tid, integrate.member_head(repo, tid) or head, head)
         return ""
     if why and (sup := superseding_on(p, repo, tid, tip, rows)) and sup != shas \
             and not _carried(p, repo, tid, tip, sup, SUPERSEDING):
@@ -1295,6 +1298,9 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
     points at the landed commit — on the push branch (on_push), or the head its push-queue entry landed.
     "" when the branch head is on no push-branch tip and no queue entry landed it."""
     task = (rows.tasks.get(tid) if rows is not None and tid in rows.tasks else p.db.task(tid)) or {}
+    res = load_result(task.get("result"))
+    if isinstance(res, dict) and isinstance(res.get("batch"), dict) and res["batch"].get("lead") != tid:
+        return ""   # a batch member lands by its own commit, never by its shared branch's landing
     branch = str(task.get("branch") or "")
     head = _commit(repo, f"refs/heads/{branch}") if branch else ""
     if not head:
@@ -1362,7 +1368,7 @@ def drops(p, days: float = 14, record: bool = True, skip: set[int] | None = None
         shas, src = recorded(p.db, tid, rows=rows)
         if not shas:
             continue
-        if why := carried(p, repo, tid, tip, shas, src):
+        if why := carried(p, repo, tid, tip, shas, src, rows):
             if record and not drop(p, tid, shas, why, recheck=True):
                 skip.add(tid)   # a supersession recorded after its drop keeps the sha landed
             else:
