@@ -525,7 +525,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
     return {"total": total, "roles": roles, "rows": rows}
 
 
-def pct(g: float, h: float) -> str:
+def pct_str(g: float, h: float) -> str:
     """A share as a percent string, or 'no runs' when the denominator is empty."""
     return f"{100.0 * g / h:.1f}%" if h else "no runs"
 
@@ -551,9 +551,9 @@ def share_line(p, since: float, now: float) -> str:
     glm_wo = sum(v["glm_hours"] for k, v in without)
 
     return (f"- GLM share of model-hours ({(now - since) / DAY_S:g} d): this project "
-            f"{pct(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
-            f"{pct(glm, hours)}"
-            + (f"; without {top} {pct(glm_wo, hours_wo)}" if without else "")
+            f"{pct_str(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
+            f"{pct_str(glm, hours)}"
+            + (f"; without {top} {pct_str(glm_wo, hours_wo)}" if without else "")
             + (f" ({len(dropped)} project(s) unreadable and left out)" if dropped else ""))
 
 
