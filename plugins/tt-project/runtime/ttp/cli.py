@@ -1714,8 +1714,8 @@ def _on_replaced(lock: Path, chat: str) -> None:
 
 def _pid_alive(pid: int) -> bool:
     """Not known dead (liveness.pid_state): a pid of another PID namespace counts as alive."""
-    from .liveness import pid_state, DEAD
-    return pid_state(pid) != DEAD
+    from .liveness import not_dead
+    return not_dead(pid)
 
 
 def _listener_alive(pid: int, chat: str) -> bool:
@@ -14993,8 +14993,8 @@ def _recover_setup_held() -> str:
     rec = rec if isinstance(rec, dict) else {}
     pid = rec.get("pid")
     if same_boot(rec.get("boot")) and isinstance(pid, int) and pid != os.getpid():
-        from .liveness import pid_state, DEAD
-        if pid_state(pid) != DEAD:
+        from .liveness import not_dead
+        if not_dead(pid):
             return ""       # it still runs, or may (another PID namespace): never roll back under it
     if rec:     # the recoverer from now on: a ttp too old to take the lock sees a live setup and skips
         durable_write(jr, json.dumps({**rec, "pid": os.getpid(), "boot": boot_id()}))

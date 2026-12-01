@@ -55,8 +55,8 @@ BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatej
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
-# A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
 REASON_CHARS = 400
+# A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
 REVERT_TITLE_TAIL = ": post-landing tests fail"
 # Its fix task is "Fix <who>" + the same tail; its spec names the failing tests on one line after this.
 FAILING_TESTS = "Its failing tests, the only ones to rerun: "
@@ -277,11 +277,10 @@ def spawn(p: Project, job: Path) -> int:
     return child.pid
 
 
-def _owner(db, e: dict, c: dict) -> int | None:
-    """The task a revert takes off: the guilty commit's own task when a narrowed revert kept its change (a
-    whole-range revert takes the entry's own) and it exists and is not the entry's (by id or branch), else the
-    entry's."""
-    gt = c.get("guilty_task") if c.get("revert_head") and c.get("narrowed") else None
+def _owner(db, e: dict, gt) -> int | None:
+    """The task a revert takes off: `gt`, the guilty commit's own task when a narrowed revert kept its change
+    (a whole-range revert passes None and takes the entry's own), when it exists and is not the entry's (by id
+    or branch), else the entry's. Its title and its commit message (_change_label) both name it."""
     t = db.task(gt) if gt and gt != e.get("task") else None
     return gt if t and not (e.get("branch") and t.get("branch") == e.get("branch")) else e.get("task")
 
@@ -295,26 +294,25 @@ def failing_tests(db, revert_title: str) -> list[str]:
     return spec[at + len(FAILING_TESTS):].split("\n", 1)[0].split() if at >= 0 else []
 
 
-def revert_failed(db, task: dict, failing: list[str], why: str) -> str:
-    """A forward revert (apply's "Revert ...: post-landing tests fail") whose own push checks failed will not
-    land, so the fix task made with it, told to start once it lands, would wait for ever: release it to start
-    now from the tip and fix forward, and return the sentence for the one event that says so ("" when `task`
-    is no such revert)."""
+def revert_failed(db, task: dict, how: str, why: str) -> str:
+    """A forward revert (apply's "Revert ...: post-landing tests fail") whose own push checks failed, or whose
+    rebase onto the target conflicted (`how` says which), will not land, so the fix task made with it, told
+    to start once it lands, would wait for ever: release it to start now from the tip and fix forward, and
+    return the sentence for the one event that says so ("" when `task` is no such revert)."""
     title = str(task["title"])
     if not (title.startswith("Revert ") and title.endswith(REVERT_TITLE_TAIL)):
         return ""
     fix = db.q("SELECT * FROM tasks WHERE title=? AND status='queued' ORDER BY id DESC LIMIT 1",
                ("Fix " + title.removeprefix("Revert "),))
     reason = why[-REASON_CHARS:]
-    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {reason}; "
-            f"it did not land, so the change is still on the push branch")
+    said = (f"the forward revert {how}: {reason}; it did not land, so the change is still on the push branch")
     if not fix or f"start_when:landed:#{task['id']}" not in str(fix[0]["labels"] or ""):
         return said + "; no fix task waits on it"
     f = fix[0]
     db.update_task(f["id"], labels=without_deferral(json.loads(f["labels"] or "[]")),
-                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({reason}): "
-                        f"start from the tip of the push branch and fix the change forward, passing its own tests "
-                        f"and those the revert's checks named.")
+                   spec=f"{f['spec']}\n\nRevert #{task['id']} {how} and will not land ({reason}): start from "
+                        f"the tip of the push branch and fix the change forward, passing its own tests and any "
+                        f"the revert's checks named.")
     return said + f"; fix task #{f['id']} no longer waits for it and fixes forward from the tip"
 
 
@@ -350,10 +348,11 @@ def apply(p: Project, job: dict, got: dict) -> str:
         e, ids = c["entry"], " ".join(c["ids"])
         who = f"#{e['task']} {e.get('branch') or '?'}" if e.get("task") else f"commit {e['sha'][:10]}"
         span = f"{str(e.get('base') or '')[:10]}..{e['sha'][:10]}"
-        owner, only = _owner(db, e, c), ""   # the task whose landing the revert takes off: the guilty commit's
+        narrowed = bool(c.get("revert_head") and c.get("narrowed"))
+        owner, only = _owner(db, e, c.get("guilty_task") if narrowed else None), ""   # whose landing it takes off
         if owner != e.get("task"):
             who = f"#{owner} {(db.task(owner) or {}).get('branch') or '?'}"
-        if c.get("revert_head") and c.get("narrowed"):
+        if narrowed:
             rev = c["reverted"]
             only = (f"only {', '.join(s[:10] for s in rev)} (guilty commit {c['guilty'][:10]}"
                     + (f", task #{c['guilty_task']}" if c.get("guilty_task") else "") + f") of {span}; the rest stays")
@@ -703,7 +702,8 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # the bisect is long: a landing meanwhile may fix them
         return {"fixed_forward": True}
     for shas in tries:
-        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed, _change_label(p, e))
+        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed,
+                         _change_label(p, _owner(p.db, e, found.get("guilty_task") if shas else None)))
         if "revert_head" in got:
             if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # likewise while the revert was checked
                 _git(repo, "branch", "-q", "-D", got["revert_branch"])
@@ -714,9 +714,10 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     return found | {"why": "; ".join(why)}
 
 
-def _change_label(p: Project, e: dict) -> str:
-    """How a revert's commit message names the change: "#<task> <title>", else "" (its sha)."""
-    t = p.db.task(int(e["task"])) if e.get("task") else None
+def _change_label(p: Project, owner: int | None) -> str:
+    """How a revert's commit message names the change, by the task it takes off (_owner): "#<task> <title>",
+    else "" (its sha)."""
+    t = p.db.task(int(owner)) if owner else None
     return f"#{t['id']} {t['title']}" if t else ""
 
 

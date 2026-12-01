@@ -163,7 +163,7 @@ def test_code_arm_day_table_guard_and_review_lines(env):
                    "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
         bridge = {"calls": 4, "in": 100, "cached": 900, "out": 50, "waits": 1, "refusals": 0, "wait_s": 2.0}
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
-               (t["id"], "worker", "chat", "m", now - 60, now - 30, "ok", 0.0,
+               (t["id"], "worker", *_ca_served(arm), now - 60, now - 30, "ok", 0.0,
                 json.dumps({codearm.KEY: {"arm": arm, "bridge": bridge}})))
     for _ in range(2):
         arm_task("sonnet", True)
@@ -204,7 +204,7 @@ def test_code_arm_guard_report_lines_show_review_fails_bounces_cost_and_a_small_
         p.db.x("UPDATE tasks SET status=? WHERE id=?", (review, r))
         note = {codearm.KEY: {"arm": arm}, route.KEY: {"fallback": route.BOUNCE} if bounce else {}}
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
-               (t["id"], "worker", "chat", "m", now - 60, now - 30, "ok", usd, json.dumps(note)))
+               (t["id"], "worker", *_ca_served(arm), now - 60, now - 30, "ok", usd, json.dumps(note)))
     for review, bounce in (("failed", True), ("done", True), ("done", False)):
         arm_task("glm", review, bounce, 5.0)
     for _ in range(2):
@@ -3904,6 +3904,7 @@ def _ca_reverted(p, arm, served, landed_revert, now):
 
 
 _CA_ON_GLM, _CA_ON_SONNET, _CA_ON_OPUS = ("chat", "glm-test"), ("claude", "sonnet"), ("claude", "opus")
+_ca_served = lambda arm: {"glm": _CA_ON_GLM, "sonnet": _CA_ON_SONNET}.get(arm, _CA_ON_OPUS)   # its own model
 
 
 def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change(env):
@@ -3921,6 +3922,20 @@ def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change
     _ca_reverted(p, "glm", _CA_ON_GLM, None, now)       # no revert
     arms = codearm.day_table(p.db, cfg, now - 86400, now + 1)["arms"]
     assert {n: arms[n]["reverts"] for n in codearm.ARMS} == {"glm": 1, "sonnet": 2, "claude": 1}
+
+
+def test_code_arm_decided_tasks_count_for_the_model_that_served_the_change_like_their_reverts(env):
+    """A GLM-arm task that fell back to Sonnet is Sonnet's decided task as well as Sonnet's revert, so no arm
+    shows a revert without the decided task behind it."""
+    from ttp import codearm
+    p = make(env)
+    now = time.time()
+    _ca_reverted(p, "glm", _CA_ON_GLM, None, now)
+    _ca_reverted(p, "glm", _CA_ON_SONNET, True, now)
+    _ca_reverted(p, "glm", _CA_ON_OPUS, None, now)
+    arms = codearm.day_table(p.db, _ca_cfg(glm_share=0.5), now - 86400, now + 1)["arms"]
+    assert {n: (arms[n]["tasks"], arms[n]["decided"], arms[n]["reverts"]) for n in codearm.ARMS} == {
+        "glm": (3, 1, 0), "sonnet": (0, 1, 1), "claude": (0, 1, 0)}
 
 
 def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_rate_gap(env):

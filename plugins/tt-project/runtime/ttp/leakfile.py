@@ -52,7 +52,8 @@ def with_path(env: dict) -> dict:
 def scrub(text: str, env: dict | None = None, word: str = "project") -> str:
     """`text` with every match of a pattern in the pattern file replaced by `word`; unchanged when there is
     no readable file. Patterns are read the way the repository's leak test reads them (one regex per line,
-    blank lines and # comments skipped); a malformed one is skipped there, not here."""
+    blank lines and # comments skipped), except that a malformed one is skipped here, while the leak test
+    raises on it."""
     if not text or not (file := path(env)):
         return text
     try:

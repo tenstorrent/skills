@@ -302,12 +302,12 @@ def test_failed_forward_revert_releases_its_fix_task_to_fix_forward_and_names_th
     rev = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Revert #%'")[0]
     fix = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Fix #%'")[0]
     assert f"start_when:landed:#{rev['id']}" in fix["labels"]
-    said = postland.revert_failed(p.db, rev, ["tests/t.py::test_x"], "boom")
+    said = postland.revert_failed(p.db, rev, "failed its push checks on tests/t.py::test_x", "boom")
     assert "tests/t.py::test_x" in said and "boom" in said and f"fix task #{fix['id']}" in said
     got = p.db.task(fix["id"])
     assert "start_when" not in got["labels"] and got["status"] == "queued"
     assert "fix the change forward" in got["spec"]
-    assert postland.revert_failed(p.db, p.db.task(p.db.add_task("Ordinary", kind="review")), ["t"], "x") == ""
+    assert postland.revert_failed(p.db, p.db.task(p.db.add_task("Ordinary", kind="review")), "failed", "x") == ""
     fix2 = p.db.add_task("Fix #9 ch9: post-landing tests fail", kind="code",
                          labels=["start_when:landed:#77", "start_after:2d"])
     rev2 = p.db.add_task("Revert #9 ch9: post-landing tests fail", kind="review", status="pushing")
@@ -318,6 +318,25 @@ def test_failed_forward_revert_releases_its_fix_task_to_fix_forward_and_names_th
     (ev,) = p.db.q("SELECT * FROM events WHERE task=? AND kind='task_failed'", (rev2,))
     assert ev["status"] == "queued" and "tests/t.py::test_y" in ev["text"] and f"fix task #{fix2}" in ev["text"], ev
     assert f"start_when:landed:#{rev2}" not in p.db.task(fix2)["labels"]
+
+
+def test_forward_revert_whose_rebase_conflicts_fails_at_once_and_releases_its_fix_task(env):
+    """A forward revert that conflicts with the target fails in one event naming the conflict, with no conflict
+    fix or rebase task, and its fix task starts from the tip; an ordinary review still gets its conflict fix."""
+    from ttp import pushq
+    p = make(env)
+    rev = p.db.add_task("Revert #9 ch9: post-landing tests fail", kind="review", status="pushing")
+    fix = p.db.add_task("Fix #9 ch9: post-landing tests fail", kind="code", labels=[f"start_when:landed:#{rev}"])
+    plain = p.db.add_task("Review #8: ch8", kind="review", status="pushing")
+    for tid in (rev, plain):
+        row = {"status": "conflict", "branch": f"ch{tid}", "head": "a" * 40, "detail": json.dumps({"files": ["x.py"]})}
+        pushq._settle_conflict(p, p.db.task(tid), {"id": "b9"}, {}, {}, "ok", "up/main", [row])
+    (ev,) = p.db.q("SELECT * FROM events WHERE task=? AND kind='task_failed'", (rev,))
+    assert ev["status"] == "queued" and "conflicted with up/main: on x.py" in ev["text"], ev["text"]
+    assert f"fix task #{fix}" in ev["text"] and p.db.task(rev)["status"] == "failed"
+    assert "start_when" not in p.db.task(fix)["labels"] and "conflicted with up/main" in p.db.task(fix)["spec"]
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Rebase%'")
+    assert p.db.task(plain)["status"] != "failed"
 
 
 def _pl_own(p, g, name, content, ts):
@@ -1226,6 +1245,21 @@ def test_post_land_bisect_past_its_time_limit_reverts_the_whole_entry_saying_why
     assert g("diff", "--name-only", pushed, head).split() == ["pl_b1.txt", "pl_c1.txt"]
     assert f"Reverts {shas[0][0][:10]}..{shas[1][1][:10]}" in body and "the bisect of 2 commits passed its" in body
     assert f"Forward revert of {shas[0][0][:10]}..{shas[1][1][:10]} by " in rev["spec"] and "passed its" in rev["spec"]
+
+
+def test_narrowed_revert_commit_names_the_same_task_as_its_revert_task(env, tmp_path, monkeypatch):
+    """The guilty commit belongs to another task than its entry's: the revert's commit message and the revert
+    task's title both name that task."""
+    from ttp import postland
+    p, g, pushed, tasks, shas = _pl_rows(env, tmp_path, monkeypatch, [
+        [("pl_a1.txt", "ok\n", "a")],
+        [("pl_b1.txt", "bad\n", "b"), ("pl_c1.txt", "ok\n", "c")]])
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "guilty"
+    rev, head, body, fix = _pl_revert(p, g)
+    entry = p.db.one("SELECT task FROM push_queue WHERE head=?", (shas[1][-1],))["task"]
+    assert entry != tasks["b"] and f"#{tasks['b']} " in rev["title"]
+    assert body.startswith(f"Revert #{tasks['b']} {p.db.task(tasks['b'])['title']}: "), body
 
 
 def test_post_land_whole_range_revert_blames_the_entry_s_task_not_the_guilty_commit_s(env, tmp_path, monkeypatch):

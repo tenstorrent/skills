@@ -2254,8 +2254,9 @@ def test_a_full_suite_run_lists_its_15_slowest_test_calls_slowest_first():
 
 def test_the_suite_puts_its_temp_files_on_a_free_tmpfs_on_linux_only(tmp_path, pytestconfig, tmp_path_factory):
     """tests/conftest.py moves the session's temp root to a writable tmpfs with enough room, on Linux,
-    unless the caller chose a temp root (TMPDIR included), it runs on CI or opted out; and only in this
-    process, never through the env."""
+    unless the caller chose a temp root (TMPDIR included), it runs on CI or opted out. That pick is made in
+    this process; each test exports a temp root of its own (PYTEST_DEBUG_TEMPROOT) for the pytest runs it
+    starts."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("ttp_conftest_copy", pathlib.Path(__file__).with_name("conftest.py"))
     conf = importlib.util.module_from_spec(spec)

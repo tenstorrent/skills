@@ -2718,7 +2718,22 @@ def test_an_outage_check_whose_machine_alias_is_paused_is_held_like_one_whose_re
     p.db.set_kv("paused_resources", {"box-a": {"reason": "box out", "since": now, "by": "coordinator"}})
     assert heal._paused_resource(p.db, spec) == "box-a"
     assert heal.run(d, "svc", spec, now) == ("unhealthy (box-a paused: not escalated)", None)
-    assert heal._paused_resource(p.db, dict(spec, outage=False)) == ""
+    assert heal._paused_resource(p.db, dict(spec, outage=False, resource="dev-x")) == ""   # its lock waits instead
+
+
+def test_a_check_with_only_a_machine_alias_never_runs_its_fix_while_that_machine_is_paused(env):
+    from ttp import heal
+    from ttp import machines as mm
+    mm.add("box-a", tags="device")
+    p, d, up = _heal_setup(env, machine="box-a")
+    spec, now = _heal_spec(p), time.time()
+    assert not spec.get("outage") and not spec.get("resource")
+    p.db.set_kv("paused_resources", {"box-a": {"reason": "box out", "since": now, "by": "coordinator"}})
+    assert heal.run(d, "svc", spec, now) == ("unhealthy (box-a paused: not escalated)", None)
+    assert not up.exists() and not p.db.q("SELECT id FROM tasks WHERE origin='daemon'")
+    p.db.set_kv("paused_resources", {})
+    assert heal.run(d, "svc", spec, now + 60)[0] == "unhealthy (fixed; rechecking)"
+    assert up.exists()
 
 
 def test_ttr_records_one_incident_per_machine_from_conditions_outages_and_heal_checks(env):

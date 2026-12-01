@@ -483,7 +483,8 @@ def _served_arm(db, tid: int, arm: str) -> str:
 def day_table(db, cfg: dict, since: float, until: float) -> dict:
     """Per arm, over new code tasks given an arm in [since, until): tasks, first-try review fails, rounds to land,
     time to land, bounces, reverts within 3 days, server waits and refusals, tokens (uncached in, cached in, out),
-    $ and the switch-back rate (decided tasks that landed within one fix round)."""
+    $ and the switch-back rate (decided tasks that landed within one fix round). Decided tasks and reverts count
+    for the model that served the change (_served_arm), the rest for the arm the task was given."""
     from . import chaincap, landed
     out = {a: {"tasks": 0, "reviewed": 0, "review_fails": 0, "landed": 0, "rounds": 0, "land_s": [], "bounces": 0,
                "reverts": 0, "decided": 0, "one_round": 0, "waits": 0, "refusals": 0, "wait_s": 0.0, "in": 0,
@@ -520,7 +521,8 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             a["reviewed"] += 1
             a["review_fails"] += fr["status"] == "failed"
         fixes = sum(1 for c in ch[1:] if chaincap.is_review_fix(c))
-        got = any(landed.recorded(db, i)[0] for i in ids)
+        lands = [i for i in ids if landed.recorded(db, i)[0]]
+        got = bool(lands)
         settled = all(str(c.get("status") or "") in ("done", "failed", "cancelled") for c in ch)
         land_t = None
         if got:
@@ -531,9 +533,10 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             if q and q["t"]:
                 land_t = float(q["t"])
                 a["land_s"].append(land_t - float(root.get("created") or land_t))
-        if got or settled:
-            a["decided"] += 1
-            a["one_round"] += bool(got) and fixes <= 1
+        if got or settled:   # for the model that served its last landed (else last) change, as its reverts are
+            d = out[_served_arm(db, (lands or ids)[-1], arm)]
+            d["decided"] += 1
+            d["one_round"] += got and fixes <= 1
         base = land_t or float(root.get("created") or 0)
         for i in ids:
             if i in reverts and reverts[i] - base <= REVERT_S:

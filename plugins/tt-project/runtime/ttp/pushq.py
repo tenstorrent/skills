@@ -2847,7 +2847,8 @@ def _settle_check_failed(p: Project, task: dict, b: dict, m: dict, prev: dict, s
          "push_failed": {"branch": r["branch"], "head": r["head"], "cmd": cmd, "tail": tail[-1500:],
                          "batch": b["id"]}}))
     # A forward revert that fails its checks never lands: its fix task is released, in the one event.
-    text += (n := postland.revert_failed(db, task, ids, tail)) and f"\n{n}"
+    text += (n := postland.revert_failed(
+        db, task, f"failed its push checks on {', '.join(ids) or 'the push checks'}", tail)) and f"\n{n}"
     _event(db, task, "task_failed", f"#{tid} {task['title']} → failed: {text}", queued=True)
     _reply(db, task, "failed", text)
 
@@ -2887,13 +2888,18 @@ def _settle_conflict(p: Project, task: dict, b: dict, m: dict, prev: dict, summa
     # Conflict fixes cost no review attempt (conflictfix.py): their own count is the approvals the
     # queue sent back, this one included.
     sent = _approvals_sent(db, tid)
+    # A forward revert that conflicts never lands as it is: it fails now and its fix task is released.
+    rev = postland.revert_failed(db, task, f"conflicted with {target}",
+                                 "on " + (", ".join(str(f) for f in (d.get("files") or [])[:20]) or "its rebase"))
     # From its second conflicting batch on, it leaves batching for one rebase task on a branch of its
     # own (auto_rebase), rather than another conflict fix tried again in a later batch.
-    held = open_rebase(db, task, str(r["head"] or "")) if sent >= REBASE_AFTER else None
-    rebase = auto_rebase(p, task, r, target, woke) if sent >= REBASE_AFTER and not held else None
-    if held or rebase or sent > int(task["max_attempts"] or DEFAULT_MAX_ATTEMPTS):
+    held = open_rebase(db, task, str(r["head"] or "")) if sent >= REBASE_AFTER and not rev else None
+    rebase = auto_rebase(p, task, r, target, woke) if sent >= REBASE_AFTER and not (held or rev) else None
+    if rev or held or rebase or sent > int(task["max_attempts"] or DEFAULT_MAX_ATTEMPTS):
         text = f"{woke}. It keeps conflicting after {sent - 1} conflict fix{'es' if sent != 2 else ''}"
-        if rebase:
+        if rev:
+            text = f"{woke}.\n{rev}"
+        elif rebase:
             text += f"; the daemon queued #{rebase} to rebase it once more and re-approve it"
         elif held:
             text += f"; rebase task #{held} is still open for it, so no second one was queued"

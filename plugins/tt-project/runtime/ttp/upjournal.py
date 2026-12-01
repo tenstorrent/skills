@@ -82,8 +82,8 @@ def end(p) -> None:
 
 def _alive(pid) -> bool:
     """Not known dead: a pid of another PID namespace (liveness.UNKNOWN) may live."""
-    from .liveness import pid_state, DEAD
-    return pid_state(pid) != DEAD
+    from .liveness import not_dead
+    return not_dead(pid)
 
 
 def _daemon_up(p) -> bool:

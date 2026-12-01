@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 from . import budget as bud
-from . import chaincap, conflictfix, ctxblock, overlap, relay, replymsg, settinghold, settled, taskfacts, tierfloor, timefmt
+from . import chaincap, conflictfix, ctxblock, overlap, relay, replymsg, settinghold, settled, taskfacts, tierfloor, timefmt, \
+    untrusted
 from . import codearm, costlevers, knownpaths, preempt, route, sidefx, spans, specfold, streamguard
 from .db import continues_id, load_result
 from .hook import unread_update
@@ -1023,6 +1024,11 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
         history += (f"\nThis task builds on branch {onto}, but own pushes are off in this project "
                     f"(delivery.own_push): it lands on the push branch like any other change. Never push to "
                     f"{onto} or any other branch yourself (no own-branch push, no `git push`).\n")
+    elif (onto := carried_branch(task)) and branch and untrusted.review_pushes_first(task):
+        history += (f"\nThis task delivers onto branch {onto}, but it reads untrusted input: its run may move "
+                    f"{onto} only to a head an independent review passed, so its first push there comes from its "
+                    f"review, not from this task. Commit on its own branch and hand off done, with no `continue:` "
+                    f"hop that carries the change.\n")
     elif (onto := carried_branch(task)) and branch:
         history += (f"\nThis task delivers onto branch {onto} (`ttp push --own --detach`, fast-forward only)"
                     + (": its worktree is on it.\n" if branch == onto else

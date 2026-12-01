@@ -237,8 +237,8 @@ def _alive(r: dict) -> bool:
         return False
     if pid <= 1 or not same_boot(r.get("boot")):
         return False
-    from .liveness import pid_state, DEAD
-    return pid_state(pid) != DEAD   # another PID namespace's pid may live: never taken for gone
+    from .liveness import not_dead
+    return not_dead(pid)   # another PID namespace's pid may live: never taken for gone
 
 
 def describe(s: dict) -> str:

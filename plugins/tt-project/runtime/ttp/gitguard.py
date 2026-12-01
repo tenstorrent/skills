@@ -426,7 +426,8 @@ def command(real: str, args: list[str], env: dict) -> tuple[list[str], dict]:
            "TTP_PUSH_SCAN_PY": sys.executable, "TTP_PUSH_ONLY_REFS": " ".join(only), "TTP_PUSH_GUARD_GIT": real,
            "TTP_PUSH_ONLY_RT": str(Path(__file__).resolve().parents[1]) if only and not tmp_off else "",
            "TTP_PUSH_ONLY_WHY": untrusted.WHY(label=untrusted.LABEL, what=f"pushes only {' or '.join(only)}")
-           + "Commit and hand off; the review lands the change" if only else ""}
+           + "Commit and hand off done with no `continue:` hop that carries the change (its push is refused the "
+           "same way); the review lands the change" if only else ""}
     # after the caller's own options: the last core.hooksPath wins, so theirs never replaces the guard
     return [real, *globals_, "-c", f"core.hooksPath={guard}", "push", "--verify", *rest], env
 

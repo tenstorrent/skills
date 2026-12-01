@@ -342,6 +342,7 @@ def test_a_labelled_run_pushes_its_recorded_pr_branch_only_at_a_head_an_independ
     # unreviewed_head_refused: no review yet, then only a failed one
     out = push("origin", "HEAD:fix-pr")
     assert out.returncode != 0 and "untrusted_input" in out.stderr, out.stderr
+    assert "no `continue:` hop" in out.stderr, "the refusal says a hop would only repeat it"
     _reviewed(p, tid, head, status="failed")
     assert push("origin", "HEAD:fix-pr").returncode != 0, "a failed review approves nothing"
     # reviewed_head_own_pr_branch_pushes
@@ -371,6 +372,34 @@ def test_a_labelled_run_pushes_its_recorded_pr_branch_only_at_a_head_an_independ
         assert not any("fix-pr" in r for r in untrusted.push_refs(dict(os.environ)))
     p.db.update_task(tid, spec="Fix it.\npr_branch: `fix-pr`\n")
     assert untrusted.push_refs(dict(os.environ))[-1] == f"refs/heads/fix-pr@{head}"
+
+
+def test_a_labelled_code_task_on_a_pr_branch_gets_its_review_first_never_a_hop_that_repeats_its_push(env):
+    """Its run may move the recorded pr_branch only to a reviewed head, so its first push comes from its
+    review: its header says so, and the daemon queues no lone `continue:` hop that carries the change."""
+    from ttp import prompts, untrusted
+    from ttp.daemon import Daemon
+    p = make(env)
+    hop = [{"title": "continue: push the fix onto the PR branch", "kind": "code"}]
+    spec = "Fix the PR's findings.\npr_branch: `fix-pr`\n"
+    labelled = p.db.task(p.db.add_task("Fix the PR", spec, kind="code", labels=["untrusted_input", "pr_branch:fix-pr"]))
+    assert untrusted.review_pushes_first(labelled)
+    assert not Daemon._lone_continue(labelled, hop)
+    assert "first push there comes from its review" in prompts.worker_task(p, labelled, str(p.base), "fix-pr")
+    plain = p.db.task(p.db.add_task("Fix the PR", spec, kind="code", labels=["pr_branch:fix-pr"]))
+    work = p.db.task(p.db.add_task("Answer it", spec, kind="work", labels=["untrusted_input", "pr_branch:fix-pr"]))
+    quoted = p.db.task(p.db.add_task("Fix it", "Fix it.\n> pr_branch: fix-pr\n", kind="code",
+                                     labels=["untrusted_input"]))
+    publish = p.db.task(p.db.add_task("Publish it", spec, kind="code",   # may push the reviewed work it carries on
+                                      labels=["untrusted_input", "pr_branch:fix-pr", f"continues:{plain['id']}"]))
+    assert not any(untrusted.review_pushes_first(t) for t in (plain, work, quoted, publish, None))
+    assert Daemon._lone_continue(plain, hop) and Daemon._lone_continue(publish, hop)
+    d = Daemon(p.base)   # a branch with changes not landed anywhere
+    d._branch_tip, d._has_changes, d._landed_elsewhere = lambda b: ("a" * 40, "wip"), lambda t: True, lambda t: False
+    for t in (labelled, plain):
+        p.db.update_task(t["id"], status="done", branch=f"ttp/t{t['id']}-fix")
+    assert d._split(p.db.task(labelled["id"]), {}, hop) == "", "no split: its review comes now"
+    assert d._split(p.db.task(plain["id"]), {}, hop) == "a" * 40
 
 
 def test_a_labelled_run_carrying_on_reviewed_work_pushes_it_onto_the_pr_branch_the_coordinator_set(

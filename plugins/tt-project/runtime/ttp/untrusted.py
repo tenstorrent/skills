@@ -113,6 +113,16 @@ def labelled(task: dict | None) -> bool:
         return False
 
 
+def review_pushes_first(task: dict | None) -> bool:
+    """A labelled code task with a recorded pr_branch that continues no task: its run may move that branch
+    only to a head a review of its own passed (reviewed_pr_pushes), so its first push there comes from its
+    review, and a `continue:` hop that carries its change could only repeat the push its guard refuses. One
+    that continues a task may be publishing work a review already passed, which its run may push itself."""
+    from .db import continues_id
+    return bool(task) and task.get("kind") == "code" and labelled(task) and bool(recorded_pr_branch(task)) \
+        and continues_id(task) is None
+
+
 def inherit(labels: list[str], *tasks: dict | None) -> list[str]:
     """`labels` plus LABEL when it is missing and one of `tasks` (the work a new task continues) carries it."""
     return labels + [LABEL] if LABEL not in labels and any(labelled(t) for t in tasks) else labels

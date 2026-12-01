@@ -41,7 +41,8 @@ or a timeout, is unknown too and reported as an error of the schedule. Each run 
   episode; a finding told before stays quiet. `suppress` exiting 0 tells no one here either. Moving escalation to the coordinator closes an earlier user alert with its reason. Adding a
   known fault that covers the current confirmed failure does the same, without claiming recovery.
 
-An outage check whose `resource` or `machine` alias is paused for this project (its own pause or a shared one) is not fixed,
+An outage check whose `resource` or `machine` alias is paused for this project (its own pause or a shared one), or any
+check with a paused `machine` alias and no `resource` (its fix takes no lock to wait on), is not fixed,
 alerts nobody and reports nothing to the machine ledger while the pause lasts. It stays silent for
 the whole pause when the user set it, or when the pause's reason names the check: that outage is known
 here. Any other pause (this project's or another project's, for a different reason) keeps it silent
@@ -1590,10 +1591,11 @@ def _hold_known(db: Any, spec: dict, name: str) -> str:
 
 
 def _paused_resource(db: Any, spec: dict) -> str:
-    """The resource or machine alias of an outage check that is paused for this project (its own or a shared pause),
-    else ""."""
+    """The resource or machine alias of a check that is paused for this project (its own or a shared pause),
+    else "". An outage check is held on either; any other check only on its machine alias when it has no
+    resource, since its fix then takes no `ttp lock` that would wait out the pause."""
     names = [n for n in (str(spec.get("resource") or ""), str(spec.get("machine") or "")) if n]
-    if not spec.get("outage") or not names:
+    if not names or not (spec.get("outage") or not spec.get("resource")):
         return ""
     try:
         paused = db.paused_resources()

@@ -22341,7 +22341,8 @@ class Daemon:
         return len(fups) == 1 and not upstream.is_note(fups[0]) and not fups[0].get("start_after") \
             and not fups[0].get("start_when") and bool(chaincap.CONT_TITLE.match(str(fups[0].get("title") or ""))) \
             and not chaincap.post_landing(fups[0], task["id"]) \
-            and (task.get("kind") != "code" or chaincap.code_hop(fups[0], task["id"]))
+            and (task.get("kind") != "code" or chaincap.code_hop(fups[0], task["id"])
+                 and not untrusted.review_pushes_first(task))
 
     def _publish_kind(self, task: dict) -> dict | None:
         """A queued task of a kind that may not publish whose spec publishes a code task's branch
@@ -22403,7 +22404,8 @@ class Daemon:
         (chaincap.marked_split)."""
         if chaincap.split_head(task):
             return chaincap.split_head(task)
-        cont = any(not upstream.is_note(f) and chaincap.code_hop(f, task["id"]) for f in fups)
+        cont = not untrusted.review_pushes_first(task) \
+            and any(not upstream.is_note(f) and chaincap.code_hop(f, task["id"]) for f in fups)
         branch = task.get("branch")
         if not branch:
             return ""
