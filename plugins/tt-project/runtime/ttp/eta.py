@@ -206,26 +206,26 @@ def history(db, now: float | None = None) -> dict:
     h = {"run": {}, "kind": {}, "size": {}, "cell": {}, "queue": {}, "wait": [], "review": [], "land": [], "batch": [],
          "tries": {}, "tries_kind": {}}
     for r in db.q("SELECT r.started s, r.ended e, t.kind k, t.tier tr, LENGTH(t.spec) n FROM runs r JOIN tasks t ON t.id=r.task "
-                  "WHERE r.role!='coordinator' AND r.ended>? AND r.started IS NOT NULL AND r.ended>r.started "
-                  "ORDER BY r.id DESC LIMIT ?", (t0, ROWS)):
+                  "WHERE r.role!='coordinator' AND r.ended>? AND r.ended<=? AND r.started IS NOT NULL AND r.ended>r.started "
+                  "ORDER BY r.id DESC LIMIT ?", (t0, now, ROWS)):
         d = float(r["e"]) - float(r["s"])
         h["run"].setdefault((r["k"], r["tr"]), []).append(d)
         h["kind"].setdefault(r["k"], []).append(d)
         h["size"].setdefault((r["k"], size_of(r["n"])), []).append(d)
     for r in db.q("SELECT t.kind k, t.spec spec, SUM(r.ended-r.started) d FROM runs r JOIN tasks t ON t.id=r.task "
-                  "WHERE r.role!='coordinator' AND r.ended>? AND r.started IS NOT NULL AND r.ended>r.started "
+                  "WHERE r.role!='coordinator' AND r.ended>? AND r.ended<=? AND r.started IS NOT NULL AND r.ended>r.started "
                   "AND t.status='done' AND t.spec LIKE '%cells:%' GROUP BY t.id ORDER BY t.id DESC LIMIT ?",
-                  (t0, ROWS)):
+                  (t0, now, ROWS)):
         if n := len(cells.requested(r["spec"])):
             h["cell"].setdefault(r["k"], []).append(float(r["d"]) / n)
     for r in db.q("SELECT t.kind k, t.tier tr, COUNT(r.id) n FROM runs r JOIN tasks t ON t.id=r.task "
-                  "WHERE r.role!='coordinator' AND r.ended>? AND r.started IS NOT NULL AND t.status='done' "
-                  "GROUP BY t.id ORDER BY t.id DESC LIMIT ?", (t0, ROWS)):
+                  "WHERE r.role!='coordinator' AND r.ended>? AND r.ended<=? AND r.started IS NOT NULL AND t.status='done' "
+                  "GROUP BY t.id ORDER BY t.id DESC LIMIT ?", (t0, now, ROWS)):
         h["tries"].setdefault((r["k"], r["tr"]), []).append(int(r["n"]))
         h["tries_kind"].setdefault(r["k"], []).append(int(r["n"]))
     for r in db.q("SELECT t.created c, t.not_before nb, t.labels labels, t.depends_on deps, MIN(r.started) s "
-                  "FROM tasks t JOIN runs r ON r.task=t.id WHERE t.created>? AND r.role!='coordinator' "
-                  "GROUP BY t.id ORDER BY t.id DESC LIMIT ?", (t0, ROWS)):
+                  "FROM tasks t JOIN runs r ON r.task=t.id WHERE t.created>? AND r.started<=? AND r.role!='coordinator' "
+                  "GROUP BY t.id ORDER BY t.id DESC LIMIT ?", (t0, now, ROWS)):
         if (r["deps"] or "[]") not in ("[]", ""):
             continue   # its wait includes its dependencies' work, counted on their own legs
         w = max(0.0, float(r["s"]) - max(float(r["c"]), float(r["nb"] or 0)))
@@ -233,14 +233,15 @@ def history(db, now: float | None = None) -> dict:
         for lk in _locks(r):
             h["queue"].setdefault(lk, []).append(w)
     for r in db.q("SELECT t.created c, MAX(r.ended) e FROM tasks t JOIN runs r ON r.task=t.id WHERE t.kind='review' "
-                  "AND t.status='done' AND t.created>? AND r.ended IS NOT NULL GROUP BY t.id LIMIT ?", (t0, ROWS)):
+                  "AND t.status='done' AND t.created>? AND r.ended<=? GROUP BY t.id LIMIT ?", (t0, now, ROWS)):
         h["review"].append(max(0.0, float(r["e"]) - float(r["c"])))
     try:
-        for r in db.q("SELECT created c, updated u FROM push_queue WHERE status IN ('pushed','landed') AND created>? "
-                      "LIMIT ?", (t0, ROWS)):
+        for r in db.q("SELECT created c, updated u FROM push_queue WHERE status IN ('pushed','landed') AND created>? AND updated<=? "
+                      "LIMIT ?", (t0, now, ROWS)):
             h["land"].append(max(0.0, float(r["u"]) - float(r["c"])))
         for r in db.q("SELECT started s, COALESCE(after_finalized, finalized, ended) e FROM push_batches "
-                      "WHERE started>? AND COALESCE(after_finalized, finalized, ended) IS NOT NULL LIMIT ?", (t0, ROWS)):
+                      "WHERE started>? AND COALESCE(after_finalized, finalized, ended) IS NOT NULL "
+                      "AND COALESCE(after_finalized, finalized, ended)<=? LIMIT ?", (t0, now, ROWS)):
             h["batch"].append(max(0.0, float(r["e"]) - float(r["s"])))
     except Exception:   # a database from before the push queue
         pass
@@ -595,7 +596,7 @@ class _Est:
             left, over = self._left(self.h["land"], now - float(row["created"]))
             return {"done": now, "end": now + left, "path": [tid], "legs": [("landing", left)], "why": None,
                     "overrun": over}
-        legs, path, over, notes, deferred = [], [tid], False, [], None
+        legs, path, over, notes, deferred, held = [], [tid], False, [], None, False
         jf = self.jobs(t)
         job_legs = False   # set when the likely legs are the detached jobs' own times
         start = now
@@ -609,7 +610,7 @@ class _Est:
                 if (rv := self._open_review(t)) and (hold := self._held(self.db.task(rv))):
                     if hold[0] is None:
                         return self._held_none(tid, hold[1])
-                    left, over = max(left, hold[0] - now + self._m(self.h["review"])), False
+                    left, over, held = max(left, hold[0] - now + self._m(self.h["review"])), False, True
                 legs.append(("review", left))
             done = now + sum(x for _, x in legs)
         else:
@@ -707,7 +708,7 @@ class _Est:
                 if hold := self._held(t):
                     if hold[0] is None:
                         return {**self._held_none(tid, hold[1]), "path": path}
-                    start = max(start, hold[0])
+                    start, held = max(start, hold[0]), True
                 if st == "queued":
                     # A queued task deferred to its not_before (start_after, the tests gate) waits that out in
                     # its queue leg, so the leg never reads 0m while the task cannot start for hours.
@@ -731,7 +732,7 @@ class _Est:
             legs.append(("landing", self._m(self.h["land"])))
             end += legs[-1][1]
         return {"done": done, "end": end, "path": path, "legs": legs, "why": None, "overrun": over, "start": begin,
-                "notes": notes, "deferred": deferred,
+                "notes": notes, "deferred": deferred, "held": held,
                 **({"job_cons": jf["conservative"]} if jf and jf.get("end") is not None else {}),
                 **({"job_legs": True} if job_legs else {})}
 
@@ -746,6 +747,34 @@ def with_p90(est: _Est, e: dict, tid: int) -> dict:
     if jc := e.get("job_cons"):
         hi = max(hi, jc)   # the jobs' own p80 sum is the conservative time the spec asks for
     return {**e, "p90_end": hi, "p90_deferred": p90.get("deferred")}
+
+
+def plain(e: dict) -> bool:
+    """Whether a walk estimate is the plain queue/run/review/landing shape the history estimator
+    models on its own: no gate, hold, planned start, overrun or job legs."""
+    if e.get("why") or not e.get("end") or e.get("deferred") or e.get("overrun") or e.get("held") \
+            or e.get("gated") or e.get("after") or e.get("job_legs") or e.get("job_cons") is not None:
+        return False
+    return len(e.get("path") or []) <= 1 and \
+        all(str(k).split()[0] in ("queue", "run", "review", "landing") for k, _ in e["legs"])
+
+
+def promoted(db, e: dict, oid: str, now: float, h: dict | None = None) -> dict:
+    """Obligation estimate `e` with the history estimator's finish (etaledger.hist_shown: this
+    project's measured medians, corrected by each owner kind's factor) as its `end`; the walk's own
+    finish is kept as `walk_end`, the shadow the ledger records. The caller passes only plain work
+    no owner has started: a hold, a gate, a planned start, a long job or a run in progress is better
+    read by the walk. A task's own ETA stays on the walk: a replay of the delivered ones shows the
+    history estimate no nearer than it."""
+    from . import etaledger
+    try:
+        hs = etaledger.hist_shown(db, oid, now, h, [None], {})
+    except Exception:
+        return e
+    if hs is None:
+        return e
+    return {**e, "end": hs["end"], "raw_end": hs["raw_end"], "factor": hs["factor"],
+            "conservative": max(e.get("conservative") or 0.0, hs["conservative"]), "walk_end": e["end"]}
 
 
 def corrected(db, e: dict, now: float) -> dict:
@@ -810,16 +839,21 @@ def obligation_estimate(db, o: dict, now: float | None = None, est: _Est | None 
     if not ids:
         return {"done": None, "end": None, "path": [], "legs": [], "overrun": False,
                 "why": "no live owner task (all cancelled or replaced)"}
-    worst, cons = None, []
+    worst, cons, plain_all = None, [], True
     for tid in ids:   # each owner corrected alone: a planned wait is never scaled, so raw ends do not rank them
         e = est.task(tid)
         if e["why"]:
             return e
         e = corrected(db, with_p90(est, e, tid), est.now)
         cons.append(e.get("conservative") or e["end"])
+        plain_all = plain_all and plain(e)
         if worst is None or e["end"] > worst["end"]:
             worst = e
-    return {**worst, "conservative": max(cons)} if "conservative" in worst else worst
+    worst = {**worst, "conservative": max(cons)} if "conservative" in worst else worst
+    if not plain_all or db.one("SELECT 1 FROM runs WHERE task IN (%s) AND role!='coordinator'"
+                               % ",".join("?" * len(ids)), ids):
+        return worst
+    return promoted(db, worst, o["id"], est.now, getattr(est, "h", None))
 
 
 def _dur(s: float) -> str:

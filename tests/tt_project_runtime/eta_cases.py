@@ -435,6 +435,11 @@ def test_eta_outside_work_wait_has_no_measured_finish_without_a_measured_eta(env
                       depends_on=[t])
     o = _eta_promise(p, u, "c1", "I'll post the result here.", now)
     assert eta.obligation_estimate(p.db, o, now)["end"] is None
+    # A default due is the estimator's finish now, so a promise with a due far out is quoted, not default.
+    from ttp import obligations as ob
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"].update(due=now + 3 * 3600, timed=True, set_at=now)
+    p.db.set_kv(ob.KV, st)
     lines, _ = eta.course_lines(p.db, p.config(), now)
     assert lines and "no measured finish yet" in lines[0]
 
@@ -1276,3 +1281,22 @@ def test_eta_detached_jobs_shadow_with_all_jobs_ended_is_the_normal_shadow(env):
     assert he == pytest.approx(now + 300 + 960, abs=1.0), he   # abs: epoch values, no rel slack
 
 
+def test_a_promise_s_eta_is_the_corrected_history_finish_and_the_walk_is_its_shadow(env):
+    """A promise whose owner is plain queued work is quoted at the history estimator's finish times the
+    kind's measured correction; the walk's finish is `walk_end`. No measured correction, or an owner
+    already running: the walk's answer stands."""
+    from ttp import eta, etaledger
+    p = make(env)
+    now = time.time()
+    _eta_history(p, now)                       # wait 300, run 1200 (median)
+    t = p.db.add_task("queued step", "s", kind="work", priority=1, reply_chat="c1")
+    o = _eta_promise(p, t, "c1", "I'll post the result here.", now)
+    walk = eta.obligation_estimate(p.db, o, now)
+    assert "walk_end" not in walk                   # no measured correction yet: the walk stands
+    p.db.set_kv(etaledger.KEY, {"hist_factors": {"work": 2.0}})
+    e = eta.obligation_estimate(p.db, o, now)
+    assert e["raw_end"] == pytest.approx(now + 300 + 1200, abs=2) and e["factor"] == 2.0
+    assert e["end"] == pytest.approx(now + 2 * (300 + 1200), abs=2) and e["walk_end"] == walk["end"]
+    # A run in progress is read by the walk, not the history.
+    p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?, 'worker', ?, 'running')", (t, now - 60))
+    assert "walk_end" not in eta.obligation_estimate(p.db, o, now)

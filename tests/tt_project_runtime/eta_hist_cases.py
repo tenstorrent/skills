@@ -432,3 +432,49 @@ def test_eta_calibration_and_shadow_split_quoted_dues_from_computed_etas_and_jud
         {"ts": now - 9000, "ref": f"t{i}", "kind": "code", "src": "state", "likely": now - 8000,
          "shown": now - 8000, "hist": now - 3000}, {"ts": now - 8900, "ref": f"t{i}", "delivered": now - 8000})])
     assert not etaledger.shadow(p.db, now - 86400)["promotable"]     # history now worse at the p90
+
+
+def test_eta_replay_gives_the_median_actual_over_promised_per_source_before_and_after(env, capsys):
+    """Promises delivered at twice their history estimate: the replay's corrected quote (the kind's
+    median of earlier deliveries, from ten) lands at 1.0 where the recorded one gave 5.0."""
+    import json
+    from ttp import cli, etaledger
+    p = make(env)
+    now = time.time()
+    rows = []
+    for i in range(10):       # earlier deliveries (before the window): history 1000 s, took 2000 s
+        ts = now - 3 * 86400 + i
+        rows += [{"ts": ts, "ref": f"o{i}", "kind": "work", "src": "state", "likely": ts + 1000,
+                  "shown": ts + 1000, "hist": ts + 1500, "p": 1}, {"ts": ts + 2000, "ref": f"o{i}", "delivered": ts + 2000}]
+    ts = now - 5 * 3600       # in the window: quoted 400 s, history 1000 s, took 2000 s
+    rows += [{"ts": ts, "ref": "o20", "kind": "work", "src": "state", "likely": ts + 1000, "shown": ts + 400,
+              "hist": ts + 500, "p": 1}, {"ts": ts + 2000, "ref": "o20", "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    rp = etaledger.replay(p.db, now, 1)
+    assert rp["count"] == {"promise": 1} and rp["before"] == {"promise": 5.0} and rp["after"] == {"promise": 1.0}
+    assert rp["error_min"]["promise"] == [pytest.approx(26.7, abs=0.1), 0.0] and rp["quoted_flagged"] == 0
+    cli.main(["eta", p.name, "--replay", "--days", "1"])
+    assert "promise 1 delivered: median actual/promised 5.0 -> 1.0, median error 26.7 -> 0.0 min" in capsys.readouterr().out
+    cli.main(["eta", p.name, "--replay", "--days", "1", "--json"])
+    assert json.loads(capsys.readouterr().out)["after"] == {"promise": 1.0}
+
+
+def test_eta_history_leaves_out_runs_that_ended_after_its_time_and_promoted_rows_skip_the_walk_factor(env):
+    """A replay's history never sees the future, and a promoted row's raw (the history's) corrects the
+    history alone; the shadow compares the walk with the history either way round."""
+    from ttp import eta, etaledger
+    p = make(env)
+    now = time.time()
+    _eh_runs(p, now, "work", [600])
+    assert eta.history(p.db, now)["kind"]["work"] == [600.0]
+    assert not eta.history(p.db, now - 2 * 86400)["kind"].get("work")   # the run ended after that time
+    rows = []
+    for i in range(10):    # promoted: history raw 1000 s, walk 1500 s, took 2000 s
+        ts = now - 5000 + i
+        rows += [{"ts": ts, "ref": f"o{i}", "kind": "work", "src": "state", "likely": ts + 1000, "shown": ts + 1000,
+                  "hist": ts + 1500, "p": 1}, {"ts": ts + 2000, "ref": f"o{i}", "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    f = etaledger.factors(p.db, p, now)
+    assert "work" not in f["factors"] and f["hist_factors"]["work"] == 2.0
+    sh = etaledger.shadow(p.db, now - 86400)
+    assert sh["current"]["median"] == pytest.approx(500, abs=5) and sh["hist"]["median"] == pytest.approx(1000, abs=5)

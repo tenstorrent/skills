@@ -20,11 +20,13 @@ Which tasks get a row: eta.state_lines' rule, run at each coordinator digest and
 urgent task (urgent.is_urgent) whose estimate has an end (one with `why`, such as 'waits on outside
 work', gets none), plus each open promise. A non-urgent task gets no task row; its promise's row
 carries it. `missing_rows` is the model-free alarm for a task that rule covers yet has no row.
-Shadow (rings.eta_history, key eta.history, off by default): with the flag on, a task's ETA row also carries
-`hist`, the end the measured history gives on its own (hist_end: the median first-start wait, the
-median run time of the task's kind and tier (else of its kind) times its expected runs, and for a code
-task the median review and landing). Nothing users see changes. `shadow` and
-`shadow_line` give the baseline: ETAs compared, and each method's median and p90 absolute error against
+A promise's ETA is the measured history's own finish times the kind's measured correction (hist_end,
+hist_shown, eta.promoted: the median first-start wait, the median run time of the task's kind and tier
+(else of its kind) times its expected runs, and for a code task the median review and landing); the walk's
+finish stays its `walk_end` shadow. A task's own ETA stays the walk. Shadow (rings.eta_history, key
+eta.history, off by default): with the flag on, a row also carries `hist`, the other estimator's end (the
+walk's for a promoted row, else the history's). `shadow` and `shadow_line` give the baseline: ETAs
+compared, and each method's median and p90 absolute error against
 the actual finish.
 Target (docs): 80% delivered by the conservative time, median actual / promised between 0.7 and 1.3.
 """
@@ -121,7 +123,7 @@ def shown_at(x: float, start: float | None, now: float, f: float) -> float:
     return now + plan + f * (x - now - plan) if x > now + plan else x
 
 
-def shown(db, e: dict, now: float, kind: str = "") -> dict:
+def shown(db, e: dict, now: float, kind: str = "", f: float | None = None) -> dict:
     """`e` (an eta.py estimate) with its time left scaled by the kind's factor: `end`, plus `raw_end`,
     `factor`, `kind`, `conservative`, and `p90_end` scaled alike (`raw_p90_end`: before). Neither of the
     conservative times is ever before `end`, and the wait for a planned start (`deferred`: a task's
@@ -129,7 +131,7 @@ def shown(db, e: dict, now: float, kind: str = "") -> dict:
     left or none is returned as it is."""
     if e.get("why") or not e.get("end"):
         return e
-    f = factor(db, kind)
+    f = factor(db, kind) if f is None else f
     raw = e["end"]
     end = shown_at(raw, e.get("deferred"), now, f)
     p90, p90_start = e.get("p90_end"), e.get("p90_deferred", e.get("deferred"))   # the p90 walk's own planned start
@@ -217,6 +219,25 @@ def hist_end(db, ref: str, now: float, h: dict | None = None, jh: list | None = 
     return end
 
 
+def hist_shown(db, ref: str, now: float, h: dict | None = None, jh: list | None = None,
+               cache: dict | None = None) -> dict | None:
+    """hist_end with the kind's own correction (the kv's `hist_factors`, measured from delivered ETAs
+    as actual / history estimate: the medians run short of what a task takes in a queue): the finish to
+    quote, {"end", "raw_end", "factor", "kind", "conservative"}. A promise ref takes its latest
+    owner's. None where hist_end gives none, nothing is left or the kind has no measured factor."""
+    if ref.startswith("o"):
+        from . import obligations
+        o = obligations.get(db, ref)
+        got = [hist_shown(db, f"t{t}", now, h, jh, cache) for t in (obligations.live_owner_ids(db, o) if o else [])]
+        return max((g for g in got if g), key=lambda g: g["end"], default=None) if all(got) else None
+    t = db.task(int(ref[1:])) if ref[1:].isdigit() else None
+    f = ((db.kv(KEY) or {}).get("hist_factors") or {}).get(t["kind"]) if t else None
+    he = hist_end(db, ref, now, h, jh, cache) if f else None
+    if he is None or he <= now:
+        return None
+    return shown(db, {"end": he}, now, t["kind"], float(f))
+
+
 def rowable(e: dict, now: float) -> bool:
     """Whether an estimate gets a ledger row: it has an end still ahead and no reason ('why') for none."""
     return not e.get("why") and bool(e.get("end")) and e["end"] > now
@@ -248,13 +269,18 @@ def record(db, where, items: list[tuple[str, str, dict]], now: float, src: str =
                "shown": e["end"], "conservative": max(e.get("conservative") or e["end"], e["end"])}
         if due and due.get(ref):
             row["due"] = due[ref]
+        if e.get("walk_end") is not None:
+            row["p"] = 1   # promoted: `likely` is the history's raw finish, `hist` (shadow on) the walk's
         if shadow_on:
             try:
-                if hist is None:
-                    from . import eta
-                    hist = eta.history(db, now)
-                if (he := hist_end(db, ref, now, hist, jhist, entries)) is not None:
-                    row["hist"] = round(he, 1)
+                if e.get("walk_end") is not None:
+                    row["hist"] = round(e["walk_end"], 1)
+                else:
+                    if hist is None:
+                        from . import eta
+                        hist = eta.history(db, now)
+                    if (he := hist_end(db, ref, now, hist, jhist, entries)) is not None:
+                        row["hist"] = round(he, 1)
             except Exception:   # a shadow never costs the ETA row
                 pass
         rows.append(row)
@@ -397,10 +423,12 @@ def pairs(rows: list[dict], since: float) -> list[dict]:
         p = r["shown"] - r["ts"]
         if p < 60:
             continue
-        out.append({"ref": ref, "kind": r.get("kind") or "", "promised": p, "raw": max(r["likely"] - r["ts"], 60.0),
+        out.append({"ref": ref, "kind": r.get("kind") or "", "ts": r["ts"], "promised": p, "raw": max(r["likely"] - r["ts"], 60.0),
                     "conservative": (r.get("conservative") or r["shown"]) - r["ts"],
                     "due": (r["due"] - r["ts"]) if r.get("due") else None, "actual": max(done[ref] - r["ts"], 0.0),
-                    "hist": max(r["hist"] - r["ts"], 0.0) if r.get("hist") else None, "early": done[ref] < r["ts"],
+                    "hist": max(r["hist"] - r["ts"], 0.0) if r.get("hist") else None,
+                    "hraw": max(r["likely"] - r["ts"], 0.0) if r.get("p") else max(r["hist"] - r["ts"], 0.0) if r.get("hist") else None,
+                    "early": done[ref] < r["ts"], "promoted": bool(r.get("p")),
                     "quoted": r.get("src") == "backfill"})
     return out
 
@@ -440,6 +468,67 @@ def calibration(db, now: float, c: dict | None = None, days: float = 7.0, from_f
             "count_quoted": len(split[True]), **apart,
             "share_by_conservative": sum(ok) / len(ok),
             "by_kind": {k: {"count": len(v), "median_ratio": statistics.median(v)} for k, v in sorted(kinds.items())}}
+
+
+def replay(db, now: float, days: float = 7.0) -> dict:
+    """The median actual/promised per source, "before" (as recorded) and "after" (as the promoted
+    estimator would have quoted the same ETA). The history estimate of each is corrected by its kind's
+    factor as known when it was made: the median of actual / history over the same kind's ETAs
+    already delivered then (from MIN_SAMPLES of them; fewer: the recorded ETA stands). A computed
+    promise's history estimate is its recorded one (a task's own ETA stays on the walk); a default due
+    (a promise or order whose time nobody named) takes its owners' at the moment it was made; a quoted due is the coordinator's own time
+    and stays (the change only flags it): "quoted_flagged" counts those more than twice the
+    corrected estimate. "error_min": the median absolute error in minutes, [before, after]."""
+    from . import obligations
+    allp = pairs(read(db), now - (days + 7) * 86400)   # a week more before the window: the factors' history
+    ps = [p for p in allp if p["ts"] >= now - days * 86400]
+    untimed = {o["id"] for o in obligations.items(db) if (o.get("promise") or {}).get("timed") is False}
+    seen = sorted((p["ts"] + p["actual"], p["kind"], p["actual"] / max(p["hraw"], 60.0))
+                  for p in allp if p["hraw"] and not p["quoted"])
+
+    def factor_at(kind: str, at: float) -> float | None:
+        v = [r for t, k, r in seen if k == kind and t <= at]
+        return min(CLAMP[1], max(CLAMP[0], statistics.median(v))) if len(v) >= MIN_SAMPLES else None
+
+    def estimated(p: dict) -> float | None:
+        """Seconds the corrected history estimate gives a promise at its first ETA, None without one."""
+        o = obligations.get(db, p["ref"])
+        ends = []
+        for tid in (obligations.live_owner_ids(db, o) if o else []):
+            t = db.task(tid)
+            try:
+                he = hist_end(db, f"t{tid}", p["ts"])
+            except Exception:
+                he = None
+            f = factor_at(t["kind"], p["ts"]) if t and he else None
+            if f:
+                ends.append(f * (he - p["ts"]))
+        return max(ends) if ends else None
+
+    before, after, flagged, err = {}, {}, 0, {}
+    for p in ps:
+        k = ("default" if p["ref"] in untimed else "quoted") if p["quoted"] else \
+            "promise" if p["ref"][0] == "o" else "computed"
+        promised = p["promised"]
+        if k == "promise" and p["hraw"] and (f := factor_at(p["kind"], p["ts"])):
+            promised = f * p["hraw"]
+        elif k in ("default", "quoted") and (est := estimated(p)):
+            if k == "default":
+                promised = est
+            elif p["promised"] > obligations.QUOTE_X * est:
+                flagged += 1
+        before.setdefault(k, []).append(p["actual"] / p["promised"])
+        after.setdefault(k, []).append(p["actual"] / max(promised, 60.0))
+        err.setdefault(k, [[], []])[0].append(abs(p["actual"] - p["promised"]))
+        err[k][1].append(abs(p["actual"] - promised))
+
+    def med(xs: list[float], n: int = 3) -> float | None:
+        return round(statistics.median(xs), n) if xs else None
+
+    return {"before": {k: med(v) for k, v in before.items()},
+            "after": {k: med(v) for k, v in after.items()},
+            "error_min": {k: [med([x / 60 for x in v[0]], 1), med([x / 60 for x in v[1]], 1)] for k, v in err.items()},
+            "count": {k: len(v) for k, v in after.items()}, "quoted_flagged": flagged}
 
 
 def line(cal: dict) -> str:
@@ -484,7 +573,8 @@ def shadow(db, since: float) -> dict:
     the actual finish, a promise (`o3`) as kind `promise`. A pair delivered before its ETA was written is
     left out. `promotable`: each of PROMOTE_KINDS with PROMOTE_MIN pairs or more (at least one) has a history
     median and p90 no worse than the current one's."""
-    ps = [p for p in pairs(read(db), since) if p.get("hist") and not p["early"]]
+    ps = [{**p, "promised": p["hist"], "hist": p["promised"]} if p["promoted"] else p
+          for p in pairs(read(db), since) if p.get("hist") and not p["early"]]   # promoted: shown is the history's
     if not ps:
         return {"count": 0, "promotable": False}
     kinds: dict[str, list[dict]] = {}
@@ -531,14 +621,20 @@ def factors(db, where, now: float) -> dict:
     ps = [p for p in pairs(read(db), now - WEEK_S) if p["kind"] != "promise"]
     by: dict[str, list[float]] = {}
     for p in ps:
-        by.setdefault(p["kind"], []).append(p["actual"] / p["raw"])
+        if not p["promoted"]:   # a promoted row's raw is the history's: it corrects the history, not the walk
+            by.setdefault(p["kind"], []).append(p["actual"] / p["raw"])
     out = {k: round(min(hi, max(lo, statistics.median(v))), 3) for k, v in by.items() if len(v) >= need}
     cons = None
     if len(ps) >= need:
         rs = sorted(p["actual"] / p["promised"] for p in ps)
         cons = round(min(6.0, max(1.25, rs[min(len(rs) - 1, int(0.8 * len(rs)))])), 3)
-    return {"on": c.get("correction") is not False, "factors": out, "conservative_x": cons, "at": now,
-            "samples": len(ps), "basis": [lo, hi, need]}
+    hby: dict[str, list[float]] = {}   # the history estimator's own miss: actual / its raw finish
+    for p in ps:
+        if p["hraw"]:
+            hby.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], 60.0))
+    hist = {k: round(min(hi, max(lo, statistics.median(v))), 3) for k, v in hby.items() if len(v) >= need}
+    return {"on": c.get("correction") is not False, "factors": out, "hist_factors": hist, "conservative_x": cons,
+            "at": now, "samples": len(ps), "basis": [lo, hi, need]}
 
 
 def refresh(db, where, now: float | None = None, force: bool = False) -> None:

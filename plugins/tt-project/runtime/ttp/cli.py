@@ -2898,12 +2898,21 @@ def cmd_eta(a) -> None:
     Workers read it before setting a retry or deadline wake."""
     from . import costlevers, eta, etaledger, obligations
     target, name = a.target, a.name
-    if a.calibration and target and not str(target).lstrip("#o").isdigit():
-        target, name = None, target   # `ttp eta --calibration <project>`
+    if (a.calibration or a.replay) and target and not str(target).lstrip("#o").isdigit():
+        target, name = None, target   # `ttp eta --calibration <project>` / `ttp eta --replay <project>`
     p = need(name, sys.argv[1:]) if name else here()
     if not p:
         die("no tt-project project here; name one: `ttp eta <task> <name>`")
     now = time.time()
+    if a.replay:
+        rp = etaledger.replay(p.db, now, a.days)
+        print(json.dumps(rp, indent=1) if a.json else
+              "\n".join(f"{src} {rp['count'].get(src, 0)} delivered: median actual/promised "
+                         f"{rp['before'].get(src)} -> {rp['after'].get(src)}, median error "
+                         f"{rp['error_min'][src][0]} -> {rp['error_min'][src][1]} min"
+                         for src in ("computed", "promise", "quoted", "default") if rp["count"].get(src))
+              + f"\nquoted dues more than twice the estimate: {rp['quoted_flagged']}")
+        return
     if a.calibration:
         etaledger.refresh(p.db, p, now, force=True)
         cal = etaledger.calibration(p.db, now, etaledger.cfg(p), days=a.days)
@@ -17551,7 +17560,10 @@ def ttp_parser():
     s.add_argument("--calibration", action="store_true",
                    help="how the ETAs given compared with what was delivered (median actual/promised, share "
                         "delivered by the conservative time or due) and the per-kind correction in use")
-    s.add_argument("--days", type=float, default=7.0, help="with --calibration: the window (default 7)")
+    s.add_argument("--days", type=float, default=7.0, help="with --calibration or --replay: the window (default 7)")
+    s.add_argument("--replay", action="store_true",
+                   help="the median actual/promised per source (computed, quoted, default dues) as "
+                        "recorded and as the history estimator would have given it")
     s.set_defaults(fn=cmd_eta)
 
     s = sub.add_parser("timeline", help="one task's time, step by step: creation, queueing, each "

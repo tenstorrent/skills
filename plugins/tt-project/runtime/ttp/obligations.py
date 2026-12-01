@@ -65,8 +65,8 @@ A mistaken or no longer wanted obligation is withdrawn with `ttp obligation drop
 Promises: a coordinator `reply` or `notify` that commits to a deliverable or a time ("I'll report the
 sha by 15:00", "ETA 18:30") is recorded as an obligation with a `promise` field (record_promises, called
 when the turn's actions are applied): the chat, the message, the promised sentences, the due time (the
-first time named, in the project's home zone; else coordinator.promise_default_h, PROMISE_DEFAULT_H,
-after the reply) and the tasks of the same batch that will reply to that chat (task_add or task_update
+first time named, in the project's home zone; else the history estimator's finish for its owner
+tasks (estimated_due), falling back to coordinator.promise_default_h, PROMISE_DEFAULT_H) and the tasks of the same batch that will reply to that chat (task_add or task_update
 with that `reply_chat`). A promise no batch task owns, from a reply with no `owners` or `delivers`, is
 attached to the one open task (queued, running, waiting or blocked) the reply names as `#<id>` whose
 `reply_chat` is that chat, as a manual attach would, and the attach is kept in its `history` (_named_owner;
@@ -120,7 +120,7 @@ DEFER_MAX_DAYS = 14.0         # coordinator.defer_max_days: a sleep this old no 
 TEXT_MAX = 500
 EVIDENCE_MAX = 300
 EVIDENCE_KEPT = 10
-PROMISE_DEFAULT_H = 6.0       # coordinator.promise_default_h: when a promise naming no time is due
+PROMISE_DEFAULT_H = 6.0       # the fallback for a promise naming no time; the estimator's finish comes first
 PROMISE_KIND = "promise_overdue"
 PROMISE_TEXT_MAX = 300
 PROMISE_FINISH_SLACK_S = 60   # a reply this close before an owner's last update still counts as after it
@@ -1574,6 +1574,22 @@ def promise_due(text: str, now: float, tz) -> float | None:
     return when.timestamp()
 
 
+def estimated_due(db, owners, now: float) -> float | None:
+    """The history estimator's finish for a promise or order owned by `owners` (the latest owner's
+    corrected end, etaledger.hist_shown), None with no owner, no measured history, or an owner the
+    history does not model (eta.plain: a gate, hold or planned start; a run already begun): the caller
+    falls back to the configured default (promise_default_h)."""
+    from . import eta, etaledger
+    ends = []
+    for t in owners or []:
+        if not eta.plain(eta.estimate(db, t, now)) or db.one(
+                "SELECT 1 FROM runs WHERE task=? AND role!='coordinator'", (t,)):
+            return None
+        if g := etaledger.hist_shown(db, f"t{t}", now):
+            ends.append(g["end"])
+    return max(ends) if ends else None
+
+
 def default_h(cfg: dict) -> float:
     try:
         v = float(((cfg or {}).get("coordinator") or {}).get("promise_default_h", PROMISE_DEFAULT_H))
@@ -1732,9 +1748,10 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
             notes += replan.flag_reply(p, st, chat, mid, due, owners, full.get(mid, ""), plans, now)
             oid = f"o{st['next']}"
             st["next"] += 1
+            untimed_due = None if due else estimated_due(p.db, owners, now) or now + hours * 3600
             st["items"][oid] = {"id": oid, "text": text, "by": "coordinator", "created": now, "owners": {},
                                 "receipt": None, "dropped": None, "episode": 0, "raised": None, "covered": [],
-                                "promise": {"chat": chat, "message": mid, "due": due if due else now + hours * 3600,
+                                "promise": {"chat": chat, "message": mid, "due": due if due else untimed_due,
                                             "timed": due is not None, "tasks": owners, "obligations": links,
                                             "raised": None, **({"by_task": int(by_task)} if by_task else {})}}
             if named is not None:
@@ -1877,12 +1894,25 @@ def _check_promise(p, o: dict, st: dict, now: float, raised: list[str]) -> bool:
 SLACK_S = 900        # a promise due this long after it was made ...
 SHORT_WORK_S = 600   # ... for work expected to run less than this alarms (PROMISE_SLACK_KIND)
 SLACK_MOVES = 2      # as does a due moved this often before its work starts
+QUOTE_X = 2.0         # a quoted due this many times the estimator's likely finish is flagged
+
+
+def _likely_end(db, o: dict, now: float) -> float | None:
+    """The estimator's likely finish for promise or order `o` (eta.obligation_estimate, promoted to
+    the history estimator), None when it gives no time."""
+    from . import eta
+    try:
+        e = eta.obligation_estimate(db, o, now)
+        return None if e.get("why") or not e.get("end") else float(e["end"])
+    except Exception:
+        return None
 
 
 def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
-    """(fingerprint, text) when open promise or order `o` sits far beyond its work before any owner starts:
-    due over SLACK_S after it was made for work under SHORT_WORK_S, or its due moved SLACK_MOVES times (not at
-    the user's word); None once an owner started, the due passed or `justify` recorded the rule that holds it."""
+    """(fingerprint, text) when open promise or order `o` sits far beyond its work before any owner
+    starts: due over SLACK_S after it was made for work under SHORT_WORK_S, its due moved SLACK_MOVES
+    times (not at the user's word), or a quoted due more than QUOTE_X the estimator's likely finish;
+    None once an owner started, the due passed or `justify` recorded the rule that holds it."""
     from . import eta, timefmt
     pr = o["promise"]
     got = eta.due_made(o, "promise", pr, now)
@@ -1898,6 +1928,9 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     elif due - made > SLACK_S and (work := eta.work_s(p.db, ids, now)) is not None and work < SHORT_WORK_S:
         why = (f"it is due {int((due - made) // 60)} min after it was made for about {max(1, round(work / 60))} "
                f"min of work, and {owners} has not started")
+    elif pr.get("timed") and (e := _likely_end(p.db, o, now)) is not None and due - now > QUOTE_X * (e - now):
+        why = (f"its quoted due is {int((due - now) // 60)} min out while the measured finish is about "
+               f"{max(1, round((e - now) / 60))} min away")
     else:
         return None
     text = (f"Promise {o['id']} (due {timefmt.long(due, p)}) sits far beyond its work: {why}. Start it now "
@@ -2484,7 +2517,8 @@ def add_order(p, text: str, message: int, owners=(), due=None, start_by=None, ac
                 "id": oid, "text": text, "by": "coordinator", "created": now, "owners": {}, "receipt": None,
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": _chat(chat or row["chat"]), "message": int(message),
-                            "due": due_at if due_at is not None else now + _hours(p) * 3600,
+                            "due": due_at if due_at is not None else
+                            (estimated_due(p.db, ids, now) or now + _hours(p) * 3600),
                             "timed": due_at is not None, "tasks": ids, "obligations": [], "raised": None,
                             "set_at": now, "order": int(message), "class": action_class, "start_by": start_at,
                             "started": None, "late": None, "reason": oldorders.one_line(reason),

@@ -1767,3 +1767,75 @@ def test_owned_open_decodes_the_obligations_once_for_a_sweep_of_many_tasks(env, 
     assert len(loads) == 1, "the kv is decoded once while it is unchanged"
     done = ob.add(p, "owned by the last task", tids[-1:], now=time.time())
     assert ob.owned_open(p.db, tids[-1]) == [done] and len(loads) == 3   # add's own read, then the changed kv
+
+
+def test_default_dues_come_from_the_estimator_not_the_fixed_hours(env):
+    """A promise or order whose time nobody named is due at the history estimator's finish for its
+    owners, falling back to the configured default with no measured history."""
+    import time
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    for d in (600, 900):   # two done work runs: median run 750; first-start wait median 120
+        tid = p.db.add_task(f"past {d}", "s", kind="work", status="done")
+        c = now - 86400
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (c, tid))
+        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+               (tid, c + 120, c + 120 + d))
+    p.db.set_kv("eta_factors", {"hist_factors": {"work": 1.0}})   # a measured correction: the estimator may speak
+    owner = p.db.add_task("the step", "s", kind="work", reply_chat="c1", status="queued")
+    notes = _footer_reply(p, now, "I'll post the result here.", {owner: "c1"})
+    pr = ob.open_promises(p.db)[0]["promise"]
+    assert pr["timed"] is False and pr["due"] == pytest.approx(now + 120 + 750, abs=5), notes
+    # No measured history for the owner's kind: the configured default stands.
+    owner2 = p.db.add_task("other", "s", kind="question", reply_chat="c2", status="queued")
+    mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,1)",
+                 (now, "out", "reply", "I'll post the result here."))
+    ob.record_promises(p, [(mid, "c2", "I'll post the result here.")], {owner2: "c2"}, now=now)
+    pr2 = next(o["promise"] for o in ob.open_promises(p.db) if o["promise"]["chat"] == "c2")
+    assert pr2["due"] == pytest.approx(now + 6 * 3600) and pr2["timed"] is False
+    # An owner the history does not model (a gate) keeps the configured default too.
+    gated = p.db.add_task("gated", "s", kind="work", reply_chat="c3", status="queued", labels=["start_when:test -e /nope"])
+    ob.record_promises(p, [(mid, "c3", "I'll post the result here.")], {gated: "c3"}, now=now)
+    pr3 = next(o["promise"] for o in ob.open_promises(p.db) if o["promise"]["chat"] == "c3")
+    assert pr3["due"] == pytest.approx(now + 6 * 3600) and pr3["timed"] is False
+
+
+def test_a_quoted_due_more_than_twice_the_estimated_finish_is_flagged(env):
+    """A quoted due more than 2x the estimator's likely finish raises one promise_slack flag; one
+    within 2x raises none, and neither does a default due (the estimator set it)."""
+    import time
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    for d in (600, 900):
+        tid = p.db.add_task(f"past {d}", "s", kind="work", status="done")
+        c = now - 86400
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (c, tid))
+        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+               (tid, c + 120, c + 120 + d))
+    p.db.set_kv("eta_factors", {"hist_factors": {"work": 1.0}})   # a measured correction: the estimator may speak
+    owner = p.db.add_task("the step", "s", kind="work", reply_chat="c1", status="queued")
+    notes = _footer_reply(p, now, "I'll post the result here.", {owner: "c1"})
+    o = ob.open_promises(p.db)[0]
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"].update(due=now + 4 * 3600, timed=True, set_at=now)   # ~13x the estimate
+    p.db.set_kv(ob.KV, st)
+    ob.check(p, now + 60)
+    assert any("sits far beyond its work" in e for e in _promise_slack_texts(p))
+    # A due within 2x of the estimate, and a default due, raise nothing.
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"].update(due=now + 20 * 60, timed=True)
+    p.db.set_kv(ob.KV, st)
+    p.db.x("DELETE FROM events WHERE kind='promise_slack'")
+    ob.check(p, now + 120)
+    assert not _promise_slack_texts(p)
+    st = p.db.kv(ob.KV)
+    st["items"][o["id"]]["promise"].update(due=now + 4 * 3600, timed=False)
+    p.db.set_kv(ob.KV, st)
+    ob.check(p, now + 180)
+    assert not _promise_slack_texts(p)
+
+
+def _promise_slack_texts(p):
+    return [r["text"] for r in p.db.q("SELECT text FROM events WHERE kind='promise_slack'")]
