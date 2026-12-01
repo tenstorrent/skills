@@ -693,6 +693,46 @@ def test_a_task_whose_superseding_commit_is_on_the_branch_raises_no_landing_drop
     assert landed.check(p, repo, tid=tid, fetch=False)[0] == 0
 
 
+def test_a_task_whose_branch_a_review_rebased_and_landed_raises_no_landing_dropped(env, monkeypatch):
+    """A review rebased the task's branch to settle a push conflict and the push queue landed the
+    rebased tip, so the branch ref points at the landed commit while the recorded landing holds none
+    of the head the task handed off: the sweep raises no landing_dropped, records that head as the
+    task's landing, and `ttp landed --task` reads it landed."""
+    from ttp import integrate, landed
+    p, repo, tid, hand, branch, rebased = _rebased_setup(env, monkeypatch)
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, ?, ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, branch, hand, rebased, now, now))
+    assert landed.drops(p) == []
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (landed.DROP_EVENT,))
+    assert p.db.q("SELECT head, sha FROM task_superseded WHERE task=?", (tid,)) == \
+        [{"head": hand, "sha": rebased}]
+    assert landed.check(p, repo, tid=tid, fetch=False)[0] == 0
+
+
+def test_a_task_whose_recorded_landing_holds_no_branch_head_still_drops(env, monkeypatch):
+    """The task's branch was never rebased onto the push branch (its head is on no push-branch tip
+    and no push-queue entry landed it), and its recorded landing holds none of its handed-off head:
+    the sweep still records the drop and raises landing_dropped."""
+    from ttp import integrate, landed
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, path, branch = _code_task(p, "the fix")
+    _commit(path, "fix.txt", "a change with a line long enough to hold\n")
+    hand = _git_out(path, "rev-parse", "HEAD")
+    integrate.record_member_head(repo, tid, hand)
+    _commit(other, "elsewhere.txt", "another batch lands on the push branch\n")
+    batch = _git_out(other, "rev-parse", "HEAD")
+    _git_out(other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, ?, ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, branch, hand, batch, now, now))
+    assert [t for t, _ in landed.drops(p)] == [tid]
+    assert p.db.q("SELECT task FROM events WHERE kind=?", (landed.DROP_EVENT,)) == [{"task": tid}]
+    assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
+    assert landed.check(p, repo, tid=tid, fetch=False)[0] == landed.NOT_YET
+
+
 def test_a_revert_checked_again_on_the_same_tip_reads_no_patch_ids_again(env, monkeypatch):
     """The cherry-pick check of a revert runs git patch-id once per revert and tip; a second check answers
     the same from what it read."""

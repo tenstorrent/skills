@@ -619,6 +619,45 @@ def test_superseded_with_ref_records_a_task_that_never_had_a_branch(env, monkeyp
     assert landed.superseded(p.db, [tid2]) == {tid2: [("", carried)]}
 
 
+def _rebased_setup(env, monkeypatch):
+    """A done code task that handed off its branch at `hand`; a review then rebased the branch onto
+    the push-branch tip to settle a push conflict (the change replayed with a different resolution,
+    so no patch, author date or subject of the handed-off commit survives), and the push queue
+    landed that rebased tip: the branch ref points at the landed commit. Returns
+    (p, repo, tid, hand, branch, rebased)."""
+    from ttp import integrate
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, path, branch = _code_task(p, "the fix")
+    _commit(path, "fix.txt", "a change with a line long enough to hold\n")
+    hand = _git_out(path, "rev-parse", "HEAD")
+    integrate.record_member_head(repo, tid, hand)
+    (other / "fix.txt").write_text("a change settled on a different line\n")
+    _git_out(other, "add", "fix.txt")   # the rebase settled the conflict: its own subject and patch
+    _git_out(other, "commit", "-qm", "the fix rebased, conflict settled")
+    rebased = _git_out(other, "rev-parse", "HEAD")
+    _git_out(other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    _git_out(repo, "update-ref", f"refs/heads/{branch}", rebased)
+    return p, repo, tid, hand, branch, rebased
+
+
+def test_superseded_records_a_rebased_and_landed_branch_against_the_handed_off_head(env, monkeypatch):
+    """A review rebased the task's branch onto the push-branch tip and the push queue landed that
+    rebased tip, so the branch ref points at the landed commit itself: `ttp task superseded` accepts
+    a sha that is in the task's branch and records it against the head the task handed off, while a
+    commit older than the branch's base is still refused as predating the work."""
+    from ttp import landed
+    p, repo, tid, hand, branch, rebased = _rebased_setup(env, monkeypatch)
+    out = landed.record_superseded(p, tid, rebased[:12])
+    assert "recorded as superseded" in out, out
+    assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
+    p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
+    old = _git_out(repo, "rev-list", "--max-parents=0", "HEAD")
+    with pytest.raises(ValueError, match="predates the work"):
+        landed.record_superseded(p, tid, old)
+    assert p.db.q("SELECT * FROM task_superseded WHERE task=?", (tid,)) == []
+
+
 def test_a_task_whose_change_landed_under_another_commit_gets_no_review_or_fix(env, monkeypatch):
     """Replay of a duplicate: a code task's one commit (its change plus a version bump and changeset)
     sits in review while a fix chain of another task rebased the change and the push queue landed it

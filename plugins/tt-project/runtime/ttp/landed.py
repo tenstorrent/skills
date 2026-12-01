@@ -816,7 +816,9 @@ def record_superseded(p, tid: int, sha: str, ref: str | None = None, repo: str |
     else the project root. Refused unless the task is done and `sha` is on `ref` (default: the push
     branch in the project root; any other ref of a second repository), came after the branch left it
     (not the branch's base or an older commit) and changes a file the branch changes; ValueError says
-    why. A task with no branch on record needs `ref`: when it names a branch (looked up also in the
+    why. A sha that is in the task's branch is accepted when the branch landed as rebased (its head
+    an ancestor of the push tip): the record is then made against the head the task handed off.
+    A task with no branch on record needs `ref`: when it names a branch (looked up also in the
     repositories of its runs' worktrees) that does not hold `sha`, that branch is the task's work in a
     second repository; else only `sha` on `ref` is needed (_record_branchless). `repo`, a path, is searched
     first, before the task's own repositories and the project root.
@@ -977,6 +979,10 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         if rc != 0:
             raise ValueError(f"not recorded: {words} in {repo}")
         tip = _tip(repo, onto, False)[0]
+        # A branch that landed as rebased (the push branch, not a --ref: its tip is `onto` only
+        # then) points its ref at the landed commit, so its head is an ancestor of the push tip.
+        landed_as_rebased = not ref and bool(tip) and bool(head) and \
+            _git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0
     else:
         holders = [h for h in _git(repo, "for-each-ref", "--contains", full, "--format=%(refname:short)",
                                    "refs/heads", "refs/remotes").stdout.split() if h != branch]
@@ -984,11 +990,19 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
             raise ValueError(f"not recorded: {full[:10]} is on no branch of {repo} but {branch}; "
                              "name the ref that holds it with --ref")
         tip, words = full, f"{full[:10]} is on {holders[0]} in {repo}"
+        landed_as_rebased = False
     # The task's own head, already on the --ref target (its own push was cancelled and the work landed
     # another way), is the work itself; any older commit of the branch still predates it. Without --ref
     # the holders above may be only the branch's own tracking ref, which proves no landing.
     own_head = bool(ref) and full == head
-    if not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0:
+    in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
+    # In a branch that landed as rebased, a sha of the branch's own range (its head, or a commit back
+    # to where the branch was created: _start) is the work landing, not a commit that predates it.
+    start = _start(repo, branch)
+    as_rebased = landed_as_rebased and in_branch and (
+        full == head or bool(start) and not _git(repo, "merge-base", "--is-ancestor", full, start).returncode == 0
+        and _git(repo, "merge-base", "--is-ancestor", start, full).returncode == 0)
+    if in_branch and not as_rebased:
         raise ValueError(f"not recorded: {full[:10]} is already in branch {branch}, so it predates the work")
     base = _git(repo, "merge-base", head, tip).stdout.strip() if tip else ""
     if not base:
@@ -998,11 +1012,14 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
     mine = set(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).stdout.split("\0")) - {""}
     on_ref = bool(ref) and any(_commit(repo, r) and _git(repo, "merge-base", "--is-ancestor", full, r).returncode == 0
                                for r in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}", ref))
-    if not on_ref and not own_head and not theirs & mine:
+    if not on_ref and not own_head and not as_rebased and not theirs & mine:
         raise ValueError(f"not recorded: {full[:10]} changes none of the files branch {branch} changes "
                          f"(compared: the files of {full[:10]} against the files branch {branch} changed since it left "
                          f"{ref or 'the push branch'}); if the work landed earlier on a branch, pass it with "
                          "--ref <branch>: a commit already on that local or remote-tracking ref is accepted")
+    if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
+        from . import integrate   # late: integrate loads worktree, whose imports reach this module
+        head = integrate.member_head(repo, tid) or head
     p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
            (tid, head, full, time.time()))
     return f"task #{tid}: branch {branch} at {head[:10]} recorded as superseded by {full[:10]} ({words})"
@@ -1254,18 +1271,44 @@ def carried(p, repo: Path, tid: int, tip: str, shas: list[str] | None = None, sr
     not on the push branch's `tip` or a retired tip (on_push), and none holds most of its lines (_holds_part).
     "" when it is, when nothing is recorded, or when no head was recorded to judge by. A recorded
     supersession on `tip` (superseding_on) that carries it is judged as well: either one carrying it is enough,
-    as `ttp landed --task` reads it once the other is dropped."""
+    as `ttp landed --task` reads it once the other is dropped. A branch a review rebased and the push
+    queue landed (its current head is on the push branch, or is the queue entry's landed head) counts as
+    landed, and that head is recorded as its landing."""
     if shas is None:
         shas, src = recorded(p.db, tid, rows=rows)
     why = _carried(p, repo, tid, tip, shas, src)
+    if why and (head := rebased_head(p, repo, tid, tip, rows)) \
+            and not _carried(p, repo, tid, tip, shas, src, head):
+        from . import integrate   # late: integrate loads worktree, whose imports reach this module
+        p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+               (tid, integrate.member_head(repo, tid) or head, head, time.time()))
+        return ""
     if why and (sup := superseding_on(p, repo, tid, tip, rows)) and sup != shas \
             and not _carried(p, repo, tid, tip, sup, SUPERSEDING):
         return ""
     return why
 
 
-def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str) -> str:
-    """carried's answer for the landed commits `shas` alone."""
+def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) -> str:
+    """The task's branch's current head when that head itself is the landing: a review's rebase moved
+    the branch (to settle a push conflict) and the push queue landed the rebased tip, so the branch ref
+    points at the landed commit — on the push branch (on_push), or the head its push-queue entry landed.
+    "" when the branch head is on no push-branch tip and no queue entry landed it."""
+    task = (rows.tasks.get(tid) if rows is not None and tid in rows.tasks else p.db.task(tid)) or {}
+    branch = str(task.get("branch") or "")
+    head = _commit(repo, f"refs/heads/{branch}") if branch else ""
+    if not head:
+        return ""
+    if on_push(p, repo, [head], tip):
+        return head
+    return head if any(r["task"] == tid or r["branch"] == branch
+                      for r in _pushed(p.db) if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
+
+
+def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebased: str = "") -> str:
+    """carried's answer for the landed commits `shas` alone. `rebased`: the task's branch's current head,
+    when the branch landed as rebased: the handed-off head the record does not hold is the review's
+    rebase at work, not a dropped change."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     if tip and (r := next((g for x in shas if (c := _commit(repo, x)) and (g := reverted_by(repo, c, tip))), "")):
         return f"{src or 'its landing'} was reverted by {r[:10]}, which took its change off the push branch"
@@ -1273,6 +1316,8 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str) -> st
     if not head or any(_commit(repo, s) and on_branch(repo, head, _commit(repo, s)) for s in shas) \
             or on_push(p, repo, [head], tip) \
             or any(_commit(repo, s) and _holds_part(repo, head, _commit(repo, s)) for s in shas):
+        return ""
+    if rebased:
         return ""
     return (f"{src or 'its landing'} ({', '.join(s[:10] for s in shas)}) does not hold its own head "
             f"{head[:10]}, which is on no push branch tip")
