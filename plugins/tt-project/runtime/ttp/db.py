@@ -1519,9 +1519,10 @@ def pin_of(task: dict | None) -> dict:
 
 
 def continues_id(task: dict) -> int | None:
-    """The task this one continues (from its `continues:<id>` label), or None."""
+    """The task this one continues (from its `continues:<id>` label), or None. A dict without a
+    `labels` key (a coordinator draft review) has none."""
     try:
-        labels = json.loads(task["labels"] or "[]")
+        labels = json.loads(task.get("labels") or "[]")
     except ValueError:
         return None
     for lb in labels if isinstance(labels, list) else []:

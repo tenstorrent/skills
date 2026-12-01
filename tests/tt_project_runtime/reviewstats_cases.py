@@ -372,6 +372,24 @@ def test_a_re_review_of_a_fix_rebuilt_off_the_failed_head_reviews_the_fix_head(e
     assert "reused_review" not in json.loads(p.db.task(rr["id"])["result"] or "{}"), "no carried verdict"
 
 
+def test_a_coordinator_draft_re_review_of_a_rebuilt_fix_resolves_a_head(env, monkeypatch):
+    """The coordinator's draft re-review dict (coordinator._draft_review: id, spec, depends_on,
+    no labels) names the failed head its spec still quotes beside the fix branch that replaced it:
+    the fix-head walk tolerates a review row without labels and resolves a head, so task_add's
+    reuse refusal keeps the head instead of falling back to None."""
+    from ttp import coordinator
+    p = make(env)
+    _, _, first, tid, branch, old = _failed_review_row(p, monkeypatch)
+    _commit_file(p.root, "moved")   # the base the fix is rebuilt on
+    ftid, fpath, fbranch = _code_task(p, "fix it", status="failed")
+    _commit_file(fpath, "fix")
+    fix = _git_out(fpath, "rev-parse", "HEAD")
+    p.db.update_task(ftid, labels=[f"continues:{tid}", f"review_fix:{first}"])
+    spec = (f"Re-review after review #{first} failed. Fix task #{ftid} (branch {fbranch}, built on "
+            f"#{tid}'s branch {branch} at {old[:12]}) addresses its findings.")
+    assert coordinator._reviewed_head(p, [ftid], spec) == fix, "the fix head, never None"
+
+
 def test_a_fix_on_top_of_the_failed_head_still_resolves_the_fix_head(env, monkeypatch):
     from ttp import worktree
     p = make(env)
