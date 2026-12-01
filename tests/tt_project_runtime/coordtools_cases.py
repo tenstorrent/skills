@@ -1631,22 +1631,22 @@ def test_a_missing_why_is_filled_from_the_turn_and_marked_inferred(env):
     from ttp import coordfix
     p = make(env)
     now = time.time()
-    _fix_rows(p, [{"ts": now - 50, "tool": "Bash", "target": "ttp task demo show 10617",
-                   "what": "Check task 10617, relay tip, pushes", "exit": 0},
+    _fix_rows(p, [{"ts": now - 50, "tool": "Bash", "target": "ttp task demo requeue 10617",
+                   "what": "Requeue task 10617 for the stuck wait", "exit": 0},
                   {"ts": now - 40, "tool": "Edit", "target": "/p/w.md", "what": "Edit /p/w.md", "exit": 0},
                   {"ts": now - 30, "tool": "Bash", "target": "ttp rollout set glm_work off",
                    "what": "Check the flag", "why": "recorded", "serves": "o1", "undo": "u", "exit": 0}],
               now - 60)
     rows = coordfix.entries(p.db, now - 60)
     assert [(r.get("why"), r.get("serves"), r.get("inferred", False)) for r in rows] == [
-        ("Check task 10617, relay tip, pushes (inferred)", "task #10617", True),
+        ("Requeue task 10617 for the stuck wait (inferred)", "task #10617", True),
         (None, None, False), ("recorded", "o1", False)]
     lines = coordfix.digest_lines(p.db, now - 60)
     assert len(lines) == 2 and lines[0].startswith("## Hands-on changes with no recorded why: 1 ")
     assert "/p/w.md" in lines[1] and "10617" not in lines[1] and "flag" not in lines[1]
     assert "task #10617 (1)" in coordfix.audit_line(p.db, now - 60)
     row = coordfix.fixes_text(p.db, now - 60, None)
-    assert "why: Check task 10617, relay tip, pushes (inferred)" in row
+    assert "why: Requeue task 10617 for the stuck wait (inferred)" in row
 
 
 def test_the_guard_asks_once_a_turn_for_a_why_on_a_change_with_none(tmp_path, monkeypatch):
