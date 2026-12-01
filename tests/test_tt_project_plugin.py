@@ -1324,6 +1324,26 @@ def test_a_nested_pytest_run_never_inherits_the_outer_runs_xdist_or_ci_variables
     assert not [k for k in env if k == "CI" or k.startswith("PYTEST_XDIST_")], env
 
 
+def test_a_nested_pytest_run_numbers_and_cleans_its_temp_folders_only_in_a_temp_root_of_the_test(tmp_path,
+                                                                                                   tmp_path_factory):
+    """A pytest a test starts numbered its temp folder, and ran its exit cleanup, in the outer session's
+    per-user temp root, beside the live session's own folder, which a race in that cleanup could remove
+    (conftest's _temp_home)."""
+    import shutil
+    import subprocess
+    shutil.copy(pathlib.Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
+    (tmp_path / "test_tt_project_where.py").write_text(
+        "import os, pathlib\n"
+        "def test_where(tmp_path): pathlib.Path(os.environ['OUT']).write_text(str(tmp_path))\n")
+    out = tmp_path / "where"
+    env = _nested_pytest_env(TTP_TEST_JOBS="1", TTP_TEST_DURATIONS="off", OUT=str(out))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+                       cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    where = pathlib.Path(out.read_text()).resolve()
+    assert tmp_path_factory.getbasetemp().resolve() in where.parents, f"{where}: not in this session's own folder"
+
+
 def test_the_forked_test_runner_reports_every_test_once_as_one_process_would(tmp_path):
     """tests/conftest.py runs the tt-project tests in forked workers: every test runs exactly once,
     failures, skips and warnings come back as in one process, other files stay in one worker in
@@ -2232,7 +2252,7 @@ def test_a_full_suite_run_lists_its_15_slowest_test_calls_slowest_first():
     assert conftest._slowest_lines(others) == [], "only tt-project tests make a full-suite run"
 
 
-def test_the_suite_puts_its_temp_files_on_a_free_tmpfs_on_linux_only(tmp_path, pytestconfig):
+def test_the_suite_puts_its_temp_files_on_a_free_tmpfs_on_linux_only(tmp_path, pytestconfig, tmp_path_factory):
     """tests/conftest.py moves the session's temp root to a writable tmpfs with enough room, on Linux,
     unless the caller chose a temp root (TMPDIR included), it runs on CI or opted out. That pick is made in
     this process; each test exports a temp root of its own (PYTEST_DEBUG_TEMPROOT) for the pytest runs it
@@ -2266,9 +2286,10 @@ def test_the_suite_puts_its_temp_files_on_a_free_tmpfs_on_linux_only(tmp_path, p
         assert pick(environ={var: "false"}) == pick(environ={var: "0"}) == os.path.realpath(shm)
     assert pick(platform="darwin") is None, "macOS keeps pytest's default"
     chosen = getattr(pytestconfig, "_ttp_tmpfs", None)
-    if chosen:   # this session picked a tmpfs: its temp dirs are there, and nothing was exported
+    if chosen:   # this session picked a tmpfs: its temp dirs are there
         assert str(tmp_path.resolve()).startswith(chosen + os.sep)
-        assert "PYTEST_DEBUG_TEMPROOT" not in os.environ
+    root = pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+    assert root.parent == tmp_path_factory.getbasetemp() / "temproots", "a temp root of this test's own"
 
 
 def test_a_tmpfs_session_temp_root_is_out_of_reach_of_other_sessions_cleanup(tmp_path, monkeypatch):
