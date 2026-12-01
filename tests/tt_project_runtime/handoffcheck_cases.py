@@ -1126,8 +1126,8 @@ def test_the_slop_scan_gets_only_the_time_left_before_the_checks_deadline(env, m
     assert len(budgets) == 2 and "time budget" in got["notes"][0], (budgets, got)
 
 
-def test_a_glm_runs_findings_list_an_incident_comment_once(env):
-    """On a GLM run the incident-style comment the slop gate's findings name is not listed again by the
+def test_a_glm_runs_findings_list_a_flagged_comment_once(env):
+    """On a GLM run a comment the slop gate's findings name is not listed again by the
     comment-hygiene part of the same check."""
     from ttp import handoffcheck, route
     p, git, commit = _scope_repo(env)
