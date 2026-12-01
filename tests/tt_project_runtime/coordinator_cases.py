@@ -15758,6 +15758,16 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
     assert idle_wake(p, d.cfg, {}, t0 + 3300 + cacherefresh.RETRY_S + 5)["due"] == "cache"
 
 
+def test_a_turn_between_two_gaps_starts_the_refresh_count_over(env):
+    """Both refreshes of one gap, a turn, then the next gap's first refresh leaves room for a second."""
+    from ttp import cacherefresh
+    p = make(env)
+    p.db.set_kv("cache_refresh", {"at": 100.0, "n": 2})
+    p.db.set_kv("last_coordinator_turn", 200.0)
+    cacherefresh._record(p, True)
+    assert p.db.kv("cache_refresh")["n"] == 1, "the count carried over a coordinator turn"
+
+
 def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
@@ -15792,7 +15802,6 @@ def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkey
 
 def test_cache_wake_s_0_or_a_5m_cache_turns_the_cache_wake_off(env, monkeypatch):
     from ttp.daemon import idle_wake
-    from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch)
     p.db.add_task("long run", "s", kind="work", status="running")
     now = clock[0] + 3030

@@ -23727,15 +23727,17 @@ def cache_wake_at(db, c: dict, skipped: float) -> float | None:
         return None
     ref = db.kv(cacherefresh.KEY) or {}
     turn = float(db.kv("last_coordinator_turn", 0) or 0)
-    last = max(float(ref.get("at") or 0), float(ref.get("fail") or 0))
-    n = 0 if turn > last else int(ref.get("n") or 0)
+    n = cacherefresh.in_a_row(ref, turn)
     if n >= int(c.get("cache_wake_max", 2) or 0):
         return None
-    row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator'")
+    row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + coordroute.OWN_SQL)
     used = max(turn, float(row["t"] or 0) if row else 0.0, float(ref.get("at") or 0))
     if not used or skipped > used:
         return None
-    return max(used + wait, float(ref.get("fail") or 0) + cacherefresh.RETRY_S) if n else used + wait
+    at = used + wait
+    if n:   # a retry of a failed refresh, never past the window
+        at = max(at, float(ref.get("fail") or 0) + cacherefresh.RETRY_S)
+    return at if at < used + wait + CACHE_WAKE_WINDOW_S else None
 
 
 def wake_fingerprint(p: Project, gates: dict[str, dict], db=None, core: str | None = None) -> str:

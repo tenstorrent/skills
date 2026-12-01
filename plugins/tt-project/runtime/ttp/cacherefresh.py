@@ -118,6 +118,12 @@ def _env(cfg: dict, recorded: dict) -> dict:
     return {**os.environ, **keep, **ttl_env(cfg)}
 
 
+def in_a_row(ref: dict, turn: float) -> int:
+    """Refreshes in a row in kv record `ref`: a coordinator turn (at `turn`) since the last attempt
+    starts the count over."""
+    return 0 if turn > max(float(ref.get("at") or 0), float(ref.get("fail") or 0)) else int(ref.get("n") or 0)
+
+
 def busy() -> bool:
     """Whether a refresh is under way: a coordinator turn waits for it, so the two never resume
     the session's transcript at once."""
@@ -133,7 +139,8 @@ def _record(p, ok: bool) -> None:
     d = dbm.DB(p.db.path)
     try:
         prev = d.kv(KEY) or {}
-        d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": int(prev.get("n") or 0) + 1})
+        n = in_a_row(prev, float(d.kv("last_coordinator_turn", 0) or 0)) + 1
+        d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": n})
         if ok:   # the next wake judges its lifetime on this 1h write (cachettl.choose_session)
             d.set_kv(coordsession.KEY, cachettl.session_record(d.kv(coordsession.KEY), "resume", "1h", now))
     finally:
