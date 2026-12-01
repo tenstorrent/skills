@@ -16,8 +16,8 @@ import os
 import re
 import time
 
-COVERED = ("--glm-share", "glmshare")        # answered by the rollout section's GLM share line
-RESULT_READ = ("result.json",)               # answered by the digest's result lists
+SHARE_LOOKUP = ("--glm-share",)              # a stats lookup, answered by the rollout section's share line
+RESULT_READ = ("result.json",)               # a result.json read, answered by the digest's result lists
 BIG = 8            # a wake with this many calls or more is the class the digest answers
 DAY_S = 86400.0
 STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
@@ -69,7 +69,7 @@ def wake_replay(runs_dir: str, days: float) -> dict:
     after = []
     for r in big:   # the digest answers the calls the new lines cover
         r["covered"] = sum(1 for c in r["commands"]
-                           if any(k in c for k in COVERED)
+                           if any(k in c for k in SHARE_LOOKUP)
                            or (any(k in c for k in RESULT_READ) and "rollout_fixed" in c))
         if r["calls"] - r["covered"] >= BIG:
             after.append(r)

@@ -1022,5 +1022,5 @@ def test_the_digest_line_gives_the_share_with_and_without_the_largest_project(en
     from ttp import rollout as _r
     monkeypatch.setattr(_r, "local_projects", lambda: {p.name: p, other.name: other})
     line = glmshare.share_line(p, now - 86400, now)
-    assert f"this project 100.0% of 1.0h" in line and "all projects 25.0%" in line, line
+    assert "this project 100.0% of 1.0h" in line and "all projects 25.0%" in line, line
     assert f"without {other.name} 100.0%" in line, line
