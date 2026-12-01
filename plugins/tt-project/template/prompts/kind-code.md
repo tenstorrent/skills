@@ -36,11 +36,9 @@
   that reads skill `tt-ponytail-review` at `{ponytail_skill}` and applies it,
   searching the repository (`git grep`) for an existing function that already decides each rule or helper
   the diff adds. Fix every `block` finding, commit, and say in `self_check` what it found.
-- Split: over the non-test line cap (`review.stack_lines`): hand off the first self-contained part, the rest as a
-  `continue:` follow-up, or give a `why this size:` line.
-- Size: if your diff adds more lines than `review.ponytail_land_lines` (`git diff --numstat <base>..HEAD`),
-  make it smaller or put the reason on its own line of the hand-off `summary`, starting
-  `why this size:`.
+- Size: over the non-test line cap (`review.stack_lines`), hand off the first self-contained part and the
+  rest as a `continue:` follow-up; over `review.ponytail_land_lines` added lines (`git diff --numstat
+  <base>..HEAD`), make it smaller. Else give the reason on its own line of the hand-off `summary`, starting `why this size:`.
 - A change your spec keeps off the push branch (a `no_push:` line, or a plain ban on this change,
   not text about such bans): put `"no_push": "<why>"` in result.json, so its review is review only.
 - A change published in another repo (no diff here): hand off `"published": {"repo":
@@ -64,7 +62,6 @@
   words, add `--land`.
 - Run `ttp push --detach`: it pushes in the background, prints `marker:` and `retry_when:`. Hand off
   `waiting` with that `retry_when`, `next_step` "report the push", `retry_after_s` 900 and no `wake_tier`.
-  NEVER put plain `ttp push` in the background yourself.
 - On resume, run that `retry_when`: it prints `ttp push: pushed <sha> to <branch>`, or `ttp push: not pushed` with the
   exit code and log tail. Report the sha or the failure. A push that "ended
   without writing an outcome" was killed: rerun `ttp push --detach` once.

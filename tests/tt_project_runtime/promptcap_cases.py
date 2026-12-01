@@ -197,10 +197,10 @@ def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_a
     full, prompt = sent(t)
     assert prompts.LANDING_SECTION in prompt and prompts.PR_SECTION not in prompt
     assert full.count("Exit codes (of `ttp push --detach`") == 1
-    p.db.update_task(t["id"], pr_url="https://github.com/acme/widgets/pull/7")
-    assert prompts.PR_SECTION in sent(p.db.task(t["id"]))[1]
-    run = p.runs / "sized"
+    run = p.runs / "sized"   # the common code run: it lands itself and carries no PR
     run.mkdir(parents=True)
     (run / "system.md").write_text(prompts.worker_system(p, t))
-    (run / "prompt.md").write_text(prompts.worker_task(p, p.db.task(t["id"]), str(p.root), "ttp/t1-x"))
+    (run / "prompt.md").write_text(prompt)
     assert promptdrift.counted_bytes(p, run) < prompts.PROMPT_MAX_BYTES
+    p.db.update_task(t["id"], pr_url="https://github.com/acme/widgets/pull/7")
+    assert prompts.PR_SECTION in sent(p.db.task(t["id"]))[1]
