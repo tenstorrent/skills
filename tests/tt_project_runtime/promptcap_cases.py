@@ -171,7 +171,6 @@ def test_a_worker_run_sees_each_rule_sentence_once_across_its_system_prompt_and_
         assert not twice, (kind, twice[:3])
 
 
-
 def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_and_stays_under_the_cap(env):
     """Own pushes off (only the push branch can be published): a code run that may not land itself is sent
     neither kind-code.md's landing section nor its pull request one, while the shared-branch push ban and
@@ -190,7 +189,8 @@ def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_a
     full, prompt = sent(t)
     assert prompts.LANDING_SECTION not in full and prompts.PR_SECTION not in full, prompt
     for rule in ("NEVER push to or force-push a shared branch", "NEVER mark a PR ready for review",
-                 "NEVER merge, unless", "ends with the hidden line `<!-- ttp -->`"):
+                 "NEVER merge, unless", "ends with the hidden line `<!-- ttp -->`",
+                 "never plain `ttp push` in the background"):
         assert " ".join(full.split()).count(rule) == 1, rule
     p.set_config("delivery.push_branch", "dev/widget")
     p.set_config("delivery.code_tasks_may_push", True)

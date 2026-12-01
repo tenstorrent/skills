@@ -9,7 +9,8 @@ step is open, on the thread that opened it:
   and resumes there next tick (Daemon._step_over).
 - at budget + slack a step still running is stopped where it is: SIGALRM raises StepBudgetSpent in it
   (main thread only), so a pure Python loop or a blocking wait ends too. Inside critical() (a db
-  transaction's commit or rollback, a git write, a child's spawn) the stop waits until the section ends.
+  transaction's commit or rollback, a git write, a child's spawn, the coordinator's digest build) the stop
+  waits until the section ends.
   A stop raised where Python swallows exceptions (a weakref or garbage-collector callback, a __del__)
   fires again right after it, so the step still ends.
   A caller that starts a detached child holds critical() from the spawn until it has recorded the child,
