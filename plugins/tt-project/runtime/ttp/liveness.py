@@ -53,7 +53,7 @@ def pid_state(pid: Any, ns: str | None = None) -> str:
     return ALIVE
 
 
-def alive(pid: Any) -> bool:
+def not_dead(pid: Any) -> bool:
     """Not known dead: a pid this process cannot judge (UNKNOWN) may live, so it stays live."""
     return pid_state(pid) != DEAD
 
