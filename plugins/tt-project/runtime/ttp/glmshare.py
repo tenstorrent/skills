@@ -533,17 +533,16 @@ def pct_str(g: float, h: float) -> str:
 SHARE_PREFIX = "- GLM share"   # the line's identity: rollout collapses the section on it
 
 
-SHARE_WINDOW_DEFAULT_D = 1.0   # the share line's trailing window, matching `ttp stats --glm-share --all --days 1`
-
-
 def share_line(p, now: float, cfg: dict | None = None) -> str:
     """One digest line: this project's GLM share of model-hours over a fixed trailing window
     (coordinator.share_window_d days, whatever the wake's own span), every local project's, and the
     same share without one project (coordinator.share_exclude; unset: the largest contributor),
     so a wake needs no `ttp stats --glm-share` call for it."""
-    c = ((cfg if cfg is not None else p.config()).get("coordinator") or {})
+    from .project import DEFAULT_CONFIG
+    c = ((cfg if cfg is not None else p.config()).get("coordinator") or DEFAULT_CONFIG["coordinator"])
     window = c.get("share_window_d")
-    window_d = float(window) if isinstance(window, (int, float)) and window > 0 else SHARE_WINDOW_DEFAULT_D
+    window_d = float(window) if isinstance(window, (int, float)) and window > 0 \
+        else float(DEFAULT_CONFIG["coordinator"]["share_window_d"])
     since = now - window_d * DAY_S
     mine = _hour_shares(p, since, now)["total"]
     shares = {p.name: mine}

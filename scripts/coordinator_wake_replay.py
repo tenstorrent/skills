@@ -7,6 +7,7 @@ calls are counted before and after.
 `detached_job_misses`: every wake-gate skip on a detached job, replayed against the job's log
 progress: a skip whose job had stopped writing before it (past checks_stall_s) was a miss. The
 skips split at the log-progress rule's landing: the misses after it are the after cell, measured.
+Only Bash commands are read, so a lookup a wake made through another tool is not credited.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ SHARE_WINDOW_D = 1.0           # the share line's window (coordinator.share_wind
 RULE_LANDED = calendar.timegm(time.strptime("2026-12-01T09:27:56", "%Y-%m-%dT%H:%M:%S"))
 BIG = 8            # a wake with this many calls or more is the class the digest answers
 DAY_S = 86400.0
-ROTATIONS = 9         # daemon log rotations kept
+RULE_LOG_COPIES = ("daemon.log.1", "daemon.log")   # the daemon keeps one rotated copy beside the live log
 DEFAULT_DAYS = 3.0    # the measurement window, in days
 STALL_S = 1800.0   # waitgate.settings()['checks_stall_s'] default: the window a detached job may go quiet
 WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
@@ -124,10 +125,11 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
     The skips split at the rule's landing: the misses after it are the after cell, both measured."""
     cutoff, miss_n, held = time.time() - days * DAY_S, [0, 0], {}
     pat = re.compile(r"^(\S+) task (\d+) wake gate: skip \(rule: its detached job")
-    logs = [daemon_log] if os.path.isfile(daemon_log) else []
-    logs += sorted(f"{daemon_log}.{i}" for i in range(1, ROTATIONS) if os.path.isfile(f"{daemon_log}.{i}"))
-    total, misses = 0, []
-    for log in logs:
+    total, rows = 0, []
+    for name in RULE_LOG_COPIES:   # the rotated copy first: older skips fold before the live log's
+        log = f"{os.path.dirname(daemon_log)}/{name}" if os.path.dirname(daemon_log) else name
+        if not os.path.isfile(log):
+            continue
         try:
             with open(log, errors="replace") as f:
                 for line in f:
@@ -138,15 +140,19 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     if ts < cutoff:
                         continue
                     total += 1
-                    era = ts >= RULE_LANDED   # 1: under the log-progress rule, 0: before it
-                    if job_status(runs_dir, m.group(2), ts) == "miss":
-                        miss_n[era] += 1
-                        misses.append((m.group(1), m.group(2)))
-                        held.pop(m.group(2), None)   # the newest skip decides: a miss is not a saved wake
-                    else:   # a skip that held saved one wake; one per task, the newest skip
-                        held[m.group(2)] = (era, WAKE_COST_USD)
+                    rows.append((ts, m.group(1), m.group(2), ts >= RULE_LANDED,
+                                 job_status(runs_dir, m.group(2), ts) == "miss"))
         except OSError:
             pass
+    rows.sort()   # a task's newest skip decides: a miss is not a saved wake
+    misses = []
+    for _ts, stamped, task, era, miss in rows:
+        if miss:
+            miss_n[era] += 1
+            misses.append((stamped, task))
+            held.pop(task, None)
+        else:   # a skip that held saved one wake; one per task
+            held[task] = (era, WAKE_COST_USD)
     saved = [0.0, 0.0]
     for era, usd in held.values():
         saved[era] += usd
