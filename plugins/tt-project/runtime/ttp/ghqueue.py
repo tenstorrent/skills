@@ -660,7 +660,7 @@ def _older_bridge(sent: list[str], data: bytes, got: dict) -> str:
 
 def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what: str, key: str = "") -> int:
     """The answer to an allowed call if it is in (its output on ours), else the call queued once (HELD_RC)."""
-    key = key or _key(repo, sent, data, os.environ.get(NEW_ENV, ""))
+    own, key = not key, key or _key(repo, sent, data, os.environ.get(NEW_ENV, ""))
     d = outbox(home)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     prune(d)
@@ -672,9 +672,10 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         if not got.get("write") or said != str(got.get("stderr") or ""):
             done.unlink(missing_ok=True)   # a read is answered once; so is an old bridge's refusal, made before gh ran: the retry after the update asks again
         else:
+            again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
+                     f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
             print(f"gh-queue: replayed the stored answer of an identical write from {_ago(got.get('at'))} ago; "
-                  f"nothing was sent. To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new "
-                  f"<word>`) and keep that word on its retries.", file=sys.stderr)
+                  f"nothing was sent.{again}", file=sys.stderr)
         mark(True, via=WORKSTATION)
         return int(got.get("rc", 1)) if str(got.get("rc", 1)).lstrip("-").isdigit() else 1
     if not (d / f"{key}.q").exists() and not (d / f"{key}.taken").exists():
