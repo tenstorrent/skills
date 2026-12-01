@@ -49533,6 +49533,15 @@ def test_heal_classify_known_exit_75_and_unknown_agree_with_the_daemon():
     assert heal.known_run(75, "no marker") is None
 
 
+def _pytest_child_env(**extra) -> dict[str, str]:
+    """The environment of a pytest this suite starts: without the outer run's PYTEST_ and TTP_PYTEST_
+    variables, but with the temp root conftest's _temp_home gave the test, so the child numbers and
+    cleans up its temp folders there and never beside the live session's own."""
+    env = {k: v for k, v in os.environ.items()
+           if k == "PYTEST_DEBUG_TEMPROOT" or not k.startswith(("PYTEST_", "TTP_PYTEST_"))}
+    return {**env, **extra}
+
+
 # Area case files. Groups of this file's tests live in tests/tt_project_runtime/<area>_cases.py, so
 # changes to different areas touch different files. pytest never collects those files itself (no
 # test_ prefix): each runs here, in this module's namespace, as if its text stood at this point, so
