@@ -14,8 +14,7 @@ everything else runs, with Opus's plan and the post-run audit as the backstop (d
   destination; never inferred from interpreter code), any write an ssh call makes on
   another host (REMOTE_WHY: a device plan's own step may), a write into a project's tt-project state or harness
   folder unless it is the run's own worktree or run folder, and the guard's own files, its identity variables
-  and the project's database and machine records (TAMPER, STATE_DB); a git write (branch, tag, worktree,
-  stash, reset, commit...) aimed at another repository (_git_scope_refusal); protected and served paths are
+  and the project's database and machine records (TAMPER, STATE_DB); protected and served paths are
   pathguard's (guards.protected_paths), on every run;
 - srun, sbatch or salloc on held nodes and recorded undos of user-ordered changes: ruleguard's (slurm_nodes,
   user_undo), on every run;
@@ -374,7 +373,6 @@ _DEVICE_PUBLISH = ("a device run publishes nothing itself: hand off done and nam
                    "the tag to move; the task's delivery lands it with `ttp push` after its checks")
 _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your hand-off "
              "what else should change")
-GIT_REPO_WHY = "a run on the GLM arm changes branches, worktrees and refs only in its own worktree"
 RULES = (
     ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|" + re.escape(LOOP_WHY), "build a program name, a variable's name or a `sleep` time "
      "from a variable, `$(...)` or `eval`", "write the program and its operands literally"),
@@ -392,8 +390,6 @@ RULES = (
      "delete or overwrite a file outside your worktree, the home folder and /tmp, or in a hidden home entry or ~/bin",
      _OWN_TREE),
     ("delete", HARMFUL, None, None, _OWN_TREE),
-    ("git_repo", REDIRECTED, re.escape(GIT_REPO_WHY), "change branches, worktrees or refs of a repository outside your "
-     "worktree", "work in your own worktree, and hand back saying which other repository the task needs"),
     ("note_out", REDIRECTED, r"`ttp note --(?:to|reply)` is not allowed", None,   # the prompt's outward line covers it
      "put the note's text, word for word, and the project or person it is for in your hand-off summary; the "
      "coordinator sends it, and your run goes on"),
@@ -670,73 +666,6 @@ def _git_word(args: list[str]) -> str:
         else:
             return a
     return ""
-
-
-GIT_WRITES = frozenset({"reset", "update-ref", "commit", "merge", "rebase", "cherry-pick", "clean"})
-GIT_LISTS = frozenset({"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--format"})
-
-
-def _git_writes(sub: str, rest: list[str]) -> bool:
-    """Whether `git <sub> <rest>` creates, moves or deletes a branch, tag, worktree or ref, or changes a repository's
-    history or checkout: not its status, log, diff, show, fetch, a branch or tag list or a worktree or stash list."""
-    if sub in ("branch", "tag"):
-        return not GIT_LISTS & set(rest) and any(not w.startswith("-") for w in rest)
-    if sub in ("checkout", "switch"):
-        return any(w in ("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create") for w in rest)
-    if sub in ("worktree", "stash"):
-        return rest[:1] not in (["list"], ["show"])
-    return sub in GIT_WRITES
-
-
-def _worktree_origin(tree: str) -> str:
-    """The repository `tree` is a worktree of: its `.git` file's `gitdir: <common>/worktrees/<name>`, as the checkout
-    that holds the common `.git` (a bare repository's common dir itself), else ''."""
-    try:
-        line = (Path(tree) / ".git").read_text().strip()
-    except OSError:
-        return ""
-    git = Path(line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else None
-    common = os.path.realpath(git.parent.parent) if git and git.parent.name == "worktrees" else ""
-    return os.path.dirname(common) if os.path.basename(common) == ".git" else common
-
-
-def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
-    """Why a `git` write in `commands` (a `-C`, `--git-dir`, `--work-tree`, `GIT_DIR` or an earlier `cd` aims it) targets a
-    repository outside the run's own worktree, its common git dir and its project's folder, else None."""
-    from . import hook, sidefx
-    home = str(e.get("HOME") or os.path.expanduser("~"))
-    own = _own_roots(cwd, run_dir, e)
-    start = (glm_run(e) or {}).get("cwd") or cwd
-    tt = _tt_dir(run_dir)
-    own += [c for c in (_worktree_origin(start), str(tt.parent) if tt else "", _scratch(run_dir, e)) if c]
-    cur = cwd
-    for seg in hook._segments(commands, strip=False):
-        words = hook._strip_prefix(seg)
-        envs = dict(w.split("=", 1) for w in seg[:len(seg) - len(words)] if re.match(r"[A-Za-z_]\w*=", w))
-        if words[:1] == ["cd"]:
-            cur = sidefx._expand((words[1:2] or ["~"])[0], home, cur, run_dir)
-        if not words or os.path.basename(words[0]) != "git":
-            continue
-        args, base = words[1:], cur
-        where = {"dir": envs.get("GIT_DIR", ""), "tree": envs.get("GIT_WORK_TREE", "")}
-        i = 0
-        while i < len(args) and args[i].startswith("-"):   # the options before the subcommand
-            a, val = args[i], args[i + 1] if i + 1 < len(args) else ""
-            if a == "-C":
-                base, i = sidefx._expand(val, home, base, run_dir), i + 1
-            elif a.split("=")[0] in ("--git-dir", "--work-tree"):
-                where[a.split("=")[0][2:].split("-")[0]] = a.split("=", 1)[1] if "=" in a else val
-                i += 0 if "=" in a else 1
-            elif a in ("-c", "--namespace", "--exec-path") and "=" not in a:
-                i += 1
-            i += 1
-        if i < len(args) and _git_writes(args[i], args[i + 1:]):
-            targets = [os.path.realpath(sidefx._expand(w, home, base, run_dir)) for w in where.values() if w]
-            for target in targets or [os.path.realpath(base)]:
-                if not any(target == r or target.startswith(r.rstrip("/") + "/") for r in own):
-                    return (f"{GIT_REPO_WHY}, and `git {args[i]}` here aims at {target}: work in your own worktree, "
-                            "and hand back saying which other repository the task needs")
-    return None
 
 
 def _dry_push(seg: list[str]) -> bool:
@@ -1444,8 +1373,6 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
             return why
     # `scp f box:/x 2>/dev/null`: a redirect's fd number is no argument of the call (else it hides the copy's target)
     bare = _FD.sub("", commands)
-    if writes and not remote and (why := _git_scope_refusal(bare, cwd, run_dir, e)):
-        return why
     segs = hook._all_segments(bare) + hook._segments(bare, strip=False)
     project = _own_name(e)
     # `ttp checks 2>&1`: the 2 is no word of the call; a backtick substitution runs a command of its own, like `$(...)`
