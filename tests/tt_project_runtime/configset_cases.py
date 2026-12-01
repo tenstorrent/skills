@@ -852,7 +852,7 @@ def test_only_the_coordinator_or_user_pins_read_only_api_scripts(env, monkeypatc
         cli.main(["config", "demo", "guards.readonly_api_scripts", '["not-a-digest"]'])
     monkeypatch.setattr(configwho, "from_env", lambda: {"by": "worker", "task": 7})
     for key, val in (("guards.readonly_api_scripts", json.dumps(["cd" * 32])), ("guards.readonly_api_scripts", ""),
-                     ("guards", "")):
+                     ("guards", ""), ("guards", '{"local": []}')):
         with pytest.raises(SystemExit):
             cli.main(["config", "demo", key, val])
         assert "never by a worker" in capsys.readouterr().err

@@ -14045,14 +14045,15 @@ WORKER_REFUSED = {"runner.host_commands": "the commands `ttp host-run` may run o
                   "guards.readonly_api_scripts": "the scripts the draft check skips by their sha256"}
 
 
-def _worker_refused(key: str, val=None, removing: bool = False) -> str | None:
+def _worker_refused(key: str, val=None, removing: bool = False, raw=None) -> str | None:
     """Why a worker run may not set (or remove) `key`, else None: it is a WORKER_REFUSED key, under one, or a
-    section holding one that the change removes or sets."""
+    section holding one that the change removes, sets or (replacing the section in project.json `raw`) drops."""
     from . import configwho
     for k, what in WORKER_REFUSED.items():
         rest = k[len(key) + 1:] if k.startswith(key + ".") else None
         if (key == k or key.startswith(k + ".")
-                or rest and (removing or configwho.at(val, rest) is not configwho._ABSENT)) \
+                or rest and (removing or configwho.at(val, rest) is not configwho._ABSENT
+                             or configwho.at(raw, k) is not configwho._ABSENT)) \
                 and configwho.from_env()["by"] == "worker":
             return (f"{k} ({what}) is set only by the user or the coordinator, never by a worker: name the exact "
                     f"value in your hand-off")
@@ -14094,7 +14095,7 @@ def config_value(p, key: str, val):
             val = checks_of(val) if key == "delivery.push_checks" else checks_by_repo_of(val)
         except ValueError as e:
             raise ValueError(str(e) if key == "delivery.push_checks" else f"{key}: {e}") from None
-    if why := _worker_refused(key, val):
+    if why := _worker_refused(key, val, raw=p.raw_config()):
         raise ValueError(why)
     if key == "guards.readonly_api_scripts":
         from .hook import script_pins

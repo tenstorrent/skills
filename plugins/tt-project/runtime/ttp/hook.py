@@ -1673,11 +1673,13 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
         path_changed, trusted = path_change(scan), _project_trusted(cmd)
         # read-only GitHub API scripts the coordinator or user vouched for, by the sha256 of their content;
         # a malformed list skips nothing
+        scripts, pins = _scripts(segments, str(payload.get("cwd") or os.getcwd())), set()
         try:
-            pins = set(script_pins((aitag.project_config().get("guards") or {}).get("readonly_api_scripts") or []))
+            if scripts:
+                pins = set(script_pins((aitag.project_config().get("guards") or {}).get("readonly_api_scripts") or []))
         except (ValueError, AttributeError):
-            pins = set()
-        for f in _scripts(segments, str(payload.get("cwd") or os.getcwd())):
+            pass
+        for f in scripts:
             try:
                 data = f.read_bytes()
             except OSError:
