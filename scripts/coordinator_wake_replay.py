@@ -124,7 +124,7 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
     """Every wake-gate skip on a detached job, judged by the log-progress rule at its own time.
     The skips split at the rule's landing: the misses after it are the after cell, both measured."""
     cutoff, miss_n, held = time.time() - days * DAY_S, [0, 0], {}
-    pat = re.compile(r"^(\S+) task (\d+) wake gate: skip \(rule: its detached job")
+    pat = re.compile(r"^(?P<stamped>\S+) task (?P<task>\d+) wake gate: skip \(rule: its detached job")
     total, rows = 0, []
     for name in RULE_LOG_COPIES:   # the rotated copy first: older skips fold before the live log's
         log = f"{os.path.dirname(daemon_log)}/{name}" if os.path.dirname(daemon_log) else name
@@ -140,8 +140,9 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
                     if ts < cutoff:
                         continue
                     total += 1
-                    rows.append((ts, m.group(1), m.group(2), ts >= RULE_LANDED,
-                                 job_status(runs_dir, m.group(2), ts) == "miss"))
+                    task = m.group("task")
+                    rows.append((ts, m.group("stamped"), task, ts >= RULE_LANDED,
+                                 job_status(runs_dir, task, ts) == "miss"))
         except OSError:
             pass
     rows.sort()   # a task's newest skip decides: a miss is not a saved wake
