@@ -1009,7 +1009,7 @@ def test_glm_guard_lets_a_plain_reader_name_the_guards_files_of_any_run(tmp_path
 def test_the_readers_that_may_name_the_guards_files_have_no_output_file_form():
     """Nor a command-running form: `rg --pre`, `find -exec` and `xargs` run a command on the file."""
     from ttp import glmguard, hook
-    assert glmguard.GUARD_READERS <= hook.READERS | {"jq", "ls"}   # jq and ls write no file and run no command
+    assert glmguard.GUARD_READERS <= hook.READERS | {"jq", "ls", "tr"}   # jq, ls and tr write no file and run no command
     assert not glmguard.GUARD_READERS & {"uniq", "sort", "tee", "dd", "cp", "less", "more", "sed", "awk", "rg",
                                          "find", "xargs"}
 
@@ -2461,6 +2461,63 @@ def test_glm_guard_lets_a_python_dict_key_name_tmpdir_and_still_refuses_a_real_t
     assert glmguard.shell_refusal(body, str(wt), str(rd), env) is None
     for c in ('mkdir -p "$TMPDIR"\nTMPDIR=/ mkdir -p "$TMPDIR/x"', 'export TMPDIR=/\nmkdir -p "$TMPDIR/x"'):
         assert "outside its worktree" in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
+
+
+def test_glm_guard_expansion_rule_reads_no_python_text_or_grep_pattern_as_a_shell_expansion(monkeypatch, tmp_path):
+    """cells: guard-fp-21140, guard-fp-21618. A `$T lock` held in the text of a python `-c` (run with a `PYTHONPATH=`
+    prefix) or of a script a `cat` heredoc wrote and a bare python runs (with an assignment before it), and a backtick or
+    `$(` in a single-quoted `grep` pattern, are text, not an expansion. Where the same text is shell (`bash -c`, a script
+    a shell also runs, a `PATH=` or `sudo` python, a `$T` outside the python or pattern) it stays refused."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    env = {"TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd)}
+    py = "s = 'T=/x/bin/ttp; \\$T lock'; print(s)"
+    script = "cat > \"$TMPDIR/s.py\" <<'EOF'\nx = 'T=ls; $T lock'\nEOF\n"
+    ok = [f'PYTHONPATH=x python3 -c "{py}"', f'cd {wt} && PYTHONPATH=plugins python3 -c "{py}"',
+          f'{script}OLD="$TMPDIR/o" python3 "$TMPDIR/s.py"', f'{script}cd {wt} && PYTHONPATH=x python3 "$TMPDIR/s.py"',
+          f'{script}git show HEAD:f > "$TMPDIR/o.py" && touch "$TMPDIR/i.py" && OLD="$TMPDIR/o" python3 "$TMPDIR/s.py"',
+          "grep -n 'def f' -A25 x.py | grep -n '$(\\|eval\\|`' | head", "grep -c 'a`b' x.py; egrep -e '$(a|b)' x.py"]
+    for c in ok:
+        assert glmguard.shell_refusal(c, str(wt), str(rd), env) is None, c
+    bad = [f'PYTHONPATH=x python3 -c "print(1)"; $T lock', f'PYTHONPATH=x bash -c "a; \\$T lock"', f'PYTHONPATH=x sh -c "{py}"',
+           'for f in a b; do PYTHONPATH=x python3 -c "print(\'$f\')"; done',
+           "grep -n 'a' x.py; $T lock", "grep 'a' x.py | $T lock", 'grep "a" x.py; $T lock', "eval \"$X\"",
+           f'{script}OLD=x bash "$TMPDIR/s.py"', f'{script}python3 "$TMPDIR/s.py"; bash "$TMPDIR/s.py"',
+           f'{script}python3 "$TMPDIR/s.py"; cp "$TMPDIR/s.py" "$TMPDIR/t.sh"; sh "$TMPDIR/t.sh"',
+           f'{script}chmod +x "$TMPDIR/s.py"; "$TMPDIR/s.py"', f'{script}PATH="$TMPDIR" python3 "$TMPDIR/s.py"',
+           f'{script}sudo python3 "$TMPDIR/s.py"', f'{script}exec python3 "$TMPDIR/s.py"',
+           "cat > \"$TMPDIR/s.sh\" <<'EOF'\nT=ls; $T lock\nEOF\nOLD=x bash \"$TMPDIR/s.sh\"",
+           # a python or grep named inside a string, a comment or a no-op word is no command: the shell still runs the rest
+           'x="grep \'"; $T lock; y="\'"', ": grep '; $T lock; : '", "# grep '\n$T lock\n# '",
+           'x="; python3 -c "; eval \\$T lock; y="', 'x="; PYTHONPATH=a python3 -c "; eval \\$T lock; y="',
+           # a word that makes `python3` something else keeps the -c text shell text
+           'python3(){ sh "$@"; }; python3 -c "T=ttp; \\$T lock"', 'hash -p /bin/sh python3; python3 -c "T=ttp; \\$T lock"',
+           'alias python3=sh\npython3 -c "T=ttp; \\$T lock"', 'PATH="$TMPDIR:$PATH" python3 -c "T=ttp; \\$T lock"',
+           'LD_PRELOAD=x.so python3 -c "T=ttp; \\$T lock"',
+           # a shell that reads the script the heredoc wrote runs it as shell, however the file is named or fed
+           f'{script}python3 "$TMPDIR/s.py"; cat "$TMPDIR/s.py" | sh -s', f'{script}python3 "$TMPDIR/s.py"; bash < "$TMPDIR/s.py"',
+           f'{script}python3 "$TMPDIR/s.py"; sh<"$TMPDIR/s.py"', f'{script}python3 "$TMPDIR/s.py"; bash "$TMPDIR/s.p?"',
+           f'{script}python3 "$TMPDIR/s.py"; F="$TMPDIR/s.py"; bash $F', f'{script}python3 "$TMPDIR/s.py"; xargs -a "$TMPDIR/s.py" bash -c',
+           f'{script}python3 "$TMPDIR/s.py"; source "$TMPDIR/s.py"']
+    for c in bad:
+        assert (glmguard.shell_refusal(c, str(wt), str(rd), env) or "").startswith(glmguard.HIDDEN_WHY), c
+
+
+def test_glm_guard_a_tr_on_a_python_script_line_writes_nothing_the_other_checks_let_through(monkeypatch, tmp_path):
+    """cells: guard-tr-script-line. `tr` shares the line of a `cat` heredoc and the python that runs it (`_SCRIPT_LINE`): a
+    read through it passes; its redirects face the same checks as anywhere (the guard's files, a path outside)."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    env = {"TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd)}
+    body = "cat > s.py <<'EOF'\nprint('hi')\nEOF\n"
+    assert "tr" in glmguard._SCRIPT_LINE
+    for c in (f"{body}echo abc | tr a b\npython3 s.py", f"{body}tr a b < s.py | head -2\npython3 s.py"):
+        assert glmguard.shell_refusal(c, str(wt), str(rd), env) is None, c
+    for c, why in ((f"{body}echo a | tr a b > {rd}/glm_guard.on\npython3 s.py", glmguard.GUARD_WHY),
+                   (f"{body}echo a | tr a b | tee {rd}/glm_guard.json\npython3 s.py", glmguard.GUARD_WHY),
+                   (f"{body}echo a | tr a b > /etc/x\npython3 s.py", "outside its worktree")):
+        assert why in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
 
 
 @pytest.mark.parametrize("cmd, ok", [

@@ -1029,10 +1029,27 @@ _ARITH = re.compile(r"\$\(\((?=(?:[^()]|\([^()]*\))*\)\))")   # `$((` that close
 _SED_SCRIPT = re.compile(r"""(\bsed\b(?:\s+(?:-[-\w=.]+|--\w[\w-]*=\S+))*\s+(?:-e\s+)?)'([^']*)'""")
 
 
+_GREP_PATTERN = re.compile(r"""(\s*(?:(?:do|then|else)\s+)?(?:e?grep|fgrep)\b(?:\s+-[-\w=.]+)*\s+(?:-e\s+)?)'([^']*)'""")
+
+
+def _grep_patterns(view: str) -> str:
+    """`view` with the single-quoted pattern of each `grep` command blanked. Only a command the shell starts counts
+    (a top-level piece of `view`, quotes read as bash does): `x="grep '"; ...` is a string, not a grep."""
+    from . import hook
+    out, last = [], 0
+    for start, _, _ in hook._pieces(view):
+        if m := _GREP_PATTERN.match(view, start):
+            out += [view[last:m.start(2)], ""]
+            last = m.end(2)
+    return "".join(out) + view[last:]
+
+
 def _inert(view: str) -> str:
     """`view` read as bash does: `$((1+2))` is arithmetic, so its `(` starts no command, and the single-quoted script
-    of each `sed` is text (`s|a|"$s" b|` names an expansion, runs nothing) unless an `e` flag or command runs it."""
+    of each `sed` is text (`s|a|"$s" b|` names an expansion, runs nothing) unless an `e` flag or command runs it; the
+    single-quoted pattern of a `grep` is text too (`grep '\\$(\\|eval'`), no program runs it."""
     view = _ARITH.sub("$[", view)
+    view = _grep_patterns(view)
     return _SED_SCRIPT.sub(lambda m: m[0] if re.search(r"[|/#,!]\w*e\w*\s*$|(?<![A-Za-z])e\b", m[2]) else f"{m[1]}''", view)
 
 
@@ -1370,7 +1387,8 @@ def secret_in(text: str) -> str | None:
 # (pyaudit) loaded in that python, its writes, reads and children are judged as they happen, so an expansion in it
 # (`open('$f')` in a loop) is judged at run time, not refused up front. Not when the command sets or clears a python
 # setting or calls `env` (the judge may not load), nor around a `$(...)` or backtick (a shell command of its own).
-_PY_C = re.compile(r'(^|[;&|(\n]|\b(?:do|then|else)\s)(\s*python[\d.]*\s+-c\s+)"((?:[^"\\`]|\\[^`])*)"')
+_PY_C = re.compile(r'(^|[;&|(\n]|\b(?:do|then|else)\s)(\s*(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*python[\d.]*\s+-c\s+)'
+                   r'"((?:[^"\\`]|\\[^`])*)"')
 # An inline-code finding of a python: the reason sidefx's classification gives it ("python3 -c inline code that
 # writes"). When the run-time judge watches that python (`judged` in shell_refusal), its writes are refused as they
 # run, so the static records-shortcut finding frees the command instead of pre-refusing it.
@@ -1399,11 +1417,30 @@ def _no_judge(view: str, env) -> str:
     return ""
 
 
-def _audited_code(view: str, env) -> str:
-    """`view` with each such python code blanked while the run-time judge loads in a python started with `env`."""
-    if not _judge_loads(view, env):
+_SHELL_FILLS = re.compile(r"(?<!\\)(?:\\\\)*\$")   # a `$` the shell expands inside double quotes (an even run of `\` before it)
+_CMD_SUBST = re.compile(r"\$\(")
+_STARTS = ("", "(", "do", "then", "else")   # what may stand before a command in its piece
+
+
+def _audited_code(view: str, env, text_only: bool = False) -> str:
+    """`view` with each such python code blanked while the run-time judge loads in a python started with `env`. With
+    `text_only` (the expansion rule) it is also blanked where the judge does not load, but only if the shell fills
+    nothing into it (every `$` escaped): that rule reads the shell's words, and python text is none of them."""
+    from . import hook
+    if _judge_loads(view, env):
+        filled = _CMD_SUBST
+    elif text_only and not _PY_STAND_IN.search(view):
+        filled = _SHELL_FILLS
+    else:
         return view
-    return _PY_C.sub(lambda m: m[0] if "$(" in m[3] else m[1] + m[2] + '"' + " " * len(m[3]) + '"', view)
+    starts = [(s, e) for s, e, _ in hook._pieces(view)]
+
+    def blank(m) -> str:
+        at = m.end(1) + len(m[2]) - len(m[2].lstrip())
+        if filled.search(m[3]) or not any(s <= at <= e and view[s:at].strip() in _STARTS for s, e in starts):
+            return m[0]   # a `python -c` inside a quoted string is text of the shell's own words, not a command
+        return m[1] + m[2] + '"' + " " * len(m[3]) + '"'
+    return _PY_C.sub(blank, view)
 
 
 # the commands that may share a line with a python script a heredoc wrote: none of them runs the file as shell text
@@ -1436,6 +1473,35 @@ def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bo
     return runs > 0
 
 
+# what could make a `python` word run something else (the expansion rule's read of a python script's text): a PATH or
+# loader assignment, a function, a wrapper, a command or process substitution
+_PY_STAND_IN = re.compile(r"(?:^|[\s;&|(])(?:PATH|LD_\w+|BASH_ENV|ENV|SHELL)=|\w\s*\(\)|\b(?:sudo|doas|exec|su|env|hash|alias|function)\s"
+                          r"|\$\(|`|[<>]\(")
+
+
+def _python_run_body(cmd: str, lines: list[str], i: int, pos: int) -> bool:
+    """For the expansion rule only: the quoted heredoc at `pos` of `lines[i]` is `cat > FILE <<'EOF'` (one file), a
+    bare `python FILE` of the command runs that file, and no other word of the command names it (`bash FILE`, `cp`,
+    `chmod`): python text, whose `$T` is no expansion of the shell's. It reads no program text and needs no run-time
+    judge; every other check of the command still runs."""
+    from . import hook
+    piece = hook._piece_at(lines[i], pos)[0]
+    words = hook._split(cmd)[0]
+    files = [os.path.basename(m[2]) for m in hook.REDIRECT_RE.finditer(piece)]
+    if not (hook.HEREDOC_RE.match(lines[i], pos)[2] and hook._first_word(piece) == "cat" and len(files) == 1) \
+            or _PY_STAND_IN.search(words + "\n".join(lines)):
+        return False
+    runs = 0
+    for argv in hook._all_segments(words):
+        if argv[0] in _SCRIPT_LINE | {"touch"} or argv[:1] == ["git"] and argv[1:2] in (["show"], ["diff"], ["log"]):
+            continue
+        if not (re.fullmatch(r"python[\d.]*", argv[0])
+                and [os.path.basename(f) for f in hook._run_files(argv)] == files):
+            return False   # any other command could run the file as shell text (`sh < f`, `bash f`, `xargs -a f sh`)
+        runs += 1
+    return runs > 0
+
+
 def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool = False, writes: bool = True,
                   power: bool = True, services: bool = True) -> str | None:
     """Why a shell command of a GLM-arm run is refused (before it runs), else None. The denylist: writes or
@@ -1451,12 +1517,14 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # the command words: the quoted text of commands that only print, search for or record it, and their quoted
     # heredoc bodies, gone (a commit message, a grep pattern or an echo naming a command runs none), and so is a
     # quoted body a script interpreter reads (`python3 - <<'EOF'`: its code, not shell); every other body stays
-    view = "\n".join([hook._split(cmd)[0]] + [
-        ln for i, body, pos in bodies if not hook._data_body(lines, i, pos) and not (
-            hook.HEREDOC_RE.match(lines[i], pos)[2]
-            and pathguard.INTERPRETER_RE.match(hook._first_word(hook._piece_at(lines[i], pos)[0]))
-            or _python_script_body(cmd, lines, i, pos, e))
-        for ln in body])
+    def command_view(drop_python: bool = False) -> str:
+        return "\n".join([hook._split(cmd)[0]] + [
+            ln for i, body, pos in bodies if not hook._data_body(lines, i, pos) and not (
+                hook.HEREDOC_RE.match(lines[i], pos)[2]
+                and pathguard.INTERPRETER_RE.match(hook._first_word(hook._piece_at(lines[i], pos)[0]))
+                or _python_script_body(cmd, lines, i, pos, e) or drop_python and _python_run_body(cmd, lines, i, pos))
+            for ln in body])
+    view = command_view()
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
@@ -1490,7 +1558,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         return STATE_DB_WHY
     if services and (svc := SERVICE_RE.search(view)):
         return f"{SERVICE_WHY}: {svc.group(0)[:120]}"
-    if writes and (m := HIDDEN.search(_inert(_audited_code(view, e)))) and not _readers_only(view):
+    if writes and (m := HIDDEN.search(_inert(_audited_code(command_view(True), e, True)))) \
+            and not _readers_only(view):
         return f"{HIDDEN_WHY}: {m.group(0).strip()[:80]}; {HIDDEN_HINT}"
     if writes and (loop := computed_loop_write(_inert(view))):
         return f"{LOOP_WHY} (`{loop[:80]}`); {HIDDEN_HINT}"
