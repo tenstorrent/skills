@@ -279,7 +279,7 @@ def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int) -> tuple[s
     except slop.Deadline:
         return None, "the hand-off's slop scan did not finish in its time budget; the hand-off stands with its findings unchecked"
     except Exception as e:
-        return None, f"the hand-off's slop scan did not run ({type(e).__name__}: {str(e)[:120]}); the hand-off stands"
+        return None, f"the hand-off's slop scan did not run ({type(e).__name__}: {event_tail(str(e))}); the hand-off stands"
     if not (d["subsystems"] or d["new_duplicates"] or d["new_noisy"]):
         return None, ""
     lines = "\n".join(slop.delta_lines(d, show=20))
