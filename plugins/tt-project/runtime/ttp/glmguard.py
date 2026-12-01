@@ -672,7 +672,7 @@ def _git_word(args: list[str]) -> str:
     return ""
 
 
-GIT_WRITES = frozenset({"reset", "update-ref", "commit", "merge", "rebase", "cherry-pick", "clean"})
+GIT_WRITES = frozenset({"reset", "update-ref", "commit", "merge", "rebase", "cherry-pick", "revert", "clean"})
 GIT_LISTS = frozenset({"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--format"})
 
 
@@ -709,23 +709,27 @@ def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
     start = (glm_run(e) or {}).get("cwd") or cwd
     tt = _tt_dir(run_dir)
     own += [c for c in (_worktree_origin(start), str(tt.parent) if tt else "", _scratch(run_dir, e)) if c]
-    cur = cwd
-    for seg in hook._segments(commands, strip=False):
+    cur, exported = cwd, {}
+    for seg in hook._all_segments(commands, strip=False):
         words = hook._strip_prefix(seg)
         envs = dict(w.split("=", 1) for w in seg[:len(seg) - len(words)] if re.match(r"[A-Za-z_]\w*=", w))
         if words[:1] == ["cd"]:
             cur = sidefx._expand((words[1:2] or ["~"])[0], home, cur, run_dir)
+        elif not words:                     # a bare assignment keeps its value for later commands
+            exported |= envs
+        elif words[0] in ("export", "declare", "local"):   # `export GIT_DIR=...; git branch x`
+            exported |= dict(w.split("=", 1) for w in words[1:] if re.match(r"[A-Za-z_]\w*=", w))
         if not words or os.path.basename(words[0]) != "git":
             continue
         args, base = words[1:], cur
-        where = {"dir": envs.get("GIT_DIR", ""), "tree": envs.get("GIT_WORK_TREE", "")}
+        where = {"dir": {**exported, **envs}.get("GIT_DIR", ""), "tree": {**exported, **envs}.get("GIT_WORK_TREE", "")}
         i = 0
         while i < len(args) and args[i].startswith("-"):   # the options before the subcommand
             a, val = args[i], args[i + 1] if i + 1 < len(args) else ""
             if a == "-C":
                 base, i = sidefx._expand(val, home, base, run_dir), i + 1
             elif a.split("=")[0] in ("--git-dir", "--work-tree"):
-                where[a.split("=")[0][2:].split("-")[0]] = a.split("=", 1)[1] if "=" in a else val
+                where["dir" if a.startswith("--git-dir") else "tree"] = a.split("=", 1)[1] if "=" in a else val
                 i += 0 if "=" in a else 1
             elif a in ("-c", "--namespace", "--exec-path") and "=" not in a:
                 i += 1

@@ -995,16 +995,16 @@ def _gh_write(argv: list[str]) -> bool:
     return (method or ("POST" if fields else "GET")).upper() not in ("GET", "HEAD")
 
 
-def _all_segments(commands: str, depth: int = 0) -> list[list[str]]:
+def _all_segments(commands: str, depth: int = 0, strip: bool = True) -> list[list[str]]:
     """The simple commands in `commands`, and those in the strings it hands to `sh -c` or eval."""
     out = []
-    for argv in _segments(commands):
+    for argv in _segments(commands, strip=strip):
         out.append(argv)
         name = os.path.basename(argv[0])
         inner = next((argv[i + 1] for i, a in enumerate(argv[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)),
                      None) if name in SHELLS else " ".join(argv[1:]) if name == "eval" else None
         if inner and depth < 3:
-            out += _all_segments(inner, depth + 1)
+            out += _all_segments(inner, depth + 1, strip)
     return out
 
 
