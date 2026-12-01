@@ -2915,11 +2915,11 @@ class Daemon:
         """Of the paths a root run left newly dirty, those under another task's folder (<tt-project>/t<N>/)
         while task N still has a running run or a live detached job: that work wrote them, not the run
         that ended. Returns {N: paths}, and tells each N once per set of paths with a low observation."""
-        tp = os.path.relpath(self.p.base, self.p.root).replace(os.sep, "/")
+        tp = self.p.base.name   # the project root is its parent
         by: dict = {}
-        for path in paths if not tp.startswith("..") else []:
+        for path in paths:
             m = re.match(rf"{re.escape(tp)}/t(\d+)/", path)
-            if m and int(m.group(1)) != int(r["task"]) and self.p.db.task(int(m.group(1))):
+            if m and int(m.group(1)) != int(r["task"]):
                 by.setdefault(int(m.group(1)), []).append(path)
         from . import jobstop
         owned = {n: ps for n, ps in by.items()
