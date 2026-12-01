@@ -280,8 +280,10 @@ def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int) -> tuple[s
         return None, "the hand-off's slop scan did not finish in its time budget; the hand-off stands with its findings unchecked"
     except Exception as e:
         return None, f"the hand-off's slop scan did not run ({type(e).__name__}: {event_tail(str(e))}); the hand-off stands"
-    if not (d["subsystems"] or d["new_duplicates"] or d["new_noisy"]):
-        return None, ""
+    rows = d["subsystems"]
+    if not (d["new_duplicates"] or d["new_noisy"]
+            or any(v > 0 for r in rows.values() for k, v in r.items() if k != "fn_max")):
+        return None, ""   # a change that only removes what the scan counts is no finding
     lines = "\n".join(slop.delta_lines(d, show=20))
     if sendbacks:
         return None, "slop findings left for the reviewer: " + lines[:SLOP_NOTE_CHARS]
