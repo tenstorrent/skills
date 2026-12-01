@@ -1482,6 +1482,44 @@ def test_coordsession_whole_digest_keeps_the_lines_of_one_shot_section_builders(
         assert f"## Health coverage changed: wake {n[0]}" in prompt, sent
 
 
+def test_a_coordinator_pass_stopped_after_its_digest_build_reuses_that_digest_next_pass(env, monkeypatch):
+    """A pass stopped at its step budget after the digest was built (a slow prompt render, a slow start)
+    starts over next tick: it reuses the digest built for the same wake instead of building it again, so
+    a slow build cannot run every pass into the stop and a one-shot section's lines are not lost."""
+    import pytest
+    from ttp import coordinator as coord
+    from ttp import responsibilities
+    from ttp.daemon import Daemon
+    from ttp.stepclock import StepBudgetSpent
+    p = make(env)
+    _sessions(env, monkeypatch)
+    p.set_config("coordinator.debounce_s", 0)
+    p.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)",
+           (time.time(), "t", time.time()))
+    builds, stops = [], [1]
+    real_build, real_prompt = coord.digest_parts, coord.prompt_parts
+    monkeypatch.setattr(coord, "digest_parts", lambda *a, **k: builds.append(1) or real_build(*a, **k))
+    monkeypatch.setattr(coord, "prompt_parts", lambda *a, **k: (
+        (_ for _ in ()).throw(StepBudgetSpent("maybe_coordinate")) if stops and stops.pop() else
+        real_prompt(*a, **k)))
+    monkeypatch.setattr(responsibilities, "digest_lines", lambda db: (
+        [] if db.kv(responsibilities.TOLD_KV) else db.set_kv(responsibilities.TOLD_KV, ["m"]) or
+        ["## Health coverage changed: told once"]))
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    p.db.post("in", "the first ask", chat="c1")
+    with pytest.raises(StepBudgetSpent):
+        d.maybe_coordinate()
+    assert builds == [1] and not p.db.one("SELECT id FROM runs WHERE role='coordinator'")
+    rid = _cs_wake(p, d)
+    assert rid and builds == [1], "the stopped pass's digest is reused, not built again"
+    prompt = (p.runs / str(rid) / "prompt.md").read_text()
+    assert "the first ask" in prompt and "## Health coverage changed: told once" in prompt, prompt[-2000:]
+    p.db.post("in", "a second ask", chat="c1")
+    _finish_runs(p, d, 30)
+    assert _cs_wake(p, d) and builds == [1, 1], "a new wake builds its own digest"
+
+
 def test_coordsession_a_resumed_wake_carries_memory_recorded_before_a_prompt_re_render(env, monkeypatch):
     from ttp import coordinator as coord
     from ttp import coordsession

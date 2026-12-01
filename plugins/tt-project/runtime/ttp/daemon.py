@@ -420,6 +420,7 @@ REVIEW_DIFF_LEFT = 0.5
 STEP_HARD_SLACK_S = 5
 STOP_FRAMES = 6         # code frames a stop names, innermost first (_stopped_at)
 STOP_SQL_CHARS = 200    # SQL text a stop inside a DB query names
+DIGEST_REUSE_S = 120    # a coordinator digest built by a pass that was stopped is reused this long
 # Git a step runs is capped by time, not per call site (gitmemo.bounded): each read under
 # gitmemo.TICK_GIT_S, and all git inside a finish transaction within gitmemo.TX_GIT_S. The library reads
 # that had 120-300 s timeouts take the cap through gitmemo.run(), git's one choke point: worktree._git, inspect, _ignored,
@@ -1369,6 +1370,7 @@ class Daemon:
         self._step_holder, self._step_task = "", None   # the item it works on now (_step_over)
         self._step_worst: tuple[float, str, int | None] = (0.0, "", None)   # its slowest item so far
         self._step_cursor: dict[str, object] = {}   # step -> the last item done before its budget ran out
+        self._digest_memo: tuple | None = None   # the coordinator digest a stopped pass built (_maybe_coordinate)
         self._step_at: dict[str, object] = {}   # step -> the _resume_order item it is on now
         self._overseer_kicked = 0.0   # when check_overseer last started the overseer
         self._step_slow_said: dict[str, float] = {}   # step -> when its last tick_step_slow was raised
@@ -13187,9 +13189,18 @@ class Daemon:
             speed = slowcomplaint.on_messages(self.p, self.cfg, msgs, now, gates)   # a speed complaint: measured review
             # Every turn sees background sections the previous turn saw as one line each.
             baseline = db.kv(coord.DIGEST_SEEN_KEY) or {}
-            whole: list = []   # the same build, uncollapsed (built once)
-            parts, shown = coord.digest_parts(self.p, gates, [e["id"] for e in evs], [m["id"] for m in msgs],
-                                              baseline, flagged, whole)
+            # Built whole before a stop lands (its section builders write state as they run) and kept for
+            # the same wake, so a pass stopped later reuses it instead of building it again.
+            key = ([e["id"] for e in evs], [m["id"] for m in msgs], coordsession.fingerprint(baseline), flagged)
+            memo = self._digest_memo
+            if memo and memo[0] == key and time.monotonic() - memo[1] < DIGEST_REUSE_S:
+                parts, shown, whole = list(memo[2]), memo[3], list(memo[4])
+            else:
+                whole = []   # the same build, uncollapsed (built once)
+                with stepclock.critical():
+                    parts, shown = coord.digest_parts(self.p, gates, [e["id"] for e in evs], [m["id"] for m in msgs],
+                                                      baseline, flagged, whole)
+                self._digest_memo = (key, time.monotonic(), list(parts), shown, list(whole))
             # The sections rendered from the prompt snapshot end the cached context block.
             cached, parts = coord.split_cached(parts)
             must = mustact.block(db, [e["id"] for e in evs])
@@ -13218,6 +13229,7 @@ class Daemon:
             if routine and lane["mode"] == "on" and self._start_lane(prompt_parts=parts, whole=whole, evs=evs, budget=budget, c=c,
                                                                      lane=lane, fire=fire, why=routine_why, needs=needs):
                 db.set_kv("last_coordinator_turn", now)
+                self._digest_memo = None
                 looks.settle(db, [x["id"] for x in fire], "woken", None, now)
                 quietgate.started(db)
                 bursthold.started(db, evs, None, now)
@@ -13260,6 +13272,7 @@ class Daemon:
             self._coordinator_failed(f"could not start: {type(e).__name__}: {e}"[:250])
             return
         db.set_kv("last_coordinator_turn", now)
+        self._digest_memo = None
         try:   # the lane's read-back and any escalation are the coordinator's own session's now
             coordroute.opus_started(db, rid, now)
             shadow = None
