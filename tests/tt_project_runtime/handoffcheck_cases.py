@@ -1074,6 +1074,20 @@ def test_a_clean_diff_passes_at_once_and_the_off_switch_turns_the_gate_off(env):
     assert "de-slop scan" in got["failed"]["output"], got
 
 
+def test_a_change_that_only_removes_slop_is_no_finding(env):
+    """A de-slop change has nothing for the gate to refuse: only counts the change adds are findings, so
+    a branch that deletes the slop passes at once."""
+    from ttp import handoffcheck
+    p, git, commit = _scope_repo(env)
+    commit("src/gate.py", _SLOPPY)   # the base carries the slop
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/deslop")
+    commit("src/gate.py", "def calc(v):\n    return v\n")
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/deslop", fork)
+    assert handoffcheck.verdict(p, {}, task, {"status": "done"}, None) == {}
+
+
 def test_the_slop_gate_is_the_same_on_a_glm_run_and_never_blocks_on_a_broken_scan(env, monkeypatch):
     from ttp import handoffcheck, route, slop
     p, git, commit = _scope_repo(env)
