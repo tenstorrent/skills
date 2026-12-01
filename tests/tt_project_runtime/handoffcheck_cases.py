@@ -1141,6 +1141,23 @@ def test_a_glm_runs_findings_list_an_incident_comment_once(env):
     assert "de-slop scan" in out and out.count(_SLOPPY.rsplit("# ", 1)[1].strip()) == 1, out
 
 
+def test_a_rejudged_hand_off_reports_the_slop_note_the_gate_left(env):
+    """Rejudge re-runs the checks a hand-off met, so the slop gate's note (findings left for the
+    reviewer) belongs in its report, not dropped after the gate let the hand-off through."""
+    from ttp import handoffcheck, rejudge
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop7")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop7", fork)
+    p.db.update_task(task["id"], status="done", result=json.dumps(
+        {"status": "done", "summary": "it works", handoffcheck.KEY: 1}))
+    lines, code = rejudge.rejudge(p, p.config(), task["id"])
+    assert code == 0, lines
+    assert any(l.startswith("hand-off note: slop findings left for the reviewer") for l in lines), lines
+
+
 def test_the_slop_gate_holds_the_stop_hook_and_the_daemon_gate_alike(env, monkeypatch):
     """Every provider's hand-off path meets the gate: the session's Stop hook refuses the stop with the
     findings, and the daemon (the chat bridge and any run whose session ended) sends the hand-off back."""

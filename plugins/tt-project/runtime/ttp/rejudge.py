@@ -111,6 +111,8 @@ def rejudge(p, cfg: dict, task_id: int, dry_run: bool = False, why: str = "") ->
         checked = handoffcheck.run(p, cfg, t, hand, Path(tmp))
     for b in checked.get("broken") or []:
         lines.append(f"hand-off check '{b['name']}' is broken ({b['why']}); not counted, as the daemon does")
+    for note in checked.get("notes") or []:   # what the gate leaves for the reviewer, as the daemon logs it
+        lines.append("hand-off note: " + note)
     if bad := checked.get("failed"):
         lines.append(f"hand-off check '{bad['name']}' still fails, so the record is left as it is:\n"
                      f"{handoffcheck.event_tail(bad['output'])}")
