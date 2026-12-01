@@ -5343,9 +5343,9 @@ def _cmd_checks(a) -> None:
                 resume_vars, resumed_files = ({}, 0) if retry else _checks_resume(p, top, tree, c, run_env)
                 env |= resume_vars
                 if retry.get("n") == n:   # only what failed on the spill host runs again, here or on another one
-                    pick = gatejudge.select_env(retry["ids"], env, cwd)
+                    pick = gatejudge.select_env(retry["ids"], env, top)
                     if push.remote_host(c):
-                        c = _remote_select(c, pick, cwd)
+                        c = _remote_select(c, pick, top)
                     else:
                         env |= pick
                     line = (f"running only the {len(retry['ids'])} test(s) that failed on spill host "
