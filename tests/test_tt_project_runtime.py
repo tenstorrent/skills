@@ -38805,6 +38805,97 @@ def test_a_root_run_is_not_sent_back_for_paths_dirty_before_it_overlapping_root_
     assert len(alerts(f"root-checkout:{code}")) == 1
 
 
+def _root_owner_setup(env, monkeypatch):
+    """A project whose root runs start no runner, and a helper that commits a file under a task's folder
+    in the root, so editing it later leaves a tracked path dirty there."""
+    p = make(env)
+    from ttp import daemon as dm
+
+    class Proc:
+        pid = 4242
+    real = subprocess.Popen
+    monkeypatch.setattr(dm.subprocess, "Popen",
+                        lambda argv, *a, **k: Proc() if "ttp.runner" in argv else real(argv, *a, **k))
+    p.set_config("review.auto", False)
+    repo = env["repo"]
+    tp = os.path.relpath(p.base, p.root)
+
+    def tracked(tid, name):
+        path = repo / tp / f"t{tid}" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("committed\n")
+        _git_out(repo, "add", "-f", str(path))
+        _git_out(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", f"add {name}")
+        return path, f"{tp}/t{tid}/{name}"
+    return p, dm, repo, dm.Daemon(p.base), tracked
+
+
+def _owner_events(p, tid):
+    return p.db.q("SELECT * FROM events WHERE kind='observation' AND task=? AND fingerprint LIKE 'root-owned:%'",
+                  (tid,))
+
+
+def test_a_root_run_is_not_sent_back_for_another_live_tasks_folder_path_which_is_told_to_that_task(env, monkeypatch):
+    p, dm, repo, d, tracked = _root_owner_setup(env, monkeypatch)
+    from ttp import jobstop
+    alerts = lambda key: p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref=?", (key,))
+    owner = p.db.add_task("owner", "s", kind="work", tier="light", origin="user", status="running")
+    path, rel = tracked(owner, "spec.txt")
+    # The owner has a running run (in its own worktree, so not a root run that overlaps).
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (owner, "worker", "fake", time.time() - 60, "running", str(p.runs / "owner-live")))
+    ender = p.db.add_task("ender", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, ender)
+    path.write_text("written by the owner's work\n")
+    _end_run(p, d, row)
+    task = p.db.task(ender)
+    assert task["status"] == "done", dict(task)
+    assert dm.ROOT_WAKE_KEY not in json.loads(task["result"]) and not alerts(f"root-checkout:{ender}")
+    (ev,) = _owner_events(p, owner)
+    assert rel in ev["text"] and ev["severity"] == "low", dict(ev)
+    assert not p.db.one("SELECT 1 FROM events WHERE kind='observation' AND task=? AND text LIKE '%root%'", (ender,)), \
+        [dict(e) for e in p.db.q("SELECT kind, text FROM events WHERE task=?", (ender,))]
+    _git_out(repo, "checkout", "--", str(path))
+    # Its run ended, but its detached job still lives: the same.
+    p.db.x("UPDATE runs SET status='ok' WHERE task=?", (owner,))
+    monkeypatch.setattr(jobstop, "task_live_jobs", lambda p_, t: [p.runs / "job.rc"] if t == owner else [])
+    later = p.db.add_task("later", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, later)
+    path.write_text("written by the owner's job\n")
+    _end_run(p, d, row)
+    assert p.db.task(later)["status"] == "done" and not alerts(f"root-checkout:{later}")
+    assert len(_owner_events(p, owner)) == 1, "told once per set of paths"
+
+
+def test_a_root_run_is_still_sent_back_for_a_task_folder_path_with_no_live_owner(env, monkeypatch):
+    p, dm, repo, d, tracked = _root_owner_setup(env, monkeypatch)
+    owner = p.db.add_task("owner", "s", kind="work", tier="light", origin="user", status="done")
+    path, rel = tracked(owner, "spec.txt")
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (owner, "worker", "fake", time.time() - 600, "ok", str(p.runs / "owner-gone")))
+    ender = p.db.add_task("ender", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, ender)
+    path.write_text("edited with nobody else live\n")
+    _end_run(p, d, row)
+    task = p.db.task(ender)
+    assert task["status"] == "queued", dict(task)
+    assert json.loads(task["result"])[dm.ROOT_WAKE_KEY]["paths"] == [rel]
+    assert not _owner_events(p, owner)
+
+
+def test_a_root_run_is_still_sent_back_for_a_path_in_its_own_tasks_folder(env, monkeypatch):
+    p, dm, repo, d, tracked = _root_owner_setup(env, monkeypatch)
+    ender = p.db.add_task("ender", "s", kind="work", tier="light", origin="user")
+    path, rel = tracked(ender, "notes.txt")
+    row = _root_run(p, d, ender)
+    path.write_text("its own edit\n")
+    _end_run(p, d, row)
+    task = p.db.task(ender)
+    assert task["status"] == "queued", dict(task)
+    assert json.loads(task["result"])[dm.ROOT_WAKE_KEY]["paths"] == [rel]
+    assert not _owner_events(p, ender)
+
+
 def test_a_review_run_works_in_the_changes_worktree_or_its_own_never_the_project_root(env):
     p = make(env)
     from ttp import daemon as dm

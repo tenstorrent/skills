@@ -2911,6 +2911,31 @@ class Daemon:
         db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
              (time.time(), "daemon", "observation", "normal", text[:1500], "queued", int(tid)))
 
+    def _root_owned(self, r: dict, paths: list) -> dict:
+        """Of the paths a root run left newly dirty, those under another task's folder (<tt-project>/t<N>/)
+        while task N still has a running run or a live detached job: that work wrote them, not the run
+        that ended. Returns {N: paths}, and tells each N once per set of paths with a low observation."""
+        tp = os.path.relpath(self.p.base, self.p.root).replace(os.sep, "/")
+        by: dict = {}
+        for path in paths if not tp.startswith("..") else []:
+            m = re.match(rf"{re.escape(tp)}/t(\d+)/", path)
+            if m and int(m.group(1)) != int(r["task"]) and self.p.db.task(int(m.group(1))):
+                by.setdefault(int(m.group(1)), []).append(path)
+        from . import jobstop
+        owned = {n: ps for n, ps in by.items()
+                 if self.p.db.one("SELECT 1 FROM runs WHERE task=? AND status='running'", (n,))
+                 or jobstop.task_live_jobs(self.p, n)}
+        for n, ps in owned.items():
+            fp = f"root-owned:{n}:" + hashlib.sha1("\n".join(ps).encode()).hexdigest()[:12]
+            if not self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+                self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) "
+                            "VALUES(?,?,?,?,?,?,?,?)",
+                            (time.time(), "daemon", "observation", fp, "low",
+                             f"#{n}'s live work left {', '.join(ps[:20])} uncommitted in the project root (seen "
+                             f"as run {r['id']} of #{r['task']} ended there; not blamed on it). #{n}'s work "
+                             f"commits or reverts them.", "queued", n))
+        return owned
+
     def _root_wake(self, r: dict, run_dir: Path, status: str, before: dict, now_at: dict) -> tuple[dict, list]:
         """Which tracked paths a run whose working directory was the project root (run.json cwd) left
         newly dirty there, so its `done` is sent back once to commit or revert them (_finish_worker):
@@ -2918,7 +2943,8 @@ class Daemon:
         not end with a `done` hand-off, another run in the root overlapped it, a path was dirty as it
         started, or its task was woken for this before. The run after that wake is judged against its
         own start with the paths it was told about counted as clean, so paths still dirty raise
-        check_root_checkout's alert. Reads only."""
+        check_root_checkout's alert. Paths under another task's folder whose task still has live work are
+        that task's (_root_owned): counted as clean here, and told to it instead."""
         if before.get("dirty") is None or now_at.get("dirty") is None:
             return before, []
         root = os.path.realpath(self.p.root)
@@ -2926,6 +2952,9 @@ class Daemon:
         task = self.p.db.task(r["task"])
         if not cwd or os.path.realpath(cwd) != root or not task:
             return before, []
+        owned = self._root_owned(r, sorted(set(now_at["dirty"]) - set(before["dirty"])))
+        if owned:
+            before = {**before, "dirty": sorted(set(before["dirty"]).union(*owned.values()))}
         mark = load_result(task["result"]).get(ROOT_WAKE_KEY)
         if isinstance(mark, dict):
             if mark.get("open"):
