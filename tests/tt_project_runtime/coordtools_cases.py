@@ -1746,6 +1746,22 @@ def test_backfill_keeps_a_line_the_hook_appends_as_it_rewrites(tmp_path, monkeyp
     assert [r["target"] for r in rows[2:]] == ["make install"]
 
 
+def test_an_abbreviated_change_flag_is_refused_where_reads_only_reads_full_names(capsys):
+    """reads_only tells `ttp alerts`, `ttp web` and `ttp deployed` reads by their full flag names, so
+    their parsers take no abbreviation that would run the change under a name it does not know."""
+    from ttp import cli, coordfix
+    for argv in (["alerts", "demo", "--ac", "5"], ["web", "demo", "--tun"], ["deployed", "--after"]):
+        assert coordfix.reads_only("ttp " + " ".join(argv)) is False or _parse_fails(cli, argv), argv
+
+
+def _parse_fails(cli, argv) -> bool:
+    try:
+        cli.ttp_parser()[0].parse_args(argv)
+    except SystemExit:
+        return True
+    return False
+
+
 def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch):
     """One check serves both: a ttp command that changes state (an alert ack) is logged and asked
     about like any change, a plain read-only one is neither, a `ttp audit why` is neither."""

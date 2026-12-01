@@ -17029,7 +17029,8 @@ def ttp_parser():
     s.add_argument("args", nargs=argparse.REMAINDER, help="for run: -- then the gh arguments")
     s.set_defaults(fn=cmd_gh_queue)
 
-    s = sub.add_parser("web", help="web app link (for a remote project: tunnel command and link)")
+    s = sub.add_parser("web", help="web app link (for a remote project: tunnel command and link)",
+                       allow_abbrev=False)   # coordfix.reads_only tells a read by the full flag names
     s.add_argument("name", help="the project")
     s.add_argument("--tunnel", action="store_true", help="open the local forward now (it only lets this machine "
                    "view the web app; asked once per user: `ttp consent tunnel`)")
@@ -18266,7 +18267,7 @@ def ttp_parser():
     s.set_defaults(fn=cmd_overview)
     s = sub.add_parser("deployed", help="exit 0 once every project on this machine runs a release by its daemon's "
                                         "own receipt, 1 while any is pending (with owner and resume time), 2 if "
-                                        "it cannot tell; read only (for retry_when)")
+                                        "it cannot tell; read only (for retry_when)", allow_abbrev=False)
     s.add_argument("version", nargs="?", help="the release to look for (default: the installed one)")
     s.add_argument("--commit", help="its commit (default: the installed one's, when the versions match)")
     s.add_argument("--projects", help="only these projects, comma-separated (default: every one `ttp list` shows here)")
@@ -18802,7 +18803,7 @@ def ttp_parser():
                    help="upgrade although a release hold stands (logged in the project's logs/upgrade.log)")
     s.set_defaults(fn=cmd_upgrade)
 
-    s = sub.add_parser("alerts", help="list broadcast alerts or acknowledge one")
+    s = sub.add_parser("alerts", help="list broadcast alerts or acknowledge one", allow_abbrev=False)
     s.add_argument("name", help="the project")
     s.add_argument("--after", type=int, default=0, help="only alerts after this message id (default 0: all)")
     s.add_argument("--floor", default="high", help="the lowest severity listed: low, normal, high or critical "
