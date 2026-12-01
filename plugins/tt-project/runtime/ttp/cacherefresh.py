@@ -139,7 +139,8 @@ def _record(p, ok: bool) -> None:
     d = dbm.DB(p.db.path)
     try:
         prev = d.kv(KEY) or {}
-        n = in_a_row(prev, float(d.kv("last_coordinator_turn", 0) or 0)) + 1
+        row = d.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + OWN_SQL)
+        n = in_a_row(prev, float(row["t"] or 0) if row else 0.0) + 1
         d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": n})
         if ok:   # the next wake judges its lifetime on this 1h write (cachettl.choose_session)
             d.set_kv(coordsession.KEY, cachettl.session_record(d.kv(coordsession.KEY), "resume", "1h", now))

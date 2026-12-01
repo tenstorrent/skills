@@ -15727,6 +15727,7 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
     t0 = clock[0]
     tid = p.db.add_task("long run", "s", kind="work", status="running")
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0, t0))
     assert idle_wake(p, d.cfg, {}, t0 + 2990)["at"] == t0 + 3000
     assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] == "cache"
     assert idle_wake(p, d.cfg, {}, t0 + 3700)["due"] is None, "woke after the cache it keeps had expired"
@@ -15748,9 +15749,16 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
            "VALUES('daily', 'llm', 1, 3600, ?)", (t0 + 1800,))
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
     # At most cache_wake_max refreshes in a row without a turn in between.
+    p.db.x("DELETE FROM runs")
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0, t0))
     p.db.set_kv("cache_refresh", {"at": t0 + 100, "n": 2})
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a third refresh in a row"
-    p.db.set_kv("last_coordinator_turn", t0 + 200)   # a turn since starts the count over
+    # A routine-lane turn resumes no session: it neither starts the count over nor moves the refresh time.
+    from ttp import coordroute
+    p.db.x("INSERT INTO runs(role, started, ended, status, note) VALUES('coordinator', ?, ?, 'ok', ?)",
+           (t0 + 200, t0 + 200, json.dumps({coordroute.LANE: "routine"})))
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a lane turn started the refresh count over"
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0 + 200, t0 + 200))   # a session turn does
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
     # A failed refresh is retried inside the same window, not at once and not later than it.
     p.db.set_kv("cache_refresh", {"fail": t0 + 3300, "n": 1})
@@ -15763,7 +15771,7 @@ def test_a_turn_between_two_gaps_starts_the_refresh_count_over(env):
     from ttp import cacherefresh
     p = make(env)
     p.db.set_kv("cache_refresh", {"at": 100.0, "n": 2})
-    p.db.set_kv("last_coordinator_turn", 200.0)
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', 200, 200, 'ok')")
     cacherefresh._record(p, True)
     assert p.db.kv("cache_refresh")["n"] == 1, "the count carried over a coordinator turn"
 
@@ -15772,6 +15780,7 @@ def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
     p.db.add_task("long run", "s", kind="work", status="running")
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (clock[0], clock[0]))
     fired = []
     monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: fired.append(a) or True)
     clock[0] += 3030
