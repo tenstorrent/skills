@@ -2707,6 +2707,22 @@ def test_dispatch_holds_a_duplicate_of_an_open_or_recently_done_task_once(
         assert reap_tmp_processes(tmp_path) == [], "a stand-in run outlived the test"
 
 
+def test_dispatch_compares_the_tests_of_daemon_deflake_tasks_not_their_shared_module_title(env):
+    """Two daemon deflake tasks of one module share the title prefix: other tests are not a duplicate,
+    the same tests (or fewer) still are."""
+    from ttp import gatejudge, supersede
+    p = make(env)
+    mod = "tests/test_mod.py"
+    mk = lambda ids, status: p.db.add_task(f"Deflake {mod}: {', '.join(i.split('::')[-1] for i in ids)}",
+                                           gatejudge.deflake_spec(mod, ids, "d", {}), kind="code", origin="daemon",
+                                           status=status)
+    done = mk([f"{mod}::test_a"], "done")
+    other = mk([f"{mod}::test_b"], "queued")
+    same = mk([f"{mod}::test_a"], "queued")
+    assert supersede.duplicate_of(p.db, p.db.task(other)) is None
+    assert supersede.duplicate_of(p.db, p.db.task(same))["id"] == done
+
+
 def test_dispatch_holds_daemon_reviews_of_one_unchanged_subject_but_not_a_re_review(env):
     """A second review of the same code task is a duplicate while its subject is unchanged since the first;
     a re-review (other numbers in its title) and a review of another subject are not."""

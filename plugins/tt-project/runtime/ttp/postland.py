@@ -43,7 +43,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import gitmemo, landed
+from . import gitmemo, landed, leakfile
+from .db import without_deferral
 from .project import Project, durable_write
 from .liveness import pid_alive
 
@@ -291,6 +292,28 @@ def failing_tests(db, revert_title: str) -> list[str]:
     spec = fix[0]["spec"] if fix else ""
     at = spec.find(FAILING_TESTS)
     return spec[at + len(FAILING_TESTS):].split("\n", 1)[0].split() if at >= 0 else []
+
+
+def revert_failed(db, task: dict, failing: list[str], why: str) -> str:
+    """A forward revert (apply's "Revert ...: post-landing tests fail") whose own push checks failed will not
+    land, so the fix task made with it, told to start once it lands, would wait for ever: release it to start
+    now from the tip and fix forward, and return the sentence for the one event that says so ("" when `task`
+    is no such revert)."""
+    title = str(task["title"])
+    if not (title.startswith("Revert ") and title.endswith(REVERT_TITLE_TAIL)):
+        return ""
+    fix = db.q("SELECT * FROM tasks WHERE title=? AND status='queued' ORDER BY id DESC LIMIT 1",
+               ("Fix " + title.removeprefix("Revert "),))
+    said = (f"the forward revert failed its push checks on {', '.join(failing) or 'the push checks'}: {why[:400]}; "
+            f"it did not land, so the change is still on the push branch")
+    if not fix or f"start_when:landed:#{task['id']}" not in str(fix[0]["labels"] or ""):
+        return said + "; no fix task waits on it"
+    f = fix[0]
+    db.update_task(f["id"], labels=without_deferral(json.loads(f["labels"] or "[]")),
+                   spec=f"{f['spec']}\n\nRevert #{task['id']} failed its push checks and will not land ({why[:400]}): "
+                        f"start from the tip of the push branch and fix the change forward, passing its own tests "
+                        f"and those the revert's checks named.")
+    return said + f"; fix task #{f['id']} no longer waits for it and fixes forward from the tip"
 
 
 def apply(p: Project, job: dict, got: dict) -> str:
@@ -678,7 +701,7 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # the bisect is long: a landing meanwhile may fix them
         return {"fixed_forward": True}
     for shas in tries:
-        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed)
+        got = _revert_at(repo, job, e, tip, shas, ids, why, found, failed, _label(p, e))
         if "revert_head" in got:
             if not _failing_at_tip(job, run, cmd, job["sha"], ids):   # likewise while the revert was checked
                 _git(repo, "branch", "-q", "-D", got["revert_branch"])
@@ -687,6 +710,12 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
                 | ({"narrow_why": "; ".join(why)} if why else {})
         why.append(got["why"])
     return found | {"why": "; ".join(why)}
+
+
+def _label(p: Project, e: dict) -> str:
+    """How a revert's commit message names the change: "#<task> <title>", else "" (its sha)."""
+    t = p.db.task(int(e["task"])) if e.get("task") else None
+    return f"#{t['id']} {t['title']}" if t else ""
 
 
 def _own_commits(repo: Path, start: str, sha: str) -> list[str]:
@@ -725,9 +754,11 @@ def _bisect(commits: list[str], ids: list[str], failed, deadline: float) -> tupl
 
 
 def _revert_at(repo: Path, job: dict, e: dict, tip: str, shas: list[str] | None, ids: list[str],
-               why: list[str], found: dict, failed) -> dict:
+               why: list[str], found: dict, failed, label: str = "") -> dict:
     """One try of revert(): `shas` (None: the entry's whole range) reverted on `tip`, committed, fetched as
-    ttp/postland-revert-<sha>, then checked to pass `ids`."""
+    ttp/postland-revert-<sha>, then checked to pass `ids`. The commit message names the change by `label`
+    ("#<task> <title>"), never its branch slug, and passes the local leak patterns: it becomes installed
+    content in the batch changeset."""
     from . import cleantree
     start = e["base"]
     tree = cleantree.Checkout(repo, tip, str(Path(job["path"]).parent))
@@ -746,7 +777,7 @@ def _revert_at(repo: Path, job: dict, e: dict, tip: str, shas: list[str] | None,
         else:
             body = f"Reverts {start[:10]}..{e['sha'][:10]}"
         body += f"; failing: {' '.join(ids)}" + (f"\n\nNot narrower: {'; '.join(why)}" if why else "")
-        r = g("commit", "-q", "-m", f"Revert {e.get('branch') or e['sha'][:10]}: post-landing tests fail\n\n{body}")
+        r = g("commit", "-q", "-m", leakfile.scrub(f"Revert {label or e['sha'][:10]}: post-landing tests fail\n\n{body}"))
         head = _git(tree.path, "rev-parse", "HEAD").stdout.strip()
         name = f"ttp/postland-revert-{e['sha'][:10]}"
         if r.returncode or _git(repo, "fetch", "-q", str(tree.path), f"+HEAD:refs/heads/{name}").returncode:

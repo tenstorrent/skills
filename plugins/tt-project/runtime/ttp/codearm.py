@@ -38,7 +38,7 @@ it on Claude at Opus (no attempt spent, no fallback counted against the provider
 
 Daily: a per-arm table (day_table) for the daily review and a model-free switch-back guard (guard_run): when GLM
 lands within one fix round more than `glm_guard_pts` points less often than Sonnet (each with `glm_guard_min`
-decided tasks), or has more reverts within 3 days, the arm's share is held at 0 until the setting changes, the
+decided tasks), or has significantly more landed reverts per decided task within 3 days, the arm's share is held at 0 until the setting changes, the
 reason is recorded and one normal event goes out. The cap (cap_tick) starts at `glm_cap.start` concurrent runs;
 an hour with no refusals and low server waits raises it by one, an hour with refusals lowers it by one.
 """
@@ -467,6 +467,19 @@ def _note(raw) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _served_arm(db, tid: int, arm: str) -> str:
+    """The arm of the model that wrote task `tid`'s change: its last finished worker run, glm for a GLM model, sonnet
+    for Sonnet, else claude (a GLM-arm task that fell back counts for the model that served it); `arm` when it
+    has no run."""
+    from . import glmshare
+    run = db.one("SELECT provider, model, note, dir FROM runs WHERE role='worker' AND task=? "
+                 "ORDER BY (status='ok') DESC, id DESC LIMIT 1", (tid,))
+    if not run:
+        return arm
+    run = dict(run)
+    return "glm" if glmshare.row_on_glm(run) else "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
+
+
 def day_table(db, cfg: dict, since: float, until: float) -> dict:
     """Per arm, over new code tasks given an arm in [since, until): tasks, first-try review fails, rounds to land,
     time to land, bounces, reverts within 3 days, server waits and refusals, tokens (uncached in, cached in, out),
@@ -476,8 +489,9 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
                "reverts": 0, "decided": 0, "one_round": 0, "waits": 0, "refusals": 0, "wait_s": 0.0, "in": 0,
                "cached": 0, "out": 0, "usd": 0.0} for a in ARMS}
     reverts: dict[int, float] = {}
-    for r in db.q("SELECT title, created FROM tasks WHERE title LIKE 'Revert #%' AND created>=?", (since,)):
-        if m := REVERT_TITLE.match(str(r["title"] or "")):
+    for r in db.q("SELECT id, title, created FROM tasks WHERE title LIKE 'Revert #%' AND created>=? ORDER BY id", (since,)):
+        # only a revert that landed on the push branch counts: one that failed its checks reverted nothing
+        if (m := REVERT_TITLE.match(str(r["title"] or ""))) and landed.recorded(db, int(r["id"]))[0]:
             reverts.setdefault(int(m.group(1)), float(r["created"] or 0))
     roots: dict[int, str] = {}
     for r in db.q("SELECT key, value FROM kv WHERE key LIKE ? AND ts>=? AND ts<?", (f"{ARM_KV}%", since, until)):
@@ -521,7 +535,9 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             a["decided"] += 1
             a["one_round"] += bool(got) and fixes <= 1
         base = land_t or float(root.get("created") or 0)
-        a["reverts"] += sum(1 for i in ids if i in reverts and reverts[i] - base <= REVERT_S)
+        for i in ids:
+            if i in reverts and reverts[i] - base <= REVERT_S:
+                out[_served_arm(db, i, arm)]["reverts"] += 1
         for run in db.q(f"SELECT cost_usd, note FROM runs WHERE role='worker' AND task IN "
                         f"({','.join('?' * len(ids))})", tuple(ids)):
             n = _note(run["note"])
@@ -542,9 +558,28 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
     return {"since": since, "until": until, "arms": out}
 
 
+def _revert_base(arms: dict, min_tasks: int) -> str:
+    """The arm GLM's reverts are compared with: Sonnet, else the Claude baseline, whichever has `min_tasks`
+    decided tasks; "" when neither (and GLM has too few itself) gives a verdict."""
+    if arms["glm"]["decided"] < min_tasks:
+        return ""
+    return next((n for n in ("sonnet", "claude") if arms[n]["decided"] >= min_tasks), "")
+
+
+def _reverts_worse(g: dict, b: dict, pts: float) -> bool:
+    """GLM's reverts per decided task past the baseline's by more than `pts` points and significantly so: the
+    rollout judge's rule (a margin and glmshare.WORSE_P, one-sided two-proportion test)."""
+    from . import glmshare
+    p = glmshare._worse_p(g, b, (("reverts",), "decided"))
+    return (round((g["reverts"] / g["decided"] - b["reverts"] / b["decided"]) * 100, 1) > pts
+            and p is not None and p <= glmshare.WORSE_P)
+
+
 def guard_check(db, cfg: dict, now: float | None = None) -> dict:
     """The switch-back row: trips when GLM's landed-within-one-fix-round rate is more than `pts` points below
-    Sonnet's (each with `min_tasks` decided tasks), or GLM has more reverts within 3 days."""
+    Sonnet's (each with `min_tasks` decided tasks), or its reverts per decided task are significantly more than the
+    baseline's (_revert_base, _reverts_worse; only reverts that landed, counted for the model that served the
+    change)."""
     now = time.time() if now is None else now
     s = settings(cfg) or {"pts": GUARD_PTS, "min_tasks": GUARD_MIN}
     off = db.kv(OFF_KV)   # the tasks that tripped it never count again once the setting changes (re-armed)
@@ -552,14 +587,17 @@ def guard_check(db, cfg: dict, now: float | None = None) -> dict:
     g, so = tab["arms"]["glm"], tab["arms"]["sonnet"]
     enough = min(g["decided"], so["decided"]) >= s["min_tasks"]
     gap = round((so["one_round_rate"] - g["one_round_rate"]) * 100, 1) if enough else None
+    vs = _revert_base(tab["arms"], s["min_tasks"])
     why = ""
     if enough and gap > s["pts"]:
         why = (f"GLM landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
                f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g})")
-    elif g["reverts"] > so["reverts"]:
-        why = f"GLM had {g['reverts']} reverts within 3 days against Sonnet's {so['reverts']}"
+    elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"]):
+        b = tab["arms"][vs]
+        why = (f"GLM had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
+               f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")
     return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "pts": s["pts"], "min_tasks": s["min_tasks"],
-            "tripped": bool(why), "why": why}
+            "reverts_vs": vs, "tripped": bool(why), "why": why}
 
 
 def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
@@ -604,6 +642,8 @@ def guard_report_lines(row: dict) -> list[str]:
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "
                        "their landing rates are not compared")
+    if not row.get("reverts_vs"):
+        out.append(f"  - reverts not compared: GLM and a baseline arm need {row['min_tasks']} decided tasks each")
     return out
 
 

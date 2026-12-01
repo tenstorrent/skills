@@ -1,0 +1,5 @@
+---
+"tt-project": patch
+---
+
+A forward revert of a landed change, and the fix task made with it, can no longer fail on the repository's leak test. A revert's commit message names the change by task number and title instead of its branch slug, and the text a push generates into installed content (the batch changeset, its file name and the version-bump subject) passes through the account's local leak patterns, each match replaced by a neutral word. A forward revert that fails its own push checks releases its fix task to start from the tip and fix forward, and says so in its one event. The code-route GLM switch-back guard counts only reverts that landed on the push branch, credits each to the model that served the change, compares only against an arm with enough decided tasks, and judges the revert rate with the same significance test as the rollout judge. An outage check naming a paused machine alias is held like one naming a paused resource, and the dispatch duplicate check compares the tests of daemon deflake tasks, so a deflake of other tests is no longer held.

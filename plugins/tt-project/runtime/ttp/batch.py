@@ -54,7 +54,7 @@ import tokenize
 from collections import Counter, deque
 from pathlib import Path
 
-from . import (checkcap, checkdirs, checklane, checkspill, cleantree, conflictfix, cyclenotice, envfault, gatejudge, landmark, locks, push, pushpass, runner, scopehold,
+from . import (checkcap, checkdirs, checklane, checkspill, cleantree, conflictfix, cyclenotice, envfault, gatejudge, landmark, leakfile, locks, push, pushpass, runner, scopehold,
                setupfault, syntaxfault, testslots, workerloss, urgent,
                sharedchecks, slowtests, suitecost, testpick, verdictcarry, worktree)
 from .project import Project, command_env, durable_write, write_json
@@ -2112,8 +2112,8 @@ class Batch:
             self._set(i, "landed")
             self.landed_at[i] = tip if top == base else on
             return h
-        subjects = [s for s in _git(self.repo, "log", "--no-merges", "--reverse", "--format=%s",
-                                    f"{base}..{top}").stdout.splitlines() if s.strip()]
+        subjects = [leakfile.scrub(s) for s in _git(self.repo, "log", "--no-merges", "--reverse", "--format=%s",
+                                                    f"{base}..{top}").stdout.splitlines() if s.strip()]
         brings = bool(csdir) and any(f.endswith(".md") for f in _git(
             self.repo, "diff", "--name-only", "--diff-filter=A", base, top, "--", csdir).stdout.split())
         if csdir and (csfile := self.cfg.get("changeset_file") or "") and not brings:

@@ -36,6 +36,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     msgparts,
     obligations,
     overlap,
+    postland,
     alerts,
     prhead,
     push,
@@ -2845,6 +2846,8 @@ def _settle_check_failed(p: Project, task: dict, b: dict, m: dict, prev: dict, s
          "review_failure": "check_only", sharedchecks.FAILING_KEY: ids, sharedchecks.COMPLETE_KEY: complete,
          "push_failed": {"branch": r["branch"], "head": r["head"], "cmd": cmd, "tail": tail[-1500:],
                          "batch": b["id"]}}))
+    # A forward revert that fails its checks never lands: its fix task is released, in the one event.
+    text += (n := postland.revert_failed(db, task, ids, tail)) and f"\n{n}"
     _event(db, task, "task_failed", f"#{tid} {task['title']} → failed: {text}", queued=True)
     _reply(db, task, "failed", text)
 

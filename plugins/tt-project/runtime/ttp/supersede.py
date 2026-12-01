@@ -4,7 +4,8 @@ At dispatch (`dispatch_hold`, just before a run starts), a queued task is held (
 `dispatch_held` event for the coordinator, nothing runs) when it:
 - repeats an earlier open task, or one done in the last DUP_DONE_DAYS: the same title, or the same
   title and spec by task_add's own test (coordinator.looks_same). Daemon-made tasks (reviews, fixes,
-  re-reviews, continues) count too. Not a duplicate: a task of its own lineage (one it continues, at any
+  re-reviews, continues) count too. A daemon-queued deflake task compares its tests, not its title's
+  module prefix: other tests are never a duplicate, the same ones are. Not a duplicate: a task of its own lineage (one it continues, at any
   hop), one either depends on, a review of another subject, a spec saying `differs from #<id>`, a task
   owing other obligations (the owner note the harness appends reads alike for any two), and a
   schedule's runs (origin 'schedule': each run of a recurring schedule repeats the last by design),
@@ -32,6 +33,7 @@ DUP_DONE_DAYS = 14
 STOP_EVERY_S = 60
 CLEAR_TTL_S = 60   # a task found clear is not compared again this soon unless its row changed
 _DIFFERS = re.compile(r"differs from #(\d+)", re.I)
+_DEFLAKE_TEST = re.compile(r"^- (\S+::\S+)\s*$", re.M)   # a test id on gatejudge.deflake_spec's list
 _OWES = re.compile(r"^## Obligation (o\d+) ", re.M)   # obligations._owner_note's heading
 _clear: dict[int, tuple[float, float]] = {}   # task id -> (its `updated`, when it was found clear)
 
@@ -66,6 +68,13 @@ def _target(review: dict) -> tuple:
     return reviewreuse.target(None, review)
 
 
+def _deflake_tests(t: dict) -> set[str]:
+    """The test ids a daemon-queued deflake task (gatejudge.deflake) names, {} for any other task."""
+    if t.get("origin") != "daemon" or not str(t.get("title") or "").startswith("Deflake "):
+        return set()
+    return set(_DEFLAKE_TEST.findall(t.get("spec") or ""))
+
+
 def duplicate_of(db, task: dict) -> dict | None:
     """An earlier open task, or one done in the last DUP_DONE_DAYS, that `task` repeats."""
     from . import blindreview
@@ -84,6 +93,8 @@ def duplicate_of(db, task: dict) -> dict | None:
                   (task["id"], task["kind"], since)):
         if not (_norm(title) == _norm(o["title"]) or looks_same(title, spec, o["title"] or "", o["spec"] or "")):
             continue
+        if (mine := _deflake_tests(task)) and (theirs := _deflake_tests(o)) and not mine <= theirs:
+            continue   # a deflake of other tests shares only the title's module prefix
         if blindreview.review_slots(task) != blindreview.review_slots(o):
             continue   # a daemon device review: its label names the slot (first or second reviewer) and subject
         if o["id"] in skip or task["id"] in dependency_ids(o) or task["id"] in _lineage(db, o):

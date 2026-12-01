@@ -1590,14 +1590,16 @@ def _hold_known(db: Any, spec: dict, name: str) -> str:
 
 
 def _paused_resource(db: Any, spec: dict) -> str:
-    """The resource an outage check watches when this project paused it (its own or shared), else ""."""
-    res = str(spec.get("resource") or "")
-    if not spec.get("outage") or not res:
+    """The resource or machine alias an outage check watches when this project paused it (its own or shared),
+    else ""."""
+    names = [n for n in (str(spec.get("resource") or ""), str(spec.get("machine") or "")) if n]
+    if not spec.get("outage") or not names:
         return ""
     try:
-        return res if res in db.paused_resources() else ""
+        paused = db.paused_resources()
     except Exception:
         return ""
+    return next((n for n in names if n in paused), "")
 
 
 def _pause_names(pause: dict, name: str) -> bool:

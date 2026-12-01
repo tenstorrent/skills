@@ -233,6 +233,85 @@ def test_post_land_failure_is_bisected_to_its_entry_reverted_through_the_push_qu
                   "once it lands' AND status='queued'")
 
 
+def test_post_land_revert_commit_names_the_change_by_task_and_never_carries_a_local_leak_pattern(
+        env, tmp_path, monkeypatch):
+    """The revert's commit message becomes installed content in the batch changeset: it names the change
+    `#<task> <title>`, not the branch slug, and a word the local pattern file lists is replaced."""
+    from ttp import leakfile, postland
+    pats = tmp_path / "pats.txt"
+    pats.write_text("# local\nzorblax\\w*\n")
+    monkeypatch.setenv(leakfile.ENV, str(pats))
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch,
+                                     f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\"", n=3, bad_at=0)
+    row = p.db.q("SELECT * FROM push_queue WHERE head=?", (entries[0],))[0]
+    p.db.x("UPDATE push_queue SET branch='ttp/t1-zorblax-fix' WHERE id=?", (row["id"],))
+    p.db.x("UPDATE tasks SET title='zorblaxer cleanup', branch='ttp/t1-zorblax-fix' WHERE id=?", (row["task"],))
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "guilty"
+    head = p.db.q("SELECT head FROM push_queue WHERE task IN (SELECT id FROM tasks WHERE title LIKE 'Revert #%')")[0]["head"]
+    msg = g("log", "-1", "--format=%B", head)
+    assert msg.startswith(f"Revert #{row['task']} project cleanup: post-landing tests fail"), msg
+    assert "zorblax" not in msg
+
+
+def test_leakfile_scrub_replaces_each_listed_pattern_and_is_a_no_op_without_a_readable_file(tmp_path, monkeypatch):
+    from ttp import leakfile
+    monkeypatch.setenv(leakfile.ENV, str(tmp_path / "none.txt"))
+    assert leakfile.scrub("keep zorblax") == "keep zorblax"
+    pats = tmp_path / "pats.txt"
+    pats.write_text("# note\n\nzorblax\\w*\n(broken\nQuuxHost\n")
+    monkeypatch.setenv(leakfile.ENV, str(pats))
+    assert leakfile.scrub("a zorblaxer on QuuxHost") == "a project on project"
+    assert leakfile.scrub("a zorblax", word="x") == "a x" and leakfile.scrub("") == ""
+
+
+def test_batch_changeset_and_version_bump_never_carry_a_local_leak_pattern(tmp_path, monkeypatch):
+    """The changeset a push generates from commit subjects (the bump) and its file name pass the patterns."""
+    import subprocess
+    from ttp import leakfile, push
+    pats = tmp_path / "pats.txt"
+    pats.write_text("zorblax\\w*\n")
+    monkeypatch.setenv(leakfile.ENV, str(pats))
+    r = tmp_path / "r"
+    r.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+    g("init", "-q", "-b", "main")
+    (r / "plug").mkdir()
+    (r / "plug" / "p.json").write_text('{"name": "pk", "version": "1.0.0"}\n')
+    (r / ".changeset").mkdir()
+    g("add", "-A"); g("commit", "-qm", "base")
+    tip = g("rev-parse", "HEAD")
+    g("checkout", "-q", "-b", "ttp/t7-zorblax-thing")
+    (r / "plug" / "x.txt").write_text("1\n"); g("add", "-A")
+    g("commit", "-qm", "Revert ttp/t7-zorblax-thing: post-landing tests fail")
+    cfg = push.bump_of({"files": ["plug/p.json"], "changeset_dir": ".changeset"})
+    assert push.bump(r, tip, cfg, lambda m: None) == 0
+    files = [f for f in (r / ".changeset").iterdir()]
+    assert len(files) == 1 and "zorblax" not in files[0].name
+    assert "zorblax" not in files[0].read_text() and "zorblax" not in g("log", "-1", "--format=%B")
+
+
+def test_failed_forward_revert_releases_its_fix_task_to_fix_forward_and_names_the_failing_test_once(
+        env, tmp_path, monkeypatch):
+    import inspect
+    from ttp import postland, pushq
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch,
+                                     f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\"", n=3, bad_at=0)
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == "guilty"
+    rev = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Revert #%'")[0]
+    fix = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Fix #%'")[0]
+    assert f"start_when:landed:#{rev['id']}" in fix["labels"]
+    said = postland.revert_failed(p.db, rev, ["tests/t.py::test_x"], "boom")
+    assert "tests/t.py::test_x" in said and "boom" in said and f"fix task #{fix['id']}" in said
+    got = p.db.task(fix["id"])
+    assert "start_when" not in got["labels"] and got["status"] == "queued"
+    assert "fix the change forward" in got["spec"]
+    assert postland.revert_failed(p.db, p.db.task(p.db.add_task("Ordinary", kind="review")), ["t"], "x") == ""
+    assert "revert_failed(" in inspect.getsource(pushq._settle_check_failed)
+
+
 def _pl_own(p, g, name, content, ts):
     """A task's own `ttp push` onto up/main: one commit adding `name`, pushed, recorded in task_landings."""
     (p.root / name).write_text(content); g("add", name); g("commit", "-qm", f"own {name}")

@@ -3813,3 +3813,69 @@ def test_glm_prompt_names_the_allowed_ways_in_under_a_kilobyte():
     for part in ("worktree", "run folder", "$TMPDIR", "glm_guard.", "TTP_", "Spell each command out", "needs_opus",
                  "publish", "secrets", "device"):
         assert part in text, part
+
+
+def _ca_reverted(p, arm, served, landed_revert, now):
+    """A landed task dealt `arm` whose worker run was served by `served` (a runs row's provider and model), and a
+    revert task of it that landed (`landed_revert`) or failed its checks."""
+    from ttp import codearm
+    t = _ca_task(p)
+    p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": arm, "why": "coin", "seed": "", "ts": now})
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t["id"],))
+    p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) VALUES(?,?,?,?,?,?,?,?)",
+           (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
+           (t["id"], "worker", *served, now - 60, now - 30, "ok", 0.0, json.dumps({codearm.KEY: {"arm": arm}})))
+    if landed_revert is not None:
+        r = p.db.add_task(f"Revert #{t['id']} {t['id']}-branch: post-landing tests fail", "s", kind="review",
+                          origin="daemon")
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", ("done" if landed_revert else "failed", r))
+        p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
+               "VALUES(?,?,?,?,?,?,?,?)", (r, f"rb{r}", "h", "main", "landed" if landed_revert else "check_failed",
+                                           now, now, "def" if landed_revert else None))
+    return t["id"]
+
+
+_CA_ON_GLM, _CA_ON_SONNET, _CA_ON_OPUS = ("chat", "glm-test"), ("claude", "sonnet"), ("claude", "opus")
+
+
+def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change(env):
+    """A revert that failed its checks counts for nothing; a landed one counts for the arm of the model that
+    served the reverted change, so a GLM-arm task that fell back to Sonnet or Opus is not GLM's revert."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
+    _ca_reverted(p, "glm", _CA_ON_GLM, False, now)      # never landed
+    _ca_reverted(p, "glm", _CA_ON_SONNET, True, now)    # fell back to Sonnet
+    _ca_reverted(p, "glm", _CA_ON_OPUS, True, now)      # fell back to Opus
+    _ca_reverted(p, "sonnet", _CA_ON_SONNET, True, now)
+    _ca_reverted(p, "glm", _CA_ON_GLM, None, now)       # no revert
+    arms = codearm.day_table(p.db, cfg, now - 86400, now + 1)["arms"]
+    assert {n: arms[n]["reverts"] for n in codearm.ARMS} == {"glm": 1, "sonnet": 2, "claude": 1}
+
+
+def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_rate_gap(env):
+    """GLM's reverts trip the guard only against an arm with the minimum decided tasks (Sonnet, else the Claude
+    baseline, else no verdict), and only when the rate is past the margin and the judge's significance test."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    for i in range(15):   # 15 decided GLM tasks, 2 reverted: 2 reverts against Sonnet's 0 is no verdict yet
+        _ca_reverted(p, "glm", _CA_ON_GLM, True if i < 2 else None, now)
+    for _ in range(3):
+        _ca_reverted(p, "sonnet", _CA_ON_SONNET, None, now)   # Sonnet is under the minimum
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert (row["reverts_vs"], row["tripped"]) == ("", False), "no arm to compare with"
+    assert any(ln.startswith("  - reverts not compared") for ln in codearm.guard_report_lines(row))
+    for _ in range(15):
+        _ca_reverted(p, "claude", _CA_ON_OPUS, None, now)
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert (row["reverts_vs"], row["tripped"]) == ("claude", False), "2 of 15 against 0 of 15 is not significant"
+    for _ in range(3):
+        _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert row["tripped"] and row["why"] == ("GLM had 5 reverts in 18 decided tasks within 3 days against "
+                                             "Claude's 0 in 15"), row

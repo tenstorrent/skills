@@ -2707,6 +2707,19 @@ def test_an_outage_check_whose_resource_is_paused_neither_escalates_nor_reports_
     assert "paused" not in heal.run(d, "svc", spec, now + 3 * heal.OUTAGE_S + 60)[0]
     assert "box-a:down" in ml.conditions()
 
+def test_an_outage_check_whose_machine_alias_is_paused_is_held_like_one_whose_resource_is(env):
+    from ttp import heal
+    from ttp import machines as mm
+    mm.add("box-a", tags="device")
+    p, d, up = _heal_setup(env, machine="box-a", outage=True, fix=None, grace_s=0)
+    spec, now = _heal_spec(p), time.time()
+    assert heal._paused_resource(p.db, spec) == ""
+    p.db.set_kv("paused_resources", {"box-a": {"reason": "box out", "since": now, "by": "coordinator"}})
+    assert heal._paused_resource(p.db, spec) == "box-a"
+    assert heal.run(d, "svc", spec, now) == ("unhealthy (box-a paused: not escalated)", None)
+    assert heal._paused_resource(p.db, dict(spec, outage=False)) == ""
+
+
 def test_ttr_records_one_incident_per_machine_from_conditions_outages_and_heal_checks(env):
     from ttp import heal
     from ttp import machine_ledger as ml

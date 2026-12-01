@@ -3967,7 +3967,8 @@ def bump(repo: Path, tip: str, cfg: dict, say: Callable[[str], None]) -> int:
         say(f"{e}; not pushing")
         return REFUSED
     log = _git(repo, "log", "--no-merges", "--reverse", "--format=%s", f"{tip}..HEAD").stdout.splitlines()
-    subjects = [re.sub(rf"^{re.escape(package)}: ", "", s) if package else s for s in log if s.strip()]
+    subjects = [leakfile.scrub(re.sub(rf"^{re.escape(package)}: ", "", s) if package else s)
+                for s in log if s.strip()]
     subject = subjects[-1] if subjects else "update"
     title = f"{package}: {new} ({subject})" if package else f"{new} ({subject})"
     added, wrote = [], False
@@ -3982,7 +3983,7 @@ def bump(repo: Path, tip: str, cfg: dict, say: Callable[[str], None]) -> int:
             wrote = True
         elif not added and package:
             branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-            name = _slug(branch.rsplit("/", 1)[-1] if branch and branch != "HEAD" else subject)
+            name = _slug(leakfile.scrub(branch.rsplit("/", 1)[-1]) if branch and branch != "HEAD" else subject)
             body = (f"`{package}`: {subjects[0]}." if len(subjects) == 1
                     else f"`{package}`:\n\n" + "\n".join(f"- {s}" for s in subjects))
             cs = repo / csdir / f"{_slug(package)}-{name}.md"
