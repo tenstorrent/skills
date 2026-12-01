@@ -359,9 +359,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
         if not t:
             continue
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
-        if arm == "glm" and rs and not any(mine(r) for r in rs):
-            continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
+        if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
+            continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
                         and (not rv.get("at") or float(bounced[0]["started"] or 0) < rv["at"]))   # Opus finished it before its first review
         q["tasks"] += 1

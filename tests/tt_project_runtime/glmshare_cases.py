@@ -951,7 +951,7 @@ def _gs_q_badrounds():
 
 
 def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(env):
-    from ttp import glmshare
+    from ttp import glmshare, route
     p = make(env)
     glm, claude = _gs_task(p), _gs_task(p)
     p.db.set_kv(f"glm_work_arm:{glm}", {"arm": "glm", "why": "covered", "ts": 1000.0})
@@ -982,6 +982,13 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     # The Claude arm never loses its tasks to the rule.
     q3 = glmshare.quality(p.db, p.config(), [claude], tasks, runs, {}, {}, set(), 1.0, 3000.0, arm="claude")
     assert q3["tasks"] == 1, q3
+    # A GLM-arm task that bounced for Opus still counts its bounce, whichever model served its rows.
+    glm4 = _gs_task(p)
+    _gs_run(p, glm4, 2000.0, 1, provider="claude", model="opus",
+            note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+    q4 = glmshare.quality(p.db, p.config(), [glm4], {glm4: p.db.task(glm4)},
+                          glmshare._worker_runs(p.db, [glm4]), {}, {}, set(), 1.0, 3000.0)
+    assert (q4["tasks"], q4["bounces"]) == (1, 1), q4
 
 
 def test_glm_share_counts_the_model_that_served_a_run_not_the_one_its_row_asked_for(env):
