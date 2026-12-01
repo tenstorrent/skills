@@ -2305,9 +2305,10 @@ def test_a_tmpfs_session_temp_root_is_out_of_reach_of_other_sessions_cleanup(tmp
     assert live.is_dir(), "a concurrent session's exit removed a running session's temp root"
 
     ended = []
-    for _ in range(3):   # three sessions that ended with their temp roots kept (failed)
+    for age in (90, 80, 70):   # three sessions that ended with their temp roots kept (failed)
         _, kept, _ = session()
         (kept.parent.parent / "owner").write_text("999999999 1\n")
+        os.utime(kept.parent.parent, (time.time() - age, time.time() - age))   # folder times are coarse
         ended.append(kept.parent.parent)
     starting = shm / f"{conf.TMPFS_SESSION_PREFIX}{os.getuid()}-starting"   # made, owner not yet written
     starting.mkdir()
