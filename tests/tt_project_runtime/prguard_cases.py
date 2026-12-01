@@ -757,3 +757,15 @@ def test_a_read_only_api_script_runs_only_while_its_hash_is_listed(env, tmp_path
         assert _script_verdict(tmp_path, inline), inline
     (tmp_path / "prs.py").write_text(_GET_CLIENT.replace("open", "opeN", 1))
     assert all(_script_verdict(tmp_path, c) for c in runs)
+
+
+def test_a_malformed_script_pin_list_skips_nothing_and_keeps_every_check(env, tmp_path, monkeypatch):
+    """A guards.readonly_api_scripts value set by hand or through its section never breaks the hook: the script
+    stays refused and the other checks run."""
+    p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
+    (tmp_path / "prs.py").write_text(_GET_CLIENT)
+    for bad in (5, [[1]], "x"):
+        p.set_config("guards", {**p.raw_config().get("guards", {}), "readonly_api_scripts": bad})
+        assert _script_verdict(tmp_path, "python3 prs.py --help"), bad

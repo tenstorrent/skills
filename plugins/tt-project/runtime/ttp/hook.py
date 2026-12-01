@@ -1670,10 +1670,13 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
         from . import aitag
         why = aitag.http_problem(segments, str(payload.get("cwd") or os.getcwd()))
     if not why:
-        from . import aitag
         path_changed, trusted = path_change(scan), _project_trusted(cmd)
-        # read-only GitHub API scripts the coordinator or user vouched for, by the sha256 of their content
-        pins = set((aitag.project_config().get("guards") or {}).get("readonly_api_scripts") or [])
+        # read-only GitHub API scripts the coordinator or user vouched for, by the sha256 of their content;
+        # a malformed list skips nothing
+        try:
+            pins = set(script_pins((aitag.project_config().get("guards") or {}).get("readonly_api_scripts") or []))
+        except (ValueError, AttributeError):
+            pins = set()
         for f in _scripts(segments, str(payload.get("cwd") or os.getcwd())):
             try:
                 data = f.read_bytes()
