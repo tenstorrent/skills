@@ -45,6 +45,7 @@ CONSERVATIVE_X = 2.0
 DAY_S = 86400
 WEEK_S = 7 * DAY_S
 MIN_PAIR_S = 60.0   # a promised time is never read as under a minute (the pairs' floor)
+MINUTE_S = 60        # seconds a minute has, for the absolute errors read in minutes
 WINDOW_D = 7.0     # the trailing days a replay reads
 ROUND_DIGITS = 3   # the digits the medians are rounded to
 MOVE_S = 900
@@ -546,12 +547,12 @@ def replay_estimates(db, now: float, days: float = WINDOW_D) -> dict:
         err.setdefault(k, [[], []])[0].append(abs(p["actual"] - p["promised"]))
         err[k][1].append(abs(p["actual"] - promised))
 
-    def med(xs: list[float], n: int = 3) -> float | None:
+    def med(xs: list[float], n: int = ROUND_DIGITS) -> float | None:
         return round(statistics.median(xs), n) if xs else None
 
     return {"before": {k: med(v) for k, v in before.items()},
             "after": {k: med(v) for k, v in after.items()},
-            "error_min": {k: [med([x / 60 for x in v[0]], 1), med([x / 60 for x in v[1]], 1)] for k, v in err.items()},
+            "error_min": {k: [med([x / MINUTE_S for x in v[0]], 1), med([x / MINUTE_S for x in v[1]], 1)] for k, v in err.items()},
             "count": {k: len(v) for k, v in after.items()}, "quoted_flagged": flagged}
 
 
