@@ -54,7 +54,7 @@ def last_run(db) -> tuple[list[str], dict, Path, str] | None:
         return None
 
 
-def fire(p, cfg, log, background: bool = True):
+def refresh(p, cfg, log, background: bool = True):
     """Start the refresh in the background. False when nothing can be replayed, None while one
     for the same wake is already under way. `background=False` runs it in the caller's thread
     (tests)."""
@@ -71,11 +71,11 @@ def fire(p, cfg, log, background: bool = True):
     def work():
         try:
             proc = subprocess.run(argv, input=PROMPT.encode(), capture_output=True,
-                                  timeout=TIMEOUT_S, cwd=cwd, env=_env(cfg, recorded_env))
-            _book(p, proc, cfg, log)
+                                  timeout=TIMEOUT_S, cwd=cwd, env=_refresh_env(cfg, recorded_env))
+            _book_run(p, proc, cfg, log)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"cache refresh failed: {type(e).__name__}: {e}"[:400])
-            _record(p, False)
+            _book_attempt(p, False)
         finally:
             with _lock:
                 _inflight.discard(str(run_dir))
@@ -87,7 +87,7 @@ def fire(p, cfg, log, background: bool = True):
     return True
 
 
-def _json(line: str):
+def _parse_line(line: str):
     try:
         return json.loads(line)
     except ValueError:
@@ -109,7 +109,7 @@ def ttl_env(cfg: dict) -> dict:
     return get_provider(cfg.get("core_provider") or "claude").cache_env("1h")
 
 
-def _env(cfg: dict, recorded: dict) -> dict:
+def _refresh_env(cfg: dict, recorded: dict) -> dict:
     """The daemon's environment with the recorded run's request-shaping entries (the CLI's own
     flags and PATH; the run's identity variables stay the daemon's) and the 1-hour lifetime."""
     keep = {k: v for k, v in (recorded or {}).items()
@@ -118,7 +118,7 @@ def _env(cfg: dict, recorded: dict) -> dict:
     return {**os.environ, **keep, **ttl_env(cfg)}
 
 
-def last_turn(db) -> float:
+def last_own_turn(db) -> float:
     """When the session's last own turn ended (a lane turn resumes no session): the cache's last use
     but for a refresh."""
     row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + OWN_SQL)
@@ -131,14 +131,14 @@ def in_a_row(ref: dict, turn: float) -> int:
     return 0 if turn > max(float(ref.get("at") or 0), float(ref.get("fail") or 0)) else int(ref.get("n") or 0)
 
 
-def busy() -> bool:
+def in_flight() -> bool:
     """Whether a refresh is under way: a coordinator turn waits for it, so the two never resume
     the session's transcript at once."""
     with _lock:
         return bool(_inflight)
 
 
-def _record(p, ok: bool) -> None:
+def _book_attempt(p, ok: bool) -> None:
     """Remember a refresh attempt: a success is the cache's last use (the next refresh and the next
     wake wait from it); a failure leaves that time alone, so its retry stays inside the same cache
     window, and counts toward coordinator.cache_wake_max like a success."""
@@ -146,7 +146,7 @@ def _record(p, ok: bool) -> None:
     d = dbm.DB(p.db.path)
     try:
         prev = d.kv(KEY) or {}
-        n = in_a_row(prev, last_turn(d)) + 1
+        n = in_a_row(prev, last_own_turn(d)) + 1
         d.set_kv(KEY, {**prev, "at" if ok else "fail": now, "n": n})
         if ok:   # the next wake judges its lifetime on this 1h write (cachettl.choose_session)
             d.set_kv(coordsession.KEY, cachettl.session_record(d.kv(coordsession.KEY), "resume", "1h", now))
@@ -154,12 +154,12 @@ def _record(p, ok: bool) -> None:
         d.close()
 
 
-def _book(p, proc, cfg, log) -> None:
+def _book_run(p, proc, cfg, log) -> None:
     """Book the refresh's spend through a connection of its own and record the attempt. A run
     that failed or booked no usage books nothing."""
     usage, model = {}, ""
     for line in proc.stdout.decode(errors="replace").splitlines():
-        j = _json(line) or {}
+        j = _parse_line(line) or {}
         msg = j.get("message") if isinstance(j.get("message"), dict) else {}
         for at in (j, msg):   # the call's usage: nested in a message, or on the result event
             if isinstance(at.get("usage"), dict):
@@ -168,9 +168,9 @@ def _book(p, proc, cfg, log) -> None:
     if proc.returncode != 0 or not usage:
         why = (proc.stderr or b"no usage in its output").decode(errors="replace").strip()[:200]
         log(f"cache refresh failed (exit {proc.returncode}): {why}")
-        _record(p, False)
+        _book_attempt(p, False)
         return
-    _record(p, True)
+    _book_attempt(p, True)
     usd, _ = localspend.price(model or "opus", usage)
     d = dbm.DB(p.db.path)
     try:

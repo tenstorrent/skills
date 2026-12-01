@@ -31,7 +31,7 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
 
     monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
     logs = []
-    assert cacherefresh.fire(p, {**p.config(), "core_provider": "claude"}, logs.append, background=False) is True
+    assert cacherefresh.refresh(p, {**p.config(), "core_provider": "claude"}, logs.append, background=False) is True
     assert ran["argv"] == ["agent", "--resume", "sid-now", "--flag"], ran["argv"]
     assert ran["cwd"] == str(p.base)
     assert ran["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h", "the refresh did not ask for the 1h lifetime"
@@ -58,7 +58,7 @@ def test_a_failed_refresh_books_nothing_and_keeps_the_caches_last_use(env, monke
 
         monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
         logs = []
-        cacherefresh.fire(p, p.config(), logs.append, background=False)
+        cacherefresh.refresh(p, p.config(), logs.append, background=False)
         kv = p.db.kv(cacherefresh.KEY)
         assert kv["n"] == n and kv["fail"] > 0, "a failed attempt is not recorded: the next tick would fire again"
         assert kv["at"] == 123.0, "a failed refresh moved the cache's last use"
@@ -72,15 +72,15 @@ def test_fire_skips_a_session_whose_last_wake_went_at_5m(env):
     from ttp import cacherefresh
     p = make(env)
     _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base), ttl="5m")
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
 
 
 def test_fire_skips_when_nothing_can_be_replayed(env):
     from ttp import cacherefresh
     p = make(env)
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
     _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base))
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is True
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is True
 
 
 def test_fire_skips_a_recorded_wake_with_no_session_to_refresh(env, monkeypatch):
@@ -88,7 +88,7 @@ def test_fire_skips_a_recorded_wake_with_no_session_to_refresh(env, monkeypatch)
     from ttp import cacherefresh
     p = make(env)
     _recorded_wake(p, ["agent", "--flag"], str(p.base))
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
 
 
 def test_fire_skips_a_wake_whose_argv_names_deleted_private_files(env):
@@ -96,7 +96,7 @@ def test_fire_skips_a_wake_whose_argv_names_deleted_private_files(env):
     from ttp import cacherefresh
     p = make(env)
     _recorded_wake(p, ["agent", "--resume", "sid"], str(p.base), private_files=["/tmp/gone.json"])
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is False
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is False
 
 
 def test_a_lane_turn_recorded_after_the_session_wake_does_not_hide_it(env):
@@ -110,7 +110,7 @@ def test_a_lane_turn_recorded_after_the_session_wake_does_not_hide_it(env):
     p.db.x("INSERT INTO runs(role, status, dir, note) VALUES('coordinator', 'ok', ?, ?)",
            (str(lane), json.dumps({coordroute.LANE: "routine"})))
     assert cacherefresh.last_run(p.db)[2] == run
-    assert cacherefresh.fire(p, p.config(), lambda m: None, background=False) is True
+    assert cacherefresh.refresh(p, p.config(), lambda m: None, background=False) is True
 
 
 def test_the_gap_replay_counts_a_call_once_however_many_content_blocks_it_logged(tmp_path):

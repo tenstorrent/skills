@@ -15772,7 +15772,7 @@ def test_a_turn_between_two_gaps_starts_the_refresh_count_over(env):
     p = make(env)
     p.db.set_kv("cache_refresh", {"at": 100.0, "n": 2})
     p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', 200, 200, 'ok')")
-    cacherefresh._record(p, True)
+    cacherefresh._book_attempt(p, True)
     assert p.db.kv("cache_refresh")["n"] == 1, "the count carried over a coordinator turn"
 
 
@@ -15782,13 +15782,13 @@ def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     p.db.add_task("long run", "s", kind="work", status="running")
     p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (clock[0], clock[0]))
     fired = []
-    monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: fired.append(a) or True)
+    monkeypatch.setattr(cacherefresh, "refresh", lambda *a, **k: fired.append(a) or True)
     clock[0] += 3030
     d.maybe_coordinate()
     assert fired, "the cache due wake fired no refresh"
     assert not turns, "the cache wake started a coordinator turn"
     # A refresh that cannot fire marks the retries away: no fire loop on every tick.
-    monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: False)
+    monkeypatch.setattr(cacherefresh, "refresh", lambda *a, **k: False)
     d.maybe_coordinate()
     assert p.db.kv(cacherefresh.KEY) == {"fail": clock[0], "n": 2}
 

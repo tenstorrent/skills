@@ -12968,7 +12968,7 @@ class Daemon:
         db, c = self.p.db, self.cfg["coordinator"]
         if db.one("SELECT id FROM runs WHERE role='coordinator' AND status='running' AND " + coordroute.NOT_SHADOW_SQL):
             return   # a shadow turn (coordroute.py) holds no wake back
-        if cacherefresh.busy():
+        if cacherefresh.in_flight():
             return   # a cache refresh resumes the session: the turn starts once it ends
         now = time.time()
         if now < float(db.kv("coordinator_backoff_until", 0)) and not (
@@ -13056,7 +13056,7 @@ class Daemon:
                 if w["due"] == "cache":
                     # The cheap refresh keeps the session's prompt cache warm (cacherefresh.py);
                     # nothing else wakes a turn, so an unfireable refresh stops the retries too.
-                    fired = cacherefresh.fire(self.p, self.cfg, lambda m: log(self.p, m))
+                    fired = cacherefresh.refresh(self.p, self.cfg, lambda m: log(self.p, m))
                     if fired is False:   # None: one is already under way
                         db.set_kv(cacherefresh.KEY, {"fail": now, "n": max(int(c.get("cache_wake_max", 2) or 0), 0)})
                     return
@@ -23693,7 +23693,7 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
             idle_at = min(last + max(idle_s, backoff), cap)
         else:
             held = f"held by the budget gate ({gate['level']})"
-    # A cheap refresh (cacherefresh.fire) keeps the session's prompt cache warm while work is open
+    # A cheap refresh (cacherefresh.refresh) keeps the session's prompt cache warm while work is open
     # or a look is due within the hour, so the next wake reads its context instead of re-writing
     # it. Work only waiting on its gates for hours, with nothing due, may let the cache go cold.
     if gate_ok and (open_work or cachettl.due_soon(db, now)):
@@ -23714,7 +23714,7 @@ CACHE_WAKE_WINDOW_S = 600.0
 
 
 def cache_wake_at(db, c: dict, skipped: float) -> float | None:
-    """When a cache refresh (cacherefresh.fire) keeps the coordinator's prompt cache warm while
+    """When a cache refresh (cacherefresh.refresh) keeps the coordinator's prompt cache warm while
     work is open or a look is due within the hour, or None. The cache lives coord.cache_ttl_s
     after its last use, the later of the last turn's start, its end and the last refresh; a wake
     re-writing it costs ~40x one reading it (replay of 3 days: $1.09-1.40 cold vs $0.06-0.25 kept warm).
@@ -23726,7 +23726,7 @@ def cache_wake_at(db, c: dict, skipped: float) -> float | None:
     if wait <= 0 or wait + CACHE_WAKE_WINDOW_S > coord.cache_ttl_s(c) + 1:
         return None
     ref = db.kv(cacherefresh.KEY) or {}
-    turn = cacherefresh.last_turn(db)
+    turn = cacherefresh.last_own_turn(db)
     n = cacherefresh.in_a_row(ref, turn)
     if n >= int(c.get("cache_wake_max", 2) or 0):
         return None
