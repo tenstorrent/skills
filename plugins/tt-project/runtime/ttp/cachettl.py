@@ -181,9 +181,10 @@ def likely_next(sig: dict, now: float) -> tuple[bool, str]:
 
 
 def due_soon(db, now: float) -> bool:
-    """Whether a look is due within the hour (a queued task or an llm schedule, the same signals
-    likely_next weighs): a wake then reads the session's prompt cache, worth keeping warm."""
-    return bool(signals(db, now)["due"])
+    """Whether a look is due within the hour (a queued task, an llm schedule or a look the coordinator
+    set, the signals likely_next weighs): a wake then reads the session's prompt cache, worth keeping warm."""
+    from . import looks
+    return bool(signals(db, now)["due"]) or any(x["at"] <= now + NEXT_MIN * 60 for x in looks.pending(db))
 
 
 def choose(state, fp: dict, now: float, warm_min: float = WARM_MIN, signals=None) -> tuple[str, str]:

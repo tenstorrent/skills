@@ -23669,10 +23669,15 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
     # `db` is the caller's own connection: the web app calls this from its request threads, and an
     # SQLite connection works only in the thread that opened it.
     db, c = db or p.db, cfg["coordinator"]
-    if nxt := looks.pending(db):   # the coordinator chose its next look: no fixed wake meanwhile
-        return {"at": nxt[0]["at"], "due": None, "held": None, "wake": db.kv("idle_wake", {}) or {},
-                "starve": None, "look": nxt[0]["text"]}
     gate = gates.get(cfg.get("core_provider", "claude"))
+    if nxt := looks.pending(db):   # the coordinator chose its next look: no fixed wake meanwhile
+        # The look's own time stays the wake time when it is earlier than a cache refresh.
+        cache_at = cache_wake_at(db, c, 0.0) if (gate is None or gate["allow_optional"]) and (
+            db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now)) else None
+        live = cache_at is not None and now < cache_at + CACHE_WAKE_WINDOW_S
+        return {"at": min(nxt[0]["at"], cache_at) if live else nxt[0]["at"],
+                "due": "cache" if live and cache_at < now else None, "held": None,
+                "wake": db.kv("idle_wake", {}) or {}, "starve": None, "look": nxt[0]["text"]}
     last = float(db.kv("last_coordinator_turn", 0))
     idle_s = float(c.get("idle_wake_s", 3000))
     fp = wake_fingerprint(p, gates, db, cfg.get("core_provider"))

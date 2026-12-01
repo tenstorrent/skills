@@ -135,6 +135,27 @@ def test_the_gap_replay_counts_a_call_once_however_many_content_blocks_it_logged
     assert (got["read"], got["w1"], got["f1"], got["in"], got["out"]) == (1000, 1010, 1000, 2, 4), got
 
 
+def test_the_gap_replay_prices_the_shipped_rule_two_refreshes_then_cold(tmp_path):
+    """A gap past what coordinator.cache_wake_max refreshes reach is a cold wake that also paid them."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cache_gap_replay", RUNTIME.parents[2] / "scripts" / "cache_gap_replay.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    now = time.time()
+    # Wakes ending at -10 h, -8.5 h (a gap of 90 min after the first), then at -1.5 h (a gap of 7 h).
+    for run, (start, end) in {1: (-10.2, -10.0), 2: (-8.5, -8.4), 3: (-1.4, -1.3)}.items():
+        d = tmp_path / str(run)
+        d.mkdir()
+        (d / "prefix.json").write_text("{}")
+        (d / "exit.json").write_text(json.dumps({"started": now + start * 3600, "ended": now + end * 3600}))
+        (d / "output.jsonl").write_text(json.dumps({"type": "assistant", "message": {"id": "a", "usage": {
+            "input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 0,
+            "cache_creation": {"ephemeral_1h_input_tokens": 100000}}}}))
+    rows = {r["run"]: r for r in mod.wake_rows(str(tmp_path), 2)}
+    assert rows[2]["rewrite"] == 100000 and rows[2]["warm_usd"] < rows[2]["cold_usd"], rows[2]
+    assert rows[3]["rewrite"] == 0 and rows[3]["warm_usd"] > rows[3]["cold_usd"], rows[3]
+
+
 def test_the_wake_that_started_the_session_is_refreshed_by_resuming_it(env, monkeypatch):
     """A wake launched with --session-id (the session's first) leaves a cache the next wake
     resumes: its refresh resumes the session the kv knows."""

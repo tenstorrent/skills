@@ -15748,6 +15748,28 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
     p.db.x("INSERT INTO schedules(name, kind, enabled, every_s, next_run) "
            "VALUES('daily', 'llm', 1, 3600, ?)", (t0 + 1800,))
     assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
+    p.db.x("DELETE FROM schedules WHERE name='daily'")
+    # So does a look the coordinator set (the next-check mechanism): the look's own time stays the wake
+    # time while it is earlier, and one further out with no open work leaves the cache to go cold.
+    from ttp import looks
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None
+    looks.add(p.db, t0 + 3310 + 2 * 3600, "far check", now=t0)
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a look two hours out kept the cache warm"
+    p.db.set_kv(looks.KEY, [])
+    looks.add(p.db, t0 + 3310 + 1800, "near check", now=t0)
+    w = idle_wake(p, d.cfg, {}, t0 + 3310)
+    assert w["due"] == "cache" and w["look"] == "near check", w
+    p.db.set_kv(looks.KEY, [])
+    # Open work keeps it warm under a far look too; the look's time is the wake time when it is earlier.
+    tid2 = p.db.add_task("run", "s", kind="work", status="running")
+    looks.add(p.db, t0 + 90, "soon", now=t0)
+    assert idle_wake(p, d.cfg, {}, t0 + 60)["at"] == t0 + 90
+    p.db.set_kv(looks.KEY, [])
+    looks.add(p.db, t0 + 10 * 3600, "far check", now=t0)
+    assert idle_wake(p, d.cfg, {}, t0 + 3330)["due"] == "cache"
+    p.db.update_task(tid2, status="done")
+    p.db.set_kv(looks.KEY, [])
+    looks.add(p.db, t0 + 3310 + 1800, "near check", now=t0)   # keeps the cache due for the rest
     # At most cache_wake_max refreshes in a row without a turn in between.
     p.db.x("DELETE FROM runs")
     p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0, t0))
