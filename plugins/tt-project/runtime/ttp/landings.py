@@ -316,7 +316,7 @@ def _pct(xs: list[float], q: float) -> float:
     return xs[int(round(q * (len(xs) - 1)))] if xs else 0.0
 
 
-def gaps(rows: list[dict]) -> dict[str, float]:
+def gap_by_cause(rows: list[dict]) -> dict[str, float]:
     """The landings' wall time between runs by cause ("run" left out), largest first."""
     out: dict[str, float] = {}
     for r in rows:
@@ -335,7 +335,7 @@ def summary(rows: list[dict], top: int = 5) -> dict:
     for r in rows:
         for c, s in r["causes"].items():
             causes[c] = causes.get(c, 0.0) + s
-    gap_by = gaps(rows)
+    gap_by = gap_by_cause(rows)
     total = sum(tot)
     steps = {}
     for name, cs in STEPS.items():
@@ -468,7 +468,7 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
         pool: dict[str, tuple[float, list]] = {}
         for cause in {c for r in week for c in r["causes"] if c not in ("run", "queue")}:
             rows = stage_rows(week, cause)
-            if s := gaps(rows).get(cause, 0.0):
+            if s := gap_by_cause(rows).get(cause, 0.0):
                 pool[cause] = (s, rows)
         if pool:
             cause, (s, rows) = max(pool.items(), key=lambda x: x[1][0])
@@ -484,7 +484,7 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             out.append(line)
         for cause, (commit, _ts) in STAGE_FIX.items():
             rows = stage_rows(week, cause)
-            s = gaps(rows).get(cause, 0.0)
+            s = gap_by_cause(rows).get(cause, 0.0)
             out.append(f"{cause} delay since its fix {commit}: no landing yet" if not rows else
                        f"{cause} delay since its fix {commit}: {dur(s / len(rows))} per landing (n={len(rows)})")
     return out
