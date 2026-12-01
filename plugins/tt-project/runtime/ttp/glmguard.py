@@ -164,6 +164,7 @@ SCRATCH_LINE = ("## The allowed ways\n"
                 ' `> "$TMPDIR/body.md"`. Never write in another project, a hidden home entry or a `state/` folder.\n'
                 "- Never edit the guard's files (`glm_guard.*`) or the run's `TTP_*` identity; reading them is fine.\n"
                 "- Spell each command out: no program or operand from a variable (other than `$TMPDIR`), `$(...)` or `eval`.\n"
+                "- Name the run folder and your worktree by their literal paths, not `$TTP_RUN_DIR` or `$(pwd)`.\n"
                 "- For a `ttp` control call, a publish, secrets or a device step, stop and hand back to Opus with the"
                 " reason (`needs_opus`). The guard refuses everything else outside these ways.")
 # What a code run's own checklist (template kind-code.md) leaves out of its check before it hands off done: the
@@ -1026,19 +1027,21 @@ def _py_without_text(body: list[str]) -> list[str]:
 _ARITH = re.compile(r"\$\(\((?=(?:[^()]|\([^()]*\))*\)\))")   # `$((` that closes with `))`: arithmetic, no command
 
 
-_SED_SCRIPT = re.compile(r"""(\bsed\b(?:\s+(?:-[-\w=.]+|--\w[\w-]*=\S+))*\s+(?:-e\s+)?)'([^']*)'""")
+_SED_SCRIPT = re.compile(r"""(\s*(?:(?:do|then|else)\s+)?\bsed\b(?:\s+(?:-[-\w=.]+|--\w[\w-]*=\S+))*\s+(?:-e\s+)?)'([^']*)'""")
+_SED_RUNS = re.compile(r"[|/#,!]\w*e\w*\s*$|(?<![A-Za-z])e\b")   # an `e` flag or command: sed runs the text
 
 
 _GREP_PATTERN = re.compile(r"""(\s*(?:(?:do|then|else)\s+)?(?:e?grep|fgrep)\b(?:\s+-[-\w=.]+)*\s+(?:-e\s+)?)'([^']*)'""")
 
 
-def _grep_patterns(view: str) -> str:
-    """`view` with the single-quoted pattern of each `grep` command blanked. Only a command the shell starts counts
-    (a top-level piece of `view`, quotes read as bash does): `x="grep '"; ...` is a string, not a grep."""
+def _quoted_text(view: str) -> str:
+    """`view` with the single-quoted pattern of each `grep` and script of each `sed` blanked. Only a command the shell
+    starts counts (a top-level piece of `view`, quotes read as bash does): `x="grep '"; ...` is a string, not a grep."""
     from . import hook
     out, last = [], 0
     for start, _, _ in hook._pieces(view):
-        if m := _GREP_PATTERN.match(view, start):
+        m = _GREP_PATTERN.match(view, start) or _SED_SCRIPT.match(view, start)
+        if m and not (m.re is _SED_SCRIPT and _SED_RUNS.search(m[2])):
             out += [view[last:m.start(2)], ""]
             last = m.end(2)
     return "".join(out) + view[last:]
@@ -1048,9 +1051,7 @@ def _inert(view: str) -> str:
     """`view` read as bash does: `$((1+2))` is arithmetic, so its `(` starts no command, and the single-quoted script
     of each `sed` is text (`s|a|"$s" b|` names an expansion, runs nothing) unless an `e` flag or command runs it; the
     single-quoted pattern of a `grep` is text too (`grep '\\$(\\|eval'`), no program runs it."""
-    view = _ARITH.sub("$[", view)
-    view = _grep_patterns(view)
-    return _SED_SCRIPT.sub(lambda m: m[0] if re.search(r"[|/#,!]\w*e\w*\s*$|(?<![A-Za-z])e\b", m[2]) else f"{m[1]}''", view)
+    return _quoted_text(_ARITH.sub("$[", view))
 
 
 # commands that only read or print: an operand of theirs the guard cannot read writes nothing
@@ -1465,6 +1466,43 @@ _SCRIPT_LINE = GUARD_READERS | {"cd", "echo", "mkdir", "true"}
 # what could stand in for a bare python that keeps the run-time judge: an assignment (`PATH=`), a function, a
 # wrapper that drops the environment, or a command or process substitution
 _STAND_IN = re.compile(r"(?:^|[\s;&|(])[A-Za-z_]\w*=|\w\s*\(\)|\b(?:sudo|doas|exec|su)\s|\$\(|`|[<>]\(")
+# a command the guard reads as a plain reader (its quoted pattern or script is text, its operands write nothing)
+# taking a definition of the same name: a function or alias named `grep` runs that pattern as code
+_NAMES = "(?:grep|egrep|fgrep|sed|python[\\d.]*|" + "|".join(sorted(map(re.escape, _READ_LINE | _SCRIPT_LINE))) + ")"
+_SHADOWED = re.compile(rf"(?<![\w./-])(?:function\s+|alias\s+(?:-\S+\s+)*)({_NAMES})(?![\w./-])"
+                       rf"|(?:^|(?<=[;&|({{\n])|\b(?:do|then|else)\s)[ \t]*({_NAMES})\s*\(\s*\)\s*[{{(]", re.M)
+SHADOW_WHY = "a function or alias may not take the name of a command the guard reads (grep, sed, cat, ls, python, ...)"
+# `$'...'` holding `\'`: bash ends the string at the real quote, the quote reader (hook._quoting) at the escaped one,
+# and the text between them reads as quoted
+_ANSI_ESCAPED_QUOTE = re.compile(r"\$'(?:[^'\\]|\\[^'])*\\'")
+ANSI_QUOTE_WHY = "a `$'...'` string holding \\' is quoted in a way the guard cannot read; use \"...\" or '...'\"'\"'...'"
+
+
+def _shadowed(view: str) -> str:
+    """The name of a command `view` redefines as a function or alias (_SHADOWED), else ''."""
+    m = _SHADOWED.search(view)
+    return m[1] or m[2] if m else ""
+
+
+def _ansi_escaped_quote(words: str) -> bool:
+    """Whether `words` has an unquoted `$'...'` string holding `\\'` (_ANSI_ESCAPED_QUOTE)."""
+    from . import hook
+    return any(not hook._quoting(words)[m.start()][0] for m in _ANSI_ESCAPED_QUOTE.finditer(words))
+
+
+_PWD_SUBST = re.compile(r"\$\(\s*pwd\s*\)")
+
+
+def _stand_in(text: str, files: list[str], env, found=_STAND_IN) -> bool:
+    """`found` (_STAND_IN, _PY_STAND_IN) finds a word in `text` that could stand in for a bare python. A `$(pwd)` (the
+    builtin: it prints a folder and changes nothing) is none, when the script `files` (the paths a heredoc writes) are in
+    the run's own temp folder and no `function`, `alias` or `enable` word could make `pwd` another command (`pwd(){` and
+    `PATH=` still match)."""
+    tmp = (env or {}).get("TMPDIR") or "\0"
+    if all(f.startswith(("$TMPDIR/", "${TMPDIR}/", tmp.rstrip("/") + "/")) for f in files) \
+            and not re.search(r"\b(?:function|alias|enable)\s", text):
+        text = _PWD_SUBST.sub("", text)
+    return bool(found.search(text))
 
 
 def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bool:
@@ -1475,9 +1513,10 @@ def _python_script_body(cmd: str, lines: list[str], i: int, pos: int, env) -> bo
     from . import hook, pyproof
     piece = hook._piece_at(lines[i], pos)[0]
     words = hook._split(cmd)[0]
-    files = [os.path.basename(m[2]) for m in hook.REDIRECT_RE.finditer(piece)]
+    paths = [m[2] for m in hook.REDIRECT_RE.finditer(piece)]
+    files = [os.path.basename(f) for f in paths]
     if not (hook.HEREDOC_RE.match(lines[i], pos)[2] and hook._first_word(piece) == "cat" and len(files) == 1
-            and _judge_loads(words, env)) or _STAND_IN.search(words + "\n".join(lines)):
+            and _judge_loads(words, env)) or _stand_in(words + "\n".join(lines), paths, env):
         return False
     runs = 0
     for argv in hook._all_segments(words):
@@ -1496,7 +1535,7 @@ _PY_SWAP = re.compile(r"(?:^|[\s;&|(])(?:PATH|LD_\w+|BASH_ENV|ENV|SHELL)=|\w\s*\
 _PY_STAND_IN = re.compile(_PY_SWAP.pattern + r"|\$\(|`|[<>]\(")   # (a substitution runs in a subshell: it swaps nothing)
 
 
-def _python_run_body(cmd: str, lines: list[str], i: int, pos: int, judged: bool = False) -> bool:
+def _python_run_body(cmd: str, lines: list[str], i: int, pos: int, judged: bool = False, env=None) -> bool:
     """For the expansion rule only: the quoted heredoc at `pos` of `lines[i]` is `cat > FILE <<'EOF'` (one file), a
     bare `python FILE` of the command runs that file, and no other word of the command names it (`bash FILE`, `cp`,
     `chmod`): python text, whose `$T` is no expansion of the shell's. It reads no program text and needs no run-time
@@ -1504,9 +1543,10 @@ def _python_run_body(cmd: str, lines: list[str], i: int, pos: int, judged: bool 
     from . import hook, pyproof
     piece = hook._piece_at(lines[i], pos)[0]
     words = hook._split(cmd)[0]
-    files = [os.path.basename(m[2]) for m in hook.REDIRECT_RE.finditer(piece)]
+    paths = [m[2] for m in hook.REDIRECT_RE.finditer(piece)]
+    files = [os.path.basename(f) for f in paths]
     if not (hook.HEREDOC_RE.match(lines[i], pos)[2] and hook._first_word(piece) == "cat" and len(files) == 1) \
-            or _PY_STAND_IN.search(words + "\n".join(lines)):
+            or _stand_in(words + "\n".join(lines), paths, env, _PY_STAND_IN):
         return False
     runs = 0
     for argv in hook._all_segments(words):
@@ -1536,7 +1576,7 @@ def _python_keys(cmd: str, env) -> str:
     for i, body, pos in bodies:
         argv = list(hook._first_argv(hook._piece_at(lines[i], pos)[0]))
         if (argv and re.fullmatch(r"python[\d.]*", argv[0]) and argv[1:] in ([], ["-"]) and pyproof._keeps_site(argv)
-                and hook.HEREDOC_RE.match(lines[i], pos)) or _python_run_body(cmd, lines, i, pos, judged=True):
+                and hook.HEREDOC_RE.match(lines[i], pos)) or _python_run_body(cmd, lines, i, pos, judged=True, env=env):
             cmd = cmd.replace("\n".join(body), "\n".join(_KEY.sub(lambda m: " " * len(m[0]), ln) for ln in body), 1)
     return cmd
 
@@ -1562,9 +1602,13 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
             ln for i, body, pos in bodies if not hook._data_body(lines, i, pos) and not (
                 hook.HEREDOC_RE.match(lines[i], pos)[2]
                 and pathguard.INTERPRETER_RE.match(hook._first_word(hook._piece_at(lines[i], pos)[0]))
-                or _python_script_body(cmd, lines, i, pos, e) or drop_python and _python_run_body(cmd, lines, i, pos))
+                or _python_script_body(cmd, lines, i, pos, e) or drop_python and _python_run_body(cmd, lines, i, pos, env=e))
             for ln in body])
     view = command_view()
+    if name := _shadowed(view):
+        return f"{SHADOW_WHY}: {name}"
+    if _ansi_escaped_quote("\n".join(lines)):
+        return ANSI_QUOTE_WHY
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)

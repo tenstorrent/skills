@@ -709,14 +709,14 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
                 put(paths.pop(), "write", f"{name} destination", True)
             for a in paths:
                 put(a, "write" if name == "mv" else "read", f"{name} source")
-        elif name == "sed" and (sed := _sed_operands(args))[0]:
-            _, scripts, sfiles, files = sed
+        elif name == "sed" and ((sed := _sed_operands(args))[0] or any(map(_sed_writes, sed[1]))):
+            inplace, scripts, sfiles, files = sed
             for a in files:
-                put(a, "write", "sed -i target", True)
+                put(a, *(("write", "sed -i target", True) if inplace else ("read", "sed argument")))
             for a in sfiles:
                 put(a, "executed", "sed -f script")
             for f in (f for a in scripts for f in _sed_writes(a)):   # a `w file` command writes that file
-                put(f, "write", "sed -i script with a w command", True)
+                put(f, "write", "sed script with a w command", True)
         elif name in ("source", "."):
             for a in paths[:1]:
                 put(a, "executed", f"{name} runs it")

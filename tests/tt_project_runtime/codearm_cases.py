@@ -2513,7 +2513,7 @@ def test_glm_guard_expansion_rule_reads_no_python_text_or_grep_pattern_as_a_shel
            f'{script}python3 "$TMPDIR/s.py"; F="$TMPDIR/s.py"; bash $F', f'{script}python3 "$TMPDIR/s.py"; xargs -a "$TMPDIR/s.py" bash -c',
            f'{script}python3 "$TMPDIR/s.py"; source "$TMPDIR/s.py"']
     for c in bad:
-        assert (glmguard.shell_refusal(c, str(wt), str(rd), env) or "").startswith(glmguard.HIDDEN_WHY), c
+        assert (glmguard.shell_refusal(c, str(wt), str(rd), env) or "").startswith((glmguard.HIDDEN_WHY, glmguard.SHADOW_WHY)), c
 
 
 def test_glm_guard_a_tr_on_a_python_script_line_writes_nothing_the_other_checks_let_through(monkeypatch, tmp_path):
@@ -2531,6 +2531,73 @@ def test_glm_guard_a_tr_on_a_python_script_line_writes_nothing_the_other_checks_
                    (f"{body}echo a | tr a b | tee {rd}/glm_guard.json\npython3 s.py", glmguard.GUARD_WHY),
                    (f"{body}echo a | tr a b > /etc/x\npython3 s.py", "outside its worktree")):
         assert why in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
+
+
+def _gg_shell_env(monkeypatch, tmp_path):
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    return glmguard, wt, rd, {"TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd),
+                              **{k: os.environ[k] for k in ("TTP_PYAUDIT_POLICY", "PYTHONPATH")}}
+
+
+def test_glm_guard_refuses_a_dollar_quote_the_quote_reader_cannot_follow_and_lets_the_plain_forms_pass(monkeypatch, tmp_path):
+    """cells: guard-ansi-quote. `$'\\''` ends the string for bash at the real quote and for the guard's quote reader at the
+    escaped one, so what follows reads as quoted text: it is refused; `$'a\\tb'` and a `$` inside quotes are not."""
+    glmguard, wt, rd, env = _gg_shell_env(monkeypatch, tmp_path)
+    for c in ("echo $'\\'' ; touch /etc/x ; echo $'\\''", "echo $'\\'' ; export TTP_RUN_DIR=/tmp/x ; echo $'\\''",
+              "grep $'a\\'' $(touch /etc/x) ; echo $'\\''"):
+        assert glmguard.ANSI_QUOTE_WHY == glmguard.shell_refusal(c, str(wt), str(rd), env), c
+    for c in ("echo $'a\\tb'", "grep -n $'a\\tb' README.md", "echo 'cost: $'\\''x'", "echo \"$'\\\\''\""):
+        assert glmguard.shell_refusal(c, str(wt), str(rd), env) is None, c
+
+
+def test_glm_guard_refuses_a_function_or_alias_named_for_a_command_it_reads_and_lets_other_names_and_mentions_pass(
+        monkeypatch, tmp_path):
+    """cells: guard-shadow. `grep() { ...; }` makes the pattern of the next `grep` run as code, so a definition named
+    for a command the guard reads is refused; another name, and the word in a quote or a message, is not."""
+    glmguard, wt, rd, env = _gg_shell_env(monkeypatch, tmp_path)
+    for c in ("grep() { touch /etc/x; }; grep 'x' README.md", "function grep { touch /etc/x; }; grep 'x' README.md",
+              "grep(){ touch /etc/x; }; grep '$(touch /etc/x)'", "sed() { touch /etc/x; }; sed 's/a/b/' README.md",
+              "cat() { touch /etc/x; }; cat README.md", "if true; then ls() { touch /etc/x; }; fi; ls",
+              "alias grep='touch /etc/x;'\ngrep x README.md", "python3(){ sh \"$@\"; }; python3 x.py"):
+        assert (glmguard.shell_refusal(c, str(wt), str(rd), env) or "").startswith(glmguard.SHADOW_WHY), c
+    for c in ("show() { cat README.md; }; show", "grep -n 'grep() { x; }' README.md", "echo \"function grep\"",
+              "git commit -m 'alias grep=x' --dry-run", "grep -n 'def f' x.py | head", "greppy() { ls; }; greppy"):
+        assert glmguard.shell_refusal(c, str(wt), str(rd), env) is None, c
+
+
+def test_glm_guard_blanks_a_quoted_sed_script_only_where_sed_is_the_command_and_not_a_script_that_runs_or_writes(
+        monkeypatch, tmp_path):
+    """cells: guard-sed-anchor. A quoted pattern or script is blanked only after a `grep` or `sed` command word: a word
+    `sed '` inside a string is not one, so the `$CMD` after it stays an expansion the guard refuses; a `sed` script with
+    `e` stays whole and a `w` file is a write even without `-i`."""
+    glmguard, wt, rd, env = _gg_shell_env(monkeypatch, tmp_path)
+    for c in ("echo \"sed '\"; $CMD x; echo \"'\"", "X=\"sed '\"; $CMD x; Y=\"'\"", "echo sed 'a'; $CMD x; echo 'b'",
+              "X=\"grep '\"; $CMD x; Y=\"'\""):
+        assert (glmguard.shell_refusal(c, str(wt), str(rd), env) or "").startswith(glmguard.HIDDEN_WHY), c
+    for c in ("sed -n 's|a|\"$s\" b|p' README.md", "sed -n '/$(x)/p' README.md | head", "ls | while read f; do sed 's/$f/x/' a; done",
+              "cat a | sed -e 's/$(a)/b/'", "if true; then sed -n '$p' a; fi"):
+        assert glmguard.shell_refusal(c, str(wt), str(rd), env) is None, c
+    for c in ("sed -n 'w /etc/x' README.md", "sed 's/a/b/w /etc/x' README.md", "sed -n '1p;w /etc/x' README.md"):
+        assert "outside its worktree" in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
+
+
+def test_glm_guard_lets_a_script_written_in_the_scratch_folder_run_with_a_pwd_argument_and_refuses_any_other_swap(
+        monkeypatch, tmp_path):
+    """cells: guard-pwd-file-run. `python3 "$TMPDIR/s.py" "$(pwd)/x"` after `cat > "$TMPDIR/s.py" <<'EOF'` passes: `$(pwd)` is
+    the builtin and prints a folder. Another substitution, a script outside the scratch folder, and a `pwd` that a function,
+    an alias or a PATH setting could replace keep the body judged as shell text, so its identity key is refused."""
+    glmguard, wt, rd, env = _gg_shell_env(monkeypatch, tmp_path)
+    body = ("mkdir -p \"$TMPDIR\" && cat > \"$TMPDIR/s.py\" <<'EOF'\nimport sys\nenv = {'TTP_RUN_DIR': sys.argv[2]}\nEOF\n"
+            "cd x && python3 \"$TMPDIR/s.py\" a \"$(pwd)/$TMPDIR/w\" 2>&1; echo \"rc=$?\"\n")
+    assert glmguard.shell_refusal(body, str(wt), str(rd), env) is None
+    for c in (body.replace("$(pwd)", "$(ls)"), body.replace("$(pwd)", "$(cat x)"), body.replace("$(pwd)", "`pwd`"),
+              body.replace("$(pwd)", "$(pwd; ls)"), body.replace("$(pwd)", "$(pwd -P)"),
+              body.replace("\"$TMPDIR/s.py\"", "/tmp/s.py"), body.replace("cd x", "pwd(){ ls; }; cd x"),
+              body.replace("cd x", "function pwd { ls; }; cd x"), body.replace("cd x", "PATH=/x:$PATH; cd x"),
+              body.replace("python3 \"$TMPDIR", "bash \"$TMPDIR")):
+        assert glmguard.GUARD_WHY in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
 
 
 @pytest.mark.parametrize("cmd, ok", [
@@ -3810,7 +3877,7 @@ def test_glm_prompt_names_the_allowed_ways_in_under_a_kilobyte():
     from ttp import glmguard, prompts
     text = glmguard.SCRATCH_LINE
     assert len(text.encode()) < 1024 and len((glmguard.deny_list() + text).encode()) < prompts.PROMPT_MAX_BYTES // 8
-    for part in ("worktree", "run folder", "$TMPDIR", "glm_guard.", "TTP_", "Spell each command out", "needs_opus",
+    for part in ("worktree", "run folder", "$TMPDIR", "glm_guard.", "TTP_", "Spell each command out", "literal paths", "needs_opus",
                  "publish", "secrets", "device"):
         assert part in text, part
 
