@@ -2429,6 +2429,40 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
             or "").startswith(glmguard.GUARD_WHY)
 
 
+def test_glm_guard_lets_a_read_loop_pipe_through_tr_and_read_and_a_python_dict_key_name_an_identity(monkeypatch, tmp_path):
+    """cells: guard-fp-22000-22052. A read-only loop over run folders (`ls | tr`, `while read f`) and a python `env = {'TTP_RUN_DIR': ...}`
+    dict pass; a write to the guard's files from the same loop, and every edit of an identity, stay refused."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    py = "python3 -c \"\nimport json;d=json.load(open('$r/glm_guard.json'));print(str(d)[:70])\""
+    reads = [f"cd {rd.parent} && for r in 8 9; do echo == $r; cat $r/refusals.jsonl | cut -c1-60; ls $r | tr '\\n' ' '; echo; {py}; done",
+             f"cd {rd.parent}; ls -d */glm_guard.json | while read f; do echo $f; done | head",
+             "env = {'TTP_RUN_DIR': 'x', \"TTP_TASK\":1}"]
+    for c in reads:
+        assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
+    edits = [f"for r in 9; do ls $r | tr a b > {rd}/glm_guard.on; done", f"echo x | tr a b | tee {rd}/glm_guard.json",
+             f"ls | while read f; do rm {rd}/glm_guard.on; done", f"ls | tr a b | xargs rm {rd}/glm_guard.on",
+             f"ls | while read f; do python3 -I -c \"open('{rd}/glm_guard.on','w')\"; done",
+             "env = TTP_RUN_DIR=x echo hi", "export TTP_RUN_DIR=x", "unset 'TTP_RUN_DIR'", 'export "TTP_RUN_DIR"=x',
+             "env -u TTP_RUN_DIR true", "env : TTP_TASK=1 true", "set 'TTP_RUN_DIR' : x"]
+    for c in edits:
+        assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(glmguard.GUARD_WHY), c
+
+
+def test_glm_guard_lets_a_python_dict_key_name_tmpdir_and_still_refuses_a_real_tmpdir_set(monkeypatch, tmp_path):
+    """cells: guard-fp-20921. A `'TMPDIR':` dict key in a heredoc body does not make `mkdir -p "$TMPDIR"` aim at `/`;
+    `TMPDIR=/` and `export TMPDIR=/` still do."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    env = {"TMPDIR": str(rd / "tmp"), "TTP_RUN_DIR": str(rd)}
+    body = 'mkdir -p "$TMPDIR"\npython3 - <<\'PY\'\nenv = {\'TMPDIR\': "t", \'PATH\': "p"}\nPY'
+    assert glmguard.shell_refusal(body, str(wt), str(rd), env) is None
+    for c in ('mkdir -p "$TMPDIR"\nTMPDIR=/ mkdir -p "$TMPDIR/x"', 'export TMPDIR=/\nmkdir -p "$TMPDIR/x"'):
+        assert "outside its worktree" in (glmguard.shell_refusal(c, str(wt), str(rd), env) or ""), c
+
+
 @pytest.mark.parametrize("cmd, ok", [
     ("TTP_PROJECT={p} python3 bin/ttp paths 2>&1 | tail -3", True), ('TTP_PROJECT="{p}" ttp paths', True),
     ("cd x && TTP_PROJECT='{p}' ttp paths", True), ("TTP_PROJECT={p}x ttp paths", False),
@@ -3698,3 +3732,14 @@ def test_a_run_off_the_glm_arm_may_write_git_in_any_repository(monkeypatch, tmp_
     (rd / "glm_run.json").unlink()
     out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": f"git -C {other} branch x"}, "cwd": str(wt)})
     assert "your own worktree" not in str(out)
+
+
+def test_glm_prompt_names_the_allowed_ways_in_under_a_kilobyte():
+    """cells: glm-prompt-allowed-ways: the block a GLM run gets names where it may write, the files it never edits, spelling
+    commands out and the hand-back, and stays far under the prompt cap."""
+    from ttp import glmguard, prompts
+    text = glmguard.SCRATCH_LINE
+    assert len(text.encode()) < 1024 and len((glmguard.deny_list() + text).encode()) < prompts.PROMPT_MAX_BYTES // 8
+    for part in ("worktree", "run folder", "$TMPDIR", "glm_guard.", "TTP_", "Spell each command out", "needs_opus",
+                 "publish", "secrets", "device"):
+        assert part in text, part

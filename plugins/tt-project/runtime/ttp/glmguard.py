@@ -123,14 +123,14 @@ _ENV_I_RUNS = (r"""(?:["']?\$|["']?(?:\S*/)?(?:ttp|[a-z]*sh|python[\d.]*|perl|no
                r"""eval|source|nohup|setsid|nice|time|timeout|stdbuf|xargs|command|builtin)(?![\w.-]))""")
 TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR="$TTP_RUN_DIR/tmp"`), not a name set
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
-    + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
+    + _IDS + r"\b(?!['\"]:)|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
 # the guard's own files: a command line of plain readers only may name them (`cat <run>/glm_guard.json 2>&1`,
 # another run's too); one with any other command is refused, and a write to one is a run record's write (writes_outside, _run_record)
 GUARD_FILE = re.compile(r"\bglm_guard\.(?:on|json)\b")
 # readers with no output-file form (`uniq IN OUT`, `sort -o`, `less -o` write one) and no command-running form
 # (`rg --pre`, `find -exec`, `xargs` run one): only these may name the guard's files
-GUARD_READERS = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut", "jq", "ls"})
+GUARD_READERS = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut", "jq", "ls", "tr"})
 SAME_ID = re.compile(r"\b(TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)=(['\"]?)([^\s'\"`$~\\;&|<>()]*)\2(?=[\s;&|)]|$)",
                      re.M)   # not TTP_CODE_ARM_GUARD: setting the guard switch stays refused
 # an identity set to its own value (`TTP_RUN_DIR=$TTP_RUN_DIR`, `TTP_TASK="${TTP_TASK}"`): it edits nothing; a single-quoted
@@ -159,10 +159,13 @@ STATE_DB = re.compile(r"\bproject\.db\b|\bmachine-workers\.json\b|\b\.tt-project
 # human interaction stays on Opus, so its outward posts become drafts an Opus step reviews and sends.
 SCRATCH = "tmp"               # in the run folder: the run's own scratch folder, its TMPDIR (TMP, TEMP)
 SCRATCH_VARS = ("TMPDIR", "TMP", "TEMP")
-SCRATCH_LINE = ("Keep scratch files in $TMPDIR (a folder of your own in your run folder) or your worktree: write"
-                ' `> "$TMPDIR/body.md"`. Writes below the home folder or /tmp pass too, never in a hidden home entry'
-                " (a credential or config folder, a shell startup file), ~/bin, ~/Library/LaunchAgents, ~/.tt-project,"
-                " another project or the project's `state/` folder. The guard refuses writes anywhere else.")
+SCRATCH_LINE = ("## The allowed ways\n"
+                "- Write only under your worktree, your run folder or `$TMPDIR` (a folder of your own in it): write"
+                ' `> "$TMPDIR/body.md"`. Never write in another project, a hidden home entry or a `state/` folder.\n'
+                "- Never edit the guard's files (`glm_guard.*`) or the run's `TTP_*` identity; reading them is fine.\n"
+                "- Spell each command out: no program or operand from a variable (other than `$TMPDIR`), `$(...)` or `eval`.\n"
+                "- For a `ttp` control call, a publish, secrets or a device step, stop and hand back to Opus with the"
+                " reason (`needs_opus`). The guard refuses everything else outside these ways.")
 # What a code run's own checklist (template kind-code.md) leaves out of its check before it hands off done: the
 # review fails tests that pass without the change, and a large diff with no reason.
 HANDOFF_LINE = ("Before you hand off done, check your own diff as the independent review will. Revert your fix once and"
@@ -199,8 +202,8 @@ def _scratch_naming(cmd: str, run_dir: str, env) -> tuple[bool, bool, list[str] 
     home = str(env.get("HOME") or os.path.expanduser("~"))
     told, values = False, []
     for m in _SCRATCH_SET.finditer(cmd):
-        if m.start() in own | keep:
-            continue
+        if m.start() in own | keep or re.match(r"['\"]\s*:(?!=)", cmd[m.end():]) and cmd[m.start() - 1:m.start()] in "'\"":
+            continue   # a quoted dict key (`{'TMPDIR': x}`) names it without setting it
         told = True
         if m.start() in sets:
             v = re.sub(r"\$\{?TTP_RUN_DIR\}?(?!\w)", run_dir, sets[m.start()])
@@ -1473,7 +1476,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
-            os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd"} or (
+            os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"} or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
