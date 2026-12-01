@@ -112,6 +112,12 @@ def local_ok() -> bool:
     return ghauth.read().get("ok") is True
 
 
+def queued(cfg: dict | None = None, cwd: str | None = None) -> bool:
+    """Whether gh calls here go to the workstation queue (ghqueue): the route is the workstation and this
+    host's gh is not logged in."""
+    return route(cfg, cwd) == WORKSTATION and not local_ok()
+
+
 def repo_of(cwd: str | None) -> str:
     """owner/repo of the checkout at `cwd` (its origin's GitHub URL), or ""."""
     def read():
@@ -251,7 +257,7 @@ def run(real: str, args: list[str], input: bytes | None = None, cfg: dict | None
     """`gh args` with no login here, its output on ours: on the route; route unset or down, a write is
     held (HELD_RC), a public `gh api` read answered without a login, any other read run here as before."""
     import sys
-    if route(cfg, cwd) == WORKSTATION and not local_ok():
+    if queued(cfg, cwd):
         from .ghqueue import enqueue
         return enqueue(args, input, cwd)
     via = routed(args, cfg, cwd)

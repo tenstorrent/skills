@@ -287,6 +287,33 @@ def test_prbabysit_guard_adds_only_a_listed_label_to_an_owned_pr_and_never_a_rev
     assert _pb_why(p, cfg, *edit, "--add-label", "run-heavy", "--add-reviewer", "someone")
 
 
+def test_prbabysit_guard_leaves_pr_ownership_to_the_workstation_queue_when_nothing_is_recorded_here(env):
+    from ttp import ghauth
+    p, cfg = _pb_guarded(env)
+    p.db.set_kv("pr_babysit", {})
+    for branch in ("ttp/x", "feature/x", "main"):
+        p.db.x("UPDATE tasks SET branch=? WHERE id=?", (branch, p.db.add_task(f"t {branch}", "s")))
+    now = time.time()
+    ghauth._write(None, {"ok": False, "since": now, "checked_at": now, "error": "not logged in"})
+    queued = {**cfg, "delivery": {"gh_route": "workstation"}}
+    run = ("workflow", "run", "heavy.yml", "-R", "acme/widgets", "--ref")
+    assert _pb_why(p, queued, *run, "ttp/x") is None
+    assert "not listed" in _pb_why(p, queued, "workflow", "run", "nightly.yml", "-R", "acme/widgets", "--ref", "ttp/x")
+    for ref in ("main", "feature/x", "ttp/another-projects"):
+        assert "not the head of an open PR this project owns" in _pb_why(p, queued, *run, ref), ref
+    granted = {**queued, "delivery": {"gh_route": "workstation", "gh_branch_prefixes": ["feature/"]}}
+    assert _pb_why(p, granted, *run, "feature/x") is None
+    held = {**queued, "pr_babysit": {**cfg["pr_babysit"], "no_post_prs": ["acme/widgets#7"]}}
+    assert "no pr-watch record here" in _pb_why(p, held, *run, "ttp/x")
+    other = {**queued, "pr_babysit": {**cfg["pr_babysit"], "no_post_prs": ["acme/other#7"]}}
+    assert _pb_why(p, other, *run, "ttp/x") is None
+    for no_route in ({**cfg, "delivery": {"gh_route": "none"}}, {**cfg, "delivery": {"gh_route": "somehost"}}):
+        assert "not the head of an open PR this project owns" in _pb_why(p, no_route, *run, "ttp/x"), no_route
+    ghauth._write(None, {"ok": True, "checked_at": now + 1})
+    assert "not the head of an open PR this project owns" in _pb_why(p, queued, *run, "ttp/x"), "gh logged in here"
+    assert p.db.q("SELECT id FROM tasks WHERE title LIKE 'Fix PR findings%'") == []
+
+
 def test_prbabysit_guard_requires_the_ai_tag_on_a_reviewer_ping_comment(env):
     p, cfg = _pb_guarded(env)
     call = ("pr", "comment", "7", "-R", "acme/widgets", "-b")

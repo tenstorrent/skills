@@ -110,6 +110,26 @@ def _live_run(db, sent_key: str, runs: list[dict]) -> str:
     return ""
 
 
+def _workstation_refusal(ref: str, repo: str, cfg: dict, no_post: set, db) -> str:
+    """Why a dispatch on `ref` with no PR the sweep recorded here is refused, or "": gh calls here go to the
+    workstation queue, whose own check runs it only on the head of an open PR its login wrote; here the ref
+    must be the branch of one of this project's tasks under its own prefixes, and no PR of the repo may be in
+    no_post_prs (its number is unknown here)."""
+    from . import ghqueue, ghroute
+    grants = (cfg.get("delivery") or {}).get("gh_branch_prefixes") or []
+    if (not repo or db is None or not ghroute.queued(cfg)
+            or ghqueue.branch_problem(ref, grants if isinstance(grants, list) else [])
+            or not db.q("SELECT 1 FROM tasks WHERE branch=? LIMIT 1", (ref,))):
+        return f"refused: {ref!r} is not the head of an open PR this project owns in {repo}"
+    if any(k.startswith(f"{repo.lower()}#") for k in no_post):
+        return (f"refused: {ref!r} has no pr-watch record here to tell its PR from the ones {repo} has in "
+                "pr_babysit.no_post_prs")
+    import sys
+    print(f"gh (tt-project): {ref} has no pr-watch record here; the workstation's queue checks its PR in {repo}",
+          file=sys.stderr)
+    return ""
+
+
 def guard(args: list[str], real: str, db, cfg: dict, stdin_text: str | None = None) -> str | None:
     """Why `gh args` must not run for this project's PR babysitting rules, or None: a PR in
     pr_babysit.no_post_prs gets no post, edit or dispatch; a workflow dispatch (`workflow run <name> --ref
@@ -130,8 +150,9 @@ def guard(args: list[str], real: str, db, cfg: dict, stdin_text: str | None = No
                                                    ".nameWithOwner").strip()])[0]
         ref, what = opts["--ref"][0], pos[0]
         key = next((k for k, b in owned(db).items() if k.startswith(f"{repo.lower()}#") and b == ref), "") if db else ""
-        if not key:
-            return f"refused: {ref!r} is not the head of an open PR this project owns in {repo}"
+        if not key and (why := _workstation_refusal(ref, repo, cfg, no_post, db)):
+            return why
+        key = key or f"{repo.lower()}#?"
         if key.lower() in no_post:
             return f"refused: {key} is in pr_babysit.no_post_prs: nothing is dispatched or posted on it"
         if what not in cfg_["dispatch"].get(repo.lower(), []):
