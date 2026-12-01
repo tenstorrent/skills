@@ -229,12 +229,8 @@ def hist_shown(db, ref: str, now: float, h: dict | None = None, jh: list | None 
     """hist_end with the kind's own correction (the kv's `hist_factors`, measured from delivered ETAs
     as actual / history estimate: the medians run short of what a task takes in a queue), or the
     factors a caller passes (`factors`, the replay's as-known-then ones): the finish to quote,
-    {"end", "raw_end", "factor", "kind", "conservative"}. A promise ref takes its latest owner's.
-    None where hist_end gives none, nothing is left or the kind has no measured factor."""
-    if ref.startswith("o"):
-        from . import obligations
-        o = obligations.get(db, ref)
-        return hist_shown_ids(db, obligations.live_owner_ids(db, o) if o else [], now, h, jh, cache, factors)
+    {"end", "raw_end", "factor", "kind", "conservative"}. None where hist_end gives none, nothing
+    is left or the kind has no measured factor."""
     t = db.task(int(ref[1:])) if ref[1:].isdigit() else None
     fs = factors if factors is not None else ((db.kv(KEY) or {}).get("hist_factors") or {})
     f = fs.get(t["kind"]) if t else None
@@ -533,13 +529,8 @@ def replay_estimates(db, now: float, days: float = WINDOW_D, c: dict | None = No
                 promised = est
         elif k == "quoted" and (est := corrected(p, ids, h)) and p["promised"] > obligations.QUOTE_X * est:
             flagged += 1
-        elif k == "computed" and (f := factor_at(p["kind"], p["ts"])):
-            try:
-                he = hist_end(db, p["ref"], p["ts"], h)
-            except Exception:
-                he = None
-            if he:
-                promised = max(shown_at(he, None, p["ts"], f) - p["ts"], MIN_PAIR_S)
+        elif k == "computed" and (est := corrected(p, [int(p["ref"][1:])], h)) is not None:
+            promised = est
         before.setdefault(k, []).append(p["actual"] / p["promised"])
         after.setdefault(k, []).append(p["actual"] / max(promised, MIN_PAIR_S))
         err.setdefault(k, [[], []])[0].append(abs(p["actual"] - p["promised"]))
@@ -642,6 +633,13 @@ def _basis(c: dict) -> tuple[float, float, int]:
     return lo, hi, need
 
 
+def _factor_step(by: dict[str, list[float]], lo: float, hi: float, need: int) -> dict:
+    """Each kind's median ratio clamped to [lo, hi] and rounded: the one factor step factors()
+    and hist_factors share."""
+    return {k: round(min(hi, max(lo, statistics.median(v))), ROUND_DIGITS)
+            for k, v in by.items() if len(v) >= need}
+
+
 def hist_factors(ps: list[dict], at: float, lo: float, hi: float, need: int) -> dict:
     """The history estimator's own per-kind correction as known at `at`: the median of actual / raw
     history finish over the delivered pairs whose ETA lies in the trailing WEEK_S before `at` and
@@ -652,8 +650,7 @@ def hist_factors(ps: list[dict], at: float, lo: float, hi: float, need: int) -> 
         if p["kind"] != "promise" and p["hraw"] and at - WEEK_S <= p["ts"] <= at \
                 and p["ts"] + p["actual"] <= at:   # what the ETA could have known: never a future delivery
             by.setdefault(p["kind"], []).append(p["actual"] / max(p["hraw"], MIN_PAIR_S))
-    return {k: round(min(hi, max(lo, statistics.median(v))), ROUND_DIGITS)
-            for k, v in by.items() if len(v) >= need}
+    return _factor_step(by, lo, hi, need)
 
 
 def factors(db, where, now: float) -> dict:
@@ -666,7 +663,7 @@ def factors(db, where, now: float) -> dict:
     for p in ps:
         if not p["promoted"]:   # a promoted row's raw is the history's: it corrects the history, not the walk
             by.setdefault(p["kind"], []).append(p["actual"] / p["raw"])
-    out = {k: round(min(hi, max(lo, statistics.median(v))), 3) for k, v in by.items() if len(v) >= need}
+    out = _factor_step(by, lo, hi, need)
     cons = None
     if len(ps) >= need:
         rs = sorted(p["actual"] / p["promised"] for p in ps)

@@ -529,6 +529,32 @@ def test_eta_replay_applies_the_live_default_rule_and_measures_computed_rows(env
     assert rp["count"] == {"default": 1, "computed": 1}
 
 
+def test_eta_replay_keeps_a_computed_row_whose_history_finish_is_already_past(env, monkeypatch):
+    """A computed row takes the corrected history estimate only while the estimator may speak: with
+    hist_end at or before the row's ts it keeps the recorded promised time, never the 60 s floor."""
+    import time
+    from ttp import etaledger
+    p = make(env)
+    now = time.time()
+    rows = []
+    for i in range(10):       # ten delivered task rows of kind "work": factor 2.0
+        t = now - 3 * 86400 + i
+        rows += [{"ts": t, "ref": f"t{900 + i}", "kind": "work", "src": "state", "likely": t + 1500,
+                  "shown": t + 1500, "hist": t + 1000}, {"ts": t + 2000, "ref": f"t{900 + i}", "delivered": t + 2000}]
+    ts = now - 5 * 3600
+    tid = p.db.add_task("task", "s", kind="work", status="queued")
+    rows += [{"ts": ts, "ref": f"t{tid}", "kind": "work", "src": "state", "likely": ts + 900,
+              "shown": ts + 900}, {"ts": ts + 2000, "ref": f"t{tid}", "delivered": ts + 2000}]
+    etaledger._append(p.db, rows)
+    real = etaledger.hist_end
+    monkeypatch.setattr(etaledger, "hist_end",
+                        lambda db, ref, now, h=None, jh=None, cache=None:
+                        ts - 100 if ref == f"t{tid}" else real(db, ref, now, h, jh, cache))
+    rp = etaledger.replay_estimates(p.db, now, 1)
+    assert rp["count"] == {"computed": 1}, rp
+    assert rp["before"]["computed"] == rp["after"]["computed"] == pytest.approx(2000 / 900, abs=2e-3), rp
+
+
 def test_eta_replay_keeps_a_default_due_whose_owner_was_running_at_it(env):
     """An owner with a run in flight at the due is read by the walk, so the replay keeps the recorded
     time for it."""
