@@ -2263,17 +2263,18 @@ class Daemon:
     def _step_stuck_on(self, name: str) -> None:
         """Step `name` was stopped at its budget: one handled tick_step_stuck event naming the item when
         that was the same item STEP_STUCK_N times in a row (each such run of stops raises it once)."""
-        item = self._step_holder or ""
+        held = self._step_holder or ""
+        item = held.split(" < ")[0].split("; SQL:")[0]   # its innermost frame: callers and SQL differ per stop
         was, n = self._step_stuck.get(name, ("", 0))
         n = n + 1 if item and item == was else 1
         self._step_stuck[name] = (item, n)
         if n != STEP_STUCK_N:
             return
-        text = (f"Daemon tick step {name} was stopped at its budget ({self._step_budget():g} s) on {item} "
+        text = (f"Daemon tick step {name} was stopped at its budget ({self._step_budget():g} s) on {held} "
                 f"{n} times in a row.")
         log(self.p, text)
         self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
-                    (time.time(), "daemon", "tick_step_stuck", "normal", text[:500], "handled", self._step_task))
+                    (time.time(), "daemon", "tick_step_stuck", "normal", text[:900], "handled", self._step_task))
 
     def _step_charge(self, t: float) -> None:
         if self._step_holder and t - self._step_mark > self._step_worst[0]:
@@ -13200,7 +13201,7 @@ class Daemon:
                 with stepclock.critical():
                     parts, shown = coord.digest_parts(self.p, gates, [e["id"] for e in evs], [m["id"] for m in msgs],
                                                       baseline, flagged, whole)
-                self._digest_memo = (key, time.monotonic(), list(parts), shown, list(whole))
+                    self._digest_memo = (key, time.monotonic(), list(parts), shown, list(whole))
             # The sections rendered from the prompt snapshot end the cached context block.
             cached, parts = coord.split_cached(parts)
             must = mustact.block(db, [e["id"] for e in evs])

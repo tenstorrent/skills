@@ -1482,13 +1482,15 @@ def test_coordsession_whole_digest_keeps_the_lines_of_one_shot_section_builders(
         assert f"## Health coverage changed: wake {n[0]}" in prompt, sent
 
 
-def test_a_coordinator_pass_stopped_after_its_digest_build_reuses_that_digest_next_pass(env, monkeypatch):
-    """A pass stopped at its step budget after the digest was built (a slow prompt render, a slow start)
-    starts over next tick: it reuses the digest built for the same wake instead of building it again, so
-    a slow build cannot run every pass into the stop and a one-shot section's lines are not lost."""
+@pytest.mark.parametrize("stop_at", ["render", "build_end"])
+def test_a_coordinator_pass_stopped_after_its_digest_build_reuses_that_digest_next_pass(env, monkeypatch, stop_at):
+    """A pass stopped at its step budget after the digest was built (a slow prompt render, a slow start, or
+    a stop deferred to the build's own end) starts over next tick: it reuses the digest built for the same
+    wake instead of building it again, so a slow build cannot run every pass into the stop and a one-shot
+    section's lines are not lost."""
     import pytest
     from ttp import coordinator as coord
-    from ttp import responsibilities
+    from ttp import responsibilities, stepclock
     from ttp.daemon import Daemon
     from ttp.stepclock import StepBudgetSpent
     p = make(env)
@@ -1496,12 +1498,17 @@ def test_a_coordinator_pass_stopped_after_its_digest_build_reuses_that_digest_ne
     p.set_config("coordinator.debounce_s", 0)
     p.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)",
            (time.time(), "t", time.time()))
-    builds, stops = [], [1]
-    real_build, real_prompt = coord.digest_parts, coord.prompt_parts
-    monkeypatch.setattr(coord, "digest_parts", lambda *a, **k: builds.append(1) or real_build(*a, **k))
-    monkeypatch.setattr(coord, "prompt_parts", lambda *a, **k: (
-        (_ for _ in ()).throw(StepBudgetSpent("maybe_coordinate")) if stops and stops.pop() else
-        real_prompt(*a, **k)))
+    builds, stops, built = [], [1], []
+    real_build, real_prompt, real_release = coord.digest_parts, coord.prompt_parts, stepclock.release
+    stop = lambda: (_ for _ in ()).throw(StepBudgetSpent("maybe_coordinate"))
+    monkeypatch.setattr(coord, "digest_parts", lambda *a, **k: builds.append(1) or built.append(real_build(*a, **k))
+                        or built[-1])
+    if stop_at == "render":
+        monkeypatch.setattr(coord, "prompt_parts", lambda *a, **k: stop() if stops and stops.pop() else
+                            real_prompt(*a, **k))
+    else:   # the stop a critical() section deferred fires as the build's section ends
+        monkeypatch.setattr(stepclock, "release", lambda: real_release() or (
+            stop() if built and stops and stops.pop() else None))
     monkeypatch.setattr(responsibilities, "digest_lines", lambda db: (
         [] if db.kv(responsibilities.TOLD_KV) else db.set_kv(responsibilities.TOLD_KV, ["m"]) or
         ["## Health coverage changed: told once"]))
