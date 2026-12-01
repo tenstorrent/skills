@@ -71,6 +71,7 @@ PROBE_KEYS = ("input", "output", "expected")
 GLM_CHECK = "glm hand-off check"   # a GLM run's full built-in check
 CODE_CHECK = "new-test check"        # any other run's: a new test must be shown failing on the base
 SLOP_BUDGET_S = 60                  # the slop scan's own time box at a hand-off
+SLOP_NOTE_CHARS = 600               # the findings a passing hand-off's note carries into the log
 # The real machine's paths in a test (a temp dir or the user's home): a string literal that opens with one, or
 # Path.home(); tmp_path or monkeypatch on the line clears it. Paths in docstrings, comments, the middle of a string
 # (fixture data) and an endswith/startswith comparison are text, not files the test touches.
@@ -283,7 +284,7 @@ def slop_gate(p: Project, root, fork: str, head: str, sendbacks: int) -> tuple[s
         return None, ""
     lines = "\n".join(slop.delta_lines(d, show=20))
     if sendbacks:
-        return None, "slop findings left for the reviewer: " + lines[:600]
+        return None, "slop findings left for the reviewer: " + lines[:SLOP_NOTE_CHARS]
     return ("The de-slop scan of this change counts (findings to fix or answer, never verdicts):\n" + lines +
             "\nFix each finding: reuse the function that already decides the rule, drop the copy or the layer "
             "it does not need, and make each comment state the rule, never an incident. Or say in your hand-off "
