@@ -25,6 +25,7 @@ NAMED_RE = re.compile(r"(?<!msg )(?<!message )(?:#|\btask:)(\d+)\b")
 HEAD = "## Task results (named this wake or recently finished; each once per change; full result at its path)"
 CLEAN = ("pushed", "landed", "nothing")
 RESULT_LISTS = ("rollout_fixed_lines_not_run",)   # result lists a wake reads the file for
+LIST_BUDGET = 3 * SUMMARY                       # clip for one list's joined items
 
 
 def on(cfg: dict) -> bool:
@@ -75,7 +76,7 @@ def _entry(db, t: dict, tag: str, clip) -> str:
     for key in RESULT_LISTS:
         items = [str(x) for x in r[key] if str(x or "").strip()] if isinstance(r.get(key), list) else []
         if items:   # the lists a wake reads the result file for, already in the record
-            lines.append(f"  {key} ({len(items)}): " + clip("; ".join(items), 3 * SUMMARY))
+            lines.append(f"  {key} ({len(items)}): " + clip("; ".join(items), LIST_BUDGET))
     lines.append(f"  result: {path}" + (f"; push {push['status']}" + (f" {push['sha'][:10]}" if push["sha"] else "")
                                         if push else ""))
     return "\n".join(lines)

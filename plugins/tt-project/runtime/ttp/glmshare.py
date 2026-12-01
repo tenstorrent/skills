@@ -79,6 +79,8 @@ from pathlib import Path
 
 from . import codearm, costlevers, glmassist, modelquota, route, runclass
 from .db import load_result
+
+DAY_S = 86400.0   # seconds per day: window lengths and per-day rates
 from .util import task_labels
 
 ROLES = ("coordinator", "plan", "review", "code", "work", "question", "harness", "device", "other")
@@ -543,7 +545,7 @@ def share_line(p, since: float, now: float) -> str:
     hours_wo = sum(v["hours"] for k, v in without)
     glm_wo = sum(v["glm_hours"] for k, v in without)
     pct = lambda g, h: f"{100.0 * g / h:.1f}%" if h else "no runs"   # noqa: E731
-    return (f"- GLM share of model-hours ({(now - since) / 86400:g} d): this project "
+    return (f"- GLM share of model-hours ({(now - since) / DAY_S:g} d): this project "
             f"{pct(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
             f"{pct(glm, hours)}"
             + (f"; without {top} {pct(glm_wo, hours_wo)}" if without else "")
@@ -552,7 +554,7 @@ def share_line(p, since: float, now: float) -> str:
 
 def report(p, since: float, now: float) -> dict:
     """The project's GLM share by role and quality per arm over [since, now) (the module doc)."""
-    days, db, cfg = max(0.0, now - since) / 86400, p.db, p.config()
+    days, db, cfg = max(0.0, now - since) / DAY_S, p.db, p.config()
     tallies = _hour_shares(p, since, now)
     total, roles, rows = tallies["total"], tallies["roles"], tallies["rows"]
     tasks = _tasks(db, (r["task"] for r in rows))

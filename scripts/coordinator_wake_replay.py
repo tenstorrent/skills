@@ -20,11 +20,15 @@ SHARE_LOOKUP = ("--glm-share",)              # a stats lookup, answered by the r
 RESULT_READ = ("result.json",)               # a result.json read, answered by the digest's result lists
 BIG = 8            # a wake with this many calls or more is the class the digest answers
 DAY_S = 86400.0
+ROTATIONS = 9         # daemon log rotations kept
+DEFAULT_DAYS = 3.0    # the measurement window, in days
+ROTATIONS = 9           # daemon.log rotations kept
+DEFAULT_DAYS = 3.0
 STALL_S = 1800.0   # waitgate's default checks_stall_s, the window a detached job may go quiet
 WAKE_COST_USD = 0.05   # jevuse.WAKE_COST_FALLBACK_USD: what the gate books a skipped wake at
 
 
-def wake(runs_dir: str, run: str) -> tuple[int, list[str]]:
+def wake_calls(runs_dir: str, run: str) -> tuple[int, list[str]]:
     """(tool calls, bash commands) of one wake, from its run folder."""
     n, commands = 0, []
     try:
@@ -56,7 +60,7 @@ def wake_table(runs_dir: str, days: float) -> list[dict]:
                 continue   # only a coordinator turn's run.json records task_add
             if os.path.getmtime(os.path.join(p, "output.jsonl")) < now - days * DAY_S:
                 continue
-            ncalls, commands = wake(runs_dir, run)
+            ncalls, commands = wake_calls(runs_dir, run)
         except OSError:
             continue
         out.append({"run": run, "calls": ncalls, "commands": commands})
@@ -103,7 +107,7 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
     cutoff, misses, held = time.time() - days * DAY_S, [], {}
     pat = re.compile(r"^(\S+) task (\d+) wake gate: skip \(rule: its detached job")
     logs = [daemon_log] if os.path.isfile(daemon_log) else []
-    logs += sorted(f"{daemon_log}.{i}" for i in range(1, 9) if os.path.isfile(f"{daemon_log}.{i}"))
+    logs += sorted(f"{daemon_log}.{i}" for i in range(1, ROTATIONS) if os.path.isfile(f"{daemon_log}.{i}"))
     total = 0
     for log in logs:
         try:
@@ -130,7 +134,7 @@ def detach_replay(runs_dir: str, daemon_log: str, days: float) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("runs_dir", help="the project's state/runs folder")
-    ap.add_argument("--days", type=float, default=3.0)
+    ap.add_argument("--days", type=float, default=DEFAULT_DAYS)
     ap.add_argument("--daemon-log", default=None, help="state/logs/daemon.log for the detached-job replay")
     a = ap.parse_args()
     out = wake_replay(a.runs_dir, a.days)

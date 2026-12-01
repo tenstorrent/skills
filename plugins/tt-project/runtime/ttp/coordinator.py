@@ -1519,9 +1519,10 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     got = safe_eta(lambda: rollout.digest_lines(p, float(db.kv("last_coordinator_turn", 0) or 0), now), [])
     # The share line's window moves with every wake, so it stays out of the section's identity;
     # the collapsed one-liner carries it, so a wake that needs it still gets it.
-    share = next((x for x in got[2:] if x.startswith("- GLM share")), "")
-    section("rollout", got, "\n".join(x for x in got[1:] if not x.startswith("- GLM share")),
-            "## Rollout flags: unchanged (as last turn)" + (f"; {share[2:]}" if share else ""))
+    body = got[1:]   # the state line first, then the share and ledger lines
+    share = next((x for x in body[1:] if x.startswith("- GLM share")), "")
+    section("rollout", got, "\n".join(x for x in body if not x.startswith("- GLM share")),
+            "## Rollout flags: unchanged (as last turn)" + (f"; {share.removeprefix("- ")}" if share else ""))
     lines = []
     if pause := projpause.current(db, now):
         lines.append(f"## Project {projpause.describe(pause, p, now)}: no new runs start until it resumes")
