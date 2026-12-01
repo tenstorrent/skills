@@ -189,7 +189,8 @@ def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_a
 
     full, prompt = sent(t)
     assert prompts.LANDING_SECTION not in full and prompts.PR_SECTION not in full, prompt
-    for rule in ("NEVER push to or force-push a shared branch", "NEVER mark a PR ready for review"):
+    for rule in ("NEVER push to or force-push a shared branch", "NEVER mark a PR ready for review",
+                 "NEVER merge, unless", "ends with the hidden line `<!-- ttp -->`"):
         assert " ".join(full.split()).count(rule) == 1, rule
     p.set_config("delivery.push_branch", "dev/widget")
     p.set_config("delivery.code_tasks_may_push", True)
