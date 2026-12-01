@@ -211,24 +211,25 @@ def renet(db) -> list[tuple[float, float, float]]:
     or an earlier refresh after that wake. Only lowers; a report below that base stays. Returns
     (ts, booked before, booked after) of each row changed."""
     from .providers import claude
-    if db.kv(RENET_KEY):
-        return []
-    changed, seen = [], []
-    for row in db.q("SELECT * FROM ledger WHERE source=? AND ts>=? AND usd>0 ORDER BY ts, id", (SOURCE, RENET_SINCE)):
-        wake = db.one("SELECT dir, COALESCE(ended, started) t FROM runs WHERE role='coordinator' AND status='ok' "
-                      "AND dir IS NOT NULL AND COALESCE(ended, started)<=? AND " + OWN_SQL +
-                      " ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1", (row["ts"],))
-        totals = ([claude.result_total(Path(wake["dir"]) / "output.jsonl")] +
-                  [usd for ts, usd in seen if ts > float(wake["t"] or 0)]) if wake else []
-        seen.append((float(row["ts"]), float(row["usd"])))
-        base = max((t for t in totals if t is not None), default=None)
-        if base is None or not 1e-6 < base <= row["usd"] + 1e-6:
-            continue
-        after = round(row["usd"] - base, 6)
-        db.spend(row["provider"], after - row["usd"], SOURCE, account=row["account"] or "",
-                 estimated=bool(row["estimated"]), ts=float(row["ts"]))
-        changed.append((float(row["ts"]), float(row["usd"]), after))
-    db.set_kv(RENET_KEY, {"at": time.time(), "rows": len(changed),
-                          "usd_before": round(sum(c[1] for c in changed), 6),
-                          "usd_after": round(sum(c[2] for c in changed), 6)})
+    with db.tx():   # the rows and the marker commit together: a failed pass never subtracts twice
+        if db.kv(RENET_KEY):
+            return []
+        changed, seen = [], []
+        for row in db.q("SELECT * FROM ledger WHERE source=? AND ts>=? AND usd>0 ORDER BY ts, id", (SOURCE, RENET_SINCE)):
+            wake = db.one("SELECT dir, COALESCE(ended, started) t FROM runs WHERE role='coordinator' AND status='ok' "
+                          "AND dir IS NOT NULL AND COALESCE(ended, started)<=? AND " + OWN_SQL +
+                          " ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1", (row["ts"],))
+            totals = ([claude.result_total(Path(wake["dir"]) / "output.jsonl")] +
+                      [usd for ts, usd in seen if ts > float(wake["t"] or 0)]) if wake else []
+            seen.append((float(row["ts"]), float(row["usd"])))
+            base = max((t for t in totals if t is not None), default=None)
+            if base is None or not 1e-6 < base <= row["usd"] + 1e-6:
+                continue
+            after = round(row["usd"] - base, 6)
+            db.spend(row["provider"], after - row["usd"], SOURCE, account=row["account"] or "",
+                     estimated=bool(row["estimated"]), ts=float(row["ts"]))
+            changed.append((float(row["ts"]), float(row["usd"]), after))
+        db.set_kv(RENET_KEY, {"at": time.time(), "rows": len(changed),
+                              "usd_before": round(sum(c[1] for c in changed), 6),
+                              "usd_after": round(sum(c[2] for c in changed), 6)})
     return changed

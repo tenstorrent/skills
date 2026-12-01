@@ -230,7 +230,7 @@ def test_a_refresh_reporting_below_the_last_total_books_as_it_stands(env, monkey
     assert _refresh_booked(p) == [0.4], _refresh_booked(p)
 
 
-def test_the_refresh_renet_runs_once_and_only_lowers(env):
+def test_the_refresh_renet_runs_once_and_only_lowers(env, monkeypatch):
     """Refreshes booked at the session's running total come down, by a negative ledger row at their own
     time, to what the total rose by since the wake they replayed or an earlier refresh after it; one
     below that base stays; a second pass changes nothing."""
@@ -245,6 +245,12 @@ def test_the_refresh_renet_runs_once_and_only_lowers(env):
     for dt, usd in ((600, 919.44), (1200, 919.6), (1800, 0.3)):
         p.db.spend("claude", usd, cacherefresh.SOURCE, account="claude", ts=t0 + dt)
     p.db.spend("claude", 5.0, cacherefresh.SOURCE, ts=cacherefresh.RENET_SINCE - 1)   # before the window
+    rows = p.db.one("SELECT COUNT(*) n FROM ledger")["n"]
+    with monkeypatch.context() as m:   # a pass that fails before its marker leaves no row behind
+        m.setattr(p.db, "set_kv", lambda *a: (_ for _ in ()).throw(RuntimeError("busy")))
+        with pytest.raises(RuntimeError):
+            cacherefresh.renet(p.db)
+    assert p.db.one("SELECT COUNT(*) n FROM ledger")["n"] == rows
     changed = cacherefresh.renet(p.db)
     assert [(round(a, 2), round(b, 2)) for _, a, b in changed] == [(919.44, 0.81), (919.6, 0.16)], changed
     total = p.db.one("SELECT ROUND(SUM(usd), 2) s FROM ledger WHERE source=?", (cacherefresh.SOURCE,))["s"]
