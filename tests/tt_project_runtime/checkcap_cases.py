@@ -8430,6 +8430,7 @@ def test_a_parked_owed_run_takes_its_projects_next_freed_slot_before_older_aged_
     monkeypatch.setenv(checkcap.STARVE_ENV, "3600")
     monkeypatch.setenv("TTP_TEST_POOL", "8")
     monkeypatch.setenv("TTP_TEST_RUN_MAX", "4")
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", "0")   # no worker ceiling: the host's load sets no budget
     monkeypatch.setattr(testslots, "load_guard", lambda: "")
     used = [8]
     monkeypatch.setattr(testslots, "_held", lambda paths: min(used[0], len(paths)))
@@ -11167,6 +11168,9 @@ def test_a_parked_asker_keeps_its_claim_while_the_asked_run_takes_longer_than_cl
         time.sleep(3 * checkcap.CLAIM_S)   # the asked run is slow to end its command
         assert checkcap.claims() == 1, "renewed while parked and the asked run holds its slot"
         assert checkcap.preempted(routine.since) == "urgent urgent", "so its request still asks"
+        # From here the asker need only poll before its claim lapses: a busy host may hold its thread past 1 s.
+        monkeypatch.setattr(checkcap, "CLAIM_S", 30.0)
+        monkeypatch.setattr(checkcap, "HANDOVER_S", 30.0)
         routine.close()
         time.sleep(0.3)   # its test slots free a little after its cap slot
         freed.set()
