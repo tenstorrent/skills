@@ -2308,6 +2308,7 @@ def test_a_tmpfs_session_temp_root_is_out_of_reach_of_other_sessions_cleanup(tmp
     shm = tmp_path / "shm"
     shm.mkdir()
     monkeypatch.setattr(conf, "_tmpfs_root", lambda *a, **k: str(shm))
+    monkeypatch.delenv("PYTEST_DEBUG_TEMPROOT")   # the sessions made here take the tmpfs root, not the test's own
 
     def session():
         cleanups = []

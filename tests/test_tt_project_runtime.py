@@ -39147,6 +39147,7 @@ def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_temp
     monkeypatch.setenv("TTP_TEST_SHORT_TMP_ROOT", str(nested_tmp))   # the child suite's own short-dir folder
     for var in ("TMPDIR", "TMP", "TEMP"):
         monkeypatch.setenv(var, str(nested_tmp))
+    monkeypatch.delenv("PYTEST_DEBUG_TEMPROOT")   # the child pytest numbers its folders under the run's TMPDIR
     cli.main(["checks"])
     record = json.loads((run / "checks.json").read_text())
     assert record["passed"] is True
