@@ -365,6 +365,12 @@ coordinator with that evidence.
   number, or t390 for t39, never counts); a pid the hand-off lists in `leftover_procs`
   `[{pid, stop, ends}]` is left out. A project check that matches processes itself should compare
   the full resolved worktree path the same way, never a bare `t<id>`.
+  The built-in slop gate (`worker.handoff_slop_check`, on by default; false turns it off) runs the
+  model-free de-slop scan on a code task's diff at each finished hand-off, in the Stop hook and the
+  daemon alike and on every model: the first hand-off whose diff adds duplicate rules, noisy comments
+  or longer functions is sent back with the findings listed once; a later one goes through with them
+  left for the reviewer. The scan gets at most 60 s, cut to what is left of the Stop hook's 120 s, and
+  a scan that cannot run or finish in time never holds the hand-off.
   A harness task's checks also get the daemon's verdict on whether its commits land:
   `TTP_HARNESS_LANDING` is `merged` (in the harness HEAD), `lands` (on the task's branch
   `ttp/harness-t<id>`, which fast-forwards the harness HEAD: the daemon merges it when the run ends),

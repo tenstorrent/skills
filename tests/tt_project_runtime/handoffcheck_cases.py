@@ -1105,6 +1105,42 @@ def test_the_slop_gate_is_the_same_on_a_glm_run_and_never_blocks_on_a_broken_sca
     assert "time budget" in got["notes"][0], got
 
 
+def test_the_slop_scan_gets_only_the_time_left_before_the_checks_deadline(env, monkeypatch):
+    """By the Stop hook's deadline the slop scan's budget is cut to the time left (never its full
+    SLOP_BUDGET_S), and a deadline already past skips the scan with the time-budget note."""
+    from ttp import handoffcheck, slop
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop5")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop5", fork)
+    budgets = []
+    monkeypatch.setattr(slop, "delta", lambda *a, **k: budgets.append(a[5]) or {
+        "base": a[1], "head": a[2], "subsystems": {}, "new_duplicates": [], "new_noisy": []})
+    handoffcheck.run(p, {}, task, {"status": "done"}, None, time.monotonic() + 30)
+    assert len(budgets) == 1 and 0 < budgets[0] <= 30, budgets
+    handoffcheck.run(p, {}, task, {"status": "done"}, None)
+    assert budgets[-1] == handoffcheck.SLOP_BUDGET_S, budgets
+    got = handoffcheck.run(p, {}, task, {"status": "done"}, None, time.monotonic() - 1)
+    assert len(budgets) == 2 and "time budget" in got["notes"][0], (budgets, got)
+
+
+def test_a_glm_runs_findings_list_an_incident_comment_once(env):
+    """On a GLM run the incident-style comment the slop gate's findings name is not listed again by the
+    comment-hygiene part of the same check."""
+    from ttp import handoffcheck, route
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop6")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    got = handoffcheck.verdict(p, {}, _slop_task(p, route.TO, "example-org/glm-x", "ttp/slop6", fork),
+                               {"status": "done"}, None)
+    out = got["failed"]["output"]
+    assert "de-slop scan" in out and out.count(_SLOPPY.rsplit("# ", 1)[1].strip()) == 1, out
+
+
 def test_the_slop_gate_holds_the_stop_hook_and_the_daemon_gate_alike(env, monkeypatch):
     """Every provider's hand-off path meets the gate: the session's Stop hook refuses the stop with the
     findings, and the daemon (the chat bridge and any run whose session ended) sends the hand-off back."""
