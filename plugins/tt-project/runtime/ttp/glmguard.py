@@ -625,6 +625,36 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = F
     return None
 
 
+_TTP_MENTION = re.compile(r"(?<![\w/.-])ttp\s+([^\n`;|&<>()\"']*)")
+# A device step in a task's words: the guard's `device` rule (reset, power cycle, flash, firmware) with a device named
+_RUNS_IT = re.compile(r"(?i)(?:\$\s|\b(?:run|runs|running|execute|issue|invoke|use|via|with)\s+`?)$")
+_DEVICE_STEP = re.compile(
+    r"(?i)\bpower[- ]?cycl\w*|\btt-smi\s+(?:-r\b|--reset\b)|\bfirmware\b|\bflash(?:ing)?\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b"
+    r"|\b(?:device|chip|card|board)s?\s+(?:\w+\s+){0,2}(?:reset|flash)\b|\breset\w*\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b")
+
+
+def named_steps(text: str, device: bool = True) -> list[tuple[int, str]]:
+    """The steps a task's `text` names that the guard refuses a GLM-arm run, as (offset, what): a `ttp` call that
+    cli_refusal refuses (a rollout change, remove, pause, a note sent on, notify, land ...), the project's database or
+    machine records (STATE_DB) and, with `device`, a device reset, power
+    cycle, flash or firmware step. The caller keeps the ones its text does not rule out."""
+    out = [(m.start(), "the project's database or records (a run on the GLM arm reads them with ttp)")
+           for m in STATE_DB.finditer(text)]
+    for m in _TTP_MENTION.finditer(text):
+        if not _RUNS_IT.search(text[max(0, m.start() - 30):m.start()]):
+            continue   # the command named as a subject (`refactor ttp notify output`), not run by the task
+        words = m[1].split()
+        args = _ttp_args(["ttp", *words], "")
+        if not args:
+            continue
+        flags = [w for w in words if w.startswith("-")]
+        if cli_refusal(args[0], args[1] if len(args) > 1 else "", flags, args):
+            out.append((m.start(), f"`ttp {args[0]}" + (f" {args[1]}" if len(args) > 1 else "") + "`"))
+    if device:
+        out += [(m.start(), f"a device step ({m[0].strip()})") for m in _DEVICE_STEP.finditer(text)]
+    return sorted(out)
+
+
 def _ttp_args(seg: list[str], project: str) -> list[str] | None:
     """The words after `ttp` in a command segment (an optional leading project name dropped), None for a
     segment that is not a ttp call."""

@@ -174,6 +174,29 @@ def test_glm_work_a_spec_that_commits_in_the_harness_tree_keeps_the_run_on_core(
     assert kc("Fix it in your worktree; do not commit in the harness repo.") == ""
 
 
+def test_glm_work_a_task_needing_a_step_the_guard_refuses_runs_on_core_and_is_no_bounce(env):
+    """A spec whose goal names a step the GLM guard refuses (a ttp control call, the project's database, a device
+    reset) runs on core up front with the reason recorded, so the guard never refuses it mid-run and it counts as no
+    GLM bounce; read-only ttp calls, a plain code task, a negated mention and a Context-only mention keep the GLM arm."""
+    from ttp import codearm, glmwork
+    p = make(env)
+    cfg = _gw_cfg()
+    kc = lambda spec, **kw: glmwork.keeps_core(p.db, cfg, _gw_task(p, spec, **kw), "standard")
+    for spec in ("Fix the arm flag, then run `ttp rollout arm glm_work` to turn it on.",
+                 "Tell the other project with ttp note --to peer that it is fixed.",
+                 "Read the rows in the project.db and tidy them."):
+        got = kc(spec, kind="code")
+        assert got.startswith("guard: the task needs a step the GLM guard refuses"), spec
+        t = _gw_task(p, spec, kind="code")
+        assert codearm.stays(p.db, cfg, t, "standard").startswith("guard: the task needs a step")   # kept up front
+        assert not codearm.bounced(p.db, t["id"])   # it never started on GLM, so the judge has no bounce to count
+    assert kc("Fix the helper and add a test.", kind="code") == ""
+    assert kc("Check `ttp status` and `ttp task show 5`, then fix the helper.", kind="code") == ""
+    assert kc("Fix the helper. Never run ttp rollout arm here.", kind="code") == ""
+    assert kc("Fix the helper.\n\nContext:\n- The old flow ran ttp rollout arm by hand.", kind="code") == ""
+    assert codearm.stays(p.db, cfg, _gw_task(p, "Fix the helper and add a test.", kind="code"), "standard") == ""
+
+
 def test_glm_work_bounce_keeps_the_task_on_core(env, monkeypatch):
     from ttp import codearm, glmwork
     p = make(env)
@@ -616,3 +639,22 @@ def test_glm_work_a_follows_continuation_of_device_work_and_a_branch_push_keep_c
         assert _gw9846_kc(p, goal) == "", goal
     seen = carry.review_view(p.db.task(plain), {"note": json.dumps({"spec": "Review the change."})})
     assert glmwork.keeps_core(p.db, _gw_cfg(), seen, "standard") == "review"
+
+
+def test_glm_guard_named_steps_agree_with_the_guards_own_refusals():
+    """The pre-route reads the guard's own rules (cli_refusal, STATE_DB), so each step it names is one the guard
+    refuses a run, and the read-only calls and plain words it leaves are the ones the guard lets through."""
+    from ttp import glmguard
+    steps = lambda text, device=True: [w for _, w in glmguard.named_steps(text, device)]   # noqa: E731
+    assert steps("run ttp rollout arm glm_work") == ["`ttp rollout arm`"]
+    assert steps("send it with ttp note --to peer")[0].startswith("`ttp note")
+    assert len(steps("read project.db by hand")) == 1
+    assert steps("power cycle the box") and not steps("power cycle the box", device=False)
+    for text in ("check ttp status and ttp task show 5", "use the ttp CLI", "fix the rollout helper in rollout.py"):
+        assert steps(text) == [], text
+    # the same ttp calls are refused when a run issues them; what the pre-route leaves alone, the guard lets through
+    run_env = {"TTP_RUN_DIR": "/tmp/r", "TMPDIR": "/tmp/r/tmp"}
+    for cmd in ("ttp rollout arm glm_work", "ttp note --to peer hi"):
+        assert glmguard.shell_refusal(cmd, "/tmp/wt", "/tmp/r", run_env), cmd
+    for cmd in ("ttp status", "ttp task show 5"):
+        assert glmguard.shell_refusal(cmd, "/tmp/wt", "/tmp/r", run_env) is None, cmd

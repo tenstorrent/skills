@@ -400,7 +400,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     them on, Opus writes the words and GLM does the work), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes) or a merge, land or promote of one (MERGES), a commit
     in the harness tree (HARNESS_COMMIT: the guard refuses every such write), the GLM guard's own files
-    (glmguard.GUARD_FILE: a run that works on them meets the guard's tamper rule), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
+    (glmguard.GUARD_FILE: a run that works on them meets the guard's tamper rule), any other step the guard refuses a GLM run
+    (glmguard.named_steps: a ttp control call, the project's database, a device reset), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
     command too, REMOTE_CMD and MACHINES_CALL; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
@@ -445,6 +446,10 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
     if not deviceplan.on(cfg) and (_device(task, cfg) or _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
+    step = next((w for pos, w in glmguard.named_steps(text, not deviceplan.on(cfg))
+                 if not NEGATED.search(text[max(0, pos - 40):pos])), "")
+    if step:
+        return f"guard: the task needs a step the GLM guard refuses ({step}), so it runs on Opus"
     s = settings(cfg) or {}
     if s.get("keep_urgent") and urgent.is_urgent(task):
         return "urgent"
