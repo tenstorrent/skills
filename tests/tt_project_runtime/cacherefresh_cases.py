@@ -25,9 +25,11 @@ def test_the_refresh_replays_the_last_wakes_request_at_the_read_price(env, monke
 
     def fake_run(argv, input, timeout, capture_output, cwd, env):
         ran["argv"], ran["input"], ran["env"], ran["cwd"] = argv, input, env, cwd
-        line = json.dumps({"type": "assistant", "message": {"model": "opus-x", "usage": {
+        line = json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {
             "input_tokens": 3, "output_tokens": 4, "cache_read_input_tokens": 500}}})
-        return subprocess.CompletedProcess(argv, 0, stdout=(line + "\n").encode(), stderr=b"")
+        done = json.dumps({"type": "result", "subtype": "success", "total_cost_usd": 0.31, "usage": {
+            "input_tokens": 3, "output_tokens": 4, "cache_read_input_tokens": 500}})
+        return subprocess.CompletedProcess(argv, 0, stdout=(line + "\n" + done + "\n").encode(), stderr=b"")
 
     monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)
     logs = []
@@ -144,7 +146,7 @@ def test_the_wake_that_started_the_session_is_refreshed_by_resuming_it(env, monk
 
     def fake_run(argv, input, timeout, capture_output, cwd, env):
         ran["argv"] = argv
-        line = json.dumps({"type": "assistant", "message": {"model": "opus-x", "usage": {"input_tokens": 1}}})
+        line = json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {"input_tokens": 1}}})
         return subprocess.CompletedProcess(argv, 0, stdout=(line + "\n").encode(), stderr=b"")
 
     monkeypatch.setattr(cacherefresh.subprocess, "run", fake_run)

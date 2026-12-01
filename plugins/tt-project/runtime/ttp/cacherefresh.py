@@ -17,11 +17,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import cachettl, coordsession, db as dbm, localspend
+from . import cachettl, coordsession, db as dbm
 from .coordroute import OWN_SQL   # a lane or shadow turn resumes no session
 
 KEY = "cache_refresh"     # kv: {"at": the last refresh that kept the cache warm, "fail": the last that did not, "n": in a row}
@@ -87,13 +88,6 @@ def refresh(p, cfg, log, background: bool = True):
     return True
 
 
-def _parse_line(line: str):
-    try:
-        return json.loads(line)
-    except ValueError:
-        return None
-
-
 def _argv_for(argv: list[str], db) -> list[str]:
     """The recorded argv resuming the session the kv knows: a --resume id is replaced, and the
     --session-id of the wake that started the session becomes --resume."""
@@ -157,27 +151,25 @@ def _book_attempt(p, ok: bool) -> None:
 
 
 def _book_run(p, proc, cfg, log) -> None:
-    """Book the refresh's spend through a connection of its own and record the attempt. A run
-    that failed or booked no usage books nothing."""
-    usage, model = {}, ""
-    for line in proc.stdout.decode(errors="replace").splitlines():
-        j = _parse_line(line) or {}
-        msg = j.get("message") if isinstance(j.get("message"), dict) else {}
-        for at in (j, msg):   # the call's usage: nested in a message, or on the result event
-            if isinstance(at.get("usage"), dict):
-                usage = at["usage"]
-                model = str(msg.get("model") or model)
-    if proc.returncode != 0 or not usage:
+    """Book the refresh's spend (the provider's own reading of its output) through a connection of
+    its own and record the attempt. A run that failed or booked no usage books nothing."""
+    from .providers import get_provider
+    core = cfg.get("core_provider") or "claude"
+    with tempfile.NamedTemporaryFile(suffix=".jsonl") as f:
+        f.write(proc.stdout)
+        f.flush()
+        u = get_provider(core).parse(Path(f.name))
+    if proc.returncode != 0 or not (u.input_tokens or u.cache_read_tokens or u.cache_write_tokens):
         why = (proc.stderr or b"no usage in its output").decode(errors="replace").strip()[:200]
         log(f"cache refresh failed (exit {proc.returncode}): {why}")
         _book_attempt(p, False)
         return
     _book_attempt(p, True)
-    usd, _ = localspend.price(model or "opus", usage)
+    usd = u.cost_usd
     d = dbm.DB(p.db.path)
     try:
-        d.spend(cfg.get("core_provider") or "claude", usd, SOURCE, account=model or "opus",
-                tokens_in=int(usage.get("input_tokens") or 0), tokens_out=int(usage.get("output_tokens") or 0))
+        d.spend(core, usd, SOURCE, account=core, estimated=u.estimated,
+                tokens_in=u.input_tokens, tokens_out=u.output_tokens)
     finally:
         d.close()
     log(f"cache refresh kept the session's prompt cache warm (${usd:.2f})")

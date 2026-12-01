@@ -50,7 +50,7 @@ def tokens_of(run: str, runs_dir: str) -> dict:
     return tot if calls else {}
 
 
-def rows(runs_dir: str, days: float) -> list[dict]:
+def wake_rows(runs_dir: str, days: float) -> list[dict]:
     """One row per coordinator wake in the window: its gap, tokens and both prices."""
     now = time.time()
     wake = []
@@ -98,7 +98,7 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="one JSON row per wake instead of the table")
     ap.add_argument("--cells", action="store_true", help="the cache_hit_after_gap cell, before and after")
     a = ap.parse_args()
-    rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
+    rs = [r for r in wake_rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
     if a.cells:
         # cache_hit_after_gap: the cache-read share of a post-gap wake's prompt tokens as recorded
         # (before), and as the refresh replays it (after): the first call reads the old context it re-wrote cold.
