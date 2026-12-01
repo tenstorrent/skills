@@ -349,6 +349,31 @@ def test_a_continue_that_asks_measures_or_waits_on_its_landing_is_no_split_and_g
     assert [r["origin"] for r in reviews] == ["coordinator"]
 
 
+def test_a_continue_that_runs_once_the_change_is_deployed_is_no_split_and_gets_its_review(env):
+    """A follow-up that needs the change deployed, installed or live adds no commit to the branch: no
+    split, the review at once; a hop that adds code to the same branch still holds it."""
+    from ttp import chaincap
+    for said in ("is deployed", "is installed", "is live", "has been deployed", "is released"):
+        hop = {"title": "continue: run the record", "spec": f"Once this change {said}, run the live check and the record command."}
+        assert not chaincap.code_hop(hop, 7), said
+        assert chaincap.post_landing(hop, 7), said
+    p = make(env)
+    tid, _, done, reviews = _finish_with_followups(env, p, "record fix", lambda tid: [
+        {"title": "continue: run the record once this change is deployed",
+         "spec": "After this change is deployed, run the record command and report its output."}])
+    assert not chaincap.split_head(p.db.task(tid))
+    (rev,) = reviews
+    assert rev["title"] == f"Review #{tid}: record fix"
+    assert "Split at head" not in done["text"] and not _hops_of(p, tid)
+    # Beside a hop that adds code on the same branch the review still waits for that hop.
+    t2, _, done2, reviews2 = _finish_with_followups(env, p, "record two", lambda tid: [
+        {"title": "continue: run the record once this change is deployed",
+         "spec": "After this change is deployed, run the record command."},
+        {"title": "continue: add the tests", "spec": "Add the missing tests on this branch."}])
+    assert chaincap.split_head(p.db.task(t2)) and not reviews2
+    assert "Split at head" in done2["text"]
+
+
 def _split_at(p, tid, head):
     """Label an _unreviewed task a split at `head`, keeping its age (the sweep skips fresh tasks)."""
     when = p.db.task(tid)["updated"]
@@ -385,6 +410,26 @@ def test_the_unreviewed_sweep_reviews_a_split_head_an_open_task_waits_on_to_land
     _split_at(p, t3, h3)
     p.db.add_task("continue: tests", "s", kind="code", origin="daemon", labels=[f"continues:{t3}"])
     assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, t3)
+
+
+def test_the_unreviewed_sweep_reviews_a_head_whose_only_open_continuer_runs_after_its_landing(env):
+    """A split head with no review whose only open continuer says in words it runs once the change is
+    deployed (no wait field) gets its review from the sweep; a continuer that adds code still holds it."""
+    from ttp import daemon as dm
+    p = make(env)
+    tid, _, head = _unreviewed(env, p, "wording only")
+    _split_at(p, tid, head)
+    p.db.add_task("continue: run the record", "After this change is deployed, run the record command.",
+                  kind="code", origin="coordinator", labels=[f"continues:{tid}"])
+    d = dm.Daemon(p.base)
+    assert d.sweep_unreviewed(force=True) == [tid]
+    (rev,) = _daemon_reviews(p, tid)
+    assert rev["title"] == f"Review #{tid}: wording only"
+    t2, _, h2 = _unreviewed(env, p, "adds code")
+    _split_at(p, t2, h2)
+    p.db.add_task("continue: more tests", "Add the missing tests on this branch.",
+                  kind="code", origin="coordinator", labels=[f"continues:{t2}"])
+    assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, t2)
 
 
 def test_hop_stall_counts_the_user_a_start_when_a_block_and_a_long_deferral_only():

@@ -21172,10 +21172,13 @@ class Daemon:
 
     def _waits_landing(self, x: dict, tid: int) -> bool:
         """Whether task `x` (a row with id and labels) waits on task `tid` landing: its start_when, or
-        the retry_when of its waiting hand-off, names it (chaincap.waits_landing)."""
+        the retry_when of its waiting hand-off, names it (chaincap.waits_landing), or its own words say it
+        runs only after the change lands or is deployed (chaincap.post_landing)."""
         if chaincap.waits_landing(deferral(x).get("when"), tid):
             return True
-        row = self.p.db.one("SELECT status, result FROM tasks WHERE id=?", (x["id"],))
+        row = self.p.db.one("SELECT title, spec, status, result FROM tasks WHERE id=?", (x["id"],))
+        if row and chaincap.post_landing({"title": row["title"], "spec": row["spec"]}, tid):
+            return True
         result = load_result(row["result"]) if row and row["status"] not in TERMINAL_TASK_STATES else {}
         return result.get("status") == "waiting" and chaincap.waits_landing(result.get("retry_when"), tid)
 
