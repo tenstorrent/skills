@@ -124,6 +124,10 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     for _ in range(3):
         _gs_decided(p, t0 + 9000, 0, arm="glm")
     v = glmshare.judge(p, cfg, now)
+    # The same 43.3-point gap is noise at this sample (the two-proportion test): the wave holds.
+    assert (v["state"], v["n"]) == ("wait", 5) and "holding the wave: first review pass rate" in v["why"]
+    # With the significance test off, the same gap rolls back.
+    v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 3, "min_base": 5, "worse_pts": 15, "worse_p": 1.0}}}, now)
     assert (v["state"], v["n"]) == ("worse", 5)
     assert "first review pass rate GLM 40 vs Claude 83.3, worse by 43.3, past the rollback margin of 15" in v["why"]
     # Inside a wider rollback margin but past the advance margin: the wave holds.
@@ -132,7 +136,7 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
 
 
 
-_GS_CFG = {"route": {"glm_work": {"min_tasks": 4, "min_base": 4}}}
+_GS_CFG = {"route": {"glm_work": {"min_tasks": 4, "min_base": 4, "worse_p": 1.0}}}
 
 
 def _gs_waved(p, now, glm_passed=(1, 1, 1, 1)):
@@ -641,7 +645,7 @@ def _gs_outcome(p, start, passed, reviewed_at, provider="chat", arm=None, ts=Non
     return tid
 
 
-_GS_SAME = {"route": {"glm_work": {"min_tasks": 20, "min_base": 10, "min_window": 20}}}
+_GS_SAME = {"route": {"glm_work": {"min_tasks": 20, "min_base": 10, "min_window": 20, "worse_p": 1.0}}}
 
 
 def _gs_period(p, t0, claude_after, glm_passed, claude_before=(1,) * 16 + (0,) * 4):
@@ -895,3 +899,85 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     rollout.stop_project(modelquota.FLAG, f"{p.name}:alt-a", "worse")
     v = glmshare.judge_quota(p, _GS_CFG, now)
     assert (v["state"], v["model"]) == ("ok", "alt-b"), v
+
+
+def _gs_sig_q(passed, reviewed):
+    """One arm's quality dict with only what signals() reads."""
+    return {"tasks": reviewed, "done": passed, "failed": 0, "reopened": 0, "reviewed": reviewed,
+            "first_pass": passed, "fix_rounds": 0, "bounces": 0, "decided": reviewed, "glm_runs": 0,
+            "incidents": 0, "first_pass_pct": round(100.0 * passed / reviewed, 1), "bad_pct": 0.0,
+            "fix_rounds_per_reviewed": 0.0, "bounce_pct": 0.0, "done_per_day": 1.0}
+
+
+def test_a_first_review_gap_past_the_rollback_margin_is_worse_only_when_it_is_significant():
+    from ttp import glmshare
+    st = glmshare.settings({})
+    empty = {"done_per_day": 1.0, "decided": 10}
+    corrections = {"on": 0, "claude_rate": 0.0, "glm_rate": 0.0, "unattributed": 0}
+    # A gap past the 15-point rollback margin on a sample that cannot tell it from noise: holds.
+    g = glmshare.signals(_gs_sig_q(17, 27), _gs_sig_q(45, 56), empty, empty, corrections, st)
+    s = {x["signal"]: x for x in g}["first review pass rate"]
+    assert (s["verdict"], s["p"] > 0.05) == ("hold", True), s
+    # The same margin on a clearly significant gap rolls back.
+    g = glmshare.signals(_gs_sig_q(10, 40), _gs_sig_q(45, 56), empty, empty, corrections, st)
+    s = {x["signal"]: x for x in g}["first review pass rate"]
+    assert s["verdict"] == "worse" and s["p"] <= st["worse_p"], s
+    # A non-proportion signal keeps the margin alone: fix rounds need no significance test.
+    g = glmshare.signals(_gs_q_badrounds(), _gs_sig_q(45, 56), empty, empty, corrections, st)
+    s = {x["signal"]: x for x in g}["fix rounds per reviewed task"]
+    assert "p" not in s and s["verdict"] == "worse", s
+
+
+def _gs_q_badrounds():
+    q = _gs_sig_q(45, 56)
+    q["fix_rounds_per_reviewed"] = 1.0
+    return q
+
+
+def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(env):
+    from ttp import glmshare
+    p = make(env)
+    glm, claude = _gs_task(p), _gs_task(p)
+    p.db.set_kv(f"glm_work_arm:{glm}", {"arm": "glm", "why": "covered", "ts": 1000.0})
+    p.db.set_kv(f"glm_work_arm:{claude}", {"arm": "holdout", "why": "holdout", "ts": 1000.0})
+    # The GLM-arm task's run row names the asked-for model; a capacity fallback served Claude instead.
+    _gs_run(p, glm, 2000.0, 1, note={"served": "claude-sonnet-5-5"})
+    _gs_run(p, claude, 2000.0, 1, provider="claude", model="opus")
+    d = p.runs / "990"                     # a second GLM-arm task whose served model only its output.jsonl names
+    d.mkdir(parents=True)
+    (d / "output.jsonl").write_text(
+        '{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"}\n'
+        '{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}\n')
+    glm2 = _gs_task(p)
+    p.db.set_kv(f"glm_work_arm:{glm2}", {"arm": "glm", "why": "covered", "ts": 1000.0})
+    rid = _gs_run(p, glm2, 2000.0, 1)
+    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
+    tasks = {t: p.db.task(t) for t in (glm, glm2, claude)}
+    runs = glmshare._worker_runs(p.db, [glm, glm2, claude])
+    q = glmshare.quality(p.db, p.config(), [glm, glm2], tasks, runs, {}, {}, set(), 1.0, 3000.0)
+    assert q["tasks"] == 0 and q["glm_runs"] == 0, q          # neither arm holds them
+    # A task whose runs a GLM model served still counts.
+    glm3 = _gs_task(p)
+    p.db.set_kv(f"glm_work_arm:{glm3}", {"arm": "glm", "why": "covered", "ts": 1000.0})
+    _gs_run(p, glm3, 2000.0, 1)
+    q2 = glmshare.quality(p.db, p.config(), [glm3], {glm3: p.db.task(glm3)},
+                          glmshare._worker_runs(p.db, [glm3]), {}, {}, set(), 1.0, 3000.0)
+    assert (q2["tasks"], q2["glm_runs"]) == (1, 1), q2
+    # The Claude arm never loses its tasks to the rule.
+    q3 = glmshare.quality(p.db, p.config(), [claude], tasks, runs, {}, {}, set(), 1.0, 3000.0, arm="claude")
+    assert q3["tasks"] == 1, q3
+
+
+def test_the_share_counts_the_model_that_served_each_run(env):
+    from ttp import glmshare
+    p = make(env)
+    now = 1_000_000.0
+    _gs_run(p, None, 1000.0, 2, role="coordinator", note={"served": "claude-sonnet-5-5"})
+    _gs_run(p, None, 1000.0, 1, role="coordinator")                     # GLM served this one
+    d = p.runs / "991"
+    d.mkdir(parents=True)
+    (d / "output.jsonl").write_text('{"type": "assistant", "message": {"model": "claude-opus-5-5"}}\n')
+    rid = _gs_run(p, None, 1000.0, 3, role="plan")
+    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
+    s = glmshare.report(p, 999.0, now)
+    assert (s["total"]["hours"], s["total"]["glm_hours"], s["total"]["runs"]) == (6.0, 1.0, 3), s["total"]

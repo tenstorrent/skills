@@ -5,9 +5,10 @@ Model-free: it reads the project's own runs, tasks, events, ledger and kv.
 
 Share (report): every run started in the window, coordinator turns included, by role (ROLES: coordinator, a
 worker run's task kind, device for device work (tierfloor.device_run), other for a run with no task) as
-model-hours (wall time, started to ended or the window's end) and as runs. A run is on GLM when it ran on the
-chat provider (route.TO) with a model whose name has "glm" in any case: the runs row names the provider a
-fallback ran on, and a mid-run swap counts its stand-in (modelrank.ran).
+model-hours (wall time, started to ended or the window's end) and as runs. A run is on GLM when the model
+that served its calls (served(): its note's records, else the last model its output.jsonl names) is a GLM
+model on the chat provider (route.TO): the runs row keeps naming the asked-for model while the endpoint may
+have answered with another (a capacity fallback), so the served model decides, not the row.
 
 Held off GLM (held): the runs of eligible kinds (code, work, question, harness) that ran on Claude in the
 window, plus coordinator, plan and review runs, grouped by the rule that kept them there (KEEPERS: the user's
@@ -17,7 +18,8 @@ rerun) or the keep-core check run again on its task (glmwork.keeps_core), so a r
 named by today's rules; a run none of them explains is "unrecorded".
 
 Quality per arm: each worker task (not a review) whose first worker run started in the window is in one arm
-(arm_of): its glm_work arm (kv glm_work_arm:<id>: glm, or holdout = claude), else its code arm (kv
+(arm_of; a GLM-arm task not one of whose runs a GLM model served — every run fell back for capacity — is in
+neither arm): its glm_work arm (kv glm_work_arm:<id>: glm, or holdout = claude), else its code arm (kv
 code_arm:<id>: glm, else claude), else glm when its first worker run was on GLM, else claude. Per arm: tasks,
 done, failed, reopened (an explicit requeue after it ended), the first auto review's pass rate, fix rounds
 (review fix hops) per reviewed task, bounces (a needs_opus fallback or a needs_deep hand-off), device incidents
@@ -69,6 +71,7 @@ from __future__ import annotations
 import bisect
 import datetime
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -87,11 +90,18 @@ ADVANCE_PTS, ROLLBACK_PTS = 5.0, 15.0
 ADVANCE_ROUNDS, ROLLBACK_ROUNDS = 0.25, 0.5
 ADVANCE_BOUNCE_PTS, ROLLBACK_BOUNCE_PTS = 10.0, 25.0
 HOLD_DONE_PCT, HOLD_CORRECTIONS, CORR_DAYS = 25.0, 3, 7
-# The wave gate's signals: (name, quality() key, higher is worse, advance setting, rollback setting).
-GATED = (("first review pass rate", "first_pass_pct", False, "advance_pts", "rollback_pts"),
-         ("failed or reopened rate", "bad_pct", True, "advance_pts", "rollback_pts"),
-         ("fix rounds per reviewed task", "fix_rounds_per_reviewed", True, "advance_rounds", "rollback_rounds"),
-         ("bounce rate", "bounce_pct", True, "advance_bounce_pts", "rollback_bounce_pts"))
+WORSE_P = 0.05                    # the highest one-sided two-proportion p a "worse" verdict tolerates
+SERVED = "served"                 # a run note's record of the model that served its calls
+TAIL_BYTES = 262144               # the output.jsonl tail read for a run with no served-model record
+# The wave gate's signals: (name, quality() key, higher is worse, advance setting, rollback setting,
+# the arm counts that make the rate: (success keys, trials key), None for a signal that is no proportion).
+GATED = (("first review pass rate", "first_pass_pct", False, "advance_pts", "rollback_pts",
+          (("first_pass",), "reviewed")),
+         ("failed or reopened rate", "bad_pct", True, "advance_pts", "rollback_pts",
+          (("failed", "reopened"), "decided")),
+         ("fix rounds per reviewed task", "fix_rounds_per_reviewed", True, "advance_rounds", "rollback_rounds", None),
+         ("bounce rate", "bounce_pct", True, "advance_bounce_pts", "rollback_bounce_pts",
+          (("bounces",), "tasks")))
 CODE_METRICS = frozenset(("first review pass rate", "bounce rate", "tasks done per day"))
    # the glm_code flag gates on these alone (glmshare.judge_code): the code route's own quality, not the
    # work route's bad-output or fix-round signals
@@ -105,10 +115,66 @@ LOOP_KEYS = {"loop_nudges": "nudges", "loop_stops": "stops"}   # chatbridge stat
 BAD_DAYS = 7
 
 
+def served(model: str, note, run_dir=None) -> str:
+    """The model that served a run's calls: its note's records (a mid-run swap's stand-in, or the model
+    recorded at its end when the endpoint's fallback answered in its place), else the last model its
+    output.jsonl names, else the model its runs row names. An endpoint that falls back for capacity
+    serves another model while the row keeps naming the asked-for one."""
+    from . import modelrank
+    n = _note(note)
+    got = str((n.get(modelrank.KEY) or {}).get("ran") or n.get(SERVED) or "")
+    return got or (_last_model(Path(run_dir) / "output.jsonl") if run_dir else "") or str(model or "")
+
+
 def on_glm(provider, model: str, note) -> bool:
     """The run ran on the chat provider with a GLM model (a mid-run swap: its stand-in)."""
-    from . import modelrank
-    return provider == route.TO and "glm" in modelrank.ran(str(model or ""), note)[0].lower()
+    return provider == route.TO and "glm" in served(model, note).lower()
+
+
+def row_on_glm(r: dict) -> bool:
+    """`r` (a runs row with note and dir) was served by a GLM model."""
+    return str(r.get("provider") or "") == route.TO and "glm" in served(str(r.get("model") or ""), r.get("note"), r.get("dir")).lower()
+
+
+_TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names)
+
+
+def record_served(model: str, note: dict, run_dir) -> None:
+    """Record the model that served a chat run in its note when its row's model is not it: an endpoint
+    that falls back for capacity serves another model while the row keeps the asked-for one."""
+    m = _last_model(Path(run_dir) / "output.jsonl")
+    if m and m != str(model or ""):
+        note[SERVED] = m
+
+
+def _last_model(path: Path) -> str:
+    """The model the run's last recorded answer names, from its output.jsonl tail (bounded: the last
+    TAIL_BYTES); "" when it names none. The tail of a finished run does not change, so it is cached."""
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    hit = _TAILS.get(str(path))
+    if hit and hit[0] == (st.st_size, st.st_mtime):
+        return str(hit[1])
+    out = ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, st.st_size - TAIL_BYTES))
+            for line in f.read().decode("utf-8", "replace").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                m = ev.get("model") if isinstance(ev, dict) else None
+                if not m and isinstance((ev or {}).get("message"), dict):
+                    m = ev["message"].get("model")
+                if m:
+                    out = str(m)
+    except OSError:
+        return ""
+    _TAILS[str(path)] = ((st.st_size, st.st_mtime), out)
+    return out
 
 
 def _note(raw) -> dict:
@@ -147,7 +213,7 @@ def _worker_runs(db, ids) -> dict[int, list[dict]]:
     ids, out = sorted(ids), {}
     for i in range(0, len(ids), CHUNK):
         part = ids[i:i + CHUNK]
-        for r in db.q(f"SELECT id, task, provider, model, status, started, ended, note FROM runs WHERE role='worker' "
+        for r in db.q(f"SELECT id, task, provider, model, status, started, ended, note, dir FROM runs WHERE role='worker' "
                       f"AND task IN ({','.join('?' * len(part))}) ORDER BY id", part):
             out.setdefault(r["task"], []).append(r)
     return out
@@ -169,7 +235,7 @@ def arm_of(tid: int, runs: list[dict], work: dict, code: dict) -> str:
         return "glm" if work[tid].get("arm") == "glm" else "claude"
     if tid in code:
         return "glm" if code[tid].get("arm") == "glm" else "claude"
-    return "glm" if runs and on_glm(runs[0]["provider"], runs[0]["model"], runs[0]["note"]) else "claude"
+    return "glm" if runs and row_on_glm(runs[0]) else "claude"
 
 
 def _reviews(db, since: float) -> dict[int, dict]:
@@ -276,7 +342,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     not GLM's, so it moves none of the outcome metrics. `mine(run)`: whether a run is the judged arm's (default:
     on GLM)."""
     from . import effort, rollout
-    mine = mine or (lambda r: on_glm(r["provider"], r["model"], r["note"]))
+    mine = mine or row_on_glm
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
          "bounces": 0, "decided": 0, "glm_runs": 0, "incidents": 0}
     glm_runs, q["not_counted"] = [], []
@@ -285,6 +351,8 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
         if not t:
             continue
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
+        if arm == "glm" and rs and not any(mine(r) for r in rs):
+            continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
                         and (not rv.get("at") or float(bounced[0]["started"] or 0) < rv["at"]))   # Opus finished it before its first review
@@ -401,14 +469,14 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
 def held(p, since: float, now: float) -> dict:
     """The window's Claude runs of eligible kinds, coordinator, plan and review runs by keeping rule (the module doc)."""
     cfg, db = p.config(), p.db
-    rows = db.q("SELECT id, task, role, provider, model, started, ended, note FROM runs WHERE started>=? AND started<?",
+    rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
     tasks, dev, groups = _tasks(db, (r["task"] for r in rows)), {}, {}
     total = 0.0
     for r in rows:
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
         total += h
-        if on_glm(r["provider"], r["model"], r["note"]):
+        if row_on_glm(r):
             continue
         name = keeper(p, cfg, r, tasks.get(r["task"]), dev)
         g = groups.setdefault(name, {"runs": 0, "hours": 0.0, "tasks": set(), "user_rule": KEEPERS.get(name, False)})
@@ -432,7 +500,7 @@ def report(p, since: float, now: float) -> dict:
     for r in rows:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
-        g = on_glm(r["provider"], r["model"], r["note"])
+        g = row_on_glm(r)
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
         adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if g and '"glm_assist"' in (r["note"] or "") else 0.0
         v["runs"] += 1
@@ -463,7 +531,7 @@ def report(p, since: float, now: float) -> dict:
             "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now),
             "reviews_on_glm": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
                                for r in rows if (tasks.get(r["task"]) or {}).get("kind") == "review"
-                               and on_glm(r["provider"], r["model"], r["note"])]}
+                               and row_on_glm(r)]}
 
 
 def _bridge_of(p, r) -> dict | None:
@@ -503,7 +571,7 @@ def bad_output(p, rows) -> list[dict]:
     from . import timefmt
     tz, days = timefmt.zone(p), {}
     for r in rows:
-        if not on_glm(r["provider"], r["model"], r["note"]):
+        if not row_on_glm(r):
             continue
         b = _bridge_of(p, r)
         fires = guard_fires(Path(r["dir"]) if r["dir"] else p.runs / str(r["id"]))
@@ -614,7 +682,8 @@ def settings(cfg: dict) -> dict:
             "advance_bounce_pts": got("advance_bounce_pts", ADVANCE_BOUNCE_PTS),
             "rollback_bounce_pts": got("rollback_bounce_pts", ROLLBACK_BOUNCE_PTS),
             "hold_done_pct": got("hold_done_pct", HOLD_DONE_PCT),
-            "hold_corrections": got("hold_corrections", HOLD_CORRECTIONS)}
+            "hold_corrections": got("hold_corrections", HOLD_CORRECTIONS),
+            "worse_p": got("worse_p", WORSE_P)}
 
 
 def _first_runs(db, lo: float, hi: float) -> set[int]:
@@ -723,20 +792,41 @@ def corrections_split(db, spans: list, lo: float, now: float) -> dict:
             "claude_rate": n("claude", arms) / max(began["claude"], 1)}
 
 
+def _worse_p(g: dict, b: dict, counts: tuple) -> float | None:
+    """The one-sided two-proportion z-test p-value that the GLM arm's rate is the worse one (None when
+    the counts make no test); `counts`: (success keys, trials key) of the quality dicts."""
+    gn, bn = int(g[counts[1]]), int(b[counts[1]])
+    if not gn or not bn:
+        return None
+    gs, bs = sum(int(g[k]) for k in counts[0]), sum(int(b[k]) for k in counts[0])
+    pool = (gs + bs) / (gn + bn)
+    se = (pool * (1 - pool) * (1.0 / gn + 1.0 / bn)) ** 0.5
+    if se <= 0:
+        return None
+    # The continuity correction: a wave rolls back on a real gap, not on a small-sample tail
+    z = (abs(gs / gn - bs / bn) - 0.5 * (1.0 / gn + 1.0 / bn)) / se
+    return 0.5 * math.erfc(z / math.sqrt(2))
+
+
 def signals(g: dict, b: dict, before: dict, after: dict, corrections: dict, st: dict) -> list[dict]:
     """Each wave-gate signal (module doc): the GLM arm `g` against the baseline `b`, the project's throughput
     `after` its first arm record against `before`, and the user corrections made while the flag was on
     (corrections_split); verdict ok | hold | worse | unmeasured."""
     out = []
-    for name, key, up, adv, back in GATED:
+    for name, key, up, adv, back, counts in GATED:
         gv, bv = g.get(key), b.get(key)
         few = key in REVIEW_KEYS and min(g["reviewed"], b["reviewed"]) < st["min_base"]
         if gv is None or bv is None or few:
             out.append({"signal": name, "glm": gv, "base": bv, "worse_by": None, "verdict": "unmeasured"})
             continue
         by = round((gv - bv) if up else (bv - gv), 2)
-        out.append({"signal": name, "glm": gv, "base": bv, "worse_by": by, "advance": st[adv], "rollback": st[back],
-                    "verdict": "worse" if by > st[back] else "hold" if by > st[adv] else "ok"})
+        p = _worse_p(g, b, counts) if counts else None   # a gap past the rollback margin is noise unless the test says otherwise
+        sig = {"signal": name, "glm": gv, "base": bv, "worse_by": by, "advance": st[adv], "rollback": st[back],
+               "verdict": "worse" if by > st[back] and (p is None or p <= st["worse_p"])
+               else "hold" if by > st[adv] else "ok"}
+        if p is not None:
+            sig["p"] = round(p, 4)
+        out.append(sig)
     bd, ad = before.get("done_per_day"), after.get("done_per_day")
     if before["decided"] < st["min_base"] or not bd or ad is None:
         out.append({"signal": "tasks done per day", "glm": ad, "base": bd, "worse_by": None, "verdict": "unmeasured"})
@@ -844,7 +934,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     cand = [t for t, r in recs.items() if r.get("arm") != "glm" and not device(t)] + [
         t for t in work(pre | post) if t not in recs and runs.get(t) and not device(t)
         and (not code or (tasks.get(t) or {}).get("kind") == "code") and t not in (alt[2] if alt else ())
-        and not on_glm(runs[t][0]["provider"], runs[t][0]["model"], runs[t][0]["note"])]
+        and not row_on_glm(runs[t][0])]
     ctx = (_reviews(db, since), _fix_rounds(db, since), _requeued(db, since))
     w0 = max(t0, armed)   # the GLM window being judged: the baseline is Claude's outcomes from the same period
     base, lo = base_window(cand, tasks, runs, ctx[0], w0, since, st["min_window"])
@@ -852,7 +942,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     fixed = rollout.fixed_stops(getattr(p, "name", ""), "glm_work", "glm_code")
     mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else None   # noqa: E731
     g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine)
-    mine = mine or (lambda r: on_glm(r["provider"], r["model"], r["note"]))   # noqa: E731
+    mine = mine or row_on_glm   # noqa: E731
     g["incidents"] += _incidents(db, cfg, [r for t in dev_glm for r in runs.get(t, []) if mine(r)], tasks, now)
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
