@@ -17,7 +17,8 @@ passed, or another wake path made it due). In this order:
    real wake; its wake_now or `urgent:` line wakes through the daemon's spec wake (escalated).
 2. Model-free rules re-defer what is mechanically still pending: a local detached job (`ttp detach
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
-   holder, `ttp checks --result` / `ttp push --result` still pending, and a probe that passed with the
+   holder, `ttp checks --result` / `ttp push --result` still pending (a detached job only while its log
+   advances within `checks_stall_s`; a stalled job's live process says nothing of its cells), and a probe that passed with the
    same answer the last turn already saw and handed the same wait back on (no new evidence), once: the
    next pass of it in a row is a real turn. A planned check that no rule or Jev judged sleeps once the
    same way; its next blind sleep runs the plan's own check as a turn.
@@ -66,7 +67,7 @@ DEFAULTS = {"enabled": True,
             "backoff_s": 600,        # the first re-defer when the hand-off asked for less; doubles per skip
             "max_backoff_s": 3600,   # the longest one re-defer lasts
             "jev_skip_below": 0.25,  # Jev skips only when its "a turn would find work" score is below this
-            "checks_stall_s": 1800}  # running checks whose log has not advanced this long are no longer held
+            "checks_stall_s": 1800}  # running checks or a detached job whose log has not advanced this long are no longer held
 SAME_ANSWER = "its probe passed with the answer its last turn already saw and waited on"
 PLAN_SLEEP = "a planned check no rule or Jev judged: no event, so it sleeps"
 SOFT_WOKE = ("", "probe passed")     # wake reasons that are no event on their own
@@ -180,6 +181,12 @@ def pending(p, cfg: dict, probe: Any) -> str | None:
         from . import detach
         states = [detach.state(rc)[0] for rc in rcs]
         if all(s in ("running", "queued") for s in states):
+            # A job whose process lives but whose log has not advanced for `checks_stall_s` has stopped
+            # producing: its cells may have ended underneath it, so the exit code is no evidence.
+            last = detach.last_progress(probe)
+            stall = float(settings(cfg)["checks_stall_s"])
+            if last is not None and stall and time.time() - last >= stall:
+                return None
             return f"its detached job{'s' if len(rcs) > 1 else ''} still run{'' if len(rcs) > 1 else 's'} with no exit code"
         return None
     found, rest = locks.lock_probe_parts(probe)

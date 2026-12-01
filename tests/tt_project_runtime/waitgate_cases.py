@@ -60,6 +60,28 @@ def _running_job(tmp_path, name="job"):
     return rc, f
 
 
+def test_a_detached_job_holds_only_while_its_log_advances(env, tmp_path):
+    """A job process that lives but whose log stopped advancing may have ended its cells underneath
+    it: the exit code is no evidence, so no rule holds it and the gate asks the watcher or wakes."""
+    import os
+    import time
+    p = make(env)
+    rc, lk = _running_job(tmp_path)
+    log = rc.with_suffix(".log")
+    log.write_text("cell 1 done\n")
+    tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}")
+    d = _gate_decide(p, tid)
+    assert not d.wake and d.by == "rule" and "still runs with no exit code" in d.reason, d
+    old = time.time() - 3600
+    os.utime(log, (old, old))
+    d = _gate_decide(p, tid)
+    assert d.wake and d.by == "fallback", d
+    log.write_text("cell 2 done\n")
+    d = _gate_decide(p, tid)
+    assert not d.wake and d.by == "rule", d
+    lk.close()
+
+
 def test_the_wake_gate_rules_skip_only_what_is_mechanically_still_pending(env, monkeypatch, tmp_path):
     """A job still running, a lock held by a live holder, checks or a push still pending: a skip by
     rule. Once over, no rule skips: with no Jev the model wakes (fallback)."""
