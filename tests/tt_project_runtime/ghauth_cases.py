@@ -1978,7 +1978,7 @@ def test_gh_a_bridge_that_lacks_a_call_the_box_allows_is_named_as_an_older_relea
         (d / f"{key}.done").write_text(json.dumps({"rc": 1, "write": True, "stderr": stderr, "at": time.time()}))
         ghqueue._queued(run, b"", "acme/widgets", None, None, "gh workflow run")
         err = capsys.readouterr().err
-        assert ("older release" in err and "update tt-project" in err) if want else err == stderr, err
+        assert ("older release" in err and "update tt-project" in err) if want else err.startswith(stderr + "\ngh-queue: replayed"), err
     # The rewritten refusal came before gh ran, so the retry after the update queues the call again; a refusal
     # that was not rewritten stays kept for a write, so a retried write never posts twice.
     for stderr, queued in ((generic, False), (old_no_inputs, True),

@@ -666,7 +666,10 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         else:
             again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
                      f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
-            print(f"gh-queue: replayed the stored answer of an identical write from {outagemsg.duration(time.time() - float(got.get('at') or time.time()))} ago; "
+            if said and not said.endswith("\n"):
+                sys.stderr.write("\n")   # the replay line starts its own line
+            age = outagemsg.duration(time.time() - float(got.get("at") or time.time()))
+            print(f"gh-queue: replayed the stored answer of an identical write from {age} ago; "
                   f"nothing was sent.{again}", file=sys.stderr)
         mark(True, via=WORKSTATION)
         return int(got.get("rc", 1)) if str(got.get("rc", 1)).lstrip("-").isdigit() else 1
