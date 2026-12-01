@@ -90,8 +90,7 @@ def _named_order(text: str) -> str | None:
     """The order, user message or task a turn's record names, normalised by serves(); an order
     reference wins over a task one (_REF's order), an obligation owed being the narrower record."""
     for pat, shape in _REF:
-        m = pat.search(text)
-        if m and shape:
+        if m := pat.search(text):
             return serves(shape.format(m.group(1)))
     return None
 
@@ -363,7 +362,7 @@ def _ttp_reads(args: list[str]) -> bool:
         return True   # `ttp CMD --help`: argparse prints and exits (later, a positional may swallow it)
     if {"--help", "-h"} & set(args) and all(a in SUBWORDS or a.startswith("-") for a in args):
         return True   # `<subcommands> --help`: argparse prints help and exits, whatever else the words pick
-    if args[:1] == ["alerts"] and "--ack" not in args:
+    if args[:1] == ["alerts"] and not any(a == "--ack" or a.startswith("--ack=") for a in args):
         return True   # the alert list; --ack closes an alert, a change
     if args[:1] == ["web"] and not ({"--tunnel", "--keep", "--unkeep"} & set(args)):
         return True   # the app link; --tunnel/--keep/--unkeep open or stop a service

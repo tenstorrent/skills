@@ -728,8 +728,8 @@ def why_ask(payload: dict) -> str | None:
         if coordfix.intent(run) or (Path(run) / ASKED).exists():
             return None
         durable_write(Path(run) / ASKED, "")
-        return ("record why for this change before the turn ends: run `ttp audit why \"<why>\" "
-                "--serves <o12|msg123|task456> --undo \"<how>\` first")
+        return ("record why for this change before the turn ends: before the next change run "
+                "`ttp audit why \"<why>\" --serves <o12|msg123|task456> --undo \"<how>\"")
     except Exception:
         return None
 

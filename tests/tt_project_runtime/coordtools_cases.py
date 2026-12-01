@@ -1609,7 +1609,7 @@ REAL_READS = ["ttp machines change --help", "ttp rollout arm --help",
               "ttp links demo 2>&1 | head -10", "ttp alerts demo --json --floor high",
               "ttp web demo --url", "grep -rn flag plugins/ | xargs grep -ln x",
               "ttp followup --help", "ttp task --help"]
-REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp web demo --tunnel",
+REAL_CHANGES = ["ttp alerts demo --ack 12 --why done", "ttp alerts demo --ack=12 --why done", "ttp web demo --tunnel",
                 "ttp note hi -h", "ttp urgent-reply c38 1 hello", "ttp rollout set glm_work off",
                 "ttp task demo abandon --help"]   # a project name before the flag is a positional
 
