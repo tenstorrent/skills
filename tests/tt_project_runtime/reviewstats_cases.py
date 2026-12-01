@@ -328,6 +328,77 @@ def test_verdict_reuse_needs_the_same_patches_on_every_covered_head(env, monkeyp
     assert reviewreuse.rebased_away(p, {"id": None, "spec": "", "depends_on": json.dumps([tid])}, old) == ""
 
 
+def _failed_review(p, monkeypatch):
+    """A review that started on its code task's head and then failed with a finding:
+    (daemon, the ids its dispatch started, first id, code task id, branch, head)."""
+    tid, path, branch = _code_task(p, "make it")
+    _commit_file(path, "a")
+    head = _git_out(path, "rev-parse", "HEAD")
+    d, started = _reuse_daemon(p, monkeypatch)
+    first = _reuse_review(p, tid)
+    d.dispatch()
+    p.db.update_task(first, status="failed", result=json.dumps(
+        {"status": "failed", "summary": "broken", "followups": [{"title": "fix it", "spec": "do it"}]}))
+    return d, started, first, tid, branch, head
+
+
+def _re_review(p, fix_tid, fbranch, first, old, tid, branch):
+    """The daemon's re-review of a failed review: it names the fix branch beside the failed head its
+    spec still quotes, and follows the fix through its auto_review/continues labels."""
+    spec = (f"Re-review after review #{first} failed. Fix task #{fix_tid} (branch {fbranch}, built on "
+            f"#{tid}'s branch {branch} at {old[:12]}) addresses its findings.")
+    return p.db.task(p.db.add_task(f"Re-review #{first}", spec, kind="review", tier="light", origin="daemon",
+                                   labels=[f"auto_review:{fix_tid}", f"continues:{first}", f"fix_base:{old}"]))
+
+
+def test_a_re_review_of_a_fix_rebuilt_off_the_failed_head_reviews_the_fix_head(env, monkeypatch):
+    """A fix branch rebuilt on a moved base no longer contains the failed head its re-review's spec
+    still names: the re-review resolves and reviews the fix head, and the failed head's verdict is
+    never carried onto it."""
+    from ttp import reviewreuse, worktree
+    p = make(env)
+    d, started, first, tid, branch, old = _failed_review(p, monkeypatch)
+    _commit_file(p.root, "moved")   # the base the fix is rebuilt on
+    ftid, fpath, fbranch = _code_task(p, "fix it", status="failed")
+    _commit_file(fpath, "fix")
+    fix = _git_out(fpath, "rev-parse", "HEAD")
+    p.db.update_task(ftid, labels=[f"continues:{tid}", f"review_fix:{first}"])
+    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    assert worktree.reviewed_head(p, rr) == fix, "the rebuilt fix head, not the failed head it replaced"
+    assert worktree.fix_head(p, rr) == fix, "the fix task the re-review follows"
+    assert not reviewreuse.carryable(p, rr, old), "the failed head's verdict never judged the fix head"
+    d.dispatch()
+    assert started == [first, rr["id"]], "the fix head gets its own run"
+    assert "reused_review" not in json.loads(p.db.task(rr["id"])["result"] or "{}"), "no carried verdict"
+
+
+def test_a_fix_on_top_of_the_failed_head_still_resolves_the_fix_head(env, monkeypatch):
+    from ttp import worktree
+    p = make(env)
+    _, _, first, tid, branch, old = _failed_review(p, monkeypatch)
+    ftid, fpath, fbranch = _code_task(p, "fix it")
+    _git_out(fpath, "reset", "-q", "--hard", old)   # the fix builds on the failed head
+    _commit_file(fpath, "fix")
+    fix = _git_out(fpath, "rev-parse", "HEAD")
+    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    assert worktree.reviewed_head(p, rr) == fix, "the head that contains the failed one"
+
+
+def test_an_unchanged_head_still_carries_the_failed_verdict(env, monkeypatch):
+    from ttp import reviewreuse, worktree
+    p = make(env)
+    d, started, first, tid, branch, old = _failed_review(p, monkeypatch)
+    ftid, fpath, fbranch = _code_task(p, "fix it", status="failed")
+    _git_out(fpath, "reset", "-q", "--hard", old)   # the fix adds no commit: the head is unchanged
+    p.db.update_task(ftid, labels=[f"continues:{tid}", f"review_fix:{first}"])
+    rr = _re_review(p, ftid, fbranch, first, old, tid, branch)
+    assert worktree.reviewed_head(p, rr) == old
+    d.dispatch()
+    assert started == [first], "no run: the unchanged head keeps the failed verdict"
+    t = p.db.task(rr["id"])
+    assert t["status"] == "failed" and json.loads(t["result"])["reused_review"] == first
+
+
 def test_the_daemon_and_task_add_refuse_reuse_when_a_covered_head_differs(env, monkeypatch):
     from ttp import coordinator as coord, worktree
     p = make(env)

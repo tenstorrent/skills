@@ -1062,13 +1062,17 @@ def is_ancestor(p: Project, older: str, newer: str) -> bool:
 def reviewed_head(p: Project, review: dict) -> str | None:
     """The commit a review reviewed: of the heads it covers (covered_heads), the one that contains all
     the others (a fix branch on top of the reviewed branch), else, when they diverged (a rebase review
-    whose spec also names the old head), the first: its dependency's head over older spec-named ones.
-    None when none resolves."""
+    whose spec also names the old head), the head of the newest fix task in its chain (a rebuilt fix
+    branch rebased off the failed head its spec still names), and only then the first: its
+    dependency's head over older spec-named ones. None when none resolves."""
     heads = covered_heads(p, review)
     on = ancestry(p, [(h, tip) for tip in heads for h in heads], resolved=True)
     for tip in heads:
         if all(on[(h, tip)] for h in heads):
             return tip
+    fix = fix_head(p, review)
+    if fix in heads:   # the fix a re-review follows, ahead of the failed head its spec also names
+        return fix
     return heads[0] if heads else None
 
 
@@ -1136,6 +1140,31 @@ def dependency_refs(p: Project, review: dict) -> list[str]:
 def _dependency_first(p: Project, review: dict, refs: list[str]) -> list[str]:
     deps = set(dependency_refs(p, review))
     return [r for r in refs if r in deps] + [r for r in refs if r not in deps]
+
+
+def fix_head(p: Project, review: dict) -> str | None:
+    """The head of the newest fix task in `review`'s chain (the fix a re-review follows): the code
+    task the review names as what it reviews (review_subject), or one whose `review_fix:` label
+    names a review in the chain (the review itself or one it continues), whether or not that task is
+    still a dependency. None when no such task's branch resolves here."""
+    from .db import review_subject
+    from .util import task_labels
+    chain, task = {review.get("id")}, review
+    while task is not None and (cid := continues_id(task)) is not None and cid not in chain:
+        chain.add(cid)
+        task = p.db.task(cid)
+    rows = [{"id": r["id"], "branch": r["branch"]} for r in p.db.q(
+        "SELECT id, branch, labels FROM tasks WHERE kind='code' AND branch IS NOT NULL AND branch!='' "
+        "AND labels LIKE '%\"review_fix:%'")
+        if any(lb == f"review_fix:{c}" for lb in task_labels(r) for c in chain)]
+    if (subj := review_subject(review)) is not None and (row := p.db.one(
+            "SELECT id, branch FROM tasks WHERE kind='code' AND id=?", (subj,))):
+        rows.append(row)
+    fix = max(rows, key=lambda r: r["id"], default=None)
+    if not fix:
+        return None
+    found = _resolve(p, [fix["branch"], f"origin/{fix['branch']}"])
+    return next((found[n] for n in (fix["branch"], f"origin/{fix['branch']}") if found.get(n)), None)
 
 
 def review_workdir(p: Project, review: dict, prefer: str = "") -> Path | None:

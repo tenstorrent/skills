@@ -21849,6 +21849,10 @@ class Daemon:
             log(self.p, f"review {task['id']}: not reusing review #{prior['id']}'s verdict on {sha[:12]}: {why}")
             prior = None
         failed = None if prior or reviewreuse.FORCED_LABEL in labels else reviewreuse.judged(db, sha, key, task["id"])
+        if failed and not reviewreuse.carryable(self.p, task, sha):
+            log(self.p, f"review {task['id']}: review #{failed['id']}'s failed verdict on {sha[:12]} is not "
+                        f"carried: the review covers a newer fix head it never judged")
+            failed = None
         if failed:   # the unchanged head keeps its failed verdict: no run, and the coordinator decides
             with db.tx():
                 why = reviewreuse.carry(db, task, failed, sha, key)

@@ -201,6 +201,15 @@ def unlanded(db, sha: str) -> list[str]:
             for r in last.values()]
 
 
+def carryable(p, review: dict, sha: str) -> bool:
+    """Whether a failed verdict on `sha` may be carried onto `review` (carry): `sha` is the head the
+    failed review failed (judged matches its head label) and no head the review covers is the head of
+    a newer fix task in its chain, a change that verdict never judged."""
+    from . import worktree
+    fix = worktree.fix_head(p, review)
+    return fix in (None, sha) or fix not in worktree.covered_heads(p, review)
+
+
 def carry(db, review: dict, prior: dict, sha: str, key: str) -> str:
     """Close `review` failed with failed review `prior`'s verdict on the same head, without a run, and
     with no follow-ups (so no fix round starts from it): the summary for the caller's event."""
