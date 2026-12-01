@@ -571,6 +571,12 @@ def _gone_shas(db, tid: int, carry: dict, rows: Rows | None) -> set[str]:
     return {r["sha"] for r in dropped if float(r["ts"]) >= latest.get(r["sha"], 0.0)}
 
 
+def _batch_member(res, tid: int) -> bool:
+    """True when `res` says the task is a batch member, not the lead: it lands by its own commit,
+    never by its shared branch's landing."""
+    return isinstance(res, dict) and isinstance(res.get("batch"), dict) and res["batch"].get("lead") != tid
+
+
 def recorded(db, tid: int, carry: dict | None = None, rows: Rows | None = None) -> tuple[list[str], str]:
     """The landed commits saved for task `tid` or a task that carries it on (`carry`, else
     carriers): a push queue row it or its branch landed in, a successful detached push, a recorded
@@ -587,7 +593,7 @@ def recorded(db, tid: int, carry: dict | None = None, rows: Rows | None = None) 
     # only once its own commit is on the push branch (batchrun.landings records it as `landed`).
     task = (rows.tasks.get(tid) if rows is not None else None) or db.task(tid) or {}
     res = load_result(task.get("result"))
-    member = isinstance(res, dict) and isinstance(res.get("batch"), dict) and res["batch"].get("lead") != tid
+    member = _batch_member(res, tid)
     if member and res.get("landed"):
         return [str(res["landed"])], "its own commit on the push branch"
     gone = _gone_shas(db, tid, carry, rows)
@@ -823,7 +829,7 @@ def record_superseded(p, tid: int, sha: str, ref: str | None = None, repo: str |
     branch in the project root; any other ref of a second repository), came after the branch left it
     (not the branch's base or an older commit) and changes a file the branch changes; ValueError says
     why. A sha that is in the task's branch is accepted when the branch landed as rebased (its head
-    an ancestor of the push tip): the record is then made against the head the task handed off.
+    on the push branch): the record is then made against the head the task handed off.
     A task with no branch on record needs `ref`: when it names a branch (looked up also in the
     repositories of its runs' worktrees) that does not hold `sha`, that branch is the task's work in a
     second repository; else only `sha` on `ref` is needed (_record_branchless). `repo`, a path, is searched
@@ -1301,9 +1307,8 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
     the branch (to settle a push conflict) and the push queue landed the rebased tip, so the branch ref
     points at the landed commit — on the push branch (on_push), or the head its push-queue entry landed.
     "" when the branch head is on no push-branch tip and no queue entry landed it."""
-    task = (rows.tasks.get(tid) if rows is not None and tid in rows.tasks else p.db.task(tid)) or {}
-    res = load_result(task.get("result"))
-    if isinstance(res, dict) and isinstance(res.get("batch"), dict) and res["batch"].get("lead") != tid:
+    task = (rows.tasks.get(tid) if rows is not None else None) or p.db.task(tid) or {}
+    if _batch_member(load_result(task.get("result")), tid):
         return ""   # a batch member lands by its own commit, never by its shared branch's landing
     branch = str(task.get("branch") or "")
     head = _commit(repo, f"refs/heads/{branch}") if branch else ""
@@ -1311,8 +1316,9 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
         return ""
     if on_push(p, repo, [head], tip):
         return head
+    pushed = rows.pushed if rows is not None else _pushed(p.db)
     return head if any(r["task"] == tid or r["branch"] == branch
-                      for r in _pushed(p.db) if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
+                      for r in pushed if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
 
 
 def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebased: str = "") -> str:
@@ -1551,7 +1557,8 @@ def check(p, repo: Path, sha: str | None = None, tid: int | None = None, onto: s
     push branch). Reads the local ref first and fetches only when that says not yet (never with
     `fetch` False: local refs only). With no push branch, a task's landing is delivery.landed_probe's
     answer (with `fetch` False it is not run: NOT_YET), and without that key CANNOT naming the fix.
-    `resolved`: the (shas, src) task_shas returns, when the caller already read it."""
+    `resolved`: the (shas, src) task_shas returns, when the caller already read it. A read of a task
+    whose branch a review rebased and the queue landed also records that landing (carried)."""
     if tid is not None and onto is None and not has_push_branch(p):
         if not p.db.task(tid):
             return CANNOT, f"no task #{tid} in this project"

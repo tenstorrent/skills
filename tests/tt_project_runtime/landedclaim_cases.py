@@ -698,7 +698,7 @@ def test_a_task_whose_branch_a_review_rebased_and_landed_raises_no_landing_dropp
     rebased tip, so the branch ref points at the landed commit while the recorded landing holds none
     of the head the task handed off: the sweep raises no landing_dropped, records that head as the
     task's landing, and `ttp landed --task` reads it landed."""
-    from ttp import integrate, landed
+    from ttp import landed
     p, repo, tid, hand, branch, rebased = _rebased_setup(env, monkeypatch)
     now = time.time()
     p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
