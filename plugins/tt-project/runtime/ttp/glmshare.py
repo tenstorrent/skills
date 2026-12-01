@@ -525,6 +525,11 @@ def _hour_shares(p, since: float, now: float) -> dict:
     return {"total": total, "roles": roles, "rows": rows}
 
 
+def pct(g: float, h: float) -> str:
+    """A share as a percent string, or 'no runs' when the denominator is empty."""
+    return f"{100.0 * g / h:.1f}%" if h else "no runs"
+
+
 def share_line(p, since: float, now: float) -> str:
     """One digest line: this project's GLM share of model-hours, every local project's, and the same
     share without the largest one, so a wake needs no `ttp stats --glm-share` call for it."""
@@ -544,7 +549,7 @@ def share_line(p, since: float, now: float) -> str:
     without = [(k, v) for k, v in shares.items() if k != top]
     hours_wo = sum(v["hours"] for k, v in without)
     glm_wo = sum(v["glm_hours"] for k, v in without)
-    pct = lambda g, h: f"{100.0 * g / h:.1f}%" if h else "no runs"   # noqa: E731
+
     return (f"- GLM share of model-hours ({(now - since) / DAY_S:g} d): this project "
             f"{pct(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
             f"{pct(glm, hours)}"
