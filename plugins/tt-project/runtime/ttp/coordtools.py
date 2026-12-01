@@ -673,8 +673,8 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
             notice = guard(payload)
     except Exception:
         pass
-    if notice is None:   # a mutating call with no why is asked for one in-turn, once a turn
-        notice = why_ask(payload)
+    if ask := why_ask(payload):   # a mutating call with no why is asked for one in-turn, once a turn
+        notice = f"{notice} — {ask}" if notice else ask
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure" if failed else "PostToolUse",
                                   "additionalContext": notice}} if notice else None
     try:

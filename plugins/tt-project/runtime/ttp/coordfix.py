@@ -82,13 +82,15 @@ def intent(run_dir: str | Path) -> dict:
         return {}
 
 
-_REF = ((re.compile(r"\b(o\d{1,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
+_REF = ((re.compile(r"\b(o\d{3,6})\b"), "{0}"), (re.compile(r"\bmsg\s*#?(\d{1,6})\b"), "msg{0}"),
         (re.compile(r"\bt(?:ask)?\s*#?(\d{2,})\b"), "task{0}"))
 
 
 def _named_order(text: str) -> str | None:
-    """The order, user message or task a turn's record names, normalised by serves(); an order
-    reference wins over a task one (_REF's order), an obligation owed being the narrower record."""
+    """The order, user message or task a turn's summary line names, normalised by serves(); an
+    order reference wins over a task one (_REF's order), an obligation owed being the narrower
+    record. Only the summary line is scanned: a command's words (a branch name, a run id) are no
+    reference."""
     for pat, shape in _REF:
         if m := pat.search(text):
             return serves(shape.format(m.group(1)))
@@ -104,7 +106,7 @@ def _fill_why(e: dict) -> None:
     if e.get("why") or _reads(e) or not text or " ".join(generated.split()) == text:
         return   # a recorded why stays; a read-only call is listed apart, never flagged
     e["why"] = f"{text} (inferred)"
-    if ref := _named_order(text + " " + str(e.get("target") or "")):
+    if ref := _named_order(text):
         e["serves"] = ref
     e["inferred"] = True
 
