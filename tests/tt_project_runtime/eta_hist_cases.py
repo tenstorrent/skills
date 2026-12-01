@@ -553,3 +553,18 @@ def test_eta_history_leaves_out_runs_that_ended_after_its_time_and_promoted_rows
     assert "work" not in f["factors"] and f["hist_factors"]["work"] == 2.0
     sh = etaledger.shadow(p.db, now - 86400)
     assert sh["current"]["median"] == pytest.approx(500, abs=5) and sh["hist"]["median"] == pytest.approx(1000, abs=5)
+
+
+def test_a_promoted_estimate_never_keeps_a_conservative_end_below_its_end(monkeypatch):
+    """promoted() replaces the walk's finish with the history estimator's: a p90 end the walk gave
+    must not stay below the new likely finish, or a deadline wake would fire before the ETA passes."""
+    from ttp import eta, etaledger
+    e = {"end": 5000.0, "conservative": 6000.0, "p90_end": 4800.0}
+    monkeypatch.setattr(etaledger, "hist_shown_ids",
+                        lambda db, ids, now, h, jh, cache: {"end": 9000.0, "raw_end": 8000.0,
+                                                            "factor": 1.0, "conservative": 9500.0})
+    out = eta.promoted(None, e, [7], 1000.0, None)
+    assert out["end"] == 9000.0 and out["walk_end"] == 5000.0, out
+    assert out["p90_end"] == 9000.0 and out["conservative"] == 9500.0, out
+
+

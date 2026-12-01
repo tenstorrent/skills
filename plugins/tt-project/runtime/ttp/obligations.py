@@ -1582,7 +1582,8 @@ def estimated_due(db, owners, now: float) -> float | None:
     if not owners:
         return None
     e = eta.owners_estimate(db, [int(t) for t in owners], now)
-    return max(float(e["end"]), now) if e and e.get("end") else None   # a due is never in the past
+    end = float(e["end"]) if e and e.get("end") else None
+    return end if end and end > now else None   # a due at or before now is no due: the default applies
 
 
 def default_due(db, owners, now: float, hours: float) -> float:
@@ -1895,7 +1896,6 @@ SLACK_S = 900        # a promise due this long after it was made ...
 SHORT_WORK_S = 600   # ... for work expected to run less than this alarms (PROMISE_SLACK_KIND)
 SLACK_MOVES = 2      # as does a due moved this often before its work starts
 QUOTE_X = 2.0         # a quoted due this many times the estimator's likely finish is flagged
-MINUTE_S = 60          # seconds a minute has, for the slack text's minutes
 
 
 def _likely_end(db, o: dict, now: float) -> float | None:
@@ -1924,6 +1924,7 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     flagged; a likely finish already passed raises nothing); None once an owner started, the due passed or `justify`
     recorded the rule that holds it."""
     from . import eta, timefmt
+    from .etaledger import MINUTE_S   # one seconds-per-minute definition, shared with the ledger
     pr = o["promise"]
     got = eta.due_made(o, "promise", pr, now)
     ids = live_owner_ids(p.db, o)
@@ -2612,7 +2613,8 @@ def first_run(db, tids, at: float) -> float | None:
 def run_begun(db, tids, at: float) -> bool:
     """Whether any task in `tids` had a run begun by `at`: the history estimator models work that has
     not begun, so an owner whose run started is read by the walk (the promotion rule's own check,
-    read at a past time)."""
+    read at a past time). A run row with no start time counts as begun: its run is being set up, and
+    the walk, never the history estimator, is what reads a task from that moment on."""
     if not tids:
         return False
     q = ",".join("?" * len(tids))

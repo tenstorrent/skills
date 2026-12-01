@@ -774,8 +774,11 @@ def promoted(db, e: dict, owners, now: float, h: dict | None = None) -> dict:
         return e
     if hs is None:
         return e
-    return {**e, "end": hs["end"], "raw_end": hs["raw_end"], "factor": hs["factor"],
-            "conservative": max(e.get("conservative") or 0.0, hs["conservative"]), "walk_end": e["end"]}
+    out = {**e, "end": hs["end"], "raw_end": hs["raw_end"], "factor": hs["factor"],
+           "conservative": max(e.get("conservative") or 0.0, hs["conservative"]), "walk_end": e["end"]}
+    if out.get("p90_end") is not None and out["p90_end"] < hs["end"]:
+        out["p90_end"] = hs["end"]   # the conservative end never precedes the likely one
+    return out
 
 
 def corrected(db, e: dict, now: float) -> dict:

@@ -1913,3 +1913,21 @@ def test_a_quoted_due_more_than_twice_the_estimated_finish_is_flagged(env):
 
 def _promise_slack_texts(p):
     return [r["text"] for r in p.db.q("SELECT text FROM events WHERE kind='promise_slack'")]
+
+
+def test_a_default_due_never_lands_in_the_past(env, monkeypatch):
+    """A measured finish already in the past is no due to record (the promise would be instantly
+    overdue): the configured default hours apply instead."""
+    import time
+    from ttp import eta, obligations as ob
+    p = make(env)
+    past = {"end": time.time() - 1000.0, "why": None}
+    future = {"end": time.time() + 900.0, "why": None}
+    for name in ("owners_estimate", "obligation_estimate"):   # the seam estimated_due reads
+        monkeypatch.setattr(eta, name, lambda *a, e=past: e)
+    assert ob.estimated_due(p.db, [1], time.time()) is None, "a past finish is no due"
+    for name in ("owners_estimate", "obligation_estimate"):
+        monkeypatch.setattr(eta, name, lambda *a, e=future: e)
+    assert ob.estimated_due(p.db, [1], time.time()) == pytest.approx(time.time() + 900.0)
+
+
