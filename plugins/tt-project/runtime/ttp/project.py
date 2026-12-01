@@ -323,10 +323,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # idle wake, at most this long after its oldest event (the idle_wake_s default; 0: off).
                     "plain_done_hold_max_s": 3000,
                     # idle_wake_s (3000) and this hold sit inside the 1h prompt cache with room for
-                    # dispatch, so the turn they start reads the cache. While work is queued or running
-                    # (no idle wake), a turn comes this long after the coordinator's last cache use, at
-                    # most cache_wake_max times in a row on an unchanged state (daemon.cache_wake_at;
-                    # 0: off). A user's or coordinator's value wins over these defaults.
+                    # dispatch, so the turn they start reads the cache. While work is open or a look
+                    # is due within the hour (no idle wake), a cheap refresh of the coordinator's
+                    # session prompt cache comes this long after its last use, at most cache_wake_max
+                    # times in a row without a turn (daemon.cache_wake_at, cacherefresh.py; 0: off).
+                    # A user's or coordinator's value wins over these defaults.
                     "cache_wake_s": 3000, "cache_wake_max": 2,
                     # Routine event-only turns (task done, follow-ups, upstream notes, check-slot waits,
                     # waits) start no sooner than this long after the last turn ended, unless a slot is

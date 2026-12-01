@@ -62,6 +62,7 @@ from . import codearm
 from . import glmwork
 from . import slacklink
 from . import glmwait
+from . import cacherefresh
 from . import coordroute
 from . import glmguard
 from . import glmharness, policyfiles
@@ -13050,6 +13051,12 @@ class Daemon:
                 w = idle_wake(self.p, self.cfg, {k: g.as_dict() for k, g in self.gates.items()}, now)
                 if not w["due"]:
                     return
+                if w["due"] == "cache":
+                    # The cheap refresh keeps the session's prompt cache warm (cacherefresh.py);
+                    # nothing else wakes a turn, so an unfireable refresh stops the retries too.
+                    if not cacherefresh.fire(self.p, self.cfg, lambda m: log(self.p, m)):
+                        db.set_kv(cacherefresh.KEY, {"at": now, "n": int(c.get("cache_wake_max", 2) or 2)})
+                    return
                 if w["due"] == "starve":
                     db.set_kv("starve", w["starve"])
                 wake = w["wake"]
@@ -23650,8 +23657,9 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
     without a turn is a repeat too, and the next wait counts from it. Explicit check-backs use
     schedules.
 
-    While tasks are queued or running there is no idle wake, but while one runs the cache wake
-    (cache_wake_at) can come: a turn just before the coordinator's prompt cache expires, so the next turn reads it.
+    While tasks are queued or running there is no idle wake, but the cache refresh (cache_wake_at)
+    can come: a cheap replay of the last session wake's request just before the coordinator's
+    prompt cache expires, so the next turn reads it.
 
     Returns `at` (next wake, possibly past), `due` ("idle", "starve", "cache" or None at `now`), `held`
     (why the idle wake cannot come), and the `wake` / `starve` kv values a starting turn stores."""
@@ -23675,15 +23683,18 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
     last = max(last, skipped)
     backoff = min(idle_s * 2 ** min(repeats, 30), 86400.0) if repeats else 0.0
     idle_at, held, cache_at = None, None, None
-    if not db.one("SELECT id FROM tasks WHERE status IN ('queued','running')"):
-        if gate is None or gate["allow_optional"]:
+    open_work = bool(db.one("SELECT id FROM tasks WHERE status IN ('queued','running')"))
+    gate_ok = gate is None or gate["allow_optional"]
+    if not open_work:
+        if gate_ok:
             idle_at = min(last + max(idle_s, backoff), cap)
         else:
             held = f"held by the budget gate ({gate['level']})"
-    elif (gate is None or gate["allow_optional"]) and db.one("SELECT id FROM tasks WHERE status='running'"):
-        # Only while a run is under way: its hand-off brings a turn soon. Work that only waits on its
-        # gates (start_after, start_when) may wait hours, and warming the cache for it costs more.
-        cache_at = cache_wake_at(db, c, prev if same else {}, skipped)
+    # A cheap refresh (cacherefresh.fire) keeps the session's prompt cache warm while work is open
+    # or a look is due within the hour, so the next wake reads its context instead of re-writing
+    # it. Work only waiting on its gates for hours, with nothing due, may let the cache go cold.
+    if gate_ok and (open_work or cachettl.due_soon(db, now)):
+        cache_at = cache_wake_at(db, c, skipped)
     starve = starve_state(db, cfg, gate, now)
     starve_at = min(last + max(backoff, starve["wait"]), cap) if starve else None
     due = "idle" if idle_at is not None and now > idle_at else \
@@ -23699,22 +23710,25 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
 CACHE_WAKE_WINDOW_S = 600.0
 
 
-def cache_wake_at(db, c: dict, prev: dict, skipped: float) -> float | None:
-    """When a turn keeps the coordinator's prompt cache warm while work is queued or running (no
-    idle wake then), or None. The cache lives coord.cache_ttl_s after its last use, the later of the
-    last turn's start and end; a turn re-writing it costs ~7x one reading it (measured on the 1h
-    cache: ~$0.75 vs ~$0.10-0.20). So the wake comes coordinator.cache_wake_s (default 3000, 0: off)
-    after that use, inside the TTL with room for dispatch, and only within CACHE_WAKE_WINDOW_S of it
-    (later, the cache is likely gone). At most coordinator.cache_wake_max (default 2) such wakes run
-    in a row against an unchanged state (`prev`: the stored wake of the same fingerprint), and none
-    after a wake the quiet gate settled since the last use (`skipped`)."""
+def cache_wake_at(db, c: dict, skipped: float) -> float | None:
+    """When a cache refresh (cacherefresh.fire) keeps the coordinator's prompt cache warm while
+    work is open or a look is due within the hour, or None. The cache lives coord.cache_ttl_s
+    after its last use, the later of the last turn's start, its end and the last refresh; a wake
+    re-writing it costs ~40x one reading it (measured on the 1h cache: $2.18-2.79 vs $0.05-0.10).
+    So the refresh comes coordinator.cache_wake_s (default 3000, 0: off) after that use, inside the
+    TTL with room for dispatch, and only within CACHE_WAKE_WINDOW_S of it (later, the cache is
+    likely gone). At most coordinator.cache_wake_max (default 2) refreshes run in a row; a
+    coordinator turn since the last one starts the count over."""
     wait = float(c.get("cache_wake_s", 3000) or 0)
     if wait <= 0 or wait + CACHE_WAKE_WINDOW_S > coord.cache_ttl_s(c) + 1:
         return None
-    if int(prev.get("n", 0) or 0) >= int(c.get("cache_wake_max", 2) or 0):
+    ref = db.kv(cacherefresh.KEY) or {}
+    turn = float(db.kv("last_coordinator_turn", 0) or 0)
+    n = 0 if turn > float(ref.get("at") or 0) else int(ref.get("n") or 0)
+    if n >= int(c.get("cache_wake_max", 2) or 0):
         return None
     row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator'")
-    used = max(float(db.kv("last_coordinator_turn", 0) or 0), float(row["t"] or 0) if row else 0.0)
+    used = max(turn, float(row["t"] or 0) if row else 0.0, float(ref.get("at") or 0))
     if not used or skipped > used:
         return None
     return used + wait

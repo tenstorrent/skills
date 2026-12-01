@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Price the coordinator wakes that follow a gap over 1 h against keeping the cache warm.
+
+Replays the coordinator run folders under a project's state/runs: for each wake whose gap
+since the previous wake's end is over GAP_MIN minutes, it prices what the wake paid for its
+cold 1-hour cache writes against what a cheap refresh before the cache lifetime ended would
+have cost (the context re-read at the cache-read price, once per idle hour). With --json it
+prints the same replay as one JSON row per wake (before/after USD per cell).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+
+GAP_MIN = 60.0
+# List prices per million tokens of the project's coordinator model (Opus): input, output,
+# cache read, 5-minute cache write, 1-hour cache write.
+PRICES = {"in": 4.0, "out": 20.0, "read": 0.2, "w5": 5.0, "w1": 8.0}
+
+
+def usage_of(run: str, runs_dir: str) -> dict:
+    """input, cache-read, 5-minute and 1-hour cache-write and output tokens of one run."""
+    tot = {"in": 0, "read": 0, "w5": 0, "w1": 0, "out": 0}
+    try:
+        with open(os.path.join(runs_dir, run, "output.jsonl"), errors="replace") as f:
+            for line in f:
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                if j.get("type") != "assistant":
+                    continue
+                u = (j.get("message") or {}).get("usage") or {}
+                tot["in"] += u.get("input_tokens") or 0
+                tot["read"] += u.get("cache_read_input_tokens") or 0
+                c = u.get("cache_creation") or {}
+                tot["w5"] += c.get("ephemeral_5m_input_tokens") or 0
+                tot["w1"] += c.get("ephemeral_1h_input_tokens") or 0
+                tot["out"] += u.get("output_tokens") or 0
+    except OSError:
+        return {}
+    return tot
+
+
+def rows(runs_dir: str, days: float) -> list[dict]:
+    """One row per coordinator wake in the window: its gap, tokens and both prices."""
+    now = time.time()
+    wake = []
+    for d in os.listdir(runs_dir):
+        pfx = os.path.join(runs_dir, d, "prefix.json")
+        ex = os.path.join(runs_dir, d, "exit.json")
+        if not d.isdigit() or not (os.path.exists(pfx) and os.path.exists(ex)):
+            continue
+        try:
+            ex = json.load(open(os.path.join(runs_dir, d, "exit.json")))
+        except (OSError, ValueError):
+            continue
+        if not ex.get("started") or ex["started"] < now - days * 86400:
+            continue
+        u = usage_of(d, runs_dir)
+        if not u:
+            continue
+        wake.append({"run": int(d), "started": ex["started"], "ended": ex["ended"], **u})
+    wake.sort(key=lambda w: w["started"])
+    prev = None
+    out = []
+    for w in wake:
+        gap = (w["started"] - prev) / 60 if prev else None
+        prev = w["ended"]
+        cold = (w["in"] * PRICES["in"] + w["read"] * PRICES["read"] + w["w5"] * PRICES["w5"]
+                + w["w1"] * PRICES["w1"] + w["out"] * PRICES["out"]) / 1e6
+        # Keeping the cache warm: one refresh per further idle hour at the read price of the
+        # context, then the wake reads its prompt instead of writing it.
+        refreshes = max(0, math.ceil(gap / 60) - 1) if gap else 0
+        context = w["read"] + w["w1"] + w["w5"]
+        warm = cold - w["w1"] * PRICES["w1"] / 1e6 + w["w1"] * PRICES["read"] / 1e6 \
+            + refreshes * context * PRICES["read"] / 1e6
+        out.append({"run": w["run"], "gap_min": round(gap, 1) if gap else None, "cold_usd": round(cold, 2),
+                    "warm_usd": round(warm, 2), "w1_tokens": w["w1"], "context_tokens": context,
+                    "read_share": round(w["read"] / max(context + w["in"], 1), 3)})
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("runs_dir", help="the project's state/runs folder")
+    ap.add_argument("--days", type=float, default=3.0)
+    ap.add_argument("--json", action="store_true", help="one JSON row per wake instead of the table")
+    a = ap.parse_args()
+    rs = [r for r in rows(a.runs_dir, a.days) if r["gap_min"] is not None and r["gap_min"] > GAP_MIN]
+    if a.json:
+        print(json.dumps(rs))
+        return
+    cold = sum(r["cold_usd"] for r in rs)
+    warm = sum(r["warm_usd"] for r in rs)
+    for r in rs:
+        print(f"run {r['run']}: gap {r['gap_min']:.0f} min, cold ${r['cold_usd']:.2f}, "
+              f"keep-warm ${r['warm_usd']:.2f} (1h write {r['w1_tokens']} tokens, read share "
+              f"{r['read_share']:.0%})")
+    print(f"total: {len(rs)} wake(s) after a gap over {GAP_MIN:.0f} min: cold ${cold:.2f} vs "
+          f"keep-warm ${warm:.2f}")
+
+
+if __name__ == "__main__":
+    main()

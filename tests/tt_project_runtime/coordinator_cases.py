@@ -15721,28 +15721,52 @@ def test_the_idle_wake_and_plain_done_hold_default_inside_the_1h_prompt_cache(en
         assert 0 < c[key] <= ttl - 600, f"{key} {c[key]} leaves no room for dispatch before the {ttl}s cache ends"
 
 
-def test_a_cache_wake_keeps_the_prompt_cache_warm_while_work_is_running(env, monkeypatch):
+def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_hour(env, monkeypatch):
     from ttp.daemon import idle_wake
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
     t0 = clock[0]
-    p.db.add_task("in 3 days", "s", kind="work", status="queued")
-    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None, "a cache wake for work that only waits"
-    p.db.add_task("long run", "s", kind="work", status="running")
-    w = idle_wake(p, d.cfg, {}, t0 + 2990)
-    assert w["due"] is None and w["at"] == t0 + 3000, w
+    tid = p.db.add_task("long run", "s", kind="work", status="running")
+    assert idle_wake(p, d.cfg, {}, t0 + 2990)["at"] == t0 + 3000
     assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] == "cache"
     assert idle_wake(p, d.cfg, {}, t0 + 3700)["due"] is None, "woke after the cache it keeps had expired"
     # It counts from the last turn's end when that is later than its start.
     p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0, t0 + 300))
-    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None, "the run's end moved the refresh time"
     assert idle_wake(p, d.cfg, {}, t0 + 3330)["due"] == "cache"
-    # The daemon starts it; an unchanged state gets cache_wake_max of them in a row, then none.
-    for k in range(2):
-        clock[0] = float(p.db.kv("last_coordinator_turn")) + (300 if k == 0 else 0) + 2900
-        assert _turn_within(d, clock, turns, 240, step=30), f"cache wake {k + 1} did not start a turn"
-        p.db.set_kv("last_coordinator_turn", clock[0])
-    clock[0] += 2900
-    assert not _turn_within(d, clock, turns, 1200, step=30), "a third cache wake on an unchanged state"
+    # Work that only waits (queued, not running) is open work too.
+    p.db.update_task(tid, status="queued")
+    assert idle_wake(p, d.cfg, {}, t0 + 3380)["due"] == "cache"
+    # Nothing open: the idle wake itself comes, and nothing keeps the cache warm for it.
+    p.db.update_task(tid, status="done")
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] == "idle"
+    # A look due within the hour keeps the cache warm when the idle wake is far out.
+    p.set_config("coordinator.idle_wake_s", 6 * 3600)
+    d.cfg = p.config()
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None
+    p.db.x("INSERT INTO schedules(name, kind, enabled, every_s, next_run) "
+           "VALUES('daily', 'llm', 1, 3600, ?)", (t0 + 1800,))
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
+    # At most cache_wake_max refreshes in a row without a turn in between.
+    p.db.set_kv("cache_refresh", {"at": t0 + 100, "n": 2})
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] is None, "a third refresh in a row"
+    p.db.set_kv("last_coordinator_turn", t0 + 200)   # a turn since starts the count over
+    assert idle_wake(p, d.cfg, {}, t0 + 3310)["due"] == "cache"
+
+
+def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
+    from ttp import cacherefresh
+    p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=3000)
+    p.db.add_task("long run", "s", kind="work", status="running")
+    fired = []
+    monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: fired.append(a) or True)
+    clock[0] += 3030
+    d.maybe_coordinate()
+    assert fired, "the cache due wake fired no refresh"
+    assert not turns, "the cache wake started a coordinator turn"
+    # A refresh that cannot fire marks the retries away: no fire loop on every tick.
+    monkeypatch.setattr(cacherefresh, "fire", lambda *a, **k: False)
+    d.maybe_coordinate()
+    assert p.db.kv(cacherefresh.KEY) == {"at": clock[0], "n": 2}
 
 
 def test_cache_wake_s_0_or_a_5m_cache_turns_the_cache_wake_off(env, monkeypatch):

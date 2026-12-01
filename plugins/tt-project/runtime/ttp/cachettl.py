@@ -180,6 +180,12 @@ def likely_next(sig: dict, now: float) -> tuple[bool, str]:
                    f"median turn gap {median:.0f} min")
 
 
+def due_soon(db, now: float) -> bool:
+    """Whether a look is due within the hour (a queued task or an llm schedule, the same signals
+    likely_next weighs): a wake then reads the session's prompt cache, worth keeping warm."""
+    return bool(signals(db, now)["due"])
+
+
 def choose(state, fp: dict, now: float, warm_min: float = WARM_MIN, signals=None) -> tuple[str, str]:
     """(ttl, reason) for a turn with prefix `fp`, given the kv state of earlier 1h turns. A cold turn
     calls `signals()` (signals(), for likely_next) and goes at 5m when no next turn looks likely;
