@@ -853,11 +853,15 @@ def test_read_only_calls_are_logged_but_never_flagged_for_a_missing_why(env, tmp
     assert "Bash rm -rf build" in flagged[1] and not any("git log" in x for x in flagged)
     coordfix.declare(run, "the build dir was stale", "o3", "none: rebuilt on demand")   # `ttp audit why`
     _coord_post({"tool_name": "Bash", "tool_input": {"command": "git commit -am rebuild"}})
-    assert json.loads((run / coordtools.AUDIT).read_text().splitlines()[-1])["serves"] == "o3"
-    assert coordfix.digest_lines(p.db, now - 60)[0] == flagged[0], "a change after its why is covered"
+    rows2 = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]
+    assert rows2[-1]["serves"] == "o3"
+    backfilled = rows2[rows.__len__():-1]   # the earlier changes, not the one after the declare
+    assert backfilled and all(r["why"] == "the build dir was stale" and r["undo"] == "none: rebuilt on demand"
+                              and r["serves"] == "o3" for r in backfilled), backfilled
+    assert coordfix.digest_lines(p.db, now - 60) == [], "the declared why covers the change that asked for it"
     old = _fix_rows(p, [{"ts": now - 30, "tool": "Bash", "target": "git log -3", "what": "Bash git log -3", "exit": 0}],
                     now - 40)   # an entry logged before the mark is read again
-    assert old and coordfix.digest_lines(p.db, now - 60)[0] == flagged[0]
+    assert old and coordfix.digest_lines(p.db, now - 60) == []
 
 
 def test_the_daily_review_and_ttp_audit_fixes_list_the_days_fixes_by_order(env, capsys):
