@@ -6,9 +6,9 @@ Model-free: it reads the project's own runs, tasks, events, ledger and kv.
 Share (report): every run started in the window, coordinator turns included, by role (ROLES: coordinator, a
 worker run's task kind, device for device work (tierfloor.device_run), other for a run with no task) as
 model-hours (wall time, started to ended or the window's end) and as runs. A run is on GLM when the model
-that served its calls (served_model(): its note's records, else the last model its output.jsonl names) is a GLM
-model on the chat provider (route.TO): the runs row keeps naming the asked-for model while the endpoint may
-have answered with another (a capacity fallback), so the served model decides, not the row.
+that served its calls, as its note records it (served_model(): a mid-run swap's stand-in, or the model the
+daemon records at run end), is a GLM model on the chat provider (route.TO): the runs row keeps naming the
+asked-for model while the endpoint may have answered with another (a capacity fallback).
 
 Held off GLM (held): the runs of eligible kinds (code, work, question, harness) that ran on Claude in the
 window, plus coordinator, plan and review runs, grouped by the rule that kept them there (KEEPERS: the user's
@@ -126,14 +126,16 @@ def served_model(model: str, note, run_dir=None) -> str:
     return got or (_last_model(Path(run_dir) / "output.jsonl") if run_dir else "") or str(model or "")
 
 
-def on_glm(provider, model: str, note) -> bool:
-    """The run ran on the chat provider with a GLM model (a mid-run swap: its stand-in)."""
-    return provider == route.TO and "glm" in served_model(model, note).lower()
+def on_glm(provider, model: str, note, run_dir=None) -> bool:
+    """The run ran on the chat provider with a GLM model: the one its note records as serving it (a
+    mid-run swap's stand-in, or the model recorded at its end), else the last model its output.jsonl
+    names, else the asked-for model its row names."""
+    return provider == route.TO and "glm" in served_model(model, note, run_dir).lower()
 
 
 def row_on_glm(r: dict) -> bool:
-    """`r` (a runs row with note and dir) was served by a GLM model."""
-    return str(r.get("provider") or "") == route.TO and "glm" in served_model(str(r.get("model") or ""), r.get("note"), r.get("dir")).lower()
+    """A runs row (note and dir) was served by a GLM model."""
+    return on_glm(r.get("provider"), r.get("model"), r.get("note"), r.get("dir"))
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
@@ -474,14 +476,14 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
 def held(p, since: float, now: float) -> dict:
     """The window's Claude runs of eligible kinds, coordinator, plan and review runs by keeping rule (the module doc)."""
     cfg, db = p.config(), p.db
-    rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
+    rows = db.q("SELECT id, task, role, provider, model, started, ended, note FROM runs WHERE started>=? AND started<?",
                 (since, now))
     tasks, dev, groups = _tasks(db, (r["task"] for r in rows)), {}, {}
     total = 0.0
     for r in rows:
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
         total += h
-        if row_on_glm(r):
+        if on_glm(r["provider"], r["model"], r["note"]):
             continue
         name = keeper(p, cfg, r, tasks.get(r["task"]), dev)
         g = groups.setdefault(name, {"runs": 0, "hours": 0.0, "tasks": set(), "user_rule": KEEPERS.get(name, False)})
@@ -505,7 +507,7 @@ def report(p, since: float, now: float) -> dict:
     for r in rows:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
-        g = row_on_glm(r)
+        g = on_glm(r["provider"], r["model"], r["note"])
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
         adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if g and '"glm_assist"' in (r["note"] or "") else 0.0
         v["runs"] += 1
@@ -536,7 +538,7 @@ def report(p, since: float, now: float) -> dict:
             "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now),
             "reviews_on_glm": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
                                for r in rows if (tasks.get(r["task"]) or {}).get("kind") == "review"
-                               and row_on_glm(r)]}
+                               and on_glm(r["provider"], r["model"], r["note"])]}
 
 
 def _bridge_of(p, r) -> dict | None:
@@ -576,7 +578,7 @@ def bad_output(p, rows) -> list[dict]:
     from . import timefmt
     tz, days = timefmt.zone(p), {}
     for r in rows:
-        if not row_on_glm(r):
+        if not on_glm(r["provider"], r["model"], r["note"]):
             continue
         b = _bridge_of(p, r)
         fires = guard_fires(Path(r["dir"]) if r["dir"] else p.runs / str(r["id"]))

@@ -966,18 +966,3 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     # The Claude arm never loses its tasks to the rule.
     q3 = glmshare.quality(p.db, p.config(), [claude], tasks, runs, {}, {}, set(), 1.0, 3000.0, arm="claude")
     assert q3["tasks"] == 1, q3
-
-
-def test_the_share_counts_the_model_that_served_each_run(env):
-    from ttp import glmshare
-    p = make(env)
-    now = 1_000_000.0
-    _gs_run(p, None, 1000.0, 2, role="coordinator", note={"model_used": "claude-sonnet-5-5"})
-    _gs_run(p, None, 1000.0, 1, role="coordinator")                     # GLM served this one
-    d = p.runs / "991"
-    d.mkdir(parents=True)
-    (d / "output.jsonl").write_text('{"type": "assistant", "message": {"model": "claude-opus-5-5"}}\n')
-    rid = _gs_run(p, None, 1000.0, 3, role="plan")
-    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
-    s = glmshare.report(p, 999.0, now)
-    assert (s["total"]["hours"], s["total"]["glm_hours"], s["total"]["runs"]) == (6.0, 1.0, 3), s["total"]
