@@ -19,7 +19,8 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
   delivery.channel_tags): a raw `git push` to one of them is refused; `ttp push` is the route, which
   pushes only what the push queue approved.
 - user_undo (the shared machine-change ledger): a command that replays the undo of an entry recorded
-  as user-ordered (`ttp machines change add ... --user-msg <id>`) is refused, naming the entries.
+  as user-ordered (`ttp machines change add ... --user-msg <id>`) is refused, naming the entries, until
+  the end the user's order named (`--order-ends`) has passed and its daemon stamped `order_ended_at`.
 - host_reboot (the shared machine-change ledger and guards.reboot_lead_s): a command that reboots,
   halts or powers off a host (reboot, shutdown, poweroff, halt, systemctl reboot|poweroff|halt|kexec or
   their targets, kexec -e, a write to /proc/sysrq-trigger, logind's Reboot or PowerOff over D-Bus,
@@ -314,10 +315,13 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
     from . import machine_ledger
     cmd = _norm(command)
     ids = [str(c.get("id")) for c in machine_ledger.changes(open_only=False)
-           if c.get("user_msg") and len(u := _norm(str(c.get("undo") or ""))) >= UNDO_MIN_CHARS and u in cmd]
+           if c.get("user_msg") and not c.get("order_ended_at")
+           and len(u := _norm(str(c.get("undo") or ""))) >= UNDO_MIN_CHARS and u in cmd]
     if ids:
         return (f"user_undo (the machine-change ledger): this replays the undo of user-ordered change "
-                f"{', '.join(ids)}, which reverts what the user ordered; only the user's word undoes it")
+                f"{', '.join(ids)}, which reverts what the user ordered; only the user's word undoes it, or the end "
+                f"their order named once it passed: record it with `ttp machines change edit <id> --order-ends "
+                f"\"<their words>\" (--order-end-at <time> | --order-end-probe \"<read-only cmd>\")`")
     return None
 
 
@@ -439,7 +443,8 @@ def listing(cfg: dict) -> list[str]:
     extra = [x for x in pathguard.paths(cfg) if x not in pathguard.DEFAULT_PATHS]
     branches, tags = targets(cfg)
     try:
-        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if c.get("user_msg")]
+        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False)
+                   if c.get("user_msg") and not c.get("order_ended_at")]
     except Exception:
         ordered = []
     src = {"protected_paths": f"guards.protected_paths: {', '.join(extra) or 'none'} (credential folders always)",

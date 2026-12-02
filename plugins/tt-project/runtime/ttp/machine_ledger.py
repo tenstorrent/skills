@@ -72,6 +72,13 @@ states. `ttp machines change edit <id> [--what] [--undo] [--expires] [--until-pr
 corrects an open entry in place (same id), with an edit trail in the entry; giving its until-probe again, even
 the same one, drops its result and passes so far: it is judged afresh after PROBE_GRACE_S.
 
+User-ordered changes. An entry with `--user-msg` keeps its undo refused by ruleguard's user_undo until the end
+the user's own order named has passed. `--order-ends "<their words>"` with `--order-end-at <time>` or
+`--order-end-probe <read-only cmd, exit 0 = ended>` (on add, or `edit <id>` for an entry already recorded)
+records it as `order_end` (check_order_end: the words must stand verbatim in that message's own words, else
+refused); its owner's daemon stamps `order_ended_at` once it passed (Probes._order_ends). Its --expires and
+until-probe stay review timers and never unlock the undo.
+
 Auto-undo. `ttp machines change add ... --auto-undo` (or `edit <id> --auto-undo`; `--no-auto-undo` turns it
 off) asks the recording project's daemon to run the undo itself, model-free, once the entry is due as the
 auto-close judges it (_due: its until-probe passed PROBE_PASSES times in a row, or its --expires passed with no
@@ -248,7 +255,8 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
                task: int | None = None, now: float | None = None, expects=None, extra: dict | None = None,
                until_task: int | None = None, queue: Path | None = None, test: bool = False,
                since: float | None = None, where=None, auto_undo: bool = False, project=None,
-               allow_met_probe: bool = False, warn: Callable[[str], None] | None = None) -> dict:
+               allow_met_probe: bool = False, warn: Callable[[str], None] | None = None,
+               order_end: dict | None = None) -> dict:
     """Record a live change to machine `alias` made by project `by`; returns the entry. `queue`: the project's
     state dir, where the change is queued for its daemon when the shared ledger is read-only here (returns
     the request then, with `queued`: its id; see Queued requests). `expects`: the
@@ -261,7 +269,7 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
     zone-less --expires is read in (ends.parse_expires). `auto_undo`: the recording project's daemon runs the
     undo itself once the entry is due (module doc: Auto-undo; check_auto_undo refuses unsafe ones). `project`
     (a Project): run the until-probe once first, as its daemon would (check_probe_unmet; `allow_met_probe`,
-    `warn`)."""
+    `warn`). `order_end` ({words, at or probe}): the end a user-ordered entry's order named (check_order_end)."""
     now = time.time() if now is None else now
     if since is not None and not now - SINCE_MAX_S <= float(since) <= now:
         raise ValueError(f"--since must lie within the last {SINCE_MAX_S / 86400:g} days, not in the future")
@@ -287,6 +295,8 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
               "probe": probe or None, **({"until_task": int(until_task)} if until_task else {}),
               **({"test": True} if test else {}), **({"since": float(since)} if since is not None else {}),
               **({"auto_undo": True} if auto_undo else {}), **(extra or {})}
+    if order_end:
+        fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where, **order_end)
     if expects:
         fields["expects"] = [_squashed(x, 200) for x in expects if _squashed(x, 200)]
     try:
@@ -295,6 +305,47 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
         if queue is None or e.errno not in UNWRITABLE:
             raise
         return _queue(queue, "add", fields)
+
+
+ORDER_WORDS_MIN = 8   # --order-ends words shorter than this name no end
+
+
+def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | None = None,
+                    now: float | None = None, where=None) -> dict:
+    """The `order_end` of a user-ordered entry (message `user_msg`, read from project `p`'s chat log), fail
+    closed: `words` must stand in that message's own words (coordinator._verbatim_said, as ruleguard._norm
+    compares), with exactly one of `at` (a time; one already past is taken, the tend stamps it at once) or
+    `probe` (read-only, exit 0 = ended)."""
+    from . import coordinator, ruleguard
+    if not user_msg:
+        raise ValueError("--order-ends goes only on a user-ordered change (--user-msg): it names the end of that order")
+    words = _squashed(words, 500)
+    if len(words) < ORDER_WORDS_MIN or bool(at) == bool(probe):
+        raise ValueError('give --order-ends "<the user\'s words naming the end>" with one of --order-end-at <time> '
+                         'or --order-end-probe "<read-only cmd, exit 0 = ended>"')
+    try:
+        said = coordinator._verbatim_said(p.db, f"user msg #{int(user_msg)}", False) if p is not None else ""
+    except Exception:   # no chat log here: unchecked words never unlock an undo
+        said = ""
+    if not said:
+        raise ValueError(f"--order-ends refused: user message #{user_msg} cannot be read here, so the words cannot "
+                         f"be checked; record it from the project that logged it")
+    if ruleguard._norm(words) not in ruleguard._norm(said):
+        raise ValueError(f"--order-ends refused: {words!r} is not in the user's own words of message #{user_msg}; "
+                         f"quote the end they named exactly")
+    if probe:
+        probe = _squashed(probe, ends.PROBE_CHARS)
+        ends.check_sh(probe, "--order-end-probe")
+        ends.check_not_trivial(probe, "--order-end-probe")
+        return {"words": words, "probe": probe}
+    now = time.time() if now is None else now
+    try:
+        when = float(at) if isinstance(at, (int, float)) else ends.parse_expires(at, now, "--order-end-at", where=where)
+    except ValueError as e:
+        if "already past" not in str(e):
+            raise
+        when = parse_since(at, now, where=where)
+    return {"words": words, "at": when}
 
 
 def check_probe_unmet(p, probe: str, allow_met: bool = False, warn: Callable[[str], None] | None = None) -> None:
@@ -698,7 +749,7 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
                 until_probe: str | None = None, now: float | None = None, until_task: int | None = None,
                 where=None, auto_undo: bool | None = None, project=None, allow_met_probe: bool = False,
                 warn: Callable[[str], None] | None = None, queue: Path | None = None,
-                expires_only: bool = False) -> dict:
+                expires_only: bool = False, order_end: dict | None = None) -> dict:
     """Correct open entry #cid in place: its text, undo command or end (--expires, --until-probe or
     --until-task, as add_change takes them, an --until-probe with an --expires too; an --expires alone moves
     only the time and keeps the entry's until-probe or until-task, `expires_only` drops them; the same until-task again
@@ -711,7 +762,8 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
     off (False); refused while one runs. A new undo, end or auto-undo setting starts its tries afresh. `project`
     (a Project): run a given until-probe once first, outside the ledger lock, as add_change does
     (check_probe_unmet; `allow_met_probe`, `warn`); refused, the entry is left unchanged. `queue`: as
-    add_change's: the checked edit is queued (op `edit`) and the request returned, with `queued`."""
+    add_change's: the checked edit is queued (op `edit`) and the request returned, with `queued`. `order_end`:
+    record or replace a user-ordered entry's order end (check_order_end, against its `user_msg`)."""
     now = time.time() if now is None else now
     if sum(map(bool, (expires, until_probe, until_task))) > 1 and not (expires and until_probe and not until_task):
         raise ValueError("give one end: --expires, --until-probe (with or without --expires) or --until-task")
@@ -741,8 +793,12 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
             new.update(probe=None, until_task=None)
     if auto_undo is not None:
         new["auto_undo"] = bool(auto_undo)
+    if order_end:
+        cur = next((c for c in _read(LEDGER, {}).get("changes", []) if isinstance(c, dict) and c.get("id") == cid), {})
+        new["order_end"] = check_order_end(project, cur.get("user_msg"), now=now, where=where, **order_end)
     if not new:
-        raise ValueError("say what to change: --what, --undo, --expires, --until-probe, --until-task or --auto-undo")
+        raise ValueError("say what to change: --what, --undo, --expires, --until-probe, --until-task, --auto-undo "
+                         "or --order-ends")
     if "probe" in new and project is not None:   # not for an id the locked read below refuses anyway
         cur = next((c for c in _read(LEDGER, {}).get("changes", []) if isinstance(c, dict) and c.get("id") == cid), None)
         if cur and not cur.get("closed") and cur.get("kind") != POWER_CYCLE:
@@ -757,7 +813,7 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
     cur = _edit(fields, where, dry=True)   # refuses here what the daemon would refuse (unknown, closed, no change)
     # keyed on the arguments and the entry's edits so far: a repeat queues nothing more, a later run edits anew
     given = {"id": cid, "by": by, "what": what, "undo": undo, "expires": expires, "until_probe": until_probe,
-             "until_task": until_task, "auto_undo": auto_undo, "edits": len(cur.get("edits") or []),
+             "until_task": until_task, "auto_undo": auto_undo, "order_end": order_end, "edits": len(cur.get("edits") or []),
              **({"expires_only": True} if expires_only else {})}
     return _queue(queue, "edit", fields, given)
 
@@ -807,6 +863,9 @@ def _edit(f: dict, where=None, dry: bool = False, request: str | None = None) ->
         if "expires" in was or reprobe or {"undo", "auto_undo"} & set(was):
             for k in AUTO_UNDO_STATE:   # a new undo or end gets its tries afresh (its runs stay in the history)
                 c.pop(k, None)
+        if "order_end" in was:   # a new order end is judged afresh
+            c.pop("order_ended_at", None)
+            c.pop("order_end_evidence", None)
         if "expires" in was:
             c.pop("renew_span", None)   # the next auto-renewal measures the new span
         if "expires" in was or reprobe:
@@ -2054,6 +2113,8 @@ class Probes:
         self._passes: dict[int, tuple[str, float, int]] = {}   # change id -> (probe, set at, its passes in a row)
         self._undos: dict[int, tuple[subprocess.Popen, float, Any, dict]] = {}   # id -> (proc, started, output, claim)
         self._undo_waits: dict[int, str] = {}   # id -> why its auto-undo waits (a pause, an outage), logged once
+        self._oprocs: dict[int, tuple[subprocess.Popen, float, str]] = {}   # order-end probes, as _procs
+        self._oprobed: dict[int, float] = {}
 
     def tick(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
@@ -2090,6 +2151,7 @@ class Probes:
         if passed or any((c.get("id"), c.get("probe")) in unpassed and c.get("probe_passed") for c in changes()):
             self._mark(passed, unpassed, now)
         self._tasks(now)
+        self._order_ends(now)
         self._renew(now)
         self._auto_undos(now)
         for c in changes():
@@ -2158,6 +2220,39 @@ class Probes:
                 if (c.get("id"), c.get("until_task")) in over and not c.get("closed") and not c.get("task_ended"):
                     c.update(task_ended=now, task_end_why=over[(c["id"], c["until_task"])],
                              **({"task_status": status[c["until_task"]]} if c["until_task"] in status else {}))
+            _write(LEDGER, doc)
+
+    def _order_ends(self, now: float) -> None:
+        """Stamp order_ended_at (with order_end_evidence) on this project's open user-ordered entries whose order
+        end passed: its time, or its probe exiting 0, run here as until-probes are and never in the guard hook."""
+        done = {}
+        for cid, (rc, probe, out) in ends.reap_probes(self._oprocs, self._errs, now, self.p).items():
+            if rc == 0:
+                done[(cid, probe)] = f"its probe exited 0: {(out or 'no output')[-200:]}"
+            elif rc not in ends.NOT_YET_RCS:
+                self.log(f"machine change #{cid}: its order-end probe exits {rc}: {(out or 'no output')[-200:]}")
+        for c in changes():
+            oe, cid = c.get("order_end") or {}, c.get("id")
+            if c.get("by") != self.p.name or not oe or c.get("order_ended_at"):
+                continue
+            if oe.get("at") and now >= float(oe["at"]):
+                done[(cid, oe["at"])] = f"its time {ends.shown(float(oe['at']), self.p)} passed"
+            elif oe.get("probe") and cid not in self._oprocs and now - self._oprobed.get(cid, 0) >= ends.PROBE_EVERY_S:
+                self._oprobed[cid] = now
+                try:
+                    self._oprocs[cid] = (ends.spawn_probe(self.p, oe["probe"], self._errs, stdout=True), now, oe["probe"])
+                except OSError as e:
+                    self.log(f"machine change #{cid}: order-end probe could not start: {e}")
+        if not done:
+            return
+        with _locked():
+            doc = _read(LEDGER, {"next": 1, "changes": []})
+            for c in doc.get("changes", []):   # not an order end an edit replaced meanwhile
+                oe = c.get("order_end") or {}
+                why = done.get((c.get("id"), oe.get("probe") or oe.get("at")))
+                if why and not c.get("closed") and not c.get("order_ended_at"):
+                    c.update(order_ended_at=now, order_end_evidence=why)
+                    self.log(f"machine change #{c['id']}: the user's order ended ({why}); its undo may run")
             _write(LEDGER, doc)
 
     def _renew(self, now: float) -> None:

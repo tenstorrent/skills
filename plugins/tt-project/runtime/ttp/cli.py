@@ -13244,7 +13244,7 @@ def _machine_change(a) -> None:
             ml.add_change(a.alias, a.what, a.undo, by, a.expires, a.until_probe, tid, expects=a.expect,
                           until_task=a.until_task, queue=queue, test=a.test, since=since, where=p,
                           auto_undo=a.auto_undo, allow_met_probe=a.allow_met_probe,
-                          extra={"user_msg": a.user_msg} if a.user_msg else None,
+                          extra={"user_msg": a.user_msg} if a.user_msg else None, order_end=_order_end_arg(a),
                           project=p if p and p.name == by else local_project(by) or p)
     except ValueError as e:
         die(str(e))
@@ -13279,7 +13279,8 @@ def _machine_change_list(a, ml) -> None:
 
 def _machine_change_edit(a, ml, p, by: str, queue) -> None:
     """`ttp machines change edit <id>`: set its test flag, or change its text, undo or end."""
-    flag_only = a.test is not None and not any((a.what, a.undo, a.expires, a.until_probe, a.until_task)) \
+    flag_only = a.test is not None and not any((a.what, a.undo, a.expires, a.until_probe, a.until_task,
+                                                _order_end_arg(a))) \
         and a.auto_undo is None
     if a.allow_met_probe and not a.until_probe:
         die("--allow-met-probe goes with --until-probe")
@@ -13295,7 +13296,7 @@ def _machine_change_edit(a, ml, p, by: str, queue) -> None:
         if flag_only:
             return
         owner = None
-        if a.until_task or a.until_probe:
+        if a.until_task or a.until_probe or _order_end_arg(a):
             c = next((c for c in ml.changes() if c.get("id") == a.id), None)
             owner = c.get("by") if c else by
         if a.until_task:
@@ -13303,12 +13304,30 @@ def _machine_change_edit(a, ml, p, by: str, queue) -> None:
         c = ml.edit_change(a.id, by or "user", a.what, a.undo, a.expires, a.until_probe, until_task=a.until_task,
                            where=p, auto_undo=a.auto_undo, allow_met_probe=a.allow_met_probe,
                            project=(p if p and p.name == owner else local_project(owner) or p)
-                           if a.until_probe else None, queue=queue, expires_only=a.expires_only)
+                           if a.until_probe or _order_end_arg(a) else None, queue=queue, expires_only=a.expires_only,
+                           order_end=_order_end_arg(a))
     except ValueError as e:
         die(str(e))
     except OSError as e:
         die(_unwritable(e))
     print(_queued_line(c, p) if c.get("queued") else f"edited {ml.change_line(c, where=p)}")
+
+
+def _order_end_arg(a) -> dict | None:
+    """`--order-ends` with `--order-end-at` or `--order-end-probe`, as machine_ledger.check_order_end takes them."""
+    if not (a.order_ends or a.order_end_at or a.order_end_probe):
+        return None
+    return {"words": a.order_ends or "", "at": a.order_end_at, "probe": a.order_end_probe}
+
+
+def _order_end_args(c) -> None:
+    c.add_argument("--order-ends", dest="order_ends", metavar="WORDS",
+                   help="with --user-msg: the user's own words naming when their order ends (checked against that "
+                        "message); once it passed (--order-end-at or --order-end-probe), user_undo lets its undo run")
+    c.add_argument("--order-end-at", dest="order_end_at", metavar="T",
+                   help="the time those words name (a delay, or an ISO time in the home zone unless it names one)")
+    c.add_argument("--order-end-probe", dest="order_end_probe", metavar="CMD",
+                   help="a read-only command that exits 0 once the order has ended (run by this project's daemon)")
 
 
 def _unwritable(e: OSError, what: Path | None = None) -> str:
@@ -18572,6 +18591,7 @@ def ttp_parser():
     c.add_argument("--by", help="the project that owns the change (default: the project you are in)")
     c.add_argument("--user-msg", dest="user_msg", type=int, metavar="ID",
                    help="the user's message that ordered the change: no run replays its undo (ruleguard user_undo)")
+    _order_end_args(c)
     c.add_argument("--expect", action="append", metavar="FINGERPRINT|CONDITION",
                    help="an alert the change is known to cause (an event fingerprint, or down/held on this "
                         "machine): it keeps the coordinator's turn routine while the change is open; repeatable")
@@ -18631,6 +18651,7 @@ def ttp_parser():
                    help="store the new --until-probe even though it passes already (the entry is overdue at once); "
                         "prints a warning")
     c.add_argument("--by", help="who edits it (default: the project you are in)")
+    _order_end_args(c)
     s.set_defaults(fn=cmd_machines)
 
     for name in ("pause", "resume"):

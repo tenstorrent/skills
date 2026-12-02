@@ -202,6 +202,104 @@ def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home
     assert _rg_fired(rule_home.run) == ["user_undo"]
 
 
+
+def _rg_ordered(env, text):
+    """A project, a machine and the user's logged message `text` (its id)."""
+    from ttp import machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    return p, p.db.x("INSERT INTO messages(ts, direction, kind, text) VALUES (?, 'in', 'user', ?)", (time.time(), text))
+
+
+def test_user_undo_stays_refused_until_the_end_the_users_order_named_has_passed(env, monkeypatch, capsys):
+    """A user-ordered change's undo is refused with no order end, and while its recorded order end has not
+    passed, even once its --expires has; its owner's daemon stamps the end once its time passes, and the undo
+    may run then. Recording the end on an entry already made (edit) works the same way."""
+    from ttp import cli, machine_ledger as ml, ruleguard
+    p, msg = _rg_ordered(env, "Turn the recovery timer off until the soak is done, then back on.")
+    now = time.time()
+    undo = "sudo systemctl enable --now box-recovery-{}.timer"   # one per entry: a closed entry keeps its guard
+
+    def refused(t, n):
+        ml.Probes(p, log=lambda m: None).tick(t)
+        return ruleguard._undo(f"ssh box-a '{undo.format(n)}'", [], {}, str(p.root), {})
+
+    bare = ml.add_change("box-a", "recovery timer off", undo.format(1), p.name, expires=now + 60, now=now,
+                         extra={"user_msg": msg})
+    assert str(bare["id"]) in refused(now + 120, 1), "no order end: refused, expiry or not"
+    assert "--order-ends" in refused(now + 120, 1), "the refusal says how to record the order end"
+    timed = ml.add_change("box-a", "recovery timer off", undo.format(2), p.name, expires=now + 60, now=now,
+                          extra={"user_msg": msg}, project=p,
+                          order_end={"words": "until the soak is done", "at": now + 3600})
+    assert timed["order_end"]["at"] == now + 3600
+    assert refused(now + 120, 2), "its --expires passed, its order end has not"
+    assert refused(now + 3601, 2) is None, "the order end passed and was stamped"
+    assert refused(now + 3601, 1), "the entry with no order end stays refused"
+    got = next(c for c in ml.changes() if c["id"] == timed["id"])
+    assert got["order_ended_at"] and "passed" in got["order_end_evidence"]
+    late = ml.add_change("box-a", "recovery timer off", undo.format(3), p.name, expires=now + 60, now=now,
+                         extra={"user_msg": msg})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["machines", "change", "edit", str(late["id"]), "--order-ends", "until the soak is done",
+              "--order-end-at", "10m"])
+    at = next(c for c in ml.changes() if c["id"] == late["id"])["order_end"]["at"]
+    assert "edited" in capsys.readouterr().out and refused(at - 1, 3) and refused(at + 1, 3) is None
+
+
+def test_user_undo_lifts_once_the_order_end_probe_exits_0(env):
+    from ttp import ends, machine_ledger as ml, ruleguard
+    p, msg = _rg_ordered(env, "keep the fan floor raised until the burn-in run finishes")
+    flag = p.base / "burn-in-done"
+    now = time.time()
+    undo = "fanctl reset --floor default"
+    c = ml.add_change("box-a", "fan floor raised", undo, p.name, expires=now + 60, now=now, extra={"user_msg": msg},
+                      project=p, order_end={"words": "until the burn-in run finishes", "probe": f"test -e {flag}"})
+    probes = ml.Probes(p, log=lambda m: None)
+
+    def probe_round(t):
+        probes._order_ends(t)
+        probes._oprocs[c["id"]][0].wait(timeout=30)
+        probes._order_ends(t + 1)
+        return ruleguard._undo(undo, [], {}, str(p.root), {})
+
+    every = ends.PROBE_EVERY_S
+    assert probe_round(now) and probe_round(now + every), "its probe says not yet, past its --expires too"
+    flag.touch()
+    assert probe_round(now + 2 * every) is None
+    assert "probe exited 0" in next(x for x in ml.changes() if x["id"] == c["id"])["order_end_evidence"]
+
+
+def test_order_ends_words_not_in_the_users_message_or_an_unreadable_one_are_refused(env):
+    from ttp import machine_ledger as ml
+    p, msg = _rg_ordered(env, "pin the clocks low until the thermal test is over")
+    now = time.time()
+    end = {"words": "until the thermal test is over", "at": now + 3600}
+    base = dict(expires=now + 60, now=now, project=p)
+    for kw, why in (({"extra": {"user_msg": msg}, "order_end": {**end, "words": "until tomorrow morning"}},
+                     "not in the user's own words"),
+                    ({"extra": {"user_msg": msg + 99}, "order_end": end}, "cannot be read"),
+                    ({"extra": {"user_msg": msg}, "order_end": end, "project": None}, "cannot be read"),
+                    ({"order_end": end}, "only on a user-ordered change"),
+                    ({"extra": {"user_msg": msg}, "order_end": {**end, "probe": "test -e /x"}}, "one of"),
+                    ({"extra": {"user_msg": msg}, "order_end": {"at": now + 3600}}, "one of")):
+        with pytest.raises(ValueError, match=why):
+            ml.add_change("box-a", "clocks pinned", "clk reset", p.name, **{**base, **kw})
+    c = ml.add_change("box-a", "clocks pinned", "clk reset", p.name, extra={"user_msg": msg}, **base)
+    with pytest.raises(ValueError, match="not in the user's own words"):
+        ml.edit_change(c["id"], p.name, project=p, order_end={**end, "words": "until the weekend is over"})
+    assert "order_end" not in next(x for x in ml.changes() if x["id"] == c["id"])
+
+
+def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):
+    from ttp import machine_ledger as ml, ruleguard
+    p, _ = _rg_ordered(env, "anything")
+    now = time.time()
+    ml.add_change("box-a", "drop-in", "sudo rm /etc/box/drop-in.conf", p.name, expires=now + 60, now=now)
+    ml.Probes(p, log=lambda m: None).tick(now + 120)
+    assert ruleguard._undo("ssh box-a sudo rm /etc/box/drop-in.conf", [], {}, str(p.root), {}) is None
+
+
 def _rg_power_shims(rule_home):
     """reboot, shutdown, systemctl, ipmitool and kexec shims first on PATH that only log: no test reaches a
     real power call."""
