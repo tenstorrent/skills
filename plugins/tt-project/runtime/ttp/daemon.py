@@ -3376,7 +3376,7 @@ class Daemon:
                 self.p.db.post("out", text, chat=None, kind="info", severity="low", ref=page.get("id"))
         elif target == self.p.name and page.get("fp"):
             # An overdue change: once per change and episode, also against a copy relayed by another
-            # project's daemon (upstream._file files it with the same fingerprint).
+            # project's daemon (upstream._file_notes files it with the same fingerprint).
             with self.p.db.tx():
                 if not self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (page["fp"],)):
                     self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) "

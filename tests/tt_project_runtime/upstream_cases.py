@@ -626,7 +626,7 @@ def test_upstream_resolve_prints_the_sender_and_answers_a_local_sending_project_
     run_dir = env["tmp"] / "run-sandboxed"
     run_dir.mkdir()
     monkeypatch.setenv("TTP_RUN_DIR", str(run_dir))
-    monkeypatch.setattr(upstream, "_record", lambda rec: (_ for _ in ()).throw(PermissionError(13, "read-only")))
+    monkeypatch.setattr(upstream, "_clean_record", lambda rec: (_ for _ in ()).throw(PermissionError(13, "read-only")))
     monkeypatch.setattr(upstream, "send_or_queue", lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "read-only")))
     upstream.append("second", 7, [{"title": "upstream: sandboxed", "spec": "s"}])
     assert _upstream_cli(cli, "--resolve", upstream.fingerprint("upstream: sandboxed", "s"), "--fixed-in", "0.3.3") == 0
@@ -682,7 +682,7 @@ def test_a_note_pushed_from_an_unreachable_machine_keeps_its_route_and_the_reply
     # Another machine's call does not get it; the sending machine's next call does, each time until it is old.
     assert upstream.receive(b"", "otherbox")[0]["replies"] == []
     (got,) = upstream.receive(b"", "laptop")[0]["replies"]
-    assert upstream._valid(got)["fp"] == reply["fp"] and "back" not in got
+    assert upstream._valid_note(got)["fp"] == reply["fp"] and "back" not in got
     assert _note(cli, "--status", reply["fp"]) == 0
     assert capsys.readouterr().out.startswith(f"sent back: laptop's daemon took note {reply['fp']}")
     assert upstream.receive(b"", "laptop", now=time.time() + upstream.REPLY_BACK_S + 1)[0]["replies"] == []
@@ -758,8 +758,8 @@ def test_a_reply_or_peer_note_with_no_route_is_refused_never_dropped(env, monkey
     local = _pushed_note(p.name, "from a project that is gone", host="testhost")
     remote = _pushed_note(p.name, "read from a far inbox", host="laptop")
     p.db.set_kv(upstream.KV_ROUTES, {
-        local["fp"]: upstream._route(local, upstream.LOCAL, time.time()),
-        remote["fp"]: upstream._route({**remote, "via": "laptop"}, "farbox", time.time())})
+        local["fp"]: upstream._route_of(local, upstream.LOCAL, time.time()),
+        remote["fp"]: upstream._route_of({**remote, "via": "laptop"}, "farbox", time.time())})
     assert _note(cli, "--reply", local["fp"], "hi") == 2
     assert "not sent: project alpha wrote it on this machine but no longer runs here" in capsys.readouterr().err
     assert _note(cli, "--reply", remote["fp"], "hi") == 2
@@ -771,7 +771,7 @@ def test_a_reply_or_peer_note_with_no_route_is_refused_never_dropped(env, monkey
     assert _note(cli, "--to", "alpha", "--reply", local["fp"], "hi") == 2
     assert not (env["home"] / "upstream.jsonl").exists(), "nothing was filed"
     # Read from a far inbox, written there: the reply goes there once that machine is a forward target.
-    p.db.set_kv(upstream.KV_ROUTES, {remote["fp"]: upstream._route(remote, "farbox", time.time())})
+    p.db.set_kv(upstream.KV_ROUTES, {remote["fp"]: upstream._route_of(remote, "farbox", time.time())})
     assert _note(cli, "--reply", remote["fp"], "hi") == 2
     assert "does not send notes there" in capsys.readouterr().err
     upstream.set_forward_to(["farbox"])
@@ -784,7 +784,7 @@ def test_a_long_note_event_keeps_its_id_and_reply_hint(env):
     from ttp.coordinator import EVENT_CHARS_BY_KIND
     cap = EVENT_CHARS_BY_KIND["upstream_note"]
     n = _pushed_note("demo", "x" * upstream.SPEC_CHARS)
-    sev, text = upstream._event({**n, "via": "laptop" * 10}, cap)
+    sev, text = upstream._note_event({**n, "via": "laptop" * 10}, cap)
     assert len(text) <= cap and text.endswith(f"[note {n['fp']}] Reply: `ttp note --reply {n['fp']} \"<text>\"`.")
 
 
@@ -973,7 +973,7 @@ def test_a_note_or_reply_with_an_unfilled_placeholder_is_refused_before_anything
     _fake_forward_ssh(env, monkeypatch)
     upstream.set_forward_to(["farbox"])
     remote = _pushed_note(p.name, "read from a far inbox", host="laptop")
-    p.db.set_kv(upstream.KV_ROUTES, {remote["fp"]: upstream._route(remote, "farbox", time.time())})
+    p.db.set_kv(upstream.KV_ROUTES, {remote["fp"]: upstream._route_of(remote, "farbox", time.time())})
     cases = [("--reply", remote["fp"], _SLOT_REPLY, "'[note %s]'"),
              ("--to", "alpha@farbox", "[note <fp>] logs attached", "'[note <fp>]'"),
              ("--to", "alpha@farbox", "answer to [note {fp}]", "'[note {fp}]'"),
@@ -1083,7 +1083,7 @@ def _page_pair(env, monkeypatch):
         text = f"Machine change #{c['id']} on {alias} is overdue: lowered the clock (by second). Page 1."
         assert upstream.send(src.name, None, "second", text, "normal", sender="daemon",
                              extra={"page_fp": alerts.change_fingerprint(f"machine-change:{c['id']}", c["added"])}) == "sent"
-        pages[c["id"]] = upstream._inbox()[-1]["fp"]
+        pages[c["id"]] = upstream._inbox_all()[-1]["fp"]
     upstream.ingest(dst, dst.config())
     return src, dst, pages
 
@@ -1116,7 +1116,7 @@ def test_a_reply_that_only_reports_a_page_changes_close_is_settled_without_a_coo
     reply(3, upstream.close_report_text(by_id[3]), "high")
     # The exact report of a closed change, answering a worker's note instead of a page: wakes.
     assert upstream.send(src.name, 7, "second", "Is box-c still lowered?") == "sent"
-    reply(3, upstream.close_report_text(by_id[3]), to_note=upstream._inbox()[-1]["fp"])
+    reply(3, upstream.close_report_text(by_id[3]), to_note=upstream._inbox_all()[-1]["fp"])
     got = ingest()
     assert [e["status"] for e in got] == ["queued"] * 3, got
     assert upstream.close_reports_settled(src.name) == 0
@@ -1124,7 +1124,7 @@ def test_a_reply_that_only_reports_a_page_changes_close_is_settled_without_a_coo
     _note_run(env, monkeypatch, dst)
     cli.main(["machines", "change", "close", "1"])
     assert f"answered page note {pages[1]}" in capsys.readouterr().out
-    n = upstream._inbox()[-1]
+    n = upstream._inbox_all()[-1]
     assert (n["reply_to"], n["confirms"], n["to"]) == (pages[1], pages[1], src.name)
     (ev,) = ingest()
     assert ev["status"] == "handled" and ev["severity"] == "low" and upstream.CLOSE_REPORT in ev["text"], ev
@@ -1140,7 +1140,7 @@ def test_a_reply_that_only_reports_a_page_changes_close_is_settled_without_a_coo
 
 def test_a_confirmation_marker_survives_the_outbox_the_run_queue_and_forwarding(env, monkeypatch):
     """The marker travels every path an addressed note takes: the run's queue, the outbox past the hourly
-    limit, and a forwarded line checked by `_valid`; a malformed marker is dropped, never filed."""
+    limit, and a forwarded line checked by `_valid_note`; a malformed marker is dropped, never filed."""
     from ttp import upstream
     src, dst, fp = _confirm_pair(env)
     run_dir = _note_run(env, monkeypatch, src)
@@ -1152,8 +1152,8 @@ def test_a_confirmation_marker_survives_the_outbox_the_run_queue_and_forwarding(
     upstream.drain_outbox(src.state, src.name, time.time() + 7200)
     notes = _upstream_inbox(env)
     assert len(notes) == upstream.NOTES_PER_HOUR + 2 and all(n.get("confirms") == fp for n in notes)
-    assert upstream._valid(notes[0])["confirms"] == fp
-    assert "confirms" not in upstream._valid({**notes[0], "confirms": "not-a-fingerprint"})
+    assert upstream._valid_note(notes[0])["confirms"] == fp
+    assert "confirms" not in upstream._valid_note({**notes[0], "confirms": "not-a-fingerprint"})
     assert upstream.send(src.name, 57, "second", "bad marker", now=time.time() + 4 * 3600, confirms="../x") == "sent"
     assert "confirms" not in _upstream_inbox(env)[-1]
 
@@ -1471,7 +1471,7 @@ def test_replies_with_the_same_words_to_two_notes_are_two_linked_notes_on_every_
     assert upstream.ingest(dst, dst.config()) == 3
     texts = [r["text"] for r in dst.db.q("SELECT text FROM events WHERE kind='upstream_note' ORDER BY id")]
     assert f"[reply to note {fa}] {words}" in texts[0] and f"[reply to note {fb}] {words}" in texts[1]
-    assert upstream._valid(replies[1])["reply_to"] == fb and "reply_to" not in upstream._valid(plain)
+    assert upstream._valid_note(replies[1])["reply_to"] == fb and "reply_to" not in upstream._valid_note(plain)
     # A read-only sandbox: the run's queue keeps the target, and the daemon files each reply linked.
     def ro(*_a, **_k):
         raise PermissionError(30, "Read-only file system")
@@ -1810,7 +1810,7 @@ def test_high_severity_notes_file_at_once_ahead_of_the_queue_on_their_own_allowa
     assert upstream.send_or_queue(src.state, src.name, 2, "second", "normal c", now=now) == ("queued", 5)
     assert upstream.send_or_queue(src.state, src.name, 2, "second", "normal a", "high", now=now) == ("queued", 1)   # raised in place: first in, so first out of the high ones
     late = upstream.note_id("second", "hold late 1")
-    assert "ahead of the normal notes" in upstream._queued(late, src.state, None)
+    assert "ahead of the normal notes" in upstream._queued_text(late, src.state, None)
     # An hour on, the high ones file first, then the normal ones in their order (the limit is 10).
     upstream.drain_outbox(src.state, src.name, now + 3700)
     texts = [n["spec"] for n in upstream._lines(upstream.path().read_bytes())[0] if n["to"] == "second"

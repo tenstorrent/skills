@@ -215,7 +215,7 @@ def append(name: str, task: int | None, followups) -> int:
             f.flush()
     for fp in again:
         # The filer files a note again after its resolution: the fix did not hold.
-        recs = _records()
+        recs = _ledger_records()
         if resolution(fp, recs) and not regressed(fp, recs):
             regress(fp, "filed again after its resolution", name)
     return out.count(b"\n")
@@ -375,7 +375,7 @@ def escalate(n: dict, severity: str, now: float) -> bytes:
     """The inbox line that raises filed note `n` to `severity`: the note again, marked `escalation`. The
     inbox is only appended to (readers and forwarders keep byte cursors), so the note is not rewritten:
     every reader folds this line into it (`_lines`), and a project that read the note gets it once more
-    as an escalation (`_file`); the forwarder sends it on like a note (`_append_received`)."""
+    as an escalation (`_file_notes`); the forwarder sends it on like a note (`_append_received`)."""
     return (json.dumps({**{k: v for k, v in n.items() if k not in ("escalated", "escalation")},
                         "severity": severity, "escalation": True, "escalated": now}, sort_keys=True) + "\n").encode()
 
@@ -506,7 +506,7 @@ def _repeat(notes: list[dict], source: str, task: int | None, to: str, text: str
                 or reply_of(n.get("spec")) != reply_of(text)
                 or _severity_rank(n.get("severity")) < _severity_rank(severity)):
             continue
-        recs = _records() if recs is None else recs
+        recs = _ledger_records() if recs is None else recs
         if not any(r.get("kind") in ("resolve", "regression", "wontfix") and r.get("fp") in ids
                    and float(r.get("ts") or 0) > ts for r in recs):
             return n["fp"]
@@ -650,7 +650,7 @@ def send_queued(run_dir: Path, source: str, task: int | None, state: Path | None
     return got
 
 
-def _event(n: dict, cap: int | None = None) -> tuple[str, str]:
+def _note_event(n: dict, cap: int | None = None) -> tuple[str, str]:
     """An inbox note as an event's (severity, text), ending with its fingerprint (`ttp upstream --resolve`)
     and how to answer it (`reply_route`); past `cap` the note's text is cut, never that ending."""
     sev, text = _event_text(n)
@@ -731,7 +731,7 @@ def ingest(p: project.Project, cfg: dict, now: float | None = None, force_remote
         raw, size = _read_local(start)
         if size == start:
             return 0
-        added = _file(p, [(LOCAL_TO, raw, size)], offsets, known, seen, now, only_to=True)
+        added = _file_notes(p, [(LOCAL_TO, raw, size)], offsets, known, seen, now, only_to=True)
         db.set_kv(KV_CURSOR, {**cur, "offsets": offsets, "seen": seen[-SEEN_KEPT:]})
         return added
     sources: list[tuple[str, bytes, int]] = []
@@ -757,7 +757,7 @@ def ingest(p: project.Project, cfg: dict, now: float | None = None, force_remote
             pending.pop(0)
         if not pending:
             remote_due = now + REMOTE_EVERY_S
-    added = _file(p, sources, offsets, known, seen, now)
+    added = _file_notes(p, sources, offsets, known, seen, now)
     try:
         close_unreachable(now)
     except (OSError, ValueError):
@@ -767,7 +767,7 @@ def ingest(p: project.Project, cfg: dict, now: float | None = None, force_remote
     return added
 
 
-def _file(p: project.Project, sources, offsets: dict, known: set, seen: list, now: float, only_to: bool = False) -> int:
+def _file_notes(p: project.Project, sources, offsets: dict, known: set, seen: list, now: float, only_to: bool = False) -> int:
     """New notes in `sources` as events for `p`'s coordinator; moves `offsets` and `seen`. Notes
     addressed to a project are for that project only; `only_to` keeps just those. A note read before
     and since raised (`escalate`) comes once more, as an escalation, once per severity."""
@@ -795,7 +795,7 @@ def _file(p: project.Project, sources, offsets: dict, known: set, seen: list, no
                     known.add(esc)
                     seen.append(esc)
                     head = f"escalated to {n.get('severity')} (a note this project already has, sent again): "
-                    sev, text = _event(n, cap - len(head))
+                    sev, text = _note_event(n, cap - len(head))
                     p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                            (now, "upstream", "upstream_note", sev, head + text, "queued"))
                     added += 1
@@ -805,7 +805,7 @@ def _file(p: project.Project, sources, offsets: dict, known: set, seen: list, no
             if not to and (n.get("project"), n.get("host")) == me:
                 continue      # this project's own notes reached its coordinator with the hand-off
             if passing:      # only sent on from here, or a copy another project's reader gets: wakes no one here
-                text = f"kept handled, {passing}: " + _event(n, cap)[1]
+                text = f"kept handled, {passing}: " + _note_event(n, cap)[1]
                 p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status) VALUES(?,?,?,?,?,?,?,?)",
                        (now, "upstream", "upstream_note", None, "low", text[:cap], _note_data(n), "handled"))
                 added += 1
@@ -813,9 +813,9 @@ def _file(p: project.Project, sources, offsets: dict, known: set, seen: list, no
             if to and n.get("from") == "worker" and (_close_confirmation(p, n, now) or _settle_close_report(p, n, now)):
                 added += 1
                 continue
-            sev, text = _event(n, cap)
+            sev, text = _note_event(n, cap)
             if n.get("project") and (n["project"], n.get("host")) != me:
-                routes[n["fp"]] = _route(n, src, now)
+                routes[n["fp"]] = _route_of(n, src, now)
             # A daemon's page with a fingerprint (an overdue machine change, alerts.change_fingerprint)
             # reaches the coordinator once: a copy of one this project already has is kept, handled.
             page_fp = str(n.get("page_fp") or "") if to and n.get("from") == "daemon" else ""
@@ -901,7 +901,7 @@ def confirmation(n: dict, name: str, recs: list[dict] | None = None) -> str | No
     fp = _confirms(n.get("confirms"))
     if not fp:
         return None
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
     if not res or res.get("by") not in (None, "", name) or wontfixed(fp, recs) or regression(fp, recs):
         return None
@@ -924,7 +924,7 @@ def _close_confirmation(p: project.Project, n: dict, now: float) -> bool:
         return False   # not recorded: the coordinator gets it as any other note
     from .coordinator import EVENT_CHARS_BY_KIND
     cap = EVENT_CHARS_BY_KIND["upstream_note"]
-    text = f"closed model-free as {CONFIRMATION}: " + _event(n, cap)[1]
+    text = f"closed model-free as {CONFIRMATION}: " + _note_event(n, cap)[1]
     p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
            (now, "upstream", "upstream_note", None, "low", text[:cap], "handled"))
     return True
@@ -932,7 +932,7 @@ def _close_confirmation(p: project.Project, n: dict, now: float) -> bool:
 
 def confirmations_closed(name: str, since: float = 0.0) -> int:
     """How many received notes project `name` closed model-free as CONFIRMATION at or after `since`."""
-    return sum(1 for r in _records() if r.get("kind") == "wontfix" and r.get("by") == name
+    return sum(1 for r in _ledger_records() if r.get("kind") == "wontfix" and r.get("by") == name
                and str(r.get("note") or "").startswith(CONFIRMATION) and float(r.get("ts") or 0) >= since)
 
 
@@ -954,7 +954,7 @@ def close_report_text(c: dict) -> str:
             f"(sent by `ttp machines change close`): nothing to do.")
 
 
-def _inbox() -> list[dict]:
+def _inbox_all() -> list[dict]:
     try:
         with open(path(), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
@@ -1006,7 +1006,7 @@ def _settle_close_report(p: project.Project, n: dict, now: float) -> bool:
         return False
     from .coordinator import EVENT_CHARS_BY_KIND
     cap = EVENT_CHARS_BY_KIND["upstream_note"]
-    text = f"settled model-free as {CLOSE_REPORT}: " + _event(n, cap)[1]
+    text = f"settled model-free as {CLOSE_REPORT}: " + _note_event(n, cap)[1]
     p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
            (now, "upstream", "upstream_note", None, "low", text[:cap], "handled"))
     return True
@@ -1014,7 +1014,7 @@ def _settle_close_report(p: project.Project, n: dict, now: float) -> bool:
 
 def close_reports_settled(name: str, since: float = 0.0) -> int:
     """How many received close reports project `name` settled model-free at or after `since`."""
-    return sum(1 for r in _records() if r.get("kind") == "wontfix" and r.get("by") == name
+    return sum(1 for r in _ledger_records() if r.get("kind") == "wontfix" and r.get("by") == name
                and str(r.get("note") or "").startswith(CLOSE_REPORT) and float(r.get("ts") or 0) >= since)
 
 
@@ -1024,7 +1024,7 @@ def reply_close(p: project.Project, c: dict) -> list[str]:
     note ids answered; one that cannot be routed or filed is skipped (the page's sender sees the close
     in the ledger)."""
     pages: dict = {}
-    for n in _inbox():
+    for n in _inbox_all():
         if n.get("to") == p.name and n.get("project") != p.name and _own_page(n, n.get("project")) == c.get("id"):
             pages[n["project"]] = n["fp"]
     out = []
@@ -1040,7 +1040,7 @@ def reply_close(p: project.Project, c: dict) -> list[str]:
     return out
 
 
-def _route(n: dict, src: str, now: float) -> dict:
+def _route_of(n: dict, src: str, now: float) -> dict:
     return {"project": n.get("project"), "host": n.get("host"), "via": n.get("via"), "src": src,
             "task": n.get("task"), "ts": now}
 
@@ -1087,7 +1087,7 @@ def received(p: project.Project, fp: str) -> dict | None:
         # A general note is the maintainers': only a project that reads the inbox answers it. A scratch
         # project replaying a real task's spec once replied to the `[note <fp>]` that spec quoted.
         return None
-    return _route(n, LOCAL, float(n.get("ts") or 0))
+    return _route_of(n, LOCAL, float(n.get("ts") or 0))
 
 
 def reply_route(p: project.Project, fp: str) -> tuple[str, str | None, str | None]:
@@ -1151,7 +1151,7 @@ def _take_replies(target: str, got: list) -> int:
     """File the replies `target`'s answer carried (`_replies_for`) in this machine's inbox, with `via`
     `target`, once each: the project here they are for reads them as notes from that machine."""
     here = project.hostname()
-    notes = [n for n in (_valid(r) for r in got[:REPLY_BACK_MAX]) if n and n.get("to") and n["host"] != here]
+    notes = [n for n in (_valid_note(r) for r in got[:REPLY_BACK_MAX]) if n and n.get("to") and n["host"] != here]
     return _append_received(notes, target)[0] if notes else 0
 
 
@@ -1261,7 +1261,7 @@ def resolved_path() -> Path:
     return project.HOME_DIR / RESOLVED_FILE
 
 
-def _records() -> list[dict]:
+def _ledger_records() -> list[dict]:
     try:
         with open(resolved_path(), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
@@ -1270,7 +1270,7 @@ def _records() -> list[dict]:
         return []
 
 
-def _record(rec: dict) -> dict:
+def _clean_record(rec: dict) -> dict:
     project.HOME_DIR.mkdir(parents=True, exist_ok=True)
     fd = os.open(resolved_path(), os.O_RDWR | os.O_CREAT | os.O_APPEND, PRIVATE)
     with os.fdopen(fd, "rb+") as f:
@@ -1298,7 +1298,7 @@ def resolve(fp: str, fixed_in: str, note: str = "", by: str = "", now: float | N
     fixed_in = str(fixed_in or "").strip()
     if not re.fullmatch(r"v?\d+(\.\d+)*", fixed_in):
         raise ValueError(f"not a release version: {fixed_in or 'nothing'}")
-    return _record({"kind": "resolve", "fp": fp, "fixed_in": fixed_in.lstrip("v"), "note": cut(" ".join(note.split()), "it"),
+    return _clean_record({"kind": "resolve", "fp": fp, "fixed_in": fixed_in.lstrip("v"), "note": cut(" ".join(note.split()), "it"),
                     "by": by, "ts": now or time.time()})
 
 
@@ -1405,19 +1405,19 @@ def wontfix(fp: str, reason: str, by: str = "", now: float | None = None) -> dic
     reason = " ".join(str(reason or "").split())
     if not reason:
         raise ValueError("--wontfix needs a reason")
-    return _record({"kind": "wontfix", "fp": fp, "note": cut(reason, "it"), "by": by, "ts": now or time.time()})
+    return _clean_record({"kind": "wontfix", "fp": fp, "note": cut(reason, "it"), "by": by, "ts": now or time.time()})
 
 
 def wontfixed(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The wontfix record of note `fp` when no later resolution replaced it, else None."""
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     got = [r for r in recs if r.get("fp") == fp and r.get("kind") in ("wontfix", "resolve")]
     return got[-1] if got and got[-1].get("kind") == "wontfix" else None
 
 
 def resolution(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The latest resolution of note `fp`, or None."""
-    got = [r for r in (_records() if recs is None else recs) if r.get("kind") == "resolve" and r.get("fp") == fp]
+    got = [r for r in (_ledger_records() if recs is None else recs) if r.get("kind") == "resolve" and r.get("fp") == fp]
     return got[-1] if got else None
 
 
@@ -1429,7 +1429,7 @@ def ack(fp: str, name: str, evidence: str, now: float | None = None) -> dict:
         raise ValueError("an ack needs the evidence that the fix works here")
     if not resolution(fp):
         raise ValueError(f"note {fp} has no resolution yet: nothing to ack")
-    return _record({"kind": "ack", "fp": fp, "project": name, "evidence": cut(evidence, "it"), "ts": now or time.time()})
+    return _clean_record({"kind": "ack", "fp": fp, "project": name, "evidence": cut(evidence, "it"), "ts": now or time.time()})
 
 
 ACKS_QUEUED = "upstream-acks.jsonl"   # in a run's directory: acks and resolutions a sandboxed worker could not record
@@ -1512,7 +1512,7 @@ def file_queued_acks(run_dir: Path, name: str) -> int:
 
 def acked(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The ack of note `fp`'s latest resolution, or None."""
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
     if not res:
         return None
@@ -1522,7 +1522,7 @@ def acked(fp: str, recs: list[dict] | None = None) -> dict | None:
 
 def state(fp: str, now: float | None = None, recs: list[dict] | None = None) -> str:
     """"open", "resolved", SHIPPED (resolved CONFIRM_S ago, no ack), "closed" (acked) or "wontfix"."""
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
     if wontfixed(fp, recs):
         return "wontfix"
@@ -1586,7 +1586,7 @@ def never_filed(p: project.Project, fp: str) -> tuple[bool, str]:
 
 
 def _known_here(fp: str, state: Path | None) -> bool:
-    return bool(_find_note(fp)[0] or any(r.get("fp") == fp for r in _records()) or _queued(fp, state, None))
+    return bool(_find_note(fp)[0] or any(r.get("fp") == fp for r in _ledger_records()) or _queued_text(fp, state, None))
 
 
 FIXED_PROBE = re.compile(r"\bupstream\s+--fixed(?:=|\s+)[\"']?([0-9a-fA-F]{16})(?![0-9a-zA-Z])")
@@ -1654,7 +1654,7 @@ def wake_fixed(p: project.Project, version: str, now: float | None = None) -> li
     from . import sweep
     if not version or not re.search(r"\d", version):
         return []
-    recs = _records()
+    recs = _ledger_records()
     if not recs:
         return []
     mine = filed(p.name)
@@ -1775,12 +1775,12 @@ def regress(fp: str, note: str, name: str = "", now: float | None = None) -> dic
     rec = {"kind": "regression", "fp": fp, "note": cut(" ".join(str(note or "").split()), "it"), "ts": now or time.time()}
     if name:
         rec["project"] = name
-    return _record(rec)
+    return _clean_record(rec)
 
 
 def regression(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The latest regression recorded for note `fp` since its latest resolution, or None."""
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
     got = [r for r in recs if r.get("kind") == "regression" and r.get("fp") == fp
            and res and float(r.get("ts") or 0) >= float(res["ts"])]
@@ -1790,7 +1790,7 @@ def regression(fp: str, recs: list[dict] | None = None) -> dict | None:
 def regressed(fp: str, recs: list[dict] | None = None) -> bool:
     """True when a regression was recorded for note `fp` after its latest resolution (`ttp upstream
     --regress`, or the filer filing the same note again). Regress records stay on this machine."""
-    recs = _records() if recs is None else recs
+    recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
     if not res:
         return False
@@ -1814,7 +1814,7 @@ def follow_up_unconfirmed(p: project.Project, version: str, cfg: dict | None = N
     close_s = float(conf.get("unconfirmed_close_days", CLOSE_AFTER_DAYS)) * DAY_S
     if not version or not re.search(r"\d", version):
         return []
-    recs = _records()
+    recs = _ledger_records()
     mine = filed(p.name)
     reminded = list(p.db.kv(KV_REMINDED, []) or [])
     closed, changed = [], False
@@ -1831,12 +1831,12 @@ def follow_up_unconfirmed(p: project.Project, version: str, cfg: dict | None = N
         up = total - reached_ran(p, key, total)
         if (quiet_due and up >= quiet_s and now - float(res["ts"]) >= CONFIRM_S and not regressed(fp, recs)
                 and not _refiled(fp, mine[fp].get("title", ""), float(res["ts"]))):
-            _record({"kind": "ack", "fp": fp, "project": p.name, "ts": now, "closed_by": QUIET,
+            _clean_record({"kind": "ack", "fp": fp, "project": p.name, "ts": now, "closed_by": QUIET,
                      "evidence": f"confirmed by quiet: ran {version} for {up / DAY_S:.0f} days, no regression or re-filed note"})
             closed.append(fp)
             continue
         if age >= close_s and not regressed(fp, recs):
-            _record({"kind": "ack", "fp": fp, "project": p.name, "ts": now, "closed_by": SILENCE,
+            _clean_record({"kind": "ack", "fp": fp, "project": p.name, "ts": now, "closed_by": SILENCE,
                      "evidence": f"confirmed by silence: no ack and no regression note {close_s / DAY_S:g} days after the fix "
                                  f"in {res['fixed_in']} reached this project"})
             closed.append(fp)
@@ -1859,7 +1859,7 @@ def follow_up_unconfirmed(p: project.Project, version: str, cfg: dict | None = N
 def unconfirmed_summary(name: str | None, now: float | None = None) -> tuple[int, float]:
     """(how many SHIPPED notes, the oldest one's age in seconds since its resolution)."""
     now = now or time.time()
-    recs = _records()
+    recs = _ledger_records()
     ages = [now - float(resolution(fp, recs)["ts"]) for fp in unconfirmed(name, now)]
     return len(ages), max(ages, default=0.0)
 
@@ -1867,7 +1867,7 @@ def unconfirmed_summary(name: str | None, now: float | None = None) -> tuple[int
 def quiet_confirmed(name: str | None, since: float = 0.0) -> int:
     """How many resolutions were closed as 'confirmed by quiet' at or after `since` (of project `name`'s
     notes, or all); only acks that are still their note's current one."""
-    recs = _records()
+    recs = _ledger_records()
     mine = filed(name) if name else None
     return sum(1 for r in recs if r.get("kind") == "ack" and r.get("closed_by") == QUIET
                and float(r.get("ts") or 0) >= since
@@ -1876,7 +1876,7 @@ def quiet_confirmed(name: str | None, since: float = 0.0) -> int:
 
 def unconfirmed(name: str | None, now: float | None = None) -> list[str]:
     """Fingerprints of resolutions SHIPPED with no ack: of notes project `name` filed, or all (None)."""
-    recs = _records()
+    recs = _ledger_records()
     fps = dict.fromkeys(r["fp"] for r in recs if r.get("kind") == "resolve")
     mine = filed(name) if name else None
     return [fp for fp in fps if (mine is None or fp in mine) and state(fp, now, recs) == SHIPPED]
@@ -1886,7 +1886,7 @@ def orphans(now: float | None = None, min_age_s: float = ORPHAN_LIST_S) -> list[
     """Fingerprints SHIPPED for at least `min_age_s` whose filer is not a project on this machine (no
     local, non-forwarded inbox note) and with no regression recorded since the resolution."""
     now = now or time.time()
-    recs = _records()
+    recs = _ledger_records()
     try:
         with open(path(), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
@@ -1923,7 +1923,7 @@ def orphans_line(now: float | None = None) -> str:
 
 def listing(name: str | None, now: float | None = None) -> list[str]:
     """`ttp upstream --mine` (notes project `name` filed) or `--resolved` (every resolution): one line each."""
-    recs = _records()
+    recs = _ledger_records()
     if name:
         notes = filed(name)
         fps = list(notes)
@@ -1967,7 +1967,7 @@ def _sender(n: dict) -> str:
 def inbox_lines(limit: int | None = None, now: float | None = None) -> list[str]:
     """`ttp upstream`: the inbox's notes one per line (fingerprint, open/fixed/wontfix, sender, title),
     open ones first, newest first within each; past `limit`, a count of the rest."""
-    recs, notes, limit = _records(), _inbox_notes(), INBOX_LIST_MAX if limit is None else limit
+    recs, notes, limit = _ledger_records(), _inbox_notes(), INBOX_LIST_MAX if limit is None else limit
     if not notes:
         return ["no upstream note in this machine's inbox"]
     rows = []
@@ -2051,7 +2051,7 @@ def alias() -> str:
     return got[0] if got else project.hostname()
 
 
-def _valid(n) -> dict | None:
+def _valid_note(n) -> dict | None:
     """A received line as the note to file, or None if it is not one: the fields an inbox note has,
     within the caps, with the fingerprint its own text gives."""
     if not isinstance(n, dict):
@@ -2110,7 +2110,7 @@ def receive(stream: bytes, via: str, now: float | None = None) -> tuple[dict, in
         if isinstance(n, dict) and n.get("kind") in ("ack", "regression"):
             acks.append(n)
         else:
-            got.append(_valid(n))
+            got.append(_valid_note(n))
     r = reader(now)
     ack = {"accepted": 0, "duplicates": 0, "rejected": sum(n is None for n in got), "last_fp": None,
            "reader": r.get("project") if r and r.get("host") == project.hostname() else None}
@@ -2128,7 +2128,7 @@ def receive(stream: bytes, via: str, now: float | None = None) -> tuple[dict, in
 
 
 def _append_received(notes: list[dict], via: str) -> tuple[int, int]:
-    """File notes another machine sent (`_valid` ones) in this machine's inbox with `via`, skipping the
+    """File notes another machine sent (`_valid_note` ones) in this machine's inbox with `via`, skipping the
     fingerprints it has, except an escalation above the severity filed (`escalate`): (accepted, duplicates)."""
     accepted = duplicates = 0
     project.HOME_DIR.mkdir(parents=True, exist_ok=True)
@@ -2180,7 +2180,7 @@ def _receive_regression(a: dict, recs: list[dict], via: str, now: float | None) 
            and r.get("regressed_at") == ts for r in recs):
         return "duplicates"
     # Stamped with this machine's clock, so it counts against the resolution recorded here.
-    recs.append(_record({"kind": "regression", "fp": fp, "project": name, "note": cut(" ".join(note.split()), "it"),
+    recs.append(_clean_record({"kind": "regression", "fp": fp, "project": name, "note": cut(" ".join(note.split()), "it"),
                          "ts": now or time.time(), "regressed_at": ts, "via": via}))
     return "accepted"
 
@@ -2190,7 +2190,7 @@ def _receive_acks(acks: list, via: str, now: float | None) -> dict:
     out = {"accepted": 0, "duplicates": 0, "rejected": 0}
     if not acks:
         return out
-    recs = _records()
+    recs = _ledger_records()
     for a in acks:
         if a.get("kind") == "regression":
             out[_receive_regression(a, recs, via, now)] += 1
@@ -2206,7 +2206,7 @@ def _receive_acks(acks: list, via: str, now: float | None) -> dict:
             out["duplicates"] += 1
         else:
             # Stamped with this machine's clock, so it counts against the resolution recorded here.
-            recs.append(_record({"kind": "ack", "fp": fp, "project": name, "evidence": " ".join(ev.split()),
+            recs.append(_clean_record({"kind": "ack", "fp": fp, "project": name, "evidence": " ".join(ev.split()),
                                  "ts": now or time.time(), "acked_at": ts, "via": via}))
             out["accepted"] += 1
     return out
@@ -2214,7 +2214,7 @@ def _receive_acks(acks: list, via: str, now: float | None) -> dict:
 
 def _resolved_for(via: str) -> list[dict]:
     """The latest resolution of each note this machine received from `via` (at most RESOLVED_BACK_MAX)."""
-    recs = _records()
+    recs = _ledger_records()
     if not recs:
         return []
     try:
@@ -2240,7 +2240,7 @@ def _own_open(now: float) -> set[str]:
             notes = _lines(f.read())[0]
     except FileNotFoundError:
         return set()
-    recs = _records()
+    recs = _ledger_records()
     return {n["fp"] for n in notes if n.get("fp") and n.get("host") == here and not n.get("via") and not n.get("to")
             and now - float(n.get("ts") or 0) < PULL_WATCH_S and not resolution(n["fp"], recs)
             and not wontfixed(n["fp"], recs)}
@@ -2255,7 +2255,7 @@ def _take_resolved(target: str, got: list) -> int:
             mine = {n["fp"] for n in _lines(f.read())[0] if n.get("fp") and n.get("host") == here and not n.get("via")}
     except FileNotFoundError:
         return 0
-    recs, new = _records(), 0
+    recs, new = _ledger_records(), 0
     for r in got[:RESOLVED_BACK_MAX]:
         if not isinstance(r, dict):
             continue
@@ -2266,7 +2266,7 @@ def _take_resolved(target: str, got: list) -> int:
                 continue
             if any(x.get("kind") == "wontfix" and x.get("fp") == fp and x.get("resolved_at") == ts for x in recs):
                 continue
-            recs.append(_record({"kind": "wontfix", "fp": fp, "note": cut(" ".join(note.split()), "it"),
+            recs.append(_clean_record({"kind": "wontfix", "fp": fp, "note": cut(" ".join(note.split()), "it"),
                                  "by": re.sub(r"[^A-Za-z0-9_.@+-]", "", by)[:80], "ts": time.time(), "resolved_at": ts,
                                  "via": target}))
             new += 1
@@ -2279,7 +2279,7 @@ def _take_resolved(target: str, got: list) -> int:
                and x.get("resolved_at") == ts for x in recs):
             continue
         # Stamped with this machine's clock: CONFIRM_S and this project's ack count from its arrival here.
-        recs.append(_record({"kind": "resolve", "fp": fp, "fixed_in": fixed_in, "note": cut(" ".join(note.split()), "it"),
+        recs.append(_clean_record({"kind": "resolve", "fp": fp, "fixed_in": fixed_in, "note": cut(" ".join(note.split()), "it"),
                              "by": re.sub(r"[^A-Za-z0-9_.@+-]", "", by)[:80], "ts": time.time(), "resolved_at": ts,
                              "via": target}))
         new += 1
@@ -2421,7 +2421,7 @@ def note_state(fp: str) -> dict:
     return out
 
 
-def _queued(fp: str, state: Path | None, run_dir: Path | None) -> str:
+def _queued_text(fp: str, state: Path | None, run_dir: Path | None) -> str:
     """Where note `fp` waits before it is filed: this project's outbox or this run's directory, or ''."""
     if state and any(n.get("fp") == fp for n in _outbox(state)):
         high = any(n.get("fp") == fp and n.get("severity") == "high" for n in _outbox(state))
@@ -2460,7 +2460,7 @@ def _note_status(fp: str, state: Path | None = None, run_dir: Path | None = None
     fp = _check_fp(fp)
     n, end = _find_note(fp)
     if n is None:
-        if where := _queued(fp, state, run_dir):
+        if where := _queued_text(fp, state, run_dir):
             return ON_ITS_WAY, f"queued: note {fp} is not filed yet: it waits {where}"
         return UNKNOWN, f"unknown: no note {fp} in this machine's inbox (use the id `ttp note --to` printed)"
     to = n.get("to")

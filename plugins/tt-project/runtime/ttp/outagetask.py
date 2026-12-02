@@ -17,7 +17,7 @@ The task goes to the machine's recovery fallback when it can act, else to the fi
 co-tenant that reported the condition) that can, else to the fallback (or the first detector) anyway.
 Each project creates it in its own database only: the daemon that routes it creates it itself when the
 target is its own project, else files a daemon note to the target carrying an `outage` record, and the
-target's daemon creates the task when it reads its inbox (upstream._file). No project writes another's
+target's daemon creates the task when it reads its inbox (upstream._file_notes). No project writes another's
 state. The task is labeled `outage:<alias>:<condition>@<start>` (one per episode, created once) and
 `due:<epoch>` (`heal.outage_task_due_min`, default 30, after it was queued); its spec names the
 machine, the outage start, who was paged and why the owner was passed over.

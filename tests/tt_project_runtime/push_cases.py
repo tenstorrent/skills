@@ -6411,12 +6411,12 @@ def test_a_pushed_batch_resolves_the_upstream_notes_its_hand_offs_name_with_its_
     assert f"#{first}" in upstream.resolution(fps[2])["note"]
     [ev] = s.p.db.q("SELECT status, severity, text FROM events WHERE kind='upstream_resolved'")
     assert ev["status"] == "handled" and "0.3.1" in ev["text"] and all(fp in ev["text"] for fp in fps)
-    n = len(upstream._records())
+    n = len(upstream._ledger_records())
     pushq._resolve_upstream(s.p, [s.review], "0.3.1")
     _pq_tend(s)
-    assert len(upstream._records()) == n, "the same resolution was recorded twice"
+    assert len(upstream._ledger_records()) == n, "the same resolution was recorded twice"
     pushq._resolve_upstream(s.p, [s.review], None)
-    assert len(upstream._records()) == n, "a batch without a version resolved notes"
+    assert len(upstream._ledger_records()) == n, "a batch without a version resolved notes"
 
 
 def test_a_pushed_batch_resolves_notes_named_only_in_the_specs_of_the_chain(env, monkeypatch):
@@ -12645,9 +12645,9 @@ def test_upstream_wontfix_closes_a_note_with_a_reason_and_no_release(env, monkey
     assert "open" not in " ".join(upstream.listing("demo")).split(fp, 1)[1].split()[:1]
     s = _pq(env, monkeypatch)
     s.p.db.update_task(s.code, result=json.dumps({"status": "done", "resolves": [fp]}))
-    n = len(upstream._records())
+    n = len(upstream._ledger_records())
     pushq._resolve_upstream(s.p, [s.review], "0.3.1")
-    assert len(upstream._records()) == n and upstream.resolution(fp) is None
+    assert len(upstream._ledger_records()) == n and upstream.resolution(fp) is None
 
 
 def test_a_note_is_recorded_fixed_from_the_task_given_it_never_from_a_task_that_only_unblocked_it(env, monkeypatch):
@@ -24366,8 +24366,8 @@ def test_a_code_task_that_lands_itself_records_its_notes_at_the_first_version_ca
     assert upstream.resolution(closed)["fixed_in"] == "0.1.0", "a resolution in place is never overwritten"
     [ev] = s.p.db.q("SELECT status, text FROM events WHERE kind='upstream_resolved'")
     assert ev["status"] == "handled" and fp in ev["text"]
-    n = len(upstream._records())
-    assert pushq.tend_own_resolves(s.p) == [] and len(upstream._records()) == n, "recorded twice"
+    n = len(upstream._ledger_records())
+    assert pushq.tend_own_resolves(s.p) == [] and len(upstream._ledger_records()) == n, "recorded twice"
 
 
 def test_a_self_landed_task_waits_for_its_post_landing_checks_and_a_reverted_one_records_nothing(env, monkeypatch):

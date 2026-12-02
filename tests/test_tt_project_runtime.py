@@ -25705,13 +25705,13 @@ def test_a_sandboxed_workers_upstream_ack_is_recorded_when_its_run_ends(env, mon
     def read_only(*a, **k):
         raise PermissionError(13, "Read-only file system")
     with monkeypatch.context() as m:
-        m.setattr(upstream, "_record", read_only)
+        m.setattr(upstream, "_clean_record", read_only)
         assert _upstream_cli(cli, "--ack", fp, "works here") == 0
     assert "queued" in capsys.readouterr().out and upstream.state(fp) == "resolved"
     Daemon(p.base)._file_queued_notes(1, 4, tmp_path)
     assert upstream.state(fp) == "closed" and upstream.acked(fp)["project"] == "demo"
     Daemon(p.base)._file_queued_notes(1, 4, tmp_path)
-    assert sum(r.get("kind") == "ack" for r in upstream._records()) == 1
+    assert sum(r.get("kind") == "ack" for r in upstream._ledger_records()) == 1
 
 
 def test_a_sandboxed_workers_upstream_resolve_is_queued_and_recorded_when_its_run_ends(
@@ -25730,7 +25730,7 @@ def test_a_sandboxed_workers_upstream_resolve_is_queued_and_recorded_when_its_ru
     def read_only(*a, **k):
         raise PermissionError(13, "Read-only file system")
     with monkeypatch.context() as m:
-        m.setattr(upstream, "_record", read_only)
+        m.setattr(upstream, "_clean_record", read_only)
         assert _upstream_cli(cli, "--resolve", fp, "--fixed-in", "0.2.10", "--note", "kept") == 0
         assert _upstream_cli(cli, "--resolve", fp, "--fixed-in", "soon") == 2, "a bad version was queued"
     assert "queued" in capsys.readouterr().out and upstream.state(fp) == "open"
@@ -25738,11 +25738,11 @@ def test_a_sandboxed_workers_upstream_resolve_is_queued_and_recorded_when_its_ru
     r = upstream.resolution(fp)
     assert (r["fixed_in"], r["note"], r["by"]) == ("0.2.10", "kept", "demo") and upstream.state(fp) == "resolved"
     Daemon(p.base)._file_queued_notes(1, 4, tmp_path)
-    assert sum(x.get("kind") == "resolve" for x in upstream._records()) == 1
+    assert sum(x.get("kind") == "resolve" for x in upstream._ledger_records()) == 1
     # Outside a run there is nowhere to queue it: the error is not hidden.
     monkeypatch.delenv("TTP_RUN_DIR")
     with monkeypatch.context() as m:
-        m.setattr(upstream, "_record", read_only)
+        m.setattr(upstream, "_clean_record", read_only)
         with pytest.raises(PermissionError):
             _upstream_cli(cli, "--resolve", fp, "--fixed-in", "0.2.11")
 
@@ -25968,7 +25968,7 @@ def test_a_note_reaches_a_project_registered_only_on_a_forward_target(env, monke
         {"accepted": len(lines), "duplicates": 0, "rejected": 0, "resolved": []}, ""))
     assert upstream.forward(time.time()) == 1
     assert [(t, [json.loads(x)["to"] for x in lines]) for t, lines in sent if lines] == [("sib-b", ["peer"])]
-    assert upstream._valid(json.loads(sent[-1][1][0])), "the receiver files it"
+    assert upstream._valid_note(json.loads(sent[-1][1][0])), "the receiver files it"
     # The machine that runs it answers yes; one where it is not registered here answers no.
     register("peer", {"dir": str(p.base)})
     assert upstream.has_project("peer") and not upstream.has_project("nosuch")
@@ -26315,7 +26315,7 @@ def test_an_upstream_note_or_page_past_the_limit_is_cut_saying_so(env):
     assert upstream.send("demo", None, "other", "page " * 1000, sender="daemon") == "sent"
     m = _upstream_inbox(env)[-1]
     assert len(m["spec"]) <= upstream.SPEC_CHARS and "characters kept" in m["spec"]
-    assert upstream._valid(n) and upstream._valid(m)
+    assert upstream._valid_note(n) and upstream._valid_note(m)
 
 
 def test_the_worker_prompt_says_a_long_note_is_refused_and_to_put_the_request_first():
@@ -26651,7 +26651,7 @@ def test_a_forwarded_upstream_note_gets_its_resolution_back_and_its_ack_reaches_
     d.wake_upstream_fixes()
     told = [e["text"] for e in p.db.q("SELECT text FROM events WHERE source='upstream' AND kind='observation'")]
     assert len(told) == 1 and fp in told[0] and "--ack" in told[0]
-    assert len(_ssh_calls(fake)) == calls + 1 and sum(r["kind"] == "resolve" for r in upstream._records()) == 1
+    assert len(_ssh_calls(fake)) == calls + 1 and sum(r["kind"] == "resolve" for r in upstream._ledger_records()) == 1
     # The ack goes back with the next pass and closes the note for the maintainers, once.
     assert on_far(lambda: upstream.state(fp)) == "resolved"
     assert _upstream_cli(cli, "--ack", fp, "retried #4: spec kept") == 0
@@ -26660,7 +26660,7 @@ def test_a_forwarded_upstream_note_gets_its_resolution_back_and_its_ack_reaches_
     upstream.append("demo", 5, [{"title": "upstream: second", "spec": "s"}])
     assert upstream.forward(now + 6 * upstream.PULL_EVERY_S) == 1
     assert on_far(lambda: upstream.state(fp)) == "closed"
-    acks = [r for r in on_far(upstream._records) if r["kind"] == "ack"]
+    acks = [r for r in on_far(upstream._ledger_records) if r["kind"] == "ack"]
     assert len(acks) == 1 and acks[0]["project"] == "demo" and acks[0]["via"] == "testhost"
     assert upstream.state(fp) == "closed"
 
@@ -26688,7 +26688,7 @@ def test_a_regression_made_on_the_receiving_side_reaches_the_filer_once(env, mon
     reg = [x for x in lines if x.get("kind") == "regression"]
     assert len(reg) == 1 and reg[0]["project"] == "demo" and reg[0]["note"] == "still loses it"
     # Receiving side: a copy of the line is filed once, a resend is a duplicate.
-    far = [x for x in (upstream._records()) if x["kind"] == "regression"]
+    far = [x for x in (upstream._ledger_records()) if x["kind"] == "regression"]
     assert far and "via" not in far[0]
     other = {"title": "upstream: o", "spec": "p"}
     ofp = upstream.fingerprint(other["title"], other["spec"])
@@ -26698,7 +26698,7 @@ def test_a_regression_made_on_the_receiving_side_reaches_the_filer_once(env, mon
     assert (ack["accepted"], ack["duplicates"]) == (1, 0)
     ack, _ = upstream.receive(line, "far-host")
     assert (ack["accepted"], ack["duplicates"]) == (0, 1)
-    assert sum(r["kind"] == "regression" and r["fp"] == ofp for r in upstream._records()) == 1
+    assert sum(r["kind"] == "regression" and r["fp"] == ofp for r in upstream._ledger_records()) == 1
     assert upstream.regressed(ofp) and "regressed: still loses it" in "\n".join(upstream.listing(None))
 
 
@@ -40479,7 +40479,7 @@ def test_a_long_machine_condition_goes_to_its_owner_then_the_fallback_then_the_u
                      "alias": "box-a", "text": "Machine box-a down."}, t0)
     note = [json.loads(ln) for ln in upstream.path().read_text().splitlines()][-1]
     assert (note["to"], note["from"], note["severity"], note["project"]) == ("beta", "daemon", "high", "alpha")
-    assert "from the daemon of alpha" in upstream._event(note)[1]
+    assert "from the daemon of alpha" in upstream._note_event(note)[1]
     d._machine_page({"target": "alpha", "kind": "machine_condition", "key": "machine:box-a:down",
                      "alias": "box-a", "text": "Machine box-a down."}, t0)
     ev = alpha.db.one("SELECT * FROM events WHERE kind='machine_condition'")
@@ -49262,7 +49262,7 @@ def test_upstream_wontfix_ends_the_fixed_wait_wakes_the_filer_once_and_round_tri
     ev = p.db.q("SELECT text FROM events WHERE source='upstream'")
     assert len(ev) == 1 and "not a plugin bug" in ev[0]["text"] and "closed as not a plugin bug" in ev[0]["text"]
     assert upstream._resolved_for("") == []
-    assert upstream.wontfixed(fp, upstream._records())
+    assert upstream.wontfixed(fp, upstream._ledger_records())
     upstream.append("demo", 4, [{"title": "upstream: wf3", "spec": "y"}])
     fp = upstream.fingerprint("upstream: wf3", "y")
     assert fp in upstream._own_open(time.time())

@@ -145,7 +145,7 @@ def test_one_closed_state_rule_for_outage_escalation_and_the_open_lists(env, sta
 def test_every_outage_hand_off_path_creates_a_task_row_never_only_a_note(env):
     """(d) The routing daemon's own project: Daemon._machine_page creates the task row (outagetask.ensure),
     once, with no note. Another project: a daemon note carrying the outage record, and the target's daemon
-    files the task on reading it (upstream._file). A worker's note with such a record files none."""
+    files the task on reading it (upstream._file_notes). A worker's note with such a record files none."""
     from ttp import upstream
     from ttp.daemon import Daemon
     p, ml = _outage_box(env)
