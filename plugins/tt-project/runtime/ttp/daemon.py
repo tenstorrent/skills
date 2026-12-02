@@ -14676,8 +14676,9 @@ class Daemon:
         a fallback, or escalated), else None. `arm`: a code arm run (codearm.py), whose review and checks fixes
         keep their lineage's arm."""
         rule = {} if rule_i is None else {"rule": rule_i}   # the providers.chat.routes rule it matched
-        after = route.fell_back_before(self.p.db, task["id"], glmwork.INFRA_CAUSES if glm else ()) \
-            if task.get("id") else None   # a covered run's timeout or crash is no reason to leave GLM
+        # A covered run's timeout or crash too, as its feed line says (route.fallback_line); its follow-ups
+        # may go back to GLM (escalation skips those causes)
+        after = route.fell_back_before(self.p.db, task["id"]) if task.get("id") else None
         if after:   # the task fell back on its own once: the rest of its runs stay on the core provider
             return {"tier": tier, "to": name, "model": model, **rule, "fallback": "rerun", "after": after}
         try:
