@@ -420,8 +420,8 @@ def test_the_digest_folds_a_held_machines_changes_and_collapses_an_unchanged_pau
     for n in range(4):
         ml.add_change(_HM_BOX, f"setup {n} " + "w" * 200, "systemctl disable --now svc", by="alpha", expires="1h")
     its = heldwork.live_items(_HM_BOX)
-    full, folded = heldwork.still_on_line(_HM_BOX, its), heldwork.still_on_line(_HM_BOX, its, fold_changes=True)
-    assert "setup 3" in full and "setup 3" not in folded and "task #" in folded, folded
+    full, folded = heldwork.still_on_line(_HM_BOX, its), heldwork.still_on_line(_HM_BOX, its, own="alpha")
+    assert "setup 3" in full and "setup 3" not in folded and "other projects: beta: 1 open tasks" in folded, folded
     assert f"4 open machine changes (alpha 4; `ttp machines change list {_HM_BOX}`)" in folded
     assert len(folded) < len(full) / 2
     gates = {}
