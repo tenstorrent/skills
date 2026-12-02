@@ -484,9 +484,10 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             # recent landed fix (every row when none landed), so an unfixed delay asks for a fix
             # on its record, and a fix stops the ask only while no landing after it shows the delay.
             ts = fix_task_rows(db, cause)
+            cut = fix_landed_at(ts)
             if fix_covered(ts):
                 line += "; a task for it is open"
-            elif gap_seconds([r for r in week if r["landed"] > fix_landed_at(ts)]).get(cause, 0.0):
+            elif gap_seconds([r for r in week if r["landed"] > cut]).get(cause, 0.0):
                 line += f"; no task for it is open: queue one fix task titled '{FIX_TITLE}{cause}', at most one"
             else:
                 line += "; none of it since its last fix: no fix task needed"
