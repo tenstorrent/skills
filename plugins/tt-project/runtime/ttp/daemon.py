@@ -21375,7 +21375,7 @@ class Daemon:
             # head's accepted verdict stands as it is.
             prior = reviewreuse.accepted(db, tip, reviewreuse.check_key(cfg),
                                          p=self.p if reviewreuse.pushes(cfg)
-                                         and not push.kept_off(task, None, d, None) else None) \
+                                         and not push.kept_off(task, None, d, self.p) else None) \
                 if tip and not ext else None
             if prior:
                 return prior["id"], False
