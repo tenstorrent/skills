@@ -4193,9 +4193,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     repaired = ""   # what restriction_source.repair changed, for CHARTER_HISTORY
                     unsourced, agent_cite, cite = "", False, ""   # an added or changed item records its
                     # a companion edit keeps the quoted item's own cites, the source's beside them
-                    companion = ""
+                    companion, kept = "", False
                     if quote and text and _DATED.sub("", section).lower().startswith("restriction"):
-                        text = _companion_cites(quote, text)
+                        kept = (restored := _companion_cites(quote, text)) != text
+                        text = restored
                         if _companion_exception(p.charter_path.read_text(), quote, text,
                                                 db.kv(CHARTER_APPROVALS_KEY) or []):
                             companion = _companion_clause(quote, text)
@@ -4206,7 +4207,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                     restriction_source.check(db, p.charter_path.read_text(), text, a.get("source"),
                                                              agent, _owners(p, cfg, a.get("source"))))
                             text = restriction_source.cite_items(text, cite)
-                            if companion and cite.strip() and cite.strip() not in text:
+                            if (companion or kept) and cite.strip() and cite.strip() not in text:
                                 text = text.rstrip() + cite
                             agent_cite = "relayer-ordered" in cite
                         except ValueError as e:   # raised by _charter_update after its own checks
@@ -7054,34 +7055,38 @@ def _companion_clause(quote: str, text: str) -> str:
     return added if _OWN_EXCEPTION_RE.search(added) and _EXCEPTION_REF_RE.search(added) else ""
 
 
-_PAREN_RE = re.compile(r"\s*\([^()]*\)")
+_PAREN_RE = re.compile(r"\s*\((?:[^()]|\([^()]*\))*\)")   # one level of nested parentheses
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 
 
 def _companion_cites(quote: str, text: str) -> str:
     """`text`, a companion edit of the item `quote` that left out the item's inline cites ("(user msg
     #N, in the user's words: '...')"), with them back: `quote` with the edit's inserted words spliced in
-    where it falls. `text` as given unless, those cites aside, it only inserts one exception clause."""
+    where it falls, after any cite there. `text` as given unless, those cites aside, it only inserts one exception clause."""
+    def cite(m) -> bool:
+        return bool(m and (restriction_source.CITE_RE.search(m[0]) or restriction_source.ORIGIN_RE.search(m[0])))
+
     def skel(s: str, only: str = "") -> tuple[str, list[int]]:   # s without cite parentheticals (those
         keep, last = [], 0                                         # in `only` too), each kept char's place
         for m in _PAREN_RE.finditer(s):
-            if (restriction_source.CITE_RE.search(m[0]) or restriction_source.ORIGIN_RE.search(m[0])) and (
-                    not only or m[0].strip() in only):
+            if cite(m) and (not only or m[0].strip() in only):
                 keep += range(last, m.start())
                 last = m.end()
         keep += range(last, len(s))
         return "".join(s[i] for i in keep), keep
     q, at = skel(quote)
-    if len(q) == len(quote):
-        return text
+    if len(q) == len(quote) or all(m[0].strip() in text for m in _PAREN_RE.finditer(quote)):
+        return text   # no cites, or none left out
     t, _ = skel(text, quote)
     qt, tt = ([(m.start(), m.end()) for m in _TOKEN_RE.finditer(x)] for x in (q, t))
     ops = difflib.SequenceMatcher(a=[q[i:j] for i, j in qt], b=[t[i:j] for i, j in tt], autojunk=False).get_opcodes()
     changed = [o for o in ops if o[0] != "equal"]
     if [o[0] for o in changed] != ["insert"]:   # one inserted clause, nothing else changed
         return text
-    _, i1, _, j1, j2 = changed[0]   # after the quote's token before it, from the end of the text's one before it
-    pos = at[qt[i1 - 1][1] - 1] + 1 if i1 else 0
+    _, i1, _, j1, j2 = changed[0]   # after the quote's token before it and its cites, from the end of the
+    pos = at[qt[i1 - 1][1] - 1] + 1 if i1 else 0   # text's token before it
+    while cite(m := _PAREN_RE.match(quote, pos)):
+        pos = m.end()
     new = quote[:pos] + t[tt[j1 - 1][1] if j1 else 0:tt[j2 - 1][1]] + quote[pos:]
     return new if _companion_clause(quote, new) else text
 

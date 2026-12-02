@@ -4004,6 +4004,14 @@ def test_a_companion_edit_keeps_the_items_inline_cites_and_adds_only_the_excepti
         assert coord.apply(p, [loose], turn=3, user_turn=True, messages=[yes]) == []
         assert "exception added" not in " ".join(db.kv(coord.NOTES_KEY) or []), strip
 
+    # Cites put back for a clause that names no standing exception: the new source's cite still goes beside them.
+    p.charter_path.write_text(_EXC_CHARTER.replace(_PUSH_ITEM + "\n  (user msg #1)", _CITED_PUSH_ITEM))
+    text = _CITED_PUSH_ITEM.replace(" (user msgs #2, #3)", "").replace(
+        "requests.", "requests, except as the temporary exception (ask 999) allows.")
+    assert coord.apply(p, [dict(comp, text=text)], turn=4, user_turn=True, messages=[yes]) == []
+    item = next(ln for ln in p.charter_path.read_text().splitlines() if ln.startswith("- Push only"))
+    assert "(user msgs #2, #3)" in item and item.endswith(f"allows. (user msg #{yes})"), item
+
 
 def test_companion_cites_restores_only_a_pure_added_clause():
     from ttp import coordinator as coord
@@ -4021,6 +4029,12 @@ def test_companion_cites_restores_only_a_pure_added_clause():
                  _CITED_PUSH_ITEM.replace(" (user msgs #2, #3)", "").replace("requests.", "requests on Fridays.")):
         assert coord._companion_cites(_CITED_PUSH_ITEM, text) == text, text
     assert coord._companion_cites(_PUSH_ITEM, _PUSH_ITEM[:-1] + clause + ".") == _PUSH_ITEM[:-1] + clause + "."
+    # An edit that kept every cite comes back as sent, even with its clause right after one.
+    cited = "Never open pull requests (user msg #4)."
+    assert coord._companion_cites(cited, cited[:-1] + clause + ".") == cited[:-1] + clause + "."
+    # Quoted words with parentheses inside a cite come back whole, the clause after the cite it followed.
+    nested = "Never open pull requests (user msg #4, in the user's words: 'no PRs (ever)')."
+    assert coord._companion_cites(nested, "Never open pull requests" + clause + ".") == nested[:-1] + clause + "."
 
 
 def test_the_guard_still_refuses_a_removal_or_real_loosening_without_the_users_word(env):
