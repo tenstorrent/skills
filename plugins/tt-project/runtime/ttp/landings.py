@@ -437,7 +437,7 @@ def event_counts(db, since: float) -> dict[str, int]:
 FIX_TITLE = "landing time: "
 
 
-def fix_tasks(db, cause: str) -> list[dict]:
+def fix_task_rows(db, cause: str) -> list[dict]:
     """The tasks naming the stage `cause` in their title or spec (the review adds one only when
     none does). A scheduled task never names a stage: the daily review quotes the line in its
     spec, and a quote is not a fix."""
@@ -483,7 +483,7 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             # The 7 d figure is history: the flag reads only rows landed after the stage's most
             # recent landed fix (every row when none landed), so an unfixed delay asks for a fix
             # on its record, and a fix stops the ask only while no landing after it shows the delay.
-            ts = fix_tasks(db, cause)
+            ts = fix_task_rows(db, cause)
             if fix_covered(ts):
                 line += "; a task for it is open"
             elif gap_seconds([r for r in week if r["landed"] > fix_landed_at(ts)]).get(cause, 0.0):
