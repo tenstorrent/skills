@@ -255,6 +255,11 @@ def test_user_undo_lifts_once_the_order_end_probe_exits_0(env):
     undo = "fanctl reset --floor default"
     c = ml.add_change("box-a", "fan floor raised", undo, p.name, expires=now + 60, now=now, extra={"user_msg": msg},
                       project=p, order_end={"words": "until the burn-in run finishes", "probe": f"test -e {flag}"})
+    stopped = ml.Probes(p, log=lambda m: None)   # a daemon stopping leaves no order-end probe running unwatched
+    stopped._order_ends(now)
+    assert stopped._oprocs
+    stopped.stop()
+    assert not stopped._oprocs
     probes = ml.Probes(p, log=lambda m: None)
 
     def probe_round(t):
@@ -289,6 +294,11 @@ def test_order_ends_words_not_in_the_users_message_or_an_unreadable_one_are_refu
     with pytest.raises(ValueError, match="not in the user's own words"):
         ml.edit_change(c["id"], p.name, project=p, order_end={**end, "words": "until the weekend is over"})
     assert "order_end" not in next(x for x in ml.changes() if x["id"] == c["id"])
+    with pytest.raises(ValueError, match="no machine change"):
+        ml.edit_change(c["id"] + 99, p.name, project=p, order_end=end)
+    # an end that passed long before it is recorded (an older entry) is taken as passed now, never refused
+    ml.edit_change(c["id"], p.name, project=p, now=now, order_end={**end, "at": "2000-01-01T00:00Z"})
+    assert next(x for x in ml.changes() if x["id"] == c["id"])["order_end"]["at"] == now
 
 
 def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):

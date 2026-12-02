@@ -344,7 +344,7 @@ def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | N
     except ValueError as e:
         if "already past" not in str(e):
             raise
-        when = parse_since(at, now, where=where)
+        when = now   # an end that passed already: the daemon stamps it on its next tick
     return {"words": words, "at": when}
 
 
@@ -794,7 +794,9 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
     if auto_undo is not None:
         new["auto_undo"] = bool(auto_undo)
     if order_end:
-        cur = next((c for c in _read(LEDGER, {}).get("changes", []) if isinstance(c, dict) and c.get("id") == cid), {})
+        cur = next((c for c in _read(LEDGER, {}).get("changes", []) if isinstance(c, dict) and c.get("id") == cid), None)
+        if cur is None:
+            raise ValueError(f"no machine change #{cid}")
         new["order_end"] = check_order_end(project, cur.get("user_msg"), now=now, where=where, **order_end)
     if not new:
         raise ValueError("say what to change: --what, --undo, --expires, --until-probe, --until-task, --auto-undo "
@@ -2440,6 +2442,7 @@ class Probes:
 
     def stop(self) -> None:
         ends.stop_probes(self._procs, self._errs)
+        ends.stop_probes(self._oprocs, self._errs)
         for cid, (proc, _, out, claim) in list(self._undos.items()):   # nothing runs unobserved: paged as interrupted
             del self._undos[cid]
             _kill_group(proc)
