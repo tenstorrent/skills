@@ -72,7 +72,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import gitmemo, project
+from . import project
 from .project import durable_append
 from .util import read_dict
 
@@ -1330,9 +1330,8 @@ def version_commit(p: project.Project, repo: Path, ref: str, version: str) -> st
         return ""
     pat = "[\"']" + version.replace(".", "\\.") + "[\"']"   # the same in basic and extended regex
     try:
-        log = gitmemo.run(["git", "-C", str(repo), "log", "--reverse", "--format=%H", "-G", pat, ref, "--",
-                           files[0]], timeout=GIT_LOG_TIMEOUT_S, text=True, capture_output=True,
-                          stdin=subprocess.DEVNULL)   # a read: capped by the tick's git budget
+        log = subprocess.run(["git", "-C", str(repo), "log", "--reverse", "--format=%H", "-G", pat, ref, "--",
+                              files[0]], text=True, capture_output=True, timeout=GIT_LOG_TIMEOUT_S, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     for sha in log.stdout.split()[:20] if log.returncode == 0 else []:
@@ -1341,12 +1340,10 @@ def version_commit(p: project.Project, repo: Path, ref: str, version: str) -> st
     return ""
 
 
-def check_fixed_in(p: project.Project | None, fp: str, fixed_in: str, tid: int | None = None,
-                   fetch: bool = True) -> tuple[bool, str]:
+def check_fixed_in(p: project.Project | None, fp: str, fixed_in: str, tid: int | None = None) -> tuple[bool, str]:
     """Whether recording note `fp` as fixed in `fixed_in` is true: (ok, one line). With a known fixing
     task (`tid`, else fixing_task) its landed commits must be in the first commit on the push branch
-    whose manifests carry that version, read locally and then after one fetch (never when
-    `fetch` is False: a tick reads local refs only). A commit on a retired tip
+    whose manifests carry that version, read locally and then after one fetch. A commit on a retired tip
     (landed.on_push: landed before a history rewrite) is in version V when V's first commit on the retired
     tip carries it, or, when V is not on the retired tip, when V is later than the retired tip's own
     version (cut after the rewrite, which carried it on). With no fixing task, no project, push branch or version_bump, it is not checked: ok, saying so.
@@ -1372,7 +1369,7 @@ def check_fixed_in(p: project.Project | None, fp: str, fixed_in: str, tid: int |
         return False, (f"#{tid} fixes note {_check_fp(fp)} but is not landed ({src}): it cannot be fixed in {v}. "
                        f"Resolve once it lands, with the version that carries it")
     vsha = ""
-    for fetching in ((False,) if not fetch else (False, True)):
+    for fetching in (False, True):
         tip, _ = landed._tip(p.root, ref, fetching)
         vsha = version_commit(p, p.root, ref, v) if tip else ""
         if vsha and any(landed._commit(p.root, s) and landed.on_branch(p.root, s, vsha) for s in shas):
