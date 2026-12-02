@@ -15657,6 +15657,9 @@ def test_a_plain_task_done_waits_for_company_even_with_an_idle_slot(env):
 def _plain_hold_setup(env, monkeypatch, hold=None, idle=6 * 3600):
     """A quiet project with idle slots, its last turn now and every coordinator turn's events recorded."""
     p, d, clock, _ = _batch_setup(env, monkeypatch, busy=0)
+    # The template's llm schedules run at a set time of day: without this, a test that asserts no
+    # wake is due fails whenever it runs within the hour before that time of day.
+    _no_schedule_due(p.db, clock[0])
     p.set_config("coordinator.idle_wake_s", idle)
     p.set_config("coordinator.starve_wake_s", 6 * 3600)
     if hold is not None:
