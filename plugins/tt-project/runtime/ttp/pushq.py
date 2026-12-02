@@ -3498,6 +3498,27 @@ def _first_fixed_in(p: Project, fp: str, tid: int, versions: list[str]) -> str:
     return ""
 
 
+def _own_notes_pass(p: Project, own: dict, versions: list[str], plc, at: tuple, done: list, failed: list) -> None:
+    """One scan over the tasks with their own recorded landing: each open note of the landing task
+    and what it re-lands is recorded at the first version that carries its landed commits."""
+    from . import landed
+    for tid, rows in own.items():
+        t = p.db.task(tid)
+        if not t or t.get("kind") != "code" or (plc and max(float(r["ts"] or 0) for r in rows) > at[1]):
+            continue   # not its own code landing, or its newest landing's post-landing checks have not run
+        if not landed.task_shas(p, tid)[0] or landed.check(p, p.root, tid=tid, fetch=False)[0] != 0:
+            continue   # not on the push branch, or reverted: the post-landing checks dropped it
+        for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
+            try:
+                if upstream.state(fp) != "open":
+                    continue   # already recorded (never overwritten) or closed as not a bug
+                if version := _first_fixed_in(p, fp, tid, versions):
+                    upstream.resolve(fp, version, _resolution_text(note_task), p.name)
+                    done.append(fp)
+            except (OSError, ValueError) as e:
+                failed.append(f"{fp} ({e})")
+
+
 def tend_own_resolves(p: Project) -> list[str]:
     """Record the upstream notes a code task that landed its own change (`ttp push`, no push-queue
     batch) names, in the first version whose bump commit carries its landed commit: the recording
@@ -3514,40 +3535,30 @@ def tend_own_resolves(p: Project) -> list[str]:
     at = (tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0))
     if _OWN_NOTES_AT.get(p.base) == at:   # nothing landed and no check settled: nothing new to read
         return []
-    _OWN_NOTES_AT[p.base] = at
+    prev, _OWN_NOTES_AT[p.base] = _OWN_NOTES_AT.get(p.base), at
     plc = push.check_list((p.config().get("delivery") or {}).get("post_land_checks"))
     versions = [r["version"] for r in p.db.q(
         "SELECT version FROM push_batches WHERE outcome='pushed' AND version IS NOT NULL "
         "ORDER BY ended, started")]
-    if not tip or not versions:
-        return []
-    own: dict[int, list[dict]] = {}
-    for r in postland.own_landings(p, 0):
-        own.setdefault(int(r["task"]), []).append(r)
-    done, failed = [], []
-    for tid, rows in own.items():
-        t = p.db.task(tid)
-        if not t or t.get("kind") != "code" or (plc and min(float(r["ts"] or 0) for r in rows) > at[1]):
-            continue   # not its own code landing, or its post-landing checks have not run yet
-        if not landed.task_shas(p, tid)[0] or landed.check(p, p.root, tid=tid, fetch=False)[0] != 0:
-            continue   # not on the push branch, or reverted: the post-landing checks dropped it
-        for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
-            try:
-                if upstream.state(fp) != "open":
-                    continue   # already recorded (never overwritten) or closed as not a bug
-                if version := _first_fixed_in(p, fp, tid, versions):
-                    upstream.resolve(fp, version, _resolution_text(note_task), p.name)
-                    done.append(fp)
-            except (OSError, ValueError) as e:
-                failed.append(f"{fp} ({e})")
-    if done:
-        _event(p.db, None, "upstream_resolved", f"a task's own landing resolved upstream note"
-                                                f"{'s' if len(done) != 1 else ''} {', '.join(done)}",
-               queued=False, severity="low")
-    if failed:
-        _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
-                                                      f"failed: {'; '.join(failed)[:2000]}", queued=True)
-    return done
+    if tip and versions:
+        own: dict[int, list[dict]] = {}
+        for r in postland.own_landings(p, 0):
+            own.setdefault(int(r["task"]), []).append(r)
+        done, failed = [], []
+        try:
+            _own_notes_pass(p, own, versions, plc, at, done, failed)
+        except BaseException:
+            _OWN_NOTES_AT[p.base] = prev   # a pass cut short (a spent git budget) scans again next tick
+            raise
+        if done:
+            _event(p.db, None, "upstream_resolved", f"a task's own landing resolved upstream note"
+                                                    f"{'s' if len(done) != 1 else ''} {', '.join(done)}",
+                   queued=False, severity="low")
+        if failed:
+            _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
+                                                          f"failed: {'; '.join(failed)[:2000]}", queued=True)
+        return done
+    return []
 
 
 def _after(p: Project, b: dict, m: dict, status: str, alert: Callable, now: float) -> None:
