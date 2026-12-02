@@ -59,9 +59,9 @@ def test_actionforms_clock_times_and_local_dates_apply_and_pass_the_dry_run(env)
     assert coord.apply(p, sent) == []
     at = p.db.task(p.db.one("SELECT id FROM tasks WHERE title='later run'")["id"])["not_before"]
     assert now < at <= now + 86400 and datetime.fromtimestamp(at, zone).strftime("%H:%M") == clock
-    day = datetime.fromtimestamp(now + 3 * 86400, ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    day = datetime.fromtimestamp(now + 3 * 86400, zone).strftime("%Y-%m-%d")
     assert obligations._when(f"{day} 13:00", "o755 due", p) == \
-        datetime.fromisoformat(f"{day}T13:00").replace(tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()
+        datetime.fromisoformat(f"{day}T13:00").replace(tzinfo=zone).timestamp()
 
 
 def test_actionforms_malformed_fields_get_a_plain_reason_in_apply_and_the_dry_run(env):

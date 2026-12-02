@@ -551,35 +551,35 @@ def test_every_alert_prefix_of_an_area_is_a_key_the_runtime_raises():
             assert any(pat.search(t) for t in src.values()), f"{area}: nothing in the runtime raises {pre!r}"
 
 
-_RUNTIME_TREES: list = []
+_ALERT_CALLS: list = []
 
 
-def _runtime_trees() -> list:
-    """The parsed runtime sources, read once: every prefix scans the same files."""
+def _alert_calls() -> list:
+    """(key start, severity) of every alert(...) call in the runtime, read once: every prefix scans the same
+    files, and only these pairs are kept, not the parsed sources. A call without a severity is high, the
+    default of Daemon.alert."""
     import ast
     from pathlib import Path
     from ttp import rollout_health as rh
-    if not _RUNTIME_TREES:
-        _RUNTIME_TREES.extend(ast.parse(f.read_text()) for f in sorted(Path(rh.__file__).parent.glob("*.py")))
-    return _RUNTIME_TREES
-
-
-def _raised_severities(pre: str) -> set[str]:
-    """The severities the runtime's alert(...) calls give a key starting with `pre` (a call without one is high,
-    the default of Daemon.alert); none found: the key is raised some other way, as high."""
-    import ast
-    found: set[str] = set()
-    for tree in _runtime_trees():
-        for n in ast.walk(tree):
+    if _ALERT_CALLS:
+        return _ALERT_CALLS
+    for f in sorted(Path(rh.__file__).parent.glob("*.py")):
+        for n in ast.walk(ast.parse(f.read_text())):
             if not (isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) == "alert" and n.args):
                 continue
             key = n.args[0]
             head = (key.values[0] if isinstance(key, ast.JoinedStr) and key.values else key)
-            if not (isinstance(head, ast.Constant) and isinstance(head.value, str) and head.value.startswith(pre)):
+            if not (isinstance(head, ast.Constant) and isinstance(head.value, str)):
                 continue
             sev = {k.arg: k.value for k in n.keywords}.get("severity") or (n.args[2] if len(n.args) > 2 else None)
-            found.add(sev.value if isinstance(sev, ast.Constant) else "high")
-    return found
+            _ALERT_CALLS.append((head.value, sev.value if isinstance(sev, ast.Constant) else "high"))
+    return _ALERT_CALLS
+
+
+def _raised_severities(pre: str) -> set[str]:
+    """The severities the runtime's alert(...) calls give a key starting with `pre`; none found: the key is
+    raised some other way, as high."""
+    return {sev for start, sev in _alert_calls() if start.startswith(pre)}
 
 
 def test_every_alert_prefix_of_an_area_is_stored_where_the_health_watch_reads_it(env):
