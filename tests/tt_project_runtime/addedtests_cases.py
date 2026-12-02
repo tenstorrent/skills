@@ -71,10 +71,11 @@ def test_ttp_checks_reruns_an_added_test_its_check_s_filter_leaves_out_and_never
     assert runs() == 5 and "reran 1 added test(s) 5 times each: all passed" in out, out
     out_file = tmp_path / "rerun.jsonl"
 
-    def none_ran(e, t):
+    def none_ran(c, e, t):
         out_file.write_text(json.dumps({"selected": ["tests/test_mod.py::test_new"]}) + "\n")
         return 5
-    res = addedtests.run([("tests/test_mod.py", "test_new")], "pytest", none_ran, out_file, {"PWD": str(tmp_path)})
+    res = addedtests.run([("tests/test_mod.py", "test_new")], [("pytest", str(tmp_path))], none_ran,
+                         out_file, {"PWD": str(tmp_path)})
     assert res["status"] == "skipped" and "ran none of them" in res["why"], res
 
 
@@ -219,25 +220,27 @@ def test_added_tests_rerun_past_its_time_cap_is_skipped_unless_a_round_already_f
     from ttp import addedtests
     out, tests = tmp_path / "rows.jsonl", [("tests/test_a.py", "test_a")]
     def runner(rows):
-        def go(env, timeout):
-            assert timeout == addedtests.MAX_SECONDS and env["PYTHONPATH"].startswith(str(addedtests.PLUGIN_DIR))
+        def go(cmd, env, timeout):
+            assert abs(timeout - addedtests.MAX_SECONDS) < 5, "the checks share one time cap"
+            assert env["PYTHONPATH"].startswith(str(addedtests.PLUGIN_DIR))
             assert json.loads(env[addedtests.ENV])["tests"] == [["tests/test_a.py", "test_a"]]
+            assert env["PWD"] == str(tmp_path) and cmd == "pytest"
             pathlib.Path(env[addedtests.OUT]).write_text("".join(json.dumps(r) + "\n" for r in rows))
             raise subprocess.TimeoutExpired("pytest", timeout)
         return go
     sel = {"selected": ["tests/test_a.py::test_a"]}
     ok = {"test": "tests/test_a.py::test_a", "round": 1, "id": "x", "failed": False}
-    res = addedtests.run(tests, "pytest", runner([sel, ok]), out, {})
+    res = addedtests.run(tests, [("pytest", str(tmp_path))], runner([sel, ok]), out, {})
     assert res["status"] == "skipped" and "cap of 240 s" in res["why"]
     assert addedtests.lines(res)[0].startswith("rerun of 1 added test(s) SKIPPED, not counted as passed")
     bad = {**ok, "round": 2, "failed": True}
-    res = addedtests.run(tests, "pytest", runner([sel, ok, bad]), out, {})
+    res = addedtests.run(tests, [("pytest", str(tmp_path))], runner([sel, ok, bad]), out, {})
     assert res["status"] == "flaky" and addedtests.summary(res).endswith("test_a passed 1/2")
     # A rerun that exits non-zero with no failing test fails; one that collects none is skipped.
-    res = addedtests.run(tests, "pytest", lambda env, t: 3, out, {})
+    res = addedtests.run(tests, [("pytest", str(tmp_path))], lambda c, env, t: 3, out, {})
     assert res["status"] == "failed" and "exited 3" in res["why"]
-    res = addedtests.run(tests, "pytest", lambda env, t: 5, out, {})
-    assert res["status"] == "skipped" and "collects none of them" in res["why"]
+    res = addedtests.run(tests, [("pytest", str(tmp_path))], lambda c, env, t: 5, out, {})
+    assert res["status"] == "skipped" and "collect none of them" in res["why"]
 
 
 def test_added_tests_finds_new_functions_methods_and_cases_against_the_merge_base(tmp_path):
@@ -303,3 +306,67 @@ def test_rerun_plugin_spreads_rounds_over_a_second_and_leaves_a_pytest_started_e
     out.unlink()
     r = subprocess.run([*argv, "-k", "kept"], cwd=other, env=env, capture_output=True, text=True)
     assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout and not out.exists()
+
+
+def _added_repo_two_files(env, tmp_path, monkeypatch):
+    """A repo like _added_repo's, whose head also adds tests/other.py with one new test."""
+    from ttp import addedtests, cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    count = tmp_path / "count"
+    head = ("import pathlib\nC = pathlib.Path(%r)\n\ndef _bump():\n    n = len(C.read_text()) if C.exists() else 0\n"
+            "    C.write_text('x' * (n + 1))\n    return n\n\ndef test_old():\n    pass\n" % str(count))
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_mod.py").write_text(head)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (repo / "tests" / "other.py").write_text("def test_new():\n"
+                                             "    with open(%r, 'a') as f:\n"
+                                             "        f.write('x')\n" % (str(count) + ".other",))
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "head"], check=True)
+    monkeypatch.setattr(cli, "_checks_base", lambda *a: base)
+    monkeypatch.setattr(addedtests, "SPREAD", False)
+    other = tmp_path / "count.other"
+
+    def runs():
+        return len(count.read_text()) if count.exists() else len(other.read_text()) if other.exists() else 0
+    return run, runs
+
+
+def test_ttp_checks_reruns_an_added_test_only_the_second_check_collects(env, tmp_path, monkeypatch, capsys):
+    # Two pytest checks over different files: the added test in the second file's scope is rerun
+    # by the second check, which a rerun through only the first check would never reach.
+    from ttp import cli
+    run, runs = _added_repo_two_files(env, tmp_path, monkeypatch)
+    cli.main(["checks", "--", f"{_ADDED_CHECK}",
+              "python3 -m pytest -q -p no:cacheprovider tests/other.py"])
+    out = capsys.readouterr().out
+    assert runs() == 6, "the main run and 5 reruns of the added test in tests/other.py"
+    assert "reran 1 added test(s) 5 times each: all passed" in out, out
+    rec = json.loads((run / "checks.json").read_text())["added_tests"]
+    assert rec["status"] == "passed" and rec["selected"] == ["tests/other.py::test_new"]
+
+
+def test_a_check_that_collects_none_leaves_the_test_to_the_next_check(tmp_path):
+    # The first check collects none of the added tests: the next one takes them, and one record
+    # tallies both checks together.
+    from ttp import addedtests
+    tests = [("tests/other.py", "test_new")]
+    seen = []
+    rows = [[{"selected": []}],
+            [{"selected": ["tests/other.py::test_new"]},
+             {"test": "tests/other.py::test_new", "round": 1, "id": "x", "failed": False}]]
+
+    def runner(cmd, e, t):
+        seen.append((cmd, e.get("PWD"), json.loads(e[addedtests.ENV])["tests"]))
+        with open(tmp_path / "rerun.jsonl", "a") as f:   # the plugin appends, one phase per line
+            f.write("".join(json.dumps(r) + "\n" for r in rows[len(seen) - 1]))
+        return 0
+    res = addedtests.run(tests, [("pytest -q tests/test_mod.py", "clean-a"),
+                                 ("pytest -q tests/other.py", "clean-b")], runner,
+                         tmp_path / "rerun.jsonl", {"PWD": "elsewhere"})
+    assert res["status"] == "passed" and res["selected"] == ["tests/other.py::test_new"]
+    assert [c for c, _, _ in seen] == ["pytest -q tests/test_mod.py", "pytest -q tests/other.py"]
+    assert seen[0][1] == "clean-a" and seen[1][1] == "clean-b"   # each check runs in its own tree
+    assert seen[0][2] == [["tests/other.py", "test_new"]] and seen[1][2] == seen[0][2]

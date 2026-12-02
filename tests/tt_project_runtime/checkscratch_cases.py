@@ -367,8 +367,8 @@ def test_a_clean_tree_removed_under_a_detached_check_reports_killed_not_test_fai
         monkeypatch.setattr(addedtests, "added", lambda *a: [("tests/test_x.py", "test_y")])
         monkeypatch.setattr(addedtests, "eligible", lambda c: True)
         cmd = f"sh -c 'test -n \"$TTP_ADDED_TESTS_RUN\" || exit 0; {gone}'"
-        monkeypatch.setattr(addedtests, "run", lambda tests, c, run_check, path, e: (
-            run_check({**e, "TTP_ADDED_TESTS_RUN": "1"}, None),
+        monkeypatch.setattr(addedtests, "run", lambda tests, checks, run_check, path, e: (
+            run_check(checks[0][0], {**e, "TTP_ADDED_TESTS_RUN": "1"}, None),
             {"status": "failed", "rc": 1, "flaky": [], "tests": tests, "rounds": 1, "why": "exit 1"})[1])
         with pytest.raises(SystemExit) as e:   # in the foreground: 75, neither passed nor failed
             cli.main(["checks", "--fresh", "--", cmd])

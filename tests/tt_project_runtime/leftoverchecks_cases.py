@@ -233,6 +233,17 @@ def test_a_slot_holder_with_its_own_lifetime_locks_is_reaped_but_one_holding_a_t
         _lc_end(a, b)
 
 
+def test_ttp_checks_refuses_dry_run_without_reap(env, capsys):
+    # cells: dry-run-reap
+    # --dry-run belongs to --reap: without it the real checks would run, so the option is refused.
+    from ttp import cli
+    with pytest.raises(SystemExit) as e:
+        cli.main(["checks", "--dry-run"])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1 and "--dry-run only goes with --reap" in err
+
+
 def test_ttp_checks_reap_logs_each_stop_to_the_project_log_but_a_dry_run_does_not(env, monkeypatch, capsys):
     from ttp import cli, leftoverchecks, orphanchecks
     p = make(env)

@@ -7,8 +7,9 @@ fails when it is added rather than later on the push branch (it passes one run i
 under a directory whose name starts with "test", such as a case file another module loads) at the
 checked commit with its merge base with the push target: a new test function, or one whose
 parametrize decorators changed (new cases), is added. After the main run passed, `run` reruns only
-those, ROUNDS times each, in one more invocation of the first check that is one plain local pytest
-run (the ttp_pytest_rerun plugin selects them, so its options and environment apply). A test that
+those, ROUNDS times each, through the checks that are one plain local pytest run, in execution
+order: each check takes the added tests the earlier ones did not collect (the ttp_pytest_rerun
+plugin selects them, so its options and environment apply). A test that
 fails any round fails the check, named with its pass count (3/5). More than MAX_TESTS added tests, or
 a rerun past MAX_SECONDS, is reported as skipped, never as passed. With no added tests nothing
 runs."""
@@ -150,23 +151,38 @@ def tally(out: Path, tests: list[tuple[str, str]], rounds: int) -> dict:
             "failed_ids": failed_ids}
 
 
-def run(tests: list[tuple[str, str]], cmd: str, runner, out: Path, base_env: dict) -> dict:
-    """Rerun `tests` `rounds` times through check `cmd`, whose environment is `base_env`.
-    `runner(env, timeout)` runs `cmd` with environment `env` and returns its exit code
-    (subprocess.TimeoutExpired past `timeout`). The result's "status": "passed"; "flaky" (a test
-    failed a round) or "failed" (the rerun failed with no test failing), both failing the check; or
-    "skipped" with "why" (a cap, or the check collects none of them): a skip is never a pass."""
+def run(tests: list[tuple[str, str]], checks: list[tuple[str, str]], runner, out: Path,
+        base_env: dict) -> dict:
+    """Rerun `tests` `rounds` times each through the eligible checks `checks` — (command, its
+    working directory) pairs in execution order: each check reruns the added tests no earlier check
+    collected, until all are selected or none is left. `runner(command, env, timeout)` runs one
+    with environment `env` and returns its exit code (subprocess.TimeoutExpired past `timeout`).
+    The result's "status": "passed"; "flaky" (a test failed a round) or "failed" (a check failed
+    with no test failing), both failing the check; or "skipped" with "why" (a cap, or no check
+    collects the tests): a skip is never a pass."""
     rounds, max_tests, max_seconds = ROUNDS, MAX_TESTS, MAX_SECONDS
     names = [f"{p}::{n}" for p, n in tests]
-    res = {"tests": names, "rounds": rounds, "check": cmd}
+    res = {"tests": names, "rounds": rounds, "check": checks[0][0] if checks else ""}
     if len(tests) > max_tests:
         return {**res, "status": "skipped", "why": f"{len(tests)} added tests, over the cap of {max_tests}"}
     out.unlink(missing_ok=True)
-    began, rc, timed_out = time.monotonic(), None, False
-    try:
-        rc = runner(env(tests, out, base_env, rounds), max_seconds)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    began, rc, timed_out, bad = time.monotonic(), None, False, False
+    remaining = list(tests)
+    for cmd, cwd in checks:
+        if not remaining:
+            break
+        res["check"] = cmd   # the check a flaky test, a timeout or a failed run is named against
+        try:
+            rc = runner(cmd, env(remaining, out, {**base_env, "PWD": cwd}, rounds),
+                        max_seconds - (time.monotonic() - began))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            break
+        t = tally(out, tests, rounds)
+        remaining = [x for x in remaining if f"{x[0]}::{x[1]}" not in t["selected"]]
+        if rc not in (0, 5):
+            bad = True
+            break
     t = tally(out, tests, rounds)
     res |= {**t, "seconds": round(time.monotonic() - began, 1), "rc": rc}
     flaky = [n for n in t["selected"] if t["passes"][n] < t["ran"][n]]
@@ -174,13 +190,13 @@ def run(tests: list[tuple[str, str]], cmd: str, runner, out: Path, base_env: dic
         return {**res, "status": "flaky", "flaky": flaky}
     if timed_out:
         return {**res, "status": "skipped", "why": f"the rerun passed the cap of {max_seconds:g} s"}
-    if rc not in (0, 5):
+    if bad:
         return {**res, "status": "failed", "why": f"the rerun exited {rc} with no test failing"}
     missing = [n for n in names if n not in t["selected"]]
     if not t["selected"]:
-        return {**res, "status": "skipped", "why": f"{cmd!r} collects none of them"}
+        return {**res, "status": "skipped", "why": "the checks collect none of them"}
     if not any(t["ran"].values()):
-        return {**res, "status": "skipped", "why": f"{cmd!r} ran none of them (deselected or skipped)"}
+        return {**res, "status": "skipped", "why": "the checks ran none of them (deselected or skipped)"}
     short = [n for n in t["selected"] if t["ran"][n] < rounds]
     return {**res, "status": "passed", **({"not_collected": missing} if missing else {}),
             **({"short": short} if short else {})}
@@ -198,7 +214,7 @@ def lines(res: dict) -> list[str]:
         return [f"rerun of {n} added test(s) failed: {res['why']}{took}"]
     out = [f"reran {len(res['selected'])} added test(s) {rounds} times each: all passed{took}"]
     if res.get("not_collected"):
-        out.append(f"not rerun, {res['check']!r} does not collect them: {', '.join(res['not_collected'])}")
+        out.append(f"not rerun, no check collects them: {', '.join(res['not_collected'])}")
     if res.get("short"):
         out.append(f"ran fewer than {rounds} rounds (the test skipped itself): {', '.join(res['short'])}")
     return out

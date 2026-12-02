@@ -4618,7 +4618,8 @@ def cmd_checks(a) -> None:
     commit and runs them itself before it pushes.
 
     Once they passed, the tests the head adds compared with the push target (addedtests) run again,
-    ROUNDS times each, through the first check that is one plain local pytest run: one that fails a
+    ROUNDS times each, through the checks that are one plain local pytest run, in execution order,
+    each for the added tests an earlier one does not collect: one that fails a
     round fails the checks, named with its pass count; past a cap the rerun is reported skipped,
     never passed. With no added tests nothing more runs. Each check's pass is recorded as a suite pass
     (_suite_pass) once it passed, and dropped again when a later check fails: a call preempted or cut off
@@ -4664,6 +4665,8 @@ def _cmd_checks(a) -> None:
     from . import addedtests, checkcap, checkdirs, checkprestage, cleantree, prguard, push, pushpass, slowtests
     from . import gatejudge
     from . import shorttmp
+    if getattr(a, "dry_run", False) and not getattr(a, "reap", False):
+        die("ttp checks: --dry-run only goes with --reap")
     spent0 = (time.monotonic(), os.times())   # wall_s, cpu_s in checks.json (ttp stats' CPU-hours per landing)
     a.target = getattr(a, "target", None) or ""   # --target: the branch the head is judged against
     if getattr(a, "gap", None):
@@ -4975,6 +4978,7 @@ def _cmd_checks(a) -> None:
     clean_note = ""   # why a check found no clean checkout, or what only this worktree has
     fast_skipped, fast_cmds, scope_lines = [], [], []
     executed, selected, rerun = [], [], None
+    rerun_bad = False   # the added-tests rerun itself failed (flaky or a failed invocation)
     run_envs, run_parts, reused = None, None, []   # each check's environment; those a suite pass spared (_suite_pass)
     timed_out, deadline, ran_since = None, None, 0.0   # the wall-time cap (checkwall) and its outcome
     wall_ext = None   # its extension room (checkwall.Extension)
@@ -5511,26 +5515,28 @@ def _cmd_checks(a) -> None:
                 _drop_suite_passes(p, tree, [executed[n] for n in saved], purpose)
                 saved.clear()
             # The tests the diff adds, once more several times each: a timing-flaky one fails here.
-            py_check = next((c for c in executed if not push.remote_host(c) and addedtests.eligible(c)), None)
-            if passed and py_check is not None and (new_tests := addedtests.added(top, base, head)):
+            py_checks = [c for c in executed if not push.remote_host(c) and addedtests.eligible(c)]
+            if passed and py_checks and (new_tests := addedtests.added(top, base, head)):
                 for n, c in enumerate(todo if run_envs and run_parts else []):
                     if c not in reused and n not in saved and str(c) not in {x["check"] for x in excused}:
                         _record_pass(p, tree, [c], purpose, run_dir, [run_envs[n]], [run_parts[n]], suite=True)
-                cwd = top if _in_place(py_check) else str(clean.path)
+                py_cwds = {str(c): top if _in_place(c) else str(clean.path) for c in py_checks}
                 tmp_fd = bool(getattr(a, "own_group", False)) and getattr(a, "tmp_fd", None) is not None
                 env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env,
-                       "PWD": cwd, **({checkreap.MARKER: reap_tok} if reap_tok else {})}
+                       **({checkreap.MARKER: reap_tok} if reap_tok else {})}
                 print(f"ttp checks: rerunning {len(new_tests)} added test(s) {addedtests.ROUNDS} times each "
-                      f"with: {py_check}", flush=True)
-                out.write(f"$ {py_check} (rerun of the added tests: {', '.join(map('::'.join, new_tests))})\n")
+                      f"with: {', '.join(map(str, py_checks))}", flush=True)
+                out.write(f"$ {', '.join(map(str, py_checks))} (rerun of the added tests: "
+                          f"{', '.join(map('::'.join, new_tests))})\n")
                 out.flush()
                 check_start = out.tell()
                 wall_hit = []   # the rerun ended at the run's wall-time cap, not its own
 
-                def rerun_check(e, t):
+                def rerun_check(cmd, e, t):
+                    cwd = py_cwds[cmd]
                     left = checkwall.deadline_left(deadline)
                     try:
-                        return _run_check(_low_priority(push.check_argv(py_check, cwd, e)), True, record=reap_rec,
+                        return _run_check(_low_priority(push.check_argv(cmd, cwd, e)), True, record=reap_rec,
                                           cwd=cwd, stdout=out, stderr=subprocess.STDOUT, env=e,
                                           timeout=left if left is not None and (t is None or left < t) else t,
                                           pass_fds=(a.tmp_fd,) if tmp_fd else ())
@@ -5538,20 +5544,23 @@ def _cmd_checks(a) -> None:
                         if left is not None and (t is None or left < t):
                             wall_hit.append(1)
                         raise
-                rerun = addedtests.run(new_tests, str(py_check), rerun_check, Path(run_dir) / addedtests.FILE, env)
+                rerun = addedtests.run(new_tests, [(str(c), py_cwds[str(c)]) for c in py_checks], rerun_check,
+                                       Path(run_dir) / addedtests.FILE, env)
+                rerun_bad = rerun["status"] in ("flaky", "failed")
                 for line in addedtests.lines(rerun):
                     print(f"ttp checks: {line}", flush=True)
                     out.write(f"ttp checks: {line}\n")
-                if rerun["status"] in ("flaky", "failed"):
-                    passed, failed, rc = False, py_check, rerun.get("rc") or 1
-                    if cwd != top and not clean.path.is_dir():
-                        tree_gone = _tree_gone(clean, py_check, head)
+                ran = next((c for c in py_checks if str(c) == rerun.get("check")), py_checks[0])
+                if rerun_bad:
+                    passed, failed, rc = False, ran, rerun.get("rc") or 1
+                    if not _in_place(ran) and not clean.path.is_dir():
+                        tree_gone = _tree_gone(clean, ran, head)
                         out.write(f"ttp checks: {tree_gone}\n")
                 elif wall_hit:
-                    passed, failed, rc = False, py_check, checkwall.RC
-                    timed_out = {"check": str(py_check), "cap_s": wall, "how": wall_how, "head": head,
+                    passed, failed, rc = False, ran, checkwall.RC
+                    timed_out = {"check": str(ran), "cap_s": wall, "how": wall_how, "head": head,
                                  "run": os.environ.get("TTP_RUN_ID") or "?"}
-                    out.write(f"ttp checks: {checkwall.said(str(py_check), wall, wall_how, head)}\n")
+                    out.write(f"ttp checks: {checkwall.said(str(ran), wall, wall_how, head)}\n")
         except checkcap.Preempted as e:
             preempted_by = str(e)
             # Its rerun's wait from this slot's grant is the asker's project's, not its own (record_wait).
@@ -5899,7 +5908,7 @@ def _cmd_checks(a) -> None:
             **({"timed_out": timed_out} if timed_out else {}),
             # Tests failed on their own too: a test failure of the change, its missing package only a note.
             **({"env_note" if also else "env_problem": env_problem} if env_problem else {}),
-            **({"flaky": rerun.get("flaky") or []} if rerun and failed is py_check else {})})
+            **({"flaky": rerun.get("flaky") or []} if rerun and rerun_bad else {})})
     write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": passed,
                                                      "commands": todo, "skipped": skipped, "ts": time.time(),
                                                      **({"verified": verified_cmds, "verified_through": mark["sha"]}
@@ -5950,7 +5959,7 @@ def _cmd_checks(a) -> None:
         if env_problem:
             die(f"ttp checks: {failed!r} failed at import on {head[:12]}: an environment problem, not the "
                 f"head's code: {env_problem} (full output: {log})", 1)
-        if rerun and failed is py_check:
+        if rerun and rerun_bad:
             die(f"ttp checks: {addedtests.summary(rerun)} on {head[:12]}, rerun with {failed!r} "
                 f"(full output: {log})", 1)
         die(f"ttp checks: {failed!r} failed on {head[:12]}" + (f"; {clean_note}" if clean_note else "")
