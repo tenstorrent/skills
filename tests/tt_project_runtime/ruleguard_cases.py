@@ -420,3 +420,28 @@ def test_ttp_guards_lists_each_rule_and_ttp_stats_counts_fires_per_rule_and_mode
     assert ruleguard.counts(p, now - 60, now + 60)["landing_push"] == {"glm-5.3": 1, "claude-opus-5-5": 1}
     cli.main(["stats", "demo", "--guards", "--json"])
     assert json.loads(capsys.readouterr().out)["landing_push"]["glm-5.3"] == 1
+
+
+def test_a_closed_user_ordered_change_can_take_its_order_end_and_is_stamped(env, monkeypatch, capsys):
+    """Closing a user-ordered entry keeps its undo refused, so a closed entry still takes an order end (alone:
+    any other edit of a closed entry is refused), and its owner's daemon stamps it once it passed."""
+    from ttp import cli, machine_ledger as ml, ruleguard
+    p, msg = _rg_ordered(env, "Hold the clocks low until the thermal survey ends.")
+    now = time.time()
+    undo = "sudo tt-clock restore --all"
+    c = ml.add_change("box-a", "clocks held low", undo, p.name, expires=now + 60, now=now, extra={"user_msg": msg})
+    ml.close_change(c["id"], "closed early", p.name)
+    with pytest.raises(ValueError, match="closed"):
+        ml.edit_change(c["id"], p.name, what="clocks held lower", project=p, now=now,
+                       order_end={"words": "until the thermal survey ends", "at": now + 600})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["machines", "change", "edit", str(c["id"]), "--order-ends", "until the thermal survey ends",
+              "--order-end-at", "10m"])
+    assert "edited" in capsys.readouterr().out
+    at = next(x for x in ml.changes(open_only=False) if x["id"] == c["id"])["order_end"]["at"]
+    probes = ml.Probes(p, log=lambda m: None)
+    probes._order_ends(at - 1)
+    assert ruleguard._undo(undo, [], {}, str(p.root), {}), "closed, its order end not passed yet"
+    probes._order_ends(at + 1)
+    assert ruleguard._undo(undo, [], {}, str(p.root), {}) is None

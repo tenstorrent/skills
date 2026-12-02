@@ -74,7 +74,7 @@ the same one, drops its result and passes so far: it is judged afresh after PROB
 
 User-ordered changes. An entry with `--user-msg` keeps its undo refused by ruleguard's user_undo until the end
 the user's own order named has passed. `--order-ends "<their words>"` with `--order-end-at <time>` or
-`--order-end-probe <read-only cmd, exit 0 = ended>` (on add, or `edit <id>` for an entry already recorded)
+`--order-end-probe <read-only cmd, exit 0 = ended>` (on add, or `edit <id>` for an entry already recorded, closed too)
 records it as `order_end` (check_order_end: the words must stand verbatim in that message's own words, else
 refused); its owner's daemon stamps `order_ended_at` once it passed (Probes._order_ends). Its --expires and
 until-probe stay review timers and never unlock the undo.
@@ -756,7 +756,7 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
     restarts its PROBE_END_S, so a continuation task re-extends the entry, and the same until-probe again keeps
     its end but is judged afresh). Keeps its id, alias, author and creation time; records who edited it, when
     and the values it replaced in `edits`. A new end starts afresh (`page_from`): its until-probe result and overdue
-    pages are dropped. Refuses a closed or unknown id, a power-cycle intent's undo or end, and an edit
+    pages are dropped. Refuses an unknown id, a closed one (but for an `order_end` alone), a power-cycle intent's undo or end, and an edit
     that changes nothing. `where`: the zone a zone-less --expires is read in (ends.parse_expires). `auto_undo`:
     turn the auto-undo on (True, checked by check_auto_undo against the entry's undo and probe as edited) or
     off (False); refused while one runs. A new undo, end or auto-undo setting starts its tries afresh. `project`
@@ -833,8 +833,9 @@ def _edit(f: dict, where=None, dry: bool = False, request: str | None = None) ->
             raise ValueError(f"no machine change #{cid}")
         if request and any(e.get("request") == request for e in c.get("edits") or [] if isinstance(e, dict)):
             return c   # applied already (a daemon killed before it removed the request)
-        if c.get("closed"):
-            raise ValueError(f"machine change #{cid} is closed; record a new one with `ttp machines change add`")
+        if c.get("closed") and set(new) != {"order_end"}:   # closing keeps a user-ordered undo refused
+            raise ValueError(f"machine change #{cid} is closed; record a new one with `ttp machines change add`"
+                             f" (only --order-ends may still go on it)")
         if c.get("kind") == POWER_CYCLE and set(new) - {"what"}:
             raise ValueError(f"machine change #{cid} is a planned power cycle: only --what can change; "
                              f"close it and record a new one for another time")
@@ -2225,15 +2226,16 @@ class Probes:
             _write(LEDGER, doc)
 
     def _order_ends(self, now: float) -> None:
-        """Stamp order_ended_at (with order_end_evidence) on this project's open user-ordered entries whose order
-        end passed: its time, or its probe exiting 0, run here as until-probes are and never in the guard hook."""
+        """Stamp order_ended_at (with order_end_evidence) on this project's user-ordered entries, closed ones too,
+        whose order end passed: its time, or its probe exiting 0, run here as until-probes are and never in the
+        guard hook."""
         done = {}
         for cid, (rc, probe, out) in ends.reap_probes(self._oprocs, self._errs, now, self.p).items():
             if rc == 0:
                 done[(cid, probe)] = f"its probe exited 0: {(out or 'no output')[-200:]}"
             elif rc not in ends.NOT_YET_RCS:
                 self.log(f"machine change #{cid}: its order-end probe exits {rc}: {(out or 'no output')[-200:]}")
-        for c in changes():
+        for c in changes(open_only=False):
             oe, cid = c.get("order_end") or {}, c.get("id")
             if c.get("by") != self.p.name or not oe or c.get("order_ended_at"):
                 continue
@@ -2252,7 +2254,7 @@ class Probes:
             for c in doc.get("changes", []):   # not an order end an edit replaced meanwhile
                 oe = c.get("order_end") or {}
                 why = done.get((c.get("id"), oe.get("probe") or oe.get("at")))
-                if why and not c.get("closed") and not c.get("order_ended_at"):
+                if why and not c.get("order_ended_at"):
                     c.update(order_ended_at=now, order_end_evidence=why)
                     self.log(f"machine change #{c['id']}: the user's order ended ({why}); its undo may run")
             _write(LEDGER, doc)

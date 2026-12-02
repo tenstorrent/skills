@@ -13297,7 +13297,7 @@ def _machine_change_edit(a, ml, p, by: str, queue) -> None:
             return
         owner = None
         if a.until_task or a.until_probe or _order_end_arg(a):
-            c = next((c for c in ml.changes() if c.get("id") == a.id), None)
+            c = next((c for c in ml.changes(open_only=False) if c.get("id") == a.id), None)
             owner = c.get("by") if c else by
         if a.until_task:
             _until_task_ok(p, owner, a.until_task)
