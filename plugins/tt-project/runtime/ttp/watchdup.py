@@ -67,7 +67,7 @@ def threshold(cfg: dict) -> int:
 def key_kind(key: str | None, subject: str = "") -> str:
     """The condition class of a watcher key (see the module doc); NO_KEY for none."""
     items = list(dict.fromkeys(_ITEM.findall((key or "").lower())))
-    k = screen.normalize(_ITEM.sub(" ", key or "")) if items else screen.normalize(key or "")
+    k = screen.normalize(_ITEM.sub(" ", key or ""))
     if not k:
         return ":".join(items) or NO_KEY
     subj = screen.normalize(subject or "")   # an issue's subject is stored normalized; the key must match it

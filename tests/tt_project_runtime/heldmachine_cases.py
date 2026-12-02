@@ -460,4 +460,4 @@ def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the
     spec = to_beta[0]
     assert len(spec) <= up.SPEC_CHARS and f"{_HM_BOX} has a known outage" in spec, spec
     assert "40 open machine changes" in spec and "5 schedules" in spec and "41 open tasks" in spec, spec
-    assert f"`ttp machines change list {_HM_BOX}`" in spec and "`ttp status`" in spec, spec
+    assert f"`ttp machines change list {_HM_BOX}`" in spec and "`ttp task <project> list`" in spec and "`ttp schedules <project>`" in spec, spec

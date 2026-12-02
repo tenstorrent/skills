@@ -315,8 +315,10 @@ def _note_body(why: str, alias: str, items: list[dict]) -> str:
     n: dict[str, int] = {}
     for i in items:
         n[i["kind"]] = n.get(i["kind"], 0) + 1
-    lists = "`ttp status` shows them all" + (f"; `ttp machines change list {alias}` lists the changes"
-                                             if n.get("change") and alias else "")
+    lists = "; ".join(c for kind, c in (("task", "`ttp task <project> list` lists the tasks"),
+                                        ("schedule", "`ttp schedules <project>` the schedules"),
+                                        ("change", f"`ttp machines change list {alias}` the changes"))
+                      if n.get(kind) and (kind != "change" or alias)) or "`ttp status` shows them"
     return head + ", ".join(f"{k} {FOLDED.get(kind, kind)}" for kind, k in sorted(n.items())) + f" ({lists})" + tail
 
 
