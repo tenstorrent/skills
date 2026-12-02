@@ -46,8 +46,11 @@ def test_an_unchanged_expiring_line_folds_and_shows_in_full_again_when_it_change
     # A second expiring entry changes the section: the first line is unchanged, so it is counted, the new one is whole.
     memexpiry._rewrite(p, names[1], now + 2 * 86400, False)
     text = course(seen)
-    assert f"- expiring: {names[1]} (last cited never)" in text and names[0] not in text, text
-    assert "1 advisory lines unchanged since " in text, text
+    assert f"- expiring: {names[1]} (last cited never)" in text and f"- expiring: {names[0]}" not in text, text
+    assert "1 advisory lines unchanged since " in text and f": expiring: {names[0]}" in text, text
+    whole = []   # the full digest a compacted session reads keeps every line
+    coord.digest_parts(p, {}, [], [], seen, whole=whole)
+    assert f"- expiring: {names[0]} (last cited never)" in dict(whole)["course_check"]
     # A reworded line is whole again.
     memexpiry.cite(p, [{"why": f"per {names[0]}"}], now)
     assert f"- expiring: {names[0]} (last cited {time.strftime('%Y-%m-%d', time.gmtime(now))})" in course(seen)
@@ -56,4 +59,5 @@ def test_an_unchanged_expiring_line_folds_and_shows_in_full_again_when_it_change
     out, store = coord.fold_advisory(p, lines, None, now)
     assert out == lines
     assert coord.fold_advisory(p, lines, store, now + 3600)[0][0].startswith("- 2 advisory lines unchanged since")
+    assert f"expiring: {names[1]}" in coord.fold_advisory(p, lines, store, now + 3600)[0][0]
     assert coord.fold_advisory(p, lines, store, now + 86401)[0] == lines

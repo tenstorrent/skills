@@ -766,6 +766,7 @@ COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", 
 LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: hash}}
 # Advisory Course check lines (an expiring entry, an unused-rule review, a rule that may retire) show in full
 # when new or reworded, then fold into one count line, in full again once a day (fold_advisory).
+ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
 ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
 ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,
@@ -1248,8 +1249,9 @@ def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[lis
     if not fold:
         return lines, store
     since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
-    note = (f"- {len(fold)} advisory lines unchanged since {since} (entries: `ttp memory {p.name} --search <entry>`; "
-            "shown in full again within a day)")
+    names = [ln[2:].split(" (")[0].split("; ")[0][:50] for ln in fold[:ADVISORY_NAMES]]
+    more = f", {len(fold) - ADVISORY_NAMES} more" if len(fold) > ADVISORY_NAMES else ""
+    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (shown in full again within a day)"
     out = [note if ln is fold[0] else ln for ln in lines if ln not in fold[1:]]
     return out, store
 
@@ -1639,22 +1641,22 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
         if long_due[0]:
             course_lines = (course_lines or [course.HEADER]) + long_due[0]
             course_id += "\n" + "\n".join(long_due[1])
-    uncited, advisory = fold_advisory(p, rulecite.digest_lines(db, now) + safe_eta(lambda: memexpiry.digest_lines(p, now), []),
-                                      (seen or {}).get(ADVISORY_SEEN_KEY), now)
-    if advisory:
-        shas[ADVISORY_SEEN_KEY] = advisory
-    if uncited:
+    if uncited := rulecite.digest_lines(db, now) + safe_eta(lambda: memexpiry.digest_lines(p, now), []):
         course_lines = (course_lines or [course.HEADER]) + uncited
         course_id += "\nrulecite:" + uncited[0].split(" (why:")[0]
-        course_id += "".join("\n" + ln for ln in uncited if ADVISORY_LINE.match(ln))   # a new or reshown one differs
     if unplain := plainreply.digest_lines(db, now):
         course_lines = (course_lines or [course.HEADER]) + unplain
         course_id += "\nplainreply:" + unplain[0].split(" | ")[0]
     if overcap := branchcap.digest_lines(db, p.config()):
         course_lines = (course_lines or [course.HEADER]) + overcap
         course_id += "\nbranchcap:" + branchcap.course_key(db, p.config())   # which caps, not the counts
-    section("course_check", course_lines, course_id,
-            f"## Course check: {len(course_lines) - 1} lines (as last turn; correct course or say why it is fine)")
+    shown_lines, advisory = fold_advisory(p, course_lines, (seen or {}).get(ADVISORY_SEEN_KEY), now)
+    if advisory:
+        shas[ADVISORY_SEEN_KEY] = advisory
+    course_id += f"\nfolded:{len(course_lines) - len(shown_lines)}" + "".join("\n" + ln for ln in shown_lines if ADVISORY_LINE.match(ln))
+    section("course_check", shown_lines, course_id,
+            f"## Course check: {len(shown_lines) - 1} lines (as last turn; correct course or say why it is fine)",
+            full=course_lines)
     prog_lines, prog_id = progress.digest_lines(db, now)
     section("progress", prog_lines, prog_id,
             f"## Progress: {len(prog_lines) - 1} stuck (as last turn; act on each or say why it is fine)")
