@@ -1536,14 +1536,17 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     held = sorted(set(fleethold.active())
                    | {v["machine"] for v in paused.values() if v.get("fleet")}
                    | {a for a, o in ml.outages(now).items() if not o.get("covers")})
-    items = {a: its for a in held if (its := heldwork.live_items(a, where=p))}
+    own = heldwork.own_held(p, held)
+    items = {a: its for a in held if a in own and (its := heldwork.live_items(a, where=p))}
     if paused or items:
         lines.append("## Paused resources (tasks using one are not dispatched; `ttp lock` refuses it)")
-        for hold in held:
+        for hold in sorted(own):
             if h := fleethold.active().get(hold):
                 lines.append("- " + fleethold.line(h, p))
             if its := items.get(hold):
-                lines.append("  " + heldwork.still_on_line(hold, its, fold_changes=True))
+                lines.append("  " + heldwork.still_on_line(hold, its, own=p.name))
+        if (n := len(held) - len(own)) > 0:
+            lines.append(f"- {n} other machine{'s are' if n > 1 else ' is'} held for other projects (`ttp machines list`)")
         known = machines.load()
         for name, v in sorted(paused.items()):
             if v.get("fleet"):
