@@ -1,0 +1,7 @@
+interface:
+  display_name: "ONNX to PyTorch"
+  short_description: "Convert an ONNX export to a verified plain-PyTorch reference"
+  default_prompt: "Use $onnx-to-pytorch to convert the contract's ONNX files to plain PyTorch: copy the bundled converter into the model's reference folder, run it, report the gaps, extend only what is needed, and verify every model against ONNX Runtime on several seeds including data-dependent edge cases."
+
+policy:
+  allow_implicit_invocation: true
