@@ -25,7 +25,7 @@ condition never clears: a new episode after the previous one closed (cleared, or
 is a distinct real occurrence, as references/watchers.md asks watchers to report, and so is one after an
 episode reported on several runs (a changing set, such as queued requests, whose episode names its newest
 member): neither is churn. An item a key names explicitly, '<owner>/<repo>#<number>', is identity and keeps
-its digits: 'org/repo#101:query-error' and 'org/repo#202:query-error' are distinct kinds, while a count or
+its digits: 'org/repo#1:query-error' and 'org/repo#2:query-error' are distinct kinds, while a count or
 request id after it is masked or dropped as above (a bare '#<number>', as in 'hold#7', is still an episode). The supersede itself is
 not a reopen. The warning lists the keys it counted (the first STORED_KEYS are kept), so a reader can tell
 duplicates from distinct conditions."""
