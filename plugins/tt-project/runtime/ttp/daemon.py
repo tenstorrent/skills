@@ -6747,6 +6747,7 @@ class Daemon:
             bounce = glmwork.bounce_reason(_read_result(run_dir / RESULT_FILE), self.cfg) \
                 or (str(((exit_info.get("bridge") or {}).get("loop") or {}).get("bounce") or "")[:300]
                     if glmwork.bounce_on(self.cfg) else "")   # the bridge's loop guard stopped it (chatbridge)
+            bounce = bounce or self._empty_done(r, run_dir)
         if not bounce and on_route and routed and routed.get(codearm.KEY) == "glm" and r["task"] \
                 and r["role"] != "coordinator" and refused != "instructions_missing" \
                 and routed.get(glmwork.KEY) != "glm":
@@ -14058,8 +14059,9 @@ class Daemon:
                     note[glmassist.KEY] = assist
                     prompt += glmassist.prompt_lines(assist)
                 if on_glm and task.get("kind") == "code":
-                    prompt += glmwork.size_check(bool(assist and assist.get("advisor")))
-                prompt += deviceplan.glm_lines() if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
+                    prompt += glmwork.size_check(bool(assist and assist.get("advisor"))) + glmwork.NO_COMMIT_LINE
+                    note[glmwork.START_HEAD] = self._branch_head({**dict(task), "branch": branch})
+                prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
                 if glmguard.run_env(run_prov, note):   # its TMPDIR is a scratch folder of its own (start_run)
                     prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
                     if task["kind"] in ("code", "harness"):
@@ -17887,6 +17889,25 @@ class Daemon:
                         "not counted as a reboot loss")
             return False
         return self._jobs_without_rc(tid, boot)
+
+    def _empty_done(self, r, run_dir: Path) -> str:
+        """A GLM run's done on a code task that added no commit (glmwork.empty_done): its bounce reason while
+        bounce_on; else its hand-off is rewritten to failed, naming it. '' when the done stands."""
+        try:
+            start = str(json.loads(r["note"] or "{}").get(glmwork.START_HEAD) or "")
+        except (ValueError, AttributeError):
+            return ""
+        task, got = self.p.db.task(r["task"]), _read_result(run_dir / RESULT_FILE)
+        why = glmwork.empty_done(got, (task or {"kind": ""})["kind"], start, self._branch_head(task) if task else "")
+        if not why or glmwork.bounce_on(self.cfg):
+            return why
+        try:
+            durable_write(run_dir / RESULT_FILE, json.dumps({**got, "status": "failed", "handoff_status": "done",
+                                                             "summary": f"{why}; {got.get('summary') or ''}"[:1500]},
+                                                            indent=1))
+        except OSError as e:
+            log(self.p, f"run {r['id']}: its no-commit failure was not recorded in {RESULT_FILE}: {e}")
+        return ""
 
     def _branch_head(self, task: dict) -> str:
         """The commit a task's own branch points at, or "": a new commit there is progress."""

@@ -163,6 +163,8 @@ def assist(s: dict | None, cfg: dict, task: dict | None) -> dict:
         from . import machines, project
         me = (machines.here() or (project.hostname(),))[0]
         head += f"this host is {me}: a step on it runs locally, with host local and no ssh\n"
+    if t.get("kind") == "code":
+        head += CODE_PLAN
     return {**s, "plan_first": True, "device": True, "task": f"{head}{t.get('title') or ''}\n{t.get('spec') or ''}"[:6000],
             "max_minutes": max(float(s.get("max_minutes") or 0), glmassist.DEFAULTS["max_minutes"])}
 
@@ -712,7 +714,18 @@ def prompt_lines(device: bool) -> str:
     return ("\n\nDevice work: " + PLAN_RULES)
 
 
-def glm_lines() -> str:
+# A code task's delivery (a commit in its own worktree, `ttp checks`, `ttp push`) is the run's own, after the plan's
+# steps: the guards already let exactly that through, so the plan carries the edits and never defers them.
+CODE_PLAN = ("this is a code task: each file edit its spec orders is an `edit <file>` step of the plan; the run's own "
+             "delivery after the plan's steps (a commit in its own worktree, `ttp checks`, `ttp push`) is no plan step, so "
+             "plan the edits themselves and never leave them to a later run\n")
+CODE_RUN = ("\n\nThis is a code task: make each edit its spec orders as the plan's `edit` steps, then deliver it yourself, "
+            "outside the plan, as your delivery rules say (a commit in your own worktree, `ttp checks`, `ttp push` where "
+            "they ask for it). A plan that leaves the edits to a later run, or a change you cannot commit in your own "
+            "worktree, hands the task back to Opus (`needs_opus`).")
+
+
+def glm_lines(code: bool = False) -> str:
     return (prompt_lines(True) + "\n\nThis is a device run on GLM under an Opus plan. First run `ttp advise --plan \"<the task in your "
             "words>\"`; it prints the plan. Reads run freely; every command that changes state must be one of its "
             "steps, as written (fill only its <placeholders>); a reset, power cycle, flash or firmware step needs "
@@ -722,7 +735,7 @@ def glm_lines() -> str:
             "reach its host (ssh's own exit 255) or timed out is no failure either: the run ends there and the task runs again "
             "later. A step outside the plan "
             "also hands it back; any other refusal says the allowed way: take it and carry on. Use the plan's paths and names exactly, even one that "
-            "looks like a typo." + guard_lines())
+            "looks like a typo." + guard_lines() + (CODE_RUN if code else ""))
 
 
 def guard_lines() -> str:

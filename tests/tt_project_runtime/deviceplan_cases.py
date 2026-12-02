@@ -1541,3 +1541,34 @@ def test_a_glm_runs_note_to_another_project_is_refused_with_a_hand_off_hint_and_
         assert not glmguard.shell_refusal('ttp note "box1 is free"', str(tmp_path), str(rd), {"TTP_RUN_DIR": str(rd)})
     why = glmguard.shell_refusal('ttp notify "box1 is free"', str(tmp_path), str(plain), {"TTP_RUN_DIR": str(plain)})
     assert why and glmguard.classify(why, str(plain))[1] != glmguard.REDIRECTED
+
+
+def test_a_code_task_on_the_device_route_plans_its_edits_and_delivers_them_itself(tmp_path, monkeypatch):
+    """Replay: a code task whose spec orders edits plus a commit and a push runs on the device route under an Opus
+    plan. The planner is told the edits are plan steps and the delivery the run's own; the run is told to deliver;
+    the guards pass exactly that delivery from the run's own worktree and still refuse a raw push."""
+    import inspect
+    import subprocess
+    from ttp import daemon, deviceplan, glmassist, glmguard
+    spec = "edit src/a.py to fix the parser, add a test, commit, `ttp checks`, then `ttp push`"
+    code = deviceplan.assist(None, _dp_cfg(), {"id": 7, "kind": "code", "title": "fix parser", "spec": spec})
+    assert code["plan_first"] and "is an `edit <file>` step of the plan" in code["task"]
+    assert "never leave them to a later run" in code["task"] and spec in code["task"]
+    work = deviceplan.assist(None, _dp_cfg(), {"id": 8, "kind": "work", "title": "probe", "spec": spec})
+    assert "`edit <file>` step" not in work["task"]
+    run_lines = deviceplan.glm_lines(True)
+    assert "then deliver it yourself, outside the plan" in run_lines and "`needs_opus`" in run_lines
+    assert "deliver it yourself" not in deviceplan.glm_lines()
+    assert 'deviceplan.glm_lines(task.get("kind") == "code")' in inspect.getsource(daemon)
+    assert 'str(lim.get("task") or "")' in inspect.getsource(glmassist.ask)   # the planner reads that task text
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    run, e = _dp_run(tmp_path)
+    for c in ("git add -A", "git commit -qm 'fix parser'", "ttp checks", "ttp checks --detach", "ttp push",
+              "ttp push --detach"):
+        assert deviceplan.refusal(c, str(ws), e, {}) is None, c
+        assert not glmguard.writes_outside(c, str(ws), str(run), e), c
+    assert deviceplan.refusal("git push origin HEAD", str(ws), e, {})
+    for flag in ("--land", "--move-tag"):
+        assert glmguard.cli_refusal("push", "", (flag,)), flag

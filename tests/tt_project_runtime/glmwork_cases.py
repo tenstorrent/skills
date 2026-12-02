@@ -658,3 +658,45 @@ def test_glm_guard_named_steps_agree_with_the_guards_own_refusals():
         assert glmguard.shell_refusal(cmd, "/tmp/wt", "/tmp/r", run_env), cmd
     for cmd in ("ttp status", "ttp task show 5"):
         assert glmguard.shell_refusal(cmd, "/tmp/wt", "/tmp/r", run_env) is None, cmd
+
+
+def test_a_glm_code_runs_done_with_no_commit_is_not_done_unless_it_says_no_change_was_needed():
+    from ttp import glmwork
+    done = {"status": "done", "summary": "baseline taken"}
+    assert glmwork.empty_done(done, "code", "abc123", "abc123").startswith("no commit:")
+    assert glmwork.empty_done({**done, glmwork.NO_CHANGE: "already fixed upstream"}, "code", "abc123", "abc123") == ""
+    assert glmwork.empty_done(done, "code", "abc123", "def456") == ""   # it committed
+    assert glmwork.empty_done(done, "work", "abc123", "abc123") == ""
+    assert glmwork.empty_done(done, "code", "", "") == ""   # head unknown at launch: never judged
+    assert glmwork.empty_done({"status": "blocked"}, "code", "abc123", "abc123") == ""
+    assert glmwork.NO_CHANGE in glmwork.NO_COMMIT_LINE
+
+
+def test_the_daemon_bounces_a_glm_code_runs_empty_done_or_fails_it_with_bounce_off(env, tmp_path, monkeypatch):
+    import inspect
+    import json
+    from types import SimpleNamespace
+    from ttp import daemon, glmwork
+    src = inspect.getsource(daemon.Daemon.finish_run)
+    assert "bounce = bounce or self._empty_done(r, run_dir)" in src
+    launch = inspect.getsource(daemon)
+    assert "note[glmwork.START_HEAD] = self._branch_head(" in launch and "glmwork.NO_COMMIT_LINE" in launch
+    p = make(env)
+    t = _gw_task(p, kind="code")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    res = run_dir / daemon.RESULT_FILE
+    r = {"id": 3, "task": t["id"], "note": json.dumps({glmwork.START_HEAD: "abc123"})}
+    me = SimpleNamespace(p=p, cfg=_gw_cfg(), _branch_head=lambda task: "abc123")
+    res.write_text(json.dumps({"status": "done", "summary": "gates and a baseline only"}))
+    assert daemon.Daemon._empty_done(me, r, run_dir).startswith("no commit:")   # bounced: back to Opus
+    res.write_text(json.dumps({"status": "done", "summary": "x", glmwork.NO_CHANGE: "premise false"}))
+    assert daemon.Daemon._empty_done(me, r, run_dir) == ""
+    me.cfg = _gw_cfg(bounce=False)
+    res.write_text(json.dumps({"status": "done", "summary": "gates and a baseline only"}))
+    assert daemon.Daemon._empty_done(me, r, run_dir) == ""
+    got = json.loads(res.read_text())
+    assert got["status"] == "failed" and got["summary"].startswith("no commit:") and "baseline" in got["summary"]
+    me._branch_head = lambda task: "def456"   # it committed: the done stands
+    res.write_text(json.dumps({"status": "done", "summary": "fixed"}))
+    assert daemon.Daemon._empty_done(me, r, run_dir) == "" and json.loads(res.read_text())["status"] == "done"
