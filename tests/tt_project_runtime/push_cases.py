@@ -24319,3 +24319,76 @@ def test_a_failing_test_rerun_selects_on_a_spill_host_in_a_check_that_sets_its_o
     run = {k: v for k, v in _rc_env(bin_, remote).items() if k in _bare_env(PATH="", FAKE_REMOTE_TMP="")}
     r = subprocess.run(push.check_argv(c, commit=head), cwd=repo, env=run, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout, r.stdout + r.stderr
+def _own_landing(s, tid, path, version, resolves, files=()):
+    """Land task `tid`'s work as its own `ttp push` (its pushed head recorded from its detached push
+    marker), then cut `version` on top of it: one bump commit and a pushed batch for it. `files` are
+    (name, text) pairs committed as the task's own change first; `resolves` (None: none) is its
+    hand-off's note list."""
+    for name, text in files:
+        (path / name).write_text(text)
+        _git_out(path, "add", name)
+        _git_out(path, "commit", "-qm", f"edit {name}")
+    head = _git_out(path, "rev-parse", "HEAD")
+    _git_out(path, "push", "-q", "origin", "HEAD:refs/heads/proj")
+    s.p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
+             (f"m{time.monotonic_ns()}", tid, head, "origin/proj", time.time()))
+    s.p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "the guard now allows the probe",
+                                               **({"resolves": resolves} if resolves is not None else {})}))
+    (path / "pyproject.toml").write_text(f'version = "{version}"\n')
+    _git_out(path, "add", "pyproject.toml")
+    _git_out(path, "commit", "-qm", f"tt-project: {version}")
+    _git_out(path, "push", "-q", "origin", "HEAD:refs/heads/proj")
+    s.p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, pushed_sha, version, tip, "
+             "finalized) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (f"b{time.monotonic_ns()}", "m", "origin/proj", time.time() - 2, time.time() - 1, "pushed",
+              _git_out(path, "rev-parse", "HEAD"), version, head, time.time()))
+
+
+def test_a_code_task_that_lands_itself_records_its_notes_at_the_first_version_carrying_it(env, monkeypatch):
+    """A code task whose hand-off lists `resolves` and that landed its own change with `ttp push`
+    (no push-queue batch) had its notes stay open: nothing recorded them. Each open note is recorded
+    at the first version whose bump commit carries the landed commit, once, and a resolution another
+    hand-off already has is never overwritten."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    notes = [{"title": "upstream: self1", "spec": "s"}, {"title": "upstream: self2", "spec": "s"}]
+    upstream.append("other", 2, notes)
+    fp, closed = (upstream.fingerprint(n["title"], "s") for n in notes)
+    upstream.resolve(closed, "0.1.0", "an earlier fix", "demo")
+    _own_landing(s, s.code, s.path, "0.2.0", [fp])
+    assert upstream.state(fp) == "open", "the note starts open"
+    assert pushq.tend_own_resolves(s.p) == [fp]
+    r = upstream.resolution(fp)
+    assert r and r["fixed_in"] == "0.2.0" and r["by"] == "demo" and f"#{s.code}" in r["note"], r
+    assert upstream.resolution(closed)["fixed_in"] == "0.1.0", "a resolution in place is never overwritten"
+    [ev] = s.p.db.q("SELECT status, text FROM events WHERE kind='upstream_resolved'")
+    assert ev["status"] == "handled" and fp in ev["text"]
+    n = len(upstream._records())
+    assert pushq.tend_own_resolves(s.p) == [] and len(upstream._records()) == n, "recorded twice"
+
+
+def test_a_self_landed_task_waits_for_its_post_landing_checks_and_a_reverted_one_records_nothing(env, monkeypatch):
+    """With post-landing checks on, a self-landed task's note waits until they ran for its landing
+    (the daemon's post-land mark); a landing those checks reverted is dropped, so its note never
+    records, and a fix task that re-lands it records the note at the re-landed version."""
+    from ttp import landed, postland, pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    s.p.set_config("delivery.post_land_checks", ["pytest -q tests/a.py"])
+    note = [{"title": "upstream: self3", "spec": "s"}]
+    upstream.append("other", 2, note)
+    fp = upstream.fingerprint(note[0]["title"], "s")
+    s.p.db.update_task(s.code, spec=f"fix [note {fp}]")
+    _own_landing(s, s.code, s.path, "0.2.0", None)
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.resolution(fp) is None, "recorded before its checks ran"
+    s.p.db.set_kv(postland.KEY, {"since": time.time() + 1})
+    landed.drop(s.p, s.code, [s.head], "forward revert after post-landing tests failed", event=False)
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.resolution(fp) is None, "a reverted landing records"
+    fix = s.p.db.add_task("Fix the change", "fix it", kind="code", origin="coordinator",
+                          labels=[f"relands:{s.code}"])
+    s.p.db.update_task(fix, status="done")
+    _own_landing(s, fix, s.path, "0.3.0", None, files=[("fix.txt", "fixed\n")])
+    assert pushq.tend_own_resolves(s.p) == [fp]
+    r = upstream.resolution(fp)
+    assert r and r["fixed_in"] == "0.3.0" and f"#{s.code}" in r["note"], "the reverted task's note, at the re-land"

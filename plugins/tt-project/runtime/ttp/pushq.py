@@ -3393,18 +3393,33 @@ def resolves_of(p: Project, review_id: int) -> list[tuple[str, dict]]:
     `[note <fp>]`. A note several hand-offs list goes to the earliest done code task that lists it:
     the one the note was given to, not a later task that only continued or unblocked it."""
     review = p.db.task(review_id)
-    tasks = [review] if review else []
-    seen: set[int] = set()
     entries = load_result(review.get("result")).get("push") if review else None
     inherited = [p.db.task(int(str(i).lstrip("#"))) for e in (entries if isinstance(entries, list) else [])
                  if isinstance(e, dict) and isinstance(e.get("inherited"), list)
                  for i in e["inherited"] if str(i).lstrip("#").isdigit()]
-    for t in push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]:
+    seeds = ([review] if review else []) + push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]
+    return notes_of(note_chain(p, seeds))
+
+
+def note_chain(p: Project, seeds: list[dict]) -> list[dict]:
+    """The tasks whose hand-offs may name a note: `seeds` and, from each, its earlier attempts (the
+    continues chain), each task once. A review's seeds are itself and the tasks it covers; a task
+    that lands its own change seeds itself and what it re-lands."""
+    tasks: list[dict] = []
+    seen: set[int] = set()
+    for t in seeds:
         while t and t["id"] not in seen:
             seen.add(t["id"])
             tasks.append(t)
             c = continues_id(t)
             t = p.db.task(c) if c is not None else None
+    return tasks
+
+
+def notes_of(tasks: list[dict]) -> list[tuple[str, dict]]:
+    """resolves_of's per-task part: the notes the hand-offs of `tasks` list in `resolves`, then the
+    open known notes their specs name as `[note <fp>]`, each note kept with the earliest done code
+    task that lists it (reviews and unfinished tasks come last)."""
     out: dict[str, dict] = {}
     for t in sorted(tasks, key=lambda t: (t.get("kind") == "review", t.get("status") != "done", t["id"])):
         got = load_result(t.get("result")).get("resolves")
@@ -3455,6 +3470,84 @@ def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) ->
                                                       f"upstream notes {'; '.join(failed)[:2000]}. Record it with "
                                                       f"`ttp upstream --resolve <fp> --fixed-in {version}`",
                queued=True)
+
+
+# a code task that lands its own change (no push-queue batch) records its notes here -------------
+
+_OWN_NOTES_AT: dict[str, tuple[str, float]] = {}   # project base -> the push tip and post-land mark last scanned
+
+
+def _relanded(p: Project, t: dict) -> list[dict]:
+    """The tasks `t` says it re-lands (`relands:<id>` labels): a fix task that re-applies a change the
+    post-landing checks reverted carries that task's notes."""
+    ids = {lb.partition(":")[2] for lb in task_labels(t)
+           if lb.startswith("relands:") and lb.partition(":")[2].isdigit()}
+    return [r for r in (p.db.task(int(i)) for i in ids) if r]
+
+
+def _first_fixed_in(p: Project, fp: str, tid: int, versions: list[str]) -> str:
+    """The first pushed version whose bump commit carries task `tid`'s landed commits ("" when none
+    does yet, and with no version_bump files, where no version can be attributed): upstream.check_fixed_in
+    decides each candidate, oldest first."""
+    if not upstream._bump_files(p):
+        return ""
+    for v in versions:
+        ok, _ = upstream.check_fixed_in(p, fp, v, tid)
+        if ok:
+            return v
+    return ""
+
+
+def tend_own_resolves(p: Project) -> list[str]:
+    """Record the upstream notes a code task that landed its own change (`ttp push`, no push-queue
+    batch) names, in the first version whose bump commit carries its landed commit: the recording
+    the push queue does for a reviewed batch (_resolve_upstream), for a task with no batch. A
+    landing whose post-landing checks are still due waits for them (a failed check drops the task,
+    so it never records); only notes still open are recorded, each once. Returns the notes recorded."""
+    from . import landed, postland   # late: landed imports pushq
+    global _OWN_NOTES_AT
+    try:
+        ref = landed._push_ref(p, p.root)
+    except ValueError:
+        return []
+    tip = landed._commit(p.root, ref)
+    at = (tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0))
+    if _OWN_NOTES_AT.get(p.base) == at:   # nothing landed and no check settled: nothing new to read
+        return []
+    _OWN_NOTES_AT[p.base] = at
+    plc = push.check_list((p.config().get("delivery") or {}).get("post_land_checks"))
+    versions = [r["version"] for r in p.db.q(
+        "SELECT version FROM push_batches WHERE outcome='pushed' AND version IS NOT NULL "
+        "ORDER BY ended, started")]
+    if not tip or not versions:
+        return []
+    own: dict[int, list[dict]] = {}
+    for r in postland.own_landings(p, 0):
+        own.setdefault(int(r["task"]), []).append(r)
+    done, failed = [], []
+    for tid, rows in own.items():
+        t = p.db.task(tid)
+        if not t or t.get("kind") != "code" or (plc and min(float(r["ts"] or 0) for r in rows) > at[1]):
+            continue   # not its own code landing, or its post-landing checks have not run yet
+        if not landed.task_shas(p, tid)[0] or landed.check(p, p.root, tid=tid, fetch=False)[0] != 0:
+            continue   # not on the push branch, or reverted: the post-landing checks dropped it
+        for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
+            try:
+                if upstream.state(fp) != "open":
+                    continue   # already recorded (never overwritten) or closed as not a bug
+                if version := _first_fixed_in(p, fp, tid, versions):
+                    upstream.resolve(fp, version, _resolution_text(note_task), p.name)
+                    done.append(fp)
+            except (OSError, ValueError) as e:
+                failed.append(f"{fp} ({e})")
+    if done:
+        _event(p.db, None, "upstream_resolved", f"a task's own landing resolved upstream note"
+                                                f"{'s' if len(done) != 1 else ''} {', '.join(done)}",
+               queued=False, severity="low")
+    if failed:
+        _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
+                                                      f"failed: {'; '.join(failed)[:2000]}", queued=True)
+    return done
 
 
 def _after(p: Project, b: dict, m: dict, status: str, alert: Callable, now: float) -> None:
