@@ -39,7 +39,7 @@ def test_actionforms_a_rewrite_is_tallied_as_normalised_never_as_a_refusal(env):
     assert any("applied as: " in n for n in p.db.kv(coord.NOTES_KEY))
 
 
-def test_actionforms_clock_times_and_local_dates_apply_and_pass_the_dry_run(env):
+def test_actionforms_clock_times_and_local_dates_apply_and_pass_the_dry_run(env, monkeypatch):
     """Regression for time forms once refused ("look: start_after '23:50': use a delay such as ...", "o755 due:
     a time needs an absolute timestamp with a time zone offset"): a clock time, one with a zone abbreviation
     and a local date and time are read in the home zone."""
@@ -48,17 +48,18 @@ def test_actionforms_clock_times_and_local_dates_apply_and_pass_the_dry_run(env)
     from ttp import coordinator as coord, coordprecheck, obligations
     p = make(env)
     p.set_config("home_timezone", "America/Los_Angeles")
-    now = time.time()
     zone = ZoneInfo("America/Los_Angeles")
-    ahead = datetime.fromtimestamp(now + 3 * 3600, zone)   # a clock time 3 h on, whatever the hour or season
-    clock = ahead.strftime("%H:%M")
+    real = time.time
+    shift = datetime(2026, 12, 2, 12, tzinfo=zone).timestamp() - real()   # a running clock at winter noon: the zone is PST and no midnight or clock change is near
+    monkeypatch.setattr(time, "time", lambda: real() + shift)
+    now = time.time()
     sent = [{"type": "look", "at": "23:50", "text": "check the bench"},
-            {"type": "task_add", "title": "later run", "kind": "work", "spec": "run it",
-             "start_after": f"{clock} {ahead.tzname()}", "why": "after the window"}]
+            {"type": "task_add", "title": "later run", "kind": "work", "spec": "run it", "start_after": "19:20 PST",
+             "why": "after the window"}]
     assert coordprecheck.problems(p, sent) == []
     assert coord.apply(p, sent) == []
     at = p.db.task(p.db.one("SELECT id FROM tasks WHERE title='later run'")["id"])["not_before"]
-    assert now < at <= now + 86400 and datetime.fromtimestamp(at, zone).strftime("%H:%M") == clock
+    assert now < at <= now + 86400 and datetime.fromtimestamp(at, zone).strftime("%H:%M") == "19:20"
     day = datetime.fromtimestamp(now + 3 * 86400, zone).strftime("%Y-%m-%d")
     assert obligations._when(f"{day} 13:00", "o755 due", p) == \
         datetime.fromisoformat(f"{day}T13:00").replace(tzinfo=zone).timestamp()
