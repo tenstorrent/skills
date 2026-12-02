@@ -317,19 +317,25 @@ def _pct(xs: list[float], q: float) -> float:
     return xs[int(round(q * (len(xs) - 1)))] if xs else 0.0
 
 
+def gap_seconds(rows: list[dict]) -> dict[str, float]:
+    """The landings' wall time between runs by cause ("run" is not a delay), largest first."""
+    gaps: dict[str, float] = {}
+    for r in rows:
+        first = r["landed"] - r["total_s"] + r["queue_first_s"]
+        for a, b, c in r["segments"]:
+            if a >= first - 1e-6 and c != "run":
+                gaps[c] = gaps.get(c, 0.0) + (b - a)
+    return dict(sorted(gaps.items(), key=lambda x: -x[1]))
+
+
 def summary(rows: list[dict], top: int = 5) -> dict:
     """Totals, shares and percentiles over `landed()` rows."""
     tot = [r["total_s"] for r in rows]
     n = len(rows)
     causes: dict[str, float] = {}
-    gaps: dict[str, float] = {}
     for r in rows:
-        first = r["landed"] - r["total_s"] + r["queue_first_s"]
         for c, s in r["causes"].items():
             causes[c] = causes.get(c, 0.0) + s
-        for a, b, c in r["segments"]:
-            if a >= first - 1e-6 and c != "run":
-                gaps[c] = gaps.get(c, 0.0) + (b - a)
     total = sum(tot)
     steps = {}
     for name, cs in STEPS.items():
@@ -341,7 +347,7 @@ def summary(rows: list[dict], top: int = 5) -> dict:
             "p90_s": _pct(tot, 0.9), "mean_s": total / n if n else 0.0,
             "steps": steps, "causes": {c: {"s": s, "share": s / total if total else 0.0}
                                        for c, s in sorted(causes.items(), key=lambda x: -x[1])},
-            "gaps": {"total_s": gap_total, "by_cause": dict(sorted(gaps.items(), key=lambda x: -x[1]))},
+            "gaps": {"total_s": gap_total, "by_cause": gap_seconds(rows)},
             "runs_per_task": {"mean": sum(r["runs"] for r in rows) / n if n else 0.0,
                               "three_or_more": sum(r["runs"] >= 3 for r in rows)},
             "slowest": [{"task": r["task"], "title": r["title"][:90], "total_s": r["total_s"],
@@ -440,18 +446,18 @@ def fix_tasks(db, cause: str) -> list[dict]:
                 "AND (title LIKE ? OR spec LIKE ?)", (like, like))
 
 
-def fix_covered(db, cause: str) -> bool:
-    """Whether a task about `cause` is open: a second one is never queued while one runs. A
+def fix_covered(tasks: list[dict]) -> bool:
+    """Whether a task about the stage is open: a second one is never queued while one runs. A
     landed fix covers the stage only by its rows (`fix_landed_at`), not by its age."""
-    return any(t["status"] not in CLOSED for t in fix_tasks(db, cause))
+    return any(t["status"] not in CLOSED for t in tasks)
 
 
-def fix_landed_at(db, cause: str) -> float:
-    """When the newest landed fix for `cause` finished (0.0 when none landed): the delay is
+def fix_landed_at(tasks: list[dict]) -> float:
+    """When the newest landed fix for the stage finished (0.0 when none landed): the delay is
     judged only on rows landed after it, so a fix is never asked for on rows it already fixed
     and never hidden by a quiet day while it fixed nothing."""
     return max((max(_f(t["created"]) or 0.0, _f(t["updated"]) or 0.0)
-                for t in fix_tasks(db, cause) if t["status"] == "done"), default=0.0)
+                for t in tasks if t["status"] == "done"), default=0.0)
 
 
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
@@ -477,10 +483,10 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             # The 7 d figure is history: the flag reads only rows landed after the stage's most
             # recent landed fix (every row when none landed), so an unfixed delay asks for a fix
             # on its record, and a fix stops the ask only while no landing after it shows the delay.
-            after = summary([r for r in week if r["landed"] > fix_landed_at(db, cause)])
-            if fix_covered(db, cause):
+            ts = fix_tasks(db, cause)
+            if fix_covered(ts):
                 line += "; a task for it is open"
-            elif after["gaps"]["by_cause"].get(cause, 0.0):
+            elif gap_seconds([r for r in week if r["landed"] > fix_landed_at(ts)]).get(cause, 0.0):
                 line += f"; no task for it is open: queue one fix task titled '{FIX_TITLE}{cause}', at most one"
             else:
                 line += "; none of it since its last fix: no fix task needed"
