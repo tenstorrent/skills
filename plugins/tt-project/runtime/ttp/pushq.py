@@ -4024,6 +4024,8 @@ def tend(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, **k: 
         tend_scope_holds(p, cfg)
     try:
         tend_own_resolves(p)   # after the batch work: a slow or failing scan never delays it
+    except subprocess.TimeoutExpired:
+        pass   # a spent git budget defers the scan to the next tick (the kv mark is not set)
     except Exception as e:   # a failure is an event, never a skipped batch finalization
         _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
                                                       f"failed: {e}", queued=True)
