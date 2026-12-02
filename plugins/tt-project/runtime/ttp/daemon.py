@@ -14060,7 +14060,6 @@ class Daemon:
                     prompt += glmassist.prompt_lines(assist)
                 if on_glm and task.get("kind") == "code":
                     prompt += glmwork.size_check(bool(assist and assist.get("advisor"))) + glmwork.NO_COMMIT_LINE
-                    note[glmwork.START_HEAD] = self._branch_head({**dict(task), "branch": branch})
                 prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
                 if glmguard.run_env(run_prov, note):   # its TMPDIR is a scratch folder of its own (start_run)
                     prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
@@ -17891,14 +17890,16 @@ class Daemon:
         return self._jobs_without_rc(tid, boot)
 
     def _empty_done(self, r, run_dir: Path) -> str:
-        """A GLM run's done on a code task that added no commit (glmwork.empty_done): its bounce reason while
-        bounce_on; else its hand-off is rewritten to failed, naming it. '' when the done stands."""
-        try:
-            start = str(json.loads(r["note"] or "{}").get(glmwork.START_HEAD) or "")
-        except (ValueError, AttributeError):
-            return ""
+        """A GLM run's done on a code task whose branch has no commit of its own (glmwork.empty_done): its bounce
+        reason while bounce_on; else its hand-off is rewritten to failed, naming it. '' when the done stands."""
         task, got = self.p.db.task(r["task"]), _read_result(run_dir / RESULT_FILE)
-        why = glmwork.empty_done(got, (task or {"kind": ""})["kind"], start, self._branch_head(task) if task else "")
+        if not task or task["kind"] != "code" or (got or {}).get("status") != "done":
+            return ""
+        try:
+            fork = worktree.fork_point(carry.head_repo(self.p, task), task["id"])
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        why = glmwork.empty_done(got, task["kind"], fork, self._branch_head(task))
         if not why or glmwork.bounce_on(self.cfg):
             return why
         try:

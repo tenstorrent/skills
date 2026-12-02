@@ -1543,7 +1543,7 @@ def test_a_glm_runs_note_to_another_project_is_refused_with_a_hand_off_hint_and_
     assert why and glmguard.classify(why, str(plain))[1] != glmguard.REDIRECTED
 
 
-def test_a_code_task_on_the_device_route_plans_its_edits_and_delivers_them_itself(tmp_path, monkeypatch):
+def test_a_code_task_on_the_device_route_plans_its_edits_and_delivers_them_itself(tmp_path):
     """Replay: a code task whose spec orders edits plus a commit and a push runs on the device route under an Opus
     plan. The planner is told the edits are plan steps and the delivery the run's own; the run is told to deliver;
     the guards pass exactly that delivery from the run's own worktree and still refuse a raw push."""

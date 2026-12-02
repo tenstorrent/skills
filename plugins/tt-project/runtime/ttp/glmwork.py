@@ -210,24 +210,23 @@ def bounce_reason(res, cfg: dict) -> str:
     return ""
 
 
-# A GLM run on a code task: its branch head at launch (run note key), and the hand-off field that says why no commit
-# was needed. A done with neither a commit past that head nor this field did not do the task (empty_done).
-START_HEAD = "glm_start_head"
+# The hand-off field a GLM run on a code task gives when the task needs no change: without it, a done whose branch
+# has no commit of its own did not do the task (empty_done).
 NO_CHANGE = "no_change"
-NO_COMMIT_LINE = ("\n\nA code task's done needs a commit of its own on your branch. If the task needs no change (its "
-                  f"premise is false, it is already fixed), say why in result.json as `\"{NO_CHANGE}\": \"<why>\"`; "
-                  "a done with neither goes back to Opus.\n")
+NO_COMMIT_LINE = ("\n\nA code task's done needs a commit of its own on your branch (yours or an earlier run's). If the task "
+                  f"needs no change (its premise is false, it is already fixed), say why in result.json as `\"{NO_CHANGE}\": "
+                  "\"<why>\"`; a done with neither goes back to Opus.\n")
 
 
-def empty_done(res, kind: str, start: str, now: str) -> str:
-    """Why a GLM run's done on a code task is no done, '' when it stands: its branch head `now` is still the head
-    `start` it launched at and its hand-off `res` gives no NO_CHANGE reason. Model-free; '' when either head is
-    unknown."""
-    if kind != "code" or not start or start != now or not isinstance(res, dict) or res.get("status") != "done":
+def empty_done(res, kind: str, fork: str, head: str) -> str:
+    """Why a GLM run's done on a code task is no done, '' when it stands: its branch head `head` is still the
+    commit `fork` its worktree started from (no commit of its own, from this run or an earlier one) and its hand-off
+    `res` gives no NO_CHANGE reason. Model-free; '' when either commit is unknown."""
+    if kind != "code" or not fork or fork != head or not isinstance(res, dict) or res.get("status") != "done":
         return ""
     if str(res.get(NO_CHANGE) or "").strip():
         return ""
-    return f"no commit: a done on a code task added no commit past {start[:12]} and gave no `{NO_CHANGE}` reason"
+    return f"no commit: a done on a code task added no commit past {fork[:12]} and gave no `{NO_CHANGE}` reason"
 
 
 def contract() -> str:

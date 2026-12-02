@@ -721,7 +721,7 @@ CODE_PLAN = ("this is a code task: each file edit its spec orders is an `edit <f
              "plan the edits themselves and never leave them to a later run\n")
 CODE_RUN = ("\n\nThis is a code task: make each edit its spec orders as the plan's `edit` steps, then deliver it yourself, "
             "outside the plan, as your delivery rules say (a commit in your own worktree, `ttp checks`, `ttp push` where "
-            "they ask for it). A plan that leaves the edits to a later run, or a change you cannot commit in your own "
+            "they ask for it): that `ttp push` is your own delivery, not a publish to hand back. A plan that leaves the edits to a later run, or a change you cannot commit in your own "
             "worktree, hands the task back to Opus (`needs_opus`).")
 
 

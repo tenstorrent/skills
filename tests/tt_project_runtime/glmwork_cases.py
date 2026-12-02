@@ -672,22 +672,33 @@ def test_a_glm_code_runs_done_with_no_commit_is_not_done_unless_it_says_no_chang
     assert glmwork.NO_CHANGE in glmwork.NO_COMMIT_LINE
 
 
-def test_the_daemon_bounces_a_glm_code_runs_empty_done_or_fails_it_with_bounce_off(env, tmp_path, monkeypatch):
+def test_the_daemon_bounces_a_glm_code_runs_empty_done_or_fails_it_with_bounce_off(env, tmp_path):
+    """A GLM code run's done whose branch is still at its worktree's fork point goes back to Opus (fails with bounce
+    off); a no_change reason, or a commit of its own from any run, keeps it done."""
     import inspect
     import json
+    import subprocess
     from types import SimpleNamespace
-    from ttp import daemon, glmwork
-    src = inspect.getsource(daemon.Daemon.finish_run)
-    assert "bounce = bounce or self._empty_done(r, run_dir)" in src
-    launch = inspect.getsource(daemon)
-    assert "note[glmwork.START_HEAD] = self._branch_head(" in launch and "glmwork.NO_COMMIT_LINE" in launch
+    from ttp import daemon, glmwork, worktree
+    assert "bounce = bounce or self._empty_done(r, run_dir)" in inspect.getsource(daemon.Daemon.finish_run)
     p = make(env)
     t = _gw_task(p, kind="code")
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(p.root), *a], capture_output=True, text=True, check=True).stdout.strip()
+    if not (p.root / ".git").exists():
+        git("init", "-q")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    branch = f"ttp/t{t['id']}-x"
+    git("branch", "-f", branch, "HEAD")
+    git("update-ref", f"{worktree.FORK_POINT_REF}{t['id']}", "HEAD")
+    p.db.x("UPDATE tasks SET branch=? WHERE id=?", (branch, t["id"]))
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     res = run_dir / daemon.RESULT_FILE
-    r = {"id": 3, "task": t["id"], "note": json.dumps({glmwork.START_HEAD: "abc123"})}
-    me = SimpleNamespace(p=p, cfg=_gw_cfg(), _branch_head=lambda task: "abc123")
+    r = {"id": 3, "task": t["id"]}
+    me = SimpleNamespace(p=p, cfg=_gw_cfg())
+    me._branch_head = lambda task: daemon.Daemon._branch_head(me, task)
     res.write_text(json.dumps({"status": "done", "summary": "gates and a baseline only"}))
     assert daemon.Daemon._empty_done(me, r, run_dir).startswith("no commit:")   # bounced: back to Opus
     res.write_text(json.dumps({"status": "done", "summary": "x", glmwork.NO_CHANGE: "premise false"}))
@@ -697,6 +708,8 @@ def test_the_daemon_bounces_a_glm_code_runs_empty_done_or_fails_it_with_bounce_o
     assert daemon.Daemon._empty_done(me, r, run_dir) == ""
     got = json.loads(res.read_text())
     assert got["status"] == "failed" and got["summary"].startswith("no commit:") and "baseline" in got["summary"]
-    me._branch_head = lambda task: "def456"   # it committed: the done stands
-    res.write_text(json.dumps({"status": "done", "summary": "fixed"}))
+    fix = git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit-tree", "-m", "fix", "-p", branch,
+              f"{branch}^{{tree}}")
+    git("update-ref", f"refs/heads/{branch}", fix)   # a commit of its own, from this run or an earlier one
+    res.write_text(json.dumps({"status": "done", "summary": "delivered an earlier run's commit"}))
     assert daemon.Daemon._empty_done(me, r, run_dir) == "" and json.loads(res.read_text())["status"] == "done"
