@@ -72,7 +72,7 @@ import time
 from datetime import datetime
 from typing import Any, Callable
 
-from . import anchors, askrethink, credits, failover, holdloops, mitigate, obligations, outagetask, prguard, reviewsup, settinghold, timefmt, unblock, userpause
+from . import anchors, askrethink, credits, failover, holdloops, mitigate, obligations, outagetask, prguard, reviewsup, settinghold, timefmt, unblock, userpause, util
 from .db import DB, TERMINAL_TASK_STATES, deferral, dependency_ids, load_result, waiting_handoff
 from .landed import task_refs as landed_task_refs
 from .coordlimits import positive
@@ -1204,14 +1204,6 @@ def _probe_sha(probe: str) -> str:
 STALL_RELEASE = "stall_release"   # a task label marking the stall episode a release ended
 
 
-def _task_labels(t: dict) -> list:
-    try:
-        v = json.loads(t.get("labels") or "[]")
-    except (TypeError, ValueError):
-        return []
-    return v if isinstance(v, list) else []
-
-
 def _stall_episode(t: dict, probe: str) -> str:
     """(the probe's own sha, what it waits on: the ids its refs and dependencies name) of the
     stall `t` is in: a release is once per episode, and a new episode starts only once both the
@@ -1227,7 +1219,7 @@ def _mark_stall_release(db: DB, tid: int, key: str) -> None:
     record gone or rewritten, cannot release it again. The task row is read fresh: the release
     act has just changed its labels."""
     t = db.task(tid) or {}
-    labels = [lb for lb in _task_labels(t) if not (isinstance(lb, str) and lb.startswith(f"{STALL_RELEASE}:"))]
+    labels = [lb for lb in util.task_labels(t) if not lb.startswith(f"{STALL_RELEASE}:")]
     labels.append(f"{STALL_RELEASE}:{key}")
     db.update_task(tid, labels=labels)
 
@@ -1346,8 +1338,8 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
         if prev.get("probe") == sha and (prev.get("disposition") in PROBE_STALL_FINAL
                                          or now - float(prev.get("at") or 0) < PROBE_STALL_RECHECK_S):
             continue
-        mark = next((lb.split(":", 1)[1] for lb in _task_labels(t)
-                     if isinstance(lb, str) and lb.startswith(f"{STALL_RELEASE}:")), "")
+        mark = next((lb.split(":", 1)[1] for lb in util.task_labels(t)
+                     if lb.startswith(f"{STALL_RELEASE}:")), "")
         m_sha, _, m_ids = mark.partition("@")
         if mark and (m_sha == sha or m_ids == episode.partition("@")[2]):
             continue   # released for this episode: the same probe text or the same wait

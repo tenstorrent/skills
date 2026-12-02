@@ -2183,6 +2183,38 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
                 p.wait()
 
 
+def test_bridge_box_cleanup_keeps_a_record_with_one_dead_and_one_live_pid(tmp_path):
+    # cells: record-cleanup
+    # A record is dropped only when every pid it names is gone: one live pid, here the second,
+    # keeps the record for its session's own trap to remove, and nothing is ended.
+    import os
+    import subprocess
+    from ttp import bridge_relay
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    live = subprocess.Popen(["sleep", "300"])
+    try:
+        recs = tmp_path / "cache" / "tt-project"
+        recs.mkdir(parents=True)
+        name = "bridge-aaaaaaaaaaaa+box-a+auto+0001.pid"
+        (recs / name).write_text(f"{dead.pid} {live.pid}\n")
+        bin_ = tmp_path / "bin"
+        bin_.mkdir()
+        (bin_ / "ss").write_text("#!/bin/sh\nexit 0\n")
+        (bin_ / "ss").chmod(0o755)
+        env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", XDG_CACHE_HOME=str(tmp_path / "cache"))
+        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/",
+                            "bridge-aaaaaaaaaaaa+box-a+auto+", "", "2301"],
+                           capture_output=True, text=True, env=env, timeout=30)
+        assert not [ln for ln in r.stdout.splitlines() if ln.startswith("ended")]
+        assert (recs / name).exists()          # the live second pid keeps the record
+        assert live.poll() is None
+    finally:
+        if live.poll() is None:
+            live.kill()
+            live.wait()
+
+
 _FAKE_SS = """#!/bin/sh
 # Rows of ROWS (port, pid or -, 1 when ss may show the pid) whose pid still runs (a zombie has ended).
 while read -r port pid vis; do

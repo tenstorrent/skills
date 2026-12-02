@@ -517,7 +517,7 @@ for port in $ports; do
 done
 for f in "${XDG_CACHE_HOME:-$HOME/.cache}/tt-project/$rec"*.pid; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  pids=; read -r pids _ < "$f" 2>/dev/null
+  pids=; read -r pids < "$f" 2>/dev/null
   first=1; live=0
   for pid in $pids; do
     case "$pid" in ''|*[!0-9]*) continue;; esac
