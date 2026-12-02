@@ -31,6 +31,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     cyclenotice,
     envfault,
     handback,
+    landed,
     lanewait,
     locks,
     msgparts,
@@ -3518,7 +3519,6 @@ def tend_own_resolves(p: Project) -> list[str]:
     recording _resolve_upstream gives a reviewed batch, for a task with no batch. A landing whose
     post-landing checks are still due waits for them (a failed check drops the task, so it never
     records); only notes still open are recorded, each once. Returns the notes recorded."""
-    from . import landed, postland   # late: landed imports pushq
     try:
         ref = landed._push_ref(p, p.root)
     except ValueError:
