@@ -25,8 +25,9 @@ def test_the_cells_line_is_parsed_with_either_separator_and_compared_normalised(
     assert cells.requested(SWEEP) == ["150W", "200W", "250W"]
     assert cells.requested("cells: model A x 1 chip; model A  x 4 chips,") == ["model A x 1 chip",
                                                                              "model A x 4 chips"]
-    # A list bullet and a capital are fine; several lines add up; a repeat counts once.
+    # A list bullet and a capital are fine; a later line replaces an earlier one; a repeat counts once.
     assert cells.requested("- Cells: a, b\n  cells: B; c") == ["B", "c"]
+    assert cells.requested("cells: a, A, b") == ["a", "b"]
     # Only the explicit line counts: never prose, a title or a cell named mid-line.
     assert cells.requested("Sweep cells: 1, 2, 3 in the title\nthe `cells:` line lists them") == []
     assert cells.requested("") == cells.requested(None) == [] and cells.check("no line", {}) is None
