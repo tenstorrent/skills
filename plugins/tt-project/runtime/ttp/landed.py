@@ -1349,7 +1349,7 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
 _BOOKKEEPING = (":!*.changeset/*", ":!*plugin.json", ":!*/__init__.py", ":!*smoke.txt")
 
 
-def _holds_part(repo: Path, head: str, sha: str, exclude: list[str] = ()) -> bool:
+def _holds_part(repo: Path, head: str, sha: str, exclude: tuple[str, ...] = ()) -> bool:
     """Whether commit `sha` holds most of `head`'s change from where they forked: at least half its added
     lines (bookkeeping files, paths delivery.push_exclude_paths keeps off the push branch and short
     lines aside) are lines of the same file at `sha`. A review fix, rebase or narrowing that reworked
@@ -1359,7 +1359,7 @@ def _holds_part(repo: Path, head: str, sha: str, exclude: list[str] = ()) -> boo
     mb = _git(repo, "merge-base", head, sha).stdout.strip()
     added = held = 0
     for f in _git(repo, "diff", "--name-only", mb, head, "--", ".", *_BOOKKEEPING).stdout.split() if mb else []:
-        if any(path_matches([f], g) for g in exclude):   # a push-excluded path's lines are the landing's
+        if any(path_matches([f], g) for g in exclude):   # push-excluded paths never reach the push branch: not judged
             continue
         have = {x.strip() for x in _git(repo, "show", f"{sha}:{f}").stdout.splitlines()}
         for x in _git(repo, "diff", "-U0", mb, head, "--", f).stdout.splitlines():
