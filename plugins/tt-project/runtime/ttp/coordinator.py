@@ -764,12 +764,6 @@ COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", 
 # whole ledger again after a machine event (ledger_section). The seen lines are keyed on the ledger
 # alone: a prompt-snapshot refresh changes nothing in it, so it still shows only the diff.
 LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: hash}}
-# Advisory Course check lines (an expiring entry, an unused-rule review, a rule that may retire) show in full
-# when new or reworded, then fold into one count line, in full again once a day (fold_advisory).
-ADVISORY_FULL_S = 86400   # fold_advisory shows every advisory line whole again this often
-ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
-ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
-ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,
 # whose line (ages and read times aside) is as the previous turn saw it is one '#id title' entry on
 # its group's line. A row stays whole when it is new, changed or named by this turn's new events or
@@ -1235,28 +1229,6 @@ def ledger_section(p: Project, db, seen: dict | None, machine_event: bool,
             + [f"- {ln}" for _, ln in fresh]), store
 
 
-def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[list[str], dict | None]:
-    """`lines` with the advisory ones the previous turn showed unchanged (`before`: ADVISORY_SEEN_KEY) as one
-    count line, and what to store for the next turn. All are shown in full once a day."""
-    adv = [ln for ln in lines if ADVISORY_LINE.match(ln)]
-    if not adv:
-        return lines, None
-    before = before if isinstance(before, dict) else {}
-    old = before.get("lines") or {}
-    day = now - float(before.get("full") or 0) >= ADVISORY_FULL_S
-    fold = [ln for ln in adv if not day and _sha(ln) in old]
-    store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
-             "full": before.get("full") if not day and before else now}
-    if not fold:
-        return lines, store
-    since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
-    names = [ln[2:].split(" (")[0].split("; ")[0][:50] for ln in fold[:ADVISORY_NAMES]]
-    more = f", {len(fold) - ADVISORY_NAMES} more" if len(fold) > ADVISORY_NAMES else ""
-    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (shown in full again within a day)"
-    out = [note if ln is fold[0] else ln for ln in lines if ln not in fold[1:]]
-    return out, store
-
-
 def ledger_whole(p: Project, items: list[tuple[str, str]], now: float) -> list[str]:
     """The whole ledger view, capped: conditions, outages and the owner gap in full, then at most
     LEDGER_WHOLE_CHANGES open change lines (overdue first, then `p`'s own, then other projects'), and
@@ -1564,17 +1536,14 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     held = sorted(set(fleethold.active())
                    | {v["machine"] for v in paused.values() if v.get("fleet")}
                    | {a for a, o in ml.outages(now).items() if not o.get("covers")})
-    own = heldwork.own_held(p, held)
-    items = {a: its for a in held if a in own and (its := heldwork.live_items(a, where=p))}
+    items = {a: its for a in held if (its := heldwork.live_items(a, where=p))}
     if paused or items:
         lines.append("## Paused resources (tasks using one are not dispatched; `ttp lock` refuses it)")
-        for hold in sorted(own):
+        for hold in held:
             if h := fleethold.active().get(hold):
                 lines.append("- " + fleethold.line(h, p))
             if its := items.get(hold):
-                lines.append("  " + heldwork.still_on_line(hold, its, own=p.name))
-        if (n := len(held) - len(own)) > 0:
-            lines.append(f"- {n} other machine{'s are' if n > 1 else ' is'} held for other projects (`ttp machines list`)")
+                lines.append("  " + heldwork.still_on_line(hold, its, fold_changes=True))
         known = machines.load()
         for name, v in sorted(paused.items()):
             if v.get("fleet"):
@@ -1651,13 +1620,8 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     if overcap := branchcap.digest_lines(db, p.config()):
         course_lines = (course_lines or [course.HEADER]) + overcap
         course_id += "\nbranchcap:" + branchcap.course_key(db, p.config())   # which caps, not the counts
-    shown_lines, advisory = fold_advisory(p, course_lines, (seen or {}).get(ADVISORY_SEEN_KEY), now)
-    if advisory:
-        shas[ADVISORY_SEEN_KEY] = advisory
-    course_id += f"\nfolded:{len(course_lines) - len(shown_lines)}" + "".join("\n" + ln for ln in shown_lines if ADVISORY_LINE.match(ln))
-    section("course_check", shown_lines, course_id,
-            f"## Course check: {len(shown_lines) - 1} lines (as last turn; correct course or say why it is fine)",
-            full=course_lines)
+    section("course_check", course_lines, course_id,
+            f"## Course check: {len(course_lines) - 1} lines (as last turn; correct course or say why it is fine)")
     prog_lines, prog_id = progress.digest_lines(db, now)
     section("progress", prog_lines, prog_id,
             f"## Progress: {len(prog_lines) - 1} stuck (as last turn; act on each or say why it is fine)")

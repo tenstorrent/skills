@@ -35394,8 +35394,7 @@ def test_lock_probe_names_pid_and_liveness_for_every_holder_kind(env):
         rd = p.state / "runs" / "keeper-run"
         rd.mkdir(parents=True)
         rc = rd / "job-a.rc"
-        wrapper = subprocess.Popen(["sleep", "60"], start_new_session=True)   # a live job: its own group
-        (rd / "detached.json").write_text(json.dumps([{"name": "job-a", "rc": str(rc), "pid": wrapper.pid}]))
+        (rd / "detached.json").write_text(json.dumps([{"name": "job-a", "rc": str(rc), "pid": 4242}]))
         (rd / hold.RECORD).write_text(json.dumps({"state": "holding", "jobs": [str(rc)]}))
         run = _run_row(p, t, status="ok", run_dir=rd)
         dead = subprocess.Popen(["true"])
@@ -35405,14 +35404,12 @@ def test_lock_probe_names_pid_and_liveness_for_every_holder_kind(env):
             _relabel(held, hold.label(f"task #{t}", run, hold.LABEL))
             locks.label_pid(held, dead.pid)
             out = probe()
-            assert f"(run {run}), detached jobs since" in out and f"pid {dead.pid} gone; job job-a pid {wrapper.pid} running" in out, out
+            assert f"(run {run}), detached jobs since" in out and f"pid {dead.pid} gone; job job-a pid 4242 running" in out, out
             assert "stale" not in out, out
         finally:
             job.close()
-            wrapper.kill()
-            wrapper.wait()
         rc.write_text("0")
-        assert f"job job-a pid {wrapper.pid} ended; stale: task #{t} is done" in (out := probe()), out
+        assert f"job job-a pid 4242 ended; stale: task #{t} is done" in (out := probe()), out
     finally:
         held.close()
 

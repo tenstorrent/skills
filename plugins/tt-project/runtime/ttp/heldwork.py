@@ -282,33 +282,19 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     return [(s, e) for s, e in out if text[s:e].strip()]
 
 
-def own_held(p, aliases) -> set[str]:
-    """Of the held machines `aliases`, the project's own: in its settings (machine_ledger.resource_machines,
-    never charter wording), named by one of its open tasks' resources, or held or declared out by it."""
-    from . import fleethold, machine_ledger as ml
-    mine, holds, outs = set(ml.resource_machines(p)), fleethold.active(), ml.outages()
-    return {a for a in aliases if a in mine or (holds.get(a) or {}).get("project") == p.name
-            or (outs.get(a) or {}).get("by") == p.name or ml.tasks_on(p.db, ml.on_machine(a))}
-
-
-def still_on_line(alias: str, its: list[dict], own: str | None = None) -> str:
-    """'still on <alias>: <project>: <item>; ...' for the items `items` returned. `own` (the coordinator
-    digest): only that project's items are listed, its open machine changes (which the ledger lists in
-    full) as one count with the command that lists them; every other project's items are one count per kind."""
-    shown = [f"{i['project']}: {i['text']}" for i in its if not own or (i["project"] == own and i["kind"] != "change")]
-    if own:
-        n = sum(i["project"] == own and i["kind"] == "change" for i in its)
-        if n:
-            shown.append(f"{n} open machine changes ({own} {n}; `ttp machines change list {alias}`)")
-        other: dict[str, dict[str, int]] = {}
-        for i in its:
-            if i["project"] != own:
-                kinds = other.setdefault(i["project"], {})
-                kinds[i["kind"]] = kinds.get(i["kind"], 0) + 1
-        if other:
-            shown.append("other projects: " + "; ".join(
-                f"{k}: " + ", ".join(f"{n} {FOLDED.get(t, t)}" for t, n in sorted(v.items()))
-                for k, v in sorted(other.items())))
+def still_on_line(alias: str, its: list[dict], fold_changes: bool = False) -> str:
+    """'still on <alias>: <project>: <item>; ...' for the items `items` returned. `fold_changes`
+    (the coordinator digest): the open machine changes, which the ledger lists in full, are one
+    count per owner and the command that lists them."""
+    shown = [f"{i['project']}: {i['text']}" for i in its if not (fold_changes and i["kind"] == "change")]
+    owners: dict[str, int] = {}
+    for i in its:
+        if fold_changes and i["kind"] == "change":
+            owners[i["project"]] = owners.get(i["project"], 0) + 1
+    if owners:
+        shown.append(f"{sum(owners.values())} open machine changes ("
+                     + ", ".join(f"{k} {n}" for k, n in sorted(owners.items()))
+                     + f"; `ttp machines change list {alias}`)")
     return "still on " + alias + ": " + "; ".join(shown)
 
 

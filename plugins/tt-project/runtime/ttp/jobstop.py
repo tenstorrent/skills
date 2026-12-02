@@ -190,25 +190,17 @@ def _argv(pid: int) -> list[str]:
         return []
 
 
-def _wrapper_pid(rc: Path) -> int:
-    """The pid of the job's wrapper at this .rc, from the run's registry, else its <name>.started; 0 when none is recorded."""
-    pid = detach._entry(rc).get("pid")
-    if isinstance(pid, int) and pid > 1:
-        return pid
-    try:
-        return int(detach.started(rc).read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        return 0
-
-
 def group_of(rc: Path) -> int:
     """The process group of the job at this .rc: its wrapper's pid (it leads a session of its own), from
     the run's registry, else its <name>.started; 0 when no such group lives. A live wrapper must carry
     the .rc in its arguments, so a reused pid is never taken for it."""
     rc = Path(rc)
-    pid = _wrapper_pid(rc)
-    if not pid:
-        return 0
+    pid = detach._entry(rc).get("pid")
+    if not (isinstance(pid, int) and pid > 1):
+        try:
+            pid = int(detach.started(rc).read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            return 0
     if _stat(pid) is not None:
         if str(rc) not in _argv(pid):
             return 0
@@ -220,19 +212,6 @@ def group_of(rc: Path) -> int:
     except PermissionError:
         pass
     return pid
-
-
-def all_dead(rc: Path) -> bool:
-    """Whether every process of the job at this .rc is dead (a zombie counts as dead): its wrapper is
-    recorded and not alive here, and no process lives in its group, its session or below its members.
-    False where the wrapper's pid cannot be read, or a live process still carries the job. A lock that a
-    leaked descriptor holds after that does not keep the job running."""
-    from .liveness import UNKNOWN, pid_state
-    rc = Path(rc)
-    pid = _wrapper_pid(rc)
-    if not pid or pid_state(pid) == UNKNOWN or (_stat(pid) is not None and str(rc) in _argv(pid)):
-        return False
-    return not members(pid) and not strays(pid)
 
 
 def running(rc: Path) -> bool:
