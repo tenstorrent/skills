@@ -461,10 +461,17 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             share = s / sm["total_s"] if sm["total_s"] else 0.0
             line = (f"top recurring landing delay, 7 d: {cause} {dur(s)} ({share:.0%} of {sm['count']} landings' "
                     f"time; median created to landed {dur(sm['median_s'])}, p90 {dur(sm['p90_s'])})")
-            line += ("; a task for it is open or recent" if fix_covered(db, cause, now) else
-                     f"; no task for it is open or recent: queue one fix task titled '{FIX_TITLE}{cause}', at most one")
+            dsm = summary(day) if day else None
+            # The 7 d figure is history: a fix is asked for only while landings of the last 24 h still show the delay
+            # (a done fix covers 7 d above; a fix that landed under another title shows as a clean 24 h).
+            if fix_covered(db, cause, now):
+                line += "; a task for it is open or recent"
+            elif day and not dsm["gaps"]["by_cause"].get(cause, 0.0):   # no landing in 24 h: nothing says it stopped
+                line += "; none of it in the last 24 h: no fix task needed"
+            else:
+                line += f"; no task for it is open or recent: queue one fix task titled '{FIX_TITLE}{cause}', at most one"
             out.append(line)
-            gap = {"24 h": (day, summary(day) if day else None), "7 d": (week, sm)}
+            gap = {"24 h": (day, dsm), "7 d": (week, sm)}
             out.append(f"{cause} delay: " + ", ".join(
                 f"{k} {dur(m['gaps']['by_cause'].get(cause, 0.0) / len(rows))} per landing (n={len(rows)})"
                 if rows else f"{k} no landing" for k, (rows, m) in gap.items()))

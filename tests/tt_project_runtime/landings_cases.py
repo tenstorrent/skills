@@ -241,6 +241,27 @@ def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
     assert "queue one fix task" in top[0]
 
 
+def test_the_line_asks_for_no_fix_when_the_last_24_h_show_none_of_the_delay(env):
+    # A delay that only the 7 d figure still holds (landings from before the fix) is printed as history
+    # and asks for no new fix task; the same delay in the last 24 h asks for one.
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    _landed_with_review(p, now - 3 * 86400, 6000)   # a long review wait, landed 3 days ago
+    _landed_code(p, now, created=-1000, runs=((-1000, -400),), pushed=-300, title="clean")   # within 24 h, no review
+    out = landings.audit_lines(p.db, now)
+    top = [x for x in out if x.startswith("top recurring landing delay")]
+    assert top and "review" in top[0] and "queue one fix task" not in top[0] and "no fix task needed" in top[0]
+    assert "review delay: 24 h 0 s per landing (n=1), 7 d 52 min per landing (n=2)" in out
+    _landed_with_review(p, now - 1800, 6000)        # the delay shows again within 24 h
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
+    q = make(env)                                    # nothing landed in 24 h: nothing says the delay stopped
+    _landed_with_review(q, now - 3 * 86400, 6000)
+    top = [x for x in landings.audit_lines(q.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
+
+
 def test_landings_push_batch_deaths_are_counted_by_cause(env):
     from ttp import landings
     p = make(env)

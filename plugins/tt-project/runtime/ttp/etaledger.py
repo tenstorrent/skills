@@ -40,6 +40,7 @@ from pathlib import Path
 NAME = "eta-ledger.jsonl"
 KEY = "eta_factors"
 CLAMP = (0.7, 6.0)   # the high end is above the usual measured miss, so the factor tracks it instead of sitting at the cap
+ESTIMATOR = 2   # bumped when a landed change alters how ETAs or default dues are computed: the stats window restarts
 MIN_SAMPLES = 10
 CONSERVATIVE_X = 2.0
 DAY_S = 86400
@@ -670,7 +671,7 @@ def factors(db, where, now: float) -> dict:
         cons = round(min(6.0, max(1.25, rs[min(len(rs) - 1, int(0.8 * len(rs)))])), 3)
     hist = hist_factors(ps, now, lo, hi, need)   # the history estimator's own miss: actual / its raw finish
     return {"on": c.get("correction") is not False, "factors": out, "hist_factors": hist, "conservative_x": cons,
-            "at": now, "samples": len(ps), "basis": [lo, hi, need]}
+            "at": now, "samples": len(ps), "basis": [lo, hi, need, ESTIMATOR]}
 
 
 def refresh(db, where, now: float | None = None, force: bool = False) -> None:

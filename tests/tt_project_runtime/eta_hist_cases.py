@@ -384,7 +384,7 @@ def test_the_calibration_line_grades_only_etas_written_since_the_correction_last
     p.db.set_kv(etaledger.KEY, {"on": True, "basis": [0.7, 3.0, 10], "since": now - 6 * 86400, "at": 0})
     etaledger.refresh(p.db, p, now, force=True)   # the clamp is now 6: a new correction, a new window
     got = p.db.kv(etaledger.KEY)
-    assert got["basis"] == [0.7, 6.0, 10] and got["since"] == pytest.approx(now, abs=5)
+    assert got["basis"] == [0.7, 6.0, 10, etaledger.ESTIMATOR] and got["since"] == pytest.approx(now, abs=5)
     assert etaledger.calibration(p.db, now + 1, {})["count"] == 0
     assert "from the correction change at" in etaledger.line(etaledger.calibration(p.db, now + 1, {}))
     whole = etaledger.calibration(p.db, now, {}, from_fix=False)
@@ -396,6 +396,22 @@ def test_the_calibration_line_grades_only_etas_written_since_the_correction_last
     assert cal["count"] == 12 and cal["median_ratio_computed"] == pytest.approx(1.1, abs=0.05)
     assert 1.0 <= cal["median_ratio"] <= 1.3 and cal["since_fix"] == pytest.approx(now - 2 * 86400)
     assert "from the correction change at" in etaledger.line(cal) and "12 delivered" in etaledger.line(cal)
+
+
+def test_a_landed_estimator_change_restarts_the_calibration_window(env):
+    # The window also restarts when the estimator revision recorded with it differs (a landed change to how
+    # ETAs or default dues are computed), so ratios graded under the old estimator do not drive new fixes.
+    from ttp import etaledger
+    p = make(env)
+    now = time.time()
+    etaledger.refresh(p.db, p, now - 3 * 86400, force=True)
+    old = p.db.kv(etaledger.KEY)
+    assert old["basis"][-1] == etaledger.ESTIMATOR
+    etaledger.refresh(p.db, p, now, force=True)
+    assert p.db.kv(etaledger.KEY)["since"] == old["since"]   # same estimator: the window stays
+    p.db.set_kv(etaledger.KEY, {**old, "basis": old["basis"][:3] + [etaledger.ESTIMATOR - 1]})   # state written by the old one
+    etaledger.refresh(p.db, p, now, force=True)
+    assert p.db.kv(etaledger.KEY)["since"] == pytest.approx(now, abs=5)
 
 
 def test_eta_calibration_and_shadow_split_quoted_dues_from_computed_etas_and_judge_promotion(env):
