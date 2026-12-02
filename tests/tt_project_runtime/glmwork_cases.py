@@ -434,6 +434,19 @@ def test_glm_work_only_an_instruction_to_a_person_keeps_a_run_on_core(env):
         assert glmwork.keeps_core(p.db, noredirect, _gw_task(p, spec), "standard") == "person", spec
 
 
+def test_glm_work_a_timeout_or_crash_fallback_does_not_pin_the_next_run_to_core_but_a_bounce_does(env):
+    import json
+    from ttp import glmwork, route
+    p = make(env)
+    for cause, skipped in (("timeout", True), ("failed", True), ("no_handoff", False), (route.BOUNCE, False)):
+        t = _gw_task(p)
+        note = json.dumps({route.KEY: {"to": "chat", "fallback": cause}})
+        p.db.x("INSERT INTO runs(task,role,dir,status,provider,note) VALUES(?,'worker','d','failed','chat',?)",
+               (t["id"], note))
+        assert route.fell_back_before(p.db, t["id"]) is not None, cause
+        assert (route.fell_back_before(p.db, t["id"], glmwork.INFRA_CAUSES) is None) is skipped, cause
+
+
 def test_a_run_that_started_on_the_glm_work_route_is_not_policy_bounced_after_a_rollback_took_the_route():
     import inspect
     from ttp import daemon

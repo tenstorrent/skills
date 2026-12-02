@@ -643,15 +643,15 @@ def own_cause(status: str) -> str:
             "ok": "no_handoff"}.get(status, "")
 
 
-def fell_back_before(db, task_id: int) -> int | None:
+def fell_back_before(db, task_id: int, skip: tuple = ()) -> int | None:
     """The task's routed run that fell back on its own (RUN_CAUSES), or was refused its model in the last
     MISSING_TASK_S (a quiet retry of that model is for other tasks), or None: its later runs start on the
-    core provider."""
+    core provider. `skip`: causes that do not count (the GLM work route's infrastructure ends, glmwork)."""
     for r in db.q("SELECT id, provider, started, note FROM runs WHERE task=? AND role='worker' AND note LIKE ? "
                   "ORDER BY id DESC", (task_id, f'%"{KEY}"%')):
         e = of(r["note"]) or {}
         fell = e.get("fallback")
-        if (fell in (*RUN_CAUSES, BOUNCE) or (fell == "model_missing"
+        if ((fell in (*RUN_CAUSES, BOUNCE) and fell not in skip) or (fell == "model_missing"
                 and time.time() - float(r["started"] or 0) < MISSING_TASK_S)) and r["provider"] == e.get("to"):
             return int(r["id"])
     return None

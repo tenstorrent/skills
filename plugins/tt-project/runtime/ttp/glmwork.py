@@ -350,7 +350,7 @@ def arm(db, cfg: dict, task: dict, peek: bool = False) -> dict | None:
     return got
 
 
-INFRA_CAUSES = ("timeout", "failed")   # route.RUN_CAUSES that are the infrastructure's: no GLM miss (escalation)
+INFRA_CAUSES = ("timeout", "failed")   # route.RUN_CAUSES that are the infrastructure's: a rerun stays on GLM
 INFRA_ENDS = ("failed", "timeout", "stalled", "lost", "request_error", "killed")   # a run row's ends with no hand-off
 
 
@@ -413,8 +413,8 @@ def _ledger_write(m: re.Match) -> bool:
 def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, picked: dict | None = None) -> str:
     """Why a run of `task` stays on the core provider on a covered project ('' when GLM may take it). Model-free,
     in order: coordinator, plan and review runs, deep, a provider or model pin, outside text
-    (untrusted_input), a tier-up retry after a finished attempt (infra_failed: not one after a crash, timeout or
-    endpoint error, though a recorded fallback pins the task to core, route.fell_back_before), a GLM bounce (needs Opus or deep), a run that talks to a person (`reply_chat` with
+    (untrusted_input), a tier-up retry after a finished attempt (infra_failed: a crash, timeout or endpoint error
+    retries on GLM), a GLM bounce (needs Opus or deep), a run that talks to a person (`reply_chat` with
     person_writeup off, or an instruction to post, comment or notify with the outward-drafts redirect off: with
     them on, Opus writes the words and GLM does the work), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes) or a merge, land or promote of one (MERGES), a commit
@@ -438,7 +438,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     if untrusted.labelled(task) or modelpick.UNTRUSTED in labels:
         return "untrusted"
     if (picked or {}).get("by") == "retry" and not infra_failed(db, task):
-        return "retry"   # GLM finished and the work failed: Opus
+        return "retry"   # GLM finished and the work failed: Opus; a crash, timeout or endpoint error retries on GLM
     if task.get("id") and codearm.bounced(db, task["id"]):
         return "bounced"
     # A `conclusion:` line alone keeps nothing: that hand-off reaches only the Opus coordinator. A chat reply
