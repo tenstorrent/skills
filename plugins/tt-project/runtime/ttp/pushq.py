@@ -3393,18 +3393,33 @@ def resolves_of(p: Project, review_id: int) -> list[tuple[str, dict]]:
     `[note <fp>]`. A note several hand-offs list goes to the earliest done code task that lists it:
     the one the note was given to, not a later task that only continued or unblocked it."""
     review = p.db.task(review_id)
-    tasks = [review] if review else []
-    seen: set[int] = set()
     entries = load_result(review.get("result")).get("push") if review else None
     inherited = [p.db.task(int(str(i).lstrip("#"))) for e in (entries if isinstance(entries, list) else [])
                  if isinstance(e, dict) and isinstance(e.get("inherited"), list)
                  for i in e["inherited"] if str(i).lstrip("#").isdigit()]
-    for t in push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]:
+    seeds = ([review] if review else []) + push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]
+    return notes_of(note_chain(p, seeds))
+
+
+def note_chain(p: Project, seeds: list[dict]) -> list[dict]:
+    """The tasks whose hand-offs may name a note: `seeds` and, from each, its earlier attempts (the
+    continues chain), each task once. A review's seeds are itself and the tasks it covers; a task
+    that lands its own change seeds itself and what it re-lands."""
+    tasks: list[dict] = []
+    seen: set[int] = set()
+    for t in seeds:
         while t and t["id"] not in seen:
             seen.add(t["id"])
             tasks.append(t)
             c = continues_id(t)
             t = p.db.task(c) if c is not None else None
+    return tasks
+
+
+def notes_of(tasks: list[dict]) -> list[tuple[str, dict]]:
+    """resolves_of's per-task part: the notes the hand-offs of `tasks` list in `resolves`, then the
+    open known notes their specs name as `[note <fp>]`, each note kept with the earliest done code
+    task that lists it (reviews and unfinished tasks come last)."""
     out: dict[str, dict] = {}
     for t in sorted(tasks, key=lambda t: (t.get("kind") == "review", t.get("status") != "done", t["id"])):
         got = load_result(t.get("result")).get("resolves")
@@ -3455,6 +3470,105 @@ def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) ->
                                                       f"upstream notes {'; '.join(failed)[:2000]}. Record it with "
                                                       f"`ttp upstream --resolve <fp> --fixed-in {version}`",
                queued=True)
+
+
+# a code task that lands its own change (no push-queue batch) records its notes here -------------
+
+OWN_KEY = "own_notes"   # kv mark: the push tip and post-landing mark last fully scanned
+
+
+def _relanded(p: Project, t: dict) -> list[dict]:
+    """The tasks `t` says it re-lands (`relands:<id>` labels): a fix task that re-applies a change the
+    post-landing checks reverted carries that task's notes."""
+    ids = {lb.partition(":")[2] for lb in task_labels(t)
+           if lb.startswith("relands:") and lb.partition(":")[2].isdigit()}
+    return [r for r in (p.db.task(int(i)) for i in ids) if r]
+
+
+def _first_fixed_in(p: Project, fp: str, tid: int, shas: list[str], tip: str) -> str:
+    """The first version that carries task `tid`'s landed commits, confirmed with a single
+    upstream.check_fixed_in call: the version its landed commit's own bump reads when the task's
+    own push cut the bump (the bump commit is one of its landed commits), else the one at the
+    first bump-file change after them on the push branch. "" with no version_bump files, no
+    push-branch tip, or when the candidate carries none of them."""
+    files = upstream._bump_files(p)
+    if not shas or not files or not tip:
+        return ""
+    version = ""
+    for sha in shas:   # its own push cut the bump: a landed commit is the bump commit itself
+        at = push.pushed_version(p, p.root, sha)
+        if at and at != push.pushed_version(p, p.root, f"{sha}^"):
+            version = at
+            break
+    if not version:   # a push after the landing cut the bump: the first bump-file change after it
+        log = _git(p, "log", "--reverse", "--ancestry-path", "--format=%H",
+                   *[f"{s}..{tip}" for s in shas], "--", *files)
+        for c in log.stdout.split() if log.returncode == 0 else []:
+            if version := push.pushed_version(p, p.root, c):
+                break
+    if not version:
+        return ""
+    ok, _ = upstream.check_fixed_in(p, fp, version, tid, fetch=False)
+    return version if ok else ""
+
+
+def tend_own_resolves(p: Project) -> list[str]:
+    """Record the upstream notes a code task that landed its own change (`ttp push`, no push-queue
+    batch) names, each in the first version whose bump commit carries its landed commit: the
+    recording _resolve_upstream gives a reviewed batch, for a task with no batch. A landing whose
+    post-landing checks are still due waits for them (a failed check drops the task, so it never
+    records); only notes still open are recorded, each once. Returns the notes recorded."""
+    from . import landed, postland   # late: landed imports pushq
+    try:
+        ref = landed._push_ref(p, p.root)
+    except ValueError:
+        return []
+    tip = landed._commit(p.root, ref)
+    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0)]
+    if (p.db.kv(OWN_KEY) or {}).get("at") == at:
+        return []   # nothing landed and no check settled since the last full scan
+    plc = push.check_list((p.config().get("delivery") or {}).get("post_land_checks"))
+    done: list[str] = []
+    failed: list[str] = []
+    if tip:
+        own: dict[int, list[dict]] = {}
+        for r in postland.own_landings(p, 0):
+            own.setdefault(int(r["task"]), []).append(r)
+        for tid, rows in own.items():
+            t = p.db.task(tid)
+            if not t or t.get("kind") != "code" or (plc and max(float(r["ts"] or 0) for r in rows) > at[1]):
+                continue   # not its own code landing, or its newest landing's post-landing checks have not run
+            notes = [(fp, note_task) for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)]))
+                     if upstream.state(fp) == "open"]   # already recorded (never overwritten) or closed as not a bug
+            if not notes:
+                continue   # nothing to record: no git work for this task at all
+            shas, src = landed.task_shas(p, tid)
+            if not shas or landed.check(p, p.root, tid=tid, fetch=False, resolved=(shas, src))[0] != 0:
+                continue   # not on the push branch, or the checks dropped it; an undecided NOT_YET or
+                # CANNOT answer also records nothing: the note stays with whoever lands it later
+            try:
+                version = _first_fixed_in(p, notes[0][0], tid, shas, tip)
+            except (OSError, ValueError) as e:
+                failed.append(f"the notes of #{tid} ({e})")
+                continue
+            for fp, note_task in notes:
+                try:
+                    if version:
+                        upstream.resolve(fp, version, _resolution_text(note_task), p.name)
+                        done.append(fp)
+                except (OSError, ValueError) as e:
+                    failed.append(f"{fp} ({e})")
+    if done:
+        _event(p.db, None, "upstream_resolved", f"a task's own landing resolved upstream note"
+                                                f"{'s' if len(done) != 1 else ''} {', '.join(done)}",
+               queued=False, severity="low")
+    if failed:
+        _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
+                                                      f"failed: {'; '.join(failed)[:2000]}", queued=True)
+    if not tip:
+        return done   # the tip could not be read: no mark, so the scan retries next tick
+    p.db.set_kv(OWN_KEY, {"at": at})   # a full pass; one cut short (a spent git budget) rescans next tick
+    return done
 
 
 def _after(p: Project, b: dict, m: dict, status: str, alert: Callable, now: float) -> None:
@@ -3898,21 +4012,30 @@ def tend(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, **k: 
          may_requeue: bool = True) -> list[str]:
     """The tick's first-loop step: withdraw approvals whose review moved on, send reviews back when
     the queue was turned off (not while the settings cannot be read: `may_requeue` False), and
-    finalize batches. Cheap while the queue is empty."""
+    finalize batches; the notes a self-landed code task fixes are recorded after that
+    (tend_own_resolves), so a slow or failing scan never delays or skips a finalization.
+    Cheap while the queue is empty."""
     for bid in list(_children):
         _reap_child(bid)
     db = p.db
     if may_requeue:
         _note_after_push(p, cfg)
-    if not db.one("SELECT id FROM push_queue WHERE status IN ('approved','batched','held') LIMIT 1") and not db.one(
-            "SELECT id FROM push_batches WHERE after_finalized IS NULL LIMIT 1") and not db.kv(scopehold.KV):
-        return []
-    cancel_orphans(p)
-    if may_requeue:
-        queue_off(p, cfg)
-    changed = finalize(p, cfg, alert)
-    check_landing(p, cfg, alert)
-    tend_scope_holds(p, cfg)
+    changed: list[str] = []
+    if db.one("SELECT id FROM push_queue WHERE status IN ('approved','batched','held') LIMIT 1") or db.one(
+            "SELECT id FROM push_batches WHERE after_finalized IS NULL LIMIT 1") or db.kv(scopehold.KV):
+        cancel_orphans(p)
+        if may_requeue:
+            queue_off(p, cfg)
+        changed = finalize(p, cfg, alert)
+        check_landing(p, cfg, alert)
+        tend_scope_holds(p, cfg)
+    try:
+        tend_own_resolves(p)   # after the batch work: a slow or failing scan never delays it
+    except subprocess.TimeoutExpired:
+        pass   # a spent git budget defers the scan to the next tick (the kv mark is not set)
+    except Exception as e:   # a failure is an event, never a skipped batch finalization
+        _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
+                                                      f"failed: {e}", queued=True)
     return changed
 
 
