@@ -74,8 +74,11 @@ def _bad(db, now: float) -> list[dict]:
         out.append({"name": alias, "alias": alias, "cause": "outage",
                     "why": f"{alias} is in a recorded outage ({str((rec.get('entries') or [rec])[0].get('why') or '')[:80]})",
                     "match": machine_ledger.on_machine(alias)})
-    for name in machines.trouble(db, now):
-        if alias_of(name):   # a lock or pool that is merely busy is no machine to move off
+    for name, rec in machines.trouble(db, now).items():
+        # Waits say nothing about the machine: an external wait, a run-cap refusal or a
+        # self-inflicted release counted on it is not its failure. Only its own failures
+        # (crashed runs, failed hand-offs, reboots while held) name a machine as down.
+        if alias_of(name) and (rec.get("failures") or 0) >= machines.TROUBLE_AT:
             out.append({"name": name, "alias": alias_of(name), "cause": "down", "why": f"{name} keeps failing its tasks",
                         "match": lambda r, n=name: r == n})
     return out

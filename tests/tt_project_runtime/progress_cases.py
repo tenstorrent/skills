@@ -2215,3 +2215,59 @@ def test_progress_probe_on_a_file_an_enabled_command_schedule_writes_is_no_stall
         cur = lambda t, tid=tid, pr=pr: pr if t["id"] == tid else None
         got = _prog_counts(p, tid, pr, cur, [0] * 24, now - 6000, line="not yet")
         assert any(f"probe:#{tid}" in k for k in got) == (i > 0), (i, got[-1])
+
+
+def test_a_probe_stall_on_a_code_dependency_done_but_not_landed_is_not_stale(env):
+    """The dependency is `done` (reviewed) but its commit is not on the push branch: the probe
+    that waits for its landing is right, so no release; once the landing is recorded, the task is
+    released with the note."""
+    from ttp import sweep
+    from ttp.daemon import Daemon
+    from ttp.db import deferral
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    dep = p.db.add_task("code work", "s", kind="code")
+    p.db.update_task(dep, status="done")      # reviewed, not yet pushed
+    tid = _stalled(p, d, _LIVE_START, deps=[dep], now=now)
+    got, ran = _dispose(p, d, now, rcs={_LIVE_START: 1})
+    assert got == {tid: "listed"} and ran == []   # a wait that is not over is not re-run at all
+    assert deferral(p.db.task(tid)).get("when") == _LIVE_START and "your probe has said" not in p.db.task(tid)["spec"]
+    # the landing recorded: now a not-yet probe is genuinely stale
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?,?,?,?,?,?,?,?)", (dep, "ttp/t-x", "a" * 40, "land", "landed", "b" * 40, now, now))
+    later = now + sweep.PROBE_STALL_RECHECK_S + 1
+    got, ran = _dispose(p, d, later, rcs={_LIVE_START: 1})
+    t = p.db.task(tid)
+    assert got == {tid: "released-stale"} and ran == [_LIVE_START]
+    assert not deferral(t).get("when") and t["spec"].count("your probe has said not yet") == 1
+
+
+def test_a_probe_stall_releases_once_per_wait_even_when_the_probe_text_changes(env):
+    """A wait whose probe text changes each run (a fresh run dir in its retry_when) releases the
+    task once, not once per probe text: the release is marked on the task for the whole episode."""
+    from ttp import sweep
+    from ttp.daemon import Daemon, _current_probe
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    dep = _done_task(p)   # kind work: its wait is over once it is done
+    probe = "test -e state/out-ready || exit 1"
+    tid = _stalled(p, d, probe, deps=[dep], now=now)
+    released = []
+
+    def act(t, what, note):
+        released.append((t["id"], what))
+        p.db.update_task(t["id"], result=json.dumps({"status": "waiting", "retry_when": probe,
+                                                     "waiting_for": "its dependency"}))
+        return d._probe_stall_act(t, what, note)
+    got = sweep.dispose_probe_stalls(p.db, p.config(), now, _current_probe, lambda pr: 1 if pr == probe else None, act)
+    assert [r["disposition"] for r in got] == ["released-stale"] and released, got
+    # the task runs, ends waiting again on the same dependency, with a different probe text
+    p.db.update_task(tid, status="waiting", result=json.dumps({"status": "waiting", "retry_when": probe + " && true",
+                                                               "waiting_for": "its dependency"}))
+    from ttp import progress as _progress
+    st = _progress.load(p.db)
+    st["raised"]["stall:probe:#%d" % tid] = {"first": now - 7200, "since": now - 7200}
+    _progress._save(p.db, st)
+    p.db.set_kv(sweep.PROBE_STALL_KEY, {})   # even a lost kv record cannot release it twice
+    got = sweep.dispose_probe_stalls(p.db, p.config(), now + 60, _current_probe, lambda pr: 1, act)
+    assert not released[1:] and len(released) == 1, "the wait episode is released once only"

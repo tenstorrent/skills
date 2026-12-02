@@ -238,7 +238,8 @@ def test_stalegate_a_busy_lock_in_trouble_is_not_a_down_machine(env, monkeypatch
     """Resources the trouble report lists that are no known machine (a lock, a pool) never move or raise a task."""
     from ttp import machines, stalegates
     _sg_env(monkeypatch)
-    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"device": {}, "box-c": {}})
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None:
+                        {"device": {"failures": 2}, "box-c": {"failures": 2}})
     p = make(env)
     pooled = _sg_task(p, labels=["resource:device"])
     gone = _sg_task(p, labels=["resource:box-c"])
@@ -375,3 +376,21 @@ def test_stalegate_clearing_a_gate_keeps_a_timer_from_another_source(env, monkey
     stalegates.sweep(p, _SG_CFG, now)
     t = p.db.task(tid)
     assert _sg_labels(p, tid) == [] and t["not_before"] == now + 3600
+
+
+def test_stalegate_a_machine_with_only_waits_is_not_named_as_failing(env, monkeypatch):
+    """A healthy host whose tasks waited on external things (another task's landing, the run cap,
+    a self-inflicted release) is not a machine that 'keeps failing its tasks': only its own
+    failures (crashed runs, failed hand-offs, reboots while held) name a machine."""
+    from ttp import machines, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {
+        "box-c": {"failures": 2}, "box-a": {"failures": 1, "waits": 6}, "box-b": {"waits": 6}})
+    p = make(env)
+    on_c = _sg_task(p, labels=["resource:box-c"])
+    on_a = _sg_task(p, labels=["resource:box-a"])
+    on_b = _sg_task(p, labels=["resource:box-b"])
+    now = time.time() + _SG_OLD
+    stalegates.sweep(p, _SG_CFG, now)
+    keys = {json.loads(e["data"])["must_act"]["key"] for e in _sg_events(p)}
+    assert keys == {f"stale_gate-{on_c}"}, "box-c failed its own tasks; box-a and box-b only waited"

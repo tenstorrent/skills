@@ -74,6 +74,7 @@ from typing import Any, Callable
 
 from . import anchors, askrethink, credits, failover, holdloops, mitigate, obligations, outagetask, prguard, reviewsup, settinghold, timefmt, unblock, userpause
 from .db import DB, TERMINAL_TASK_STATES, deferral, dependency_ids, load_result, waiting_handoff
+from .landed import task_refs as landed_task_refs
 from .coordlimits import positive
 
 SWEEP_KIND = "blocker_sweep"
@@ -1200,6 +1201,37 @@ def _probe_sha(probe: str) -> str:
     return hashlib.sha1(probe.encode()).hexdigest()[:12]
 
 
+STALL_RELEASE = "stall_release"   # a task label marking the stall episode a release ended
+
+
+def _task_labels(t: dict) -> list:
+    try:
+        v = json.loads(t.get("labels") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return v if isinstance(v, list) else []
+
+
+def _stall_episode(t: dict, probe: str) -> str:
+    """(the probe's own sha, what it waits on: the ids its refs and dependencies name) of the
+    stall `t` is in: a release is once per episode, and a new episode starts only once both the
+    probe text and the wait itself changed."""
+    ids = ",".join(map(str, sorted(
+        {int(r) for r in landed_task_refs(probe) if r.isdigit()}
+        | {n for n in dependency_ids(t) if n is not None})))
+    return f"{_probe_sha(probe)}@{ids}"
+
+
+def _mark_stall_release(db: DB, tid: int, key: str) -> None:
+    """Persist the release on the task itself: a later sweep of the same episode, with the kv
+    record gone or rewritten, cannot release it again. The task row is read fresh: the release
+    act has just changed its labels."""
+    t = db.task(tid) or {}
+    labels = [lb for lb in _task_labels(t) if not (isinstance(lb, str) and lb.startswith(f"{STALL_RELEASE}:"))]
+    labels.append(f"{STALL_RELEASE}:{key}")
+    db.update_task(tid, labels=labels)
+
+
 def _user_gated(db: DB, t: dict, probe: str, cfg: dict, asks: list[dict]) -> str | None:
     """Why a probe only the user can end (a user marker, a saved secret, an open ask holding the
     task) is left alone, or None."""
@@ -1216,8 +1248,9 @@ def _user_gated(db: DB, t: dict, probe: str, cfg: dict, asks: list[dict]) -> str
 
 
 def _finished_waits(db: DB, t: dict, probe: str, run_probe: Callable[[str], Any]) -> tuple[bool, list[int], bool]:
-    """(finished, named, unrun): whether every task the probe names (a `landed:#N` ref, a dependency) is done
-    and each `landed:` ref passes on a re-run, the tasks named, and whether a re-run has no answer yet."""
+    """(finished, named, unrun): whether every task the probe names (a `landed:#N` ref, a dependency) is
+    done, and each `landed:` ref passes on a re-run, the tasks named, and whether a re-run has no answer yet.
+    A code dependency is over only once its landing is recorded: its "done" is a review verdict."""
     from . import landed
     # A ref as written that is no task id ('$T', '0') names a task that is never done.
     raw = landed.task_refs(probe)
@@ -1226,8 +1259,14 @@ def _finished_waits(db: DB, t: dict, probe: str, run_probe: Callable[[str], Any]
     deps = dependency_ids(t)
     named = sorted(set(refs) | {n for n in deps if n is not None and n != t["id"]})
     rows = [db.task(n) for n in named]
+    dep_ids = {n for n in deps if n is not None and n != t["id"]}
+    # A `landed:` ref is judged by its own re-run below. A code dependency's "done" is a review
+    # verdict, not a landing: it holds the task until its landing is recorded, else a probe that
+    # says not yet is right and releasing on it would call a correct probe stale.
     finished = (bool(named) and len(good) == len(raw) and None not in deps
-                and all(x and x["status"] == "done" for x in rows))
+                and all(x and x["status"] == "done" for x in rows)
+                and all((x["kind"] or "work") != "code" or landed.recorded(db, n)[0]
+                        for x, n in zip(rows, named) if n in dep_ids))
     unrun = False
     for n in refs if finished else ():
         got = run_probe(f"landed:#{n}")
@@ -1303,9 +1342,15 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
         if not probe:
             continue
         sha, prev = _probe_sha(probe), done.get(str(tid)) or {}
+        episode = _stall_episode(t, probe)
         if prev.get("probe") == sha and (prev.get("disposition") in PROBE_STALL_FINAL
                                          or now - float(prev.get("at") or 0) < PROBE_STALL_RECHECK_S):
             continue
+        mark = next((lb.split(":", 1)[1] for lb in _task_labels(t)
+                     if isinstance(lb, str) and lb.startswith(f"{STALL_RELEASE}:")), "")
+        m_sha, _, m_ids = mark.partition("@")
+        if mark and (m_sha == sha or m_ids == episode.partition("@")[2]):
+            continue   # released for this episode: the same probe text or the same wait
         if asks is None:
             asks = [{"id": int(a["id"]), "kind": a["kind"], "text": a["text"]}
                     for a in db.q("SELECT id, kind, text FROM messages WHERE direction='out' AND kind='ask' AND handled=0")]
@@ -1319,6 +1364,7 @@ def dispose_probe_stalls(db: DB, cfg: dict, now: float, current_probe: Callable[
             act(t, "passed", rec["why"])
         elif rec["disposition"] == "released-stale":
             act(t, "release", rec["note"])
+            _mark_stall_release(db, tid, episode)
         out.append({"task": tid, **rec})
     return out
 
