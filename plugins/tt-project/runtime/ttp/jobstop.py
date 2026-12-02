@@ -222,7 +222,7 @@ def group_of(rc: Path) -> int:
     return pid
 
 
-def gone(rc: Path) -> bool:
+def all_dead(rc: Path) -> bool:
     """Whether every process of the job at this .rc is dead (a zombie counts as dead): its wrapper is
     recorded and not alive here, and no process lives in its group, its session or below its members.
     False where the wrapper's pid cannot be read, or a live process still carries the job. A lock that a

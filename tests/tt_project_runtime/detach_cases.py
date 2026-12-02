@@ -105,7 +105,7 @@ def test_stop_records_its_reason_before_the_job_ends(env, tmp_path, monkeypatch)
     rc = _remote_job(tmp_path, host="box", boot=boot_id(), pid="", marker="")
     detach.started(rc).write_text("4242\n")
     killed, seen = [], []
-    monkeypatch.setattr(jobstop, "gone", lambda rc: False)   # the made-up wrapper pid stands for a live job
+    monkeypatch.setattr(jobstop, "all_dead", lambda rc: False)   # the made-up wrapper pid stands for a live job
     monkeypatch.setattr(locks, "any_free", lambda paths: bool(killed))
     monkeypatch.setattr(detach.os, "killpg", lambda pid, sig: killed.append(pid) or seen.append(detach.state(rc)))
     assert detach.state(rc) == ("running", "")
@@ -3853,7 +3853,7 @@ def test_a_job_whose_pids_are_all_dead_reads_died_though_another_process_holds_i
         assert st == "lost" and "no live pid; lock still held by another process" in why, (st, why)
         assert f"pid {holder.pid}" in why
         assert detach.close(rc)["status"] == "died" and not rc.exists()
-        assert _ttp_run(p, "detach", "--check", str(rc)).returncode != 1
+        assert _ttp_run(p, "detach", "--check", str(rc)).returncode == detach.FAILED_RC
     finally:
         holder.kill()
         holder.wait()

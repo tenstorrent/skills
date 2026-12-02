@@ -1525,7 +1525,7 @@ def state(rc: Path) -> tuple[str, str]:
             return "queued", ""
         if not locks.any_free([locks.job_lock(rc)]):
             from . import jobstop
-            if not jobstop.gone(rc):
+            if not jobstop.all_dead(rc):
                 return "running", ""
             holders = (locks.flock_pids([locks.job_lock(rc)]) or {}).get(locks.job_lock(rc)) or []
             why = "no live pid; lock still held by another process" + (f" (pid {holders[0]})" if holders else "")
