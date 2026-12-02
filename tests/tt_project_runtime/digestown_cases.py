@@ -32,3 +32,28 @@ def test_the_digest_lists_only_own_held_machines_in_full_and_folds_the_rest(env,
     assert "gamma: 15 open machine changes, 9 schedules" in text, text
     old = sum(len(heldwork.still_on_line(a, many + mine)) for a in ("own-a", "task-b", "held-c"))
     assert len(text) < old / 2, (len(text), old)
+
+
+def test_an_unchanged_expiring_line_folds_and_shows_in_full_again_when_it_changes_or_a_day_passes(env):
+    from ttp import coordinator as coord, memexpiry
+    p = make(env, "alpha")
+    names = [p.add_memory(f"a decision about to lapse {n}", kind="decision").stem for n in "ab"]
+    now = time.time()
+    memexpiry._rewrite(p, names[0], now + 2 * 86400, False)
+    course = lambda seen: dict(coord.digest_parts(p, {}, [], [], seen)[0]).get("course_check", "")
+    parts, seen = coord.digest_parts(p, {}, [], [])
+    assert f"- expiring: {names[0]} (last cited never)" in dict(parts)["course_check"]
+    # A second expiring entry changes the section: the first line is unchanged, so it is counted, the new one is whole.
+    memexpiry._rewrite(p, names[1], now + 2 * 86400, False)
+    text = course(seen)
+    assert f"- expiring: {names[1]} (last cited never)" in text and names[0] not in text, text
+    assert "1 advisory lines unchanged since " in text, text
+    # A reworded line is whole again.
+    memexpiry.cite(p, [{"why": f"per {names[0]}"}], now)
+    assert f"- expiring: {names[0]} (last cited {time.strftime('%Y-%m-%d', time.gmtime(now))})" in course(seen)
+    # All lines are whole again a day after the last time they all were.
+    lines = [f"- expiring: {n} (last cited never)" for n in names]
+    out, store = coord.fold_advisory(p, lines, None, now)
+    assert out == lines
+    assert coord.fold_advisory(p, lines, store, now + 3600)[0][0].startswith("- 2 advisory lines unchanged since")
+    assert coord.fold_advisory(p, lines, store, now + 86401)[0] == lines
