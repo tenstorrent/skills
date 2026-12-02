@@ -207,43 +207,46 @@ def test_the_landing_delay_line_grades_every_landing_of_the_week_and_reports_the
     assert "review delay: 24 h 15 min per landing (n=1), 7 d 1.0 h per landing (n=2)" in out
 
 
-def test_a_recent_fix_task_stops_the_line_asking_for_a_second_one(env):
-    # A fix task done in the last 7 days counts: the line stops asking for a task while the window
-    # still holds landings from before the fix.
+def test_a_landed_fix_covers_the_stage_only_while_no_landing_after_it_shows_the_delay(env):
+    # The flag reads the rows landed after the stage's most recent landed fix: a fix covers the
+    # rows before it, an open task stops a second one, and a delay after the fix asks again.
     from ttp import landings
     p = make(env)
     now = time.time()
-    _landed_code(p, now, created=-7200, runs=((-7000, -6500),), pushed=-600, title="slow landing")
-    rid = p.db.add_task(landings.FIX_TITLE + "unknown", "s", kind="code", status="done")
-    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 8 * 86400, now - 86400, rid))
+    _landed_with_review(p, now - 5 * 86400, 6000)   # a long review wait, landed before the fix
+    rid = p.db.add_task(landings.FIX_TITLE + "review", "s", kind="code", status="done")
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 8 * 86400, now - 4 * 86400, rid))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
-    assert top and "a task for it is open or recent" in top[0]
-    assert "queue one fix task" not in top[0]
-    # a recent task that failed fixed nothing and does not cover the stage
-    fid = p.db.add_task(landings.FIX_TITLE + "unknown", "s", kind="code", status="failed")
-    p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 86400, fid))
-    p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (rid,))
+    assert top and "no fix task needed" in top[0] and "queue one fix task" not in top[0]
+    _landed_with_review(p, now - 1800, 6000)         # the delay shows again after the fix
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "queue one fix task" in top[0]
+    p.db.x("UPDATE tasks SET status='open' WHERE id=?", (rid,))   # open: no second task is queued
+    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
+    assert "a task for it is open" in top[0] and "queue one fix task" not in top[0]
+    p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (rid,))  # a fix that failed fixed nothing
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]
     # the daily review's own task quotes the line in its spec: it covers nothing
-    sid = p.db.add_task("daily review", "queue one fix task titled 'landing time: unknown', at most one",
+    sid = p.db.add_task("daily review", "queue one fix task titled 'landing time: review', at most one",
                         kind="work", status="done", origin="schedule")
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]
     # a task names its stage in its spec too
-    p.db.x("UPDATE tasks SET status='done', title='ETA calibration', spec=? WHERE id=?",
-           ("this task also covers the 'landing time: unknown' follow-up", fid))
+    fid = p.db.add_task("ETA calibration", "this task also covers the 'landing time: review' follow-up",
+                        kind="code", status="done")
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 9 * 86400, now - 900, fid))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" not in top[0]
     # what counts is when a done fix finished, not when it was created
-    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 9 * 86400, now - 8 * 86400, fid))
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 9 * 86400, now - 3 * 86400, fid))
     top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]
 
 
-def test_the_line_asks_for_no_fix_when_the_last_24_h_show_none_of_the_delay(env):
-    # A delay that only the 7 d figure still holds (landings from before the fix) is printed as history
-    # and asks for no new fix task; the same delay in the last 24 h asks for one.
+def test_a_never_fixed_delay_asks_for_a_fix_even_on_a_quiet_day(env):
+    # A delay no fix ever landed for asks for a fix task on its 7 d record; the day's landings do
+    # not decide it (a clean or empty 24 h is not evidence the delay stopped).
     from ttp import landings
     p = make(env)
     now = time.time()
@@ -251,12 +254,9 @@ def test_the_line_asks_for_no_fix_when_the_last_24_h_show_none_of_the_delay(env)
     _landed_code(p, now, created=-1000, runs=((-1000, -400),), pushed=-300, title="clean")   # within 24 h, no review
     out = landings.audit_lines(p.db, now)
     top = [x for x in out if x.startswith("top recurring landing delay")]
-    assert top and "review" in top[0] and "queue one fix task" not in top[0] and "no fix task needed" in top[0]
+    assert top and "review" in top[0] and "queue one fix task" in top[0] and "no fix task needed" not in top[0]
     assert "review delay: 24 h 0 s per landing (n=1), 7 d 52 min per landing (n=2)" in out
-    _landed_with_review(p, now - 1800, 6000)        # the delay shows again within 24 h
-    top = [x for x in landings.audit_lines(p.db, now) if x.startswith("top recurring landing delay")]
-    assert "queue one fix task" in top[0]
-    q = make(env)                                    # nothing landed in 24 h: nothing says the delay stopped
+    q = make(env)                                    # nothing landed in 24 h: the record still asks
     _landed_with_review(q, now - 3 * 86400, 6000)
     top = [x for x in landings.audit_lines(q.db, now) if x.startswith("top recurring landing delay")]
     assert "queue one fix task" in top[0]

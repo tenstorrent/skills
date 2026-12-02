@@ -431,21 +431,33 @@ def event_counts(db, since: float) -> dict[str, int]:
 FIX_TITLE = "landing time: "
 
 
-def fix_covered(db, cause: str, now: float) -> bool:
-    """Whether a task about `cause` covers the stage: open, or done in the last 7 days (the window
-    still holds landings from before its fix). A scheduled task never covers it (the daily review
-    quotes the line in its spec). A task names the stage in its title or its spec (the
-    review adds one only when none does)."""
+def fix_tasks(db, cause: str) -> list[dict]:
+    """The tasks naming the stage `cause` in their title or spec (the review adds one only when
+    none does). A scheduled task never names a stage: the daily review quotes the line in its
+    spec, and a quote is not a fix."""
     like = f"%{FIX_TITLE}{cause}%"
-    return bool(db.q("SELECT 1 FROM tasks WHERE origin<>'schedule' AND (status NOT IN ('done','failed','cancelled') "
-                     "OR (status='done' AND MAX(created, updated)>=?)) AND (title LIKE ? OR spec LIKE ?) "
-                     "LIMIT 1", (now - WEEK_S, like, like)))
+    return db.q("SELECT status, created, updated FROM tasks WHERE origin<>'schedule' "
+                "AND (title LIKE ? OR spec LIKE ?)", (like, like))
+
+
+def fix_covered(db, cause: str) -> bool:
+    """Whether a task about `cause` is open: a second one is never queued while one runs. A
+    landed fix covers the stage only by its rows (`fix_landed_at`), not by its age."""
+    return any(t["status"] not in CLOSED for t in fix_tasks(db, cause))
+
+
+def fix_landed_at(db, cause: str) -> float:
+    """When the newest landed fix for `cause` finished (0.0 when none landed): the delay is
+    judged only on rows landed after it, so a fix is never asked for on rows it already fixed
+    and never hidden by a quiet day while it fixed nothing."""
+    return max((max(_f(t["created"]) or 0.0, _f(t["updated"]) or 0.0)
+                for t in fix_tasks(db, cause) if t["status"] == "done"), default=0.0)
 
 
 def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
     """The daily review's lines: the slowest landings of 24 h with their dominant cause, the top
     recurring cause over 7 days with the instruction to queue one fix task for it (never a second
-    while one is open or recent), and that cause's delay per landing over 24 h and 7 d."""
+    while one is open), and that cause's delay per landing over 24 h and 7 d."""
     day = landed(db, now - DAY_S, now, p=p)
     out = []
     if day:
@@ -462,14 +474,16 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             line = (f"top recurring landing delay, 7 d: {cause} {dur(s)} ({share:.0%} of {sm['count']} landings' "
                     f"time; median created to landed {dur(sm['median_s'])}, p90 {dur(sm['p90_s'])})")
             dsm = summary(day) if day else None
-            # The 7 d figure is history: a fix is asked for only while landings of the last 24 h still show the delay
-            # (a done fix covers 7 d above; a fix that landed under another title shows as a clean 24 h).
-            if fix_covered(db, cause, now):
-                line += "; a task for it is open or recent"
-            elif day and not dsm["gaps"]["by_cause"].get(cause, 0.0):   # no landing in 24 h: nothing says it stopped
-                line += "; none of it in the last 24 h: no fix task needed"
+            # The 7 d figure is history: the flag reads only rows landed after the stage's most
+            # recent landed fix (every row when none landed), so an unfixed delay asks for a fix
+            # on its record, and a fix stops the ask only while no landing after it shows the delay.
+            after = summary([r for r in week if r["landed"] > fix_landed_at(db, cause)])
+            if fix_covered(db, cause):
+                line += "; a task for it is open"
+            elif after["gaps"]["by_cause"].get(cause, 0.0):
+                line += f"; no task for it is open: queue one fix task titled '{FIX_TITLE}{cause}', at most one"
             else:
-                line += f"; no task for it is open or recent: queue one fix task titled '{FIX_TITLE}{cause}', at most one"
+                line += "; none of it since its last fix: no fix task needed"
             out.append(line)
             gap = {"24 h": (day, dsm), "7 d": (week, sm)}
             out.append(f"{cause} delay: " + ", ".join(
