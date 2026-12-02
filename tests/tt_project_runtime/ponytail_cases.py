@@ -164,6 +164,65 @@ def test_a_draft_pr_over_the_pr_size_is_refused_without_a_reason(env, tmp_path, 
     assert _size_problem(args, None, cfg, cwd=str(repo)) is None
 
 
+def _two_remote_repo(tmp_path):
+    """A branch adding 80 lines over `base`, with `origin` (a mirror) whose main sits 400 lines further back
+    and `github` (the PR's target repository) whose main is `base`."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git_out(repo, "init", "-q", "-b", "work")
+    commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm"]
+    (repo / "a.py").write_text("x\n")
+    _git_out(repo, "add", ".")
+    _git_out(repo, *commit, "root")
+    old = _git_out(repo, "rev-parse", "HEAD").strip()
+    (repo / "big.py").write_text("".join(f"{i}\n" for i in range(400)))
+    _git_out(repo, "add", ".")
+    _git_out(repo, *commit, "upstream history")
+    base = _git_out(repo, "rev-parse", "HEAD").strip()
+    (repo / "b.py").write_text("".join(f"{i}\n" for i in range(80)))
+    _git_out(repo, "add", ".")
+    _git_out(repo, *commit, "change")
+    for name, ref in (("origin", old), ("github", base)):
+        _git_out(repo, "remote", "add", name, f"https://github.com/acme/{'mirror' if name == 'origin' else 'tool'}.git")
+        _git_out(repo, "update-ref", f"refs/remotes/{name}/main", ref)
+    return repo
+
+
+def test_the_draft_pr_size_is_measured_on_the_remote_the_pr_targets(env, tmp_path, monkeypatch):
+    """With the PR's repository on a remote other than origin, the size counts only the branch's own lines:
+    the remote is the one --repo names, else the branch's upstream or push remote, else gh's default repo
+    (git config), else origin; a remote without the base ref leaves the size unknown."""
+    from ttp.prguard import _size_problem
+    monkeypatch.delenv("TTP_TEST_PONYTAIL")
+    repo = _two_remote_repo(tmp_path)
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    monkeypatch.delenv("TTP_TASK", raising=False)
+    cfg = {"review": {"ponytail_pr_lines": 50}}
+    args = ["--draft", "--base", "main", "--title", "t"]
+
+    def adds(extra=()):
+        why = _size_problem(args + list(extra), None, cfg, cwd=str(repo))
+        return why and re.search(r"it adds (\d+) lines", why)[1]
+    assert adds() == "480"   # no hint: origin, as before
+    assert adds(["--repo", "acme/tool"]) == "80"
+    assert adds(["-R", "github.com/ACME/tool.git"]) == "80"
+    assert adds(["--repo", "acme/mirror"]) == "480"
+    assert adds(["--repo", "acme/tool", "--base", "dev"]) is None   # github has no dev or HEAD: unknown
+    _git_out(repo, "config", "remote.github.gh-resolved", "base")
+    assert adds() == "80"
+    _git_out(repo, "config", "--unset", "remote.github.gh-resolved")
+    _git_out(repo, "config", "remote.origin.gh-resolved", "acme/tool")
+    assert adds() == "80"
+    _git_out(repo, "config", "branch.work.remote", "origin")
+    assert adds() == "480"   # the branch's upstream comes before gh's default
+    _git_out(repo, "config", "branch.work.remote", "github")
+    assert adds() == "80"
+    cfg["review"]["ponytail_pr_lines"] = 100
+    assert adds() is None
+
+
 def test_a_lane_reviews_own_push_lands_only_on_its_pass_and_within_the_size(env, tmp_path, monkeypatch):
     """`ttp push` from a lane review needs the lane's pass on HEAD; over review.ponytail_land_lines (excluded
     paths left out) it also needs a `why this size:` line."""

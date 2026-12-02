@@ -931,10 +931,30 @@ def _checks_problem(cwd: str | None = None) -> str | None:
             f"{head[:12] or '(unknown)'}. " + CHECKS_HOW)
 
 
+def _target_remote(cwd: str | None, repo: str | None) -> str:
+    """The remote a draft PR targets: the one whose URL names --repo's owner/name, else the branch's
+    upstream or push remote, else the one gh's default repo names (`gh repo set-default` keeps it in git
+    config, so no network call), else origin."""
+    from .prhead import slug
+    urls = dict(re.findall(r"^remote\.(.+)\.url (.+)$",
+                           _git_out(cwd, "config", "--get-regexp", r"^remote\..*\.url$"), re.M))
+
+    def named(owner_name: str) -> str:
+        want = tuple(owner_name.lower().removesuffix(".git").split("/")[-2:])
+        return next((r for r, u in urls.items() if slug(u) == want), "")
+    branch = _git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")
+    keys = (*((f"branch.{branch}.remote", f"branch.{branch}.pushRemote") if branch else ()), "remote.pushDefault")
+    resolved = re.findall(r"^remote\.(.+)\.gh-resolved (.+)$",
+                          _git_out(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$"), re.M)
+    return next((r for r in (named(repo) if repo else "", *(_git_out(cwd, "config", "--get", k) for k in keys),
+                             *(r if v == "base" else named(v) for r, v in resolved)) if r in urls), "origin")
+
+
 def _size_problem(args: list[str], stdin_text: str | None, cfg: dict | None, cwd: str | None = None) -> str | None:
     """Inside a run: why this draft PR is too big to open (ponytail.size_problem at
-    review.ponytail_pr_lines, measured against origin/<--base>, else origin/HEAD); its reason may be in
-    the task's spec or the PR body. None outside a run or when the size is unknown."""
+    review.ponytail_pr_lines, measured against <remote>/<--base>, else <remote>/HEAD, on the remote the PR
+    targets: _target_remote); its reason may be in the task's spec or the PR body. None outside a run or
+    when the size is unknown."""
     run_dir = os.environ.get("TTP_RUN_DIR")
     if not run_dir:
         return None
@@ -946,7 +966,8 @@ def _size_problem(args: list[str], stdin_text: str | None, cfg: dict | None, cwd
     opts, _ = _scan(args, CREATE_VALUES)
     head = _git_out(cwd, "rev-parse", "HEAD")
     base = opts.get("--base") or opts.get("-B")
-    added = next((n for ref in ([f"origin/{base}"] if base else []) + ["origin/HEAD"]
+    remote = _target_remote(cwd, opts.get("--repo") or opts.get("-R")) if head else ""
+    added = next((n for ref in ([f"{remote}/{base}"] if base else []) + [f"{remote}/HEAD"]
                   if (n := ponytail.added_lines(cwd or ".", ref, head)) is not None), None) if head else None
     text = " ".join(str(opts[k]) for k in ("--body", "-b") if k in opts)
     for k in ("--body-file", "-F"):
