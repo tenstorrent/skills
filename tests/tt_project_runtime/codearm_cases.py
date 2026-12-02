@@ -236,14 +236,7 @@ def test_code_arm_switch_back_never_counts_the_tasks_that_tripped_it_once_the_se
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
     def tasks():
-        for arm, land in (("sonnet", True), ("glm", False)) * 2:
-            t = _ca_task(p)
-            p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": arm, "why": "coin", "seed": "", "ts": clock[0]})
-            p.db.x("UPDATE tasks SET status=? WHERE id=?", ("done" if land else "failed", t["id"]))
-            if land:
-                p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
-                       "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", clock[0], clock[0],
-                                                   "abc"))
+        _ca_dealt(p, clock[0])
     tasks()
     clock[0] += 60
     assert codearm.guard_run(p.db, cfg, clock[0])["new_trip"]
@@ -255,6 +248,92 @@ def test_code_arm_switch_back_never_counts_the_tasks_that_tripped_it_once_the_se
     tasks()
     clock[0] += codearm.GUARD_EVERY_S
     assert codearm.guard_run(p.db, cfg, clock[0])["new_trip"], "new bad tasks after the re-arm trip it again"
+
+
+def _ca_dealt(p, now, pairs=(("sonnet", True), ("glm", False)) * 2):
+    from ttp import codearm
+    for arm, land in pairs:
+        t = _ca_task(p)
+        p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": arm, "why": "coin", "seed": "", "ts": now})
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", ("done" if land else "failed", t["id"]))
+        if land:
+            p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
+                   "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
+
+
+def test_code_arm_a_trip_records_its_rule_and_a_held_trip_keeps_dispatch_off_glm(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=1.0, glm_guard_min=2)
+    t = _ca_task(p)
+    assert codearm.choose(p.db, cfg, t, "standard", peek=True)["run"] == "glm"
+    now = time.time()
+    _ca_dealt(p, now)
+    row = codearm.guard_run(p.db, cfg, now + 1)
+    assert row["new_trip"] and row["held"]
+    assert "7 days to" in codearm.guard_text(row).split("\n")[1] and "tripped: " in codearm.guard_text(row).split("\n")[1]
+    assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE
+    got = codearm.choose(p.db, cfg, t, "standard", peek=True)
+    assert (got["run"], got["why"]) == ("claude", "switched back")
+    assert any(ln.startswith("- switched back since ") for ln in codearm.review_lines(p.db, cfg, now + 1))
+
+
+def test_code_arm_a_trip_decided_under_an_older_rule_is_judged_again_and_released_when_it_no_longer_trips(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=2)
+    now = time.time()
+    p.db.set_kv(codearm.OFF_KV, {"ts": now - 3600, "setting": codearm.setting_mark(cfg), "why": "GLM had 2 reverts"})
+    p.db.set_kv(codearm.DAYS_KV, [{"ts": now - 3000, "tripped": True, "why": "GLM had 2 reverts", "min_tasks": 2,
+                                   "pts": 10.0, "table": {"arms": {}}}])
+    assert codearm.held(p.db, cfg)
+    row = codearm.guard_run(p.db, cfg, now)   # not 23 h since the last row: the old rule's trip is judged at once
+    assert row and not row["tripped"] and not row["held"] and not codearm.held(p.db, cfg)
+    assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE   # its ts stays as the window's floor
+    assert codearm.guard_run(p.db, cfg, now + 1) is None
+
+
+def test_code_arm_a_trip_decided_under_an_older_rule_stays_held_under_the_current_rule_when_it_still_trips(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=2)
+    now = time.time()
+    _ca_dealt(p, now)
+    p.db.set_kv(codearm.OFF_KV, {"ts": now + 60, "setting": codearm.setting_mark(cfg), "why": "old wording"})
+    row = codearm.guard_run(p.db, cfg, now + 120)   # the tasks before the old trip count again: the rule changed
+    assert row["tripped"] and row["held"] and not row.get("new_trip")
+    off = p.db.kv(codearm.OFF_KV)
+    assert (off["ts"], off["rule"], off["why"]) == (now + 60, codearm.GUARD_RULE, row["why"])
+    assert codearm.guard_run(p.db, cfg, now + 121) is None
+
+
+def test_code_arm_a_trip_of_a_changed_setting_is_released_without_counting_the_tasks_that_tripped_it(env):
+    from ttp import codearm
+    p = make(env)
+    now = time.time()
+    _ca_dealt(p, now)
+    p.db.set_kv(codearm.OFF_KV, {"ts": now + 60, "setting": "an older setting", "why": "old"})
+    cfg = _ca_cfg(glm_share=0.4, glm_guard_min=2)
+    row = codearm.guard_run(p.db, cfg, now + 120)
+    assert not row["tripped"] and p.db.kv(codearm.OFF_KV)["ts"] == now + 60
+    row = codearm.guard_run(p.db, cfg, now + 120 + codearm.GUARD_EVERY_S)
+    assert not row["tripped"] and row["table"]["arms"]["glm"]["tasks"] == 0
+
+
+def test_code_arm_the_report_gives_one_verdict_never_a_trip_beside_reverts_not_compared(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    legacy = {"ts": now - 600, "tripped": True, "why": "GLM had 2 reverts within 3 days against Sonnet's 0",
+              "min_tasks": 15, "pts": 10.0, "table": {"arms": {}}}   # a row from before reverts_vs was recorded
+    p.db.set_kv(codearm.DAYS_KV, [legacy])
+    text = "\n".join(codearm.review_lines(p.db, cfg, now))   # not held now
+    assert "tripped, no longer held" in text and "reverts not compared" not in text and "tripped:" not in text
+    p.db.set_kv(codearm.OFF_KV, {"ts": now - 700, "setting": codearm.setting_mark(cfg), "why": legacy["why"]})
+    text = "\n".join(codearm.review_lines(p.db, cfg, now))
+    assert "tripped:" in text and "switched back since " in text and "reverts not compared" not in text
+    assert any("reverts not compared" in ln for ln in codearm.guard_report_lines({**legacy, "reverts_vs": ""}))
 
 
 def test_code_arm_cap_moves_with_refusals_and_waits(env):

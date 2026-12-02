@@ -54,7 +54,7 @@ from .util import num_in, task_labels
 
 KEY = "code_arm"                    # a route entry's and a run note's field: the arm the run took
 ARM_KV = "code_arm:"                # kv code_arm:<task id>: {"arm", "why", "seed", "ts"}
-OFF_KV = "code_arm_off"             # the guard's trip: {"ts", "setting", "why", "row"}
+OFF_KV = "code_arm_off"             # the guard's trip: {"ts", "setting", "rule", "why"}
 DAYS_KV = "code_arm_days"           # the guard's daily rows, newest last
 CAP_KV = "code_arm_cap"             # {"cap", "ts", "why"}
 ARMS = ("glm", "sonnet", "claude")
@@ -79,6 +79,7 @@ GUARD_PTS = 10.0
 GUARD_MIN = 15
 GUARD_EVERY_S = 23 * 3600.0
 GUARD_KEEP = 90
+GUARD_RULE = 2                      # the guard's verdict rule: a trip recorded under another one is judged again
 CAP = {"start": 4, "min": 1, "max": 16}   # glm_cap {"start", "min", "max"} sets them (1-64)
 CAP_EVERY_S = 3600.0
 WAIT_LOW_S = 10.0                   # mean server wait per call (chatbridge per_call wait_s) that still counts as low
@@ -578,15 +579,15 @@ def _reverts_worse(g: dict, b: dict, pts: float) -> bool:
             and p is not None and p <= glmshare.WORSE_P)
 
 
-def guard_check(db, cfg: dict, now: float | None = None) -> dict:
+def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> dict:
     """The switch-back row: trips when GLM's landed-within-one-fix-round rate is more than `pts` points below
     Sonnet's (each with `min_tasks` decided tasks), or its reverts per decided task are significantly more than the
     baseline's (_revert_base, _reverts_worse; only reverts that landed, counted for the model that served the
-    change)."""
+    change). The tasks that tripped it never count again once the setting changes (re-armed), unless `full`."""
     now = time.time() if now is None else now
     s = settings(cfg) or {"pts": GUARD_PTS, "min_tasks": GUARD_MIN}
-    off = db.kv(OFF_KV)   # the tasks that tripped it never count again once the setting changes (re-armed)
-    tab = day_table(db, cfg, max(now - WINDOW_S, float(off.get("ts") or 0) if isinstance(off, dict) else 0), now)
+    off = db.kv(OFF_KV)
+    tab = day_table(db, cfg, max(now - WINDOW_S, float(off.get("ts") or 0) if isinstance(off, dict) and not full else 0), now)
     g, so = tab["arms"]["glm"], tab["arms"]["sonnet"]
     enough = min(g["decided"], so["decided"]) >= s["min_tasks"]
     gap = round((so["one_round_rate"] - g["one_round_rate"]) * 100, 1) if enough else None
@@ -605,21 +606,30 @@ def guard_check(db, cfg: dict, now: float | None = None) -> dict:
 
 def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
     """Daily: None when the arm is off or the guard ran under GUARD_EVERY_S ago; else the row, kept in DAYS_KV. A
-    new trip records OFF_KV with the current setting and comes back with "new_trip": the caller raises the event."""
+    new trip records OFF_KV with the current setting and rule and comes back with "new_trip": the caller raises the
+    event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, over the full
+    window, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
+    floor); with the setting changed it is only stamped with the rule."""
     now = time.time() if now is None else now
     if not settings(cfg):
         return None
     rows = db.kv(DAYS_KV)
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-    if rows and now - float(rows[-1].get("ts") or 0) < GUARD_EVERY_S:
+    off = db.kv(OFF_KV)
+    stale = isinstance(off, dict) and off.get("rule") != GUARD_RULE
+    if rows and not stale and now - float(rows[-1].get("ts") or 0) < GUARD_EVERY_S:
         return None
-    row = guard_check(db, cfg, now)
+    same = held(db, cfg)
+    row = guard_check(db, cfg, now, full=stale and same)
+    if stale:
+        db.set_kv(OFF_KV, {**off, "rule": GUARD_RULE, **({"why": row["why"]} if same and row["tripped"] else {"setting": ""})})
     row["held"] = held(db, cfg)
+    new = row["tripped"] and not row["held"]
+    if new:
+        db.set_kv(OFF_KV, {"ts": now, "setting": setting_mark(cfg), "rule": GUARD_RULE, "why": row["why"]})
+        row["held"] = True
     db.set_kv(DAYS_KV, (rows + [row])[-GUARD_KEEP:])
-    if row["tripped"] and not row["held"]:
-        db.set_kv(OFF_KV, {"ts": now, "setting": setting_mark(cfg), "why": row["why"]})
-        return {**row, "new_trip": True}
-    return row
+    return {**row, "new_trip": True} if new else row
 
 
 def guard_text(row: dict) -> str:
@@ -632,7 +642,8 @@ def guard_report_lines(row: dict) -> list[str]:
     bounces and $ per task, and a warning for each compared arm under `min_tasks` decided tasks."""
     gap = row.get("gap_pts")
     out = [f"- switch-back guard, 7 days to {time.strftime('%m-%d %H:%M', time.localtime(row['ts']))}: "
-           + (f"tripped: {row['why']}" if row.get("tripped") else "not tripped")
+           + (f"tripped: {row['why']}" if row.get("tripped") and row.get("held", True)
+              else "tripped, no longer held: the setting changed since" if row.get("tripped") else "not tripped")
            + (f" (GLM {abs(gap):g} points {'below' if gap >= 0 else 'above'} Sonnet on landing within one fix round, "
               f"limit {row['pts']:g})" if gap is not None and not row.get("tripped") else "")]
     arms = (row.get("table") or {}).get("arms") or {}
@@ -645,12 +656,12 @@ def guard_report_lines(row: dict) -> list[str]:
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "
                        "their landing rates are not compared")
-    if not row.get("reverts_vs"):
+    if "reverts_vs" in row and not row["reverts_vs"]:   # an older row has no such key: nothing to say
         out.append(f"  - reverts not compared: GLM and a baseline arm need {row['min_tasks']} decided tasks each")
     return out
 
 
-def table_lines(tab: dict, held_why: str = "") -> list[str]:
+def table_lines(tab: dict, held_why: str = "", held_ts: float = 0.0) -> list[str]:
     """The per-arm table for the daily review, one line per arm with tasks."""
     out = []
     for name, a in (tab.get("arms") or {}).items():
@@ -664,7 +675,8 @@ def table_lines(tab: dict, held_why: str = "") -> list[str]:
                    f"server waits {a['waits']} ({a['wait_s']:g} s), refusals {a['refusals']}, tokens in "
                    f"{a['in']:,} uncached + {a['cached']:,} cached, out {a['out']:,}, ${a['usd']:.2f}")
     if held_why:
-        out.append(f"- switched back: {held_why}")
+        since = time.strftime(" since %m-%d %H:%M", time.localtime(held_ts)) if held_ts else ""
+        out.append(f"- switched back{since}: {held_why}")
     return out
 
 
@@ -676,8 +688,9 @@ def review_lines(db, cfg: dict, now: float | None = None) -> list[str]:
     off = db.kv(OFF_KV) if held(db, cfg) else None
     rows = db.kv(DAYS_KV)
     last = rows[-1] if isinstance(rows, list) and rows and isinstance(rows[-1], dict) else None
-    return (table_lines(day_table(db, cfg, now - 86400, now), str((off or {}).get("why") or ""))
-            + (guard_report_lines(last) if last else []))
+    return (table_lines(day_table(db, cfg, now - 86400, now), str((off or {}).get("why") or ""),
+                        float((off or {}).get("ts") or 0))
+            + (guard_report_lines({**last, "held": held(db, cfg)}) if last else []))
 
 
 def running(db) -> int:
