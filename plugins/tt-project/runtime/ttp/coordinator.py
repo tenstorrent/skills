@@ -766,6 +766,7 @@ COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", 
 LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: hash}}
 # Advisory Course check lines (an expiring entry, an unused-rule review, a rule that may retire) show in full
 # when new or reworded, then fold into one count line, in full again once a day (fold_advisory).
+ADVISORY_FULL_S = 86400   # fold_advisory shows every advisory line whole again this often
 ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
 ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
 ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
@@ -1242,7 +1243,7 @@ def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[lis
         return lines, None
     before = before if isinstance(before, dict) else {}
     old = before.get("lines") or {}
-    day = now - float(before.get("full") or 0) >= 86400
+    day = now - float(before.get("full") or 0) >= ADVISORY_FULL_S
     fold = [ln for ln in adv if not day and _sha(ln) in old]
     store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
              "full": before.get("full") if not day and before else now}
