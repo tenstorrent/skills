@@ -24394,3 +24394,72 @@ def test_a_self_landed_task_waits_for_its_post_landing_checks_and_a_reverted_one
     assert pushq.tend_own_resolves(s.p) == [fp]
     r = upstream.resolution(fp)
     assert r and r["fixed_in"] == "0.3.0" and f"#{s.code}" in r["note"], "the reverted task's note, at the re-land"
+
+
+def test_a_self_landed_tasks_own_bump_commit_names_its_notes_version(env, monkeypatch):
+    """A code task that lands itself cuts its own version bump commit, which no push_batches row
+    names: its note records at that bump commit's version, not at the next batch's."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    note = [{"title": "upstream: own bump", "spec": "s"}]
+    fp = upstream.fingerprint(note[0]["title"], "s")
+    upstream.append("other", 2, note)
+    # its own landing records the pushed head, which is the bump commit itself
+    (s.path / "pyproject.toml").write_text('version = "0.2.0"\n')
+    _git_out(s.path, "add", "pyproject.toml")
+    _git_out(s.path, "commit", "-qm", "tt-project: 0.2.0")
+    _git_out(s.path, "push", "-q", "origin", "HEAD:refs/heads/proj")
+    s.p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
+             (f"m{time.monotonic_ns()}", s.code, _git_out(s.path, "rev-parse", "HEAD"), "origin/proj", time.time()))
+    s.p.db.update_task(s.code, result=json.dumps({"status": "done", "resolves": [fp]}))
+    assert pushq.tend_own_resolves(s.p) == [fp]
+    r = upstream.resolution(fp)
+    assert r and r["fixed_in"] == "0.2.0", "its own bump commit's version, with no batch naming it"
+
+
+def test_the_own_notes_scan_tries_one_candidate_version_per_note_not_every_pushed_one(env, monkeypatch):
+    """The version a note records is derived from the task's landed commits (its own bump commit,
+    else the first bump-file change after them) and confirmed with one check_fixed_in call: the
+    pushed versions behind the landing are never walked."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    note = [{"title": "upstream: bounded", "spec": "s"}]
+    fp = upstream.fingerprint(note[0]["title"], "s")
+    upstream.append("other", 2, note)
+    for i in range(40):   # many earlier pushed versions, all older than the task's landing
+        s.p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, pushed_sha, version, tip, "
+                 "finalized) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (f"old{i}", "m", "origin/proj", time.time() - 4, time.time() - 3, "pushed",
+                  "e" * 39 + f"{i % 16:x}", f"0.0.{i}", s.head, time.time()))
+    calls = []
+    real = upstream.check_fixed_in
+    def counting(p, fp_, v, tid, fetch=True):
+        calls.append(v)
+        return real(p, fp_, v, tid, fetch=fetch)
+    monkeypatch.setattr("ttp.upstream.check_fixed_in", counting)
+    _own_landing(s, s.code, s.path, "0.2.0", [fp])
+    assert pushq.tend_own_resolves(s.p) == [fp]
+    r = upstream.resolution(fp)
+    assert r and r["fixed_in"] == "0.2.0", r
+    assert calls == ["0.2.0"], "one confirmation call, not one per pushed version"
+
+
+def test_a_failing_own_notes_scan_never_stops_pushq_tend_from_finalizing_a_batch(env, monkeypatch):
+    """pushq.tend does its batch work first and a raising own-notes scan is an event: the batch still
+    finalizes that tick."""
+    from ttp import pushq
+    s = _pq(env, monkeypatch)
+    _pq_plan(s, outcome="pushed", sha="ab" * 20)
+    _pq_hand_off(env, s)
+    _pq_batch(s)
+
+    def boom(p):
+        raise RuntimeError("the scan broke")
+    monkeypatch.setattr(pushq, "tend_own_resolves", boom)
+    mark = _pq_mark(s.p)
+    pushq.tend(s.p)
+    assert s.p.db.task(s.review)["status"] == "done", "the batch was still finalized"
+    ev = [e for e in _pq_events(s.p, mark) if e["kind"] == "upstream_resolve_failed"]
+    assert ev and "the scan broke" in ev[0]["text"], _pq_events(s.p, mark)

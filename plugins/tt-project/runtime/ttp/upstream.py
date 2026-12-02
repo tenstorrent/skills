@@ -72,7 +72,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import project
+from . import gitmemo, project
 from .project import durable_append
 from .util import read_dict
 
@@ -1330,8 +1330,9 @@ def version_commit(p: project.Project, repo: Path, ref: str, version: str) -> st
         return ""
     pat = "[\"']" + version.replace(".", "\\.") + "[\"']"   # the same in basic and extended regex
     try:
-        log = subprocess.run(["git", "-C", str(repo), "log", "--reverse", "--format=%H", "-G", pat, ref, "--",
-                              files[0]], text=True, capture_output=True, timeout=GIT_LOG_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        log = gitmemo.run(["git", "-C", str(repo), "log", "--reverse", "--format=%H", "-G", pat, ref, "--",
+                           files[0]], timeout=GIT_LOG_TIMEOUT_S, text=True, capture_output=True,
+                          stdin=subprocess.DEVNULL)   # a read: capped by the tick's git budget
     except (OSError, subprocess.TimeoutExpired):
         return ""
     for sha in log.stdout.split()[:20] if log.returncode == 0 else []:
