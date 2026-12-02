@@ -551,15 +551,26 @@ def test_every_alert_prefix_of_an_area_is_a_key_the_runtime_raises():
             assert any(pat.search(t) for t in src.values()), f"{area}: nothing in the runtime raises {pre!r}"
 
 
+_RUNTIME_TREES: list = []
+
+
+def _runtime_trees() -> list:
+    """The parsed runtime sources, read once: every prefix scans the same files."""
+    import ast
+    from pathlib import Path
+    from ttp import rollout_health as rh
+    if not _RUNTIME_TREES:
+        _RUNTIME_TREES.extend(ast.parse(f.read_text()) for f in sorted(Path(rh.__file__).parent.glob("*.py")))
+    return _RUNTIME_TREES
+
+
 def _raised_severities(pre: str) -> set[str]:
     """The severities the runtime's alert(...) calls give a key starting with `pre` (a call without one is high,
     the default of Daemon.alert); none found: the key is raised some other way, as high."""
     import ast
-    from pathlib import Path
-    from ttp import rollout_health as rh
     found: set[str] = set()
-    for f in Path(rh.__file__).parent.glob("*.py"):
-        for n in ast.walk(ast.parse(f.read_text())):
+    for tree in _runtime_trees():
+        for n in ast.walk(tree):
             if not (isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) == "alert" and n.args):
                 continue
             key = n.args[0]
@@ -574,8 +585,7 @@ def _raised_severities(pre: str) -> set[str]:
 def test_every_alert_prefix_of_an_area_is_stored_where_the_health_watch_reads_it(env):
     from ttp import alerts, rollout_health as rh
     p = make(env)
-    th, now = rh.thresholds(None), time.time() + 60
-    since = now - 24 * _RH
+    th = rh.thresholds(None)
     for area, prefixes in rh.ALERT_AREAS.items():
         keys = []
         for pre in prefixes:
@@ -584,7 +594,8 @@ def test_every_alert_prefix_of_an_area_is_stored_where_the_health_watch_reads_it
         for key in keys:
             assert alerts.tracked("alert", "high", key), f"{area}: {key} raised high is not stored as an alert"
             p.db.post("out", "x", kind="alert", severity="high", ref=key)
-        assert rh.signals(p.db, since, now, th, area)["failing"] == [f"new alert {k}" for k in sorted(keys)], area
+        now = time.time() + 60   # read after the posts, never ahead of a slow scan
+        assert rh.signals(p.db, now - 24 * _RH, now, th, area)["failing"] == [f"new alert {k}" for k in sorted(keys)], area
 
 
 def _eta_pair(p, now, shown_s, history=3):

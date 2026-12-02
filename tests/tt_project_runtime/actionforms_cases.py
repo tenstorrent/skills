@@ -49,13 +49,16 @@ def test_actionforms_clock_times_and_local_dates_apply_and_pass_the_dry_run(env)
     p = make(env)
     p.set_config("home_timezone", "America/Los_Angeles")
     now = time.time()
+    zone = ZoneInfo("America/Los_Angeles")
+    ahead = datetime.fromtimestamp(now + 3 * 3600, zone)   # a clock time 3 h on, whatever the hour or season
+    clock = ahead.strftime("%H:%M")
     sent = [{"type": "look", "at": "23:50", "text": "check the bench"},
-            {"type": "task_add", "title": "later run", "kind": "work", "spec": "run it", "start_after": "19:20 PST",
-             "why": "after the window"}]
+            {"type": "task_add", "title": "later run", "kind": "work", "spec": "run it",
+             "start_after": f"{clock} {ahead.tzname()}", "why": "after the window"}]
     assert coordprecheck.problems(p, sent) == []
     assert coord.apply(p, sent) == []
     at = p.db.task(p.db.one("SELECT id FROM tasks WHERE title='later run'")["id"])["not_before"]
-    assert now < at <= now + 86400 and datetime.fromtimestamp(at, ZoneInfo("America/Los_Angeles")).strftime("%H:%M") == "19:20"
+    assert now < at <= now + 86400 and datetime.fromtimestamp(at, zone).strftime("%H:%M") == clock
     day = datetime.fromtimestamp(now + 3 * 86400, ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
     assert obligations._when(f"{day} 13:00", "o755 due", p) == \
         datetime.fromisoformat(f"{day}T13:00").replace(tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()

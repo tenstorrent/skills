@@ -5873,7 +5873,11 @@ def test_tree_copies_to_one_host_are_capped_for_every_project_here(env, tmp_path
     held = [remotecheck.upload_slot("box1", wait_s=0) for _ in range(remotecheck.UPLOADS_PER_HOST)]
     try:
         assert all(h is not None for h in held)
-        assert remotecheck.upload_slot("box1", wait_s=0.1) is None
+        tick = [0.0]   # the wait runs on a clock each sleep advances: it ends by count, never by how slow the host is
+        with monkeypatch.context() as m:
+            m.setattr(remotecheck, "time", types.SimpleNamespace(
+                **{**vars(time), "monotonic": lambda: tick[0], "sleep": lambda s: tick.__setitem__(0, tick[0] + s)}))
+            assert remotecheck.upload_slot("box1", wait_s=0.1) is None
         assert "waiting for a copy slot to box1" in capsys.readouterr().out
         other = remotecheck.upload_slot("box2", wait_s=0)
         assert other is not None, "another host has its own slots"

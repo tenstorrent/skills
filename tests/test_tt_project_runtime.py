@@ -22724,10 +22724,10 @@ def _resumable_job_cut_by_reboot(p, tmp_path, tid, name="job", resumable=True):
                      env={"TTP_RUN_DIR": str(run_dir), "MY_API_TOKEN": "s3cret"}, timeout=HANG_S)
         assert r.returncode == 0, r.stderr
         assert _wait_for_path(rc, HANG_S)
-        # The job writes its .rc before its wrapper exits and frees the job lock: wait for that too,
-        # else a relaunch right after this sees the job "still running" on a loaded host.
-        assert _job_lock_free(rc, 30), "the finished job still holds its lock"
     rc = rc.resolve()
+    # The job writes its .rc before its wrapper exits and frees the job lock: wait for that too (also for a
+    # job the daemon relaunched), else a relaunch right after this sees the job "still running" on a loaded host.
+    assert _job_lock_free(rc, 30), "the finished job still holds its lock"
     rc.unlink()
     if resumable:
         m = json.loads(detach.resume_file(rc).read_text())

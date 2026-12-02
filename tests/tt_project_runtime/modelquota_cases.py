@@ -705,6 +705,9 @@ def test_model_quota_a_minute_hold_with_no_alternate_room_keeps_the_start_on_glm
 
 def test_model_quota_a_minute_hold_on_a_run_that_does_not_fit_still_takes_the_quota_fallback(env, monkeypatch):
     from ttp import modelquota, route
+    real = time.time
+    shift = 1800 - real() % 3600   # a clock in mid-hour, still running: the hour's end is never within the minute under test
+    monkeypatch.setattr(time, "time", lambda: real() + shift)
     p, d = _mq_setup(env, monkeypatch)
     modelquota.mark("alt-a")
     modelquota.mark("alt-b")

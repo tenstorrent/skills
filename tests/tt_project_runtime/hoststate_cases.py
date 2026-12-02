@@ -458,7 +458,7 @@ def test_a_check_s_own_crontab_line_in_its_working_tree_fails_it_and_only_its_ow
     env = push.check_env("checks", run_dir=str(tmp_path / "run"))
     tree = tmp_path / "tree"
     tree.mkdir()
-    own = f"@reboot {tree}/made-by-a-test.sh"
+    own = f"@reboot made-by-a-test.sh {tree}"   # the guard cuts a reported line at 120 chars: name first, path after
     log = tmp_path / "checks.log"
     with open(log, "w") as out:
         rc = _run_check_ended(["sh", "-c", f"printf '0 1 * * * keep\\n{FOREIGN}\\n{own}\\n' | "
