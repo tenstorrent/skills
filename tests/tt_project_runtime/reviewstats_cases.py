@@ -150,7 +150,7 @@ def test_a_waiting_hand_offs_cells_reach_the_final_hand_off_so_the_completeness_
         waited = {"status": "waiting", "cells": got, "on_pass": done}
         final = with_waiting_followups(done, waited)
         assert final == {**done, "cells": got}
-        assert cells.check(spec, final) == {"requested": ["a", "b"], "missing": []}
+        assert cells.check(spec, final) == {"requested": ["a", "b"], "missing": [], "unrunnable": []}
         assert cells.prefix(cells.check(spec, final)) == ""
     why = {"b": "no device of that kind"}
     waited = {"status": "waiting", "cells": ["a"], "cells_unrunnable": why, "self_check": "ticked"}

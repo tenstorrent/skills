@@ -2,7 +2,8 @@
 
 A spec that asks for a set of measurements or tests (sweep levels, a test grid, model x machine
 cells) names them on a line that starts with `cells:` (an optional list bullet before it), separated
-by commas or semicolons. Several such lines add up. Cells come only from that explicit line, never
+by commas or semicolons. When several such lines hold (a task_update appends a newer one), the last
+enumerable one is the requested set: it replaces the ones before. Cells come only from that line, never
 from titles or prose: a false 'partial' costs repeat runs. A line counts only when it is enumerable
 (enumerable()): every part a short name, at most NAME_WORDS words and NAME_CHARS chars, no brackets,
 no sentence end, and a ':' only inside one space-free token such as a PCI id `81:00.0`. A descriptive
@@ -12,7 +13,8 @@ it finished with a valid result in its `cells` field, a list of names or a dict 
 that ran without a valid result is not finished (a dict value that is None, False, empty, `valid:
 false` or a string starting `invalid`; a 0 is a measurement, so finished). Cells match
 case-insensitively, ignoring whitespace, surrounding quotes and trailing sentence punctuation
-(`cells: a, b.` names `b`); cells beyond the requested ones are fine.
+(`cells: a, b.` names `b`); cells beyond the requested ones are fine. A requested cell the hand-off
+marks unrunnable is not finished, and the summary's mark names it unrunnable, not missing.
 
 A missing cell gets a `continue:` hop only when a hop could produce it (hop_cells): not one the
 hand-off marks unrunnable with a reason (`cells_unrunnable`: a dict cell -> why, or a list of
@@ -105,9 +107,10 @@ def problem(spec) -> str | None:
 
 
 def requested(spec) -> list[str]:
-    """The cells `spec`'s enumerable `cells:` lines request, in order, each once; [] without such a line
-    (a descriptive line, ignored(), requests none)."""
-    return split(",".join(listed(t) for t in LINE.findall(str(spec or "")) if enumerable(t)))
+    """The cells `spec`'s last enumerable `cells:` line requests, in order, each once; [] without such a
+    line (a descriptive line, ignored(), requests none and replaces no earlier list)."""
+    lines = [t for t in LINE.findall(str(spec or "")) if enumerable(t)]
+    return split(listed(lines[-1])) if lines else []
 
 
 def _valid(value) -> bool:
@@ -125,8 +128,10 @@ def _valid(value) -> bool:
 
 
 def check(spec, result) -> dict | None:
-    """None when `spec` requests no cells. Else {"requested": [...], "missing": [...]}, with "missing"
-    None when the hand-off has no `cells` list or dict (a string is read as one `cells:` line)."""
+    """None when `spec` requests no cells. Else {"requested": [...], "missing": [...], "unrunnable": [...]}:
+    "missing" every requested cell not finished, "unrunnable" those of them the hand-off marks unrunnable
+    (unrunnable()); "missing" is None, with no "unrunnable", when the hand-off has no `cells` list or dict
+    (a string is read as one `cells:` line)."""
     req = requested(spec)
     if not req:
         return None
@@ -139,7 +144,9 @@ def check(spec, result) -> dict | None:
         done = {norm(k) for k, v in got.items() if _valid(v)}
     else:
         done = {norm(c) for c in got if isinstance(c, (str, int, float)) and not isinstance(c, bool)}
-    return {"requested": req, "missing": [c for c in req if norm(c) not in done]}
+    missing = [c for c in req if norm(c) not in done]
+    off = unrunnable(result)
+    return {"requested": req, "missing": missing, "unrunnable": [c for c in missing if norm(c) in off]}
 
 
 def prefix(chk: dict | None) -> str:
@@ -149,9 +156,12 @@ def prefix(chk: dict | None) -> str:
     m = len(chk["requested"])
     if chk["missing"] is None:
         return f"{UNREPORTED} {m} requested. "
-    named = ", ".join(chk["missing"])
-    named = named if len(named) <= NAMED_CHARS else named[:NAMED_CHARS - 3].rstrip(", ") + "..."
-    return f"{PARTIAL} {m - len(chk['missing'])} of {m} cells (missing: {named}). "
+    off = chk.get("unrunnable") or []
+    parts = [(k, ", ".join(cs)) for k, cs in (("missing", [c for c in chk["missing"] if c not in off]),
+                                              ("unrunnable", off)) if cs]
+    named = "; ".join(f"{k}: {v}" for k, v in parts)
+    named = named if len(named) <= NAMED_CHARS else named[:NAMED_CHARS - 3].rstrip(",; ") + "..."
+    return f"{PARTIAL} {m - len(chk['missing'])} of {m} cells ({named}). "
 
 
 def marked(summary: str) -> bool:
@@ -159,7 +169,8 @@ def marked(summary: str) -> bool:
     return str(summary or "").startswith((PARTIAL, UNREPORTED))
 
 
-MARK = re.compile(rf"(?:{PARTIAL} \d+ of \d+ cells \(missing: .*?\)\. |{UNREPORTED} \d+ requested\. )", re.S)
+MARK = re.compile(rf"(?:{PARTIAL} \d+ of \d+ cells \((?:missing|unrunnable): .*?\)\. "
+                  rf"|{UNREPORTED} \d+ requested\. )", re.S)
 
 
 def mark_of(summary: str) -> str:

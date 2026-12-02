@@ -26,7 +26,7 @@ def test_the_cells_line_is_parsed_with_either_separator_and_compared_normalised(
     assert cells.requested("cells: model A x 1 chip; model A  x 4 chips,") == ["model A x 1 chip",
                                                                              "model A x 4 chips"]
     # A list bullet and a capital are fine; several lines add up; a repeat counts once.
-    assert cells.requested("- Cells: a, b\n  cells: B; c") == ["a", "b", "c"]
+    assert cells.requested("- Cells: a, b\n  cells: B; c") == ["B", "c"]
     # Only the explicit line counts: never prose, a title or a cell named mid-line.
     assert cells.requested("Sweep cells: 1, 2, 3 in the title\nthe `cells:` line lists them") == []
     assert cells.requested("") == cells.requested(None) == [] and cells.check("no line", {}) is None
@@ -80,7 +80,8 @@ def test_a_done_whose_spec_cell_ends_with_a_period_is_not_partial_and_gets_no_ho
 def test_a_dict_cells_field_counts_valid_rows_and_normalises_keys():
     from ttp import cells
     rows = {" 150 w ": {"tok_s": 41.2}, "`200W`": {"tok_s": 40.1, "valid": True}, "250w": "ok", "300W": None}
-    assert cells.check(SWEEP, {"cells": rows}) == {"requested": ["150W", "200W", "250W"], "missing": []}
+    assert cells.check(SWEEP, {"cells": rows}) == {"requested": ["150W", "200W", "250W"], "missing": [],
+                                                 "unrunnable": []}
     # A number is a measurement, 0 included; True is a plain 'finished'.
     assert cells.check(SWEEP, {"cells": {"150W": 0, "200W": 0.0, "250W": True}})["missing"] == []
 
@@ -338,7 +339,7 @@ def test_a_partial_whose_missing_cells_no_hop_can_produce_gets_no_hop_and_a_reco
            "tried": [{"title": "model-d lo", "outcome": "rejected", "result": "not listed by the provider"}]}
     tid, done = _finish_cells(env, p, GRID, res)
     got = load_result(p.db.task(tid)["result"])
-    assert got["summary"].startswith("partial: 1 of 4 cells (missing: model-b hi, model-c lo, model-d lo).")
+    assert got["summary"].startswith("partial: 1 of 4 cells (missing: model-c lo, model-d lo; unrunnable: model-b hi).")
     assert _hop_cells_of(p, tid) is None and got["followups"] == []
     assert got["cells_no_hop"] == ["model-b hi: unrunnable (provider returns 404 model_not_found)",
                                    f"model-c lo: owned by open #{owner}",
@@ -362,7 +363,8 @@ def test_a_continue_hop_whose_every_missing_cell_is_unrunnable_or_rejected_queue
         tid, done = _finish_cells(env, p, spec, res, kind="work", title="continue: missing cells of re-measure",
                                   parent=first)
         got = load_result(p.db.task(tid)["result"])
-        assert got["summary"].startswith("partial: 0 of 1 cells (missing: measure-after)."), got["summary"]
+        why = "unrunnable" if "cells_unrunnable" in extra else "missing"
+        assert got["summary"].startswith(f"partial: 0 of 1 cells ({why}: measure-after)."), got["summary"]
         assert _hop_cells_of(p, tid) is None and got["followups"] == [], extra
         assert not p.db.q("SELECT id FROM tasks WHERE parent=?", (tid,))
         assert len(got["cells_no_hop"]) == 1 and got["cells_no_hop"][0].startswith("measure-after: ")
@@ -729,3 +731,39 @@ def test_cells_one_trailing_parenthetical_remark_is_dropped_and_the_names_are_th
     out = coord.apply(p, [{"type": "task_add", "title": "project sweep", "kind": "work", "spec": more}])
     assert len(out) == 1 and "is a description, not a list of cells" in out[0], out   # the remark adds cells
     assert cells.requested(more) == [] and not cells.enumerable("a, b (+ one per box)")
+
+
+def test_the_last_enumerable_cells_line_is_the_requested_set_never_the_union(env):
+    from ttp import cells
+    # A task_update appends a newer `cells:` line that replaces the first; a later description line
+    # requests nothing, so it never wipes the list before it.
+    spec = "Measure the grid.\ncells: a, b, c\n\nUpdate: measure these instead.\ncells: d, e"
+    assert cells.requested(spec) == ["d", "e"]
+    assert cells.requested(spec + "\ncells: one row per chip: unit, cause") == ["d", "e"]
+    assert cells.check(spec, {"cells": ["d", "e"]}) == {"requested": ["d", "e"], "missing": [], "unrunnable": []}
+    p = make(env)
+    tid, done = _finish_cells(env, p, spec, {"status": "done", "summary": "measured d and e", "cells": ["d", "e"]})
+    assert load_result(p.db.task(tid)["result"])["summary"] == "measured d and e"
+    assert "partial" not in done["text"] and _hop_cells_of(p, tid) is None
+    # A hop's spec: its own line first, the parent's spec without its lines after; an update to the hop
+    # appending a newer line wins there too.
+    hop = cells.followup({"id": tid, "title": "grid", "spec": spec}, ["e"])["spec"]
+    assert cells.requested(hop) == ["e"] and cells.requested(hop + "\ncells: f") == ["f"]
+    # Another open task owns only the cells of its newest line.
+    assert cells.owners([{"id": 7, "spec": spec}], ["a", "d"]) == {"d": 7}
+
+
+def test_an_unrunnable_cell_is_named_unrunnable_in_the_partial_mark_never_missing(env):
+    from ttp import cells
+    p = make(env)
+    for off in ({"model-b hi": "provider returns 404 model_not_found"},
+                ["model-b hi: provider returns 404 model_not_found"]):
+        res = {"status": "done", "summary": "ran the grid", "cells": ["model-a lo"], "cells_unrunnable": off}
+        tid, done = _finish_cells(env, p, GRID, res)
+        got = load_result(p.db.task(tid)["result"])
+        mark = "partial: 1 of 4 cells (missing: model-c lo, model-d lo; unrunnable: model-b hi). "
+        assert got["summary"] == mark + "ran the grid" and cells.mark_of(got["summary"]) == mark, got["summary"]
+        assert _hop_cells_of(p, tid) == ["model-c lo", "model-d lo"]
+    every = cells.check("cells: x", {"cells": [], "cells_unrunnable": {"x": "card removed"}})
+    assert cells.prefix(every) == "partial: 0 of 1 cells (unrunnable: x). "
+    assert cells.mark_of(cells.prefix(every) + "ran nothing") == cells.prefix(every)
