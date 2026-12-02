@@ -2154,8 +2154,9 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
         recs = tmp_path / "cache" / "tt-project"
         recs.mkdir(parents=True)
         mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
-        for sid, pid in (("0001", stale.pid), ("0002", reused.pid), ("0003", 1), ("0004", dead.pid)):
-            (recs / f"{mine}{sid}.pid").write_text(f"{pid} {pid + 1}\n")
+        for sid, pids in (("0001", f"{stale.pid} {stale.pid + 1}"), ("0002", f"{reused.pid} {reused.pid}"),
+                          ("0003", "1 2"), ("0004", f"{dead.pid} {dead.pid}")):
+            (recs / f"{mine}{sid}.pid").write_text(pids + "\n")
         (recs / "bridge-bbbbbbbbbbbb+box-a+auto+0005.pid").write_text(f"{stale.pid} 1\n")
         bin_ = tmp_path / "bin"
         bin_.mkdir()
