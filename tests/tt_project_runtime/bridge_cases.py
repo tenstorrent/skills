@@ -2111,11 +2111,33 @@ def test_bridge_session_record_is_written_private_and_removed_on_exit(tmp_path):
     assert sshd_pid == str(os.getpid()) and shell_pid == own and mode == "600"
 
 
+def test_bridge_session_drops_earlier_records_whose_pids_are_all_gone(tmp_path):
+    # cells: session-record-prune
+    # A session killed outright never ran its trap: the next session of the same tag drops its record
+    # once both pids are gone, with no forward failure; a record naming a live pid and another tag's stay.
+    import os
+    import subprocess
+    from ttp import bridge_relay
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    recs = tmp_path / "cache" / "tt-project"
+    recs.mkdir(parents=True)
+    mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
+    (recs / f"{mine}0001.pid").write_text(f"{dead.pid} {dead.pid}\n")
+    (recs / f"{mine}0002.pid").write_text(f"{dead.pid} {os.getpid()}\n")
+    (recs / f"bridge-aaaaaaaaaaaa+box-b+auto+0003.pid").write_text(f"{dead.pid} {dead.pid}\n")
+    cmd = bridge_relay.tagged(["ssh", "--", "box-a", "true"], "aaaaaaaaaaaa/box-a/auto/0004")[-1]
+    r = subprocess.run(["sh", "-c", cmd], env=dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache")), timeout=30)
+    assert r.returncode == 0
+    assert sorted(f.name for f in recs.iterdir()) == [f"{mine}0002.pid", "bridge-aaaaaaaaaaaa+box-b+auto+0003.pid"]
+
+
 def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_path):
     # cells: record-cleanup
     # The box's sshd made the stale session non-dumpable: ss shows no pid for its port (a fake ss says
-    # nothing), so only its record finds it. Records naming a reused pid (another program, another
-    # account) or a dead one are removed and their processes left alone; another computer's record stays.
+    # nothing), so only its record finds it. A record whose pids are all dead is dropped; a record
+    # naming a live pid (another program, another account, our own sshd) stays for its session's
+    # own trap to remove, and its processes are left alone; another computer's record stays.
     import os
     import shlex
     import subprocess
@@ -2147,7 +2169,11 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
         assert f"kept rec {reused.pid} not an sshd session" in out
         assert "kept rec 1 another account" in out or os.getuid() == 0
         assert not any(f" {dead.pid} " in f" {ln} " for ln in out)
-        assert sorted(f.name for f in recs.iterdir()) == ["bridge-bbbbbbbbbbbb+box-a+auto+0005.pid"]
+        mine_left = sorted(f.name for f in recs.iterdir() if f.name.startswith("bridge-aaaaaaaaaaaa"))
+        # 0001: its sshd was just ended, its trap removes the record; 0002/0003 name a live pid
+        # (a reused one, pid 1); 0004's pids are all dead: dropped.
+        assert mine_left == ["bridge-aaaaaaaaaaaa+box-a+auto+0001.pid", "bridge-aaaaaaaaaaaa+box-a+auto+0002.pid",
+                             "bridge-aaaaaaaaaaaa+box-a+auto+0003.pid"]
         stale.wait(timeout=10)
         assert reused.poll() is None
     finally:
@@ -3428,3 +3454,35 @@ def test_bridge_refresh_moves_an_installed_watch_onto_the_new_runtime_with_no_br
         assert "lib/0.0.2/runtime" in text and "0.0.1" not in text, text
         assert bridge.refresh(platform, conf) == []   # already on it
         monkeypatch.setattr(release, "service_runtime", lambda: tmp_path / "lib" / "0.0.1" / "runtime")
+
+
+def test_bridge_relay_redials_a_steady_session_that_ends_well(tmp_path, capfd):
+    # cells: relay-redial
+    # A session that ran at least STEADY_S and lost no forward ends and redials inside the relay,
+    # not through the service manager's restart pacing; a forward failure still cleans up.
+    from ttp import bridge_relay
+    argv = _fake_relay_ssh(tmp_path / "s", ["hold", "", ""])
+    old_steady = bridge_relay.STEADY_S
+    bridge_relay.STEADY_S = 1.0
+    os.environ["FAKE_HOLD_S"] = "1.5"
+    try:
+        rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
+    finally:
+        bridge_relay.STEADY_S = old_steady
+        os.environ.pop("FAKE_HOLD_S", None)
+    assert rc == 0
+    calls = [c for c in _calls(tmp_path / "s") if "ttp-bridge-clean" not in c[-1]]
+    assert len(calls) == 2, "the steady session redialed once; the quick session that followed ends it"
+    err = capfd.readouterr().err
+    assert "redialing at once" in err and "remote port forwarding failed" not in err
+
+
+def test_bridge_relay_exits_on_a_session_that_dies_quickly(tmp_path, capfd):
+    # cells: relay-short-session
+    # A session that never reached STEADY_S still exits to the service manager, so a dying
+    # session keeps its backoff.
+    from ttp import bridge_relay
+    argv = _fake_relay_ssh(tmp_path / "s", ["", ""])
+    rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
+    assert rc == 0 and len(_calls(tmp_path / "s")) == 1
+    assert "redialing at once" not in capfd.readouterr().err

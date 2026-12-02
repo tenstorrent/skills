@@ -436,7 +436,7 @@ TAG = "ttp-bridge-tag="
 CLEAN_TIMEOUT = 45
 STEADY_S = 60   # a session that stayed up this long starts a fresh count of forward failures
 AGENT_DEAD = 5  # the box-side loop's exit when this session's forwarded agent stopped answering (bridge.py)
-AGENT_RETRY_S = (5, 20, 60)   # reconnects after a dead agent, then the service's own restart pacing
+AGENT_RETRY_S = (1, 20, 60)   # reconnects after a dead agent (at once first), then the service's own restart pacing
 AGENT_STEADY_S = 600   # a session that stayed up this long starts a fresh count of dead-agent reconnects
 END = re.compile(r"^ttp-bridge-end (\d+)\s*$")   # the remote command's own last line (tagged's EXIT trap)
 END_GRACE_S = 3.0      # once the remote command ended, ssh gets this long to exit before its group is ended
@@ -517,9 +517,17 @@ for port in $ports; do
 done
 for f in "${XDG_CACHE_HOME:-$HOME/.cache}/tt-project/$rec"*.pid; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  pid=; read -r pid _ < "$f" 2>/dev/null
-  case "$pid" in ''|*[!0-9]*) ;; *) case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) end_one rec "$pid";; esac;; esac
-  rm -f "$f"
+  pids=; read -r pids _ < "$f" 2>/dev/null
+  first=1; live=0
+  for pid in $pids; do
+    case "$pid" in ''|*[!0-9]*) continue;; esac
+    case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) live=1; [ "$first" = 1 ] && end_one rec "$pid";; esac
+    first=0
+  done
+  # A record whose pids are all dead is a dead session's leftover: dropped. A record naming a
+  # live pid (its session, or a pid another process reused) belongs to that session: it stays
+  # for the trap of the session that wrote it to remove.
+  [ "$live" = 0 ] && rm -f "$f"
 done
 n=0; while any_held && [ $n -lt 3 ]; do sleep 1; n=$((n+1)); done   # a listener ended a moment ago
 for port in $ports; do
@@ -559,9 +567,12 @@ def rec_name(tag: str) -> str:
 def tagged(ssh: list[str], tag: str) -> list[str]:
     """The session with its tag at the head of its remote command (a no-op `:` the box can read), then
     the session record: its sshd's pid and its own, written private and removed when it exits; its last
-    stderr line names its exit code, so the relay can end an ssh that stays up after it."""
+    stderr line names its exit code, so the relay can end an ssh that stays up after it. A session killed
+    outright never runs its trap: each new session first drops its earlier records whose pids are all gone."""
     rec = '"${XDG_CACHE_HOME:-$HOME/.cache}/tt-project/"' + shlex.quote(rec_name(tag) + ".pid")
-    return ssh[:-1] + [f": {TAG}{tag}; ttp_rec={rec}; (umask 077; mkdir -p \"${{ttp_rec%/*}}\" && "
+    prune = ('for f in "${ttp_rec%+*}"+*.pid; do [ -f "$f" ] && [ ! -L "$f" ] && read -r a b < "$f" && '
+             '! ps -p "$a" >/dev/null && ! ps -p "${b:-$a}" >/dev/null && rm -f "$f"; done 2>/dev/null; ')
+    return ssh[:-1] + [f": {TAG}{tag}; ttp_rec={rec}; {prune}(umask 077; mkdir -p \"${{ttp_rec%/*}}\" && "
                        f'echo "$PPID $$" > "$ttp_rec") 2>/dev/null; '
                        f'trap \'ttp_rc=$?; rm -f "$ttp_rec"; echo "ttp-bridge-end $ttp_rc" >&2\' EXIT; ' + ssh[-1]]
 
@@ -850,6 +861,12 @@ def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "") -> int:
             dead += 1
             continue
         if state["stop"] or rc != 255 or not failed or not ports:
+            # A session that ran at least STEADY_S and lost no forward redials at once: between
+            # sessions the reverse-forwarded ports are free, and the service manager's restart
+            # pacing would leave them that way for its throttle interval.
+            if not failed and not state["stop"] and time.monotonic() - t0 >= STEADY_S:
+                print("ttp bridge: the session ended after a steady run; redialing at once", file=sys.stderr, flush=True)
+                continue
             return rc
         if cleaned:
             print("ttp bridge: a reverse forward failed again right after the cleanup; exiting",

@@ -509,7 +509,7 @@ def crash_loop(box: str, now: float | None = None) -> int:
 def launchd_plist(box: str, agent: str, argv: list[str]) -> dict:
     log = str(HOME_DIR / f"bridge-{box}-{agent}.log")
     return {"Label": label(box, agent), "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
-            "ThrottleInterval": 30, "ProcessType": "Background", "StandardOutPath": log, "StandardErrorPath": log}
+            "ThrottleInterval": 10, "ProcessType": "Background", "StandardOutPath": log, "StandardErrorPath": log}
 
 
 def systemd_unit(box: str, agent: str, argv: list[str]) -> str:
