@@ -764,6 +764,10 @@ COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", 
 # whole ledger again after a machine event (ledger_section). The seen lines are keyed on the ledger
 # alone: a prompt-snapshot refresh changes nothing in it, so it still shows only the diff.
 LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: hash}}
+# Advisory Course check lines (an expiring entry, an unused-rule review, a rule that may retire) show in full
+# when new or reworded, then fold into one count line, in full again once a day (fold_advisory).
+ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
+ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,
 # whose line (ages and read times aside) is as the previous turn saw it is one '#id title' entry on
 # its group's line. A row stays whole when it is new, changed or named by this turn's new events or
@@ -1229,6 +1233,27 @@ def ledger_section(p: Project, db, seen: dict | None, machine_event: bool,
             + [f"- {ln}" for _, ln in fresh]), store
 
 
+def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[list[str], dict | None]:
+    """`lines` with the advisory ones the previous turn showed unchanged (`before`: ADVISORY_SEEN_KEY) as one
+    count line, and what to store for the next turn. All are shown in full once a day."""
+    adv = [ln for ln in lines if ADVISORY_LINE.match(ln)]
+    if not adv:
+        return lines, None
+    before = before if isinstance(before, dict) else {}
+    old = before.get("lines") or {}
+    day = now - float(before.get("full") or 0) >= 86400
+    fold = [ln for ln in adv if not day and _sha(ln) in old]
+    store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
+             "full": before.get("full") if not day and before else now}
+    if not fold:
+        return lines, store
+    since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
+    note = (f"- {len(fold)} advisory lines unchanged since {since} (entries: `ttp memory {p.name} --search <entry>`; "
+            "shown in full again within a day)")
+    out = [note if ln is fold[0] else ln for ln in lines if ln not in fold[1:]]
+    return out, store
+
+
 def ledger_whole(p: Project, items: list[tuple[str, str]], now: float) -> list[str]:
     """The whole ledger view, capped: conditions, outages and the owner gap in full, then at most
     LEDGER_WHOLE_CHANGES open change lines (overdue first, then `p`'s own, then other projects'), and
@@ -1614,9 +1639,14 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
         if long_due[0]:
             course_lines = (course_lines or [course.HEADER]) + long_due[0]
             course_id += "\n" + "\n".join(long_due[1])
-    if uncited := rulecite.digest_lines(db, now) + safe_eta(lambda: memexpiry.digest_lines(p, now), []):
+    uncited, advisory = fold_advisory(p, rulecite.digest_lines(db, now) + safe_eta(lambda: memexpiry.digest_lines(p, now), []),
+                                      (seen or {}).get(ADVISORY_SEEN_KEY), now)
+    if advisory:
+        shas[ADVISORY_SEEN_KEY] = advisory
+    if uncited:
         course_lines = (course_lines or [course.HEADER]) + uncited
         course_id += "\nrulecite:" + uncited[0].split(" (why:")[0]
+        course_id += "".join("\n" + ln for ln in uncited if ADVISORY_LINE.match(ln))   # a new or reshown one differs
     if unplain := plainreply.digest_lines(db, now):
         course_lines = (course_lines or [course.HEADER]) + unplain
         course_id += "\nplainreply:" + unplain[0].split(" | ")[0]
