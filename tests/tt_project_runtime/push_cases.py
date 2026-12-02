@@ -24319,6 +24319,8 @@ def test_a_failing_test_rerun_selects_on_a_spill_host_in_a_check_that_sets_its_o
     run = {k: v for k, v in _rc_env(bin_, remote).items() if k in _bare_env(PATH="", FAKE_REMOTE_TMP="")}
     r = subprocess.run(push.check_argv(c, commit=head), cwd=repo, env=run, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and "1 passed, 1 deselected" in r.stdout, r.stdout + r.stderr
+
+
 def _own_landing(s, tid, path, version, resolves, files=()):
     """Land task `tid`'s work as its own `ttp push` (its pushed head recorded from its detached push
     marker), then cut `version` on top of it: one bump commit and a pushed batch for it. `files` are

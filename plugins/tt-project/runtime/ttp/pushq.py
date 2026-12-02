@@ -3507,7 +3507,8 @@ def _own_notes_pass(p: Project, own: dict, versions: list[str], plc, at: tuple, 
         if not t or t.get("kind") != "code" or (plc and max(float(r["ts"] or 0) for r in rows) > at[1]):
             continue   # not its own code landing, or its newest landing's post-landing checks have not run
         if not landed.task_shas(p, tid)[0] or landed.check(p, p.root, tid=tid, fetch=False)[0] != 0:
-            continue   # not on the push branch, or reverted: the post-landing checks dropped it
+            continue   # not on the push branch, or reverted (the checks dropped it); a NOT_YET answer
+            # just leaves the note to whoever lands it later: the coordinator's by-hand fallback
         for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
             try:
                 if upstream.state(fp) != "open":
