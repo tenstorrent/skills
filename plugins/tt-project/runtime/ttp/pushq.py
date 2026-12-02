@@ -3546,9 +3546,14 @@ def tend_own_resolves(p: Project) -> list[str]:
             if not shas or landed.check(p, p.root, tid=tid, fetch=False, resolved=(shas, src))[0] != 0:
                 continue   # not on the push branch, or the checks dropped it; an undecided NOT_YET or
                 # CANNOT answer also records nothing: the note stays with whoever lands it later
+            try:
+                version = _first_fixed_in(p, notes[0][0], tid, shas, tip)
+            except (OSError, ValueError) as e:
+                failed.append(f"the notes of #{tid} ({e})")
+                continue
             for fp, note_task in notes:
                 try:
-                    if version := _first_fixed_in(p, fp, tid, shas, tip):
+                    if version:
                         upstream.resolve(fp, version, _resolution_text(note_task), p.name)
                         done.append(fp)
                 except (OSError, ValueError) as e:
@@ -3560,6 +3565,8 @@ def tend_own_resolves(p: Project) -> list[str]:
     if failed:
         _event(p.db, None, "upstream_resolve_failed", f"recording the notes a self-landed task fixes "
                                                       f"failed: {'; '.join(failed)[:2000]}", queued=True)
+    if not tip:
+        return done   # the tip could not be read: no mark, so the scan retries next tick
     p.db.set_kv(OWN_KEY, {"at": at})   # a full pass; one cut short (a spent git budget) rescans next tick
     return done
 
