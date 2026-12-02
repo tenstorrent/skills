@@ -3962,6 +3962,67 @@ def test_a_companion_edit_counts_only_for_a_standing_exception_it_names_and_adds
     assert _COMPANION.format(ask=ask) in p.charter_path.read_text()
 
 
+# _PUSH_ITEM with inline cites, one of them holding the user's verbatim words.
+_CITED_PUSH_ITEM = ("Push only to branch work/x of the demo repo (user msg #1, in the user's words: 'work/x is the "
+                    "only branch we push'), plus the release tag (user msgs #2, #3). Never push to main. Never open "
+                    "pull requests.")
+
+
+def test_a_companion_edit_keeps_the_items_inline_cites_and_adds_only_the_exception(env):
+    """Replays a report: the companion edit of a temporary exception, sent without the quoted item's
+    inline cites, was stored as sent: the item lost its '(user msg #N, ...)' parentheticals and the
+    user's quoted words, was cited to the new message alone, and the rest of the item was reported as
+    retired and loosened (a tool-update task). The item now keeps its cites, adds the new one beside
+    them, and only the added clause is reported."""
+    from ttp import coordinator as coord, echoes
+    want_clause = "Never open pull requests, except as the temporary exception (ask {ask}) allows."
+    for strip in (False, True):
+        p = make(env)
+        db = p.db
+        ask = db.post("out", "May stray tmp/* branches be deleted once?", kind="ask")
+        yes = db.post("in", "yes", chat=None, channel="web", kind="user", provenance="web-session")
+        p.charter_path.write_text(_EXC_CHARTER.replace(_PUSH_ITEM + "\n  (user msg #1)", _CITED_PUSH_ITEM))
+        exc = {"type": "charter_update", "section": "Restrictions", "text": _EXCEPTION.format(ask=ask),
+               "until": "the branch cleanup task is done", "both_hold": True, "source": {"msg": yes, "quote": "yes"}}
+        assert coord.apply(p, [exc], turn=1, user_turn=True, messages=[yes]) == []
+        text = _CITED_PUSH_ITEM[:-1] + f", except as the temporary exception (ask {ask}) allows."
+        if strip:   # the parentheticals left out, as a coordinator told to leave cites out sends it
+            text = text.replace(" (user msg #1, in the user's words: 'work/x is the only branch we push')", "")
+            text = text.replace(" (user msgs #2, #3)", "")
+        comp = {"type": "charter_update", "section": "Restrictions", "quote": _CITED_PUSH_ITEM, "text": text,
+                "source": {"msg": yes, "quote": "yes"}}
+        assert coord.apply(p, [comp], turn=2, user_turn=True, messages=[yes]) == []
+        item = next(ln for ln in p.charter_path.read_text().splitlines() if ln.startswith("- Push only"))
+        assert item == ("- " + _CITED_PUSH_ITEM[:-len("Never open pull requests.")] + want_clause.format(ask=ask)
+                        + f" (user msg #{yes})"), (strip, item)
+        assert f"exception added (ask {ask} / msg {yes})" in " ".join(db.kv(coord.NOTES_KEY) or []), strip
+        assert not [t for t in db.q("SELECT title FROM tasks") if "Restrictions item" in t["title"]], strip
+        assert not db.q("SELECT id FROM events WHERE kind='restriction_tools'"), strip
+        assert not [r for r in db.kv(echoes.RETIRED_KEY) or [] if "quote replaced" in r["source"]], strip
+        # A clause that adds its own object to the exception is no companion: the usual loosening check reads it.
+        loose = dict(comp, quote=item[2:], text=item[2:].replace("except as", "except hotfixes and as"))
+        assert coord.apply(p, [loose], turn=3, user_turn=True, messages=[yes]) == []
+        assert "exception added" not in " ".join(db.kv(coord.NOTES_KEY) or []), strip
+
+
+def test_companion_cites_restores_only_a_pure_added_clause():
+    from ttp import coordinator as coord
+    clause = ", except as the temporary exception (ask 7) allows"
+    bare = "Push only to branch work/x of the demo repo, plus the release tag. Never push to main. Never open pull requests"
+    # Cites left out, all or some: they come back, the clause where it was inserted.
+    assert coord._companion_cites(_CITED_PUSH_ITEM, bare + clause + ".") == _CITED_PUSH_ITEM[:-1] + clause + "."
+    got = coord._companion_cites(_CITED_PUSH_ITEM, _CITED_PUSH_ITEM.replace(
+        " (user msgs #2, #3)", "").replace("requests.", "requests" + clause + "."))
+    assert got == _CITED_PUSH_ITEM[:-1] + clause + ".", got
+    # Any other change (a word dropped or reworded, two clauses, no exception named) leaves the text as sent.
+    for text in (_CITED_PUSH_ITEM.replace(" (user msgs #2, #3)", "").replace("Never push to main. ", ""),
+                 _CITED_PUSH_ITEM.replace(" (user msgs #2, #3)", "").replace("main.", "main, hotfixes aside.")
+                 .replace("requests.", "requests" + clause + "."),
+                 _CITED_PUSH_ITEM.replace(" (user msgs #2, #3)", "").replace("requests.", "requests on Fridays.")):
+        assert coord._companion_cites(_CITED_PUSH_ITEM, text) == text, text
+    assert coord._companion_cites(_PUSH_ITEM, _PUSH_ITEM[:-1] + clause + ".") == _PUSH_ITEM[:-1] + clause + "."
+
+
 def test_the_guard_still_refuses_a_removal_or_real_loosening_without_the_users_word(env):
     p = make(env)
     from ttp import coordinator as coord

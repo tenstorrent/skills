@@ -4192,6 +4192,13 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     uturn = user_turn or bool(via) or bool(cited)
                     repaired = ""   # what restriction_source.repair changed, for CHARTER_HISTORY
                     unsourced, agent_cite, cite = "", False, ""   # an added or changed item records its
+                    # a companion edit keeps the quoted item's own cites, the source's beside them
+                    companion = ""
+                    if quote and text and _DATED.sub("", section).lower().startswith("restriction"):
+                        text = _companion_cites(quote, text)
+                        if _companion_exception(p.charter_path.read_text(), quote, text,
+                                                db.kv(CHARTER_APPROVALS_KEY) or []):
+                            companion = _companion_clause(quote, text)
                     if text and _DATED.sub("", section).lower().startswith("restriction"):   # source; the user's
                         try:                                                                 # yes is one
                             cite = ((f" (user msg #{ok['messages'][0]})" if ok.get("messages") else "")
@@ -4199,6 +4206,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                     restriction_source.check(db, p.charter_path.read_text(), text, a.get("source"),
                                                              agent, _owners(p, cfg, a.get("source"))))
                             text = restriction_source.cite_items(text, cite)
+                            if companion and cite.strip() and cite.strip() not in text:
+                                text = text.rstrip() + cite
                             agent_cite = "relayer-ordered" in cite
                         except ValueError as e:   # raised by _charter_update after its own checks
                             unsourced = str(e)
@@ -4303,7 +4312,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         if (pats := forbidden_merged(p, body)) is not None:
                             p.set_config("memory.forbidden_patterns", pats,
                                          by=configwho.by("coordinator", via="charter_update Forbidden data"))
-                    if quote or replaced:   # the retired text, searched for in what still binds (echoes)
+                    if (quote or replaced) and not companion:   # the retired text, searched for (echoes)
                         drop = loose_drop or bool(retired) and not (uturn or ok is not None) and len(over) < OVER_MIN
                         echoes.record(db, f"charter '{target}' " + ("quote replaced" if quote else "section replaced"),
                                       quote or replaced, text,   # an advisory item dropped, `over` or not;
@@ -4337,7 +4346,13 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         # the user's word, or `over` retiring the item: its enforcing tools are stale
                         why = ("" if uturn or ok is not None else over if len(over) >= OVER_MIN
                                else "unsourced" if retired else None)
-                        if why is not None and quote:   # per item: an insertion beside the quote loosens nothing
+                        if companion:   # only the exception's clause is new: no other words retired or loosened
+                            src = a.get("source") if isinstance(a.get("source"), dict) else {}
+                            refs = ([" ".join(m[0].lower().split()) for m in _REF_ID_RE.finditer(companion)]
+                                    + ([f"msg {src['msg']}"] if src.get("msg") else []))
+                            notes.append(f"charter_update: exception added ({' / '.join(refs)}) to a "
+                                         f"'{target}' item; no tool update")
+                        elif why is not None and quote:   # per item: an insertion beside the quote loosens nothing
                             loosened += [(o, n, why, loose_drop) for o, n in restriction_audit.replaced_items(quote, text)]
                         if why is not None and gone:
                             into = text if target.lower().startswith("restriction") else ""
@@ -7037,6 +7052,38 @@ def _companion_clause(quote: str, text: str) -> str:
         return ""
     added = " ".join(" ".join(t[j1:j2]) for op, _, _, j1, j2 in ops if op == "insert")
     return added if _OWN_EXCEPTION_RE.search(added) and _EXCEPTION_REF_RE.search(added) else ""
+
+
+_PAREN_RE = re.compile(r"\s*\([^()]*\)")
+_TOKEN_RE = re.compile(r"\w+|[^\w\s]")
+
+
+def _companion_cites(quote: str, text: str) -> str:
+    """`text`, a companion edit of the item `quote` that left out the item's inline cites ("(user msg
+    #N, in the user's words: '...')"), with them back: `quote` with the edit's inserted words spliced in
+    where it falls. `text` as given unless, those cites aside, it only inserts one exception clause."""
+    def skel(s: str, only: str = "") -> tuple[str, list[int]]:   # s without cite parentheticals (those
+        keep, last = [], 0                                         # in `only` too), each kept char's place
+        for m in _PAREN_RE.finditer(s):
+            if (restriction_source.CITE_RE.search(m[0]) or restriction_source.ORIGIN_RE.search(m[0])) and (
+                    not only or m[0].strip() in only):
+                keep += range(last, m.start())
+                last = m.end()
+        keep += range(last, len(s))
+        return "".join(s[i] for i in keep), keep
+    q, at = skel(quote)
+    if len(q) == len(quote):
+        return text
+    t, _ = skel(text, quote)
+    qt, tt = ([(m.start(), m.end()) for m in _TOKEN_RE.finditer(x)] for x in (q, t))
+    ops = difflib.SequenceMatcher(a=[q[i:j] for i, j in qt], b=[t[i:j] for i, j in tt], autojunk=False).get_opcodes()
+    changed = [o for o in ops if o[0] != "equal"]
+    if [o[0] for o in changed] != ["insert"]:   # one inserted clause, nothing else changed
+        return text
+    _, i1, _, j1, j2 = changed[0]   # after the quote's token before it, from the end of the text's one before it
+    pos = at[qt[i1 - 1][1] - 1] + 1 if i1 else 0
+    new = quote[:pos] + t[tt[j1 - 1][1] if j1 else 0:tt[j2 - 1][1]] + quote[pos:]
+    return new if _companion_clause(quote, new) else text
 
 
 # How a companion clause names its exception: an ask or message id, or the turn of a dated section.
