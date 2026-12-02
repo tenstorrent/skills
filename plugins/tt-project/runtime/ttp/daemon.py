@@ -21370,9 +21370,13 @@ class Daemon:
                 log(self.p, f"task {task['id']}: no review queued, review #{gone} of head {tip[:12]} was cancelled")
                 return None
             # Or one accepted it without the push queue (review only, an own push): its verdict stands.
-            # A review that would push takes only a delivered head's verdict (reviewreuse.pushes).
+            # A review that would push takes only a delivered head's verdict (reviewreuse.pushes);
+            # a change kept off the push branch (push.kept_off) has no delivery pending, so its
+            # head's accepted verdict stands as it is.
             prior = reviewreuse.accepted(db, tip, reviewreuse.check_key(cfg),
-                                         p=self.p if reviewreuse.pushes(cfg) else None) if tip and not ext else None
+                                         p=self.p if reviewreuse.pushes(cfg)
+                                         and not push.kept_off(task, None, d, None) else None) \
+                if tip and not ext else None
             if prior:
                 return prior["id"], False
             if not add:

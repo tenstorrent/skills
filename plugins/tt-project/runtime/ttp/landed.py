@@ -1332,10 +1332,12 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     if tip and (r := next((g for x in shas if (c := _commit(repo, x)) and (g := reverted_by(repo, c, tip))), "")):
         return f"{src or 'its landing'} was reverted by {r[:10]}, which took its change off the push branch"
+    from . import push   # late: push imports this module
+    exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
     head = integrate.member_head(repo, tid) if shas else ""
     if not head or any(_commit(repo, s) and on_branch(repo, head, _commit(repo, s)) for s in shas) \
             or on_push(p, repo, [head], tip) \
-            or any(_commit(repo, s) and _holds_part(repo, head, _commit(repo, s)) for s in shas):
+            or any(_commit(repo, s) and _holds_part(repo, head, _commit(repo, s), exclude) for s in shas):
         return ""
     if rebased:
         return ""
@@ -1347,14 +1349,18 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
 _BOOKKEEPING = (":!*.changeset/*", ":!*plugin.json", ":!*/__init__.py", ":!*smoke.txt")
 
 
-def _holds_part(repo: Path, head: str, sha: str) -> bool:
+def _holds_part(repo: Path, head: str, sha: str, exclude: list[str] = ()) -> bool:
     """Whether commit `sha` holds most of `head`'s change from where they forked: at least half its added
-    lines (bookkeeping files and short lines aside) are lines of the same file at `sha`. A review fix,
-    rebase or narrowing that reworked the commits keeps most of them; a successor that dropped them keeps
-    few (only lines the files already had). True when there is nothing to judge."""
+    lines (bookkeeping files, paths delivery.push_exclude_paths keeps off the push branch and short
+    lines aside) are lines of the same file at `sha`. A review fix, rebase or narrowing that reworked
+    the commits keeps most of them; a successor that dropped them keeps few (only lines the files
+    already had). True when there is nothing to judge."""
+    from .push import path_matches   # late: push imports this module
     mb = _git(repo, "merge-base", head, sha).stdout.strip()
     added = held = 0
     for f in _git(repo, "diff", "--name-only", mb, head, "--", ".", *_BOOKKEEPING).stdout.split() if mb else []:
+        if any(path_matches([f], g) for g in exclude):   # a push-excluded path's lines are the landing's
+            continue
         have = {x.strip() for x in _git(repo, "show", f"{sha}:{f}").stdout.splitlines()}
         for x in _git(repo, "diff", "-U0", mb, head, "--", f).stdout.splitlines():
             if x.startswith("+") and not x.startswith("+++") and len(x.strip()) > 12:

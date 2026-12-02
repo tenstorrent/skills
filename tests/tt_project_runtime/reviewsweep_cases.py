@@ -549,3 +549,30 @@ def test_a_sweep_queued_review_of_a_task_waiting_on_an_external_probe_is_ready_u
     p.db.x("INSERT INTO runs(task,role,provider,started,ended,status) VALUES(?,'worker','claude',?,NULL,'running')",
            (tid, rev["created"] + 1))
     assert rev["id"] not in {t["id"] for t in p.db.ready_tasks()}
+
+
+def test_no_second_review_of_a_head_a_passed_review_already_accepted(env, monkeypatch):
+    """The root cause seen in the field: a head kept off the push branch (`no_push`, its only unique
+    lines in push-excluded paths) is reviewed, passes, and the very same head is queued again, twice,
+    because the passed-review check requires the head to have been pushed. A review that already
+    accepted this head under the project's checks is that head's one review."""
+    from ttp import reviewreuse
+    from ttp.daemon import Daemon
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, branch, head = _unreviewed(env, p, "reviewed no-push head", age=1900, result={
+        "status": "done", "summary": "notes only",
+        "no_push": "every line it changes is one delivery.push_exclude_paths keeps off the push branch"})
+    key = reviewreuse.check_key(Daemon(p.base).cfg)
+    rid = p.db.add_task("re-review", "review it", kind="review", origin="coordinator",
+                        labels=[reviewreuse.head_label(head, key)])
+    p.db.update_task(rid, status="done", result=json.dumps({"status": "done", "verdict": "pass"}))
+    # A new hand-off of the same task, with the same head: the path that queued the field's third review.
+    run_dir = env["tmp"] / "run-second-handoff"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({
+        "status": "done", "summary": "notes only, unchanged head",
+        "no_push": "every line it changes is one delivery.push_exclude_paths keeps off the push branch"}))
+    from ttp.providers.base import RunUsage as Usage
+    Daemon(p.base)._finish_worker({"task": tid}, Usage(cost_usd=0.1), "ok", run_dir)
+    assert Daemon(p.base).sweep_unreviewed(force=True) == [], "the sweep queues no review of the head either"
+    assert not [r for r in _daemon_reviews(p, tid) if r["id"] != rid], "the accepted review stands for the head"

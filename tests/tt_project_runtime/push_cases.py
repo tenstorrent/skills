@@ -24463,3 +24463,53 @@ def test_a_failing_own_notes_scan_never_stops_pushq_tend_from_finalizing_a_batch
     assert s.p.db.task(s.review)["status"] == "done", "the batch was still finalized"
     ev = [e for e in _pq_events(s.p, mark) if e["kind"] == "upstream_resolve_failed"]
     assert ev and "the scan broke" in ev[0]["text"], _pq_events(s.p, mark)
+
+
+def _notes_setup(env, monkeypatch, land_code):
+    """A code task whose branch adds code and a root NOTES.md, its code landed on origin/proj by a
+    review that never pushes NOTES.md (delivery.push_exclude_paths); (task id, head, landed sha, review id)."""
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, path, branch = _code_task(p, "code and notes")
+    _commit(path, "feature.txt", "a code line that is long enough to be counted\n" * 3)
+    code = _git_out(path, "rev-parse", "HEAD")
+    p.set_config("delivery.push_exclude_paths", "NOTES.md")
+    _commit(path, "NOTES.md", "".join(f"note line {i} that stays off the push branch\n" for i in range(9)))
+    head = _git_out(path, "rev-parse", "HEAD")
+    if land_code:
+        _git_out(other, "fetch", "-q", str(path), branch)
+        _git_out(other, "cherry-pick", code)
+        _git_out(other, "push", "-q", "origin", "HEAD:proj")
+        _git_out(repo, "fetch", "-q", "origin")
+    landed = _git_out(repo, "rev-parse", "origin/proj")
+    from ttp import integrate
+    integrate.record_member_head(repo, tid, head)
+    rid = p.db.add_task(f"Review #{tid}: code and notes", "spec", kind="review", origin="daemon",
+                        depends_on=[tid], labels=[f"auto_review:{tid}"])
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, ?, ?, 'origin/proj', 'landed', ?, ?, ?)", (rid, branch, head, landed, now, now))
+    p.db.update_task(rid, status="done", updated=now - 4000)
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now - 200, tid))
+    _ran(p, tid, now - 190)
+    return p, tid, head, landed, rid
+
+
+def test_a_head_adding_only_push_excluded_lines_beyond_a_landed_change_reads_carried(env, monkeypatch):
+    """A task whose landing holds all its code and whose head's only other additions are lines of a
+    path delivery.push_exclude_paths keeps off the push branch reads carried, and the unreviewed sweep
+    queues no review of that head for it."""
+    from ttp import landed
+    from ttp.daemon import Daemon
+    p, tid, head, lsha, rid = _notes_setup(env, monkeypatch, land_code=True)
+    assert landed.recorded(p.db, tid)[0] == [lsha]
+    assert landed.drops(p, record=False) == [], "push-excluded lines are no evidence of a drop"
+    assert Daemon(p.base).sweep_unreviewed(force=True) == [] and \
+        not [r for r in _daemon_reviews(p, tid) if r["id"] > rid]
+
+
+def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch):
+    """A head that adds code lines no landed commit holds still reads dropped once its push-excluded
+    lines are left out of the judgement."""
+    from ttp import landed
+    p, tid, head, _, _ = _notes_setup(env, monkeypatch, land_code=False)
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid], "the unlanded code is still a drop"
