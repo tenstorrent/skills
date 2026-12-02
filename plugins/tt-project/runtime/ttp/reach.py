@@ -132,15 +132,10 @@ _HERE = {"here", "this", "localhost"}
 _ACTIVE = re.compile(r"(?i)\b(?:can(?:no|['’])t|could(?: not|n['’]t)|unable to) reach\b")
 
 
-def _me() -> set[str]:
-    import socket
-    return {socket.gethostname().split(".")[0].lower(), socket.gethostname().lower()}
-
-
 def _source(sentence: str) -> str | None:
     """The host a reach claim is seen from, when it names one other than this host."""
     for m in _SOURCE.finditer(sentence):
-        if m.group(1).lower() not in _HERE | _me():
+        if m.group(1).lower() not in _HERE | machines.local_names():
             return m.group(1)
     return None
 
@@ -161,7 +156,7 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     src = _source(sentence)
     act = _ACTIVE.search(sentence)
     if not src and act:
-        me = _me()
+        me = machines.local_names()
         src = next((a for a, m in _named(sentence[:act.start()])
                     if a.lower() not in me and str(m.get("hostname") or "").lower() not in me), None)
     if src:

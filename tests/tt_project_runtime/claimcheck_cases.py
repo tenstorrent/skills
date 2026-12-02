@@ -331,11 +331,10 @@ def test_a_x_cannot_reach_y_claim_is_judged_by_the_target_never_by_the_source(en
     was marked false because host-a answered ssh. The source's own answer says nothing of the targets: only
     the targets named after the verb are judged, a source that is another listed host leaves it unverified,
     and the plain 'B is unreachable' form is judged as before."""
-    import socket
     from ttp import claimcheck, machines, reach
     p = make(env)
     now = time.time()
-    monkeypatch.setattr(socket, "gethostname", lambda: "host-a")
+    monkeypatch.setenv("TTP_HOST", "host-a")
     for h in ("host-a", "host-b", "host-c"):
         machines.add(h)
     reach.record({"host-a": True, "host-b": False, "host-c": True}, now - 60)
