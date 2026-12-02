@@ -3497,11 +3497,6 @@ class Daemon:
                 log(self.p, f"post-landing checks: {did}")
         except Exception:
             log(self.p, "post-landing checks failed\n" + traceback.format_exc())
-        try:
-            if resolved := pushq.tend_own_resolves(self.p):
-                log(self.p, f"push queue: own landings resolved upstream notes {', '.join(resolved)}")
-        except Exception:
-            log(self.p, "recording the notes a self-landed task fixes failed\n" + traceback.format_exc())
         now = time.time()
         if changed or now - self._push_refs_at > PUSH_REFS_EVERY_S:
             self._push_refs_at = now
