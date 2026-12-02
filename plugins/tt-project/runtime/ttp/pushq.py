@@ -3492,7 +3492,7 @@ def _first_fixed_in(p: Project, fp: str, tid: int, versions: list[str]) -> str:
     if not upstream._bump_files(p):
         return ""
     for v in versions:
-        ok, _ = upstream.check_fixed_in(p, fp, v, tid)
+        ok, _ = upstream.check_fixed_in(p, fp, v, tid, fetch=False)
         if ok:
             return v
     return ""
@@ -3527,7 +3527,8 @@ def tend_own_resolves(p: Project) -> list[str]:
             t = p.db.task(tid)
             if not t or t.get("kind") != "code" or (plc and max(float(r["ts"] or 0) for r in rows) > at[1]):
                 continue   # not its own code landing, or its newest landing's post-landing checks have not run
-            if not landed.task_shas(p, tid)[0] or landed.check(p, p.root, tid=tid, fetch=False)[0] != 0:
+            shas, src = landed.task_shas(p, tid)
+            if not shas or landed.check(p, p.root, tid=tid, fetch=False, resolved=(shas, src))[0] != 0:
                 continue   # not on the push branch, or reverted (the checks dropped it); a NOT_YET answer
                 # just leaves the note to whoever lands it later: the coordinator's by-hand fallback
             for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
