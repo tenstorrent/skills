@@ -1524,7 +1524,14 @@ def state(rc: Path) -> tuple[str, str]:
         if pending(rc):
             return "queued", ""
         if not locks.any_free([locks.job_lock(rc)]):
-            return "running", ""
+            from . import jobstop
+            if not jobstop.gone(rc):
+                return "running", ""
+            holders = (locks.flock_pids([locks.job_lock(rc)]) or {}).get(locks.job_lock(rc)) or []
+            why = "no live pid; lock still held by another process" + (f" (pid {holders[0]})" if holders else "")
+            if rc.exists():   # it ended while the pids were read: its own exit code wins
+                return "ended", rc.read_text().strip() or "?"
+            return "lost", _mark_lost_first(rc, why)
     from .runner import boot_id, same_boot
     boot = _entry(rc).get("boot")
     known = bool(boot) and "unknown" not in (boot, boot_id())   # a boot id recorded at launch and readable now

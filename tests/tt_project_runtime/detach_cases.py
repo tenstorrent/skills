@@ -100,11 +100,12 @@ def test_stop_records_its_reason_before_a_reader_can_see_the_job_gone(tmp_path, 
 def test_stop_records_its_reason_before_the_job_ends(env, tmp_path, monkeypatch):
     """The keeper's loop reads the job's state while its probe thread stops it: a look between the kill
     and the record took the job for one killed with no reason and wrote that, over the remote verdict."""
-    from ttp import detach, locks
+    from ttp import detach, jobstop, locks
     from ttp.runner import boot_id
     rc = _remote_job(tmp_path, host="box", boot=boot_id(), pid="", marker="")
     detach.started(rc).write_text("4242\n")
     killed, seen = [], []
+    monkeypatch.setattr(jobstop, "gone", lambda rc: False)   # the made-up wrapper pid stands for a live job
     monkeypatch.setattr(locks, "any_free", lambda paths: bool(killed))
     monkeypatch.setattr(detach.os, "killpg", lambda pid, sig: killed.append(pid) or seen.append(detach.state(rc)))
     assert detach.state(rc) == ("running", "")
@@ -3823,3 +3824,55 @@ def test_run_temp_dir_is_removed_at_run_end_when_no_detached_job_is_live(env, tm
     assert _until_true(lambda: rc.exists() and detach.state(rc)[0] == "ended")
     runner.remove_tmp(other, spec)
     assert not (other / "tmp").exists()
+
+
+def _lock_holder(tmp_path, rc):
+    """A live process of its own session that holds the job lock of `rc`, as a leaked descriptor would."""
+    from ttp import detach
+    code = ("import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)\n")
+    h = subprocess.Popen([sys.executable, "-c", code, str(detach.locks.job_lock(rc))], stdout=subprocess.PIPE,
+                         start_new_session=True, text=True)
+    assert h.stdout.readline().strip() == "held"
+    return h
+
+
+def test_a_job_whose_pids_are_all_dead_reads_died_though_another_process_holds_its_lock(env, tmp_path):
+    from ttp import detach
+    p = make(env)
+    run_dir = p.runs / "7"
+    run_dir.mkdir(parents=True)
+    rc = _detach_job(p, run_dir, env, "job", _until(tmp_path / "never"))
+    assert _until_true(lambda: detach.started(rc).exists())
+    os.killpg(_record(rc)["pid"], signal.SIGKILL)
+    assert _until_true(lambda: detach.locks.any_free([detach.locks.job_lock(rc)]))
+    holder = _lock_holder(tmp_path, rc)
+    try:
+        st, why = detach.state(rc)
+        assert st == "lost" and "no live pid; lock still held by another process" in why, (st, why)
+        assert f"pid {holder.pid}" in why
+        assert detach.close(rc)["status"] == "died" and not rc.exists()
+        assert _ttp_run(p, "detach", "--check", str(rc)).returncode != 1
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_a_job_with_a_live_pid_still_reads_running_and_one_with_an_rc_its_exit_code(env, tmp_path):
+    from ttp import detach
+    p = make(env)
+    run_dir = p.runs / "7"
+    run_dir.mkdir(parents=True)
+    live = _detach_job(p, run_dir, env, "live", _until(tmp_path / "stop"))
+    assert _until_true(lambda: detach.started(live).exists() and detach.state(live) == ("running", ""))
+    assert _ttp_run(p, "detach", "--check", str(live)).returncode == 1
+    done = _detach_job(p, run_dir, env, "done", ["sh", "-c", "exit 3"])
+    assert _until_true(lambda: done.exists())
+    holder = _lock_holder(tmp_path, done)   # a leaked descriptor does not hide a finished job's status
+    try:
+        assert detach.state(done) == ("ended", "3")
+    finally:
+        holder.kill()
+        holder.wait()
+        (tmp_path / "stop").touch()
