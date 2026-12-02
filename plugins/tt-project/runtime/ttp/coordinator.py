@@ -7062,7 +7062,8 @@ _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 def _companion_cites(quote: str, text: str) -> str:
     """`text`, a companion edit of the item `quote` that left out the item's inline cites ("(user msg
     #N, in the user's words: '...')"), with them back: `quote` with the edit's inserted words spliced in
-    where it falls, after any cite there. `text` as given unless, those cites aside, it only inserts one exception clause."""
+    where it falls, after any cite there. `text` as given unless, those cites aside, it only inserts one
+    exception clause."""
     def cite(m) -> bool:
         return bool(m and (restriction_source.CITE_RE.search(m[0]) or restriction_source.ORIGIN_RE.search(m[0])))
 
