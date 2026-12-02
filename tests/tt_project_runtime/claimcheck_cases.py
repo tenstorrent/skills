@@ -326,6 +326,32 @@ def test_a_reach_claim_seen_from_another_host_never_tests_that_host_as_a_target(
     assert false, "reach from this host is still judged"
 
 
+def test_a_x_cannot_reach_y_claim_is_judged_by_the_target_never_by_the_source(env, monkeypatch):
+    """Upstream note 28a36eb48e4dd603: 'host-a cannot reach any of the five boxes' (host-a being this host)
+    was marked false because host-a answered ssh. The source's own answer says nothing of the targets: only
+    the targets named after the verb are judged, a source that is another listed host leaves it unverified,
+    and the plain 'B is unreachable' form is judged as before."""
+    import socket
+    from ttp import claimcheck, machines, reach
+    p = make(env)
+    now = time.time()
+    monkeypatch.setattr(socket, "gethostname", lambda: "host-a")
+    for h in ("host-a", "host-b", "host-c"):
+        machines.add(h)
+    reach.record({"host-a": True, "host-b": False, "host-c": True}, now - 60)
+    # Source is this host and answered; its targets are not listed: not false.
+    _, false, unv = claimcheck.check(p, "Since 14:48 host-a cannot reach any of the five boxes.", now=now)
+    assert not false and unv == 1
+    # Source is this host; the listed target failed its probe: the claim holds. A target that answered refutes it.
+    assert claimcheck.check(p, "host-a cannot reach host-b.", now=now)[1:] == ([], 0)
+    assert claimcheck.check(p, "host-a can't reach host-c.", now=now)[1]
+    # Source is another listed host (down or up): never judged by this host's probes.
+    for text in ("host-b cannot reach host-c.", "host-c cannot reach host-b."):
+        _, false, unv = claimcheck.check(p, text, now=now)
+        assert not false and unv == 1, text
+    assert claimcheck.check(p, "host-c is unreachable.", now=now)[1], "the plain form still flags"
+
+
 def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines(env, monkeypatch):
     from ttp import coordinator as coord, daemon as dm, machines, netwait, reach
     p = make(env)

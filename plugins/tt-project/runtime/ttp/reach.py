@@ -128,31 +128,47 @@ def digest_lines(p, now: float | None = None) -> list[str]:
 # 'From X, ... cannot reach Y' or '... unreachable from X': reach seen from X, not from this host.
 _SOURCE = re.compile(r"(?i)\bfrom\s+(?:the\s+)?([\w.-]*\w)")
 _HERE = {"here", "this", "localhost"}
+# 'A cannot reach B': A is the source, B the target; 'B cannot be reached' has no source.
+_ACTIVE = re.compile(r"(?i)\b(?:can(?:no|['’])t|could(?: not|n['’]t)|unable to) reach\b")
+
+
+def _me() -> set[str]:
+    import socket
+    return {socket.gethostname().split(".")[0].lower(), socket.gethostname().lower()}
 
 
 def _source(sentence: str) -> str | None:
     """The host a reach claim is seen from, when it names one other than this host."""
-    import socket
-    me = {socket.gethostname().split(".")[0].lower(), socket.gethostname().lower()}
     for m in _SOURCE.finditer(sentence):
-        if m.group(1).lower() not in _HERE | me:
+        if m.group(1).lower() not in _HERE | _me():
             return m.group(1)
     return None
+
+
+def _named(text: str) -> list[tuple[str, dict]]:
+    """The listed machines `text` names, by alias or hostname."""
+    return [(a, m) for a, m in machines.load().items()
+            if any(n and re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text, re.I)
+                   for n in (a, str(m.get("hostname") or "")))]
 
 
 def judge(p, sentence: str, now: float) -> tuple[str, str]:
     """('false' | 'ok' | 'unverified', why) for a sentence saying machines cannot be reached: false when one
     it names answered ssh within ssh.reach_fresh_min, ok when each it names failed one that fresh. A claim
     seen from another host ('From X, ...') is unverified: the record holds probes from this host only, and
-    X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6)."""
+    X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6). 'A cannot reach B' is
+    judged by B alone: A is another host (unverified) or this one, whose own answer says nothing of B."""
     src = _source(sentence)
+    act = _ACTIVE.search(sentence)
+    if not src and act:
+        me = _me()
+        src = next((a for a, m in _named(sentence[:act.start()])
+                    if a.lower() not in me and str(m.get("hostname") or "").lower() not in me), None)
     if src:
         return "unverified", f"reach from {src} is not probed here; the record holds this host's ssh probes only"
     fresh = _settings(p)[1]
     st = read()
-    names = [a for a, m in machines.load().items()
-             if any(n and re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", sentence, re.I)
-                    for n in (a, str(m.get("hostname") or "")))]
+    names = [a for a, _ in _named(sentence[act.end():] if act else sentence)]
     seen = {a: st[a] for a in names if a in st and now - float(st[a]["ts"]) <= fresh}
     up = [a for a, r in seen.items() if r.get("ok")]
     if up:
