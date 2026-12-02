@@ -318,13 +318,14 @@ def core_why(db, cfg: dict, task: dict, tier: str, picked: dict | None, to: dict
     return "glm_work off"
 
 
-def eligible(task: dict, picked: dict | None) -> bool:
+def eligible(task: dict, picked: dict | None, untrusted_ok: bool = False) -> bool:
     """A worker run that may be routed: no review, no provider or model pin, no tier-up retry, and no
-    untrusted_input label (a run that read outside text keeps the core provider's enforced powers)."""
+    untrusted_input label (a run that read outside text keeps the core provider's enforced powers;
+    `untrusted_ok` is the project's route.glm_work.untrusted_ok, which lifts this one)."""
     from . import untrusted
     return (task.get("kind") != "review" and not str(task.get("provider") or "")
             and not str(task.get("model") or "") and (picked or {}).get("by") != "retry"
-            and not untrusted.labelled(task))
+            and (untrusted_ok or not untrusted.labelled(task)))
 
 
 def cooldown_s(cfg: dict) -> float:

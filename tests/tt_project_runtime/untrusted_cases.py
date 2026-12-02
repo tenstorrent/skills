@@ -577,6 +577,25 @@ def test_a_labelled_task_never_routes_to_the_chat_provider_and_the_run_note_reco
     assert a[2] == "claude" and kw["note"][untrusted.KEY] == {"set": True, "kept_core": "chat:glm-x"}
 
 
+def test_with_glm_work_untrusted_ok_a_labelled_task_takes_the_glm_route_and_its_note_keeps_no_core_entry(env, monkeypatch):
+    from ttp import glmwork, route, untrusted
+    from ttp.daemon import Daemon
+    p = make(env)
+    p.db.x("UPDATE tasks SET status='done'")
+    d = Daemon(p.base)
+    d.cfg = dict(d.cfg, core_provider="claude", route={"glm_work": {"on": True, "model": "glm-x", "holdout": 0,
+                                                                   "untrusted_ok": True}},
+                 providers={**d.cfg["providers"], "chat": {"endpoint": "placeholder",
+                                                           "base_url": "https://chat.example.invalid/v1"}})
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.base), None))
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda *a, **k: started.append((a, k)) or 0)
+    p.db.add_task("Copy", "Copy the log.", tier="standard", origin="coordinator", labels=[untrusted.LABEL])
+    d.dispatch()
+    (a, kw), = started
+    assert a[2] == "chat" and kw["note"][route.KEY][glmwork.KEY] == "glm" and untrusted.KEY not in kw["note"]
+
+
 @pytest.mark.parametrize("labels", [[], ["untrusted_input"]])
 def test_a_task_run_may_not_remove_or_edit_its_untrusted_input_mark(env, tmp_path, monkeypatch, labels):
     """Removing the run's untrusted-input file would lift the narrowed policy and the task's label at the

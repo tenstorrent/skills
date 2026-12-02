@@ -175,8 +175,14 @@ def settings(cfg: dict, device: bool = False) -> dict | None:
                                                                                   HOLDOUT_HELD),
             "seed": str(g.get("seed") or ""),
             "kinds": tuple(str(k) for k in kinds) if isinstance(kinds, list) else KINDS,
+            "untrusted_ok": g.get("untrusted_ok") is True,
             "keep_urgent": g.get("keep_urgent") is True,
             "fallback": {k: str(fb.get(k) or v) for k, v in FALLBACK.items()}}
+
+
+def untrusted_ok(cfg: dict) -> bool:
+    """`route.glm_work.untrusted_ok` (default off): a task labelled untrusted_input may take the GLM routes."""
+    return bool((settings(cfg) or {}).get("untrusted_ok"))
 
 
 def person_writeup(cfg: dict) -> bool:
@@ -435,7 +441,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
         return "deep"
     if str(task.get("provider") or "") or str(task.get("model") or ""):
         return "pin"
-    if untrusted.labelled(task) or modelpick.UNTRUSTED in labels:
+    if (untrusted.labelled(task) or modelpick.UNTRUSTED in labels) and not untrusted_ok(cfg):
         return "untrusted"
     if (picked or {}).get("by") == "retry" and not infra_failed(db, task):
         return "retry"   # GLM finished and the work failed: Opus

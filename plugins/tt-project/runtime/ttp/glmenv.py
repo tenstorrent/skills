@@ -12,6 +12,8 @@ call:
   a GitHub write, an HTTP post, ssh or mail, a state or database write, a write outside the worktree);
 - a read of the stored secrets (hook.secret_read, credguard.bash_refusal), as the Claude Code hook does; a key
   named only in a quoted heredoc's text (a script's test string) is a redirect, not a hand-back.
+- the untrusted-input rules of a run whose task reads untrusted text (untrusted.bash_refusal: no
+  environment dump, credential read, foreign push or gh/curl write), as the Claude Code hook applies them;
 
 An outward post (glmguard.outward_shell) is not run but recorded as a draft for an Opus step, and the run goes on;
 on a device task a failed gate command ends the run as a hand-back to Opus with its output, or as a wait when it
@@ -81,7 +83,9 @@ def refusal(command: str, cwd: str = "", run_dir: str = "", env=None) -> str | N
         if why:
             return why
         commands, _ = hook._split(command)
-        from . import aitag, ruleguard
+        from . import aitag, ruleguard, untrusted
+        if why := untrusted.bash_refusal(hook._all_segments(commands), hook._segments(commands, strip=False), cwd):
+            return why
         if why := ruleguard.bash_refusal(command, hook._all_segments(commands), aitag.project_config(), cwd, e):
             return why
     except Exception:

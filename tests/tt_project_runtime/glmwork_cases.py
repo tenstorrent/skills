@@ -248,6 +248,32 @@ def test_glm_work_routes_work_question_harness_runs_to_the_chat_model_and_keeps_
     assert held._route(_gw_task(p), "standard", None, 1.0, cls="routine") is None   # the Claude holdout
 
 
+def test_glm_work_untrusted_ok_ships_off_and_lifts_only_the_untrusted_keeper(env):
+    """route.glm_work.untrusted_ok: off, a task labelled untrusted_input keeps core at keeps_core, route.eligible
+    and the daemon's route; on, it may take the GLM routes while every other keeper still applies."""
+    from ttp import codearm, glmwork, policyfiles, route
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("src/policy_module.py\n")   # a live arm needs the policy list
+    off, on = _gw_cfg(holdout=0), _gw_cfg(holdout=0, untrusted_ok=True)
+    assert glmwork.settings(off)["untrusted_ok"] is False and not glmwork.untrusted_ok(off)
+    assert glmwork.untrusted_ok(on) and not glmwork.untrusted_ok({"route": {"glm_work": {"untrusted_ok": True}}})
+    bad, code = _gw_task(p, labels=["untrusted_input"]), _gw_task(p, kind="code", labels=["untrusted_input"])
+    assert glmwork.keeps_core(p.db, off, bad, "standard") == "untrusted"
+    assert glmwork.keeps_core(p.db, on, bad, "standard") == ""
+    assert glmwork.keeps_core(p.db, on, _gw_task(p, labels=["untrusted_input", "user_deep"]), "standard") == "deep"
+    assert glmwork.keeps_core(p.db, on, _gw_task(p, kind="plan", labels=["untrusted_input"]), "standard") == "plan"
+    assert not route.eligible(bad, None) and not route.eligible(bad, None, glmwork.untrusted_ok(off))
+    assert route.eligible(bad, None, glmwork.untrusted_ok(on))
+    assert not route.eligible({**bad, "kind": "review"}, None, True) and not route.eligible(bad, {"by": "retry"}, True)
+    assert _gw_daemon(p, off)._route(bad, "standard", None, 1.0, cls="routine") is None
+    got = _gw_daemon(p, on)._route(bad, "standard", None, 1.0, cls="routine")
+    assert got and got["to"] == "chat" and got[glmwork.KEY] == "glm"
+    assert codearm.stays(p.db, off, code, "standard") == "untrusted" and codearm.stays(p.db, on, code, "standard") == ""
+    assert _gw_daemon(p, off)._route(code, "standard", None, 1.0, cls="routine") is None
+    got = _gw_daemon(p, on)._route(code, "standard", None, 1.0, cls="routine")
+    assert got and got[codearm.KEY] == "glm" and got[glmwork.KEY] == "glm"
+
+
 def test_glm_work_takes_code_tasks_through_the_guarded_code_arm(env):
     from ttp import codearm, glmwork, policyfiles
     p = make(env)

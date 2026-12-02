@@ -609,7 +609,8 @@ def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
     new trip records OFF_KV with the current setting and rule and comes back with "new_trip": the caller raises the
     event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, over the full
     window, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
-    floor); with the setting changed it is only stamped with the rule."""
+    floor; the row comes back with "released"); with the setting changed it is stamped with the rule and its
+    setting is cleared."""
     now = time.time() if now is None else now
     if not settings(cfg):
         return None
@@ -621,15 +622,23 @@ def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
         return None
     same = held(db, cfg)
     row = guard_check(db, cfg, now, full=stale and same)
+    released = stale and same and not row["tripped"]
     if stale:
-        db.set_kv(OFF_KV, {**off, "rule": GUARD_RULE, **({"why": row["why"]} if same and row["tripped"] else {"setting": ""})})
+        stamped = {**off, "rule": GUARD_RULE}
+        if same and row["tripped"]:
+            stamped["why"] = row["why"]   # the setting stands and it still trips: the hold keeps its reason
+        else:
+            stamped["setting"] = ""       # released, or its setting changed: the trip no longer holds
+        db.set_kv(OFF_KV, stamped)
     row["held"] = held(db, cfg)
     new = row["tripped"] and not row["held"]
     if new:
         db.set_kv(OFF_KV, {"ts": now, "setting": setting_mark(cfg), "rule": GUARD_RULE, "why": row["why"]})
         row["held"] = True
     db.set_kv(DAYS_KV, (rows + [row])[-GUARD_KEEP:])
-    return {**row, "new_trip": True} if new else row
+    if new:
+        return {**row, "new_trip": True}
+    return {**row, "released": True} if released else row
 
 
 def guard_text(row: dict) -> str:

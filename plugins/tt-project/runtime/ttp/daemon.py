@@ -2667,6 +2667,8 @@ class Daemon:
                     self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                                 (now, "daemon", "code_arm_guard", "normal", codearm.guard_text(row)[:1500], "queued"))
                     log(self.p, f"code route GLM arm switched back: {row.get('why')}"[:300])
+                elif row and row.get("released"):
+                    log(self.p, "code route GLM arm: a stale-rule trip no longer trips; its hold is released")
                 if (moved := codearm.cap_tick(self.p.db, self.cfg, now)) and moved["cap"] != moved["was"]:
                     log(self.p, f"code route GLM arm: worker cap {moved['was']} -> {moved['cap']} "
                                 f"({moved.get('why')})"[:300])
@@ -13986,7 +13988,8 @@ class Daemon:
                     note[route.CORE_WHY] = held["why"]
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
-                if untrusted.labelled(task):   # it never routes (route.eligible): the model it skipped, if any
+                # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
+                if untrusted.labelled(task) and not glmwork.untrusted_ok(self.cfg):
                     to = route.target(self.cfg, tier)
                     note[untrusted.KEY] = {"set": True, **({"kept_core": f"{to[0]}:{to[1]}"} if to else {})}
                 # A cheap class on the Claude core provider (no tt model serves it): a cheap Claude model.
@@ -14524,7 +14527,7 @@ class Daemon:
         or '' when its tier routes nowhere or it is no floor run. `to`: the route asked for (a rule, tier or
         class route), else the tier's own."""
         to = to or route.match(self.cfg, task, tier)
-        if not to or not route.eligible(task, picked):
+        if not to or not route.eligible(task, picked, glmwork.untrusted_ok(self.cfg)):
             return ""
         try:
             if glmwork.settings(self.cfg) and not glmwork.keeps_core(self.p.db, self.cfg, task, tier, None, picked):

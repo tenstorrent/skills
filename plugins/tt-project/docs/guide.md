@@ -1408,8 +1408,11 @@ The `glm_work` release flag sets `on` per project (Waves and auto below); a proj
 project every run of a kind on the list goes to the model at its effort, worker wakes and conclusion runs included
 (the conclusion floor keeps the run's tier and effort, not its provider), and code tasks take the code arm above
 with the arm's share at `1 - holdout`, its policy-file bounce and switch-back guard, and no Sonnet quality hold.
+Outside text (`untrusted_input`) stays on core only while `route.glm_work.untrusted_ok` is false (the
+default); with it true a labelled task may take the GLM routes like any other, its guards unchanged (the GLM
+command layer applies the same untrusted rules as the Claude Code hook).
 These stay on the core provider, checked before any route returns: coordinator turns, plan and review tasks and
-verdict runs, the deep tier, a provider or model pin, outside text (`untrusted_input`), a tier-up retry, a run a
+verdict runs, the deep tier, a provider or model pin, outside text (`untrusted_input`, unless `untrusted_ok`), a tier-up retry, a run a
 chat model bounced (needs Opus or deep), a run that answers a chat or posts to a person (`reply_chat`, or a spec
 naming a post, reply or comment to a person, a channel, an issue or a PR), a question or work task titled as a
 review of another task (`Review #N`, `review of #N`, `second reviewer`; a title starting `Fix` is a fix, not a
