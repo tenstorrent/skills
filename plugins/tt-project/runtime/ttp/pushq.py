@@ -3529,8 +3529,8 @@ def tend_own_resolves(p: Project) -> list[str]:
                 continue   # not its own code landing, or its newest landing's post-landing checks have not run
             shas, src = landed.task_shas(p, tid)
             if not shas or landed.check(p, p.root, tid=tid, fetch=False, resolved=(shas, src))[0] != 0:
-                continue   # not on the push branch, or reverted (the checks dropped it); a NOT_YET answer
-                # just leaves the note to whoever lands it later: the coordinator's by-hand fallback
+                continue   # not on the push branch, or the checks dropped it; an undecided NOT_YET or
+                # CANNOT answer also records nothing: the note stays with whoever lands it later
             for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)])):
                 try:
                     if upstream.state(fp) != "open":
