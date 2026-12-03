@@ -1398,6 +1398,8 @@ def test_a_negated_command_is_a_model_free_wait_only_when_it_is_a_shell_test(tmp
     plain = f"ttp detach --check {rc}"
     assert dmod._waited_jobs(f"! test -e /nonexistent || {plain}") == [rc]
     assert dmod._waited_jobs(f"! curl http://x || {plain}") == []
+    assert dmod._waited_jobs(f"! ! curl http://x || {plain}") == []
+    assert dmod._waited_jobs(f"{{ curl http://x; }} || {plain}") == []
 
 
 def _busy_job(tmp_path, name="job"):

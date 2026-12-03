@@ -24875,8 +24875,10 @@ def _waited_jobs(retry_when: str) -> list[Path]:
                                       for a in args):
                 return []
             rcs = [Path(a) for a in args]
-        elif not cmd or cmd[0] not in _PROBE_TESTS or (cmd[0] == "!" and cmd[1:2] and cmd[1] not in _PROBE_TESTS):
-            return []
+        else:
+            words = [w for w in cmd if w not in ("!", "{")]   # a prefix hides the real command behind it
+            if not cmd or (words and words[0] not in _PROBE_TESTS):
+                return []
     return rcs
 
 
