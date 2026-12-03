@@ -1204,7 +1204,7 @@ class Bridge:
         self.busy = {"waits": 0, "waited_s": 0.0, "gave_up": 0}   # capacity waits (busy_wait), for stats()
         self.quota_until = None   # the first quota 429's window end (quota_until): the runner stops on it
         self.quota_waited = 0.0   # seconds this run waited out short quota windows (short_quota_wait)
-        self.quota_hit: dict = {}   # that 429's numbers only (glmquota.parse: limit, used, reset, window_s): stats()["quota"]
+        self.quota_hit: dict = {}   # that 429's numbers only (glmquota.parse: limit, used, reset, window_s, resource: what ran out): stats()["quota"]
         # The endpoint's shared quota count (glmquota.py: {key, window_s, count_cached, pace_per_minute, pace_adaptive}); none: not counted.
         self.quota = quota if isinstance(quota, dict) and quota.get("key") else None
         # After this many model_missing answers, later calls get the 404 here, never upstream (0: no cap; a

@@ -694,6 +694,40 @@ def test_glm_device_bounce_rule_counts_only_runs_after_the_projects_latest_re_ar
     assert deviceplan.judge(p, cfg, clock[0])["state"] == "worse", "10 runs after the arm, 6 bounced"
 
 
+def test_glm_device_bounce_rule_leaves_out_a_guard_that_timed_out_and_counts_a_real_refusal(env, tmp_path, monkeypatch):
+    from ttp import deviceplan, glmguard
+    p = make(env)
+    cfg = _dp_cfg(device=True, device_audits=2)
+    t = p.db.task(p.db.add_task("soak", "Run the soak on the box.", kind="work", tier="standard", priority=3))
+    clock = [1_000_000.0]
+
+    def tick():
+        clock[0] += 60
+        return clock[0]
+    monkeypatch.setattr(time, "time", tick)
+
+    def runs(n, kind):
+        for _ in range(n):
+            i = int(clock[0])
+            (tmp_path / f"r{i}").mkdir()
+            run, _ = _dp_run(tmp_path / f"r{i}")
+            if kind:
+                glmguard.hit(run, "a refusal", kind)
+            deviceplan.run_end(p.db, cfg, p.name, t, i, run, f"{kind}: a refusal" if kind else "")
+    runs(7, glmguard.TIMED_OUT)
+    runs(4, "")
+    assert deviceplan.judge(p, cfg, clock[0])["state"] != "worse", "seven timeouts in ten runs are the guard's, not GLM's"
+    runs(6, "guard")
+    assert deviceplan.judge(p, cfg, clock[0])["state"] == "worse", "six real refusals in the last ten still count"
+
+
+def test_the_daemon_gives_the_device_route_no_bounce_for_a_run_a_quota_ended():
+    """A run that ended on a quota (limit) or a login (auth) is no fault of GLM's: its device bookkeeping gets no bounce."""
+    import inspect
+    from ttp import daemon
+    assert '"" if status in ("limit", "auth") else bounce' in inspect.getsource(daemon.Daemon.finish_run)
+
+
 def test_glm_device_harm_rule_counts_only_harms_after_the_projects_latest_re_arm_and_a_new_one_stops_it_again(
         env, tmp_path, monkeypatch):
     """A harmful step that rolled the route back never counts against it once re-armed: new runs are audited

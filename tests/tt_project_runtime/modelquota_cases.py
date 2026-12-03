@@ -389,6 +389,35 @@ def test_quota_empty_alert_fires_once_a_day_and_not_on_a_short_dip(env, monkeypa
     assert count() == 2 and "dip-model" in p.db.q("SELECT text FROM events WHERE kind='quota_bucket_empty' ORDER BY id")[1]["text"]
 
 
+def _mq_alert(env, monkeypatch, on):
+    """(events raised, whether the model's daily stamp was taken) by a project routing to the model or not."""
+    from ttp import modelquota
+    p, d = _mq_setup(env, monkeypatch, on=on)
+    now = time.time()
+    modelquota.mark("r-model", {"reset": now + 3600, "window_s": 86400, "resource": "llm_requests"}, now=now - 6 * 3600)
+    d.watch_quota_empty()
+    n = p.db.one("SELECT COUNT(*) n FROM events WHERE kind='quota_bucket_empty'")["n"]
+    return n, not modelquota.claim_daily_alert("r-model", now)
+
+
+def test_quota_empty_alert_is_not_raised_and_takes_no_stamp_by_a_project_that_does_not_route_to_the_model(env, monkeypatch):
+    assert _mq_alert(env, monkeypatch, on=False) == (0, False)
+
+
+def test_quota_empty_alert_is_raised_and_stamped_by_a_project_that_routes_to_the_model(env, monkeypatch):
+    assert _mq_alert(env, monkeypatch, on=True) == (1, True)
+
+
+def test_a_stale_429_reset_is_not_stored_and_the_window_end_stands_for_it(env, monkeypatch):
+    from ttp import modelquota
+    _mq_home(env, monkeypatch)
+    now = time.time()
+    modelquota.mark("s-model", {"reset": now - 10, "window_s": 3600, "resource": "llm_tokens"}, now=now)
+    w = modelquota._state()["s-model"]["empty"][-1]
+    assert len(w) == 5 and w[4] == 0, w
+    assert modelquota.empty_why(now - 60, now + 1)["s-model"][4] == w[1], "no reset in the past: the hold's end"
+
+
 def test_model_quota_a_worse_alternate_is_rolled_back_in_its_project_alone(env, monkeypatch):
     from ttp import modelquota, rollout, route
     p, d = _mq_setup(env, monkeypatch)   # on by the project's own setting, the rollout level off

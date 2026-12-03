@@ -57,6 +57,7 @@ DAY_S = 86400                  # the window of the empty-bucket report and alert
 HOUR_S = 3600
 ALERT_H = 4                    # hours empty of the last day that raise the alert (coordinator.quota_empty_alert_h)
 NAMED_WINDOW = 4               # fields of an empty-window record whose limit a 429 named: start, end, resource, window_s
+                               # (a 5th, the 429's own reset, when it gave one still ahead; else the end stands for it)
 MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap: a short hold, never a bucket mark
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
@@ -115,7 +116,7 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
         empty = [w for w in m.get("empty") or [] if w[1] > now - EMPTY_S]
         # what ran out (the 429's resource, window and own reset, which may be earlier than the hold's end): kept
         # with the window, so status can name the limit and when it resets
-        tag = [str(got["resource"]), int(got["window_s"]), reset] if got.get("resource") and got.get("window_s") else []
+        tag = [str(got["resource"]), int(got["window_s"]), reset if reset > now else 0] if got.get("resource") and got.get("window_s") else []
         if empty and empty[-1][1] >= now:
             empty[-1][1:] = [end, *(tag or empty[-1][2:])]   # still empty: the window grows
         else:

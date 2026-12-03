@@ -733,6 +733,20 @@ def test_glm_share_bounces_a_live_fix_covers_no_longer_count_toward_the_rollback
     assert code == 0 and v["state"] != "worse" and f"2 stops not counted: fixed by task #{fix}" in v["why"], (out, v)
 
 
+def test_a_guard_that_timed_out_is_no_bounce_in_the_glm_work_judge_and_a_real_refusal_still_is(env, tmp_path):
+    from ttp import glmguard, glmshare, route
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now)
+    for tid, kind in zip(glm[:2], (glmguard.TIMED_OUT, "guard")):
+        run = _gs_run(p, tid, t0 + 7200, 1, note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+        (tmp_path / str(run)).mkdir()
+        glmguard.hit(tmp_path / str(run), "a refusal", kind)
+        p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(tmp_path / str(run)), run))
+    tasks, runs = glmshare._tasks(p.db, glm[:2]), glmshare._worker_runs(p.db, glm[:2])
+    q = glmshare.quality(p.db, _GS_CFG, glm[:2], tasks, runs, {}, {}, set(), 1.0, now)
+    assert q["bounces"] == 1, "the guard's timeout is not a bounce; its refusal is"
+
+
 def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(env):
     from ttp import glmshare
     p = make(env)

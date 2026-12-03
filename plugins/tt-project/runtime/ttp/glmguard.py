@@ -338,6 +338,15 @@ def _end(run_dir, marker: str, result: dict, why: str, kind: str, detail: str) -
         pass
 
 
+def hit_kind(run_dir) -> str:
+    """The kind (hit()) the guard recorded when it ended the run as a hand-back to Opus, '' when it did not."""
+    try:
+        got = json.loads((Path(run_dir) / HIT).read_text()) if run_dir else None
+    except (OSError, ValueError, TypeError):
+        return ""
+    return str(got.get("kind") or "") if isinstance(got, dict) else ""
+
+
 def hit_reason(run_dir, marker: str = HIT) -> str:
     """The reason the guard ended the run in `run_dir` as a hand-back to Opus, '' when it did not; with `marker`
     RETRY, as a wait on a gate that could not reach its host."""
@@ -548,7 +557,7 @@ def refused(run_dir, why: str, kind: str = "guard", cfg: dict | None = None) -> 
         except OSError:
             pass
     if back:
-        hit(run_dir, why if ends or n == 1 else f"refusal {n} in one run: {why}", kind)
+        hit(run_dir, why if ends or n == 1 else f"refusal {n} in one run: {why}", TIMED_OUT if cls == TIMED_OUT else kind)
         return f"refused: {why}; the run ends and its task goes back to Opus"
     left = s["hand_back_after"] - n
     if kept:

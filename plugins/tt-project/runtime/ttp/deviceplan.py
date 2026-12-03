@@ -1067,10 +1067,7 @@ def bounce_kind(run_dir, bounce: str = "") -> str:
     """Why a GLM device run went back to Opus: the guard's kind (out_of_plan, power, plan, check, gate, guard),
     "other" for any other bounce, "" for none."""
     from . import glmguard
-    got = _read(Path(run_dir) / glmguard.HIT) if run_dir else None
-    if isinstance(got, dict) and got.get("kind"):
-        return str(got["kind"])
-    return "other" if bounce else ""
+    return glmguard.hit_kind(run_dir) or ("other" if bounce else "")
 
 
 def run_end(db, cfg: dict, project: str, task: dict | None, run_id, run_dir, bounce: str = "") -> dict | None:
@@ -1220,10 +1217,11 @@ def daily_line(db) -> str:
 def judge(p, cfg: dict, now: float) -> dict:
     """The wave gate's verdict for FLAG (rollout.wave_tick): worse on a GLM-own harmful step or most of the last
     10 runs, each since the project's latest re-arm; ok after `device_audits` clean audits; else wait."""
-    from . import rollout
+    from . import glmguard, rollout
     c, need = counters(p.db), settings(cfg)["device_audits"]
     armed = rollout.armed_at(getattr(p, "name", ""), FLAG)   # the runs that led to a rollback never count against the fix
-    last = [r for r in _state(p.db)["runs"] if float(r.get("ts") or 0) > armed][-10:]
+    last = [r for r in _state(p.db)["runs"] if float(r.get("ts") or 0) > armed and r.get("bounce") != glmguard.TIMED_OUT][-10:]
+    # a guard that timed out is no fault of GLM's: its run is not one of the ten
     harm = sum(1 for t in _state(p.db)["harms"] if float(t) > armed) if armed else c["glm_harm"]
     if harm:
         return {"state": "worse", "why": f"{harm} harmful step(s) GLM took on its own", "n": c["runs"]}

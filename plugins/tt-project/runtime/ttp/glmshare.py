@@ -351,7 +351,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     count (a retry after GLM's own failed or reopened work still counts against GLM): its outcome is Opus's,
     not GLM's, so it moves none of the outcome metrics. `mine(run)`: whether a run is the judged arm's (default:
     on GLM)."""
-    from . import effort, rollout
+    from . import effort, glmguard, rollout
     mine = mine or row_on_glm
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
          "bounces": 0, "decided": 0, "glm_runs": 0, "incidents": 0}
@@ -362,6 +362,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
             continue
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
+        counted = [r for r in bounced if glmguard.hit_kind(r["dir"]) != glmguard.TIMED_OUT]   # a guard that timed out is no GLM fault
         if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
             continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
@@ -376,10 +377,10 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
                 q["first_pass"] += rv["first"] == "done"
                 q["fix_rounds"] += fixes.get(tid, 0)
             q["decided"] += _outcome_at(t, rv, rs) is not None
-        off = [f for r in bounced if (f := rollout.not_counted(fixed or {}, r["id"], r["ended"] or r["started"]))]
+        off = [f for r in counted if (f := rollout.not_counted(fixed or {}, r["id"], r["ended"] or r["started"]))]
         deep = effort.wants_deep(t.get("result"))
-        q["not_counted"] += off if off and len(off) == len(bounced) and not deep else []   # the task's bounce it took out
-        q["bounces"] += len(off) < len(bounced) or deep
+        q["not_counted"] += off if off and len(off) == len(counted) and not deep else []   # the task's bounce it took out
+        q["bounces"] += len(off) < len(counted) or deep
         glm_runs += [r for r in rs if mine(r)]
     q["glm_runs"] = len(glm_runs)
     q["incidents"] = _incidents(db, cfg, glm_runs, tasks, until)

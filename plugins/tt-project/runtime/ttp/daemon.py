@@ -2625,6 +2625,8 @@ class Daemon:
             limit_h = float(((self.cfg.get("coordinator") or {}).get("quota_empty_alert_h", modelquota.ALERT_H)))
         except (TypeError, ValueError):
             return
+        if not self._quota_on():   # a project that routes to no quota-counted model has none to alert on, and takes no stamp
+            return
         why = modelquota.empty_why(now - modelquota.DAY_S, now)
         for model, hs in modelquota.empty_minutes(now - modelquota.DAY_S, now).items():
             hours = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S
@@ -6852,7 +6854,8 @@ class Daemon:
             log(p, f"run {r['id']} of task {r['task']} bounced to Opus: {bounce}")
         if r["task"] and r["role"] != "coordinator":
             try:   # a GLM device run's counters and Opus audit; an audit's verdict, the stop (#3728)
-                deviceplan.run_end(db, self.cfg, p.name, db.task(r["task"]), r["id"], run_dir, bounce)
+                deviceplan.run_end(db, self.cfg, p.name, db.task(r["task"]), r["id"], run_dir,
+                                   "" if status in ("limit", "auth") else bounce)   # a quota end is no bounce
             except Exception as e:
                 log(p, f"run {r['id']}: the device route's bookkeeping failed: {e}")
         if fell and status not in ("limit", "auth"):
@@ -24864,7 +24867,8 @@ def _end_group(pgid: int, grace_s: float) -> None:
 
 
 # What a composed `ttp detach --check` probe may also run: shell tests and the daemon's own rewrite of its fallback.
-_PROBE_TESTS = {"test", "[", "true", "false", ":", "exit", "date", "echo", "{", "}", "!"}
+# A leading `!` or `{` is a prefix to the command (stripped below), never one that is run.
+_PROBE_TESTS = {"test", "[", "true", "false", ":", "exit", "date", "echo", "}"}
 
 
 def _waited_jobs(retry_when: str) -> list[Path]:
