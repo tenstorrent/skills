@@ -2485,7 +2485,6 @@ class Daemon:
         self._run_step(self.review_jev)
         self._run_step(self.trip_model_routing)
         self._run_step(self.watch_run_classes)
-        self._run_step(self.watch_quota_empty)
         self._run_step(self.watch_cli_versions)
         self._run_step(self.watch_bridge_agents)
         self._run_step(self.reap_locks)
@@ -2612,28 +2611,6 @@ class Daemon:
         except (TypeError, ValueError):
             return {}
         return got if isinstance(got, dict) else {}
-
-    def watch_quota_empty(self, every_s: float = 600) -> None:
-        """Model-free alarm: a routed model's quota bucket empty for more than `coordinator.quota_empty_alert_h`
-        hours (default 4) of the last day raises one normal event per model per day, naming the limit
-        (modelquota.empty_why). A short dip stays under it. Reads only."""
-        now = time.time()
-        if now - getattr(self, "_quota_empty_checked", 0.0) < every_s:
-            return
-        self._quota_empty_checked = now
-        try:
-            limit_h = float(((self.cfg.get("coordinator") or {}).get("quota_empty_alert_h", modelquota.ALERT_H)))
-        except (TypeError, ValueError):
-            return
-        why = modelquota.empty_why(now - modelquota.DAY_S, now)
-        for model, hs in modelquota.empty_minutes(now - modelquota.DAY_S, now).items():
-            hours = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S
-            if hours <= limit_h or not modelquota.claim_daily_alert(model, now):
-                continue
-            lim = f"; {modelquota.limit_name(*why[model][:2])}, resets {timefmt.long(why[model][3], self.p)}" if model in why else ""
-            self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
-                        (now, "daemon", "quota_bucket_empty", "normal",
-                         f"quota bucket of {model} empty {hours:.1f} h of the last 24{lim}"[:500], "queued"))
 
     def watch_run_classes(self, every_s: float = 300, window_s: float = 3600) -> None:
         """Model-free alarm (runclass.quiet_classes): a class routed to the chat provider that had at least
@@ -6684,7 +6661,7 @@ class Daemon:
                 modelquota.mark(r["model"] or "", {"reset": quota, "window_s": modelquota.MINUTE_S})   # a short hold, even if the bridge's mark missed
             else:   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
                 modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
-                                                      if k in ("used", "limit", "window_s", "resource")}, "reset": quota}, cut=True)
+                                                      if k in ("used", "limit", "window_s")}, "reset": quota}, cut=True)
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
         # while a listed alternate has room for runs of some tier (each run's dispatch picks for its own)
         q_alt = bool(quota) and self._quota_on() and any(

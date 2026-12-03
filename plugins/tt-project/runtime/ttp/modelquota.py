@@ -53,9 +53,6 @@ ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alt
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
-DAY_S = 86400                  # the window of the empty-bucket report and alert
-HOUR_S = 3600
-ALERT_H = 4                    # hours empty of the last day that raise the alert (coordinator.quota_empty_alert_h)
 MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap: a short hold, never a bucket mark
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
@@ -112,12 +109,10 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
         if cut and reset > now:
             end = max(end, now + min(BACKOFF_S << streak, BACKOFF_MAX_S))
         empty = [w for w in m.get("empty") or [] if w[1] > now - EMPTY_S]
-        # what ran out (the 429's resource and window): kept with the window, so status can name the limit
-        tag = [str(got["resource"]), int(got["window_s"])] if got.get("resource") and got.get("window_s") else []
         if empty and empty[-1][1] >= now:
-            empty[-1][1:] = [end, *(tag or empty[-1][2:])]   # still empty: the window grows
+            empty[-1][1] = end   # still empty: the window grows
         else:
-            empty.append([now, end, *tag])
+            empty.append([now, end])
         st[model] = {**m, "until": end, "at": now, "empty": empty,
                      # a start the cut hold let through, cut again (the bridge's own mark may already stand ahead of it)
                      **({"streak": streak + (now >= float(m.get("cut_end") or 0)), "cut_end": end} if cut else {}),
@@ -129,50 +124,13 @@ def empty_minutes(since: float, now: float, st: dict | None = None) -> dict[str,
     """{model: {UTC hour start: minutes its bucket was empty}} over [since, now), from the marked windows."""
     out: dict[str, dict[float, float]] = {}
     for model, m in (_state() if st is None else st).items():
-        for w in (m.get("empty") or []) if isinstance(m, dict) else []:
-            a, b = max(float(w[0]), since), min(float(w[1]), now)
+        for a, b in (m.get("empty") or []) if isinstance(m, dict) else []:
+            a, b = max(float(a), since), min(float(b), now)
             while a < b:
                 e, hs = _hour_end(a), out.setdefault(model, {})
                 hs[e - 3600] = round(hs.get(e - 3600, 0) + (min(b, e) - a) / 60, 1)
                 a = e
     return out
-
-
-def empty_why(since: float, now: float, st: dict | None = None) -> dict[str, tuple]:
-    """{model: (resource, window_s, start, end)} of its latest empty window in [since, now), start and end unclipped;
-    a model whose latest window the 429 did not name (a header mark) is left out."""
-    out: dict[str, tuple] = {}
-    for model, m in (_state() if st is None else st).items():
-        wins = [w for w in (m.get("empty") or []) if float(w[1]) > since and float(w[0]) < now] if isinstance(m, dict) else []
-        if wins and len(w := max(wins, key=lambda w: w[0])) >= 4:   # the latest window, named or not
-            out[model] = (str(w[2]), int(w[3]), float(w[0]), float(w[1]))
-    return out
-
-
-def empty_now_lines(now: float, fmt) -> list[str]:
-    """The status lines of buckets empty now whose limit the 429 named: the limit, since when and its reset
-    (`fmt` writes a time)."""
-    return [f"quota bucket of {m} empty: {limit_name(r, w)} reached {fmt(a)}, resets {fmt(b)}"
-            for m, (r, w, a, b) in sorted(empty_why(now - DAY_S, now).items()) if b > now]
-
-
-def claim_daily_alert(model: str, now: float) -> bool:
-    """True once per DAY_S per model, host-wide: the first caller stamps the shared record, so projects sharing it
-    raise one alert between them."""
-    with glmquota._locked(FILE) as path:
-        st = glmquota._read(path)
-        m = st.get(model) or {}
-        if now - float(m.get("alerted") or 0) < DAY_S:
-            return False
-        st[model] = {**m, "alerted": now}
-        glmquota._write(path, st)
-    return True
-
-
-def limit_name(resource: str, window_s: int) -> str:
-    """'hourly request limit', 'daily token limit', ... for a 429's resource and window."""
-    win = {MINUTE_S: "per-minute", HOUR_S: "hourly", DAY_S: "daily"}.get(window_s, f"{window_s} s")
-    return f"{win} {resource.removeprefix('llm_').rstrip('s')} limit"
 
 
 def note(model: str, headers, now: float | None = None) -> None:

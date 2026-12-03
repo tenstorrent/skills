@@ -432,9 +432,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # A queued task waiting on a task in 'review' longer than this is raised to the
                     # coordinator once per review stint; 0 turns it off.
                     "review_stall_s": 1800,
-                    # A routed model whose quota bucket was empty more than this many hours of the last day
-                    # raises one normal event a day, host-wide, naming the limit (daemon.watch_quota_empty).
-                    "quota_empty_alert_h": 4,
                     # A task in 'review' whose latest review failed or asked for changes, with no fix
                     # or re-review open, is raised once per failed review this long after it ended; 0 off.
                     "review_failed_unhandled_s": 3600,
