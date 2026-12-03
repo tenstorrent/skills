@@ -61,3 +61,15 @@ def test_an_unchanged_expiring_line_folds_and_shows_in_full_again_when_it_change
     assert coord.fold_advisory(p, lines, store, now + 3600)[0][0].startswith("- 2 advisory lines unchanged since")
     assert f"expiring: {names[1]}" in coord.fold_advisory(p, lines, store, now + 3600)[0][0]
     assert coord.fold_advisory(p, lines, store, now + 86401)[0] == lines
+
+
+def test_temporary_instruction_lines_are_never_folded_in_the_digest(env, monkeypatch):
+    from ttp import coordinator as coord, ends
+    p = make(env, "alpha")
+    # The 'possibly over' items already appear at most once a day: the digest never folds them.
+    head = "## Temporary instructions possibly over (retire each that clearly is)"
+    items = ["- Hold releases: until the freeze is lifted", "- Quiet hours: until the audit is done"]
+    monkeypatch.setattr(ends, "digest_lines", lambda *a, **k: [head] + items)
+    parts, seen = coord.digest_parts(p, {}, [], [])
+    text = dict(coord.digest_parts(p, {}, [], [], seen)[0])["ends"]
+    assert all(i in text for i in items) and "advisory lines unchanged" not in text, text
