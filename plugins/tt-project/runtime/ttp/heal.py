@@ -206,13 +206,20 @@ from . import outagemsg, pageto, schedrun, screen, sshagent, sshfail, timefmt
 from .db import DB
 from .project import command_env, durable_write
 
+MINUTE_S = 60
+HOUR_S = 3600
+DAY_S = 86400
 STATE_KEY = "heal:"             # kv per check: its state (see run)
-FIXED_KEY = "heal_fixed"        # kv: [{"at", "name"}] successful fixes, last 7 days
+FIXED_KEY = "heal_fixed"        # kv: [{"at", "name"}] successful fixes, kept FIXED_KEEP_S
+FIXED_KEEP_S = 7 * DAY_S
 LABEL = "heal:"                 # task label of a check's self-fix task
+BUSY_RC = 75                    # busy or not yet: a lock held, a probe that cannot tell (EX_TEMPFAIL)
+TIMEOUT_RC = 124                # a command that ran past its timeout (as timeout(1) exits)
+CANNOT_RUN_RC = 127             # a command that could not start (as a shell exits)
 UNKNOWN_RCS = (75, 255)
-OUTAGE_S = 3600                 # a whole box or resource serving nothing this long is never kept quiet
-PAUSED_QUIET_S = 21600          # heal.paused_quiet_s default: an outage under a pause it is not known by
-KNOWN_FAULT_S = 7 * 86400       # a known fault's longest life: `until` at most this far ahead, else this long
+OUTAGE_S = HOUR_S               # a whole box or resource serving nothing this long is never kept quiet
+PAUSED_QUIET_S = 6 * HOUR_S     # heal.paused_quiet_s default: a down box under a pause it is not known by
+KNOWN_FAULT_S = 7 * DAY_S       # a known fault's longest life: `until` at most this far ahead, else this long
 LOCK_WAIT_S = 30                # how long a fix waits for its resource lock before it is deferred
 SUPPRESS_S = 30                 # a `suppress` probe's longest run (or timeout_s, if shorter); then it heals
 MAX_TIMEOUT_S = 240             # timeout_s cap: daemon.WATCHER_MAX_S, so check, then fix (+ lock wait) stay
@@ -338,13 +345,20 @@ def validate(block: Any, where: str = "heal", every_s: int | None = None) -> dic
         raise ValueError(f"{where}: `escalate` is one of {', '.join(ESCALATE)}")
     if out.get("condition") is not None and out["condition"] not in LEDGER_CONDITIONS:
         raise ValueError(f"{where}: `condition` is one of {', '.join(LEDGER_CONDITIONS)}")
+    _validate_preset(out, preset, where)
+    return out
+
+
+def _validate_preset(out: dict, preset: str | None, where: str) -> None:
+    """The keys a preset needs, checked (a systemd one gets its restart fix); a block with no preset needs
+    `check`. Raises ValueError saying what is wrong."""
     if preset == "systemd":
         if not str(out.get("unit") or "").strip():
             raise ValueError(f"{where}: preset systemd needs `unit`")
         if not isinstance(out.get("user", False), bool):
             raise ValueError(f"{where}: `user` is true or false")
         if out.get("fix") is None:
-            out["fix"] = _systemctl(out, "restart")
+            out["fix"] = _systemctl_cmd(out, "restart")
     elif preset == "http":
         if not str(out.get("url") or "").startswith(("http://", "https://")):
             raise ValueError(f"{where}: preset http needs `url` (http:// or https://)")
@@ -363,7 +377,6 @@ def validate(block: Any, where: str = "heal", every_s: int | None = None) -> dic
     elif not str(out.get("check") or "").strip():
         raise ValueError(f"{where} needs `check` (a shell probe: 0 healthy, 1 unhealthy, 75/255 unknown) "
                          f"or a `preset`")
-    return out
 
 
 def healthy_every_s(spec: dict) -> int:
@@ -402,7 +415,7 @@ def _validate_known(kf: Any, where: str) -> None:
         if at is None:
             raise ValueError(f"{where}: `known_fault.until` is an ISO time (UTC unless it names a zone)")
         if at > time.time() + KNOWN_FAULT_S:
-            raise ValueError(f"{where}: `known_fault.until` is at most {KNOWN_FAULT_S // 86400} d ahead")
+            raise ValueError(f"{where}: `known_fault.until` is at most {KNOWN_FAULT_S // DAY_S} d ahead")
 
 
 def known_fault(spec: dict) -> dict | None:
@@ -455,7 +468,7 @@ def of(payload: dict | None) -> dict | None:
 
 
 # Checks -------------------------------------------------------------------------------------------
-def _env() -> dict:
+def _service_env() -> dict:
     from .providers.base import service_path
     return {**os.environ, "PATH": service_path()}
 
@@ -465,9 +478,9 @@ def _exec(args: str | list[str], cwd: str, timeout: float, env: dict | None = No
     is /dev/null, never the daemon's (an open pipe would hold a command that reads it to its timeout)."""
     try:
         proc = subprocess.Popen(args, shell=isinstance(args, str), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, cwd=cwd, env=env or _env(), start_new_session=True)
+                                stderr=subprocess.PIPE, text=True, cwd=cwd, env=env or _service_env(), start_new_session=True)
     except OSError as e:
-        return 127, str(e)
+        return CANNOT_RUN_RC, str(e)
     schedrun.spawned(proc.pid)   # a daemon that stops or restarts meanwhile kills the group
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -480,7 +493,7 @@ def _exec(args: str | list[str], cwd: str, timeout: float, env: dict | None = No
             proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:   # a child that left the group still holds the pipes
             pass
-        return 124, f"timed out after {timeout:.0f} s"
+        return TIMEOUT_RC, f"timed out after {timeout:.0f} s"
     finally:
         schedrun.ended(proc.pid)
         schedrun.check_stopped()   # killed by a daemon stop: no result (a fix rechecks at the next start)
@@ -491,18 +504,18 @@ def _shell(cmd: str, cwd: str, timeout: float, env: dict | None = None) -> tuple
     return _exec(cmd, cwd, timeout, env)
 
 
-def _systemctl(spec: dict, *args: str) -> str:
+def _systemctl_cmd(spec: dict, *args: str) -> str:
     cmd = "systemctl " + ("--user " if spec.get("user") else "") + " ".join(shlex.quote(a) for a in args) \
         + " " + shlex.quote(spec["unit"])
     return f"ssh -o BatchMode=yes {shlex.quote(spec['host'])} {shlex.quote(cmd)}" if spec.get("host") else cmd
 
 
 def _check_systemd(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
-    rc, out = _shell(_systemctl(spec, "show", "-p", "ActiveState", "-p", "NRestarts"), cwd, spec["timeout_s"])
-    if rc == 255 and spec.get("host"):
-        return 255, f"ssh failed: {out[-300:]}"
+    rc, out = _shell(_systemctl_cmd(spec, "show", "-p", "ActiveState", "-p", "NRestarts"), cwd, spec["timeout_s"])
+    if rc == ROUTE_RC and spec.get("host"):
+        return ROUTE_RC, f"ssh failed: {out[-300:]}"
     if rc != 0:
-        return 75, f"systemctl show failed (rc {rc}): {out[-300:]}"
+        return BUSY_RC, f"systemctl show failed (rc {rc}): {out[-300:]}"
     props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     active = props.get("ActiveState", "")
     try:
@@ -548,7 +561,7 @@ def _check_broker(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
     try:
         data = json.loads(out[out.find("{"):] if "{" in out else out)
     except ValueError:
-        return 75, f"status command printed no JSON: {out[-300:]}"
+        return BUSY_RC, f"status command printed no JSON: {out[-300:]}"
     problems = []
     state["held"] = bool(_field(data, spec.get("hold_field") or BROKER_HOLD))
     if state["held"]:
@@ -580,7 +593,7 @@ def _check_broker(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
     if problems:
         return 1, "; ".join(problems) + (f"\n{RECOVERY_OFF}" if off else "")
     if missing:
-        return 75, f"status does not report {', '.join(missing)}"
+        return BUSY_RC, f"status does not report {', '.join(missing)}"
     return 0, "no hold; automatic recovery on"
 
 
@@ -593,23 +606,23 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     `env` is its project's (project.command_env), so a check calling `ttp lock` finds the project."""
     job = state.get("fix_job")
     if job and fix_running(job):   # its detached fix holds the resource: nothing to tell until it ends
-        return 75, f"busy: its detached fix is running ({time.time() - float(job.get('started') or 0):.0f} s)"
+        return BUSY_RC, f"busy: its detached fix is running ({time.time() - float(job.get('started') or 0):.0f} s)"
     fn = _PRESET_CHECKS.get(spec.get("preset") or "")
     if fn and not spec.get("check"):
         return fn(spec, state, cwd)
     end = time.monotonic() + spec["timeout_s"]
-    return _capped(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
+    return _cap_fix_result(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
 
 
 def finding(rc: int, out: str) -> bool:
-    """A check result that is a non-outage finding: non-zero, with a FINDING line in its output."""
+    """A check result that is a finding on a box that is up: non-zero, with a FINDING line in its output."""
     return rc != 0 and any(line.strip() == FINDING for line in (out or "").splitlines())
 
 
 def known_run(rc: int, out: str) -> tuple[str, str] | None:
     """(owner, why) of a run that exits 75 or 1 with a KNOWN_RE line of its own (module doc), else None;
     never for a run reporting automatic recovery off (RECOVERY_OFF): no owner covers that."""
-    if rc not in (1, 75) or recovery_off(out):
+    if rc not in (1, BUSY_RC) or recovery_off(out):
         return None
     for line in (out or "").splitlines():
         m = KNOWN_RE.fullmatch(line.strip())
@@ -698,11 +711,11 @@ def suppressed(host: Any, name: str, spec: dict, cwd: str, env: dict, quiet: boo
     rc, out = _exec(spec["suppress"], cwd, min(spec["timeout_s"], SUPPRESS_S), env)
     if rc == 0:
         if not quiet:
-            _log(host, f"heal check {name}: suppressed: deliberately down")
+            _heal_log(host, f"heal check {name}: suppressed: deliberately down")
         return True
     if rc != 1:
         tail = out.strip().splitlines()[-1][:200] if out.strip() else ""
-        _log(host, f"heal check {name}: suppress probe broken (exit {rc}{': ' + tail if tail else ''}); healing normally")
+        _heal_log(host, f"heal check {name}: suppress probe broken (exit {rc}{': ' + tail if tail else ''}); healing normally")
     return False
 
 
@@ -711,14 +724,14 @@ def run_fix(spec: dict, cwd: str, env: dict) -> tuple[int, str]:
     names one. 75 only from the lock (busy or paused): `ttp lock` passes its command's exit code on,
     so a fix's own 75 comes back as FIX_OWN_75."""
     if not spec.get("resource"):
-        return _capped(spec, _shell(spec["fix"], cwd, spec["timeout_s"], env))
-    return _capped(spec, _exec(_fix_argv(spec), cwd, spec["timeout_s"] + LOCK_WAIT_S + 10, env))
+        return _cap_fix_result(spec, _shell(spec["fix"], cwd, spec["timeout_s"], env))
+    return _cap_fix_result(spec, _exec(_fix_argv(spec), cwd, spec["timeout_s"] + LOCK_WAIT_S + 10, env))
 
 
-def _capped(spec: dict, result: tuple[int, str]) -> tuple[int, str]:
+def _cap_fix_result(spec: dict, result: tuple[int, str]) -> tuple[int, str]:
     """`result` with " (cap; asked N)" after its "timed out after ... s" when `timeout_s` was capped."""
     rc, out = result
-    if rc != 124 or "timeout_asked_s" not in spec or not out.startswith("timed out after "):
+    if rc != TIMEOUT_RC or "timeout_asked_s" not in spec or not out.startswith("timed out after "):
         return result
     from .schedule import capped_note
     first, nl, rest = out.partition("\n")
@@ -788,11 +801,11 @@ def _save(db: DB, name: str, st: dict) -> None:
 def fixed_today(db: DB, name: str | None = None, now: float | None = None) -> int:
     now = time.time() if now is None else now
     return sum(1 for x in db.kv(FIXED_KEY, []) or []
-               if float(x.get("at") or 0) > now - 86400 and (name is None or x.get("name") == name))
+               if float(x.get("at") or 0) > now - DAY_S and (name is None or x.get("name") == name))
 
 
 def _record_fixed(db: DB, name: str, now: float) -> int:
-    kept = [x for x in db.kv(FIXED_KEY, []) or [] if float(x.get("at") or 0) > now - 7 * 86400]
+    kept = [x for x in db.kv(FIXED_KEY, []) or [] if float(x.get("at") or 0) > now - FIXED_KEEP_S]
     db.set_kv(FIXED_KEY, kept + [{"at": now, "name": name}])
     return fixed_today(db, name, now)
 
@@ -879,7 +892,7 @@ def interval(db: DB, row: dict, spec: dict) -> int:
 
 def machine_of(spec: dict, known: dict | None = None) -> str | None:
     """The machine alias a check watches, for the ledger: `machine`, else the alias its `resource` is on
-    when it watches a whole box (`outage`) or a broker."""
+    when it watches a whole box or a broker."""
     if spec.get("machine"):
         return spec["machine"]
     res = str(spec.get("resource") or "")
@@ -932,7 +945,7 @@ def outage_explains(rec: dict, name: str, spec: dict, rc: int, out: str) -> bool
     return any(re.search(rf"(?<![a-z0-9]){re.escape(c)}s?(?![a-z0-9])", ident) for c in covers)
 
 
-def _fresh(st: dict, *also: str) -> None:
+def _fresh_episode(st: dict, *also: str) -> None:
     """Start a new unhealthy episode: grace again, no task, nothing escalated (module doc). Keeps `fixes`."""
     for key in ("since", "task", "escalated", "observed", "why", "phase", "unknown_told", "paged", "paged_unknown",
                 "told_findings", *also):
@@ -940,7 +953,7 @@ def _fresh(st: dict, *also: str) -> None:
 
 
 def _quiet_outage(host: Any, name: str, st: dict, known: tuple[str, dict], now: float) -> tuple[str, float | None]:
-    """Unhealthy under a known machine-ledger outage: like a known fault, no fix, no task, no alert."""
+    """Unhealthy while the machine ledger knows the box is down: like a known fault, no fix, no task, no alert."""
     from . import alerts
     db = host.p.db
     alias, rec = known
@@ -961,13 +974,13 @@ def _report_machine(host: Any, name: str, spec: dict, now: float) -> None:
     was = st.get("machine_reported")
     want, grace = None, min(spec["grace_s"], OUTAGE_S) if spec.get("outage") else spec["grace_s"]
     if "unknown_since" in st:
-        # Unknown tells nothing until an outage check escalates on it, once its window has passed.
+        # Unknown tells nothing until a whole-box check escalates on it, once its window has passed.
         if not spec.get("outage") or now - float(st["unknown_since"]) < min(spec["grace_s"] or OUTAGE_S, OUTAGE_S):
             return
         # Only the route failed: this project's own problem, so nothing is reported (an earlier report clears).
         want, grace = [alias, spec.get("condition") or "down"] if alias and not st.get("route_only") else None, 0
     elif st.get("finding") or st.get("user_only"):
-        pass   # the box is up (a user-only step is no outage): nothing to report, and an earlier down report clears
+        pass   # the box is up (a user-only step leaves it up): nothing to report, and an earlier down report clears
     elif alias and st.get("status") == "unhealthy" and (spec.get("outage") or not _known_fault(spec, st, now)):
         if spec.get("condition"):
             want = [alias, spec["condition"]]
@@ -976,7 +989,7 @@ def _report_machine(host: Any, name: str, spec: dict, now: float) -> None:
         elif spec.get("preset") != "broker":   # a broker only missing its automatic recovery is not down
             want = [alias, "down"]
     if st.get("resource_paused"):
-        want = None   # its own resource is paused: the outage is known here, nothing is reported
+        want = None   # its own resource is paused: the down box is known here, nothing is reported
     if not was and not want:
         return
     from . import machine_ledger
@@ -1017,18 +1030,7 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         _save(db, name, st)
         return f"held: {held}", now + _occupancy_wait()
     rc, out = check(spec, st, cwd, env)
-    off = recovery_off(out)
-    if off:   # recovery switched off is unhealthy whatever the exit code, and no exemption covers it
-        rc = 1
-        st["recovery_off"] = True
-    else:
-        st.pop("recovery_off", None)
-    only = user_only(rc, out)
-    if only:   # only the user can act: unhealthy whatever its non-zero exit code (module doc)
-        rc = 1
-        st["user_only"] = only[:300]
-    else:
-        st.pop("user_only", None)
+    rc, off, only = _flag_result(st, rc, out)
     pauseends.health_result(p, name, rc, now, pauses)
     ping = getattr(host, "_progress", None)
     if callable(ping):
@@ -1036,153 +1038,46 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
     was_rc = st.get("last_rc")
     st.update(last_check=now, last_rc=rc, last_out=out[-1000:])
     _untenanted_hold(host, name, spec, st, rc, out, now)
-    live = known_outage(spec, now)
-    # An outage covering other parts: this result is handled normally, in the episode it is in.
-    known = live if live and not off and outage_explains(live[1], name, spec, rc, out) else None
-    if known:
-        st["known_outage"] = known[0]
-    elif st.pop("known_outage", None) and not live:   # the known outage ended: a check still failing gets its grace,
-        t = db.task(int(st["task"])) if st.get("task") else None
-        keep = st.get("task") if t is not None and t["status"] in OPEN else None   # no second task
-        _fresh(st, "unknown_since", "route_only")   # an unknown one a new stretch
-        if keep:
-            st["task"] = keep
+    known = _known_down(db, name, spec, st, rc, out, off, now)
     owned = known_run(rc, out)
     if owned:   # a known, owned state: ends the unknown stretch; no cap message, fix or task
-        for key in ("unknown_since", "route_only", "unknown_told", "paged_unknown", "suppressed"):
-            st.pop(key, None)
+        _end_unknown(st)
         st["known_run"] = f"{owned[0]}: {owned[1]}"[:300]
         _save(db, name, st)
         return f"ok (known, {st['known_run'][:150]})", None
     st.pop("known_run", None)
-    if finding(rc, out):   # the box is up: a plain unhealthy result of a check without `outage`
+    if finding(rc, out):   # the box is up: a plain unhealthy result, as from a check not watching a whole box
         rc, spec, st["finding"] = 1, {**spec, "outage": False}, True
     else:
         st.pop("finding", None)
     pending = st.get("phase") in ("fixing", "settling")   # a fix ran (or a restart cut it short)
     paused = _paused_resource(db, spec)
-    if rc == ROUTE_RC and spec.get("outage") and spec.get("fix"):
-        off_box = box_silent(spec, cwd)
-        if off_box:   # the box itself is off (module doc): unhealthy, so its fix runs past its grace
-            rc, st["last_rc"] = 1, 1
-            st["last_out"] = (out[-800:] + f"\nping: {off_box}").strip()
+    rc = _off_box(spec, st, rc, out, cwd)
     if paused:
         st["resource_paused"] = paused
     else:
         st.pop("resource_paused", None)
         st.pop("pause_asked", None)
     if rc == 0:
-        was = st.get("status")
-        nxt = {k: st[k] for k in ("fixes", "nrestarts", "last_check", "last_rc", "last_out", "machine_reported",
-                                  "hold_since", "hold_clear_since", "known_key", "known_since", "known_ended")
-               if k in st}   # a flapping fault keeps its end
-        _save(db, name, {**nxt, "status": "healthy"})
-        if st.get("unknown_told"):   # once per told stretch: the marker is not kept above
-            _tell_recovered(host, name, spec, st, now)
-        t = db.task(int(st["task"])) if st.get("task") else None
-        if t is not None and t["status"] == "queued":   # a running one is left to finish
-            db.update_task(t["id"], status="cancelled", blocked_reason="check recovered before the fix ran")
-        if pending and was == "unhealthy":
-            n = _record_fixed(db, name, now)
-            db.post("out", f"Self-healed {name}: its fix worked ({n} today). {out[:200]}".strip(), chat=None,
-                    kind="info", severity="low", ref=STATE_KEY + name)
-            return f"fixed ({n} today)", None
-        return "ok (healthy)", None
-    if rc != 1 and sshagent.locked(out):
-        # The ssh agent here is locked or waits for approval: not the machine, never a fault or a fix (sshagent.py).
-        try:
-            sshagent.seen(host, f"heal check {name}", out, now)
-        except Exception:
-            pass
-        _save(db, name, st)
-        return "ok (unknown: the ssh agent here is locked or waiting for approval, not the machine)", None
+        return _healthy(host, name, spec, st, pending, out, now)
     if rc != 1:
-        # route_only: every unknown run since unknown_since was only its route failing (and the box not silent).
-        route = route_failed(rc, out)
-        silent = box_silent(spec, cwd) if rc == ROUTE_RC else ""
-        if silent:
-            st["last_out"] = (out[-800:] + f"\nping: {silent}").strip()
-        st["route_only"] = route and not silent and bool(st.get("route_only", "unknown_since" not in st))
-        st["unknown_since"] = st.get("unknown_since") or now
-        gone = sshfail.unresolved(out)
-        if gone:   # a name that does not exist: this project's broken route, never a pause or outage (module doc)
-            st["route_only"], st["status"] = True, "unhealthy"
-            st.setdefault("since", st["unknown_since"])
-            if st.get("task") or st.get("escalated"):
-                return _escalated(host, name, spec, st, now)
-            return _escalate(host, name, spec, st, now, f"ssh cannot resolve {gone}: no ssh Host entry or DNS name "
-                             f"defines it, a broken route this project fixes (add the Host entry or correct the "
-                             f"name, then confirm it with `ssh -G`), not an outage or a pause")
-        again = None
-        if spec.get("outage"):
-            # A whole box whose check cannot even tell (ssh fails: it looks like this when it is down)
-            # serves nothing either: escalated as unhealthy past the outage window, never fixed blind.
-            window = min(spec["grace_s"] or OUTAGE_S, OUTAGE_S)
-            dark = now - float(st["unknown_since"])
-            if dark >= window and _unknown_suppressed(host, name, spec, st, cwd, env):
-                _save(db, name, st)
-                return "ok (unknown, suppressed: deliberately down)", None
-            if dark >= window:
-                st["status"] = "unhealthy"
-                st.setdefault("since", st["unknown_since"])
-                if known:
-                    return _quiet_outage(host, name, st, known, now)
-                if paused:
-                    return _paused_outage(host, name, st, paused, now)
-                if st.get("task") or st.get("escalated"):
-                    return _escalated(host, name, spec, st, now)
-                if st["route_only"]:
-                    return _escalate(host, name, spec, st, now, f"its route to the box or resource failed for "
-                                     f"{dark / 60:.0f} min (exit {rc}): this project's own route problem, so the "
-                                     f"machine is not reported down")
-                return _escalate(host, name, spec, st, now, f"its check could not tell for {dark / 60:.0f} min "
-                                                            f"(exit {rc}): " + (silent or "the box or resource may be "
-                                                                                "unreachable"))
-            again = float(st["unknown_since"]) + window
-        told = ""
-        cap = float(spec.get("unknown_cap_s", DEFAULTS["unknown_cap_s"]) or 0)
-        if (not spec.get("outage") and not known and cap and not st.get("unknown_told")
-                and now - float(st["unknown_since"]) >= cap and not _unknown_suppressed(host, name, spec, st, cwd, env)):
-            st["unknown_told"] = now   # once per stretch: the next healthy or unhealthy result ends it
-            told = "; " + _tell_unknown(host, name, spec, st, rc, out, now)
-        _save(db, name, st)
-        if rc in UNKNOWN_RCS:
-            return f"ok (unknown, rc {rc}{told})", again
-        return f"error: heal check exited {rc}{told}: {out[-150:]}", again
+        return _unknown(host, name, spec, st, rc, out, now, cwd, env, known, paused)
     dark = now - float(st.get("unknown_since") or now)
-    for key in ("unknown_since", "route_only", "unknown_told", "paged_unknown", "suppressed"):
-        st.pop(key, None)
+    _end_unknown(st)
     if dark > max(_grace(spec), FRESH_UNKNOWN_S) and was_rc in UNKNOWN_RCS:   # not a broken check
         t = db.task(int(st["task"])) if st.get("task") else None
         if t is None or t["status"] not in OPEN:
-            _fresh(st)   # back from a long unknown stretch with no open task: a new episode, same fix cap
+            _fresh_episode(st)   # back from a long unknown stretch with no open task: a new episode, same fix cap
     st["status"] = "unhealthy"
     since = st.setdefault("since", now)
-    down = now - float(since)
     if known:
         return _quiet_outage(host, name, st, known, now)
-    kf = known_fault(spec)
-    if kf and not off and _confirmed(spec, st, now) and _known_covers(kf, st):
-        key = _known_key(kf)
-        if st.get("known_key") != key:   # first applied (or changed): its implicit end counts from now
-            st.update(known_key=key, known_since=now)
-            st.pop("known_ended", None)
-        end = known_end(kf, st)
-        if end is not None and now >= end and st.get("known_ended") != key:
-            st["known_ended"] = key
-            _known_ended(db, name, kf, st, now)
-    if _known_fault(spec, st, now):
-        # A self-fix may identify a known fault while its task is still open.
-        from . import alerts
-        alerts.close_key(db, STATE_KEY + name, f"known_fault applies to current failure: {kf['why']}", now)
-        for key in ("task", "escalated", "alerted", "observed", "paged", "told_findings"):
-            st.pop(key, None)
-        _save(db, name, st)
-        return "unhealthy (known fault: kept quiet)", None
+    quiet = _known_fault_quiet(db, name, spec, st, off, now)
+    if quiet:
+        return quiet
     if paused:
-        # Choice: a pause the project set on the check's own resource still quiets a recovery-off result.
-        # The pause is the owner's explicit word and nothing is fixed under it; it is the one exemption
-        # (unlike owner lines, outages and known_fault), and the paused-quiet ask still reaches the coordinator.
+        # A pause on the check's own resource is the owner's word and still quiets a recovery-off result, the one
+        # exemption (unlike owner lines, down stretches and known_fault); the paused-quiet ask still reaches the coordinator.
         return _paused_outage(host, name, st, paused, now)
     if only:
         return _user_only(host, name, st, st["user_only"], now)
@@ -1190,8 +1085,197 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return _escalated(host, name, spec, st, now, cwd, env)
     if pending:
         st["phase"] = None
-        return _escalate(host, name, spec, st, now, f"the fix ran but the check still fails {down / 60:.0f} min on")
+        down = now - float(since)
+        return _escalate(host, name, spec, st, now, f"the fix ran but the check still fails {down / MINUTE_S:.0f} min on")
+    return _try_fix(host, name, spec, st, now, since, cwd, env)
+
+
+def _flag_result(st: dict, rc: int, out: str) -> tuple[int, bool, str]:
+    """The check's exit code with the overriding results applied: recovery switched off is unhealthy whatever
+    the exit code, and no exemption covers it; a result only the user can act on is unhealthy whatever its
+    non-zero exit code (module doc). Returns (rc, recovery off, user-only line)."""
+    off = recovery_off(out)
+    if off:
+        rc = 1
+        st["recovery_off"] = True
+    else:
+        st.pop("recovery_off", None)
+    only = user_only(rc, out)
+    if only:
+        rc = 1
+        st["user_only"] = only[:300]
+    else:
+        st.pop("user_only", None)
+    return rc, off, only
+
+
+def _known_down(db: Any, name: str, spec: dict, st: dict, rc: int, out: str, off: bool,
+                now: float) -> tuple | None:
+    """The live known down stretch that explains this result, else None. One covering other parts leaves
+    this result to be handled normally, in the episode it is in. When the known stretch ended, a check still
+    failing gets its grace and an unknown one a new stretch, keeping an open task (no second task)."""
+    live = known_outage(spec, now)
+    known = live if live and not off and outage_explains(live[1], name, spec, rc, out) else None
+    if known:
+        st["known_outage"] = known[0]
+    elif st.pop("known_outage", None) and not live:
+        t = db.task(int(st["task"])) if st.get("task") else None
+        keep = st.get("task") if t is not None and t["status"] in OPEN else None
+        _fresh_episode(st, "unknown_since", "route_only")
+        if keep:
+            st["task"] = keep
+    return known
+
+
+def _end_unknown(st: dict) -> None:
+    """A healthy, unhealthy or known result ends the unknown stretch and what was told about it."""
+    for key in ("unknown_since", "route_only", "unknown_told", "paged_unknown", "suppressed"):
+        st.pop(key, None)
+
+
+def _off_box(spec: dict, st: dict, rc: int, out: str, cwd: str) -> int:
+    """The exit code, made unhealthy when a whole-box check with a fix cannot reach the box and the box itself
+    is off (module doc), so its fix runs past its grace."""
+    if rc == ROUTE_RC and spec.get("outage") and spec.get("fix"):
+        off_box = box_silent(spec, cwd)
+        if off_box:
+            rc, st["last_rc"] = 1, 1
+            st["last_out"] = (out[-800:] + f"\nping: {off_box}").strip()
+    return rc
+
+
+def _healthy(host: Any, name: str, spec: dict, st: dict, pending: bool, out: str,
+             now: float) -> tuple[str, float | None]:
+    """A healthy result: the state is reset (a flapping fault keeps its end), a told unknown stretch is
+    reported recovered, a queued fix task is cancelled (a running one is left to finish) and a fix that
+    worked is counted."""
+    db = host.p.db
+    was = st.get("status")
+    nxt = {k: st[k] for k in ("fixes", "nrestarts", "last_check", "last_rc", "last_out", "machine_reported",
+                              "hold_since", "hold_clear_since", "known_key", "known_since", "known_ended")
+           if k in st}
+    _save(db, name, {**nxt, "status": "healthy"})
+    if st.get("unknown_told"):   # once per told stretch: the marker is not kept above
+        _tell_recovered(host, name, spec, st, now)
+    t = db.task(int(st["task"])) if st.get("task") else None
+    if t is not None and t["status"] == "queued":
+        db.update_task(t["id"], status="cancelled", blocked_reason="check recovered before the fix ran")
+    if pending and was == "unhealthy":
+        n = _record_fixed(db, name, now)
+        db.post("out", f"Self-healed {name}: its fix worked ({n} today). {out[:200]}".strip(), chat=None,
+                kind="info", severity="low", ref=STATE_KEY + name)
+        return f"fixed ({n} today)", None
+    return "ok (healthy)", None
+
+
+def _unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now: float, cwd: str, env: dict,
+             known: tuple | None, paused: str | None) -> tuple[str, float | None]:
+    """A result that cannot tell (exit code neither 0 nor 1). A locked ssh agent here is not the machine.
+    route_only: every unknown run since unknown_since was only its route failing (and the box not silent).
+    A whole-box check escalates past its window as unhealthy, never fixed blind; any other check tells the
+    coordinator once per stretch past `unknown_cap_s`."""
+    db = host.p.db
+    if sshagent.locked(out):
+        # The ssh agent here is locked or waits for approval: not the machine, never a fault or a fix (sshagent.py).
+        try:
+            sshagent.seen(host, f"heal check {name}", out, now)
+        except Exception:
+            pass
+        _save(db, name, st)
+        return "ok (unknown: the ssh agent here is locked or waiting for approval, not the machine)", None
+    route = route_failed(rc, out)
+    silent = box_silent(spec, cwd) if rc == ROUTE_RC else ""
+    if silent:
+        st["last_out"] = (out[-800:] + f"\nping: {silent}").strip()
+    st["route_only"] = route and not silent and bool(st.get("route_only", "unknown_since" not in st))
+    st["unknown_since"] = st.get("unknown_since") or now
+    gone = sshfail.unresolved(out)
+    if gone:   # a name that does not exist: this project's broken route, never a pause or a down box (module doc)
+        st["route_only"], st["status"] = True, "unhealthy"
+        st.setdefault("since", st["unknown_since"])
+        if st.get("task") or st.get("escalated"):
+            return _escalated(host, name, spec, st, now)
+        return _escalate(host, name, spec, st, now, f"ssh cannot resolve {gone}: no ssh Host entry or DNS name "
+                         f"defines it, a broken route this project fixes (add the Host entry or correct the "
+                         f"name, then confirm it with `ssh -G`), not an outage or a pause")
+    again = None
+    if spec.get("outage"):
+        # A whole box whose check cannot even tell (ssh fails: it looks like this when it is down)
+        # serves nothing either: escalated as unhealthy past its down window, never fixed blind.
+        window = min(spec["grace_s"] or OUTAGE_S, OUTAGE_S)
+        dark = now - float(st["unknown_since"])
+        if dark >= window and _unknown_suppressed(host, name, spec, st, cwd, env):
+            _save(db, name, st)
+            return "ok (unknown, suppressed: deliberately down)", None
+        if dark >= window:
+            return _dark_box(host, name, spec, st, rc, now, dark, silent, known, paused)
+        again = float(st["unknown_since"]) + window
+    told = ""
+    cap = float(spec.get("unknown_cap_s", DEFAULTS["unknown_cap_s"]) or 0)
+    if (not spec.get("outage") and not known and cap and not st.get("unknown_told")
+            and now - float(st["unknown_since"]) >= cap and not _unknown_suppressed(host, name, spec, st, cwd, env)):
+        st["unknown_told"] = now   # once per stretch: the next healthy or unhealthy result ends it
+        told = "; " + _tell_unknown(host, name, spec, st, rc, out, now)
+    _save(db, name, st)
+    if rc in UNKNOWN_RCS:
+        return f"ok (unknown, rc {rc}{told})", again
+    return f"error: heal check exited {rc}{told}: {out[-150:]}", again
+
+
+def _dark_box(host: Any, name: str, spec: dict, st: dict, rc: int, now: float, dark: float, silent: str,
+              known: tuple | None, paused: str | None) -> tuple[str, float | None]:
+    """A whole-box check that could not tell past its window: unhealthy, kept quiet under a known down stretch
+    or a pause, else escalated (a route-only stretch as this project's own route problem)."""
+    st["status"] = "unhealthy"
+    st.setdefault("since", st["unknown_since"])
+    if known:
+        return _quiet_outage(host, name, st, known, now)
+    if paused:
+        return _paused_outage(host, name, st, paused, now)
+    if st.get("task") or st.get("escalated"):
+        return _escalated(host, name, spec, st, now)
+    if st["route_only"]:
+        return _escalate(host, name, spec, st, now, f"its route to the box or resource failed for "
+                         f"{dark / MINUTE_S:.0f} min (exit {rc}): this project's own route problem, so the "
+                         f"machine is not reported down")
+    return _escalate(host, name, spec, st, now, f"its check could not tell for {dark / MINUTE_S:.0f} min "
+                                                f"(exit {rc}): " + (silent or "the box or resource may be "
+                                                                    "unreachable"))
+
+
+def _known_fault_quiet(db: Any, name: str, spec: dict, st: dict, off: bool,
+                       now: float) -> tuple[str, float | None] | None:
+    """An unhealthy result a confirmed `known_fault` covers is kept quiet (its implicit end counts from when it
+    first applied, or changed); None when none applies. A self-fix may identify a known fault while its task
+    is still open: the task and alert are dropped."""
+    kf = known_fault(spec)
+    if kf and not off and _confirmed(spec, st, now) and _known_covers(kf, st):
+        key = _known_key(kf)
+        if st.get("known_key") != key:
+            st.update(known_key=key, known_since=now)
+            st.pop("known_ended", None)
+        end = known_end(kf, st)
+        if end is not None and now >= end and st.get("known_ended") != key:
+            st["known_ended"] = key
+            _known_ended(db, name, kf, st, now)
+    if not _known_fault(spec, st, now):
+        return None
+    from . import alerts
+    alerts.close_key(db, STATE_KEY + name, f"known_fault applies to current failure: {kf['why']}", now)
+    for key in ("task", "escalated", "alerted", "observed", "paged", "told_findings"):
+        st.pop(key, None)
+    _save(db, name, st)
+    return "unhealthy (known fault: kept quiet)", None
+
+
+def _try_fix(host: Any, name: str, spec: dict, st: dict, now: float, since: float, cwd: str,
+             env: dict) -> tuple[str, float | None]:
+    """An unhealthy result past its grace: escalated when suppressed, fixless or over its fix cap, held under a
+    live realtime stream (never a reset or power cycle then; not counted, retried soon), else its fix runs.
+    The fix is recorded before it runs: a restart in the middle still counts it, and rechecks next."""
+    p, db = host.p, host.p.db
     grace = _grace(spec)
+    down = now - float(since)
     if down < grace:
         _save(db, name, st)
         return f"unhealthy ({down:.0f} s, grace {grace:.0f} s)", float(since) + grace
@@ -1200,17 +1284,16 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return "unhealthy (suppressed: deliberately down)", None
     if not spec.get("fix"):
         return _escalate(host, name, spec, st, now, "it has no fix")
-    window = spec["window_h"] * 3600
+    window = spec["window_h"] * HOUR_S
     fixes = [t for t in st.get("fixes", []) if float(t) > now - window]
     if len(fixes) >= spec["max_fixes"]:
         st["fixes"] = fixes
         return _escalate(host, name, spec, st, now,
                          f"{len(fixes)} fixes in {spec['window_h']:g} h used up its cap ({spec['max_fixes']})")
     held = _occupied(p, spec, "reset")
-    if held:   # never fix (reset, power cycle) under a live realtime stream; not counted, retried soon
+    if held:
         _save(db, name, st)
         return f"unhealthy (fix held: {held})", now + _occupancy_wait()
-    # Recorded before the fix runs: a restart in the middle still counts it, and rechecks next.
     deferred, deferred_on, told = (st.pop(k, None) for k in ("deferred_since", "deferred_on", "deferred_told"))
     st.update(fixes=fixes + [now], phase="fixing", fix_started=now)
     if spec.get("fix_detached"):
@@ -1219,7 +1302,7 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
             st["fix_job"] = {**job, "fixes": fixes, "deferred": [deferred, deferred_on, told]}
             _save(db, name, st)
             return "unhealthy (detached fix started; rechecking when it ends)", now + FIX_POLL_S
-        frc, fout = 127, f"the detached fix could not start: {err}"
+        frc, fout = CANNOT_RUN_RC, f"the detached fix could not start: {err}"
     else:
         _save(db, name, st)
         frc, fout = run_fix(spec, cwd, env)
@@ -1248,7 +1331,7 @@ def _fix_job(host: Any, name: str, spec: dict, st: dict, now: float) -> tuple[st
             detach.stop(rc, pid, f"ran past fix_timeout_s ({limit:.0f} s): killed by the daemon",
                         reason="heal.fix_timeout", by="daemon")
         from .schedule import capped_note
-        frc, fout = 124, (f"the detached fix ran past fix_timeout_s ({limit:.0f} s)"
+        frc, fout = TIMEOUT_RC, (f"the detached fix ran past fix_timeout_s ({limit:.0f} s)"
                           f"{capped_note(spec.get('fix_timeout_asked_s'), limit)}: killed")
     elif where == "ended":
         try:
@@ -1272,9 +1355,9 @@ def _fix_ended(host: Any, name: str, spec: dict, st: dict, now: float, frc: int,
     """The fix's result (it ran in the run, or as a detached job that ended): settle and recheck, defer
     on a busy or paused lock, or escalate."""
     db = host.p.db
-    window = spec["window_h"] * 3600
+    window = spec["window_h"] * HOUR_S
     st.update(fix_rc=frc, fix_out=fout[-1000:])
-    if frc == 75 and spec.get("resource"):
+    if frc == BUSY_RC and spec.get("resource"):
         # Only the lock exits 75 here (run_fix): the fix never started. Not counted; try again next run.
         st.update(fixes=fixes, phase=None)
         res = spec["resource"]
@@ -1292,11 +1375,11 @@ def _fix_ended(host: Any, name: str, spec: dict, st: dict, now: float, frc: int,
         st["deferred_since"] = deferred if deferred and deferred_on != "paused" else now
         if now - float(st["deferred_since"]) >= window:
             return _escalate(host, name, spec, st, now, f"its fix could not get the lock {res} for "
-                                                        f"{(now - float(st['deferred_since'])) / 3600:.1f} h: it stayed busy")
+                                                        f"{(now - float(st['deferred_since'])) / HOUR_S:.1f} h: it stayed busy")
         _save(db, name, st)
         return f"unhealthy (fix deferred: {res} busy)", None
     if frc == FIX_OWN_75:
-        frc = st["fix_rc"] = 75   # the fix's own 75 (run_fix), counted like any failed fix
+        frc = st["fix_rc"] = BUSY_RC   # the fix's own 75 (run_fix), counted like any failed fix
     if frc != 0:
         st["phase"] = None
         return _escalate(host, name, spec, st, now, f"the fix exited {frc}")
@@ -1374,7 +1457,7 @@ def _escalated(host: Any, name: str, spec: dict, st: dict, now: float, cwd: str 
     if not told or new:
         st["told_findings"] = told + [seen]
     last = (st.get("last_out") or "")[:300]
-    paged = _page(host, name, spec, st, "paged", f"Heal check {name} of project {host.p.name}, unhealthy since "
+    paged = _heal_page(host, name, spec, st, "paged", f"Heal check {name} of project {host.p.name}, unhealthy since "
                   f"{timefmt.long(float(st.get('since') or now), host.p)}, still fails and its {how}. "
                   f"Last check: {last}", now)
     if paged:
@@ -1398,20 +1481,20 @@ def _escalated(host: Any, name: str, spec: dict, st: dict, now: float, cwd: str 
         host.alert(STATE_KEY + name, ("Heal check" if st.get("finding") or st.get("route_only") else "Outage: heal check")
                    + f" {name} still fails. Last check: {last} "
                    + outagemsg.facts(float(st.get("since") or now), now, outagemsg.TO_USER, host.p, task=tid,
-                                     tried=_tried(spec, st) + [how],
+                                     tried=_fix_tried(spec, st) + [how],
                                      next_step="repair it or say how; the alert clears once the check passes"),
                    "high", **({"every_s": 0} if new else {}))
     _save(db, name, st)
     return f"unhealthy ({how}; alerted)", None
 
 
-def _tried(spec: dict, st: dict) -> list[str]:
-    """What the check's own automatic fix did, for an outage message (outagemsg.facts)."""
+def _fix_tried(spec: dict, st: dict) -> list[str]:
+    """What the check's own automatic fix did, for a down-box message (outagemsg.facts)."""
     return [f"its fix `{spec['fix']}` (exit {st.get('fix_rc')})"] if spec.get("fix") and st.get("fix_rc") is not None \
         else []
 
 
-def _page(host: Any, name: str, spec: dict, st: dict, mark: str, text: str, now: float) -> str | None:
+def _heal_page(host: Any, name: str, spec: dict, st: dict, mark: str, text: str, now: float) -> str | None:
     """The block's `to` (pageto): one high daemon note to that other local project instead of the
     escalate_to() step, once per episode (`st[mark]`). Returns the project told, or None when there is
     no `to`, it names this project or cannot be resolved (logged), or the note did not go: then the
@@ -1422,20 +1505,20 @@ def _page(host: Any, name: str, spec: dict, st: dict, mark: str, text: str, now:
     target, why = pageto.resolve(spec["to"], machine_of(spec))
     if target is None or target == host.p.name:
         if target is None:
-            _log(host, f"heal check {name}: not paged ({why}); escalated here instead")
+            _heal_log(host, f"heal check {name}: not paged ({why}); escalated here instead")
         return None
     if st.get(mark):
         return target
     got = upstream.send(host.p.name, None, target, text, "high", now=now, sender="daemon")
     if got not in ("sent", "duplicate"):
-        _log(host, f"heal check {name}: note to {target}: {got}; escalated here instead")
+        _heal_log(host, f"heal check {name}: note to {target}: {got}; escalated here instead")
         return None
     st[mark] = now
-    _log(host, f"heal check {name}: paged {target}")
+    _heal_log(host, f"heal check {name}: paged {target}")
     return target
 
 
-def _log(host: Any, msg: str) -> None:
+def _heal_log(host: Any, msg: str) -> None:
     try:
         from .daemon import log
         log(host.p, msg)
@@ -1443,7 +1526,7 @@ def _log(host: Any, msg: str) -> None:
         pass
 
 
-def _observe(db: Any, fp: str, text: str, now: float, severity: str = "high") -> None:
+def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high") -> None:
     """Queue one observation for the coordinator under `fp`, unless one is already there."""
     if not db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
@@ -1451,20 +1534,20 @@ def _observe(db: Any, fp: str, text: str, now: float, severity: str = "high") ->
 
 
 def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now: float) -> str:
-    """A check without `outage` that stayed unknown for unknown_cap_s: one message to escalate_to()
+    """A check not watching a whole box that stayed unknown for unknown_cap_s: one message to escalate_to()
     with its last output and what blocks it. Returns who was told."""
     last = next((ln.strip() for ln in reversed((out or "").splitlines()) if ln.strip()), "")
     blocker = (f"exit {rc}" + (", only its route failing" if st.get("route_only") else "")
                + (f": {last[:200]}" if last else ""))
-    text = (f"Heal check {name} could not tell for {(now - float(st['unknown_since'])) / 60:.0f} min ({blocker}); "
+    text = (f"Heal check {name} could not tell for {(now - float(st['unknown_since'])) / MINUTE_S:.0f} min ({blocker}); "
             f"nothing is fixed or escalated on it until it can. Last check: {(out or '(no output)')[-300:]}")
-    paged = _page(host, name, spec, st, "paged_unknown", text.replace(
+    paged = _heal_page(host, name, spec, st, "paged_unknown", text.replace(
         f"Heal check {name} ", f"Heal check {name} of project {host.p.name}, unknown since "
         f"{timefmt.long(float(st['unknown_since']), host.p)}, ", 1), now)
     if paged:
         return f"{paged} told"
     if escalate_to(host, spec) == "coordinator":
-        _observe(host.p.db, f"{STATE_KEY}{name}:unknown:{float(st['unknown_since']):.0f}",
+        _heal_observe(host.p.db, f"{STATE_KEY}{name}:unknown:{float(st['unknown_since']):.0f}",
                  text + " Repair the check or what blocks it within the charter.", now)
         return "coordinator told"
     host.alert(f"heal-unknown:{name}", text, "normal", every_s=0)
@@ -1474,7 +1557,7 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
 def _tell_recovered(host: Any, name: str, spec: dict, st: dict, now: float) -> None:
     """The first healthy result after _tell_unknown told someone: one low line to the same target."""
     since = float(st.get("unknown_since") or st["unknown_told"])
-    text = f"Heal check {name} is healthy again after {(now - since) / 60:.0f} min unknown."
+    text = f"Heal check {name} is healthy again after {(now - since) / MINUTE_S:.0f} min unknown."
     if st.get("paged_unknown") and spec.get("to") is not None:
         from . import upstream
         target, _ = pageto.resolve(spec["to"], machine_of(spec))
@@ -1483,9 +1566,9 @@ def _tell_recovered(host: Any, name: str, spec: dict, st: dict, now: float) -> N
                                 "low", now=now, sender="daemon")
             if got in ("sent", "duplicate"):
                 return
-            _log(host, f"heal check {name}: note to {target}: {got}; told here instead")
+            _heal_log(host, f"heal check {name}: note to {target}: {got}; told here instead")
     if escalate_to(host, spec) == "coordinator":
-        _observe(host.p.db, f"{STATE_KEY}{name}:healthy:{since:.0f}", text, now, "low")
+        _heal_observe(host.p.db, f"{STATE_KEY}{name}:healthy:{since:.0f}", text, now, "low")
     else:
         host.p.db.post("out", text, chat=None, kind="info", severity="low", ref=STATE_KEY + name)
 
@@ -1512,14 +1595,14 @@ def _tell_paused(host: Any, name: str, spec: dict, st: dict, res: str, now: floa
     user = by in ("", "user")   # a pause of unknown origin is treated as the user's: never lifted on our word
     who = "the user" if user else by + (f" of project {pz['project']}" if pz.get("project") else "")
     text = (f"Heal check {name} has failed since {timefmt.long(float(st.get('since') or now), host.p)} and its fix "
-            f"has waited {(now - float(st['deferred_since'])) / 3600:.1f} h on {res}, paused by {who}"
+            f"has waited {(now - float(st['deferred_since'])) / HOUR_S:.1f} h on {res}, paused by {who}"
             + (f" ({pz['reason']})" if pz.get("reason") else "")
             + (f" since {timefmt.long(float(pz['since']), host.p)}" if pz.get("since") else "")
             + f". Lifting the pause lets its fix run: {spec.get('fix')}.")
     if user:
         host.p.db.post("out", text, chat=None, kind="info", severity="low", ref=STATE_KEY + name)
         return "user's pause: told"
-    _observe(host.p.db, f"{STATE_KEY}{name}:paused:{float(st['deferred_since']):.0f}",
+    _heal_observe(host.p.db, f"{STATE_KEY}{name}:paused:{float(st['deferred_since']):.0f}",
              text + " Lift the pause once its reason is over, or repair the check another way within the charter.",
              now)
     return "coordinator told"
@@ -1561,13 +1644,13 @@ def _untenanted_hold(host: Any, name: str, spec: dict, st: dict, rc: int, out: s
         known = None
     to_coord = escalate_to(host, spec) == "coordinator"
     text = (f"Device held with no tenant: heal check {name} reports {what} held with no holder for "
-            f"{(now - since) / 3600:.1f} h (ceiling {ceiling / 3600:g} h), so queued work cannot use it. "
+            f"{(now - since) / HOUR_S:.1f} h (ceiling {ceiling / HOUR_S:g} h), so queued work cannot use it. "
             + (f"The known outage of {what} ({known.get('why') or 'no reason given'}) does not cover an "
                f"untenanted hold. " if known else "")
             + f"Last check (exit {rc}): {out[-300:]} "
             + outagemsg.facts(since, now, outagemsg.actor(host.p.name, "its coordinator") if to_coord
                               else outagemsg.TO_USER, host.p,
-                              tried=_tried(spec, st),
+                              tried=_fix_tried(spec, st),
                               next_step="find who holds it and release it, or record why it must stay"))
     if to_coord:
         fp = f"{HOLD_KEY}{name}:{since:.0f}"
@@ -1605,7 +1688,7 @@ def _paused_resource(db: Any, spec: dict) -> str:
 
 
 def _pause_names(pause: dict, name: str) -> bool:
-    """The user set the pause, or its recorded reason names the check: the outage is known by it."""
+    """The user set the pause, or its recorded reason names the check: the down box is known by it."""
     if pause.get("by") == "user":
         return True
     return bool(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", str(pause.get("reason") or ""), re.I))
@@ -1635,7 +1718,7 @@ def _user_only(host: Any, name: str, st: dict, why: str, now: float) -> tuple[st
 
 
 def _paused_outage(host: Any, name: str, st: dict, res: str, now: float) -> tuple[str, float | None]:
-    """An outage check whose own resource is paused: no fix, no user alert (an earlier one clears) and
+    """A whole-box check whose own resource is paused: no fix, no user alert (an earlier one clears) and
     nothing reported to the machine ledger. Under a pause it is not known by (_pause_names), the
     coordinator is asked once per stretch after heal.paused_quiet_s (module doc); the pause stays."""
     from . import alerts
@@ -1660,7 +1743,7 @@ def _paused_outage(host: Any, name: str, st: dict, res: str, now: float) -> tupl
         who = f"project {pause['project']}" if pause.get("project") else str(pause.get("by") or "this project")
         db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
              (now, "daemon", "observation", fp, "normal",
-              f"Outage of {res} under a pause set for {reason} for {(now - start) / 3600:.0f} h: is the pause "
+              f"Outage of {res} under a pause set for {reason} for {(now - start) / HOUR_S:.0f} h: is the pause "
               f"still right? Heal check {name} still fails (last check: {(st.get('last_out') or '')[:300]}); "
               f"the pause ({who}) keeps it from being fixed, alerted or reported to the machine ledger. "
               f"Lift the pause if its reason no longer holds, or keep it with a reason naming {name} so the "
@@ -1678,7 +1761,7 @@ def escalate_to(host: Any, spec: dict) -> str:
 
 
 def _confirmed(spec: dict, st: dict, now: float) -> bool:
-    """A confirmed failure a known fault may cover: never a prolonged outage or an unknown check."""
+    """A confirmed failure a known fault may cover: never a long-down box or an unknown check."""
     return bool(st.get("status") == "unhealthy"
                 and "unknown_since" not in st and (st.get("finding") or st.get("last_rc") == 1)
                 and (st.get("finding") or not spec.get("outage")
@@ -1695,7 +1778,7 @@ def _known_ended(db: DB, name: str, kf: dict, st: dict, now: float) -> None:
     """A known fault's end passed while it still covers the failure: one low feed line, and one low
     observation so the coordinator renews or drops the entry. Normal handling resumes."""
     text = (f"Heal check {name}: its known_fault ({kf['why']}) ended, so its failure is handled normally "
-            f"again. Renew it (a new `until`, at most {KNOWN_FAULT_S // 86400} d ahead) if repair is still "
+            f"again. Renew it (a new `until`, at most {KNOWN_FAULT_S // DAY_S} d ahead) if repair is still "
             f"not ours, or drop it from the heal block. Last check: {(st.get('last_out') or '')[:300]}")
     db.post("out", text, chat=None, kind="info", severity="low", ref=STATE_KEY + name)
     fp = f"{STATE_KEY}{name}:known_fault:{float(st.get('known_since') or now):.0f}"
@@ -1823,7 +1906,7 @@ def describe(r: dict, spec: dict, db: DB, now: float | None = None) -> str:
     elif "unknown_since" in s:
         status = f"unknown (exit {s.get('last_rc')})"
     elif status == "unhealthy" and s.get("since"):
-        status += f" for {(now - float(s['since'])) / 60:.0f} min"
+        status += f" for {(now - float(s['since'])) / MINUTE_S:.0f} min"
     extra = f"; self-fix task #{s['task']}" if s.get("task") else ""
     slow = healthy_every_s(spec)
     if slow:
