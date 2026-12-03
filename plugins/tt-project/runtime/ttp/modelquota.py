@@ -56,6 +56,7 @@ EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (pas
 DAY_S = 86400                  # the window of the empty-bucket report and alert
 HOUR_S = 3600
 ALERT_H = 4                    # hours empty of the last day that raise the alert (coordinator.quota_empty_alert_h)
+NAMED_WINDOW = 4               # fields of an empty-window record whose limit a 429 named: start, end, resource, window_s
 MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap: a short hold, never a bucket mark
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
@@ -144,7 +145,7 @@ def empty_why(since: float, now: float, st: dict | None = None) -> dict[str, tup
     out: dict[str, tuple] = {}
     for model, m in (_state() if st is None else st).items():
         wins = [w for w in (m.get("empty") or []) if float(w[1]) > since and float(w[0]) < now] if isinstance(m, dict) else []
-        if wins and len(w := max(wins, key=lambda w: w[0])) >= 4:   # the latest window, named or not
+        if wins and len(w := max(wins, key=lambda w: w[0])) >= NAMED_WINDOW:   # the latest window, named or not
             out[model] = (str(w[2]), int(w[3]), float(w[0]), float(w[1]))
     return out
 
