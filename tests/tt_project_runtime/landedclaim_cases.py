@@ -882,10 +882,12 @@ def test_a_revert_of_another_tasks_commit_is_not_blamed_when_the_tasks_head_was_
     assert landed.check(p, repo, tid=a, fetch=False)[0] == 0
 
 
-def test_a_revert_of_a_rebased_commit_is_blamed_on_its_own_task(env, monkeypatch):
+@pytest.mark.parametrize("replayed", [False, True])
+def test_a_revert_of_a_rebased_commit_is_blamed_on_its_own_task(env, monkeypatch, replayed):
     """A's head was rebased by the push queue onto a commit landed meanwhile (so the commit on the push
-    branch is a copy, with another commit in front of it), and that copy was reverted: the revert took out
-    A's own change, so the landing is dropped."""
+    branch is a copy, with another commit in front of it; a conflict settled in the rebase changes the
+    copy's patch and leaves a replay trailer), and that copy was reverted: the revert took out A's own
+    change, so the landing is dropped."""
     from ttp import integrate, landed, worktree
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
     base = _git_out(repo, "rev-parse", "origin/proj")
@@ -897,7 +899,11 @@ def test_a_revert_of_a_rebased_commit_is_blamed_on_its_own_task(env, monkeypatch
     _git_out(other, "push", "-q", "origin", "side")
     _git_out(other, "checkout", "-q", "proj")
     _commit(other, "x.txt", "x: a change another task landed first\n")
-    _git_out(other, "cherry-pick", a_head)
+    _git_out(other, "cherry-pick", "--no-commit", a_head)
+    if replayed:
+        (other / "a.txt").write_text("a: the change as a settled conflict left it\n")
+    _git_out(other, "add", ".")
+    _git_out(other, "commit", "-q", "-m", f"a: change\n\n{landed.REPLAYED}: {a_head}" if replayed else "a: change")
     copy = _git_out(other, "rev-parse", "HEAD")
     _push_from(other, repo)
     integrate.record_member_head(repo, a, a_head)

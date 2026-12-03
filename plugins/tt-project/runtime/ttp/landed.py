@@ -1325,19 +1325,12 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
                       for r in pushed if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
 
 
-def _another_s(repo: Path, sha: str, head: str) -> bool:
-    """Commit `sha` has no equivalent (git cherry's patch-id) in `head`'s history: it is not the change of
-    the task whose head that is. A read that failed, a merge or a root commit answers False."""
-    out = _git(repo, "cherry", head, sha, f"{sha}^")
-    return out.returncode == 0 and out.stdout.split() == ["+", sha]
-
-
 def _taken_out(repo: Path, tid: int, tip: str, shas: list[str]) -> str:
     """The revert on `tip` that took task `tid`'s own change out of its landing `shas`, else "". A review
     records one landed commit for every task it covered, so a revert of that commit is not the task's when
-    the commit is another's (_another_s: no equivalent of it on the task's head) and that head is still on
-    `tip` (on_branch, which reads a rebased head through its equivalents), nor when a later landing of the
-    task (after the revert, on `tip`) carries it again."""
+    the task's head was on the commit's parent already (on_branch, which reads a rebased head through its
+    equivalents) and is still on `tip`, nor when a later landing of the task (after the revert, on `tip`)
+    carries it again."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     for x in shas:
         if not (c := _commit(repo, x)) or not (r := reverted_by(repo, c, tip)):
@@ -1347,7 +1340,7 @@ def _taken_out(repo: Path, tid: int, tip: str, shas: list[str]) -> str:
         if later:
             continue
         head = integrate.member_head(repo, tid)
-        if head and _another_s(repo, c, head) and on_branch(repo, head, tip):
+        if head and on_branch(repo, head, f"{c}^") and on_branch(repo, head, tip):
             continue
         return r
     return ""
