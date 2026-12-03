@@ -1094,7 +1094,7 @@ PROVIDER_KEY_TYPES: dict[str, type] = {"write_dirs": list}
 # reader reads it: "number" a non-negative number for every tier, "false" off, "names" a comma-separated
 # string, "string" one string, "floor" a string tierfloor.floor_of reads. Nothing else is taken.
 KEY_EXTRA_FORMS: dict[str, tuple[str, ...]] = {
-    "budget.compact_window_tokens": ("number",),   # daemon worker start: one window, 0 off
+    "budget.compact_window_tokens": ("number",),   # daemon worker start: one window for every tier, 0 off
     "budget.resume_lost": ("false",),              # daemon lost-run resume: not an object, starts fresh
     "waiting.wake_gate": ("false",),               # waitgate.settings: false, every wake starts a turn
     "coordinator.conclusion_floor": ("floor",),    # tierfloor.floor: 'standard/high', 'off'

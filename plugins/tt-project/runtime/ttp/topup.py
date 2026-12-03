@@ -129,17 +129,24 @@ def count(db, tid: int) -> int:
     return int(db.q("SELECT COUNT(*) n FROM events WHERE kind=? AND task=?", (KIND, tid))[0]["n"] or 0)
 
 
-def first_call_usd(db, cfg: dict, tid: int) -> float:
-    """What the first model call of the task's last worker run that recorded one cost, priced at the
-    project's own rate from its cache telemetry (budget.estimate_cost); 0.0 when none did."""
-    row = db.one("SELECT provider, model, note FROM runs WHERE task=? AND role='worker' "
-                 "AND note LIKE '%first_context%' ORDER BY id DESC LIMIT 1", (tid,))
+def first_call(db, tid: int, role: str = "worker") -> tuple[dict | None, int, int]:
+    """The task's last `role` run that recorded its first model call: (its row, that call's prompt
+    tokens, the cached part of them); (None, 0, 0) when none did."""
+    row = db.one("SELECT provider, model, note FROM runs WHERE task=? AND role=? "
+                 "AND note LIKE '%first_context%' ORDER BY id DESC LIMIT 1", (tid, role))
     try:
         tel = json.loads((row or {}).get("note") or "{}").get("cache_telemetry") or {}
         first, read = int(tel.get("first_context") or 0), int(tel.get("first_cache_read") or 0)
     except (ValueError, TypeError, AttributeError):
-        return 0.0
-    if first <= 0:
+        return None, 0, 0
+    return (row, first, read) if first > 0 else (None, 0, 0)
+
+
+def first_call_usd(db, cfg: dict, tid: int) -> float:
+    """What the first model call of the task's last worker run that recorded one cost, priced at the
+    project's own rate from its cache telemetry (budget.estimate_cost); 0.0 when none did."""
+    row, first, read = first_call(db, tid)
+    if not row:
         return 0.0
     read = min(max(read, 0), first)
     return round(estimate_cost(db, cfg, row["provider"] or "", row["model"] or "",
