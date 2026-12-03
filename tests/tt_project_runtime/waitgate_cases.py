@@ -474,14 +474,15 @@ def test_the_wake_gates_jev_decision_names_the_model_that_answered(env, tmp_path
     assert d.reason == "jev needed=0.10" and d.extra["model"] == "jev"
 
 
-@pytest.mark.parametrize("jev, wake, by", [
-    (_GateJev(0.1), False, "jev"),
-    (_GateJev(0.9), True, "jev"),
-    (_GateJev(error=TimeoutError("slow")), False, "rule"),
-    (_GateJev(None), False, "rule"),
+@pytest.mark.parametrize("new_jev, wake, by", [
+    (lambda: _GateJev(0.1), False, "jev"),
+    (lambda: _GateJev(0.9), True, "jev"),
+    (lambda: _GateJev(error=TimeoutError("slow")), False, "rule"),
+    (lambda: _GateJev(None), False, "rule"),
 ])
-def test_the_wake_gate_asks_jev_when_no_rule_decides_and_keeps_the_wait_when_it_cannot_answer(env, tmp_path, jev, wake, by):
+def test_the_wake_gate_asks_jev_when_no_rule_decides_and_keeps_the_wait_when_it_cannot_answer(env, tmp_path, new_jev, wake, by):
     p = make(env)
+    jev = new_jev()   # a fresh stand-in per run: a rerun must not inherit its call count
     tid = _gate_task(p, tmp_path)
     d = _gate_decide(p, tid, jev=jev, probe=(1, "not yet"))
     assert (d.wake, d.by) == (wake, by) and jev.calls == 1, d
@@ -1398,8 +1399,11 @@ def _busy_job(tmp_path, spin=True):
     import subprocess
     from ttp import detach
     rc, lk = _running_job(tmp_path)
-    code = "while True: pass" if spin else "import time; time.sleep(600)"
-    proc = subprocess.Popen(["python3", "-c", code, str(rc)], start_new_session=True)
+    ready = rc.with_suffix(".ready")
+    code = "while True: pass" if spin else "import pathlib, sys, time; pathlib.Path(sys.argv[2]).touch(); time.sleep(600)"
+    proc = subprocess.Popen(["python3", "-c", code, str(rc), str(ready)], start_new_session=True)
+    while not spin and not ready.exists():   # a sleeping job's start-up CPU is spent before the first look
+        time.sleep(0.02)
     detach.started(rc).write_text(f"{proc.pid}\n")
     log = rc.with_suffix(".log")
     log.write_text("cell 1 done\n")
