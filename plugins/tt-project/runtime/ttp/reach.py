@@ -140,7 +140,7 @@ def _source(sentence: str) -> str | None:
     return None
 
 
-def _named(text: str) -> list[tuple[str, dict]]:
+def _listed_machines_in(text: str) -> list[tuple[str, dict]]:
     """The listed machines `text` names, by alias or hostname."""
     return [(a, m) for a, m in machines.load().items()
             if any(n and re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text, re.I)
@@ -157,13 +157,13 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     act = _ACTIVE.search(sentence)
     if not src and act:
         me = machines.local_names()
-        src = next((a for a, m in _named(sentence[:act.start()])
+        src = next((a for a, m in _listed_machines_in(sentence[:act.start()])
                     if a.lower() not in me and str(m.get("hostname") or "").lower() not in me), None)
     if src:
         return "unverified", f"reach from {src} is not probed here; the record holds this host's ssh probes only"
     fresh = _settings(p)[1]
     st = read()
-    names = [a for a, _ in _named(sentence[act.end():] if act else sentence)]
+    names = [a for a, _ in _listed_machines_in(sentence[act.end():] if act else sentence)]
     seen = {a: st[a] for a in names if a in st and now - float(st[a]["ts"]) <= fresh}
     up = [a for a, r in seen.items() if r.get("ok")]
     if up:
