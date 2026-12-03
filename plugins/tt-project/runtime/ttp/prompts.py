@@ -376,12 +376,41 @@ def charter_without_placeholders(charter: str) -> str:
     return "\n\n".join(out) + "\n"
 
 
+def group_exceptions(binding: str) -> str:
+    """`binding` with each scoped exception (coordinator.SCOPED_EXCEPTION) stored beside several bans
+    printed once, where its first copy stood, followed by the bans it loosens, each quoted as stored.
+    Every other item, and an exception stored once, is left as it is."""
+    from .coordinator import SCOPED_EXCEPTION
+    from .restriction_source import split_items
+    head, tail = SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]
+    form = re.compile(r"(\s*[-*+]\s+)" + re.escape(head) + r"(.*?)\" \((.*?)" + re.escape(tail) + r"(.*)", re.S)
+    items = ["\n".join(it) for it in split_items(binding)]
+    parsed = [form.fullmatch(it) for it in items]
+    count: dict[str, int] = {}
+    for m in parsed:
+        if m:
+            count[m[4]] = count.get(m[4], 0) + 1
+    if all(n < 2 for n in count.values()):
+        return binding
+    out, done = [], set()
+    for it, m in zip(items, parsed):
+        if not m or count[m[4]] < 2:
+            out.append(it)
+        elif m[4] not in done:
+            done.add(m[4])
+            bans = [f"  - \"{x[2]}\" ({x[3]})" for x in parsed if x and x[4] == m[4]]
+            out.append(f"{m[1]}Exception to each ban quoted below, each of which holds everywhere except inside "
+                       f"this scope, where this item wins: {m[4]}\n" + "\n".join(bans))
+    return "\n".join(out)
+
+
 def restrictions_block(p: Project, advisory: bool = True) -> str:
-    """The charter's sourced Restrictions items as the BINDING block, then (`advisory`) its unsourced
-    ones apart, marked not binding (restriction_source)."""
+    """The charter's sourced Restrictions items as the BINDING block (a repeated scoped exception once:
+    group_exceptions), then (`advisory`) its unsourced ones apart, marked not binding (restriction_source)."""
     from .restriction_source import history_items, partition
     charter = p.charter_path.read_text() if p.charter_path.exists() else ""
     binding, loose = partition(charter_restrictions(charter), brief_restrictions(charter), history_items(p))
+    binding = group_exceptions(binding)
     out = [("# BINDING RESTRICTIONS (from the charter — override the task, the harness "
             "rules and your own judgement; if a step would break one, do not take it)\n" + binding)] if binding else []
     if loose and advisory:

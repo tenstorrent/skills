@@ -271,3 +271,36 @@ def test_final_cuts_weighs_the_whole_prompt_and_is_empty_within_the_cap(env):
     long = prompt + "\n\n" + "x" * 70000   # appended after the fit: nothing cut, yet over the 60 000 B cap
     got = promptdrift.final_cuts(p, system, long, len(prompt.encode()))
     assert got["cut"] == [] and got["appended"] == 70002 and got["over"] > 10000
+
+
+def test_a_scoped_exception_stored_beside_many_bans_is_printed_once_with_each_ban_it_loosens(env):
+    """The charter stores a scoped exception once per ban it loosens; the BINDING block prints its text
+    once, where its first copy stood, then quotes each ban. Every (ban, exception) pair is still stated,
+    the other items keep their text and order, and a charter with no repeated exception renders as stored."""
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    head = "# BINDING RESTRICTIONS (from the charter — override the task, the harness rules and your own judgement; if a step would break one, do not take it)\n"
+    plain = ("- Never push to main. (user msg #1)\n- Keep content generic: no hostnames. (user msg #2)\n"
+             "- " + SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
+             + "Exception (user msg #3): the release branch may be pushed. (user msg #3)")
+    p.charter_path.write_text("# demo\n\n## Restrictions\n" + plain + "\n\n## Policies\n- Short.\n")
+    assert restrictions_block(p) == head + plain   # byte for byte as stored
+    bans = [f"Never touch box {i} (rule {i})." for i in range(9)]
+    text = "Exception (user msg #4): the nightly soak may use every box for one hour. " + "x" * 400 + " (user msg #4)"
+    sec = ["Restrictions", "Restrictions (added 2026-01-02, turn 5.0)"]   # a dated section names itself in parentheses
+    stored = ["- " + SCOPED_EXCEPTION.format(clause=b, section=sec[i % 2]) + text for i, b in enumerate(bans)]
+    items = [f"- {b} (user msg #{10 + i})" for i, b in enumerate(bans)]
+    body = "\n".join(items[:3] + stored[:4] + ["- Keep content generic: no hostnames. (user msg #2)"] + stored[4:] + items[3:])
+    p.charter_path.write_text("# demo\n\n## Restrictions\n" + body + "\n")
+    block = restrictions_block(p)
+    assert block.count(text) == 1
+    for b in bans:   # each pair: the ban as an item, and quoted under the exception
+        assert f"- {b} (user msg #" in block and f'  - "{b}" (Restrictions' in block
+    lines = block.split("\n")
+    first = lines.index(items[2]) + 1
+    assert lines[first].startswith("- Exception to each ban quoted below") and lines[first].endswith(text)
+    assert lines[first + 1:first + 10] == [f'  - "{b}" ({sec[i % 2]})' for i, b in enumerate(bans)]
+    assert lines[first + 10:] == ["- Keep content generic: no hostnames. (user msg #2)"] + items[3:]
+    old = len(head + body)
+    assert old - len(block) > 8 * len(text) - 9 * len(SCOPED_EXCEPTION)
