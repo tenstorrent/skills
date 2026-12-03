@@ -2225,7 +2225,8 @@ def _receive_acks(acks: list, via: str, now: float | None) -> dict:
 
 
 def _resolved_for(via: str) -> list[dict]:
-    """The latest resolution of each note this machine received from `via` (at most RESOLVED_BACK_MAX)."""
+    """The latest resolution of each note this machine received from `via` (at most RESOLVED_BACK_MAX); a
+    note a revert reopened is sent as its `reopen` record, which an older receiver skips."""
     recs = _ledger_records()
     if not recs:
         return []
@@ -2237,16 +2238,15 @@ def _resolved_for(via: str) -> list[dict]:
         return []
     out = []
     for fp in dict.fromkeys(r["fp"] for r in recs if r.get("kind") in ("resolve", "wontfix") and r.get("fp") in fps):
-        last = [r for r in recs if r.get("fp") == fp and r.get("kind") in ("resolve", "wontfix", "reopen")][-1]
-        if last.get("kind") != "reopen":   # a reopened note has nothing to send back
-            out.append(last)
+        out.append([r for r in recs if r.get("fp") == fp and r.get("kind") in ("resolve", "wontfix", "reopen")][-1])
     out.sort(key=lambda r: float(r.get("ts") or 0))
-    return [{k: r.get(k) for k in ("kind", "fp", "fixed_in", "note", "by", "ts") if k != "kind" or r.get(k) == "wontfix"}
+    return [{k: r.get(k) for k in ("kind", "fp", "fixed_in", "note", "by", "ts") if k != "kind" or r.get(k) in ("wontfix", "reopen")}
             for r in out[-RESOLVED_BACK_MAX:]]
 
 
 def _own_open(now: float) -> set[str]:
-    """This machine's own general notes filed within PULL_WATCH_S that have no resolution here yet."""
+    """This machine's own general notes filed within PULL_WATCH_S that are not closed here (no ack, no wontfix),
+    so a resolution the other side later reopens is heard of."""
     here = project.hostname()
     try:
         with open(path(), "rb") as f:
@@ -2256,12 +2256,13 @@ def _own_open(now: float) -> set[str]:
         return set()
     recs = _ledger_records()
     return {n["fp"] for n in notes if n.get("fp") and n.get("host") == here and not n.get("via") and not n.get("to")
-            and now - float(n.get("ts") or 0) < PULL_WATCH_S and not resolution(n["fp"], recs)
+            and now - float(n.get("ts") or 0) < PULL_WATCH_S and not acked(n["fp"], recs)
             and not wontfixed(n["fp"], recs)}
 
 
 def _take_resolved(target: str, got: list) -> int:
-    """Record the resolutions `target` sent back for this machine's own notes; returns how many were new."""
+    """Record the resolutions `target` sent back for this machine's own notes, and the reopens of ones this
+    machine holds resolved; returns how many were new."""
     here = project.hostname()
     try:
         with open(path(), "rb") as f:
@@ -2274,13 +2275,18 @@ def _take_resolved(target: str, got: list) -> int:
         if not isinstance(r, dict):
             continue
         fp, fixed_in, note, by, ts = r.get("fp"), r.get("fixed_in"), r.get("note") or "", r.get("by") or "", r.get("ts")
-        if r.get("kind") == "wontfix":
-            if not (fp in mine and isinstance(note, str) and note.strip() and isinstance(by, str)
-                    and isinstance(ts, (int, float)) and not isinstance(ts, bool)):
+        if r.get("kind") not in (None, "resolve", "wontfix", "reopen"):
+            continue   # a kind a newer sender adds: ignored
+        if r.get("kind") in ("wontfix", "reopen"):
+            kind = r["kind"]
+            # A reopen only takes back the resolution this target sent: a later fix from elsewhere stands.
+            if not (fp in mine and isinstance(note, str) and (kind == "reopen" or note.strip()) and isinstance(by, str)
+                    and isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                    and (kind == "wontfix" or (resolution(fp, recs) or {}).get("via") == target)):
                 continue
-            if any(x.get("kind") == "wontfix" and x.get("fp") == fp and x.get("resolved_at") == ts for x in recs):
+            if any(x.get("kind") == kind and x.get("fp") == fp and x.get("resolved_at") == ts for x in recs):
                 continue
-            recs.append(_clean_record({"kind": "wontfix", "fp": fp, "note": cut(" ".join(note.split()), "it"),
+            recs.append(_clean_record({"kind": kind, "fp": fp, "note": cut(" ".join(note.split()), "it"),
                                  "by": re.sub(r"[^A-Za-z0-9_.@+-]", "", by)[:80], "ts": time.time(), "resolved_at": ts,
                                  "via": target}))
             new += 1

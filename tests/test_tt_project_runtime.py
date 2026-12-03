@@ -26646,12 +26646,12 @@ def test_a_forwarded_upstream_note_gets_its_resolution_back_and_its_ack_reaches_
     d = Daemon(p.base)
     d.identity["version"] = "0.2.10"
     d.wake_upstream_fixes()
-    upstream.forward(now + 3 * upstream.PULL_EVERY_S)   # no open note left: not asked again, nothing duplicated
+    upstream.forward(now + 3 * upstream.PULL_EVERY_S)   # still asked until acked (a reopen is heard of); nothing duplicated
     d._fixes_checked = 0
     d.wake_upstream_fixes()
     told = [e["text"] for e in p.db.q("SELECT text FROM events WHERE source='upstream' AND kind='observation'")]
     assert len(told) == 1 and fp in told[0] and "--ack" in told[0]
-    assert len(_ssh_calls(fake)) == calls + 1 and sum(r["kind"] == "resolve" for r in upstream._ledger_records()) == 1
+    assert len(_ssh_calls(fake)) == calls + 2 and sum(r["kind"] == "resolve" for r in upstream._ledger_records()) == 1
     # The ack goes back with the next pass and closes the note for the maintainers, once.
     assert on_far(lambda: upstream.state(fp)) == "resolved"
     assert _upstream_cli(cli, "--ack", fp, "retried #4: spec kept") == 0

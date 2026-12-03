@@ -1939,3 +1939,50 @@ def test_a_promise_whose_owner_task_sent_a_note_names_the_held_project_and_flags
     o["promise"]["tasks"], o["owners"] = [58], {}
     assert peerhold.promise_note(src.name, o, "UTC", now) == ""   # task 58 sent no note
     assert obligations._peer_hold("", o, now, "UTC") == ""
+
+
+def test_a_note_the_maintainers_reopen_reads_open_at_the_filer_until_resolved_again(env, monkeypatch):
+    """A resolution the maintainers' machine reverts and reopens travels back like a resolution: the filer,
+    which pulls a resolved note until it is acked, reads it open with no fixed-in version, a re-land closes
+    it again, and a kind a newer sender adds is ignored."""
+    from ttp import project, upstream
+    from ttp.project import register
+    fake = _fake_forward_ssh(env, monkeypatch)
+    register("example-project", {"host": "example-host", "dir": "/w/example"})
+    far = fake["remote"] / "example-host" / ".tt-project"
+    far.mkdir(parents=True)
+    (far / "upstream-reader.json").write_text(json.dumps({"project": "reader-project", "host": "example-host",
+                                                          "ts": time.time()}))
+    make(env)
+    upstream.set_forward_to(["example-host"])
+    note = {"title": "upstream: retries lose the spec", "spec": "Keep the spec on retry."}
+    upstream.append("demo", 4, [note])
+    fp = upstream.fingerprint(note["title"], note["spec"])
+    now = time.time()
+    assert upstream.forward(now) == 1
+
+    def on_far(fn):
+        with monkeypatch.context() as m:
+            m.setattr(project, "HOME_DIR", far)
+            m.setattr(project, "hostname", lambda: "example-host")
+            return fn()
+
+    def pull(step):
+        upstream.forward(now + step * (upstream.PULL_EVERY_S + 1))
+        return upstream.resolution(fp)
+
+    on_far(lambda: upstream.resolve(fp, "0.2.10"))
+    assert pull(1)["fixed_in"] == "0.2.10"
+    on_far(lambda: upstream.reopen_note(fp, "the fix was reverted", "m"))
+    assert pull(2) is None and upstream.state(fp) == "open"
+    assert pull(3) is None, "a reopen already taken is not taken twice"
+    on_far(lambda: upstream.resolve(fp, "0.2.11"))
+    assert pull(4)["fixed_in"] == "0.2.11" and upstream.state(fp) == "resolved"
+    assert [r["kind"] for r in upstream._ledger_records() if r["fp"] == fp] == ["resolve", "reopen", "resolve"]
+    # A reopen for a note not held resolved here or resolved by another target, and a kind this version does not know, change nothing.
+    other = upstream.fingerprint("upstream: elsewhere", "x")
+    assert upstream._take_resolved("example-host", [{"kind": "reopen", "fp": other, "note": "", "by": "m", "ts": 9}]) == 0
+    assert upstream._take_resolved("elsewhere-host", [{"kind": "reopen", "fp": fp, "note": "", "by": "m", "ts": 9}]) == 0
+    assert upstream._take_resolved("example-host", [{"kind": "mystery", "fp": fp, "fixed_in": "0.2.12", "note": "",
+                                                      "by": "m", "ts": 9}]) == 0
+    assert upstream.resolution(fp)["fixed_in"] == "0.2.11"
