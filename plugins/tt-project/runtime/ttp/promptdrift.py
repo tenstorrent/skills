@@ -14,6 +14,7 @@ forked runs, whose context is the coordinator's, are left out."""
 from __future__ import annotations
 
 import hashlib
+import json
 import statistics
 import subprocess
 import time
@@ -138,15 +139,11 @@ def check(p: Project, now: float | None = None) -> str:
     return text
 
 
-def counted_bytes(p: Project, run_dir: Path) -> int | None:
-    """What a finished run's prompt weighed against worker.prompt_max_bytes: system.md and prompt.md less the
-    binding restrictions block and the task's own section, the system prompt once where a provider inlines it
-    into prompt.md; None for a forked run or without both files."""
+def counted_size(p: Project, system: str, prompt: str) -> int | None:
+    """What a prompt weighs against worker.prompt_max_bytes: system and prompt less the binding restrictions
+    block and the task's own section, the system prompt once where a provider inlines it into the prompt;
+    None for a forked run."""
     from . import ctxfork, prompts
-    try:
-        system, prompt = (run_dir / "system.md").read_text(), (run_dir / "prompt.md").read_text()
-    except OSError:
-        return None
     if prompt.startswith(ctxfork.FORK_HEAD):
         return None
     task = prompt[prompt.find("# YOUR TASK #"):].split("\n# ", 1)[0] if "# YOUR TASK #" in prompt else ""
@@ -154,15 +151,40 @@ def counted_bytes(p: Project, run_dir: Path) -> int | None:
     return len(sent.encode()) - len(prompts.restrictions_block(p).encode()) - len(task.encode())
 
 
-def sizes(p: Project, now: float | None = None, days: float = 1) -> dict[str, dict]:
-    """{role: {"median", "runs", "over"}}: counted_bytes of the runs started in the last `days`; `over` is how many
-    passed worker.prompt_max_bytes (never with the cap 0)."""
+def counted_bytes(p: Project, run_dir: Path) -> int | None:
+    """counted_size of a finished run's system.md and prompt.md; None without both files."""
+    try:
+        return counted_size(p, (run_dir / "system.md").read_text(), (run_dir / "prompt.md").read_text())
+    except OSError:
+        return None
+
+
+def final_cuts(p: Project, system: str, prompt: str, fitted: int) -> dict | None:
+    """What the prompt cap trimmed from a worker's prompt (prompts.fit_cuts), with `over` weighed on the whole
+    prompt sent and `appended` the bytes added after prompts._fit (the contracts, deny lists and blocks the
+    daemon appends, which the cap cannot trim); None when nothing was cut and the prompt is within the cap."""
     from . import prompts
-    now, cap, got = time.time() if now is None else now, prompts.prompt_cap(p), {}
-    for r in p.db.q("SELECT role, dir, id FROM runs WHERE role!='coordinator' AND started>=?", (now - days * 86400,)):
+    cuts, cap = prompts.fit_cuts(p) or {"cut": []}, prompts.prompt_cap(p)
+    appended = len(prompt.encode()) - fitted
+    size = counted_size(p, system, prompt.encode()[:fitted].decode(errors="ignore"))   # the task section ends where _fit did
+    over = max(size + appended - cap, 0) if cap and size is not None else 0
+    return {"cut": cuts["cut"], "over": over, "appended": appended} if cuts["cut"] or over else None
+
+
+def sizes(p: Project, now: float | None = None, days: float = 1) -> dict[str, dict]:
+    """{role: {"median", "runs", "over", "cut", "appended"}}: counted_bytes of the runs started in the last `days`;
+    `over` is how many passed worker.prompt_max_bytes (never with the cap 0), `cut` how many had memory, context
+    or rules trimmed by it (final_cuts, in the run's note) and `appended` the median bytes those runs added
+    after the cap (0 without any)."""
+    from . import prompts
+    now, cap, got, cuts = time.time() if now is None else now, prompts.prompt_cap(p), {}, {}
+    for r in p.db.q("SELECT role, dir, id, note FROM runs WHERE role!='coordinator' AND started>=?", (now - days * 86400,)):
         if (n := counted_bytes(p, Path(r["dir"]) if r["dir"] else p.runs / str(r["id"]))) is not None:
             got.setdefault(r["role"], []).append(n)
-    return {role: {"median": int(statistics.median(v)), "runs": len(v), "over": sum(cap > 0 and n > cap for n in v)}
+            if cut := json.loads(r["note"] or "{}").get("prompt_cuts"):
+                cuts.setdefault(r["role"], []).append(cut.get("appended", 0))
+    return {role: {"median": int(statistics.median(v)), "runs": len(v), "over": sum(cap > 0 and n > cap for n in v),
+                   "cut": len(cuts.get(role, [])), "appended": int(statistics.median(cuts.get(role) or [0]))}
             for role, v in got.items()}
 
 
@@ -174,4 +196,6 @@ def size_line(p: Project, now: float | None = None) -> str:
     over = sum(x["over"] for x in got.values())
     return ("worker prompt bytes, median over the last day: "
             + ", ".join(f"{role} {x['median'] // 1024} KB ({x['runs']} runs)" for role, x in sorted(got.items()))
-            + (f"; {over} over worker.prompt_max_bytes: trim the memory and charter text they carry" if over else ""))
+            + (f"; {over} over worker.prompt_max_bytes: trim the memory and charter text they carry" if over else "")
+            + "".join(f"; {x['cut']} {role} runs had text cut to fit it, {x['appended']} B added after the cut (median)"
+                      for role, x in sorted(got.items()) if x["cut"]))

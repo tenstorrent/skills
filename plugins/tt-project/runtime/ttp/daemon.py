@@ -14009,7 +14009,8 @@ class Daemon:
                 self._route_unlease(lease)
                 continue
             self._workspace_tries(task["id"], clear=True)
-            from .prompts import fit_cuts, spec_digest, worker_resume, worker_system, worker_task
+            from . import promptdrift
+            from .prompts import spec_digest, worker_resume, worker_system, worker_task
             probe_tried = probe_tried or probing == task["id"]   # this tick's one retry: the rest stay held
             run_id = None
             try:
@@ -14097,14 +14098,13 @@ class Daemon:
                         note[conflictfix.KEY] = review_pick[conflictfix.KEY]
                 if lost and lost["cwd"] == cwd and not startcheck.remade(found):
                     # The session holds the task and its own work: a short prompt continues it.
-                    prompt = worker_resume(self.p, task, lost)
+                    prompt, fitted = worker_resume(self.p, task, lost), None
                     note["resumes"] = {"run": lost["run"], "session": lost["session"]}
                 else:
                     task = self._fresh_feed(task)
                     prompt, lost = worker_task(self.p, task, cwd, branch, wake=note.get("wake"),
                                                conflict=note.get(conflictfix.KEY), provider=run_prov), None
-                    if cuts := fit_cuts(self.p):   # what the prompt cap trimmed, for the run record
-                        note["prompt_cuts"] = cuts
+                    fitted = len(prompt.encode())
                 prompt += startcheck.prompt_lines(found)   # a resumed session is told too
                 prompt += probewake.prompt_lines(woke_probe, lambda ts: timefmt.long(ts, self.p))
                 on_arm = bool(routed and routed.get(codearm.KEY) and run_prov == routed["to"])
@@ -14135,6 +14135,8 @@ class Daemon:
                     note["batch"] = {"id": f"b{task['id']}", "members": [m["id"] for m in members]}
                     prompt += batchrun.prompt_block(self.p, task, members, branch)
                     remaining = batchrun.budget(self.cfg, task, remaining, members)
+                if fitted is not None and (cuts := promptdrift.final_cuts(self.p, system, prompt, fitted)):
+                    note["prompt_cuts"] = cuts   # what the prompt cap trimmed and what it could not, for the run record
                 # Never clear a branch on record: a root git cannot read now still keeps the task's branch.
                 branch = branch or (task.get("branch") if worktree.own_worktree(task) else None)
                 db.update_task(task["id"], status="running", branch=branch, blocked_reason=None)

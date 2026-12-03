@@ -26,11 +26,11 @@ def _a_task(p, title="tune the flange path", spec="Edit src/flange.py only."):
     return p.db.task(p.db.add_task(title, spec, kind="code", tier="standard", origin="user"))
 
 
-def _add_sized_run(p, role, text, system="", forked=False):
+def _add_sized_run(p, role, text, system="", forked=False, note=None):
     from ttp import ctxfork
     tid = _a_task(p)["id"]
-    rid = p.db.x("INSERT INTO runs(task,role,started,status,dir) VALUES(?,?,?,?,?)",
-                 (tid, role, time.time(), "ok", str(p.runs / "x")))
+    rid = p.db.x("INSERT INTO runs(task,role,started,status,dir,note) VALUES(?,?,?,?,?,?)",
+                 (tid, role, time.time(), "ok", str(p.runs / "x"), json.dumps(note or {})))
     d = p.runs / str(rid)
     d.mkdir(parents=True)
     (d / "system.md").write_text(system)
@@ -134,7 +134,7 @@ def test_a_forked_run_is_not_counted_and_the_size_line_gives_the_median_per_role
     assert promptdrift.counted_bytes(p, forked) is None
     got = promptdrift.sizes(p, time.time())
     assert got["worker"]["runs"] == 3 and got["worker"]["median"] == 20000 + len("\n\n") + len("\n# next")
-    assert got["reviewer"] == {"median": 3000, "runs": 1, "over": 0}
+    assert got["reviewer"] == {"median": 3000, "runs": 1, "over": 0, "cut": 0, "appended": 0}
     monkeypatch.setattr(prompts, "prompt_cap", lambda p: 25000)
     again = promptdrift.sizes(p, time.time())
     assert again["worker"]["over"] == 1 and again["reviewer"]["over"] == 0
@@ -227,3 +227,30 @@ def test_the_prompt_cap_records_what_it_cut_and_keeps_the_restrictions(env):
     assert [c[0] for c in cuts["cut"]][:1] == ["memory"] and all(c[1] > 0 for c in cuts["cut"])
     assert restrictions_block(p) in worker_system(p, task) and "# YOUR TASK #" in prompt
     assert prompt_cap(p) == 6000
+
+
+def test_the_size_line_counts_runs_whose_prompt_the_cap_cut_and_the_text_added_after_it(env):
+    from ttp import promptdrift, prompts
+    p = _capped_project(env)
+    system = prompts.restrictions_block(p)
+    cut = {"cut": [["memory", 900]], "over": 40, "appended": 1500}
+    for n in (1000, 3000):
+        _add_sized_run(p, "worker", "w" * n, system=system, note={"prompt_cuts": {**cut, "appended": n}})
+    _add_sized_run(p, "worker", "w" * 500, system=system)
+    got = promptdrift.sizes(p, time.time())["worker"]
+    assert got["cut"] == 2 and got["appended"] == 2000
+    assert "2 worker runs had text cut to fit it, 2000 B added after the cut" in promptdrift.size_line(p, time.time())
+
+
+def test_final_cuts_weighs_the_whole_prompt_and_is_empty_within_the_cap(env):
+    from ttp import promptdrift
+    from ttp.prompts import worker_system, worker_task
+    p = _capped_project(env)
+    p.set_config("worker.prompt_max_bytes", 60000)
+    task = _a_task(p)
+    prompt = worker_task(p, task, str(p.root), None)
+    system = worker_system(p, task)
+    assert promptdrift.final_cuts(p, system, prompt, len(prompt.encode())) is None
+    long = prompt + "\n\n" + "x" * 70000   # appended after the fit: nothing cut, yet over the 60 000 B cap
+    got = promptdrift.final_cuts(p, system, long, len(prompt.encode()))
+    assert got["cut"] == [] and got["appended"] == 70002 and got["over"] > 10000

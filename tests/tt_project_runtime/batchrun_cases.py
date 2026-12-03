@@ -140,6 +140,25 @@ def test_batch_prompt_runs_shared_steps_once(env):
     assert "send one request carrying every task's commits" in block and "never one request per task" in block
 
 
+def test_a_started_run_records_the_prompt_cap_cuts_and_the_text_appended_past_it(env, monkeypatch):
+    """The run's note counts what the daemon appends after the prompt is fitted (a batch block here) in
+    `appended` and in `over`, which is what the whole prompt weighs past worker.prompt_max_bytes."""
+    from ttp import promptdrift
+    p = make(env)
+    p.set_config("worker.prompt_max_bytes", 6000)
+    d, started = _batch_daemon(p, monkeypatch)
+    urgent = p.db.add_task("urgent fix", "Fix now.", kind="code", tier="standard", origin="user", priority=1,
+                           budget_usd=8.0)
+    _batch_tasks(p, 2, budget_usd=4.0, priority=1, depends_on=[urgent])
+    d.dispatch()
+    (args, kw), = [(a, k) for a, k in started if k["task"]["id"] == urgent]
+    cuts = kw["note"]["prompt_cuts"]
+    block = args[1][args[1].index(f"## Batch run b{urgent}"):]
+    assert cuts["appended"] >= len(block.encode())
+    fitted = promptdrift.counted_size(p, kw["append_system"], args[1][:len(args[1]) - cuts["appended"]])
+    assert cuts["over"] == fitted + cuts["appended"] - 6000 > 0
+
+
 def test_batch_pick_orders_related_priority_and_dependency(env):
     from ttp import batchrun
     p = make(env)
