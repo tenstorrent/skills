@@ -2162,6 +2162,26 @@ def test_preemption_never_picks_urgent_work_a_review_a_harness_task_a_pushing_ta
     assert preempt.pick(p.db, "claude", {}, set()) is None, f"never one of {spared}"
 
 
+def test_a_run_that_ended_and_waits_to_be_reaped_is_never_preempted_and_counts_as_freeing_its_slot(env, tmp_path):
+    from ttp import preempt
+    p = make(env)
+    _no_events(p)
+    p.db.x("UPDATE tasks SET status='done'")
+    dirs = {}
+    for name in ("ended", "live"):
+        tid = p.db.add_task(name, "s", kind="work", tier="light", origin="user", priority=3 if name == "ended" else 2)
+        p.db.update_task(tid, status="running")
+        dirs[name] = tmp_path / name
+        dirs[name].mkdir()
+        p.db.x("INSERT INTO runs(task, role, provider, status, started, dir) VALUES(?,?,?,?,?,?)",
+               (tid, "worker", "claude", "running", time.time() + tid, str(dirs[name])))
+    assert preempt.pick(p.db, "claude", {}, set())["task"]["title"] == "ended", "the lowest priority goes first"
+    assert preempt.stopping(p.db, "claude") == 0
+    (dirs["ended"] / "exit.json").write_text("{}")
+    assert preempt.pick(p.db, "claude", {}, set())["task"]["title"] == "live", "an ended run frees a slot already"
+    assert preempt.stopping(p.db, "claude") == 1
+
+
 def _closed_done(p, title, closes):
     """A task that handed off done `closes` times (task_done events), then put back in the queue by an
     unlogged write, as a stale row written back would."""

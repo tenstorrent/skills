@@ -249,7 +249,7 @@ Every project cuts its queue times with the resources its charter allows (the te
   its next item and, a few seconds later, wherever it is; a child it waits on is killed with its whole
   tree, every ssh it starts gets ConnectTimeout and ServerAlive options, and the step resumes after
   that item next tick. Each stop is one handled `tick_step_slow` event naming the step and command;
-  a step stopped on the same item 3 times in a row adds one handled `tick_step_stuck` event naming it.
+  a step stopped on the same item 3 times (counted per item) adds one handled `tick_step_stuck` event naming it.
   Three overruns of one step within 10 min are one queued `tick_step_incident` for the coordinator,
   naming the step, its overrun count and its slowest call, once per incident.
   Set it with `ttp config <project> watchdog.step_budget_s <seconds>`. Reaping a coordinator run is

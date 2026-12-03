@@ -8,8 +8,8 @@ to the queue at its place, its worktree, branch and attempts kept, and resumes o
 
 Slot preemption never takes (victims): urgent work or a review of it (urgent.covers_urgent), any review, a
 harness task, a task pushing or not running, an open obligation's required owner, a run whose stop is already
-asked, and a run holding a `ttp lock` (a device lock or any other: it may be mid-command on the device; the
-Lock yield paragraph below is the one path that stops a lock holder). Dispatch calls pick once per held
+asked or that already ended (exit.json, unreaped), and a run holding a `ttp lock` (a device lock or any
+other: it may be mid-command on the device; the Lock yield paragraph below is the one path that stops a lock holder). Dispatch calls pick once per held
 urgent task per tick; budget.urgent_preempt false turns it off.
 
 A coordinator restart takes the same path (request_restart): a task_update on a running task whose spec has a
@@ -111,11 +111,15 @@ def spared(db, task: dict, owners) -> bool:
         or task["id"] in owners
 
 
+def ending(run: dict) -> bool:
+    """Whether running worker run `run` already frees its slot: a stop was asked (STOP) or it ended and its
+    exit.json waits to be reaped."""
+    return bool(run.get("dir")) and any((Path(run["dir"]) / f).exists() for f in ("STOP", "exit.json"))
+
+
 def eligible(db, run: dict, task: dict | None, owners, held: set[tuple[str, str]]) -> bool:
     """Whether running worker run `run` of `task` may be preempted (see the module docstring)."""
-    if not task or task["status"] != "running" or spared(db, task, owners):
-        return False
-    if run.get("dir") and (Path(run["dir"]) / "STOP").exists():
+    if not task or task["status"] != "running" or spared(db, task, owners) or ending(run):
         return False
     # a lock labelled with its run or its task (a detached job of it): another project's same id only spares it
     return not any(r == str(run["id"]) or t == str(task["id"]) for r, t in held)
@@ -138,9 +142,9 @@ def pick(db, provider: str, owners, held: set[tuple[str, str]]) -> dict | None:
 
 
 def stopping(db, provider: str) -> int:
-    """`provider`'s running worker runs whose stop was asked (a STOP file) and not yet ended: slots freeing."""
+    """`provider`'s running worker runs whose stop was asked or that ended and wait to be reaped: slots freeing."""
     return sum(1 for r in db.q("SELECT dir FROM runs WHERE role='worker' AND status='running' AND provider IS ?",
-                               (provider,)) if r["dir"] and (Path(r["dir"]) / "STOP").exists())
+                               (provider,)) if ending(r))
 
 
 def restart_line(spec: str) -> str:

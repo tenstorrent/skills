@@ -454,7 +454,7 @@ def test_an_item_stopped_at_the_step_budget_twice_in_a_row_gets_one_long_pass(en
         return step
     d._run_step(slow("run 1's end"), "reap")
     d._run_step(slow("run 1's end"), "reap")
-    assert not done and d._step_stuck["reap"] == ("run 1's end", 2)
+    assert not done and d._step_stuck["reap"] == {"run 1's end": 2}
     d._run_step(slow("run 1's end"), "reap")
     assert done == ["run 1's end"], "the long pass let the item finish"
     assert "reap" not in d._step_stuck and "reap" not in d._step_long and d._step_allow is None
@@ -463,12 +463,36 @@ def test_an_item_stopped_at_the_step_budget_twice_in_a_row_gets_one_long_pass(en
         d._run_step(slow("run 2's end", 30), "reap")
     t = time.monotonic()
     d._run_step(slow("run 2's end", 30), "reap")
-    assert time.monotonic() - t < 1.5 and d._step_stuck["reap"] == ("run 2's end", 4)
+    assert time.monotonic() - t < 1.5 and d._step_stuck["reap"] == {"run 2's end": 4}
     # The configured budget applies when it is longer than the long pass.
     p.set_config("watchdog.step_budget_s", 3600)
     d.cfg = p.config()
-    d._step_stuck["reap"], d._step_long = ("run 3's end", 2), {}
+    d._step_stuck["reap"], d._step_long = {"run 3's end": 2}, {}
     assert d._step_allowance("reap") == 3600
+
+
+def test_two_items_that_alternate_at_the_step_budget_each_get_the_long_pass(env, monkeypatch):
+    """The resume cursor moves past the stopped item, so two slow items stop in turn (1, 2, 1, ...): their
+    stops count per item, not in a row, and both finish in the long pass."""
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    monkeypatch.setattr(dmod, "STEP_BUDGET_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_HARD_SLACK_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_LONG_PASS_S", 3.0)
+    done = []
+
+    def step():
+        for r in d._resume_order("reap", [{"id": 1}, {"id": 2}]):
+            d._step_over(f"run {r['id']}'s end", 7)
+            time.sleep(0.6)
+            done.append(r["id"])
+    for _ in range(3):
+        d._run_step(step, "reap")
+    assert not done and d._step_stuck["reap"] == {"run 1's end": 2, "run 2's end": 1}
+    d._run_step(step, "reap")
+    assert sorted(done) == [1, 2], "the long pass let both ends finish"
+    assert "reap" not in d._step_stuck and "reap" not in d._step_long
 
 
 def test_a_coordinator_turn_whose_run_dir_is_missing_writes_no_apply_journal(env, tmp_path, monkeypatch):
@@ -522,7 +546,7 @@ def test_a_step_stopped_at_its_budget_naming_no_item_names_the_code_line_it_was_
     d._run_step(lambda: deslop.plan(p, {"deslop": {"enabled": True}}), "slow_plan")
     [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
     assert "held longest by code at deslop.py:" in ev["text"] and "in plan" in ev["text"], ev["text"]
-    assert d._step_stuck["slow_plan"][0].startswith("code at deslop.py:")
+    assert next(iter(d._step_stuck["slow_plan"])).startswith("code at deslop.py:")
 
 
 def test_a_step_stopped_at_its_budget_names_the_callers_of_the_line_it_was_on(env, monkeypatch):
@@ -569,7 +593,7 @@ def test_a_step_stopped_inside_a_db_query_names_its_sql_and_never_its_arguments(
     assert "arg-value-1" not in ev["text"] and "arg-2" not in ev["text"]
     assert len(held.split("SQL: ", 1)[1].split(" -- tail")[0]) <= dmod.STOP_SQL_CHARS
     d._run_step(lambda: step("SELECT title FROM tasks WHERE id=?"), "slow_query")
-    assert d._step_stuck["slow_query"] == (held.split(" < ")[0], 2), d._step_stuck
+    assert d._step_stuck["slow_query"] == {held.split(" < ")[0]: 2}, d._step_stuck
 
 
 def test_a_step_stop_python_swallowed_in_a_weakref_callback_fires_again_outside_it():

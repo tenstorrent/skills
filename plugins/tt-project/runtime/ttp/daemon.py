@@ -447,10 +447,11 @@ STEP_INCIDENT_WINDOW_S = 600
 DEGRADE_WINDOW, DEGRADE_AFTER, DEGRADE_TICKS = 10, 3, 10
 DEGRADE_OK = frozenset({"blocker_sweep", "sweep_unreviewed"})
 DEGRADE_KV = "degraded_steps"
-STEP_STUCK_N = 3   # a tick step stopped at its budget on the same item this often in a row: one tick_step_stuck event
-# A step stopped at its budget on the same item twice in a row gets one pass of at least STEP_LONG_PASS_S:
+STEP_STUCK_N = 3   # a tick step stopped at its budget on the same item this often (counted per item): one tick_step_stuck event
+# A step stopped at its budget on the same item twice (counted per item, so two slow items that alternate
+# still add up) gets one pass of at least STEP_LONG_PASS_S:
 # an item that takes longer than the budget (run 247's end: 40 min of git under load) is otherwise cut off
-# and started over every tick and never finishes. Once per run of stops on that item.
+# and started over every tick and never finishes. Once per item until the step finishes.
 STEP_LONG_PASS_AFTER, STEP_LONG_PASS_S = 2, 300.0
 WATCHER_MAX_S = HEARTBEAT_STALE_S - 60   # a command watcher's timeout_s is capped here, well below WATCHDOG_S
 # Schedule runs go on off the tick (schedrun); a tick waits this long for them, so quick ones are recorded
@@ -1383,8 +1384,8 @@ class Daemon:
         self._overruns: dict[str, list[bool]] = {}   # step -> over its budget, its last DEGRADE_WINDOW runs
         self._degraded: dict[str, int] = {}   # step -> ticks it still sits out
         self._degrade_said: dict[str, float] | None = None   # kv DEGRADE_KV, read once: step -> when reported
-        self._step_stuck: dict[str, tuple[str, int]] = {}   # step -> (item it was stopped on, times in a row)
-        self._step_long: dict[str, str] = {}   # step -> the item its one long pass was for (STEP_LONG_PASS_S)
+        self._step_stuck: dict[str, dict[str, int]] = {}   # step -> item -> its stops at the budget since the step last finished
+        self._step_long: dict[str, set[str]] = {}   # step -> the items its one long pass each was for (STEP_LONG_PASS_S)
         self._step_allow: float | None = None   # the budget of the step running now (_step_allowance)
         self._overrun: dict | None = None   # the running or last tick that passed TICK_OVERRUN_S or stalled
         self._last_prune = 0.0
@@ -2260,28 +2261,32 @@ class Daemon:
 
     def _step_allowance(self, name: str) -> float:
         """The budget for step `name` now: _step_budget(), or once at least STEP_LONG_PASS_S when it was
-        stopped on the same item STEP_LONG_PASS_AFTER times in a row (that item then finishes)."""
+        stopped on the same item STEP_LONG_PASS_AFTER times (that item then finishes)."""
         budget = self._step_budget()
-        item, n = self._step_stuck.get(name, ("", 0))
-        if item and n >= STEP_LONG_PASS_AFTER and self._step_long.get(name) != item and budget < STEP_LONG_PASS_S:
-            self._step_long[name] = item
+        item = next((i for i, n in self._step_stuck.get(name, {}).items()
+                     if n >= STEP_LONG_PASS_AFTER and i not in self._step_long.get(name, ())), "")
+        if item and budget < STEP_LONG_PASS_S:
+            n = self._step_stuck[name][item]
+            self._step_long.setdefault(name, set()).add(item)
             log(self.p, f"tick step {name}: one long pass ({STEP_LONG_PASS_S:g} s) for {item}, "
-                        f"stopped on it {n} times in a row at {budget:g} s")
+                        f"stopped on it {n} times at {budget:g} s")
             return STEP_LONG_PASS_S
         return budget
 
     def _step_stuck_on(self, name: str) -> None:
         """Step `name` was stopped at its budget: one handled tick_step_stuck event naming the item when
-        that was the same item STEP_STUCK_N times in a row (each such run of stops raises it once)."""
+        that was the same item STEP_STUCK_N times, counted per item so alternating slow items add up too
+        (each item raises it once until the step finishes)."""
         held = self._step_holder or ""
         item = held.split(" < ")[0].split("; SQL:")[0]   # its innermost frame: callers and SQL differ per stop
-        was, n = self._step_stuck.get(name, ("", 0))
-        n = n + 1 if item and item == was else 1
-        self._step_stuck[name] = (item, n)
+        if not item:
+            return
+        stops = self._step_stuck.setdefault(name, {})
+        n = stops[item] = stops.get(item, 0) + 1
         if n != STEP_STUCK_N:
             return
         text = (f"Daemon tick step {name} was stopped at its budget ({self._step_budget():g} s) on {held} "
-                f"{n} times in a row.")
+                f"{n} times.")
         log(self.p, text)
         self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                     (time.time(), "daemon", "tick_step_stuck", "normal", text[:900], "handled", self._step_task))
