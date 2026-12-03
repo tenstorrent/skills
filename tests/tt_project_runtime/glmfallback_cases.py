@@ -84,3 +84,19 @@ def test_runs_the_work_route_keeps_on_core_never_take_the_fallback_model(env, mo
     note = got[2] if got else {}
     assert "fallback_model" not in (note.get(route.KEY) or {}), kw
     assert "glm_work fallback" not in str((note.get(runclass.CHEAP_KEY) or {}).get("why")), kw
+
+
+@pytest.mark.parametrize("cause", ["quota", "down", "busy"])
+def test_a_code_run_the_endpoint_cannot_take_records_the_sonnet_code_route_not_unknown(env, monkeypatch, cause):
+    """A code task the work route sent to GLM that falls back to core takes the Sonnet code route: its note
+    records `to: sonnet` (never `unknown`), and the fallback model never hides the decision."""
+    from ttp import configwho, route, runclass
+    from ttp.daemon import Daemon
+    p, d = _gf_setup(env, monkeypatch, cause)
+    p.set_config("route.code_sonnet", {"share": 1.0}, by=configwho.by("user", via="cli"))
+    d = Daemon(p.base)
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="tidy the helper", kind="code", tier="standard")
+    assert prov == "claude" and note[route.KEY]["fallback"] == cause
+    assert note[runclass.CODE_ROUTE_KEY]["to"] == "sonnet", note
+    assert note[runclass.CHEAP_KEY][runclass.CODE_KEY] and note[runclass.CHEAP_KEY]["model"] == "sonnet"
+    assert note[route.KEY]["fallback_model"] == "sonnet"
