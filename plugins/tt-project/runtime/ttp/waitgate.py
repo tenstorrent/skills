@@ -17,8 +17,10 @@ passed, or another wake path made it due). In this order:
    real wake; its wake_now or `urgent:` line wakes through the daemon's spec wake (escalated).
 2. Model-free rules re-defer what is mechanically still pending: a local detached job (`ttp detach
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
-   holder, `ttp checks --result` / `ttp push --result` still pending (a detached job only while its log
-   advances within `checks_stall_s`; a stalled job's live process says nothing of its cells), and a probe that passed with the
+   holder, `ttp checks --result` / `ttp push --result` still pending (a detached job, alone or among
+   model-free shell tests in its probe, only while its log advances within `checks_stall_s` or its
+   processes' CPU time grew since the last look, read from /proc/<pid>/stat alone; a quiet, idle job's
+   live process says nothing of its cells), and a probe that passed with the
    same answer the last turn already saw and handed the same wait back on (no new evidence), once: the
    next pass of it in a row is a real turn. A planned check that no rule or Jev judged sleeps once the
    same way; its next blind sleep runs the plan's own check as a turn.
@@ -33,7 +35,9 @@ passed, or another wake path made it due). In this order:
 3. Jev, where its `wake_gate` use is allowed (jevuse) and it is reachable, judges the rest from the
    wait, the probe's last answer, the task's last note and its next step. It skips only when it is
    confident no turn is needed.
-4. Anything else wakes the model as before: Jev off, unreachable, erroring or unsure.
+4. Anything else wakes the model as before: Jev off or unsure. A watcher or Jev that errors, times
+   out or gives no answer while the probe still says "not yet" keeps the wait (a skip, so the cap
+   still wakes it in the end): a timeout is no news.
 
 Each skip puts the task back to sleep with a bounded backoff and keeps the evidence it saw; the
 probe loop wakes it at once when that evidence changes. Every decision is logged in `wake_gate` and
@@ -153,6 +157,40 @@ def checks_hold(cfg: dict, probe: Any, now: float, answer: tuple | None = None) 
     return "running", "its checks still run and their log advances"
 
 
+_CPU: dict[str, int] = {}   # a detached job's CPU ticks at the last look (this process only)
+
+
+def cpu_ticks(rc: Path) -> int | None:
+    """The CPU ticks (user + system, each member's own) of the live processes of the job at this .rc, read
+    from /proc/<pid>/stat alone, never a command line or environment; None when no process of it lives."""
+    from . import jobstop
+    pid = jobstop._wrapper_pid(rc)
+    if not pid:
+        return None
+    total, alive = 0, False
+    for m in jobstop.members(pid):
+        try:
+            f = Path(f"/proc/{m}/stat").read_text().rsplit(")", 1)[1].split()
+            total += int(f[11]) + int(f[12])   # utime, stime
+            alive = True
+        except (OSError, IndexError, ValueError):
+            continue
+    return total if alive else None
+
+
+def _cpu_grew(rcs: list) -> bool:
+    """Whether any of these jobs used CPU since the last look; a first look only records the count."""
+    grew = False
+    for rc in rcs:
+        now_t, before = cpu_ticks(rc), _CPU.get(str(rc))
+        if now_t is None:
+            _CPU.pop(str(rc), None)
+            continue
+        _CPU[str(rc)] = now_t
+        grew = grew or before is not None and now_t > before
+    return grew
+
+
 def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
     """Why what a wait probe waits on is mechanically still pending, or None when no rule can tell. `since`
     is when a turn last looked at the wait: a detached job counts as stalled only `checks_stall_s` after it."""
@@ -185,11 +223,15 @@ def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
             # A job whose process lives but whose log has not advanced for `checks_stall_s` (since a turn
             # last looked) has stopped producing: its cells may have ended underneath it, so the missing
             # exit code is no evidence.
+            # A job whose processes still use CPU is working, whatever its log shows.
+            busy = _cpu_grew(rcs)
             last = detach.last_progress(probe)
             stall = float(settings(cfg)["checks_stall_s"])
-            if last is not None and stall and now - max(last, since) >= stall:
+            if not busy and last is not None and stall and now - max(last, since) >= stall:
                 return None
             return f"its detached job{'s' if len(rcs) > 1 else ''} still run{'' if len(rcs) > 1 else 's'} with no exit code"
+        for rc in rcs:   # a job that is over keeps no CPU sample
+            _CPU.pop(str(rc), None)
         return None
     found, rest = locks.lock_probe_parts(probe)
     if len(found) == 1 and not rest:
@@ -292,7 +334,7 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
         if got := _ask_watcher(db, cfg, jev, task, state, now):
             return got
     except Exception as e:   # the gate never loses a wake: an error wakes the model
-        return Decision(True, "fallback", f"watcher unavailable: {type(e).__name__}")
+        return Decision(True, "fallback", f"watcher unavailable: {type(e).__name__}", extra={"unanswered": True})
     if hasattr(jev, "decision"):   # the watcher logged why it did not answer: Jev itself decides, never a re-ask
         jev = jev.jev
         if jev is None or not jev.enabled():
@@ -309,11 +351,11 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
                          "false": "Nothing new: the thing waited on is plainly still in progress or pending."}},
         }, purpose=USE, timeout=JEV_TIMEOUT_S)
     except Exception as e:   # the gate never loses a wake: an error wakes the model
-        return Decision(True, "fallback", f"jev unavailable: {type(e).__name__}")
+        return Decision(True, "fallback", f"jev unavailable: {type(e).__name__}", extra={"unanswered": True})
     if not ans and getattr(jev, "pending", False):   # Haiku answers in the background: look again in a minute
         return Decision(False, "haiku", "Haiku's answer is on its way", extra={"delay_s": 60.0, "pending": True})
     if not ans:
-        return Decision(True, "fallback", "jev gave no answer")
+        return Decision(True, "fallback", "jev gave no answer", extra={"unanswered": True})
     try:
         score = float(ans.get("needed", {}).get("noul", 0.5))
     except (TypeError, ValueError, AttributeError):
@@ -406,7 +448,10 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         d = Decision(True, "cap", capped)   # its probe answered: its model-free path, never a watcher skip
     elif cap:   # the cap re-asks the watcher, which may skip with a next look; no answer wakes as before
         got = _ask_jev(db, cfg, s, jev, task, prev, probe, last_run, now)
-        if got is None or got.by == "fallback" or got.extra.get("pending") and gate.get("pending"):
+        if got and got.by == "fallback" and got.extra.get("unanswered") and probe and probe[0] in _not_yet():
+            d = Decision(False, "rule", f"{capped}; {got.reason}, and its probe still says not yet "
+                                        f"(exit {probe[0]})")
+        elif got is None or got.by == "fallback" or got.extra.get("pending") and gate.get("pending"):
             d = Decision(True, "cap", capped + (f"; {got.reason}" if got and got.by == "fallback" else ""))
         else:
             d = got
@@ -458,6 +503,10 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                 else:
                     d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
                                  extra={"blind_plan": not why})
+            if d and d.by == "fallback" and d.extra.get("unanswered") and probe and probe[0] in _not_yet():
+                # The model timing out is no news: the probe still says not yet, so the wait stays and
+                # is looked at again later; the skip cap still wakes it in the end.
+                d = Decision(False, "rule", f"{d.reason}, and its probe still says not yet (exit {probe[0]})")
             d = d or Decision(True, "fallback", "no rule or Jev decided")
     d.seen = seen
     if not d.wake:

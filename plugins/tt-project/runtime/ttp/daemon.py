@@ -24820,20 +24820,43 @@ def _end_group(pgid: int, grace_s: float) -> None:
         pass
 
 
+# What a composed `ttp detach --check` probe may also run: shell tests and the daemon's own rewrite of its fallback.
+_PROBE_TESTS = {"test", "[", "true", "false", ":", "exit", "date", "echo", "{", "}", "!"}
+
+
 def _waited_jobs(retry_when: str) -> list[Path]:
-    """The .rc paths of a `ttp detach --check <rc...>` retry_when; [] for anything else (a remote
-    check, more than that one command)."""
+    """The .rc paths of the `ttp detach --check <rc...>` a retry_when waits on, alone or among model-free
+    tests (`test -e f || ttp detach --check x.rc`, and the fallback guard_or rewrites); [] for anything else
+    (a remote check, a flag, another command, no or two such checks)."""
     try:
-        words = shlex.split(retry_when)
+        lex = shlex.shlex(retry_when, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words = list(lex)
     except ValueError:
         return []
-    i = next((k for k in range(len(words) - 1) if words[k] == "detach" and words[k + 1] == "--check"), None)
-    if i is None or i > 1 or i == 1 and Path(words[0]).name != "ttp":
-        return []
-    rcs = words[i + 2:]
-    if not rcs or any(w.startswith("-") or not w.endswith(".rc") or not Path(w).is_absolute() for w in rcs):
-        return []
-    return [Path(w) for w in rcs]
+    ops, rcs, i, first = {"||", "&&", ";", "(", ")", "|"}, [], 0, True
+    while i < len(words):
+        w = words[i]
+        if w in ops:
+            first = True
+        elif first:
+            first = False
+            ttp = Path(w).name == "ttp"
+            if ttp and words[i + 1:i + 3] == ["detach", "--check"]:
+                args = []
+                i += 3
+                while i < len(words) and words[i] not in ops:
+                    args.append(words[i])
+                    i += 1
+                if rcs or not args or any(a.startswith("-") or not a.endswith(".rc") or not Path(a).is_absolute()
+                                          for a in args):
+                    return []
+                rcs = [Path(a) for a in args]
+                continue
+            if ttp or w not in _PROBE_TESTS:
+                return []
+        i += 1
+    return rcs
 
 
 def _task_note(run_dir: Path, text: str) -> None:

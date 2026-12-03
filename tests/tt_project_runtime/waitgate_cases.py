@@ -477,10 +477,10 @@ def test_the_wake_gates_jev_decision_names_the_model_that_answered(env, tmp_path
 @pytest.mark.parametrize("jev, wake, by", [
     (_GateJev(0.1), False, "jev"),
     (_GateJev(0.9), True, "jev"),
-    (_GateJev(error=TimeoutError("slow")), True, "fallback"),
-    (_GateJev(None), True, "fallback"),
+    (_GateJev(error=TimeoutError("slow")), False, "rule"),
+    (_GateJev(None), False, "rule"),
 ])
-def test_the_wake_gate_asks_jev_when_no_rule_decides_and_wakes_when_it_cannot(env, tmp_path, jev, wake, by):
+def test_the_wake_gate_asks_jev_when_no_rule_decides_and_keeps_the_wait_when_it_cannot_answer(env, tmp_path, jev, wake, by):
     p = make(env)
     tid = _gate_task(p, tmp_path)
     d = _gate_decide(p, tid, jev=jev, probe=(1, "not yet"))
@@ -490,7 +490,10 @@ def test_the_wake_gate_asks_jev_when_no_rule_decides_and_wakes_when_it_cannot(en
     if calls:
         assert d.jev_call == calls[0]["id"] and calls[0]["ref"] == f"task:{tid}"
         assert p.db.one("SELECT jev_call FROM wake_gate WHERE id=?", (d.log_id,))["jev_call"] == calls[0]["id"]
-    # Its Jev use switched off: no call, the model wakes.
+    # An answered probe is no skip, and its Jev use switched off: no call, the model wakes.
+    if not wake and by == "rule":
+        d = _gate_decide(p, tid, jev=jev, probe=(2, "broken"))
+        assert d.wake and d.by == "event", d
     p.set_config("jev.uses.wake_gate", "off")
     d = _gate_decide(p, tid, jev=_GateJev(0.1))
     assert d.wake and d.by == "fallback"
@@ -1351,3 +1354,114 @@ def test_a_dormant_spec_edit_still_wakes_with_wake_now_an_urgent_line_or_a_chang
         kw["probe"] = (4, "job finished rc=3")
     d = _gate_decide(p, tid, **kw)
     assert d.wake and d.by == "event", (case, d)
+
+
+@pytest.mark.parametrize("rc", [1, 75, 255])
+def test_a_model_timeout_with_the_probe_still_not_yet_keeps_the_wait_and_never_counts_as_a_wake(env, tmp_path, rc):
+    p = make(env)
+    tid = _gate_task(p, tmp_path)
+    for jev in (_GateJev(error=TimeoutError("slow")), _GateJev(None)):
+        d = _gate_decide(p, tid, jev=jev, probe=(rc, "not yet"))
+        assert not d.wake and d.by == "rule" and f"exit {rc}" in d.reason, d
+    # Each look is a skip, so the cap still ends the wait: it wakes after max_skips.
+    skips = [{"at": time.time() - 60 * i, "reason": "x"} for i in range(5)]
+    _gate_set(p, tid, wake_gate={"skips": skips})
+    d = _gate_decide(p, tid, jev=_GateJev(error=TimeoutError("slow")), probe=(rc, "not yet"))
+    assert d.by in ("rule", "cap"), d
+
+
+def test_a_probe_that_composes_a_detached_check_with_tests_or_its_rewritten_form_holds_while_the_log_advances(
+        env, tmp_path):
+    from ttp import daemon as dmod, detach
+    rc, lk = _running_job(tmp_path)
+    rc.with_suffix(".log").write_text("cell 1 done\n")
+    p = make(env)
+    plain = f"ttp detach --check {rc}"
+    probes = [f"test -e /nonexistent || {plain}", f"[ -e /nonexistent ] && true; {plain}",
+              detach.guard_or(f'{plain} || test "$(date +%s)" -ge 99999999999')]
+    assert "exit 4" in probes[2]
+    for probe in probes:
+        assert dmod._waited_jobs(probe) == [rc], probe
+        d = _gate_decide(p, _gate_task(p, tmp_path, probe))
+        assert not d.wake and d.by == "rule" and "still runs with no exit code" in d.reason, (probe, d)
+    # Another command, a remote check, a second check or a relative path is no model-free wait.
+    for probe in (f"{plain} || curl http://x", f"{plain} && {plain}", f"ttp detach --check --host h {rc}",
+                  "ttp detach --check job.rc", "python3 -c 1"):
+        assert dmod._waited_jobs(probe) == [], probe
+    lk.close()
+
+
+def _busy_job(tmp_path, spin=True):
+    """A detached job whose wrapper (a session leader carrying its .rc) spins or sleeps, whose lock is held and
+    whose log is an hour old; (rc, lock file, process)."""
+    import os
+    import subprocess
+    from ttp import detach
+    rc, lk = _running_job(tmp_path)
+    code = "while True: pass" if spin else "import time; time.sleep(600)"
+    proc = subprocess.Popen(["python3", "-c", code, str(rc)], start_new_session=True)
+    detach.started(rc).write_text(f"{proc.pid}\n")
+    log = rc.with_suffix(".log")
+    log.write_text("cell 1 done\n")
+    old = time.time() - 3600
+    os.utime(log, (old, old))
+    return rc, lk, proc
+
+
+def test_a_detached_job_with_a_quiet_log_holds_while_its_cpu_grows_and_wakes_when_it_does_not(env, tmp_path):
+    from ttp import waitgate
+    p = make(env)
+    waitgate._CPU.clear()
+    rc, lk, proc = _busy_job(tmp_path)
+    try:
+        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
+        _gate_decide(p, tid)   # a look records the job's CPU time
+        time.sleep(0.5)
+        d = _gate_decide(p, tid)
+        assert not d.wake and d.by == "rule" and "still runs" in d.reason, d
+        proc.kill()
+        proc.wait()
+        d = _gate_decide(p, tid)   # its process is gone: no exit code will come
+        assert d.wake, d
+    finally:
+        proc.kill()
+        lk.close()
+    # A sleeping job uses no CPU: a quiet log stalls it as before.
+    waitgate._CPU.clear()
+    rc, lk, proc = _busy_job(tmp_path, spin=False)
+    try:
+        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
+        _gate_decide(p, tid)
+        time.sleep(0.3)
+        assert _gate_decide(p, tid).wake
+    finally:
+        proc.kill()
+        lk.close()
+
+
+def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
+    from ttp import waitgate
+    p = make(env)
+    rc, lk, proc = _busy_job(tmp_path)
+    try:
+        rc.write_text("0")
+        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
+        assert waitgate.pending(p, p.config(), f"ttp detach --check {rc}", 0.0, time.time()) is None
+        assert _gate_decide(p, tid, probe=(0, "")).wake
+    finally:
+        proc.kill()
+        lk.close()
+
+
+def test_the_cpu_reader_reads_only_proc_stat(env, tmp_path, monkeypatch):
+    from ttp import waitgate
+    rc, lk, proc = _busy_job(tmp_path)
+    opened = []
+    real = pathlib.Path.read_text
+    monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: opened.append(str(self)) or real(self, *a, **k))
+    try:
+        assert waitgate.cpu_ticks(rc) is not None
+    finally:
+        proc.kill()
+        lk.close()
+    assert not [f for f in opened if f.startswith("/proc/") and not f.endswith("/stat")], opened
