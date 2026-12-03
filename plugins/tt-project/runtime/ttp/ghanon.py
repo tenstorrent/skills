@@ -211,22 +211,33 @@ def _decision(reviews: list[dict]) -> str:
     return "CHANGES_REQUESTED" if "CHANGES_REQUESTED" in states else "APPROVED" if "APPROVED" in states else ""
 
 
+def _whole(body, field: str) -> bool:
+    """A list body holds every row once its rows reach its own `total_count`; a body without the
+    count is read as its first page, and a body that is not a dict is never whole."""
+    return isinstance(body, dict) and len(body.get(field) or []) >= int(body.get("total_count") or 0)
+
+
+def _pin(home: Path | None, key: str, field: str) -> dict | None:
+    """A finished head's pinned rows, unless the pin holds fewer rows than its `total_count`."""
+    done = _cached(_dir(home), key + " done", TTL_PINNED)
+    return done["body"] if done and _whole(done["body"], field) else None
+
+
 def get_rows(read: Callable[[int], dict | None], field: str) -> tuple[dict, bool]:
     """A paged list endpoint's every page: `read(page)` is that page's body, or None once the page
-    cannot be read. (page 1's body with every page's rows merged into `field`, the read is whole):
-    whole is False once a page cannot be read, or answers fewer rows than the endpoint's
-    `total_count`; a body without one is read as its first page."""
+    cannot be read. (page 1's body with every page's rows merged into `field`, whole): whole is what
+    `_whole` says of the merged body, so a read that stops before `total_count` rows is never whole."""
     body = read(1)
     if not isinstance(body, dict):
         return {}, False
-    rows, page, whole = list(body.get(field) or []), 1, True
-    while whole and len(rows) < int(body.get("total_count") or 0):
+    rows, page = list(body.get(field) or []), 1
+    while len(rows) < int(body.get("total_count") or 0):
         page += 1
         more = read(page)
-        whole = isinstance(more, dict) and bool(more.get(field))
-        if whole:
-            rows += more[field]
-    return {**body, field: rows}, whole
+        if not isinstance(more, dict) or not more.get(field):
+            break   # a page that cannot be read, or one that holds no rows
+        rows += more[field]
+    return {**body, field: rows}, _whole({**body, field: rows}, field)
 
 
 def _pager(path: str, ttl: float, home: Path | None, cap: int, key: str) -> Callable[[int], dict | None]:
@@ -237,10 +248,10 @@ def _pager(path: str, ttl: float, home: Path | None, cap: int, key: str) -> Call
         suffix, k = ("", key) if page == 1 else (f"&page={page}", f"{key} p{page}")
         try:
             return get(f"{path}?per_page=100{suffix}", ttl, home, cap, key=k)
-        except Spent:
+        except (Spent, Unreadable, OSError):
             if page == 1:
                 raise
-            return None
+            return None   # a page that cannot be read leaves the read partial
     return read
 
 
@@ -259,18 +270,18 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
     checks = []
     if sha:
         k = f"k {repo}@{sha}"
-        done = _cached(_dir(home), k + " done", TTL_PINNED)
-        runs, whole = (done["body"], True) if done else get_rows(_pager(f"repos/{repo}/commits/{sha}/check-runs",
-                                                                         TTL_OPEN, home, cap, k), "check_runs")
+        runs = _pin(home, k, "check_runs")
+        runs, whole = (runs, True) if runs else \
+            get_rows(_pager(f"repos/{repo}/commits/{sha}/check-runs", TTL_OPEN, home, cap, k), "check_runs")
         checks = [{"__typename": "CheckRun", "name": c.get("name") or "?", "status": str(c.get("status") or "").upper(),
                    "conclusion": str(c.get("conclusion") or "").upper()} for c in (runs or {}).get("check_runs") or []]
         if whole and checks and all(c["status"] == "COMPLETED" for c in checks):
             _put(_dir(home), k + " done", 200, runs)   # a finished head's runs no longer change
         # Legacy commit statuses (the combined status) count as gh's statusCheckRollup counts them.
         s = f"s {repo}@{sha}"
-        done = _cached(_dir(home), s + " done", TTL_PINNED)
-        combined, whole_s = (done["body"], True) if done else get_rows(_pager(f"repos/{repo}/commits/{sha}/status",
-                                                                          TTL_OPEN, home, cap, s), "statuses")
+        combined = _pin(home, s, "statuses")
+        combined, whole_s = (combined, True) if combined else \
+            get_rows(_pager(f"repos/{repo}/commits/{sha}/status", TTL_OPEN, home, cap, s), "statuses")
         statuses = [{"__typename": "StatusContext", "context": c.get("context") or "?",
                      "state": str(c.get("state") or "").upper()} for c in (combined or {}).get("statuses") or []]
         if whole_s and statuses and all(c["state"] != "PENDING" for c in statuses):

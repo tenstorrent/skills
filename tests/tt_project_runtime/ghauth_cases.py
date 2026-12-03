@@ -2158,6 +2158,20 @@ def test_an_anonymous_read_pages_a_head_with_over_100_statuses(env, monkeypatch)
     assert len([a for a, _ in env["asked"] if "/status" in a]) == 2, env["asked"]
 
 
+def test_an_anonymous_read_does_not_trust_a_pin_from_a_partial_read(env, monkeypatch):
+    """A pin written by a first-page-only read (rows short of its total_count) is re-read, not
+    trusted: the failing check past row 100 still shows."""
+    from ttp import ghanon, watchers
+    _, sha = _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _check_rows(100)}, [],
+                       more={"check-runs?per_page=100&page=2": (200, {"total_count": 180,
+                                                                     "check_runs": _check_rows(80, 100, bad=(150,))}, {})})
+    ghanon._put(ghanon._dir(None), f"k acme/widgets@{sha} done", 200,
+                {"total_count": 180, "check_runs": _check_rows(100)})
+    sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))
+    assert sig["checks"] == "failing" and sig["failing"] == ["c150"], sig
+    assert len(_check_requests(env)) == 2, env["asked"]
+
+
 def test_an_anonymous_read_stopped_by_the_call_budget_is_partial_never_passing(env, monkeypatch):
     """The cap (pull, comments, reviews, page 1 of the runs) is spent before page 2: the rows read all pass,
     yet the rollup is pending and the partial read is not pinned as a finished head."""
