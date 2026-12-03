@@ -154,7 +154,7 @@ class Codex(Provider):
         for i, a in enumerate(argv):
             if skip:
                 skip -= 1
-            elif a == "resume" or (a == "-c" and argv[i + 1:i + 2] and argv[i + 1].startswith("model_auto_compact_token_limit=")):
+            elif a == "resume" or (a == "-c" and any(x.startswith("model_auto_compact_token_limit=") for x in argv[i + 1:][:1])):
                 skip = 1
             else:
                 body.append(a)
