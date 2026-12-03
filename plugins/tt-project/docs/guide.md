@@ -2189,6 +2189,11 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    review count both by day: `outward_drafts`, `gate_stops`, and `guard_bounces` (the code arm's
    other refusals).
 
+A quota 429 names what ran out (requests or tokens) and its window (minute, hourly or daily). The model's
+empty-bucket record keeps that with each empty window, so `ttp stats --glm-share` and the daily review say which
+limit emptied the bucket, since when, and its own reset. A model-free check raises one normal event per model per
+day when a bucket was empty more than `coordinator.quota_empty_alert_h` hours (default 4) of the last 24.
+
 The key stays in the per-user secrets store and the bridge's upstream requests: the agent gets
 only the bridge's address and a per-run token. Reasoning text from the endpoint is dropped
 unless preserved thinking is on (item 6), tool calls are matched by id, and upstream errors come back as the errors Claude Code already

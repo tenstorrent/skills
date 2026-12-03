@@ -109,10 +109,12 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
         if cut and reset > now:
             end = max(end, now + min(BACKOFF_S << streak, BACKOFF_MAX_S))
         empty = [w for w in m.get("empty") or [] if w[1] > now - EMPTY_S]
+        # what ran out (the 429's resource and window): kept with the window, so status can name the limit
+        tag = [str(got["resource"]), int(got["window_s"])] if got.get("resource") and got.get("window_s") else []
         if empty and empty[-1][1] >= now:
-            empty[-1][1] = end   # still empty: the window grows
+            empty[-1][1:] = [end, *(tag or empty[-1][2:])]   # still empty: the window grows
         else:
-            empty.append([now, end])
+            empty.append([now, end, *tag])
         st[model] = {**m, "until": end, "at": now, "empty": empty,
                      # a start the cut hold let through, cut again (the bridge's own mark may already stand ahead of it)
                      **({"streak": streak + (now >= float(m.get("cut_end") or 0)), "cut_end": end} if cut else {}),
@@ -124,13 +126,30 @@ def empty_minutes(since: float, now: float, st: dict | None = None) -> dict[str,
     """{model: {UTC hour start: minutes its bucket was empty}} over [since, now), from the marked windows."""
     out: dict[str, dict[float, float]] = {}
     for model, m in (_state() if st is None else st).items():
-        for a, b in (m.get("empty") or []) if isinstance(m, dict) else []:
-            a, b = max(float(a), since), min(float(b), now)
+        for w in (m.get("empty") or []) if isinstance(m, dict) else []:
+            a, b = max(float(w[0]), since), min(float(w[1]), now)
             while a < b:
                 e, hs = _hour_end(a), out.setdefault(model, {})
                 hs[e - 3600] = round(hs.get(e - 3600, 0) + (min(b, e) - a) / 60, 1)
                 a = e
     return out
+
+
+def empty_why(since: float, now: float, st: dict | None = None) -> dict[str, tuple]:
+    """{model: (resource, window_s, start, end)} of its latest empty window in [since, now) whose limit the 429
+    named (start, end unclipped); a model whose windows carry no name is left out."""
+    out: dict[str, tuple] = {}
+    for model, m in (_state() if st is None else st).items():
+        for w in sorted((m.get("empty") or []) if isinstance(m, dict) else [], key=lambda w: w[0]):
+            if len(w) >= 4 and float(w[1]) > since and float(w[0]) < now:
+                out[model] = (str(w[2]), int(w[3]), float(w[0]), float(w[1]))
+    return out
+
+
+def limit_name(resource: str, window_s: int) -> str:
+    """'hourly request limit', 'daily token limit', ... for a 429's resource and window."""
+    win = {60: "per-minute", 3600: "hourly", 86400: "daily"}.get(window_s, f"{window_s} s")
+    return f"{win} {resource.removeprefix('llm_').rstrip('s')} limit"
 
 
 def note(model: str, headers, now: float | None = None) -> None:

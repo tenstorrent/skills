@@ -591,7 +591,7 @@ def report(p, since: float, now: float) -> dict:
             "arms": arms, "probes": probe_arms(by_arm["glm"], tasks, ctx[0], probes_on_since(p)) if costlevers.lever_on(p, "glm_probes") else {}, "held": held(p, since, now), "claude_usd_per_day": round(float(usd or 0) / days, 2) if days > 0 else None,
             "corrections": {"n": len(corr), "per_arm": None,
                             "note": "a correction names no task, so it is counted per project; kept 7 days"},
-            "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now),
+            "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now), "bucket_why": modelquota.empty_why(since, now),
             "reviews_on_glm": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
                                for r in rows if (tasks.get(r["task"]) or {}).get("kind") == "review"
                                and row_on_glm(r)]}
@@ -686,13 +686,18 @@ def daily_lines(p, now: float) -> list[str]:
     since = now - BAD_DAYS * 86400
     rows = p.db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? "
                   "AND started<?", (since, now))
-    return bad_lines(bad_output(p, rows)) + empty_lines(modelquota.empty_minutes(now - 86400, now))
+    return bad_lines(bad_output(p, rows)) + empty_lines(modelquota.empty_minutes(now - 86400, now),
+                                                         modelquota.empty_why(now - 86400, now))
 
 
-def empty_lines(got: dict) -> list[str]:
-    """One line per model of modelquota.empty_minutes: the UTC hours its quota bucket was empty, in minutes."""
+def empty_lines(got: dict, why: dict | None = None) -> list[str]:
+    """One line per model of modelquota.empty_minutes: the UTC hours its quota bucket was empty, in minutes, then
+    (empty_why) the limit that emptied it, since when, and its reset."""
     hour = lambda h: f"{datetime.datetime.fromtimestamp(h, datetime.timezone.utc):%m-%d %H}h"   # noqa: E731
+    clock = lambda t: f"{datetime.datetime.fromtimestamp(t, datetime.timezone.utc):%m-%d %H:%M}"   # noqa: E731
     return [f"quota bucket of {m} empty (min per UTC hour): " + ", ".join(f"{hour(h)} {v:g}" for h, v in sorted(hs.items()))
+            + (f"; {modelquota.limit_name(*why[m][:2])} reached {clock(why[m][2])} UTC, resets {clock(why[m][3])} UTC"
+               if m in (why or {}) else "")
             for m, hs in sorted(got.items()) if hs]
 
 
@@ -726,7 +731,7 @@ def text(s: dict) -> str:
     if s.get("bad_output"):
         lines.append("  GLM bad output by day (rate per answer):")
         lines += [f"    {x}" for x in bad_lines(s["bad_output"])]
-    lines += [f"  {x}" for x in empty_lines(s.get("bucket_empty") or {})]
+    lines += [f"  {x}" for x in empty_lines(s.get("bucket_empty") or {}, s.get("bucket_why") or {})]
     return "\n".join(lines)
 
 

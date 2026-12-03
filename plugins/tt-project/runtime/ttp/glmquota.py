@@ -77,6 +77,7 @@ LIMIT_RE = re.compile(r'"limit"\s*:\s*(\d+)')
 USED_RE = re.compile(r'"used"\s*:\s*(\d+)')
 RESETS_RE = re.compile(r'"resets_at"\s*:\s*"([^"\s]+)"')
 WINDOW_RE = re.compile(r"(?i)\b(minute|hourly|daily)\s+limit\b|\bper\s+(minute|hour|day)\b")
+RESOURCE_RE = re.compile(r"(?i)\bquota exceeded for (\w+)")   # llm_tokens, llm_requests
 WINDOWS = {"minute": 60, "hourly": 3600, "hour": 3600, "daily": 86400, "day": 86400}
 OBSERVED_KEEP_S = 86400             # 429s without a limit: the tokens we had counted, kept this long
 HEADER = "x-quota-remaining-llm_tokens"   # on a successful answer: the org's tokens left this UTC hour
@@ -369,8 +370,11 @@ def rearm_notice(key: str, now: float | None = None) -> str:
 
 
 def parse(detail: str, headers=None) -> dict:
-    """The numbers a quota 429 gives: {limit, used, reset (epoch), window_s}, each only when present."""
+    """What a quota 429 gives: {limit, used, reset (epoch), window_s, resource (what ran out, e.g. llm_requests)},
+    each only when present."""
     out: dict = {}
+    if m := RESOURCE_RE.search(detail or ""):
+        out["resource"] = m.group(1).lower()
     for k, rx in (("limit", LIMIT_RE), ("used", USED_RE)):
         if m := rx.search(detail or ""):
             out[k] = int(m.group(1))
