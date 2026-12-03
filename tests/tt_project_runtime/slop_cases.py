@@ -667,6 +667,30 @@ def test_a_warm_scan_cut_short_by_its_budget_is_retried_on_a_later_tick(env, mon
     assert d._slop_warm is first and not first.is_alive()
 
 
+def test_a_second_warm_does_not_start_while_one_is_running(env, monkeypatch):
+    """One warm thread per project: a tick that finds the previous warm still scanning starts none."""
+    import threading
+    from ttp import slop
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-single")
+    commit("src/single.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-single", fork)
+    p.db.x("UPDATE runs SET status='running' WHERE task=?", (task["id"],))
+    release, calls = threading.Event(), []
+    monkeypatch.setattr(slop, "delta", lambda *a, **k: (calls.append(1), release.wait(10), {})[2])
+    d = Daemon(p.base)
+    d.warm_slop_cache(every_s=0)
+    first = d._slop_warm
+    d.warm_slop_cache(every_s=0)
+    assert d._slop_warm is first and first.is_alive()
+    release.set()
+    first.join()
+    assert len(calls) == 1, calls
+
+
 def test_the_warm_step_is_skipped_when_the_de_slop_gate_is_off(env):
     """A project that switched the hand-off's de-slop gate off gets no warm thread either: a finish
     that scans nothing warm needs no warming."""
