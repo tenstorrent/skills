@@ -310,7 +310,7 @@ _loaded: set[str] = set()
 _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
 # "dirty": _CACHE gained or lost an entry since the last _save (else the cache file is not rewritten);
 # "delta": (key, result) of the last delta, which one finish's gate and block share;
-# "cap": the scanned-file count of the largest tree read times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX
+# "cap": the scanned-file count of the largest tree a scan plans to read, times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX
 _STATE: dict = {"dirty": False, "delta": None, "cap": 0}
 
 
@@ -450,7 +450,8 @@ def _read_blobs(root, entries: list[tuple[str, str]], max_lines: int, deadline: 
     Each entry's hit or miss is decided once, up front: re-deciding it per entry would let a cache
     clear part-way through the read take the next miss's text for an entry that was a hit."""
     entries = [e for e in entries if PurePosixPath(e[0]).suffix in PY | set(LINE_LANGS)]
-    _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(entries))   # a tree over the cap would re-read its overflow on every scan
+    with _LOCK:   # a warming scan and a finish's scan share _STATE
+        _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(entries))   # a tree over the cap would re-read its overflow on every scan
     planned = [(e, _CACHE.get((e[1], e[0], max_lines))) for e in entries]
     texts = _batch_texts(root, [e[1] for e, hit in planned if hit is None])
     infos: list[_Info] = []

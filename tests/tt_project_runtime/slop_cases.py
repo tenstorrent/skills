@@ -507,7 +507,7 @@ def test_a_saved_cache_larger_than_the_cap_stays_whole_in_a_fresh_process(tmp_pa
     slop.scan(root, "HEAD", {"subsystems": []}, None, cache)
     slop._CACHE.clear()                                       # a new process: nothing in memory
     slop._loaded.clear()
-    slop._STATE["cap"] = 0
+    monkeypatch.setitem(slop._STATE, "cap", 0)
     reads = []
     real = slop._batch_texts
     monkeypatch.setattr(slop, "_batch_texts", lambda r, b: (reads.append(len(b)), real(r, b))[1])
