@@ -231,6 +231,38 @@ def test_inline_code_writing_only_its_own_files_leaves_other_paths_in_its_text_m
         assert "write" in found(f'python3 -c "{code}"').values(), code
 
 
+def test_inline_python_that_writes_marks_only_its_write_call_paths_written():
+    """Inline Python that writes classes as written only the paths its write calls use (their arguments and
+    the values bound to the names they use); a path in prose, a suffix test or any other literal is only
+    named, without the punctuation after it. A write target it cannot place keeps every path a write."""
+    from ttp import sidefx
+    code = ("import json, os\n"
+            "runs = ['/srv/data/runs/1234', 'runs/77,']\n"
+            "res = {'summary': 'Read /srv/data/notes, then /srv/other/x.', 'note': 'see /srv/third/y; done'}\n"
+            "for run in runs:\n"
+            "    if run.endswith('/1234'):\n"
+            "        res['hit'] = run\n"
+            "with open('$TTP_RUN_DIR/result.json.tmp', 'w') as f:\n"
+            "    json.dump(res, f)\n"
+            "os.replace('$TTP_RUN_DIR/result.json.tmp', '$TTP_RUN_DIR/result.json')\n")
+    want = {"/rd/result.json.tmp", "/rd/result.json"}
+    for cmd in ("python3 - <<'E'\n" + code + "E\n", 'python3 -c "' + code + '"'):
+        got = sidefx.classify_paths(cmd, "/srv/u", "/wt", "/rd")
+        assert {p for p, (c, _) in got.items() if c == "write"} == want, (cmd, got)
+        assert got["/srv/data/notes"] == got["/srv/other/x"] == ("mentioned", "in python3 -c inline code"), got
+        assert got["/1234"][0] == "mentioned" and not any(p.endswith((",", ".")) for p in got), got
+    for code in ("open('/srv/out/a', 'w').write('see /srv/note, here')", "p = '/srv/out/a'\nopen(p, 'a')",
+                 "import shutil\nshutil.copy('/srv/in', '/srv/out/a')", "from pathlib import Path\n"
+                 "d = Path('/srv/out')\n(d / 'a').write_text('/srv/in')"):
+        for cmd in ("python3 - <<'E'\n" + code + "\nE\n", 'python3 -c "' + code + '"'):
+            got = sidefx.classify_paths(cmd, "/srv/u", "/wt", "/rd")
+            out = "/srv/out" if "Path" in code else "/srv/out/a"
+            assert got[out] == ("write", "python3 -c inline code that writes"), (cmd, got)
+            assert all(c != "write" for p, (c, _) in got.items() if not p.startswith("/srv/out")), (cmd, got)
+    unplaced = 'python3 -c "import sys; open(sys.argv[1], \'w\'); x = \'/srv/b\'"'
+    assert sidefx.classify_paths(unplaced, "/srv/u", "/wt", "/rd")["/srv/b"][0] == "write"
+
+
 def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_them(tmp_path):
     """A heredoc whose code the prover cannot parse (a syntax error) classifies every path its text
     names, including its records paths, by CODE_WRITE_RE alone: a bare `replace(` is a write, with no
