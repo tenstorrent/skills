@@ -61,7 +61,7 @@ import time
 from pathlib import Path
 
 from . import checkwait, sharedchecks
-from .util import flocked, read_dict
+from .util import flocked, num_in, read_dict
 
 QUARANTINE_FILE = "test_quarantine.json"   # in the project's state: {id: entry}
 BASE_FILE = "gate_base.json"               # in the project's state: {"host|base|id": {"failed", "ts"}}
@@ -101,7 +101,7 @@ def settings(cfg: dict) -> dict:
             "max_ids": int(num("judge_max_ids", MAX_IDS)), "rerun_s": num("judge_rerun_s", RERUN_S),
             "busy_tries": int(num("judge_busy_tries", BUSY_TRIES)),
             "busy_wait_s": num("judge_busy_wait_s", BUSY_WAIT_S),
-            "join_min": ((cfg or {}).get("gates") or {}).get("deflake_join_min")}
+            "join_min": num_in(((cfg or {}).get("gates") or {}).get("deflake_join_min"), 0, float("inf"), DEFLAKE_JOIN_MIN)}
 
 
 def host() -> str:
@@ -375,13 +375,6 @@ def fix_tasks(db, test_id: str, entry: dict) -> list[int]:
     return sorted(got, reverse=True)[:FIX_TRIES]
 
 
-def _join_s(join_min) -> float:
-    try:
-        return max(float(DEFLAKE_JOIN_MIN if join_min is None else join_min), 0.0) * 60
-    except (TypeError, ValueError):
-        return DEFLAKE_JOIN_MIN * 60.0
-
-
 def deflake_spec(module: str, ids: list[str], evidence: dict, tid=None) -> str:
     return "\n".join([
         f"Make these tests of {module} deterministic. Each failed, then passed on a rerun at the same head at "
@@ -400,7 +393,7 @@ def deflake_spec(module: str, ids: list[str], evidence: dict, tid=None) -> str:
 
 
 def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: float | None = None,
-            join_min: float | None = None) -> list[int]:
+            join_min: float = DEFLAKE_JOIN_MIN) -> list[int]:
     """File newly quarantined `ids` into one deflake code task per test module: the module's task while it
     is queued and never started gets them (spec and title rewritten), else a new one, held `join_min`
     minutes (gates.deflake_join_min, default DEFLAKE_JOIN_MIN, 0 = start at once) so the flakes reported
@@ -429,7 +422,7 @@ def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: f
                 db.update_task(int(key), title=title, spec="\n".join([spec, *kept]))
             else:
                 key = str(db.add_task(title, spec, kind="code", tier="standard", priority=2, origin="daemon",
-                                      budget_usd=budget_usd, not_before=now + _join_s(join_min),
+                                      budget_usd=budget_usd, not_before=now + join_min * 60,
                                       labels=[f"start_why:{DEFLAKE_WHY}"]))
                 db.update_task(int(key), spec=f"{spec}\n{premise_line(key)}")   # its id is known only now
             recs[key] = {"module": module, "ids": all_ids, "ts": now}
@@ -512,7 +505,7 @@ def file_orphans(p, now: float | None = None, budget_usd: float | None = None) -
     q = active(p.state, now)
     out: set[int] = set()
     unf = unfiled(p.db, q) if q else []
-    join_min = settings(p.config())["join_min"] if unf else None
+    join_min = settings(p.config())["join_min"]
     for i in unf:
         ev = [x for x in q[i].get("evidence") or [] if isinstance(x, dict)]
         out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, p, budget_usd, join_min))

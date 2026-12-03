@@ -357,7 +357,7 @@ from .providers.base import (
 from .providers.claude import as_windows
 from .providers.jev import Jev, JevOutOfFunds, Pause as JevPause
 from .prompts import RUN_DIR_MARK
-from .util import read_dict, task_labels
+from .util import as_float, read_dict, task_labels
 from .liveness import pid_alive
 
 TICK_S = 3.0
@@ -5689,10 +5689,7 @@ class Daemon:
             self._drop_ok, self._drop_since = landkeep.load(self.p.db, self.cfg, time.time())
         self._drop_tip = tip
         try:
-            try:
-                slice_s = float((self.cfg.get("landed") or {}).get("drops_slice_s", DROPS_SLICE_S))
-            except (TypeError, ValueError):
-                slice_s = DROPS_SLICE_S
+            slice_s = as_float((self.cfg.get("landed") or {}).get("drops_slice_s", DROPS_SLICE_S), DROPS_SLICE_S)
             try:
                 found = landed.drops(self.p, skip=self._drop_ok, until=time.monotonic() + slice_s if slice_s > 0 else None)
             except landed.SweepCut as cut:   # one slice per tick: the next goes on with the tasks not judged yet

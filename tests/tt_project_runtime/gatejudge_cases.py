@@ -520,7 +520,7 @@ def test_the_deflake_join_window_follows_gates_deflake_join_min_and_zero_starts_
     p = make(env)
     ev = {"head": "f" * 40, "check": "pytest"}
     now = 1_800_000_000.0
-    assert gatejudge.settings({})["join_min"] is None
+    assert gatejudge.settings({})["join_min"] == gatejudge.DEFLAKE_JOIN_MIN
     assert gatejudge.settings({"gates": {"deflake_join_min": 5}})["join_min"] == 5
     (t1,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], ev, now, "UTC", None, 5)
     assert p.db.task(t1)["not_before"] == now + 300

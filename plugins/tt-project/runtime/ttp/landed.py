@@ -1325,7 +1325,7 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
                       for r in pushed if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
 
 
-def _taken_out(p, repo: Path, tid: int, tip: str, shas: list[str]) -> str:
+def _taken_out(repo: Path, tid: int, tip: str, shas: list[str]) -> str:
     """The revert on `tip` that took task `tid`'s own change out of its landing `shas`, else "". A review
     records one landed commit for every task it covered, so a revert of that commit is not the task's when
     the commit is another member's (none of the task's own commits has its patch-id, and the task's own
@@ -1354,7 +1354,7 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
     when the branch landed as rebased: the handed-off head the record does not hold is the review's
     rebase at work, not a dropped change."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
-    if tip and (r := _taken_out(p, repo, tid, tip, shas)):
+    if tip and (r := _taken_out(repo, tid, tip, shas)):
         return f"{src or 'its landing'} was reverted by {r[:10]}, which took its change off the push branch"
     from . import push   # late: push imports this module
     exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
@@ -1649,7 +1649,7 @@ def check(p, repo: Path, sha: str | None = None, tid: int | None = None, onto: s
         if fetching or not fetch:   # a local ref behind the remote may miss a re-landing: the fetched tip decides
             gone = [reverted_by(repo, s, tip) for s in shas if _commit(repo, s)]
             if r := next((g for g in gone if g), ""):
-                if tid is not None and p is not None and not _taken_out(p, repo, tid, tip, shas):
+                if tid is not None and p is not None and not _taken_out(repo, tid, tip, shas):
                     return 0, f"{what} is on {ref}: the revert {r[:10]} took out another task's change"
                 return NOT_YET, f"{what} reverted by {r[:10]} on {ref}"
             if None in gone:   # the revert test could not run: unverified, never "not landed"
