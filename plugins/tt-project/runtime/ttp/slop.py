@@ -665,8 +665,9 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
     block then scan once between them, whichever of the two runs first."""
     global _DELTA
     memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str))
-    if _DELTA and _DELTA[0] == memo:
-        return _DELTA[1]
+    kept = _DELTA   # one read: another thread may replace the global between a key check and its value
+    if kept and kept[0] == memo:
+        return kept[1]
     c = {**DEFAULTS, **(cfg or {})}
     maxl, ex = int(c["max_function_lines"]), list(c["exclude"] or [])
     budget = float(budget_s if budget_s is not None else c["budget_s"])
