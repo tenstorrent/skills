@@ -8641,9 +8641,7 @@ class Daemon:
             # reported about the `cells:` line stays on it: the cells it reported, and the mark it
             # earned (a receipt stays refused for cells no run ever reported).
             prev = load_result(task["result"])
-            result = {**{k: prev[k] for k in (cells.FIELD, cells.UNRUNNABLE)
-                         if _handoff_value(prev.get(k), k) and not _handoff_value(result.get(k), k)},
-                      **result}
+            result = carry_cells(result, prev)
             if prev.get("cells_checked") and (mark := cells.mark_of(str(prev.get("summary") or ""))) \
                     and not cells.marked(summary):
                 summary, result = mark + summary, {**result, "cells_checked": True}
@@ -8660,7 +8658,7 @@ class Daemon:
         # A review's verdict covers no cells, even when its spec quotes the reviewed task's line:
         # a review hand-off is never checked against the work task's `cells:` line.
         cell_chk = cells.check(task.get("spec"), result) \
-            if new == "done" and task["kind"] != "review" and r.get("role") != carry.ROLE \
+            if new == "done" and task["kind"] != "review" and not carry_run \
             and isinstance(result, dict) else None
         cell_mark = cells.prefix(cell_chk)
         if new == "done" and task["kind"] != "review" and (skip := cells.ignored(task.get("spec"))):
@@ -24679,6 +24677,13 @@ def push_on_pass(task: dict, full: dict) -> dict | None:
             **{k: full[k] for k in DEFAULT_ON_PASS_KEYS if k in full}}
 
 
+def carry_cells(final: dict, earlier: dict) -> dict:
+    """`final` with the cells and cells_unrunnable of the `earlier` hand-off it replaces, each when
+    `final` has none, so the cells completeness check still sees what the earlier run reported."""
+    return {**final, **{k: earlier[k] for k in (cells.FIELD, cells.UNRUNNABLE)
+               if _handoff_value(earlier.get(k), k) and not _handoff_value(final.get(k), k)}}
+
+
 def with_waiting_followups(final: dict, waited: dict) -> dict:
     """The final hand-off (a waiting hand-off's on_pass, or what its on_pass_cmd wrote) with the
     waiting hand-off's own top-level followups added, so they are filed as a normal hand-off's are.
@@ -24689,9 +24694,9 @@ def with_waiting_followups(final: dict, waited: dict) -> dict:
     lives and the push queue still records the notes it fixes."""
     if not isinstance(final, dict) or not isinstance(waited, dict):
         return final
-    for key in ("self_check", cells.FIELD, cells.UNRUNNABLE):
-        if _handoff_value(waited.get(key), key) and not _handoff_value(final.get(key), key):
-            final = {**final, key: waited[key]}
+    final = carry_cells(final, waited)
+    if _handoff_value(waited.get("self_check"), "self_check") and not _handoff_value(final.get("self_check"), "self_check"):
+        final = {**final, "self_check": waited["self_check"]}
     if extchange.parse(waited.get(extchange.FIELD))[0] and extchange.parse(final.get(extchange.FIELD)) == (None, ""):
         final = {**final, extchange.FIELD: waited[extchange.FIELD]}
     for key in ("pr", "no_push", "resolves"):

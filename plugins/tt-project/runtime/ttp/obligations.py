@@ -1423,9 +1423,7 @@ def detail(db, oid: str, where=None) -> list[str]:
     """One obligation's read-only detail (`ttp obligation show`): its list line, then every recorded
     progress line, oldest first, each with who recorded it."""
     from . import timefmt
-    o = get(db, oid)
-    if not o:
-        raise ValueError(f"no obligation {oid}; `ttp obligation list` shows them")
+    o = _need(_load(db), oid)
     out = [next(l for l in lines(db, where=where) if l.startswith(f"{oid}  "))]
     rows = [(e["at"], f"#{tid}", e["text"]) for tid, own in o["owners"].items()
             for e in (own.get("evidence") or [])]
