@@ -1392,7 +1392,7 @@ def test_a_probe_that_composes_a_detached_check_with_tests_or_its_rewritten_form
     lk.close()
 
 
-def _asleep(pid):
+def _sleeping_process(pid):
     try:
         return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "S"
     except OSError:
@@ -1409,7 +1409,7 @@ def _busy_job(tmp_path, spin=True):
     ready = rc.with_suffix(".ready")
     code = "while True: pass" if spin else "import pathlib, sys, time; pathlib.Path(sys.argv[2]).touch(); time.sleep(600)"
     proc = subprocess.Popen(["python3", "-c", code, str(rc), str(ready)], start_new_session=True)
-    while not spin and not (ready.exists() and _asleep(proc.pid)):   # its start-up CPU is spent before the first look
+    while not spin and not (ready.exists() and _sleeping_process(proc.pid)):   # its start-up CPU is spent before the first look
         time.sleep(0.02)
     detach.started(rc).write_text(f"{proc.pid}\n")
     log = rc.with_suffix(".log")
