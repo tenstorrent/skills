@@ -805,8 +805,9 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
 
 def _cs_compactions_asked(sessions, sid):
     """How many compaction prompts the session's transcript holds (the harness's turns between wakes)."""
+    from ttp.providers.fake import TURN_PROMPT
     rows = [json.loads(x) for x in (sessions / f"{sid}.jsonl").read_text().splitlines() if x.strip()]
-    return sum(1 for r in rows if str(r.get("prompt") or "").strip() == "/compact")
+    return sum(1 for r in rows if str(r.get("prompt") or "").strip() in ("/compact", TURN_PROMPT))
 
 
 def test_coordsession_a_wake_with_a_digest_over_the_limit_is_not_compacted_first(env, monkeypatch):
@@ -3673,3 +3674,85 @@ def test_coordsession_a_shrink_request_lasts_one_wake_even_when_the_session_is_t
                             session_id="s1", extra={})
     turn = {"mode": "resume", "why": "continued", "key": "k1", "model": "m", "effort": "high", "provider": "fake"}
     assert "shrink" not in cs.record(st, usage, "s1", turn, True, 1.0)
+
+
+def test_coordsession_a_provider_with_only_a_size_switch_compacts_after_its_answer_too(env, monkeypatch):
+    """Codex has no compaction prompt, only model_auto_compact_token_limit: the harness sends a short turn
+    on the resumed session with that limit at one token. As for Claude, the digest's wake is not compacted
+    first (the switch sits at the ceiling), the answer is followed by the turn, and the next wake restores."""
+    from ttp import coordsession, obligations
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "turn")
+    monkeypatch.setenv("TTP_FAKE_POST_TOKENS", "20000")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    oid = obligations.add(p, "Report the soak result by 17:00 PST")
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", "1000")
+    wake("second order")
+    assert _cs_compactions_asked(sessions, sid) == 0, "a session under the limit is not compacted"
+    over = int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(over))
+    monkeypatch.setenv("TTP_FAKE_CONTEXT", str(over))
+    third, _, prompt3 = wake("third order")
+    assert (third["mode"], third["why"]) == ("resume", "continued") and coordsession.COMPACT_HEAD not in prompt3
+    assert third["compact_at"] > over, "the wake over the limit was compacted before its answer"
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 1 and st["id"] == sid
+    assert [(c["after"], c["how"]) for c in st["compactions"]] == [(20000, "after-answer")] and st["restore"] is True
+    monkeypatch.delenv("TTP_FAKE_USAGE_CONTEXT")
+    monkeypatch.delenv("TTP_FAKE_CONTEXT")
+    fourth, _, prompt4 = wake("fourth order")
+    assert fourth["restore"] is True and coordsession.RESTORE_HEAD in prompt4
+    assert oid in prompt4.split(coordsession.RESTORE_HEAD, 1)[1] and p.db.kv(coordsession.KEY)["id"] == sid
+
+
+def test_coordsession_a_failed_size_switch_turn_is_retried_once_and_keeps_the_session(env, monkeypatch):
+    from ttp import coordsession
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "turn")
+    monkeypatch.setenv("TTP_FAKE_COMPACT_FAIL", "1")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000))
+    wake("second order")
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 2 and st["id"] == sid and not st.get("compactions")
+
+
+def test_codex_compact_turn_resumes_the_session_with_a_one_token_limit_and_reads_the_rollout(tmp_path, monkeypatch):
+    from ttp.providers import get_provider
+    codex = get_provider("codex")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(codex, "resume_args", lambda sid: ["resume", sid])
+    assert codex.after_answer and not codex.compact_prompt
+    recorded = ["codex", "exec", "--json", "-c", "model_auto_compact_token_limit=900000", "resume", "old", "-"]
+    argv, prompt = codex.compact_turn(recorded, "sid-1")
+    assert argv == ["codex", "exec", "--json", "resume", "sid-1", "-c", "model_auto_compact_token_limit=1", "-"] and prompt
+    assert codex.compact_turn(["codex", "exec", "-"], "sid-2")[0][-5:] == [
+        "resume", "sid-2", "-c", "model_auto_compact_token_limit=1", "-"]
+    monkeypatch.setattr(codex, "resume_args", lambda sid: [])
+    assert codex.compact_turn(recorded, "sid-1") is None, "a CLI that cannot resume has no such turn"
+    rollout = tmp_path / "sessions" / "2026" / "12" / "03" / "rollout-2026-12-03T00-00-00-sid-1.jsonl"
+    rollout.parent.mkdir(parents=True)
+    call = {"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {
+        "input_tokens": 21000, "output_tokens": 50}}}}
+    rows = [{**call, "timestamp": "2026-12-03T00:00:01Z"},
+            {"type": "compacted", "timestamp": "2026-12-03T00:00:10Z", "payload": {}},
+            {**call, "timestamp": "2026-12-03T00:00:11Z"}]
+    rollout.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    since = datetime.datetime.fromisoformat("2026-12-03T00:00:05+00:00").timestamp()
+    assert codex.compact_result(b"", "sid-1", since) == 21050
+    assert codex.compact_result(b"", "sid-1", since + 100) is None, "a compaction before the turn is not this one's"
+
+
+def test_cursor_and_chat_keep_their_compaction_paths():
+    """Cursor has no switch, so it keeps the harness-supplied summary at the wake; the chat provider keeps
+    no coordinator session, so no wake of it is compacted, before or after an answer."""
+    from ttp import coordsession
+    from ttp.providers import get_provider
+    cursor, chat = get_provider("cursor"), get_provider("chat")
+    assert not cursor.after_answer and not coordsession.agent_compacts(cursor)
+    assert chat.coord_session == "" and coordsession.gap(chat)
+    st = _cs_state(context_tokens=10**6)
+    assert coordsession.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0,
+                               no_session=coordsession.gap(chat), after_answer=chat.after_answer)[0] == "stateless"

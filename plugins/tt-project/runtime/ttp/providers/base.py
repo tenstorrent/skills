@@ -281,6 +281,31 @@ class Provider:
     # run), sent by the harness after a wake's answer (compactturn.py). "": the CLI has none, so its
     # session compacts at the start of the wake that crosses coordsession.limit().
     compact_prompt = ""
+
+    @property
+    def after_answer(self) -> bool:
+        """Whether the harness compacts the coordinator session after a wake's answer (compactturn.py)
+        rather than at the start of the wake that crosses coordsession.limit()."""
+        return bool(self.compact_prompt)
+
+    def compact_turn(self, argv: list[str], session_id: str) -> tuple[list[str], str] | None:
+        """(argv, stdin text) of the harness's compaction request on the resumed session: the answer's
+        recorded request `argv` (already resuming it) with the compaction prompt. None: it cannot be built."""
+        return (argv, self.compact_prompt) if self.compact_prompt else None
+
+    def compact_result(self, out: bytes, session_id: str, since: float, env: dict | None = None) -> int | None:
+        """The history's size right after a compaction turn that began at `since` (`out`: its output;
+        0: the agent gave none), from Claude Code's compact_boundary event; None when nothing compacted."""
+        for line in out.splitlines():
+            if b'"compact_boundary"' not in line:
+                continue
+            try:
+                meta = json.loads(line).get("compact_metadata") or {}
+            except ValueError:
+                continue
+            return int(meta.get("post_tokens") or meta.get("postTokens") or 0)
+        return None
+
     # How a resumed coordinator session takes a changed system prompt, charter or schema
     # (coordsession.decide, changed_block): "reread", the resumed run takes this run's system prompt
     # and schema; "diff", the harness also sends the system prompt's diff, as the resume may keep the

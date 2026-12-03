@@ -76,6 +76,7 @@ MODEL_ITEMS = ("reasoning", "function_call", "custom_tool_call", "local_shell_ca
 READ_ONLY_OFF = ("shell_tool", "unified_exec", "web_search_request")
 # Codex adds its memories to the developer message after our instructions under this heading.
 CODEX_MEMORY_HEAD = "## Memory"
+COMPACT_TURN_PROMPT = "Reply with the single word: ok."   # the short turn that compacts the session (compact_turn)
 HOOK_TRUST_BYPASS = "--dangerously-bypass-hook-trust"
 IGNORE_USER_CONFIG = "--ignore-user-config"
 IGNORE_RULES = "--ignore-rules"
@@ -138,6 +139,32 @@ class Codex(Provider):
             return []
         exe = self.binary() or "codex"
         return ["resume", session_id] if re.search(r"^\s*resume\b", cli_output(exe, "exec", "--help"), re.M) else []
+
+    after_answer = True
+
+    def compact_turn(self, argv, session_id):
+        # Codex compacts a resumed history on the turn that reaches model_auto_compact_token_limit: a
+        # one-token limit on a short turn of this session makes that turn compact it. The recorded
+        # request's own resume and limit are replaced; the prompt stays on stdin.
+        resume = self.resume_args(session_id)
+        if not resume:
+            return None
+        body, skip = [], 0
+        for i, a in enumerate(argv):
+            if skip:
+                skip -= 1
+            elif a == "resume" or (a == "-c" and argv[i + 1:i + 2] and argv[i + 1].startswith("model_auto_compact_token_limit=")):
+                skip = 1
+            else:
+                body.append(a)
+        tail = ["-"] if body[-1:] == ["-"] else []
+        return body[:len(body) - len(tail)] + resume + self.compact_args(1) + tail, COMPACT_TURN_PROMPT
+
+    def compact_result(self, out, session_id, since, env=None):
+        # `codex exec --json` shows no compaction: the rollout's "compacted" record does, and the turn's
+        # own call, made on the compacted history, is the size right after.
+        got = self.session_context(session_id, since, env)
+        return int(got.get("last_context") or 0) if got and got.get("compacted") else None
 
     def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
         # Rollouts are saved as sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME (the

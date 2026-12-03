@@ -50,11 +50,12 @@ def last_run(db) -> tuple[list[str], dict, Path, str] | None:
     return replay_spec(row["dir"]) if row and row["dir"] else None
 
 
-def replay_spec(run_dir) -> tuple[list[str], dict, Path, str] | None:
-    """last_run()'s tuple for the wake whose run dir this is: None for a one-shot run or private files."""
+def replay_spec(run_dir, resumes: bool = True) -> tuple[list[str], dict, Path, str] | None:
+    """last_run()'s tuple for the wake whose run dir this is: None for a one-shot run or private files
+    (`resumes` False: the caller adds the resume itself, so the recorded argv needs none)."""
     try:
         spec = json.loads((Path(run_dir) / "run.json").read_text())
-        if not {"--resume", "--session-id"} & set(spec["argv"]) or spec.get("private_files"):   # a one-shot run refreshes a prefix no wake reads
+        if resumes and not {"--resume", "--session-id"} & set(spec["argv"]) or spec.get("private_files"):   # a one-shot run refreshes a prefix no wake reads
             return None
         return spec["argv"], spec.get("env") or {}, Path(run_dir), spec["cwd"]
     except (OSError, ValueError, KeyError):
@@ -116,7 +117,7 @@ def _refresh_env(cfg: dict, recorded: dict) -> dict:
     """The daemon's environment with the recorded run's request-shaping entries (the CLI's own
     flags and PATH; the run's identity variables stay the daemon's) and the 1-hour lifetime."""
     keep = {k: v for k, v in (recorded or {}).items()
-            if k.startswith("CLAUDE_") or k == "PATH" or k.startswith("GIT_CONFIG_")}
+            if k.startswith("CLAUDE_") or k in ("PATH", "CODEX_HOME") or k.startswith("GIT_CONFIG_")}
     keep.pop("CLAUDE_CODE_PROMPT_CACHE_TTL", None)   # this request goes at 1h
     return {**os.environ, **keep, **ttl_env(cfg)}
 

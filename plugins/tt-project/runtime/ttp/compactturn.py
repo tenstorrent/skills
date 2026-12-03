@@ -28,21 +28,25 @@ TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than
 
 def due(cfg: dict, state, model: str, provider) -> bool:
     """Whether the session just recorded is to be compacted before the next wake."""
-    return bool(getattr(provider, "compact_prompt", "")) and coordsession.compact_due(cfg, state, model)
+    return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model)
 
 
 def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     """Compact the session after the wake whose run dir this is, in the background (the next wake
     waits for it: cacherefresh.in_flight). False when the wake's request cannot be replayed."""
     from .providers import get_provider
-    got = cacherefresh.replay_spec(run_dir)
+    prov = get_provider(cfg.get("core_provider") or "claude")
+    got = cacherefresh.replay_spec(run_dir, resumes=bool(prov.compact_prompt))
     if not got:
         return False
     argv, recorded_env, run_dir, cwd = got
-    argv = cacherefresh._argv_for(argv, p.db)   # read here: the thread must not touch the daemon's db
+    sid = str((p.db.kv(coordsession.KEY) or {}).get("id") or "")   # read here: the thread must not touch the daemon's db
+    if prov.compact_prompt:
+        argv = cacherefresh._argv_for(argv, p.db)
     base = cacherefresh._session_base(p.db, argv, run_dir)
-    prov = get_provider(cfg.get("core_provider") or "claude")
-    prompt = prov.compact_prompt
+    if not (turn := prov.compact_turn(argv, sid)):
+        return False
+    argv, prompt = turn
     with cacherefresh._lock:
         if str(run_dir) in cacherefresh._inflight:
             return False
@@ -51,13 +55,14 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     def work():
         try:
             for attempt in (1, 2):
+                began = time.time() - 1
                 try:
                     proc = subprocess.run(argv, input=(prompt + "\n").encode(), capture_output=True, timeout=TIMEOUT_S,
                                           cwd=cwd, env=cacherefresh._refresh_env(cfg, recorded_env))
                 except (OSError, subprocess.SubprocessError) as e:
                     log(f"session compaction try {attempt} failed: {type(e).__name__}: {e}"[:400])
                     continue
-                post = _post_tokens(proc.stdout) if proc.returncode == 0 else None
+                post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
                 _book(p, proc, cfg, base)
                 if post is not None:
                     _record(p, True, post, prov, proc, log)
@@ -74,21 +79,6 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     else:
         work()
     return True
-
-
-def _post_tokens(out: bytes) -> int | None:
-    """The history's size right after, from the compact_boundary event in the run's output (0: it gave
-    none); None when the run compacted nothing."""
-    for line in out.splitlines():
-        if b'"compact_boundary"' not in line:
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        meta = ev.get("compact_metadata") or {}
-        return int(meta.get("post_tokens") or meta.get("postTokens") or 0)
-    return None
 
 
 def _record(p, ok: bool, post: int, prov, proc, log) -> None:

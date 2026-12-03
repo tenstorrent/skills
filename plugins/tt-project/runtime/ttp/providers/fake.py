@@ -21,6 +21,9 @@ from . import register
 from .base import Provider, RunUsage
 
 
+TURN_PROMPT = "compact now (a short turn on the session)"
+
+
 @register
 class Fake(Provider):
     name = "fake"
@@ -28,8 +31,19 @@ class Fake(Provider):
 
     @property
     def compact_prompt(self) -> str:
-        # With TTP_FAKE_AGENT_COMPACTS set, a resumed session compacts when asked, like Claude Code's.
-        return "/compact" if os.environ.get("TTP_FAKE_AGENT_COMPACTS") else ""
+        # With TTP_FAKE_AGENT_COMPACTS set, a resumed session compacts when asked, like Claude Code's;
+        # set to "turn" it has no prompt but a size switch, like Codex (compact_turn).
+        return "/compact" if os.environ.get("TTP_FAKE_AGENT_COMPACTS") not in (None, "", "turn") else ""
+
+    @property
+    def after_answer(self) -> bool:
+        return bool(os.environ.get("TTP_FAKE_AGENT_COMPACTS"))
+
+    def compact_turn(self, argv, session_id):
+        if os.environ.get("TTP_FAKE_AGENT_COMPACTS") != "turn":
+            return super().compact_turn(argv, session_id)
+        body = [a for i, a in enumerate(argv) if a != "--resume" and argv[i - 1:i] != ["--resume"]]
+        return body + ["--resume", session_id, "--compact-now"], TURN_PROMPT
 
     resume_new_prompt = "reread"
     efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -111,7 +125,7 @@ def _main(role: str, args: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps({"_cost": cost, "_session": session, "_error": "error_max_budget_usd",
                                      "_output_tokens": 1000}))
         return 1
-    if prompt.strip() == "/compact":   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
+    if prompt.strip() == "/compact" or "--compact-now" in args:   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
         post = int(os.environ.get("TTP_FAKE_POST_TOKENS") or 0)
         out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {
             "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "post_tokens": post}}

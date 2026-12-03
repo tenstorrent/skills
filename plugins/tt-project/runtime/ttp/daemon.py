@@ -3972,7 +3972,7 @@ class Daemon:
                     lambda s: bool(prov.resume_args(s)) and prov.session_saved(s, cwd, env), time.time(),
                     no_session=coordsession.gap(prov), provider=provider,
                     prompt_resumes=bool(prov.resume_new_prompt), daemon_started=self._started,
-                    after_answer=bool(prov.compact_prompt))
+                    after_answer=prov.after_answer)
             except Exception as e:   # the next session, seeded with the hand-off: never a stateless turn
                 session_mode, why = "new", f"decide failed: {type(e).__name__}: {e}"[:200]
                 log(self.p, f"coordinator session {why}")
@@ -4075,11 +4075,11 @@ class Daemon:
                     + TOOL_ALLOWANCE_TOKENS
                 src = (state or {}) if session_mode == "resume" else {}
                 sized = {**src, "base_tokens": max(int(src.get("base_tokens") or 0), fixed)}
-                # A provider with a compaction prompt compacts after the answer (compactturn.py): its own
-                # switch is only the ceiling near the window, never the size a new digest crosses.
-                compact_at = int(coordsession.ceiling(self.cfg, sized, model) if prov.compact_prompt
+                # A provider the harness compacts after the answer (compactturn.py): its own switch is
+                # only the ceiling near the window, never the size a new digest crosses.
+                compact_at = int(coordsession.ceiling(self.cfg, sized, model) if prov.after_answer
                                  else coordsession.limit(self.cfg, sized, model) or 0)
-                if coordsession.shrink_due(src) and not prov.compact_prompt:   # over the wake-cost alarm (wakecost.py): compact now
+                if coordsession.shrink_due(src) and not prov.after_answer:   # over the wake-cost alarm (wakecost.py): compact now
                     compact_at = min(compact_at, int(src.get("context_tokens") or 0)) or compact_at
                 env = {**env, **prov.compact_env(compact_at)}
                 argv = _before_stdin(argv, prov.compact_args(compact_at))
