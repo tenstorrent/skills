@@ -1774,3 +1774,18 @@ def test_an_at_that_a_schedule_cannot_use_says_so_in_its_line(env):
     assert sched.at_text(ok, la) == "at 09:00 PST"
     assert sched.at_text({**ok, "every_s": 0}, la) == "at 09:00 PST (ignored: no interval)"
     assert sched.at_text({"every_s": 0}, la) == ""
+
+
+def test_a_sub_day_interval_that_does_not_divide_a_day_keeps_its_gap_across_the_day_change(env):
+    from ttp import schedule as sched
+    every = 7 * 3600
+    t, runs = _utc(2026, 12, 4, 0, 0), []
+    for _ in range(6):
+        t = sched.next_run(every, "00:00", t, "UTC")
+        runs.append(t)
+    assert [b - a for a, b in zip(runs, runs[1:])] == [every] * 5, runs
+    row = {"every_s": every, "at": "00:00", "tz": "UTC"}
+    now = _utc(2026, 12, 5, 2, 0)
+    assert sched.window_start(row, now) == now - now % every
+    line = sched.at_text({**row, "next_run": now}, "UTC")
+    assert line == "at 00:00 UTC (ignored: interval does not divide a day)", line

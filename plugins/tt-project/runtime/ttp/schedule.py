@@ -78,11 +78,22 @@ def parse_every(spec: str | int) -> int:
     return int(m.group(1)) * _UNIT[m.group(2)]
 
 
+def ignored_at(every_s: int, at: str | None) -> str:
+    """Why `at` has no effect ("" when it applies): without an interval there is nothing to anchor, and a
+    sub-day interval that does not divide a day would get one short gap at each day change."""
+    if not at:
+        return ""
+    if every_s <= 0:
+        return "no interval"
+    return "interval does not divide a day" if every_s < 86400 and 86400 % every_s else ""
+
+
 def next_run(every_s: int, at: str | None, after: float, tz: str | None = None) -> float:
     """Next fire time strictly after `after`. `at` ("HH:MM" in zone `tz`; this machine's zone
     without one) anchors a schedule to that wall-clock time: a day-scale one at the same time across DST
-    changes, a shorter one on the slots at + k*every_s of that day, whatever the last trigger was."""
-    if at and every_s > 0:
+    changes, a shorter one on the slots at + k*every_s of that day, whatever the last trigger was.
+    An `at` that `ignored_at` names has no effect."""
+    if at and not ignored_at(every_s, at):
         hh, mm = (int(x) for x in at.split(":"))
         zone = ZoneInfo(timefmt.valid(tz)) if timefmt.valid(tz) else None
         base = datetime.fromtimestamp(after, zone).replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -109,7 +120,7 @@ def at_text(row: dict, home: str | None, now: float | None = None) -> str:
     when = row.get("next_run") or (time.time() if now is None else now)
     pinned = timefmt.valid(row.get("tz")) and timefmt.valid(row.get("tz")) != timefmt.valid(home)
     return (f"at {row['at']} {timefmt.abbrev(tz, float(when))}" + (f" ({tz})" if pinned else "")
-            + ("" if int(row.get("every_s") or 0) > 0 else " (ignored: no interval)"))
+            + (f" (ignored: {why})" if (why := ignored_at(int(row.get("every_s") or 0), row["at"])) else ""))
 
 
 # Schedule names show in the web app and in commands: letters, digits and . _ - only. A row stored
@@ -710,7 +721,7 @@ def window_start(row: dict, now: float, home: str | None = None) -> float:
     every = int(row.get("every_s") or 0)
     if not every:
         return now   # no period: every run is its own window
-    if row.get("at"):
+    if row.get("at") and not ignored_at(every, row["at"]):
         return next_run(every, row["at"], now - every, zone_of(row, home))
     return now - now % every
 
