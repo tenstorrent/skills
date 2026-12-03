@@ -39,20 +39,26 @@ def _add_sized_run(p, role, text, system="", forked=False):
     return d
 
 
-def test_a_long_goals_section_is_capped_in_the_digest_and_the_restrictions_stay_whole(env):
-    """Goals past their whole-section room leave the digest (counted in charter_dropped, kept in
-    charter_left) while the restrictions stay verbatim in the system prompt and the digest stays under its
-    room beside them."""
-    from ttp.project import WORKER_WHOLE_CHARS
+def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(env):
+    """Each goal is one line in the digest, with a pointer to the charter file; its whole text is kept in
+    charter_left for a task that shares its words, and the restrictions stay verbatim in the system prompt."""
     from ttp.prompts import charter_restrictions, restrictions_block, worker_context, worker_system
     p = _capped_project(env, goals=30)
     text, _, use = worker_context(p)
-    assert use["charter_left"] and use["charter_dropped"] >= len(use["charter_left"])
-    assert len(text.split("## Resources")[0]) <= WORKER_WHOLE_CHARS + 200
-    assert all(x not in text for x in use["charter_left"])
+    assert len(use["charter_left"]) == 31
+    assert "Goal 07: tune the flange path in src/flange.py." in text
+    assert "g" * 100 not in text and str(p.charter_path) in text
+    assert any("g" * 600 in x for x in use["charter_left"])
     system = worker_system(p)
     assert charter_restrictions(p.charter_path.read_text()) in system
     assert restrictions_block(p) in system
+
+
+def test_a_long_goal_line_is_cut_at_a_word_and_a_short_one_stays_whole(env):
+    from ttp.prompts import GOAL_LINE_CHARS, _one_line
+    assert _one_line("Ship a faster widget.\n\nMore about it.") == "Ship a faster widget."
+    line = _one_line("word " * 200)
+    assert line.endswith("word…") and len(line) <= GOAL_LINE_CHARS + 1
 
 
 def test_a_goals_block_the_digest_left_out_reaches_only_the_task_that_shares_its_words(env):
@@ -204,3 +210,19 @@ def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_a
     assert promptdrift.counted_bytes(p, run) < prompts.PROMPT_MAX_BYTES
     p.db.update_task(t["id"], pr_url="https://github.com/acme/widgets/pull/7")
     assert prompts.PR_SECTION in sent(p.db.task(t["id"]))[1]
+
+
+def test_the_prompt_cap_records_what_it_cut_and_keeps_the_restrictions(env):
+    """A prompt past worker.prompt_max_bytes loses its flex parts in the stated order, fit_cuts names each cut
+    and the bytes still over, and the binding restrictions stay verbatim."""
+    from ttp.prompts import fit_cuts, prompt_cap, restrictions_block, worker_system, worker_task
+    p = _capped_project(env, goals=30)
+    task = _a_task(p)
+    worker_task(p, task, str(p.root), None)
+    assert fit_cuts(p) is None
+    p.set_config("worker.prompt_max_bytes", 6000)
+    prompt = worker_task(p, task, str(p.root), None)
+    cuts = fit_cuts(p)
+    assert [c[0] for c in cuts["cut"]][:1] == ["memory"] and all(c[1] > 0 for c in cuts["cut"])
+    assert restrictions_block(p) in worker_system(p, task) and "# YOUR TASK #" in prompt
+    assert prompt_cap(p) == 6000

@@ -490,6 +490,19 @@ def _blocks(body: list[str]) -> list[str]:
     return [x.strip("\n") for x in re.split(r"\n\s*\n", "\n".join(body)) if x.strip()]
 
 
+GOAL_LINE_CHARS = 240   # a goal's one line in a worker's digest; the whole item stays in the charter
+
+
+def _one_line(item: str) -> str:
+    """A goal item as the one line a worker's digest carries: its first sentence, whitespace collapsed,
+    cut at a word boundary past GOAL_LINE_CHARS (the whole item stays in the charter, and a task whose
+    words it shares carries it whole)."""
+    text = " ".join(item.split())
+    m = re.match(r"^.*?[.!?](?=\s|$)", text)
+    line = m.group(0) if m else text
+    return line if len(line) <= GOAL_LINE_CHARS else line[:GOAL_LINE_CHARS].rsplit(" ", 1)[0] + "…"
+
+
 def goal_for_workers(item: str, resource: bool = False) -> bool:
     """Whether an item of a section workers get whole (Goals, Resources, the Brief) is in a worker's
     prompt: its audience tag wins; untagged, all but an item that names the coordinator or the daily
@@ -506,6 +519,8 @@ def goal_for_workers(item: str, resource: bool = False) -> bool:
 _CHARTER_HEAD = ("# CHARTER (for workers: goals, resources and the policies for workers; its restrictions are "
                  "the binding block above. Full charter{more}: {path})\n")
 _MEMORY_HEAD = "# PROJECT MEMORY (entries for workers; all {n} entries: {path})\n"
+# Under a Goals section: each goal one line, its whole text in the charter file a task's own prompt may carry.
+_GOAL_POINTER = "One line per goal here; the whole text is in the charter ({path}), and a task whose words a goal shares carries that goal whole."
 
 
 def _worker_heads(p: Project, dropped: int, n: int) -> tuple[str, str]:
@@ -573,24 +588,29 @@ def worker_context(p: Project, task: dict | None = None,
     whole = lambda h: name(h).startswith(("goal", "resource")) or (not goals and name(h).startswith("brief"))
     heads = sum(len(x) + 2 for x in _worker_heads(p, 999, 99999))   # their longest
     keep = lambda h, x: goal_for_workers(x, name(h).startswith("resource"))
-    left, shown = [], {}   # the blocks of a Goals or Resources section past WORKER_WHOLE_CHARS; those that fit
+    left, shown, goals_whole = [], {}, []   # a Resources section's blocks past WORKER_WHOLE_CHARS; Goals are one line each
     for h, b in secs:
         if whole(h):
             size, shown[h] = 0, []
             for x in (x for x in _blocks(b) if keep(h, x)):
-                if size + len(x) + 2 <= WORKER_WHOLE_CHARS:
+                if name(h).startswith("goal"):   # one line each; the whole item only to a task that shares its words
+                    shown[h].append(_one_line(x))
+                    goals_whole.append(x)
+                elif size + len(x) + 2 <= WORKER_WHOLE_CHARS:
                     shown[h].append(x)
                     size += len(x) + 2
                 else:
                     left.append(x)
-    used = heads + sum(len(h) + len("\n\n".join(shown[h])) + 3 for h, b in secs if whole(h))
+    render = lambda h: (h + "\n" + (_GOAL_POINTER.format(path=p.charter_path) + "\n\n" if name(h).startswith("goal") else "")
+                        + ("\n" if name(h).startswith("goal") else "\n\n").join(shown[h]))
+    used = heads + sum(len(render(h)) + 3 for h, b in secs if whole(h) and shown.get(h))
     out, dropped = [], len(left)
     cap = max(WORKER_MEMORY_CHARS, used + WORKER_POLICY_MIN_CHARS)   # long Goals never squeeze the policies out
     for h, b in secs:
         if whole(h):
             dropped += len(_blocks(b)) - len([x for x in _blocks(b) if keep(h, x)])
             if shown[h]:
-                out.append(h + "\n" + "\n\n".join(shown[h]))
+                out.append(render(h))
             continue
         if name(h).startswith("brief"):
             continue
@@ -619,7 +639,7 @@ def worker_context(p: Project, task: dict | None = None,
         mem, use = p.worker_memory_select(use["pinned_chars"] + WORKER_RANKED_MIN_CHARS - reserve, task, room,
                                           restated, entries)
     return text, mem, dict(use, charter_chars=heads + len(text), charter_dropped=dropped, limit=WORKER_MEMORY_CHARS,
-                           memory_limit=room, charter_left=left)
+                           memory_limit=room, charter_left=left + goals_whole)
 
 
 # Task kinds whose workers never hand off `waiting` on a job of their own, so their prompt leaves out
@@ -928,6 +948,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
     note's conflict_fix) marks a push-conflict fix: a light one gets conflict_fix_task's short prompt.
     `provider` (the one this run starts on; None: the task's pin, else the core provider) picks the
     model a code worker's ponytail lane names."""
+    p._fit_cuts = None   # a prompt that returns before _fit reports no cuts
     cfg = p.config()
     kind = task["kind"] or "work"
     history = ""
@@ -1098,20 +1119,36 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
     return "\n\n".join(_fit(p, task, parts, [memory, ctx, rules]))
 
 
+# What _fit cut, by name, so the run record can log it (fit_cuts); flex parts in the order _fit trims.
+FIT_NAMES = ("memory", "context", "rules")
+
+
+def fit_cuts(p: Project) -> dict | None:
+    """What the last _fit cut for `p`: which flex parts it trimmed and by how many bytes, and the bytes the
+    prompt is still over worker.prompt_max_bytes once every flex part is trimmed. None when nothing was cut."""
+    cuts = getattr(p, "_fit_cuts", None)
+    return cuts if cuts and (cuts["cut"] or cuts["over"]) else None
+
+
 def _fit(p: Project, task: dict, parts: list[str], flex: list[str]) -> list[str]:
     """The non-empty `parts` of a worker's task prompt within prompt_cap together with worker_system: past it
     the parts of `flex` (in the order given: the memory block, the context block, the task rules) lose their
     last lines. The binding restrictions, worker.md's blocks and the task itself are never cut. Forked runs
-    are not cut: their context is added after this prompt."""
+    are not cut: their context is added after this prompt. Each trim is recorded on `p` (fit_cuts)."""
     cap = prompt_cap(p)
     spec = next(x for x in parts if x.startswith("# YOUR TASK #"))
     over = cap and len("\n\n".join(parts).encode()) + len(worker_system(p, task).encode()) - cap \
         - len(restrictions_block(p).encode()) - len(spec.encode())
-    for x in flex:
+    p._fit_cuts = {"cut": [], "over": 0}
+    for x, what in zip(flex, FIT_NAMES):
         if over > 0 and x.strip():
             i = next(i for i, y in enumerate(parts) if y is x)
             parts[i] = _trim(x, over)
-            over -= len(x.encode()) - len(parts[i].encode())
+            cut = len(x.encode()) - len(parts[i].encode())
+            over -= cut
+            if cut:
+                p._fit_cuts["cut"].append([what, cut])
+    p._fit_cuts["over"] = max(over, 0)
     return [x for x in parts if x.strip()]
 
 

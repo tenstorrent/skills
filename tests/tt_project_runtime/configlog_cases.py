@@ -539,3 +539,31 @@ def test_a_relayer_created_project_takes_agent_orders_as_the_owners_with_its_set
     with pytest.raises(SystemExit):
         cli.main(["new", "--help"])
     assert "--relayer" in capsys.readouterr().out
+
+
+def test_a_set_that_changes_nothing_writes_no_log_line_but_keeps_its_owner(env, monkeypatch):
+    """Setting a key to the value it already has (a key-order-only difference included) returns normally and
+    writes no log line, so no review line or breakage event reads it; a real change writes one; the setter
+    record still moves, as who owns the key."""
+    from ttp import configwho, coordinator as coord
+    p = make(env)
+    _config_clear_run_env(monkeypatch)
+    lines = lambda key: configwho.history(p, key)
+    key = "route.glm_work.untrusted_ok"
+    p.set_config(key, True, by=configwho.by("coordinator", via="config_set"))
+    assert len(lines(key)) == 1
+    assert coord.apply(p, [{"type": "config_set", "key": key, "value": True}]) == []
+    assert len(lines(key)) == 1 and configwho.role(configwho.lookup(p.db, key, p.raw_config())) == "coordinator"
+    p.set_config(key, True, by=configwho.by("user", via="cli"))
+    assert len(lines(key)) == 1 and configwho.role(configwho.lookup(p.db, key, p.raw_config())) == "user"
+    p.set_config(key, False, by=configwho.by("user", via="cli"))
+    assert [r["new"] for r in lines(key)] == [True, False]
+    spill = "delivery.mirror_remotes"
+    p.set_config(spill, [{"remote": "r1", "branch": "b"}], by=configwho.by("user"))
+    p.set_config(spill, [{"remote": "r1", "branch": "b"}], by=configwho.by("user"))
+    assert len(lines(spill)) == 1
+    nested = "route.glm_work"
+    p.set_config(nested, {"x": 1, "y": 2}, by=configwho.by("user"))
+    n = len(lines(nested))
+    p.set_config(nested, {"y": 2, "x": 1}, by=configwho.by("user"))
+    assert len(lines(nested)) == n

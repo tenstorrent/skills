@@ -262,11 +262,21 @@ def log(p, row: dict) -> None:
         pass
 
 
+def unchanged(old, new) -> bool:
+    """Whether `old` and `new` (values from project.json around a set) are the same setting: JSON-equal
+    once each is normalised (key order does not matter)."""
+    return old is not _ABSENT and new is not _ABSENT and digest(old) == digest(new)
+
+
 def changed(p, key: str, setter: dict | None, before, after, now: float | None = None) -> None:
-    """A change set_config or unset_config wrote: its setter record and its line in the log."""
+    """A change set_config or unset_config wrote: its setter record and its line in the log. A set that
+    leaves the value as it is (unchanged) writes no log line, so no event or review line reads it; the
+    setter record still moves, as the record of who owns the key."""
     now = time.time() if now is None else now
-    log(p, _row(p, key, setter, before, after, now))
     record(p.db, key, setter, now, before=before, after=after)
+    if unchanged(at(before, key), at(after, key)):
+        return
+    log(p, _row(p, key, setter, before, after, now))
 
 
 def history(p, key: str | None = None, since: float = 0.0) -> list[dict]:

@@ -14009,7 +14009,7 @@ class Daemon:
                 self._route_unlease(lease)
                 continue
             self._workspace_tries(task["id"], clear=True)
-            from .prompts import spec_digest, worker_resume, worker_system, worker_task
+            from .prompts import fit_cuts, spec_digest, worker_resume, worker_system, worker_task
             probe_tried = probe_tried or probing == task["id"]   # this tick's one retry: the rest stay held
             run_id = None
             try:
@@ -14103,6 +14103,8 @@ class Daemon:
                     task = self._fresh_feed(task)
                     prompt, lost = worker_task(self.p, task, cwd, branch, wake=note.get("wake"),
                                                conflict=note.get(conflictfix.KEY), provider=run_prov), None
+                    if cuts := fit_cuts(self.p):   # what the prompt cap trimmed, for the run record
+                        note["prompt_cuts"] = cuts
                 prompt += startcheck.prompt_lines(found)   # a resumed session is told too
                 prompt += probewake.prompt_lines(woke_probe, lambda ts: timefmt.long(ts, self.p))
                 on_arm = bool(routed and routed.get(codearm.KEY) and run_prov == routed["to"])
