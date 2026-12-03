@@ -254,7 +254,13 @@ def live_wait(p: Any, result: dict | None) -> dict | None:
             except OSError:
                 pass
     key = " ".join([f"job:{x}" for x in sorted(map(str, paths))] + [f"lock:{r}" for r in locked])
-    return {"key": key[:500], "alive": alive, "log": log}
+    out = {"key": key[:500], "alive": alive, "log": log}
+    if res:   # a live realtime stream holds a box it probes (occupancy.py): a safety hold, not a sizing shortfall
+        from . import occupancy
+        occupancy.WHERE = p
+        if why := occupancy.blocks_any(res, "test"):
+            out["stream"] = why[:200]
+    return out
 
 
 def live_routine(ev: Any, older: Any = (), live_max: int = LIVE_WAITS_MAX) -> bool | None:

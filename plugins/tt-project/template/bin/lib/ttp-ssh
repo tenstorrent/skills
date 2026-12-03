@@ -33,7 +33,9 @@
 # characters outside A-Za-z0-9._@- as _; the home is $TTP_HOME, else ~/.tt-project), shared by every
 # project on the host. While now < until, calls to that destination fail at once with 255 and one stderr
 # line naming it and the retry time; after it, one call probes again. Steps double 60 120 240 480 900
-# (the cap) s; the first successful start clears the record. A start that fails with no refusal line
+# (the cap) s; the first successful start clears the record. A destination on loopback (127.*, localhost,
+# ::1: a forward through a bridge or tunnel) never backs off: a refused connection or kex reset there means the route is
+# down, so the call fails with 255 and a stderr line saying so, and queued callers fail the same way as after any start that fails. A start that fails with no refusal line
 # (host down, auth, host key) writes <dir>/<destination>.fail ("<epoch> <rc> <pid> <hash of the words up
 # to the destination>" then ssh's stderr, ssh's own message kept): callers with the same words queued
 # behind that start fail at once with its rc and stderr instead of each retrying the start; a call during
@@ -156,6 +158,9 @@ if [ -n "$dest" ]; then
     key=$(printf %s "$dest" | tr -c 'A-Za-z0-9._@-' _)
     rec=$thome/ssh-backoff/$key
     failf=$dir/$key.fail
+    # A loopback destination is a forward (a bridge or tunnel): its refusals mean the route is down, not that a host limits starts.
+    loop=
+    case ${dest#*@} in 127.*|localhost|::1|'[::1]') loop=1 ;; esac
     # 0 and the one-line refusal while the destination is in backoff.
     backing() {
         read -r until step 2>/dev/null < "$rec" || return 1
@@ -178,7 +183,12 @@ if [ -n "$dest" ]; then
         cpid=
         cat "$err" >&2
         if [ $rc -eq 0 ]; then rm -f "$err" "$failf"; [ ! -e "$rec" ] || rm -f "$rec"; return 0; fi
-        if [ $rc -eq 255 ] && grep -qiE 'Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification' "$err"; then
+        refusal='Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification'
+        if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
+            msg="ssh $dest: route (bridge or tunnel) down: the loopback forward refused the connection; no host-limit backoff"
+            echo "$msg" >&2
+            { printf '%s %s %s %s\n' "$(date +%s)" "$rc" $$ "$sig"; cat "$err"; echo "$msg"; } >"$failf.$$" && mv -f "$failf.$$" "$failf"
+        elif [ $rc -eq 255 ] && grep -qiE "$refusal" "$err"; then
             step=60
             if read -r _ prev 2>/dev/null < "$rec" && [ "$prev" -ge 60 ] 2>/dev/null; then
                 step=$((prev * 2)); [ $step -le 900 ] || step=900

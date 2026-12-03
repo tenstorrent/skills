@@ -770,6 +770,8 @@ ADVISORY_FULL_S = 86400   # fold_advisory shows every advisory line whole again 
 ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
 ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
 ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
+ENDS_SEEN_KEY = "ends_lines"   # in digest_seen: the same record for the 'Temporary instructions possibly over' items
+ADVISORY_CMD = "`ttp advisory`"   # lists the lines the last digest folded (cmd_advisory)
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,
 # whose line (ages and read times aside) is as the previous turn saw it is one '#id title' entry on
 # its group's line. A row stays whole when it is new, changed or named by this turn's new events or
@@ -1235,10 +1237,10 @@ def ledger_section(p: Project, db, seen: dict | None, machine_event: bool,
             + [f"- {ln}" for _, ln in fresh]), store
 
 
-def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[list[str], dict | None]:
-    """`lines` with the advisory ones the previous turn showed unchanged (`before`: ADVISORY_SEEN_KEY) as one
-    count line, and what to store for the next turn. All are shown in full once a day."""
-    adv = [ln for ln in lines if ADVISORY_LINE.match(ln)]
+def fold_advisory(p: Project, lines: list[str], before, now: float, match=ADVISORY_LINE.match) -> tuple[list[str], dict | None]:
+    """`lines` with the advisory ones (those `match` takes) the previous turn showed unchanged (`before`: the
+    seen record) as one count line, and what to store for the next turn. All are shown in full once a day."""
+    adv = [ln for ln in lines if match(ln)]
     if not adv:
         return lines, None
     before = before if isinstance(before, dict) else {}
@@ -1246,13 +1248,13 @@ def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[lis
     day = now - float(before.get("full") or 0) >= ADVISORY_FULL_S
     fold = [ln for ln in adv if not day and _sha(ln) in old]
     store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
-             "full": before.get("full") if not day and before else now}
+             "full": before.get("full") if not day and before else now, "text": adv}
     if not fold:
         return lines, store
     since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
     names = [ln[2:].split(" (")[0].split("; ")[0][:50] for ln in fold[:ADVISORY_NAMES]]
     more = f", {len(fold) - ADVISORY_NAMES} more" if len(fold) > ADVISORY_NAMES else ""
-    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (shown in full again within a day)"
+    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (list them: {ADVISORY_CMD})"
     out = [note if ln is fold[0] else ln for ln in lines if ln not in fold[1:]]
     return out, store
 
@@ -1623,7 +1625,12 @@ def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[in
     section("memory_recent_added", delta)
     section("charter_conflicts", charter_conflict_lines(charter_conflicts(p)))
     section("retired_echoes", echoes.digest_lines(p, now))
-    section("ends", ends.digest_lines(p, float(db.kv("last_coordinator_turn", 0) or 0), now))
+    ends_lines = ends.digest_lines(p, float(db.kv("last_coordinator_turn", 0) or 0), now)
+    shown_ends, ends_store = fold_advisory(p, ends_lines, (seen or {}).get(ENDS_SEEN_KEY), now,
+                                           lambda ln: ln.startswith("- "))
+    if ends_store:
+        shas[ENDS_SEEN_KEY] = ends_store
+    section("ends", shown_ends, full=ends_lines)
     section("old_orders", safe_eta(lambda: oldorders.digest_lines(p, event_ids, now), []))
     section("heal", heal.digest_lines(db, float(db.kv("last_coordinator_turn", 0) or 0), now))
     section("budget_topups", topup.digest_lines(db, float(db.kv("last_coordinator_turn", 0) or 0)))

@@ -61,3 +61,23 @@ def test_an_unchanged_expiring_line_folds_and_shows_in_full_again_when_it_change
     assert coord.fold_advisory(p, lines, store, now + 3600)[0][0].startswith("- 2 advisory lines unchanged since")
     assert f"expiring: {names[1]}" in coord.fold_advisory(p, lines, store, now + 3600)[0][0]
     assert coord.fold_advisory(p, lines, store, now + 86401)[0] == lines
+
+
+def test_unchanged_temporary_instruction_lines_fold_and_the_fold_line_names_a_command_listing_them(env, monkeypatch, capsys):
+    from ttp import cli, coordinator as coord, ends
+    p = make(env, "alpha")
+    head = "## Temporary instructions possibly over (retire each that clearly is)"
+    items = ["- Hold releases: until the freeze is lifted", "- Quiet hours: until the audit is done"]
+    monkeypatch.setattr(ends, "digest_lines", lambda *a, **k: [head] + items)
+    parts, seen = coord.digest_parts(p, {}, [], [])
+    assert items[0] in dict(parts)["ends"] and items[1] in dict(parts)["ends"]
+    items.append("- Pause builds: until the release")   # one new line: it is whole, the two unchanged ones fold
+    text = dict(coord.digest_parts(p, {}, [], [], seen)[0])["ends"]
+    assert "- Pause builds: until the release" in text and "- Hold releases" not in text, text
+    assert "2 advisory lines unchanged since " in text and "(list them: `ttp advisory`)" in text, text
+    assert "shown in full again" not in text
+    p.db.set_kv(coord.DIGEST_SEEN_KEY, seen)   # what the daemon stores after a turn
+    args = type("A", (), {"name": "alpha"})()
+    monkeypatch.setattr(cli, "need", lambda name, argv: p)
+    cli.cmd_advisory(args)
+    assert "- Hold releases: until the freeze is lifted" in capsys.readouterr().out

@@ -3828,7 +3828,7 @@ def test_run_temp_dir_is_removed_at_run_end_when_no_detached_job_is_live(env, tm
     assert not (other / "tmp").exists()
 
 
-def _lock_holder(tmp_path, rc):
+def _lock_holder(rc):
     """A live process of its own session that holds the job lock of `rc`, as a leaked descriptor would."""
     from ttp import detach
     code = ("import fcntl, os, sys, time\n"
@@ -3849,7 +3849,7 @@ def test_a_job_whose_pids_are_all_dead_reads_died_though_another_process_holds_i
     assert _until_true(lambda: detach.started(rc).exists())
     os.killpg(_record(rc)["pid"], signal.SIGKILL)
     assert _until_true(lambda: detach.locks.any_free([detach.locks.job_lock(rc)]))
-    holder = _lock_holder(tmp_path, rc)
+    holder = _lock_holder(rc)
     try:
         st, why = detach.state(rc)
         assert st == "lost" and "no live pid; lock still held by another process" in why, (st, why)
@@ -3894,7 +3894,7 @@ def test_a_job_with_a_live_pid_still_reads_running_and_one_with_an_rc_its_exit_c
     assert _ttp_run(p, "detach", "--check", str(live)).returncode == 1
     done = _detach_job(p, run_dir, env, "done", ["sh", "-c", "exit 3"])
     assert _until_true(lambda: done.exists())
-    holder = _lock_holder(tmp_path, done)   # a leaked descriptor does not hide a finished job's status
+    holder = _lock_holder(done)   # a leaked descriptor does not hide a finished job's status
     try:
         assert detach.state(done) == ("ended", "3")
     finally:
