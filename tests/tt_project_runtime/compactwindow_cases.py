@@ -47,6 +47,15 @@ def test_a_worker_run_sizes_its_compact_window_above_its_fixed_prompt(env, monke
     rid = d.start_run("worker", "go", "claude", "light", str(p.root), task=p.db.task(tid))
     note = json.loads(p.db.one("SELECT note FROM runs WHERE id=?", (rid,))["note"] or "{}")
     assert note["compact_window"] == {"tier_tokens": 100000, "raised_to": 163_000, "fixed_prompt_tokens": 90_000}
+    # A copied coordinator session is not fixed prompt: a fork counts without its history, a resume not at all.
+    for began, raised in (({"how": "fork", "tokens": 200_000}, 163_000), ({"how": "resume", "run": 1}, None)):
+        tid = p.db.add_task(f"t {began['how']}", "s", kind="code", tier="light", origin="user")
+        p.db.x("INSERT INTO runs(task,role,provider,started,status,note) VALUES(?,?,?,?,?,?)",
+               (tid, "worker", "claude", 1.0, "done", json.dumps({"cache_telemetry": {"first_context": 290_000},
+                                                                  "coord_context": began})))
+        rid = d.start_run("worker", "go", "claude", "light", str(p.root), task=p.db.task(tid))
+        note = json.loads(p.db.one("SELECT note FROM runs WHERE id=?", (rid,))["note"] or "{}")
+        assert (note.get("compact_window") or {}).get("raised_to") == raised
     # 0 keeps compaction off, whatever the prompt.
     p.set_config("budget.compact_window_tokens", {"light": 0, "standard": 150000, "deep": 200000})
     d.cfg = p.config()

@@ -4149,7 +4149,10 @@ class Daemon:
             window = window.get(tier) if isinstance(window, dict) else window
             tier_window = int(window or 0)
             fixed = sum(len(t or "") for t in (prompt, system, append_system, context))
-            measured = topup.first_call(self.p.db, task["id"], role)[1] if task and tier_window > 0 else 0
+            prev, measured, _ = topup.first_call(self.p.db, task["id"], role) if task and tier_window > 0 else (None, 0, 0)
+            began = (json.loads(prev["note"] or "{}").get(ctxfork.KEY) or {}) if prev else {}
+            if began.get("how") in ("fork", "resume"):   # a copied session is history it may compact away, not fixed
+                measured = measured - int(began.get("tokens") or 0) if began.get("how") == "fork" else 0
             window, fixed_tokens = fit_compact_window(tier_window, fixed, measured)
             if fixed_tokens is not None:   # recorded for the daily review: which runs needed it
                 note = {**(note or {}), "compact_window": {"tier_tokens": tier_window, "raised_to": window,
