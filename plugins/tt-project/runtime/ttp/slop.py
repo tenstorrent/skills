@@ -306,10 +306,10 @@ _CACHE: dict[tuple, _Info] = {}
 _CACHE_MAX = 20000
 VERSION = 2   # bump with a change to what a file's scan records: older cache files are ignored
 _loaded: set[str] = set()
-_dirty = False   # _CACHE gained or lost an entry since the last _save: without it the cache file is not rewritten
 _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
-
-_DELTA: tuple[tuple, dict] | None = None   # (key, result) of the last delta: one finish's gate and block share it
+# "dirty": _CACHE gained or lost an entry since the last _save (else the cache file is not rewritten);
+# "delta": (key, result) of the last delta, which one finish's gate and block share
+_STATE: dict = {"dirty": False, "delta": None}
 
 
 class Deadline(Exception):
@@ -337,11 +337,10 @@ def _load(cache: str | None) -> None:
 
 
 def _save(cache: str | None) -> None:
-    global _dirty
-    if not cache or not _dirty:
+    if not cache or not _STATE["dirty"]:
         return
     with _LOCK:   # one writer at a time: the tmp file and the flag are shared by every thread
-        if not _dirty:
+        if not _STATE["dirty"]:
             return
         files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
                  for (b, p, m), i in _CACHE.items()}
@@ -350,7 +349,7 @@ def _save(cache: str | None) -> None:
             with open(tmp, "w") as f:
                 json.dump({"version": VERSION, "files": files}, f)
             os.replace(tmp, cache)
-            _dirty = False
+            _STATE["dirty"] = False
         except OSError:
             pass
 
@@ -368,12 +367,11 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
         return None
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
-        global _dirty
         with _LOCK:
             while len(_CACHE) >= _CACHE_MAX:   # evict the oldest entry: a tree over the cap keeps its newest
                 _CACHE.pop(next(iter(_CACHE)))
             _CACHE[ck] = info
-            _dirty = True
+            _STATE["dirty"] = True
     return info
 
 
@@ -663,9 +661,8 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
     change's own duplicates are kept and the result says the check is partial.
     The last delta is kept for the same base..head and config: a finish's hand-off gate and review
     block then scan once between them, whichever of the two runs first."""
-    global _DELTA
     memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str))
-    kept = _DELTA   # one read: another thread may replace the global between a key check and its value
+    kept = _STATE["delta"]   # one read: another thread may replace the global between a key check and its value
     if kept and kept[0] == memo:
         return kept[1]
     c = {**DEFAULTS, **(cfg or {})}
@@ -700,7 +697,7 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
         if whole is None:
             out["duplicates_partial"] = True
         else:   # a partial result is not kept: the next ask resumes from the warmed cache
-            _DELTA = (memo, out)
+            _STATE["delta"] = (memo, out)
         return out
     finally:
         _save(cache)
