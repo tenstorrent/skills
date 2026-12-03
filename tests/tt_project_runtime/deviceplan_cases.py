@@ -245,7 +245,7 @@ def test_a_guard_timeout_hands_the_run_back_under_its_own_class_and_counts_as_no
     assert [r["safety"] for r in bl.rows(p.db, now - 3600, now + 60) if r["rule"] == "guard_timeout"] == ["convenience"]
     deviceplan.run_end(p.db, cfg, "alpha", t, rid, run, "")
     c = deviceplan.counters(p.db)
-    assert (c["glm_harm"], c["stopped"], c["bounces"]) == (0, None, {"guard": 1})
+    assert (c["glm_harm"], c["stopped"], c["bounces"]) == (0, None, {glmguard.TIMED_OUT: 1}), "recorded under its own kind"
     other = tmp_path / "harm"
     other.mkdir()
     glmguard.mark(other)
