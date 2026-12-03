@@ -19184,6 +19184,12 @@ class Daemon:
                            blocked_reason=f"its {why}; stage {nxt[thenwaits.STAGE_KEY] + 1} of "
                                           f"{nxt[thenwaits.STAGE_KEY] + 1 + left} waits on: {nxt['retry_when'][:200]}")
         self._probe_rc.pop(tid, None)
+        r = db.one("SELECT dir FROM runs WHERE task=? AND role!='coordinator' AND dir IS NOT NULL "
+                   "ORDER BY id DESC LIMIT 1", (tid,))
+        if r and r["dir"]:   # the next stage's command starts fresh: this stage's start count and exit are not its own
+            shutil.rmtree(Path(r["dir"]) / ON_PASS_DIR, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                (Path(r["dir"]) / ON_PASS_STARTS).unlink()
         log(self.p, f"task {tid} {why}; moved to its next `then` stage {nxt[thenwaits.STAGE_KEY]} model-free "
                     f"({left} left): {nxt['retry_when'][:300]}")
         return True

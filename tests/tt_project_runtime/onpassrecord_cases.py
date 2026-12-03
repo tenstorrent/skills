@@ -148,3 +148,20 @@ def test_a_command_that_exited_0_without_a_result_is_not_run_again_when_recordin
     assert d._start_on_pass(p.db.task(tid), time.time(), fallback=fallback) is True
     assert _starts(count) == ["start"], _starts(count)
     assert "recording the result its earlier start left" in p.db.task(tid)["blocked_reason"]
+
+
+def test_each_then_stage_runs_its_command_even_when_it_is_the_same_command(env, monkeypatch, tmp_path):
+    """The start count and exit an earlier stage left are not the next stage's: its command starts."""
+    p = make(env)
+    d = _then_daemon(p, monkeypatch)
+    count = tmp_path / "starts"
+    monkeypatch.setenv("COUNT", str(count))
+    cmd = 'echo start >> "$COUNT"'
+    tid, _ = _then_task(p, tmp_path, [{"retry_when": "true", "on_pass_cmd": cmd}], on_pass_cmd=cmd,
+                        on_pass={"status": "done", "summary": "published"})
+    _settle_on_pass(d, tid)
+    assert json.loads(p.db.task(tid)["result"]).get("then_stage") == 1, p.db.task(tid)["blocked_reason"]
+    _settle_on_pass(d, tid)
+    task = p.db.task(tid)
+    assert task["status"] == "done", (task["status"], task["blocked_reason"])
+    assert _starts(count) == ["start", "start"], "the last stage adopted the first stage's exit"
