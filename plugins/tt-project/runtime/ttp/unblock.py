@@ -228,7 +228,7 @@ def wait_probes(retry_when: Any) -> tuple[list[str], list[str]] | None:
 
 def live_wait(p: Any, result: dict | None) -> dict | None:
     """What a waiting hand-off's live work is, for the task_waiting event's `data.live`: {"key",
-    "alive", "log"}; None when its retry_when probes anything else (wait_probes). `key` names the
+    "alive", "log"} plus "stream" (why a live realtime stream holds a box it probes) when one does; None when its retry_when probes anything else (wait_probes). `key` names the
     jobs and locks; `alive` is whether a job still runs or no resource is paused; `log` is the jobs'
     log bytes now (None without jobs). Read here, at the hand-off: later the job may be gone."""
     probes = wait_probes((result or {}).get("retry_when") if isinstance(result, dict) else None)

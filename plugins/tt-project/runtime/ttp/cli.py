@@ -2792,7 +2792,8 @@ def cmd_course(a) -> None:
 
 
 def cmd_advisory(a) -> None:
-    """Read-only: the advisory lines the last digest folded into a count line."""
+    """Read-only: every advisory line the last turn stored (those shown in full and those folded into a
+    count line), not only the folded ones."""
     from . import coordinator
     p = need(a.name, sys.argv[1:]) if a.name else here()
     if not p:
@@ -17569,8 +17570,8 @@ def ttp_parser():
     s.add_argument("name", nargs="?", help="the project (default: the one here)")
     s.set_defaults(fn=cmd_course)
 
-    s = sub.add_parser("advisory", help="read-only: the advisory lines the digest folds into one "
-                                        "count line while they are unchanged")
+    s = sub.add_parser("advisory", help="read-only: every advisory line the last turn stored, "
+                                        "shown in full or folded into a count line")
     s.add_argument("name", nargs="?", help="the project (default: the one here)")
     s.set_defaults(fn=cmd_advisory)
 

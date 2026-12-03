@@ -2246,7 +2246,10 @@ def _resolved_for(via: str) -> list[dict]:
 
 def _own_open(now: float) -> set[str]:
     """This machine's own general notes filed within PULL_WATCH_S that are not closed here (no ack, no wontfix),
-    so a resolution the other side later reopens is heard of."""
+    so a resolution the other side later reopens is heard of. A resolved note the filer has not acked is
+    pulled from its target once an hour, for up to PULL_WATCH_S from filing. Once the filer acks it, it is
+    no longer pulled, so a later revert-reopen reaches it only through another open note's pull: an ack means
+    the filer confirmed the fix, and a revert is followed by a re-land that records the fix again."""
     here = project.hostname()
     try:
         with open(path(), "rb") as f:

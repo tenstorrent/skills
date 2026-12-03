@@ -768,7 +768,7 @@ LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: has
 # when new or reworded, then fold into one count line, in full again once a day (fold_advisory).
 ADVISORY_FULL_S = 86400   # fold_advisory shows every advisory line whole again this often
 ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
-ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
+ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed, "text": the lines the last turn showed (`ttp advisory`)}
 ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
 ADVISORY_CMD = "`ttp advisory`"   # lists the lines the last digest folded (cmd_advisory)
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,

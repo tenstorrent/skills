@@ -929,11 +929,12 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
         if lr and not lr["live"] and lr["ended"] and t["status"] in ("queued", "blocked", "waiting"):
             # Its hand-off is the last event after its last run started, when there is one. Still queued with
             # its retry timer passed after the run (a probe that passed sets it to then): ready since that timer.
-            mine = bool(evs and trs and float(evs[-1]["ts"]) >= float(trs[-1]["started"]) and _self_wait(evs[-1]))
+            handed = bool(evs and trs and float(evs[-1]["ts"]) >= float(trs[-1]["started"]))
+            mine = handed and _self_wait(evs[-1])
             nb = float(t.get("not_before") or 0)
             ready_now = nb if t["status"] == "queued" and float(lr["ended"]) < nb <= now else None
             spans_w.append((float(lr["ended"]), now, why, True, mine, ready_now,
-                            bool(evs and trs and float(evs[-1]["ts"]) >= float(trs[-1]["started"]) and _stream_wait(evs[-1]))))
+                            handed and _stream_wait(evs[-1])))
         for s0, s1, reason, queued, selfw, ready, stream in spans_w:
             if s1 <= t0 or s1 < s0:
                 continue
