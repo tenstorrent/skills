@@ -2004,3 +2004,29 @@ def test_run_begun_reads_a_never_started_run_row_only_while_it_is_live_at_that_t
     assert not ob.run_begun(p.db, [tid], now), "its setup ended before that time"
     p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', NULL)", (tid,))
     assert ob.run_begun(p.db, [tid], now), "an unended setup is begun"
+
+
+def test_obligation_list_and_show_read_inside_a_run_writes_stay_refused(env, monkeypatch, capsys):
+    """`ttp obligation list` and `show` work inside a run (the coordinator's session and a
+    coordinator-written spec step hit this); writes are still refused inside a run, and a run's
+    progress still goes to the run's file."""
+    from ttp import cli, obligations as ob
+    p = make(env)
+    tid = p.db.add_task("build the deliverable", "make it", kind="work", tier="light", origin="coordinator")
+    oid = ob.add(p, "the urgent report", [tid])
+    ob.record(p, oid, "progress", "half done", tid)
+    run_dir = env["tmp"] / "run-ob"
+    run_dir.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run_dir))
+    monkeypatch.setenv("TTP_TASK", str(tid))
+    monkeypatch.chdir(p.root)
+    for args, expect in ((["obligation", "list"], oid), (["obligation", "show", oid], "half done")):
+        cli.main(args)
+        assert expect in capsys.readouterr().out
+    cli.main(["obligation", "progress", oid, "step done"])
+    assert (run_dir / ob.RUN_FILE).exists()
+    for args in (["obligation", "add", "more work"], ["obligation", "attach", oid, "99"],
+                 ["obligation", "drop", oid, "done elsewhere"], ["obligation", "reopen", oid, "a mistake"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(args)
+        assert e.value.code == 2 and "not inside a run" in capsys.readouterr().err

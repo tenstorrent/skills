@@ -12976,7 +12976,7 @@ def cmd_obligation(a) -> None:
         print(f"{a.action} on {a.args[0]} recorded for task #{task}; the daemon files it within "
               f"{ob.CHECK_EVERY_S // MIN_S} min (only if this task owns {a.args[0]})")
         return
-    if in_run():
+    if in_run() and a.action not in ("list", "show"):
         die(f"ttp obligation {a.action} is for the user or the coordinator, not inside a run; an owner "
             f"records `progress` and `receipt`")
     p = need(a.project, sys.argv[1:]) if a.project else here()
@@ -13006,6 +13006,10 @@ def cmd_obligation(a) -> None:
             if len(a.args) != 2:
                 die('usage: ttp obligation reopen <id> "<why the receipt was a mistake>"')
             print(ob.reopen(p, a.args[0], a.args[1]))
+        elif a.action == "show":
+            if len(a.args) != 1:
+                die("usage: ttp obligation show <id>")
+            print("\n".join(ob.detail(p.db, a.args[0], where=p)))
         elif a.json:
             print(json.dumps(ob.items(p.db), indent=1))
         else:
@@ -18419,10 +18423,10 @@ def ttp_parser():
 
     s = sub.add_parser("obligation", help="urgent deliverables owed to the user: add, attach owner tasks, "
                                           "record progress and receipts, drop one recorded by mistake, list")
-    s.add_argument("action", choices=["add", "attach", "progress", "receipt", "drop", "reopen", "list"],
+    s.add_argument("action", choices=["add", "attach", "progress", "receipt", "drop", "reopen", "list", "show"],
                    help="what to do")
     s.add_argument("args", nargs="*", help="add: the text; attach: <id> <task>...; progress/receipt: <id> <evidence>; "
-                                           "drop: <id> <why>; reopen: <id> <why> (a receipt filed by mistake)")
+                                           "drop: <id> <why>; reopen: <id> <why> (a receipt filed by mistake); show: <id>")
     s.add_argument("--owner", type=int, action="append", help="add: a required owner task (repeatable)")
     s.add_argument("--milestone", help="receipt: the milestone key; leaves the obligation open")
     s.add_argument("--task", type=int, help="progress/receipt outside a run: the owner task it is for")

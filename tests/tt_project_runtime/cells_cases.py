@@ -768,3 +768,43 @@ def test_an_unrunnable_cell_is_named_unrunnable_in_the_partial_mark_never_missin
     every = cells.check("cells: x", {"cells": [], "cells_unrunnable": {"x": "card removed"}})
     assert cells.prefix(every) == "partial: 0 of 1 cells (unrunnable: x). "
     assert cells.mark_of(cells.prefix(every) + "ran nothing") == cells.prefix(every)
+
+
+def test_a_review_hand_off_is_never_checked_against_the_work_tasks_cells_line(env):
+    """A review run's verdict carries no `cells`, yet the work task's record keeps the cells its
+    work run reported, is left unmarked, and a receipt naming the task is accepted."""
+    from ttp import obligations as ob
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
+    oid = ob.add(p, "the deliverable", [tid])
+    for role, result in ((None, {"status": "done", "summary": "measured",
+                                 "cells": ["150W", "200W", "250W"]}),
+                         ("reviewer", {"status": "done", "summary": "approved"})):
+        run_dir = env["tmp"] / f"run-{tid}-{role or 'work'}"
+        run_dir.mkdir()
+        (run_dir / "result.json").write_text(json.dumps(result))
+        Daemon(p.base)._finish_worker({"task": tid, "role": role} if role else {"task": tid},
+                                       Usage(cost_usd=1.0), "ok", run_dir)
+    res = load_result(p.db.task(tid)["result"])
+    assert res["summary"] == "approved" and res["cells"] == ["150W", "200W", "250W"]
+    assert "has its receipt" in ob.record(p, oid, "receipt", f"delivered by #{tid}", tid)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
+def test_a_work_hand_off_still_gets_its_cells_mark(env):
+    """A worker's own hand-off without `cells` is still marked unreported and refuses a receipt."""
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    from ttp import obligations as ob
+    p = make(env)
+    tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
+    oid = ob.add(p, "the deliverable", [tid])
+    run_dir = env["tmp"] / f"run-{tid}"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "sweep finished"}))
+    Daemon(p.base)._finish_worker({"task": tid}, Usage(cost_usd=1.0), "ok", run_dir)
+    assert load_result(p.db.task(tid)["result"])["summary"] == "cells unreported: 3 requested. sweep finished"
+    assert "recorded as progress, not a receipt" in ob.record(p, oid, "receipt", f"delivered by #{tid}", tid)
+    assert ob.get(p.db, oid)["receipt"] is None

@@ -1419,6 +1419,21 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
     return out
 
 
+def detail(db, oid: str, where=None) -> list[str]:
+    """One obligation's read-only detail (`ttp obligation show`): its list line, then every recorded
+    progress line, oldest first, each with who recorded it."""
+    from . import timefmt
+    o = get(db, oid)
+    if not o:
+        raise ValueError(f"no obligation {oid}; `ttp obligation list` shows them")
+    out = [next(l for l in lines(db, where=where) if l.startswith(f"{oid}  "))]
+    rows = [(e["at"], f"#{tid}", e["text"]) for tid, own in o["owners"].items()
+            for e in (own.get("evidence") or [])]
+    rows += [(h["at"], "coordinator", h["evidence"]) for h in (o.get("history") or [])]
+    out += [f"{who} {timefmt.short(at, where)}: {text}" for at, who, text in sorted(rows)]
+    return out
+
+
 def _held_open(db, o: dict) -> str | None:
     """Why `o`, every owner ended, is not closed by its owners finishing (unmet_handoff), for lines()."""
     ids = _owner_ids(o)

@@ -8636,6 +8636,13 @@ class Daemon:
         else:
             new = "failed"
         carry_run = r.get("role") == carry.ROLE and task["kind"] == "code"   # an inline review: never an attempt when it ends
+        if carry_run and isinstance(result, dict):
+            # A review hand-off replaces the work hand-off on the task's record, so the cells the work
+            # run reported stay on it (a later re-check of the stored hand-off sees them, not a verdict).
+            prev = load_result(task["result"])
+            result = {**{k: prev[k] for k in (cells.FIELD, cells.UNRUNNABLE)
+                         if _handoff_value(prev.get(k), k) and not _handoff_value(result.get(k), k)},
+                      **result}
         attempts = int(task["attempts"] or 0) + (0 if status in FREE_ENDS or waiting or reboot_lost or misread
                                                   or rejects or topped or resumed or (carry_run and status == "ok") else 1)
         if carry_run and status != "ok" and r.get("id"):   # the row said ok at process end: runcap and the waste ledger count it
@@ -8646,9 +8653,11 @@ class Daemon:
         # A done hand-off on a spec's `cells:` line that left requested cells unfinished or unreported
         # is never passed on as complete: its summary says so, and missing cells get a `continue:`
         # follow-up (the usual hop path queues it or leaves it to the coordinator). Status stays done.
-        # A review's verdict covers no cells, even when its spec quotes the reviewed task's line.
+        # A review's verdict covers no cells, even when its spec quotes the reviewed task's line:
+        # a review hand-off is never checked against the work task's `cells:` line.
         cell_chk = cells.check(task.get("spec"), result) \
-            if new == "done" and task["kind"] != "review" and isinstance(result, dict) else None
+            if new == "done" and task["kind"] != "review" and r.get("role") != carry.ROLE \
+            and isinstance(result, dict) else None
         cell_mark = cells.prefix(cell_chk)
         if new == "done" and task["kind"] != "review" and (skip := cells.ignored(task.get("spec"))):
             # A descriptive `cells:` line stored before spec checks refused it requests no cells.
