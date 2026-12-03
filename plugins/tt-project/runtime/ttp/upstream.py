@@ -1421,7 +1421,7 @@ def resolution(fp: str, recs: list[dict] | None = None) -> dict | None:
     return got[-1] if got and got[-1].get("kind") == "resolve" else None
 
 
-def reopen(fp: str, note: str = "", by: str = "", now: float | None = None) -> dict | None:
+def reopen_note(fp: str, note: str = "", by: str = "", now: float | None = None) -> dict | None:
     """The fix of note `fp` is no longer live (a revert took it out): it reads open again, with no
     fixed-in version, until it is resolved afresh. None, writing nothing, when it has no resolution."""
     fp = _check_fp(fp)

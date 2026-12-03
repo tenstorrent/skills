@@ -3445,7 +3445,7 @@ def _resolution_text(t: dict) -> str:
 
 
 def _reopen_reverted(p: Project, review_ids: list[int]) -> None:
-    """Reopen (upstream.reopen) each note recorded fixed for a task whose change a pushed forward revert
+    """Reopen (upstream.reopen_note) each note recorded fixed for a task whose change a pushed forward revert
     took off the push branch (the revert's `reverts:<id>` label): its fixed-in version no longer holds.
     The task that re-lands the change (`relands:<id>`) records it again at its own version."""
     for rid in dict.fromkeys(review_ids):
@@ -3455,7 +3455,7 @@ def _reopen_reverted(p: Project, review_ids: list[int]) -> None:
                 owner = int(lb.partition(":")[2])
                 for fp, _ in resolves_of(p, owner):
                     try:
-                        if not upstream.wontfixed(fp) and upstream.reopen(fp, f"#{rid} reverted #{owner}", p.name):
+                        if not upstream.wontfixed(fp) and upstream.reopen_note(fp, f"#{rid} reverted #{owner}", p.name):
                             _event(p.db, None, "upstream_reopened", f"revert #{rid} of #{owner} took out the fix of "
                                    f"upstream note {fp}: it is open again until it is re-landed", queued=False,
                                    severity="low")
