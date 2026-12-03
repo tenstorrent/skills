@@ -13898,38 +13898,9 @@ def _log_account_change(key: str, old, new) -> None:
 
 
 def _user_only_change(raw: dict, key: str, val) -> str | None:
-    """The user-only setting (coordinator.needs_users_word) that writing `val` at `key` into the project.json
-    `raw` would change, or None. A parent key (`budget`, `delivery`) counts through what it holds, and
-    turning a SAFE_WHEN_OFF switch off is the safe direction, as in the coordinator's own gate."""
-    import copy
-    from .coordinator import NEEDS_USER, SAFE_WHEN_OFF, needs_users_word
-
-    def at(node, dotted):
-        for part in dotted.split("."):
-            if not isinstance(node, dict) or part not in node:
-                return None
-            node = node[part]
-        return node
-
-    after = copy.deepcopy(raw)
-    node = after
-    for part in key.split(".")[:-1]:
-        nxt = node.get(part) if isinstance(node, dict) else None
-        node = node.setdefault(part, {}) if isinstance(nxt, dict) or nxt is None else None
-        if node is None:   # set_config fails on a scalar parent; nothing user-only changes here
-            return None
-    node[key.split(".")[-1]] = val
-
-    def leaves(node, dotted):
-        if not isinstance(node, dict) or not node:
-            return {dotted}
-        return set().union(*(leaves(v, f"{dotted}.{k}") for k, v in node.items()))
-    for k in sorted(leaves(at(raw, key), key) | leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
-        k = next((n for n in NEEDS_USER if k.startswith(n + ".")), k)
-        new = at(after, k)
-        if new != at(raw, k) and needs_users_word(k) and not (k in SAFE_WHEN_OFF and new in (False, "", [])):
-            return k
-    return None
+    """The user-only setting writing `val` at `key` would change: coordinator.user_only_change."""
+    from .coordinator import user_only_change
+    return user_only_change(raw, key, val)
 
 
 def _no_spill_run_refusal(key: str, value: str) -> str:

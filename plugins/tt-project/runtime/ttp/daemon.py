@@ -9501,6 +9501,7 @@ class Daemon:
             and not stale
         # The summary takes what the digest's cap leaves after the header, push note and daemon lines.
         room = min(1200, coord.EVENT_CHARS - len(head) - len(push_note) - len(text))
+        summary = coord.user_only_config_advice(summary, self.p.raw_config())
         text = f"{head}{_cut(summary, max(200, room), where)}{claimcheck.handoff_mark(result)}{push_note}{text}"
         if hop or requeued or quick or folds:
             chaincap.add_notice(db, text)
@@ -9543,7 +9544,7 @@ class Daemon:
                   f"proposed follow-up{tag}"
                   + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "") + ": "
                   f"{str(f['title'])[:200]}{f' [{start}]' if start else ''} — "
-                  f"{_cut(str(f.get('spec', '')), FOLLOWUP_SPEC_CHARS, where)}",
+                  f"{_cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()), FOLLOWUP_SPEC_CHARS, where)}",
                   "handled" if id(f) in folded else "queued", task["id"]))
             # The event's id is the follow-up's id (drop-followup, the digest's open list): in its own text.
             db.x("UPDATE events SET text=? WHERE id=?", (_with_id(db.one("SELECT text FROM events WHERE id=?",
@@ -24351,11 +24352,13 @@ def _with_id(text: str, eid: int) -> str:
 
 
 def _cut(text: str, n: int, where: str) -> str:
-    """`text` within `n` characters; a cut one says so and where the whole text is."""
+    """`text` within `n` characters; a cut one says so and where the whole text is. A cut point
+    inside a `ttp config` command moves past it (coord.config_safe_cut): its key and value stay
+    whole, so what the coordinator reads never loses the setting a hand-off names."""
     if len(text) <= n:
         return text
     note = f" … [cut; the whole text is in {where}]"
-    return text[:max(0, n - len(note))] + note
+    return text[:coord.config_safe_cut(text, max(0, n - len(note)))] + note
 
 
 def _proxied() -> bool:

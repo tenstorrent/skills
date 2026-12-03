@@ -92,6 +92,20 @@ def test_digest_results_are_resent_after_a_compaction_a_new_session_or_an_unackn
     assert why.startswith("full") and f"#{tid} done" in "\n".join(t for _, t in sent)
 
 
+def test_a_digest_result_naming_a_user_only_config_key_says_ask_the_user(env):
+    """A task whose summary names a `ttp config` command a run may not set gets 'user-only setting:
+    ask the user' next to it in the digest; a run-settable key gets none."""
+    from ttp import coordinator as coord
+    p = make(env)
+    p.db.x("UPDATE events SET status='handled'")
+    _dr_done(p, "widen the window", "The window is too small: ttp config demo budget.compact_window_tokens 60000 fixes it, "
+                                    "and ttp config demo checks.slots 8 helps too.")
+    parts, _ = coord.digest_parts(p, {}, [], [], {})
+    got = _dr_section(parts)
+    assert "ttp config demo budget.compact_window_tokens 60000 (user-only setting: ask the user)" in got
+    assert "checks.slots 8 (user-only" not in got
+
+
 def test_digest_results_keep_to_their_size_cap_and_name_what_is_left_out(env):
     from ttp import coordinator as coord, digestresults as dr
     p = make(env)
