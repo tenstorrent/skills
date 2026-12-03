@@ -3621,11 +3621,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   on the head and is compared with that rerun: failing on the base another way blocks. A rerun's selection stays in its own pytest process: a pytest a
   test starts never inherits it. Passing on the head rerun is flaky: it goes into the project's quarantine
   (`state/test_quarantine.json`: first seen, evidence, expiry after `checks.quarantine_days`, default 7),
-  which `ttp status` shows, and it does not block. No coordinator note: the tests newly quarantined on one
-  day (home zone) go into one deflake code task per test module, written model-free (title `Deflake
-  <module>: <tests>`, origin daemon, no premise check). It is held until the next day starts so the rest of
-  the day's flakes of that module join it; a task that already started is never rewritten (a later flake
-  opens another), and a test listed by an unfinished deflake task is not added again. Failing on the
+  which `ttp status` shows, and it does not block. No coordinator note: the tests newly quarantined go
+  into one deflake code task per test module, written model-free (title `Deflake <module>: <tests>`, origin
+  daemon, no premise check). It is held for a join window (`gates.deflake_join_min`, default 60 minutes, 0 =
+  start at once) so the flakes reported meanwhile join it; a task that already started is never rewritten
+  (a later flake opens another), and a test listed by an unfinished deflake task is not added again. Failing on the
   head rerun and passing on (or missing from) the base blocks, as does a rerun that cannot tell (a base
   rerun that cannot tell excuses nothing: its tests rerun on the head). Only the
   tests proven new (a conclusive head rerun failed them and a real base result on the same host passed or
