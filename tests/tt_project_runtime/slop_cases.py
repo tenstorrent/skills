@@ -665,3 +665,20 @@ def test_a_warm_scan_cut_short_by_its_budget_is_retried_on_a_later_tick(env, mon
     first = d._slop_warm
     d.warm_slop_cache(every_s=0)                  # a warmed tip is not warmed again
     assert d._slop_warm is first and not first.is_alive()
+
+
+def test_the_warm_step_is_skipped_when_the_de_slop_gate_is_off(env):
+    """A project that switched the hand-off's de-slop gate off gets no warm thread either: a finish
+    that scans nothing warm needs no warming."""
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-off")
+    commit("src/off.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-off", fork)
+    p.db.x("UPDATE runs SET status='running' WHERE task=?", (task["id"],))
+    d = Daemon(p.base)
+    d.cfg["worker"] = {"handoff_slop_check": False}
+    d.warm_slop_cache(every_s=0)
+    assert d._slop_warm is None and d._slop_warmed == {}

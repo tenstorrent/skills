@@ -8087,6 +8087,8 @@ class Daemon:
         step instead of the whole repository. A task is warmed once per branch tip; a warm its
         budget cut short (a partial delta) is not marked done, so a later tick resumes it from what
         the cache kept."""
+        if (self.cfg.get("worker") or {}).get("handoff_slop_check") is False:
+            return   # the project switched the de-slop gate off: its finish scans nothing warm
         now = time.time()
         if now - self._slop_warm_at < every_s:
             return

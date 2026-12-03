@@ -343,7 +343,6 @@ def _save(cache: str | None) -> None:
     with _LOCK:   # one writer at a time: the tmp file and the flag are shared by every thread
         if not _dirty:
             return
-        import os
         files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
                  for (b, p, m), i in _CACHE.items()}
         tmp = f"{cache}.{os.getpid()}.tmp"
