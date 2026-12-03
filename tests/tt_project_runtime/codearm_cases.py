@@ -3556,7 +3556,8 @@ def test_glm_guard_reads_a_loop_variable_as_its_list_only_in_a_straight_line_com
                 f"f=ls; .>/dev/null <(echo 'f=bash'); {run}", f"f=ls; .{{,}} <(echo 'f=bash'); {run}",
                 f"f=ls; y=\"${{x#'\"'}}\"; f=bash; z=\\'; {run}",
                 *(f"for f in bash ls; do {w}; done; {run}" for w in ("break", "return", "exit", "continue")),
-                'for f in $L; do rm -rf "$f"; done'):   # a $(...)-computed list is staged and judged at run time
+                'for f in $L; do rm -rf "$f"; done', 'for a in $(ls); do for b in $L; do rm -rf "$b"; done; done',
+                'for a in x; do for b in $L; do rm -rf "$b"; done; done'):   # a $(...)-computed list is staged
         assert deny(cmd), cmd
     for cmd in ('for f in $(cat l); do rm -rf "$f"; done', 'for f in $(find . -name x); do rm -rf "$f"; done',
                 'for f in $(cat l); do echo x > "$f"; done'):

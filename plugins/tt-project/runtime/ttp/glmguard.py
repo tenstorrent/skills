@@ -1212,7 +1212,7 @@ def _set_once(text: str, home: str) -> str:
 
 # a loop over a list the guard cannot read (`for f in $(cat l)`, `$L`, a glob under `$D`) whose body or what follows
 # writes or deletes its variable (`rm "$f"`, `> "$f"`): a target the guard never sees
-_COMPUTED_FOR = re.compile(r"(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*for\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*[$`][^;\n]*?)\s*(?:;|\n)\s*do\b")
+_COMPUTED_FOR = re.compile(r"(?:^|(?<=[;&|({\n])|(?<=\bdo\s)|(?<=\bthen\s)|(?<=\belse\s))\s*for\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*[$`][^;\n]*?)\s*(?:;|\n)\s*do\b")
 
 
 def computed_loop_write(view: str) -> str | None:
