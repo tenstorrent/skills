@@ -1399,13 +1399,13 @@ def _sleeping_process(pid):
         return False
 
 
-def _busy_job(tmp_path, spin=True):
+def _busy_job(tmp_path, spin=True, name="job"):
     """A detached job whose wrapper (a session leader carrying its .rc) spins or sleeps, whose lock is held and
     whose log is an hour old; (rc, lock file, process)."""
     import os
     import subprocess
     from ttp import detach
-    rc, lk = _running_job(tmp_path)
+    rc, lk = _running_job(tmp_path, name=name)
     ready = rc.with_suffix(".ready")
     code = "while True: pass" if spin else "import pathlib, sys, time; pathlib.Path(sys.argv[2]).touch(); time.sleep(600)"
     proc = subprocess.Popen(["python3", "-c", code, str(rc), str(ready)], start_new_session=True)
@@ -1416,6 +1416,7 @@ def _busy_job(tmp_path, spin=True):
     log.write_text("cell 1 done\n")
     old = time.time() - 3600
     os.utime(log, (old, old))
+    os.utime(detach.started(rc), (old, old))   # a start that long ago is no progress either
     return rc, lk, proc
 
 
@@ -1439,7 +1440,7 @@ def test_a_detached_job_with_a_quiet_log_holds_while_its_cpu_grows_and_wakes_whe
         lk.close()
     # A sleeping job uses no CPU: a quiet log stalls it as before.
     waitgate._CPU.clear()
-    rc, lk, proc = _busy_job(tmp_path, spin=False)
+    rc, lk, proc = _busy_job(tmp_path, spin=False, name="sleeper")   # its own rc path: the spin job's kill marks .lost there
     try:
         tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
         _gate_decide(p, tid)
