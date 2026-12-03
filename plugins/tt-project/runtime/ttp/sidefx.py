@@ -562,6 +562,13 @@ def _code_writes(code: str) -> list[str] | None:
     def placed(e) -> bool:   # names an absolute path, never only a relative one
         return any(w[:1] in "/~$" for x in texts(e, set()) for w in _path_words(x))
 
+    def opened(e, seen=()) -> bool:   # a file object: an open(...) call, a name bound only to one, sys.stdout
+        if isinstance(e, ast.Call):
+            return (e.func.attr if isinstance(e.func, ast.Attribute) else getattr(e.func, "id", "")) == "open"
+        if isinstance(e, ast.Name) and e.id not in seen:
+            return bool(binds.get(e.id)) and all(opened(v, (*seen, e.id)) for v in binds[e.id])
+        return isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id == "sys"
+
     targets: list = []
     for c in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
         f, args = c.func, [a for a in c.args if not (isinstance(a, ast.Constant) and not isinstance(a.value, str))]
@@ -573,8 +580,10 @@ def _code_writes(code: str) -> list[str] | None:
         if any(isinstance(a, ast.Starred) for a in c.args) or any(k.arg is None for k in c.keywords):
             return None
         recv = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
-        foreign = attr == "open" and recv in mods and recv not in OPEN_MODULES or attr in ("write", "writelines", "dump") \
-            and not own and recv not in DATA_MODULES   # shelve.open, joblib.dump, a module's write(path)
+        foreign = attr == "open" and (recv in mods and recv not in OPEN_MODULES or own and c.args[:1] and not (
+            isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) <= set("rwabxtU+"))) \
+            or attr in ("write", "writelines", "dump") and (not opened(f.value) if own else recv not in DATA_MODULES)
+        # shelve.open, fs.open(path), joblib.dump, ElementTree(...).write(path): writers the scan does not model
         if attr == "open" and not foreign:
             if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
                                          and not set(mode.value) & set("wax+")):
