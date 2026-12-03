@@ -19818,6 +19818,7 @@ class Daemon:
             # So is a detached job that failed.
             failed = rc is None or rc != 0 or said == JOB_FAILED
             tier = task["tier"] if task["tier"] in bud.TIER_ORDER else "standard"
+            db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: {why or 'its run is gone'}"[:500])   # not "running"
             self._wake_waiting(task, f"{said}; its on_pass_cmd did not record done "
                                      f"({why or 'its run is gone'}; ran with {where}); "
                                      f"the end of its output:\n{tail}", now,

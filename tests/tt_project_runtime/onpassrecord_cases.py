@@ -80,9 +80,13 @@ def test_a_failed_exit_is_not_adopted_even_with_a_valid_result_on_disk(env, monk
     _settle_on_pass(d, tid)
     task = p.db.task(tid)
     assert task["status"] != "done" and "exit 3" in json.loads(task["result"])["woke"], dict(task)
-    # The next pass of the probe runs the command again: its valid result came with a failed exit.
-    _settle_on_pass(dmod.Daemon(p.base), tid)
-    assert _starts(count) == ["start", "start"], _starts(count)
+    assert task["blocked_reason"].startswith("on_pass_cmd ended, hand-off not recorded: exit 3"), task["blocked_reason"]
+    # Its valid result came with a failed exit: a later start of the wait does not adopt it.
+    out = run_dir / "on_pass"
+    assert (out / "result.json").exists() and (out / "exit").read_text().strip() == "3"
+    assert dmod.Daemon._adopted_on_pass(out, {"cmd": "x", "n": 1}) is False
+    assert dmod.Daemon._adopted_on_pass(out, {"cmd": "x", "n": 1}, {"status": "done", "summary": "y"}) is False
+    assert _starts(count) == ["start"]
 
 
 def test_a_wait_whose_command_ended_unrecorded_says_so_and_a_third_start_raises_one_alarm(env, monkeypatch, tmp_path):
