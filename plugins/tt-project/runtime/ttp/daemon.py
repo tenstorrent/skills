@@ -1471,6 +1471,9 @@ class Daemon:
         self._git_attempts: dict[int, gitmemo.Attempt] = {}   # task -> its finish's gitreplay attempt, from the warm-up
         self._claim_fetch: dict[int, dict] = {}   # task -> its landed-claim check's fetch cache, read before the tx
         self._slop_blocks: dict[int, tuple[str, str]] = {}   # task -> (head, its review's de-slop block), read before the tx
+        self._slop_warm: threading.Thread | None = None   # the cache-warming scan in flight (warm_slop_cache)
+        self._slop_warmed: dict[int, str] = {}   # task -> the branch tip whose de-slop scan the cache holds
+        self._slop_warm_at = 0.0   # when warm_slop_cache last looked at the running runs
         self._start_rc: dict[int, tuple[int | str, float, str]] = {}   # a start_when's last not-yet or broken verdict
         self._premise_runs: dict[int, tuple] = {}   # task -> its running premise command: (Pending, started, cmd)
         self._premise_ok: dict[int, tuple[float, str]] = {}   # task -> when its premise command last exited 0, cmd
@@ -2463,7 +2466,7 @@ class Daemon:
             self._last_cfg = now
             self.jev = babysit.wrap(self.cfg, Jev(self.cfg, db=self.p.db, pause=self._jev_pause), self.p.db,
                                     self._chat_pause, log=lambda m: log(self.p, m), quota=self._quota_on)
-        for step in (self.lift_boot_pause, self.reap_runs, self.reap_waiting_checks, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
+        for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
                      self.verify_pushes,
                      self.tick_prune_worktrees, self.prune_leftovers, self.branch_cap, self.rollout_watch, self.land_harness_worktrees, self.backup_branches, self.check_local_only, self.check_disk,
                      self.sweep_alerts, self.check_release, self.sync_shared_pauses, self.check_pause_ends, self.check_move, self.track_outages,
@@ -8077,6 +8080,44 @@ class Daemon:
                 self._slop_blocks[task["id"]] = (full, self._slop_block(task, task["branch"], full))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read before finishing: {type(e).__name__}: {e}")
+
+    def warm_slop_cache(self, every_s: float = 300) -> None:
+        """While a code task's worker run is going, read its branch's whole trees into the de-slop
+        scan's cache, in a thread off the tick: the run's finish then scans a warm cache inside its
+        step instead of the whole repository. A task is warmed once per branch tip; a warm its
+        budget cut short (a partial delta) is not marked done, so a later tick resumes it from what
+        the cache kept."""
+        now = time.time()
+        if now - self._slop_warm_at < every_s:
+            return
+        self._slop_warm_at = now
+        if self._slop_warm and self._slop_warm.is_alive():
+            return
+        due: list[tuple[dict, str]] = []
+        for t in self.p.db.q("SELECT t.* FROM runs r JOIN tasks t ON t.id = r.task "
+                             "WHERE r.status='running' AND r.role='worker' AND t.kind='code' "
+                             "AND ifnull(t.branch, '') != ''"):
+            if any(t["id"] == task["id"] for task, _ in due):   # two runs of one task: one warm
+                continue
+            tip = self._branch_tip(t["branch"])[0]
+            if tip and self._slop_warmed.get(t["id"]) != tip:
+                due.append((t, tip))
+        if due:
+            self._slop_warm = threading.Thread(target=self._warm_slop, args=(due,), daemon=True, name="slop-warm")
+            self._slop_warm.start()
+
+    def _warm_slop(self, due: list[tuple[dict, str]]) -> None:
+        """warm_slop_cache's thread: the whole-tree delta of each due task, which fills the cache
+        and keeps the delta the finish's gate and review block then reuse."""
+        for task, tip in due:
+            try:
+                base, _ = worktree.own_base(self.p, task, task["branch"])
+                d = slop.delta(self.p.root, base, tip, self.cfg.get("deslop"),
+                               str(self.p.state / "slop-cache.json"))
+                if not d.get("duplicates_partial"):
+                    self._slop_warmed[task["id"]] = tip
+            except Exception as e:
+                log(self.p, f"task {task['id']}: warming the de-slop cache failed: {type(e).__name__}: {e}")
 
     def _prefetch_hop(self, task: dict, fups: list[dict]) -> None:
         """For _prefetch_git: what _split and _continue_ready read from git for a done task."""

@@ -30,6 +30,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import tokenize
 from collections import defaultdict
@@ -306,6 +307,7 @@ _CACHE_MAX = 20000
 VERSION = 2   # bump with a change to what a file's scan records: older cache files are ignored
 _loaded: set[str] = set()
 _dirty = False   # _CACHE gained or lost an entry since the last _save: without it the cache file is not rewritten
+_LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
 
 _DELTA: tuple[tuple, dict] | None = None   # (key, result) of the last delta: one finish's gate and block share it
 
@@ -325,29 +327,33 @@ def _load(cache: str | None) -> None:
         return
     if raw.get("version") != VERSION:
         return
-    for k, v in raw.get("files", {}).items():
-        blob, path, maxl = k.split("|", 2)[0], k.split("|", 2)[1], int(k.rsplit("|", 1)[1])
-        i = _Info(path, v["test"])
-        for f in _Info.__slots__[2:]:
-            setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
-        _CACHE[(blob, path, maxl)] = i
+    with _LOCK:
+        for k, v in raw.get("files", {}).items():
+            blob, path, maxl = k.split("|", 2)[0], k.split("|", 2)[1], int(k.rsplit("|", 1)[1])
+            i = _Info(path, v["test"])
+            for f in _Info.__slots__[2:]:
+                setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
+            _CACHE[(blob, path, maxl)] = i
 
 
 def _save(cache: str | None) -> None:
     global _dirty
     if not cache or not _dirty:
         return
-    import os
-    files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
-             for (b, p, m), i in _CACHE.items()}
-    tmp = f"{cache}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w") as f:
-            json.dump({"version": VERSION, "files": files}, f)
-        os.replace(tmp, cache)
-        _dirty = False
-    except OSError:
-        pass
+    with _LOCK:   # one writer at a time: the tmp file and the flag are shared by every thread
+        if not _dirty:
+            return
+        import os
+        files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
+                 for (b, p, m), i in _CACHE.items()}
+        tmp = f"{cache}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump({"version": VERSION, "files": files}, f)
+            os.replace(tmp, cache)
+            _dirty = False
+        except OSError:
+            pass
 
 
 def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
@@ -364,10 +370,11 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
         global _dirty
-        while len(_CACHE) >= _CACHE_MAX:   # evict the oldest entry: a tree over the cap keeps its newest
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[ck] = info
-        _dirty = True
+        with _LOCK:
+            while len(_CACHE) >= _CACHE_MAX:   # evict the oldest entry: a tree over the cap keeps its newest
+                _CACHE.pop(next(iter(_CACHE)))
+            _CACHE[ck] = info
+            _dirty = True
     return info
 
 

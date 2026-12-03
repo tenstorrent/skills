@@ -606,3 +606,62 @@ def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):
     assert calls and "Scan delta of this change" in d._slop_blocks[task["id"]][1]
 
 
+
+
+def test_a_running_code_task_warms_the_scan_cache_off_the_tick(env, monkeypatch):
+    """While a code task's worker run is going, a tick step reads its branch's whole trees into the
+    de-slop scan's cache in a thread off the tick: the run's finish then analyzes no file inside its
+    own step, the warm cache and the shared delta serving both its gate and its review block."""
+    from ttp import slop
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-warm")
+    commit("src/warm.py", _SLOPPY)
+    tip = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-warm", fork)
+    p.db.x("UPDATE runs SET status='running' WHERE task=?", (task["id"],))
+    d = Daemon(p.base)
+    d.warm_slop_cache(every_s=0)
+    d._slop_warm.join()
+    assert d._slop_warmed == {task["id"]: tip}, d._slop_warmed   # the whole trees read, the tip marked
+
+    analyzed = []
+    real = slop._analyze
+
+    def counting(*a, **k):
+        analyzed.append(a[0])
+        return real(*a, **k)
+    monkeypatch.setattr(slop, "_analyze", counting)
+    d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    assert analyzed == [], analyzed          # a warm finish scans no file inside its step
+    assert "Scan delta of this change" in d._slop_blocks[task["id"]][1]
+
+
+def test_a_warm_scan_cut_short_by_its_budget_is_retried_on_a_later_tick(env, monkeypatch):
+    """A warm whose budget ran out before the whole trees were read marks no tip, so the next tick
+    resumes it from what the cache kept; a task whose tip is warmed is not warmed again."""
+    from ttp import slop
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-partial")
+    commit("src/partial.py", _SLOPPY)
+    tip = git("rev-parse", "ttp/slop-partial")
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-partial", fork)
+    p.db.x("UPDATE runs SET status='running' WHERE task=?", (task["id"],))
+    monkeypatch.setattr(slop, "delta", lambda *a, **k: {"duplicates_partial": True})
+    d = Daemon(p.base)
+    d.warm_slop_cache(every_s=0)
+    d._slop_warm.join()
+    assert d._slop_warmed == {}, d._slop_warmed   # a partial warm marks no tip
+
+    monkeypatch.setattr(slop, "delta", lambda *a, **k: {})
+    d.warm_slop_cache(every_s=0)                  # the next tick takes up the same tip again
+    d._slop_warm.join()
+    assert d._slop_warmed == {task["id"]: tip}
+    first = d._slop_warm
+    d.warm_slop_cache(every_s=0)                  # a warmed tip is not warmed again
+    assert d._slop_warm is first and not first.is_alive()
