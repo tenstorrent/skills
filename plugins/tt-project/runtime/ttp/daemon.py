@@ -8650,8 +8650,9 @@ class Daemon:
             # reported about the `cells:` line stays on it: the cells it reported, and the mark it
             # earned (a receipt stays refused for cells no run ever reported).
             prev = load_result(task["result"])
+            own = fix_run and _handoff_value(result.get(cells.FIELD), cells.FIELD)   # a fix run's own cells are checked afresh
             result = carry_cells(result, prev)
-            if prev.get("cells_checked") and (mark := cells.mark_of(str(prev.get("summary") or ""))) \
+            if prev.get("cells_checked") and not own and (mark := cells.mark_of(str(prev.get("summary") or ""))) \
                     and not cells.marked(summary):
                 summary, result = mark + summary, {**result, "cells_checked": True}
         attempts = int(task["attempts"] or 0) + (0 if status in FREE_ENDS or waiting or reboot_lost or misread
