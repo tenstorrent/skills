@@ -494,6 +494,8 @@ def test_a_tree_larger_than_the_cache_cap_keeps_a_warm_cache_on_a_rescan(tmp_pat
 def test_the_cache_json_is_rewritten_only_when_a_scan_analyzed_something_new(tmp_path):
     from ttp import slop
     root = _slop_repo(tmp_path, {"pkg/a.py": "def a(x):\n    return x\n"})
+    slop._CACHE.clear()   # a file another test already analyzed would be a hit and write nothing
+    slop._loaded.clear()
     cache = tmp_path / "cache.json"
     slop.scan(root, "HEAD", {"subsystems": []}, None, str(cache))
     assert cache.exists()
