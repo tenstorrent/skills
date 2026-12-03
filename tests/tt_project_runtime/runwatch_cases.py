@@ -234,14 +234,14 @@ def test_missed_update_counts_a_codex_or_cursor_run_whose_hook_ran_as_hooked(env
     assert d._missed_update(m, task, m_dir) is None, "a hooked mini run's read update counted as missed"
 
 
-def _drift_note_setup(env, tmp_path, update):
+def _drift_note_setup(env, tmp_path, update, role=None, phase=None):
     """A code task whose run ends done while `update` sits unread in its steer.md, and the task's
     spec moved on after the run started (so the run's spec_sha is stale): the state a finish with an
     unread update is judged on."""
     from ttp.daemon import Daemon
     from ttp.prompts import spec_digest
     from ttp.providers.base import RunUsage as Usage
-    from ttp import worktree
+    from ttp import carry, worktree
     p = make(env)
     d = Daemon(p.base)
     tid = p.db.add_task("land the fix", "Land the fix.", kind="code", tier="standard", origin="coordinator")
@@ -257,8 +257,10 @@ def _drift_note_setup(env, tmp_path, update):
     run_dir.mkdir()
     (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "landed"}))
     (run_dir / "steer.md").write_text(update)
-    d._finish_worker({"task": tid, "provider": "claude", "note": json.dumps({"spec_sha": started})},
-                     Usage(cost_usd=1.0), "ok", run_dir)
+    if phase:
+        carry.advance(p.db, tid, phase)
+    d._finish_worker({"task": tid, "provider": "claude", "note": json.dumps({"spec_sha": started}),
+                      **({"role": role} if role else {})}, Usage(cost_usd=1.0), "ok", run_dir)
     return p, tid
 
 
@@ -287,6 +289,17 @@ def test_a_done_run_with_an_unread_real_spec_update_is_sent_back(env, tmp_path):
         p, tid = _drift_note_setup(env, tmp_path, update)
         t = p.db.task(tid)
         assert t["status"] == "queued" and "reached your last run" in str(t["result"]), (update[:40], t["result"])
+
+
+def test_an_inline_review_or_fix_run_with_an_unread_spec_update_is_sent_back(env, tmp_path):
+    """The carry cells rule changes a review or fix hand-off on the way in, never whether an unread
+    update sends it back."""
+    from ttp import carry
+    update = "\n## Update Thu 12:45 PST\nAdd the leak scan to the checks before you hand off.\n"
+    for role, phase in ((carry.ROLE, None), (None, carry.FIX)):
+        p, tid = _drift_note_setup(env, tmp_path, update, role=role, phase=phase)
+        t = p.db.task(tid)
+        assert t["status"] == "queued" and "reached your last run" in str(t["result"]), (role, phase, t["result"])
 
 
 def test_runwatch_keeps_the_last_call_when_a_result_arrives_for_a_call_it_never_saw(env, tmp_path):
