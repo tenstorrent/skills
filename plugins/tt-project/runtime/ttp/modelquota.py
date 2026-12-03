@@ -53,6 +53,9 @@ ALT_KEY = "providers.chat.quota_alternates"   # account setting: the ordered alt
 FLASH_MAX, FLASH_MIN_CALLS = 0.05, 20
 COUNT_S = 7 * 86400            # a model's call and refusal counts start over this often
 EMPTY_S = 8 * 86400            # a model's empty windows are kept this long (past the 7-day report)
+DAY_S = 86400                  # the window of the empty-bucket report and alert
+HOUR_S = 3600
+ALERT_H = 4                    # hours empty of the last day that raise the alert (coordinator.quota_empty_alert_h)
 MINUTE_S = 60                  # a 429 naming a window this short is the per-minute cap: a short hold, never a bucket mark
 BACKOFF_S, BACKOFF_MAX_S = 120, 1800   # a cut holds the model at least this long, doubling per cut in a row
 DEFAULT_NEED, MIN_RUNS, HISTORY = 2_000_000, 3, 200   # expected tokens with no history; runs needed, runs read
@@ -148,7 +151,7 @@ def empty_why(since: float, now: float, st: dict | None = None) -> dict[str, tup
 
 def limit_name(resource: str, window_s: int) -> str:
     """'hourly request limit', 'daily token limit', ... for a 429's resource and window."""
-    win = {60: "per-minute", 3600: "hourly", 86400: "daily"}.get(window_s, f"{window_s} s")
+    win = {MINUTE_S: "per-minute", HOUR_S: "hourly", DAY_S: "daily"}.get(window_s, f"{window_s} s")
     return f"{win} {resource.removeprefix('llm_').rstrip('s')} limit"
 
 
