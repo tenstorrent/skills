@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from . import budget as bud
-from . import jevuse, locks, probematch
+from . import jevuse, jobuse, locks, probematch
 from .db import DB
 from .util import read_dict
 from .liveness import pid_alive
@@ -157,28 +157,14 @@ def checks_hold(cfg: dict, probe: Any, now: float, answer: tuple | None = None) 
     return "running", "its checks still run and their log advances"
 
 
-_CPU: dict[str, float] = {}   # a detached job's CPU seconds at the last look (this process only)
-
-
-def cpu_seconds(rc: Path) -> float | None:
-    """The CPU seconds of the live job tree at this .rc (jobuse's sample); None when it is not running."""
-    from . import detach, jobuse
-    pid = jobuse.live_pid({**detach._entry(Path(rc)), "rc": str(rc)})
-    got = jobuse.sample(pid) if pid else None
-    return got["cpu"] if got else None
-
-
-def _cpu_grew(rcs: list) -> bool:
-    """Whether any of these jobs used CPU since the last look; a first look only records the count."""
-    grew = False
+def _cpu_grew(p, rcs: list) -> bool:
+    """Whether any of these jobs used CPU over the daemon's recent samples (jobuse's ring in kv job_use)."""
+    use = p.db.kv(jobuse.KV, {}) or {}
     for rc in rcs:
-        now_t, before = cpu_seconds(rc), _CPU.get(str(rc))
-        if now_t is None:
-            _CPU.pop(str(rc), None)
-            continue
-        _CPU[str(rc)] = now_t
-        grew = grew or before is not None and now_t > before
-    return grew
+        ring = ((use.get(str(rc)) or {}).get("st") or {}).get("ring") or []
+        if len(ring) > 1 and ring[-1][1] > ring[0][1]:
+            return True
+    return False
 
 
 def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
@@ -214,14 +200,12 @@ def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
             # last looked) has stopped producing: its cells may have ended underneath it, so the missing
             # exit code is no evidence.
             # A job whose processes still use CPU is working, whatever its log shows.
-            busy = _cpu_grew(rcs)
+            busy = _cpu_grew(p, rcs)
             last = detach.last_progress(probe)
             stall = float(settings(cfg)["checks_stall_s"])
             if not busy and last is not None and stall and now - max(last, since) >= stall:
                 return None
             return f"its detached job{'s' if len(rcs) > 1 else ''} still run{'' if len(rcs) > 1 else 's'} with no exit code"
-        for rc in rcs:   # a job that is over keeps no CPU sample
-            _CPU.pop(str(rc), None)
         return None
     found, rest = locks.lock_probe_parts(probe)
     if len(found) == 1 and not rest:
@@ -323,7 +307,7 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
     try:   # the chat watcher first: it costs nothing, so jevuse's pay check does not hold it
         if got := _ask_watcher(db, cfg, jev, task, state, now):
             return got
-    except Exception as e:   # the gate never loses a wake: an error wakes the model
+    except Exception as e:   # an error wakes the model, but decide() keeps a wait whose probe still says not yet
         return Decision(True, "fallback", f"watcher unavailable: {type(e).__name__}", extra={"unanswered": True})
     if hasattr(jev, "decision"):   # the watcher logged why it did not answer: Jev itself decides, never a re-ask
         jev = jev.jev
@@ -340,7 +324,7 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
                                  "done now.",
                          "false": "Nothing new: the thing waited on is plainly still in progress or pending."}},
         }, purpose=USE, timeout=JEV_TIMEOUT_S)
-    except Exception as e:   # the gate never loses a wake: an error wakes the model
+    except Exception as e:   # an error wakes the model, but decide() keeps a wait whose probe still says not yet
         return Decision(True, "fallback", f"jev unavailable: {type(e).__name__}", extra={"unanswered": True})
     if not ans and getattr(jev, "pending", False):   # Haiku answers in the background: look again in a minute
         return Decision(False, "haiku", "Haiku's answer is on its way", extra={"delay_s": 60.0, "pending": True})

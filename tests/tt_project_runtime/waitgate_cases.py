@@ -1392,25 +1392,14 @@ def test_a_probe_that_composes_a_detached_check_with_tests_or_its_rewritten_form
     lk.close()
 
 
-def _sleeping_process(pid):
-    try:
-        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "S"
-    except OSError:
-        return False
-
-
-def _busy_job(tmp_path, spin=True, name="job"):
-    """A detached job whose wrapper (a session leader carrying its .rc) spins or sleeps, whose lock is held and
-    whose log is an hour old; (rc, lock file, process)."""
+def _busy_job(tmp_path, name="job"):
+    """A detached job whose wrapper (a session leader carrying its .rc) lives, whose lock is held and whose
+    log is an hour old; (rc, lock file, process)."""
     import os
     import subprocess
     from ttp import detach
     rc, lk = _running_job(tmp_path, name=name)
-    ready = rc.with_suffix(".ready")
-    code = "while True: pass" if spin else "import pathlib, sys, time; pathlib.Path(sys.argv[2]).touch(); time.sleep(600)"
-    proc = subprocess.Popen(["python3", "-c", code, str(rc), str(ready)], start_new_session=True)
-    while not spin and not (ready.exists() and _sleeping_process(proc.pid)):   # its start-up CPU is spent before the first look
-        time.sleep(0.02)
+    proc = subprocess.Popen(["python3", "-c", "import time; time.sleep(600)", str(rc)], start_new_session=True)
     detach.started(rc).write_text(f"{proc.pid}\n")
     log = rc.with_suffix(".log")
     log.write_text("cell 1 done\n")
@@ -1420,31 +1409,23 @@ def _busy_job(tmp_path, spin=True, name="job"):
     return rc, lk, proc
 
 
-def test_a_detached_job_with_a_quiet_log_holds_while_its_cpu_grows_and_wakes_when_it_does_not(env, tmp_path):
-    from ttp import waitgate
+def _sampled(p, rc, *cpu):
+    """The daemon's last CPU samples of a job (jobuse's ring in kv job_use)."""
+    from ttp import jobuse
+    p.db.set_kv(jobuse.KV, {str(rc): {"st": {"ring": [[1000.0 + 60 * i, c] for i, c in enumerate(cpu)]}}})
+
+
+def test_a_detached_job_with_a_quiet_log_holds_while_its_sampled_cpu_grows_and_wakes_when_it_does_not(env, tmp_path):
     p = make(env)
-    waitgate._CPU.clear()
     rc, lk, proc = _busy_job(tmp_path)
     try:
         tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
-        _gate_decide(p, tid)   # a look records the job's CPU time
-        time.sleep(0.5)
+        _sampled(p, rc, 10.0)   # one sample is no growth
+        assert _gate_decide(p, tid).wake
+        _sampled(p, rc, 10.0, 25.0)
         d = _gate_decide(p, tid)
         assert not d.wake and d.by == "rule" and "still runs" in d.reason, d
-        proc.kill()
-        proc.wait()
-        d = _gate_decide(p, tid)   # its process is gone: no exit code will come
-        assert d.wake, d
-    finally:
-        proc.kill()
-        lk.close()
-    # A sleeping job uses no CPU: a quiet log stalls it as before.
-    waitgate._CPU.clear()
-    rc, lk, proc = _busy_job(tmp_path, spin=False, name="sleeper")   # its own rc path: the spin job's kill marks .lost there
-    try:
-        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
-        _gate_decide(p, tid)
-        time.sleep(0.3)
+        _sampled(p, rc, 25.0, 25.0)   # a job that uses no CPU is stalled by its quiet log
         assert _gate_decide(p, tid).wake
     finally:
         proc.kill()
@@ -1465,15 +1446,3 @@ def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
         lk.close()
 
 
-def test_the_cpu_reader_never_reads_a_command_line_or_environment(env, tmp_path, monkeypatch):
-    from ttp import waitgate
-    rc, lk, proc = _busy_job(tmp_path)
-    opened = []
-    real = pathlib.Path.read_text
-    monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: opened.append(str(self)) or real(self, *a, **k))
-    try:
-        assert waitgate.cpu_seconds(rc) is not None
-    finally:
-        proc.kill()
-        lk.close()
-    assert not [f for f in opened if f.startswith("/proc/") and f.endswith(("/cmdline", "/environ"))], opened

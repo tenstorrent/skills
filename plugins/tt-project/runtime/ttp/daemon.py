@@ -24843,34 +24843,16 @@ def _waited_jobs(retry_when: str) -> list[Path]:
     """The .rc paths of the `ttp detach --check <rc...>` a retry_when waits on, alone or among model-free
     tests (`test -e f || ttp detach --check x.rc`, and the fallback guard_or rewrites); [] for anything else
     (a remote check, a flag, another command, no or two such checks)."""
-    try:
-        lex = shlex.shlex(retry_when, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        words = list(lex)
-    except ValueError:
-        return []
-    ops, rcs, i, first = {"||", "&&", ";", "(", ")", "|"}, [], 0, True
-    while i < len(words):
-        w = words[i]
-        if w in ops:
-            first = True
-        elif first:
-            first = False
-            ttp = Path(w).name == "ttp"
-            if ttp and words[i + 1:i + 3] == ["detach", "--check"]:
-                args = []
-                i += 3
-                while i < len(words) and words[i] not in ops:
-                    args.append(words[i])
-                    i += 1
-                if rcs or not args or any(a.startswith("-") or not a.endswith(".rc") or not Path(a).is_absolute()
-                                          for a in args):
-                    return []
-                rcs = [Path(a) for a in args]
-                continue
-            if ttp or w not in _PROBE_TESTS:
+    rcs: list[Path] = []
+    for cmd in unblock.wait_commands(retry_when) or [[]]:
+        if cmd and Path(cmd[0]).name == "ttp":
+            args = cmd[3:] if cmd[1:3] == ["detach", "--check"] else []
+            if rcs or not args or any(a.startswith("-") or not a.endswith(".rc") or not Path(a).is_absolute()
+                                      for a in args):
                 return []
-        i += 1
+            rcs = [Path(a) for a in args]
+        elif not cmd or cmd[0] not in _PROBE_TESTS:
+            return []
     return rcs
 
 
