@@ -333,16 +333,17 @@ def test_slop_reads_every_file_of_a_ref_with_its_own_text_when_the_cache_evicts_
     slop._CACHE.clear()
     slop.read_tree(root, "HEAD")                             # warm the cache with the base tree
     monkeypatch.setattr(slop, "_CACHE_MAX", len(slop._CACHE))   # every stored entry evicts the oldest
+    monkeypatch.setitem(slop._STATE, "cap", 0)
     head = _slop_commit(root, {"pkg/a_new.py": "def a_new(x):\n    return x\n",
                                "pkg/zz.py": "def h(x):\n    return x\n"})
-    infos = slop.read_tree(root, head)
-    assert len(infos) == 42, [i.path for i in infos]
+    only = {"pkg/a_new.py", "pkg/m0.py", "pkg/zz.py"}        # m0 is the oldest entry: a_new's miss evicts it
+    infos = slop.read_tree(root, head, only=only)
+    assert {i.path for i in infos} == only, [i.path for i in infos]
     assert len(slop._CACHE) == slop._CACHE_MAX, len(slop._CACHE)   # the cap evicts the oldest, it does not clear
     by_path = {i.path: i for i in infos}
     assert [n for n, _, _ in by_path["pkg/zz.py"].funcs] == ["h"]
     assert [n for n, _, _ in by_path["pkg/a_new.py"].funcs] == ["a_new"]
-    for i in range(40):                                      # no file carries another file's text
-        assert [n for n, _, _ in by_path[f"pkg/m{i}.py"].funcs] == [f"f{i}"], by_path[f"pkg/m{i}.py"].funcs
+    assert [n for n, _, _ in by_path["pkg/m0.py"].funcs] == ["f0"]
 
 
 def test_slop_delta_keeps_the_numbers_when_the_whole_tree_scan_misses_its_budget(tmp_path, monkeypatch):
@@ -468,15 +469,16 @@ def test_blob_reads_in_a_blob_less_partial_clone_never_fetch_one_blob_at_a_time(
     assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"]) == ("2", "a.b", "protocol.allow")
 
 
-def test_a_tree_larger_than_the_cache_cap_keeps_a_warm_cache_on_a_rescan(tmp_path, monkeypatch):
-    """The cache cap evicts the oldest entries instead of clearing, so a tree with more scanned files
-    than the cap serves its next scan from the cache for everything the cap still holds."""
+def test_a_tree_larger_than_the_cache_cap_is_served_wholly_from_the_cache_on_a_rescan(tmp_path, monkeypatch):
+    """The cache grows to hold the trees a scan reads, so a tree with more scanned files than the
+    configured cap reads no unchanged file on its second and third scan."""
     from ttp import slop
     files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
     root = _slop_repo(tmp_path, files)
     slop._CACHE.clear()
     slop._loaded.clear()
     monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    monkeypatch.setitem(slop._STATE, "cap", 0)
     reads = []
     real = slop._batch_texts
 
@@ -486,10 +488,9 @@ def test_a_tree_larger_than_the_cache_cap_keeps_a_warm_cache_on_a_rescan(tmp_pat
     monkeypatch.setattr(slop, "_batch_texts", counted)
     slop.scan(root, "HEAD", {"subsystems": []}, None, None)   # cold: every file read
     assert reads == [24], reads
-    slop.scan(root, "HEAD", {"subsystems": []}, None, None)   # warm: only the evicted slice is read
-    assert reads[-1] == 4, reads                              # the cap evicted the 4 oldest entries
     slop.scan(root, "HEAD", {"subsystems": []}, None, None)
-    assert reads[-1] == 4, reads                              # the evicted slice is stable: the same 4
+    slop.scan(root, "HEAD", {"subsystems": []}, None, None)
+    assert reads == [24, 0, 0], reads                         # warm: nothing unchanged is read again
 
 
 def test_the_cache_json_is_rewritten_only_when_a_scan_analyzed_something_new(tmp_path):
@@ -609,6 +610,48 @@ def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):
     assert calls and "Scan delta of this change" in d._slop_blocks[task["id"]][1]
 
 
+
+
+def test_a_review_block_deslop_budget_of_zero_means_the_default_not_no_time(env, monkeypatch):
+    import time as _time
+    from ttp import slop, stepclock
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-zero")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-zero", fork)
+    budgets = []
+    monkeypatch.setattr(slop, "delta", lambda root, base, head, cfg=None, cache=None, budget_s=None: (
+        budgets.append(budget_s) or {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}))
+    monkeypatch.setattr(_time, "monotonic", lambda: 0.0)
+    d = Daemon(p.base)
+    d.cfg["deslop"] = {"budget_s": 0}
+    stepclock.begin("reap_runs", 30, 5)
+    try:
+        d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    finally:
+        stepclock.end()
+    assert len(budgets) == 2 and budgets[1] > 0, budgets   # the block's scan starts and gets time, not a deadline already past
+
+
+def test_the_warm_bookkeeping_drops_a_task_whose_run_ended(env):
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-ended")
+    commit("src/ended.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-ended", fork)
+    p.db.x("UPDATE runs SET status='running' WHERE task=?", (task["id"],))
+    d = Daemon(p.base)
+    d.warm_slop_cache(every_s=0)
+    d._slop_warm.join()
+    assert task["id"] in d._slop_warmed
+    p.db.x("UPDATE runs SET status='done' WHERE task=?", (task["id"],))
+    d.warm_slop_cache(every_s=0)
+    assert d._slop_warmed == {}, d._slop_warmed
 
 
 def test_a_running_code_task_warms_the_scan_cache_off_the_tick(env, monkeypatch):

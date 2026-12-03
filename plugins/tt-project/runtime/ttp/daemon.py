@@ -8096,9 +8096,12 @@ class Daemon:
         if self._slop_warm and self._slop_warm.is_alive():
             return
         due: list[tuple[dict, str]] = []
-        for t in self.p.db.q("SELECT t.* FROM runs r JOIN tasks t ON t.id = r.task "
-                             "WHERE r.status='running' AND r.role='worker' AND t.kind='code' "
-                             "AND ifnull(t.branch, '') != ''"):
+        running = self.p.db.q("SELECT t.* FROM runs r JOIN tasks t ON t.id = r.task "
+                              "WHERE r.status='running' AND r.role='worker' AND t.kind='code' "
+                              "AND ifnull(t.branch, '') != ''")
+        for tid in set(self._slop_warmed) - {t["id"] for t in running}:   # a task whose run ended
+            self._slop_warmed.pop(tid, None)
+        for t in running:
             if any(t["id"] == task["id"] for task, _ in due):   # two runs of one task: one warm
                 continue
             tip = self._branch_tip(t["branch"])[0]
@@ -21962,9 +21965,10 @@ class Daemon:
             return f"(the scan was not read for this head: run `ttp slop --diff <its base>..{full[:12]}`)\n" + slop.RULE
         try:
             base, _ = worktree.own_base(self.p, task, branch)
+            budget = float((self.cfg.get("deslop") or {}).get("budget_s") or 0)   # 0 or less: no limit in slop.delta, the default here
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
                                      str(self.p.state / "slop-cache.json"),
-                                     handoffcheck.scan_budget(float((self.cfg.get("deslop") or {}).get("budget_s", slop.DEFAULTS["budget_s"]))))
+                                     handoffcheck.scan_budget(budget if budget > 0 else slop.DEFAULTS["budget_s"]))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE
