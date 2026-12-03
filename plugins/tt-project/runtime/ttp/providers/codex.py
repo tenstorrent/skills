@@ -76,6 +76,7 @@ MODEL_ITEMS = ("reasoning", "function_call", "custom_tool_call", "local_shell_ca
 READ_ONLY_OFF = ("shell_tool", "unified_exec", "web_search_request")
 # Codex adds its memories to the developer message after our instructions under this heading.
 CODEX_MEMORY_HEAD = "## Memory"
+COMPACT_TURN_LIMIT = 1   # tokens: any context is over it, so the short turn compacts
 COMPACT_TURN_PROMPT = "Reply with the single word: ok."   # the short turn that compacts the session (compact_turn)
 HOOK_TRUST_BYPASS = "--dangerously-bypass-hook-trust"
 IGNORE_USER_CONFIG = "--ignore-user-config"
@@ -158,7 +159,7 @@ class Codex(Provider):
             else:
                 body.append(a)
         tail = ["-"] if body[-1:] == ["-"] else []
-        return body[:len(body) - len(tail)] + resume + self.compact_args(1) + tail, COMPACT_TURN_PROMPT
+        return body[:len(body) - len(tail)] + resume + self.compact_args(COMPACT_TURN_LIMIT) + tail, COMPACT_TURN_PROMPT
 
     def compact_result(self, out, session_id, since, env=None):
         # `codex exec --json` shows no compaction: the rollout's "compacted" record does, and the turn's

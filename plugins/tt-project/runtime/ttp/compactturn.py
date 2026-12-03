@@ -23,6 +23,7 @@ from pathlib import Path
 from . import cacherefresh, coordsession, db as dbm
 
 SOURCE = "compaction"
+CLOCK_SLACK_S = 1.0   # a record stamped just before the turn's own start still counts as its
 TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than a one-word cache refresh
 
 
@@ -55,7 +56,7 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     def work():
         try:
             for attempt in (1, 2):
-                began = time.time() - 1
+                began = time.time() - CLOCK_SLACK_S
                 try:
                     proc = subprocess.run(argv, input=(prompt + "\n").encode(), capture_output=True, timeout=TIMEOUT_S,
                                           cwd=cwd, env=cacherefresh._refresh_env(cfg, recorded_env))
