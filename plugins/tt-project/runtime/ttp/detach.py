@@ -164,11 +164,15 @@ def last_progress(probe: str, cwd=None) -> float | None:
     began (daemon._hold_waiting). A job on another host (--host) reads its mirror instead (_remote_progress)."""
     if "--host" in (probe or ""):
         return _remote_progress(probe, cwd)
-    best = None
     try:
-        rcs = _checked(probe, cwd)
+        return rcs_progress(_checked(probe, cwd))
     except ValueError:   # unbalanced quotes: no job to read, the wait counts as before
         return None
+
+
+def rcs_progress(rcs: list[Path]) -> float | None:
+    """last_progress for jobs whose .rc paths the caller already parsed."""
+    best = None
     for rc in rcs:
         if rc.exists() or lost(rc).exists():
             continue

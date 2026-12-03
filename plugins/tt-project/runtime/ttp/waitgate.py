@@ -201,7 +201,7 @@ def pending(p, cfg: dict, probe: Any, since: float, now: float) -> str | None:
             # exit code is no evidence.
             # A job whose processes still use CPU is working, whatever its log shows.
             busy = _cpu_grew(p, rcs)
-            last = detach.last_progress(probe)
+            last = detach.rcs_progress(rcs)
             stall = float(settings(cfg)["checks_stall_s"])
             if not busy and last is not None and stall and now - max(last, since) >= stall:
                 return None
@@ -455,7 +455,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         else:
             d = None if planby == "plain" else _ask_jev(db, cfg, s, jev, task, prev, probe, last_run, now)
             if d and d.extra.get("pending") and gate.get("pending"):   # one wait for an answer per wait, never a loop
-                d = Decision(True, "fallback", "Haiku gave no answer within a minute")
+                d = Decision(True, "fallback", "Haiku gave no answer within a minute", extra={"unanswered": True})
             if planby and (d is None or d.by == "fallback"):
                 # A planned check is no event: with no Jev verdict it takes the plain rule, and with
                 # no rule either it sleeps; the probe's pass or failure still wakes it on its own path.

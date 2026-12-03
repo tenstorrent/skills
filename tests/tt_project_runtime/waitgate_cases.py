@@ -1432,6 +1432,55 @@ def test_a_detached_job_with_a_quiet_log_holds_while_its_sampled_cpu_grows_and_w
         lk.close()
 
 
+def test_a_dead_pid_wakes_even_while_its_samples_still_show_growth(env, tmp_path):
+    p = make(env)
+    rc, lk, proc = _busy_job(tmp_path)
+    try:
+        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}", ended_ago=3600)
+        _sampled(p, rc, 10.0, 25.0)
+        assert not _gate_decide(p, tid).wake
+        proc.kill()
+        proc.wait()
+        assert _gate_decide(p, tid).wake
+    finally:
+        proc.kill()
+        lk.close()
+
+
+@pytest.mark.parametrize("tail", ["; echo x", "||test -e /nonexistent", ";test -e /nonexistent"])
+def test_a_quiet_log_reads_the_same_job_the_probe_parser_finds_in_a_composed_probe(env, tmp_path, tail):
+    """The job's recorded log is fresh while its default log is an hour old: only the parse that finds the
+    same .rc path as the probe parser reads the fresh one."""
+    p = make(env)
+    rc, lk, proc = _busy_job(tmp_path)
+    try:
+        custom = tmp_path / "jobs" / "custom.out"
+        custom.write_text("cell 2 done\n")
+        (rc.parent / "detached.json").write_text(json.dumps([{"rc": str(rc), "log": str(custom)}]))
+        tid = _gate_task(p, tmp_path, f"ttp detach --check {rc}{tail}", ended_ago=3600)
+        d = _gate_decide(p, tid)
+        assert not d.wake and "still runs" in d.reason, (tail, d)
+        custom.unlink()   # nothing advanced: the job is stalled
+        assert _gate_decide(p, tid).wake
+    finally:
+        proc.kill()
+        lk.close()
+
+
+def test_a_model_that_gives_no_answer_twice_keeps_the_wait_while_the_probe_says_not_yet(env, tmp_path):
+    p = make(env)
+    tid = _gate_task(p, tmp_path)
+    blind = _GateJev(None)
+    blind.pending = True   # Haiku answers in the background
+    d = _gate_decide(p, tid, jev=blind, probe=(1, "not yet"))
+    assert not d.wake and d.extra.get("pending"), d
+    _gate_set(p, tid, wake_gate={"pending": True, "log": []})
+    d = _gate_decide(p, tid, jev=blind, probe=(1, "not yet"))
+    assert not d.wake and d.by == "rule" and "exit 1" in d.reason, d
+    d = _gate_decide(p, tid, jev=blind, probe=(2, "broken"))
+    assert d.wake, d
+
+
 def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
     from ttp import waitgate
     p = make(env)
