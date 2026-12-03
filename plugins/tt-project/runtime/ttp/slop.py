@@ -692,7 +692,8 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
         out = {"base": base, "head": head, "subsystems": rows, "new_duplicates": new_dups, "new_noisy": _new_noise(a, b)}
         if whole is None:
             out["duplicates_partial"] = True
-        _DELTA = (memo, out)
+        else:   # a partial result is not kept: the next ask resumes from the warmed cache
+            _DELTA = (memo, out)
         return out
     finally:
         _save(cache)

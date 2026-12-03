@@ -324,15 +324,15 @@ def test_slop_diff_on_a_large_tree_reads_each_ref_as_one_git_batch_not_a_call_pe
     assert d.get("duplicates_partial") is None and took < 20, (took, d)
 
 
-def test_slop_reads_every_file_of_a_ref_with_its_own_text_when_the_cache_clears_mid_read(tmp_path, monkeypatch):
-    """A ref's read decides each file's cache hit once, up front: a cache clear part-way through
+def test_slop_reads_every_file_of_a_ref_with_its_own_text_when_the_cache_evicts_mid_read(tmp_path, monkeypatch):
+    """A ref's read decides each file's cache hit once, up front: an eviction part-way through
     the read must not re-decide an entry, scan one file with another file's text or drop the rest."""
     from ttp import slop
     files = {f"pkg/m{i}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(40)}
     root = _slop_repo(tmp_path, files)
     slop._CACHE.clear()
     slop.read_tree(root, "HEAD")                             # warm the cache with the base tree
-    monkeypatch.setattr(slop, "_CACHE_MAX", len(slop._CACHE))   # the next stored entry clears it
+    monkeypatch.setattr(slop, "_CACHE_MAX", len(slop._CACHE))   # every stored entry evicts the oldest
     head = _slop_commit(root, {"pkg/a_new.py": "def a_new(x):\n    return x\n",
                                "pkg/zz.py": "def h(x):\n    return x\n"})
     infos = slop.read_tree(root, head)
