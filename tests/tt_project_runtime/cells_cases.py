@@ -793,6 +793,27 @@ def test_a_review_hand_off_is_never_checked_against_the_work_tasks_cells_line(en
     assert ob.get(p.db, oid)["receipt"] is not None
 
 
+def test_a_marked_work_hand_off_keeps_its_mark_through_the_review(env):
+    """A work hand-off that left cells unreported keeps its mark once its review's hand-off replaces
+    the record: the mark is about the work run, not the review, and still refuses a receipt."""
+    from ttp import obligations as ob
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
+    oid = ob.add(p, "the deliverable", [tid])
+    for role, result in ((None, {"status": "done", "summary": "sweep finished"}),
+                         ("reviewer", {"status": "done", "summary": "approved"})):
+        run_dir = env["tmp"] / f"run-{tid}-{role or 'work'}"
+        run_dir.mkdir()
+        (run_dir / "result.json").write_text(json.dumps(result))
+        Daemon(p.base)._finish_worker({"task": tid, "role": role} if role else {"task": tid},
+                                       Usage(cost_usd=1.0), "ok", run_dir)
+    assert load_result(p.db.task(tid)["result"])["summary"] == "cells unreported: 3 requested. approved"
+    assert "recorded as progress, not a receipt" in ob.record(p, oid, "receipt", f"delivered by #{tid}", tid)
+    assert ob.get(p.db, oid)["receipt"] is None
+
+
 def test_a_work_hand_off_still_gets_its_cells_mark(env):
     """A worker's own hand-off without `cells` is still marked unreported and refuses a receipt."""
     from ttp.daemon import Daemon

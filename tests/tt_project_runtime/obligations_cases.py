@@ -2020,6 +2020,9 @@ def test_obligation_list_and_show_read_inside_a_run_writes_stay_refused(env, mon
     monkeypatch.setenv("TTP_RUN_DIR", str(run_dir))
     monkeypatch.setenv("TTP_TASK", str(tid))
     monkeypatch.chdir(p.root)
+    st = ob._load(p.db)   # a history entry with no evidence, as a carrier attach leaves
+    st["items"][oid].setdefault("history", []).append({"at": 1.0, "event": "attached", "task": tid, "why": "carried"})
+    p.db.set_kv(ob.KV, st)
     for args, expect in ((["obligation", "list"], oid), (["obligation", "show", oid], "half done")):
         cli.main(args)
         assert expect in capsys.readouterr().out

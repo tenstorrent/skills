@@ -8637,12 +8637,16 @@ class Daemon:
             new = "failed"
         carry_run = r.get("role") == carry.ROLE and task["kind"] == "code"   # an inline review: never an attempt when it ends
         if carry_run and isinstance(result, dict):
-            # A review hand-off replaces the work hand-off on the task's record, so the cells the work
-            # run reported stay on it (a later re-check of the stored hand-off sees them, not a verdict).
+            # A review hand-off replaces the work hand-off on the task's record, so what the work run
+            # reported about the `cells:` line stays on it: the cells it reported, and the mark it
+            # earned (a receipt stays refused for cells no run ever reported).
             prev = load_result(task["result"])
             result = {**{k: prev[k] for k in (cells.FIELD, cells.UNRUNNABLE)
                          if _handoff_value(prev.get(k), k) and not _handoff_value(result.get(k), k)},
                       **result}
+            if prev.get("cells_checked") and (mark := cells.mark_of(str(prev.get("summary") or ""))) \
+                    and not cells.marked(summary):
+                summary, result = mark + summary, {**result, "cells_checked": True}
         attempts = int(task["attempts"] or 0) + (0 if status in FREE_ENDS or waiting or reboot_lost or misread
                                                   or rejects or topped or resumed or (carry_run and status == "ok") else 1)
         if carry_run and status != "ok" and r.get("id"):   # the row said ok at process end: runcap and the waste ledger count it
