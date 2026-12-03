@@ -19796,14 +19796,13 @@ class Daemon:
                     if not stepclock.over():
                         self._prefetch_remote(tid, result, Path(r["dir"]))
                         warm = True
-                    else:   # the two quick git steps the record still needs: the branch its review names
-                        self._rescue_detached(tid, result, Path(r["dir"]))
-                        self._adopt_own_branch(tid, result)
                 except stepclock.StepBudgetSpent as e:
                     cut = e   # raised again once the hand-off is recorded: the step still ends
                     log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
-                if not warm:   # the project's hand-off checks run here, not inside the finish's write lock
-                    with stepclock.critical(), contextlib.suppress(Exception):
+                if not warm:   # what the record still needs: the branch its review names, and the project's
+                    with stepclock.critical(), contextlib.suppress(Exception):   # hand-off checks, outside its write lock
+                        self._rescue_detached(tid, result, Path(r["dir"]))
+                        self._adopt_own_branch(tid, result)
                         task_now = db.task(tid)
                         if task_now and not _push_rechecked(task_now):
                             handoffcheck.prefetch(self.p, self.cfg, task_now, result, Path(r["dir"]))
