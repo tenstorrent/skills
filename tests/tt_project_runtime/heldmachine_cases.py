@@ -422,7 +422,7 @@ def test_the_digest_folds_a_held_machines_changes_and_collapses_an_unchanged_pau
     its = heldwork.live_items(_HM_BOX)
     full, folded = heldwork.still_on_line(_HM_BOX, its), heldwork.still_on_line(_HM_BOX, its, own="alpha")
     assert "setup 3" in full and "setup 3" not in folded and "other projects: beta: 1 open tasks" in folded, folded
-    assert f"4 open machine changes (`ttp machines change list {_HM_BOX}`)" in folded
+    assert f"4 open machine changes (alpha 4; `ttp machines change list {_HM_BOX}`)" in folded
     assert len(folded) < len(full) / 2
     gates = {}
     parts, seen = coord.digest_parts(alpha, gates, [], [])

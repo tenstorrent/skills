@@ -1974,41 +1974,6 @@ def test_throughput_a_closed_requeue_wait_charges_a_resource_only_from_its_gate_
     assert _tp_lane(rep, "deferral")["count"] == 2
 
 
-def test_a_wait_on_a_box_a_live_stream_holds_is_a_safety_hold_not_a_sizing_shortfall(env, monkeypatch):
-    """A task handed off waiting on `ttp lock --probe <box>` while a live realtime stream holds the box (the
-    daemon's task_waiting record carries it in `live.stream`, unblock.live_wait) is a safety hold: its own
-    lane, no slot or resource limit counted, never a raise proposed for the box's slots. A wait on the same
-    probe with no stream stays what it was."""
-    from ttp import occupancy, throughput, unblock
-    p = make(env)
-    now = time.time()
-    p.set_config("resources", {"boxA": 1})
-    monkeypatch.setattr(throughput, "cpu_free", lambda: (True, ""))
-    held = {"on": True}
-    monkeypatch.setattr(occupancy, "blocks", lambda target, step="test", now=None:
-                        "a live realtime stream holds it" if held["on"] else "")
-    result = {"status": "waiting", "retry_when": "ttp lock --probe boxA", "waiting_for": "the box"}
-    for held["on"], title in ((True, "stream held"), (False, "plainly busy")):
-        t = _tp_task(p, title, now - 10 * 3600, labels=["resource:boxA"])
-        ended = now - 9 * 3600
-        p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
-               (t, "worker", now - 10 * 3600, ended, "ok", json.dumps({"spec_sha": "x", "pick": {}})))
-        data = {"wait": "external", "why": "lock", "for": "the box", "live": unblock.live_wait(p, result)}
-        assert bool(data["live"].get("stream")) is held["on"], data
-        p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
-               (ended + 1, f"task:{t}", "task_waiting", "low", f"#{t} {title}: the box", json.dumps(data), "handled", t))
-        if not held["on"]:   # a lock hold is a dispatch_hold event; a live stream's is only the live record above
-            _tp_dispatch_hold(p, monkeypatch, t, ended + 60, "resource:boxA")
-        _tp_run(p, t, now - 600, now - 300)
-        p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t,))
-    rep = throughput.measure(p.db, p.config(), now=now, gates={})
-    hold = _tp_lane(rep, "stream_hold")
-    assert hold["count"] == 1 and hold["kind"] == "blocked" and not hold.get("at_limit") and not hold.get("idle"), hold
-    assert _tp_lane(rep, "resource:boxA")["count"] == 1   # the other wait is charged as before
-    changes, _kept = throughput.plan(p.db, p.config(), rep)
-    assert not [c for c in changes if c["key"] == "resources.boxA"], changes
-
-
 def test_throughput_report_names_the_lost_runner_replacement_gap(env):
     p = make(env)
     from ttp import throughput

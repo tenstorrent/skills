@@ -89,7 +89,7 @@ to its first run, or to now for one still queued:
   host_outage instead.
 
 Each lane has a `kind` (wait_kind): blocked (dependency, deferral, landed_chain, provider_gate, hold,
-retry_wait, host_outage, stream_hold (a live realtime stream holds its box, read from the wait's live work): the task could not start), execution (own_job: its own detached job or checks ran) or eligible
+retry_wait, host_outage: the task could not start), execution (own_job: its own detached job or checks ran) or eligible
 (queue time while it could start). Only an eligible lane is ever slow or judged against capacity: blocked and
 execution time are reported with their label, never read as idle capacity.
 
@@ -153,7 +153,7 @@ FLOORS = {"review.sweep_after_s": 300, "delivery.push_batch_s": 60}
 # or checks (execution), or queue time while it could start (eligible). Only eligible time is judged against
 # capacity: a blocked or execution lane is reported with its label, never slow, never a sign of idle capacity.
 BLOCKED_LANES = frozenset({"dependency", "deferral", "landed_chain", "provider_gate", "hold", "retry_wait",
-                           "host_outage", "stream_hold"})
+                           "host_outage"})
 EXECUTION_LANES = frozenset({"own_job"})
 
 
@@ -318,16 +318,6 @@ def _wait_for(t: dict, e: dict) -> str:
 OWN_PROBE = re.compile(r"\bdetach\s+--check\b|(?:^|[\s/'\"=])results/|\.rc\b")
 # The kinds of dispatch hold (Daemon._resource_hold) that keep a ready task off a resource.
 HOLD_KINDS = ("busy", "lock", "reserved", "pause")
-
-
-def _stream_wait(e: dict) -> bool:
-    """Whether a task_waiting event's live work (unblock.live_wait) records a live realtime stream
-    holding the box its retry_when probes."""
-    try:
-        live = json.loads(e["data"] or "{}").get("live")
-    except (ValueError, TypeError, AttributeError):
-        return False
-    return isinstance(live, dict) and bool(live.get("stream"))
 
 
 def _self_wait(e: dict) -> bool:
@@ -924,7 +914,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             if nxt is None or (k + 1 < len(evs) and float(evs[k + 1]["ts"]) < nxt):
                 continue   # the current wait below, or a later hand-off before the same run
             ran = next(r for r in trs if float(r["started"]) > w0)
-            spans_w.append((w0, nxt, _wait_for(t, e), False, _self_wait(e), _ready_since(ran), _stream_wait(e)))
+            spans_w.append((w0, nxt, _wait_for(t, e), False, _self_wait(e), _ready_since(ran)))
         lr = last_run.get(t["id"])
         if lr and not lr["live"] and lr["ended"] and t["status"] in ("queued", "blocked", "waiting"):
             # Its hand-off is the last event after its last run started, when there is one. Still queued with
@@ -932,9 +922,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             mine = bool(evs and trs and float(evs[-1]["ts"]) >= float(trs[-1]["started"]) and _self_wait(evs[-1]))
             nb = float(t.get("not_before") or 0)
             ready_now = nb if t["status"] == "queued" and float(lr["ended"]) < nb <= now else None
-            spans_w.append((float(lr["ended"]), now, why, True, mine, ready_now,
-                            bool(evs and trs and float(evs[-1]["ts"]) >= float(trs[-1]["started"]) and _stream_wait(evs[-1]))))
-        for s0, s1, reason, queued, selfw, ready, stream in spans_w:
+            spans_w.append((float(lr["ended"]), now, why, True, mine, ready_now))
+        for s0, s1, reason, queued, selfw, ready in spans_w:
             if s1 <= t0 or s1 < s0:
                 continue
             key = slot_held(t["id"], s0, s1)
@@ -972,9 +961,6 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                             held[who] += 1
                             if who == "own" and state != "serialized":   # held at the project's own limits
                                 ln["own_wait_last"] = max(ln.get("own_wait_last", 0.0), w0)
-                elif stream:   # a live realtime stream holds its box: a safety hold, no limit sizes it
-                    lane("stream_hold", None, None)["note"] = "a live realtime stream holds its box: a safety hold, no limit"
-                    add(lanes["stream_hold"], w1 - w0, prio, w0, w1, None, queued)
                 elif selfw or "detach" in reason or "ttp checks" in reason or "own job" in reason:
                     lane("own_job", None, None)["note"] = "the task's own detached job or checks ran: no limit"
                     add(lanes["own_job"], w1 - w0, prio, w0, w1, None, queued)

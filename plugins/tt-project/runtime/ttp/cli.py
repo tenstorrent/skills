@@ -2791,18 +2791,6 @@ def cmd_course(a) -> None:
     print("\n".join(lines) if lines else "Course check: nothing trips")
 
 
-def cmd_advisory(a) -> None:
-    """Read-only: the advisory and temporary-instruction lines the last digest folded into a count line."""
-    from . import coordinator
-    p = need(a.name, sys.argv[1:]) if a.name else here()
-    if not p:
-        die("no tt-project project here; name one: `ttp advisory <name>`")
-    seen = p.db.kv(coordinator.DIGEST_SEEN_KEY) or {}
-    lines = [ln for k in (coordinator.ADVISORY_SEEN_KEY, coordinator.ENDS_SEEN_KEY)
-             for ln in (seen.get(k) or {}).get("text") or []]
-    print("\n".join(lines) if lines else "Advisory lines: none shown last turn")
-
-
 def cmd_echoes(a) -> None:
     """Every retirement and every echo match (echoes.export): what the digest omits too; `--ack` hides one."""
     from . import echoes
@@ -16970,7 +16958,7 @@ COMMAND_GROUPS = (
                                          "deployed", "goal", "hours")),
     ("admin", ("setup", "upgrade", "start", "stop", "restart", "remove", "adopt", "prune", "secret", "consent",
                "notifier", "schedules", "heal", "upstream", "check-plan", "stats", "audit",
-               "push-audit", "retire-tip", "ttr", "selfchange", "chat-load", "spend-today", "throughput", "model-trip", "echoes", "course", "advisory",
+               "push-audit", "retire-tip", "ttr", "selfchange", "chat-load", "spend-today", "throughput", "model-trip", "echoes", "course",
                "uninstall", "bench", "model-bench", "model", "waste", "slop", "bridge", "gh-queue", "pr", "move", "landings", "timeline")),
 )
 
@@ -17569,11 +17557,6 @@ def ttp_parser():
                                       "turns) with every costly task listed; the digest shows at most 10 of those")
     s.add_argument("name", nargs="?", help="the project (default: the one here)")
     s.set_defaults(fn=cmd_course)
-
-    s = sub.add_parser("advisory", help="read-only: the advisory and temporary-instruction lines the digest folds "
-                                        "into one count line while they are unchanged")
-    s.add_argument("name", nargs="?", help="the project (default: the one here)")
-    s.set_defaults(fn=cmd_advisory)
 
     s = sub.add_parser("echoes", help="read-only: every retired rule (its kind, text, replacement, source, time) "
                                       "and every match, directive, advisory, historical or acknowledged, the digest's "
