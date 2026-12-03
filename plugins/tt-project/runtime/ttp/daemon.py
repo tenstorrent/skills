@@ -712,6 +712,7 @@ with open(os.path.join(d, "rc.tmp"), "w") as f:
 os.replace(os.path.join(d, "rc.tmp"), os.path.join(d, "rc"))
 '''
 ON_PASS_TIMEOUT_S, ON_PASS_DIR, ON_PASS_LOG = 600, "on_pass", "on_pass.log"   # a hand-off's on_pass_cmd
+ON_PASS_STARTS, ON_PASS_EXIT, ON_PASS_STARTS_ALARM = "on_pass_starts.json", "exit", 3   # a start count in the run dir; the exit in on_pass/
 ON_PASS_NOTES_EVERY_S, ON_PASS_NOTES_DAYS = 600, 14   # sweep for notes an unsettled on_pass_cmd queued
 AUTH_PROBE_S = 900      # while a provider without a login check is logged out, one run on it checks this often
 AUTH_CHECK_S = (60, 120, 300, 600, 1200, 1800)   # backoff of the model-free login checks of an open breaker
@@ -1495,7 +1496,7 @@ class Daemon:
         self._slot_resv_lapsed: set[tuple[str, int]] = set()
         self._slot_resv_pass: dict[str, int] | None = None
         # running on_pass_cmd: task -> proc, started, timeout, its output dir, the waiting run's id, command
-        self._on_pass: dict[int, tuple[subprocess.Popen, float, float, Path, int, str, str, str]] = {}
+        self._on_pass: dict[int, tuple[subprocess.Popen | _Ended, float, float, Path, int, str, str, str]] = {}
         self._on_pass_waits: set[tuple[int, int]] = set()   # (task, run) whose wait was logged once
         self._on_pass_notes_due = 0.0   # when runs are next swept for notes an unsettled on_pass_cmd queued
         self._reboot_told = False
@@ -19642,27 +19643,80 @@ class Daemon:
         # Notes an earlier try queued (its daemon restarted before settling it) go out before this one.
         self._file_queued_notes(r["id"], tid, Path(r["dir"]))
         out = Path(r["dir"]) / ON_PASS_DIR
-        shutil.rmtree(out, ignore_errors=True)   # a result from an earlier try must not count
-        out.mkdir(parents=True)
         timeout = float((self.cfg.get("waiting") or {}).get("on_pass_timeout_s") or ON_PASS_TIMEOUT_S)
         # Keep deferred notes in the original run, where _finish_worker files them, rather than the
         # disposable on_pass output folder.
         env = self._on_pass_env(tid)
         env.update(TTP_NOTE_RUN_DIR=str(r["dir"]), TTP_RESULT=str(out / RESULT_FILE))
+        where = f"HOME={env.get('HOME', '(unset)')}, cwd={self.p.root}"
+        starts = self._on_pass_starts(task, r, cmd)
+        if self._adopted_on_pass(out, cmd, starts):
+            # A command that already ended with its hand-off on disk is never run again (a push script
+            # would do harm twice): that hand-off is what _poll_on_pass records.
+            self._on_pass[tid] = (_Ended(), now, timeout, out, r["id"], cmd, where, said, fallback)
+            self.p.db.update_task(tid, not_before=max(task["not_before"] or 0, now + PROBE_TIMEOUT_S),
+                                  blocked_reason=f"{ON_PASS_UNRECORDED}: recording the result its earlier start left")
+            log(self.p, f"task {tid} retry_when {said}; adopting the result its on_pass_cmd already wrote")
+            return True
+        shutil.rmtree(out, ignore_errors=True)   # a result from an earlier try must not count
+        out.mkdir(parents=True)
         # A step-budget stop waits until the command is tracked: else the next tick would start it twice.
         with stepclock.critical():
             with open(out / ON_PASS_LOG, "wb") as f:
                 proc = subprocess.Popen(cmd, shell=True, cwd=str(self.p.root), stdin=subprocess.DEVNULL, stdout=f,
                                         stderr=subprocess.STDOUT, start_new_session=True,
                                         env=env)
-            where = f"HOME={env.get('HOME', '(unset)')}, cwd={self.p.root}"
             self._on_pass[tid] = (proc, now, timeout, out, r["id"], cmd, where, said, fallback)
+            self._count_on_pass_start(task, r, cmd, starts)
         # Asleep while it runs: its timer must not start a model run meanwhile.
         self.p.db.update_task(tid, not_before=max(task["not_before"] or 0, now + timeout + PROBE_TIMEOUT_S),
                               blocked_reason=f"its {said}; running its on_pass_cmd model-free "
                                              f"(up to {timeout / 60:g} min)")
         log(self.p, f"task {tid} retry_when {said}; running its on_pass_cmd model-free (pid {proc.pid})")
         return True
+
+    @staticmethod
+    def _on_pass_starts(task: dict, r: dict, cmd: str) -> dict:
+        """How often this wait's on_pass_cmd was started (the run dir's ON_PASS_STARTS), as {cmd, n}."""
+        try:
+            got = json.loads((Path(r["dir"]) / ON_PASS_STARTS).read_text())
+        except (OSError, ValueError):
+            got = None
+        return got if isinstance(got, dict) and got.get("cmd") == cmd and isinstance(got.get("n"), int) \
+            else {"cmd": cmd, "n": 0}
+
+    @staticmethod
+    def _adopted_on_pass(out: Path, cmd: str, starts: dict) -> bool:
+        """True when an earlier start of this wait's command left a hand-off that _poll_on_pass would record:
+        done or needs_review, valid, and its exit (when it was seen) 0."""
+        result = _read_result(out / RESULT_FILE)
+        if not starts["n"] or not isinstance(result, dict) or result.get("status") not in ("done", "needs_review") \
+                or on_pass_problem(result):
+            return False
+        try:
+            return (out / ON_PASS_EXIT).read_text().strip() in ("", "0")
+        except OSError:
+            return True   # its daemon ended before it saw the exit
+
+    def _count_on_pass_start(self, task: dict, r: dict, cmd: str, starts: dict) -> None:
+        """Record one more start of this wait's command; the third raises one alarm to the coordinator."""
+        n = starts["n"] + 1
+        try:
+            (Path(r["dir"]) / ON_PASS_STARTS).write_text(json.dumps({"cmd": cmd, "n": n}))
+        except OSError:
+            return
+        if n < ON_PASS_STARTS_ALARM:
+            return
+        fp = f"on_pass_restarts:{task['id']}:{r['id']}:{hashlib.sha256(cmd.encode()).hexdigest()[:12]}"
+        if self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+            return
+        self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
+                    (time.time(), "daemon", "on_pass_restarts", fp, "normal",
+                     f"#{task['id']} {task['title']}: its on_pass_cmd was started {n} times for one wait and its hand-off "
+                     f"is still not recorded (command: {cmd[:200]}). A command that is not safe to run twice may have "
+                     f"run more than once. Decide: look at its output ({Path(r['dir']) / ON_PASS_DIR / ON_PASS_LOG}), "
+                     f"then record its hand-off or clear its on_pass_cmd.", "queued", task["id"]))
+        log(self.p, f"task {task['id']} on_pass_cmd started {n} times for one wait; raised to the coordinator")
 
     def _poll_on_pass(self, now: float) -> None:
         """Settle finished (or overdue) on_pass commands. Exit 0 with a result.json at $TTP_RESULT that
@@ -19678,6 +19732,8 @@ class Daemon:
             del self._on_pass[tid]
             if rc is None:
                 probespawn.kill(proc)
+            with contextlib.suppress(OSError):   # a start that finds a result here adopts it only after an exit 0
+                (out / ON_PASS_EXIT).write_text(f"{'timeout' if rc is None else rc}\n")
             r = db.one("SELECT * FROM runs WHERE id=?", (run_id,))
             if r and r["dir"]:
                 # Its notes were acknowledged when sent: they go out whatever it ends with.
@@ -19718,10 +19774,25 @@ class Daemon:
             if not why and r:
                 from .providers.base import RunUsage
                 self._probe_rc.pop(tid, None)
-                self._prefetch_remote(tid, result, Path(r["dir"]))
-                for rnd in self._finish_rounds(tid):
-                    with rnd:
-                        self._finish_worker(r, RunUsage(), "ok", Path(r["dir"]), "model-free", handoff=result)
+                db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: recording it")
+                try:
+                    # Best effort, and never what the record waits on: a step stopped at its budget here
+                    # records without it (the finish reads what it has), as the command must not run again.
+                    if not stepclock.over():
+                        self._prefetch_remote(tid, result, Path(r["dir"]))
+                except stepclock.StepBudgetSpent:
+                    log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
+                try:
+                    with stepclock.critical():   # the stop waits: the command ran, so the record must be written
+                        for rnd in self._finish_rounds(tid):
+                            with rnd:
+                                self._finish_worker(r, RunUsage(), "ok", Path(r["dir"]), "model-free", handoff=result)
+                except Exception as e:
+                    # Its result stays on disk: a later start adopts it instead of running the command again.
+                    db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: {type(e).__name__}: {e}"[:500])
+                    log(self.p, f"task {tid} on_pass_cmd ended, hand-off not recorded: {type(e).__name__}: {e}\n"
+                                + traceback.format_exc())
+                    continue
                 log(self.p, f"task {tid} on_pass_cmd recorded {result['status']} model-free")
                 continue
             # Self-explaining: what it ran with goes next to its exit and output.
@@ -24631,6 +24702,18 @@ def _route_cause(end: str, exit_info: dict, usage, run_dir: Path) -> str:
 
 
 FOLLOWUP_ALIASES = ("follow_ups", "follow-ups")   # spellings a hand-off may use for `followups`
+
+
+ON_PASS_UNRECORDED = "on_pass_cmd ended, hand-off not recorded"   # a wait's status once its command is over
+
+
+class _Ended:
+    """Stands for an on_pass_cmd that already ended with exit 0 (a result adopted from an earlier start)."""
+    pid = 0
+
+    @staticmethod
+    def poll() -> int:
+        return 0
 
 
 def _read_result(path: Path) -> dict | None:
