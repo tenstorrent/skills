@@ -9449,8 +9449,9 @@ def test_a_waiting_detached_checks_run_reexecutes_for_a_runtime_tree_change_and_
         n = len(asked)
         assert _wait_for(lambda: len(asked) >= n + 3), "it keeps asking while it waits"
         assert not execs and t.is_alive(), "an unchanged runtime tree: no re-exec"
-        mod.write_text("A = 22\n")
-        os.utime(mod, ns=(1, 1))
+        (staged := tmp_path / "gate.py.new").write_text("A = 22\n")   # outside the package until moved in
+        os.utime(staged, ns=(1, 1))
+        os.replace(staged, mod)   # the waiter polls with no settle time: one step, never a half-written tree
         t.join(30)
         assert not t.is_alive() and ended == ["exec"] and not ran.exists()
         (path, argv, envs, lanes), = execs

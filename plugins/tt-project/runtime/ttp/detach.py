@@ -1527,6 +1527,8 @@ def state(rc: Path) -> tuple[str, str]:
             from . import jobstop
             if not jobstop.all_dead(rc):
                 return "running", ""
+            if locks.any_free([locks.job_lock(rc)]):   # the last holder went while the pids were read: the reasons below
+                continue
             holders = (locks.flock_pids([locks.job_lock(rc)]) or {}).get(locks.job_lock(rc)) or []
             why = "no live pid; lock still held by another process" + (f" (pid {holders[0]})" if holders else "")
             if rc.exists():   # it ended while the pids were read: its own exit code wins

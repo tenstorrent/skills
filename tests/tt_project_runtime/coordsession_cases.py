@@ -2612,6 +2612,7 @@ def test_coord_session_stats_count_a_codex_wake_s_own_tool_calls(env):
     assert coordstats.tool_calls(row, p.runs) == 3
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_session_coordinator_gets_its_tools_through_its_own_hooks(env, monkeypatch, tmp_path):
     """A Codex session coordinator's tools: its shell comes back with ttp's CoordPreToolUse hook (and with
@@ -2687,6 +2688,7 @@ def test_codex_session_coordinator_gets_its_tools_through_its_own_hooks(env, mon
     assert "features.shell_tool=false" in argv and fenv == {} and "runs no hooks" in prov.coord_tools_note
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_coordsession_tools_section_names_only_the_tools_each_provider_s_wake_gets(env, monkeypatch, tmp_path):
     """Review #6756: the session prompt's Tools section is rendered from what a wake really gets

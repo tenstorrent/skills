@@ -23,6 +23,7 @@ def _codex_hook_setup(env, monkeypatch, tmp_path):
     return argv, _codex_hook_commands(argv), hook_env, repo, p, run
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_hook_registers_edit_mcp_and_stop_events_as_claude_does(env, monkeypatch, tmp_path):
     from ttp.providers import claude as claude_provider
@@ -40,6 +41,7 @@ def test_codex_hook_registers_edit_mcp_and_stop_events_as_claude_does(env, monke
         assert not re.fullmatch(pre["matcher"], name), name
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_apply_patch_on_the_harness_gh_is_denied_outside_a_harness_task(env, monkeypatch, tmp_path):
     _, cmds, hook_env, repo, p, _ = _codex_hook_setup(env, monkeypatch, tmp_path)
@@ -91,6 +93,7 @@ def test_codex_apply_patch_payload_shapes_are_read(monkeypatch, tmp_path):
     assert hook.harness_gh_patch({"tool_input": {"command": text}, "cwd": str(tmp_path)}) is None, "a harness task may"
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_mcp_post_without_the_ai_tag_is_refused(env, monkeypatch, tmp_path):
     _, cmds, hook_env, repo, *_ = _codex_hook_setup(env, monkeypatch, tmp_path)
@@ -104,6 +107,7 @@ def test_codex_mcp_post_without_the_ai_tag_is_refused(env, monkeypatch, tmp_path
                             tool_input=tagged, tool_use_id="call-3") is None
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_stop_without_a_hand_off_is_refused(env, monkeypatch, tmp_path):
     _, cmds, hook_env, repo, _, run = _codex_hook_setup(env, monkeypatch, tmp_path)

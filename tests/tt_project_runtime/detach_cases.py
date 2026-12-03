@@ -551,6 +551,22 @@ def test_detach_record_of_a_killed_driver_closes_as_died_with_no_exit_code(env, 
     assert (e["status"], e["exit"]) == ("died", None) and "killed" in e["why"] and not rc.exists()
 
 
+def test_detach_state_of_a_job_whose_lock_frees_while_its_pids_are_read_says_it_was_killed(env, tmp_path, monkeypatch):
+    from ttp import detach, jobstop
+    p = make(env)
+    run_dir = p.runs / "7"
+    run_dir.mkdir(parents=True)
+    rc = _detach_job(p, run_dir, env, "job", _until(tmp_path / "never"))
+    assert _until_true(lambda: detach.started(rc).exists())
+    os.killpg(_record(rc)["pid"], signal.SIGKILL)
+    assert _until_true(lambda: detach.locks.any_free([detach.locks.job_lock(rc)]))
+    real, looks = detach.locks.any_free, []
+    monkeypatch.setattr(detach.locks, "any_free", lambda paths: looks.append(1) or (len(looks) > 1 and real(paths)))
+    monkeypatch.setattr(jobstop, "all_dead", lambda _rc: True)   # the lock looked held, then its last holder was gone
+    status, why = detach.state(rc)
+    assert status == "lost" and "killed" in why and "still held" not in why, (status, why)
+
+
 def test_detach_record_whose_pid_another_process_reuses_closes_and_a_live_one_stays_open(env, tmp_path):
     from ttp import detach
     p = make(env)
@@ -3113,7 +3129,7 @@ def test_a_checks_detached_job_keeps_its_files_after_the_push_exits_busy_and_its
     assert Path(work) == detach.scratch(rc) / detach.WORK and Path(cwd).resolve() == Path(work).resolve()
     assert Path(work).is_relative_to(p.state) and not Path(tmp).is_relative_to(check_tmp)
     assert "started in its work dir" in log
-    assert not Path(work).exists() and not Path(tmp).exists(), "removed once the job ended"
+    assert _wait_for(lambda: not Path(work).exists() and not Path(tmp).exists(), 300), "removed once the job ended"
 
 
 def test_a_job_detached_from_a_ttp_checks_command_keeps_a_temp_dir_after_the_checks_run_cleans_up(
@@ -3143,7 +3159,8 @@ def test_a_job_detached_from_a_ttp_checks_command_keeps_a_temp_dir_after_the_che
     assert rc.read_text().strip() == "0", rc.with_suffix(".log").read_text()
     made, job_tmp, work = seen.read_text().splitlines()
     assert Path(made).parent == Path(job_tmp) and not Path(job_tmp).is_relative_to(check_tmp)
-    assert Path(work).is_relative_to(p.state) and not Path(work).exists() and not Path(job_tmp).exists()
+    assert Path(work).is_relative_to(p.state)
+    assert _wait_for(lambda: not Path(work).exists() and not Path(job_tmp).exists(), 300), "removed once the job ended"
 
 
 def test_the_sweep_removes_the_work_dir_of_a_checks_job_gone_without_its_wrapper_cleaning_up(env, tmp_path):

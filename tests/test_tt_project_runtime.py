@@ -25141,6 +25141,7 @@ def _codex_hook_commands(argv):
     return out
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_worker_hook_delivers_the_steer_once_and_denies_bypasses(env, monkeypatch, tmp_path):
     # The hook Codex is given, run as Codex runs it (a shell command, the payload on stdin, the run's
@@ -25195,6 +25196,7 @@ def test_codex_without_hooks_or_the_trust_flag_runs_as_before(env, monkeypatch, 
     assert prov.isolation_args() == [], "an old build has no --ignore-user-config"
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_gets_no_trust_bypass_when_another_hook_source_exists(env, monkeypatch, tmp_path):
     worker, home, repo = _codex_hooks(monkeypatch, tmp_path)
@@ -25280,6 +25282,7 @@ def test_codex_isolation_keeps_a_config_that_sets_the_login_or_endpoint(env, mon
     (home / "config.toml").write_text('model = "m"\n' + line + "\n")
     assert worker()[0].isolation_args() == [], f"ignoring {line!r} would break every run"
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_codex_worker_isolation_reaches_the_launched_argv(env, monkeypatch, tmp_path):
     from ttp.daemon import Daemon
@@ -39896,6 +39899,7 @@ def test_a_replayed_free_text_hold_13h_old_with_no_ask_gives_exactly_one_trigger
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (anchors.STALE_EVENT,))) == 1
 
 
+@pytest.mark.away_from_tmp
 @pytest.mark.needs_forked_runner
 def test_live_check_judges_codex_steer_by_the_hook_its_run_got(env, monkeypatch, tmp_path):
     # Codex has no fixed steer_hook: a build with hooks on gets ttp.hook per run, so the steer check

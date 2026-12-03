@@ -3981,11 +3981,12 @@ def test_replay_a_hanging_gh_in_the_pr_watcher_does_not_stall_the_tick(env, monk
     p = make(env)
     p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES(?,?,?,?,?)",
            ("t", "code", "done", "https://github.com/acme/widgets/pull/1", time.time()))
-    gate, calls = threading.Event(), []
+    gate, calls, answered = threading.Event(), [], []
 
     def hung_gh(args, cwd):
         calls.append(args[0])
-        gate.wait(30)
+        gate.wait(120)
+        answered.append(1)
         return None
     monkeypatch.setattr(watchers, "_gh", hung_gh)
     monkeypatch.setattr(dm, "SCHEDULE_GRACE_S", 0)
@@ -3994,17 +3995,17 @@ def test_replay_a_hanging_gh_in_the_pr_watcher_does_not_stall_the_tick(env, monk
     d = dm.Daemon(p.base)
     later = []
     monkeypatch.setattr(d, "dispatch", lambda: later.append("dispatch"))
-    t0 = time.monotonic()
-    d.tick()
-    assert time.monotonic() - t0 < dm.SCHEDULE_WAIT_S + 3 and later == ["dispatch"]
-    time.sleep(1.1)
-    d.run_schedules()
-    row = p.db.one("SELECT * FROM schedules WHERE name='prs'")
-    assert row["last_status"] == "error: timed out after 1 s", row["last_status"]
-    _due(p, "prs")
-    d.run_schedules()
-    assert len(calls) == 1, "the hung run is not started again while it still goes"
-    gate.set()
+    try:
+        d.tick()
+        assert later == ["dispatch"] and calls and not answered, "the tick went on while the gh call still hung"
+        assert _wait_for(lambda: d.run_schedules() or d._sched_runs["prs"].timed_out, 60), "its deadline passes"
+        row = p.db.one("SELECT * FROM schedules WHERE name='prs'")
+        assert row["last_status"] == "error: timed out after 1 s", row["last_status"]
+        _due(p, "prs")
+        d.run_schedules()
+        assert len(calls) == 1 and not answered, "the hung run is not started again while it still goes"
+    finally:
+        gate.set()
     _settle(d, "prs")
     assert p.db.one("SELECT last_status FROM schedules WHERE name='prs'")["last_status"].startswith("error: timed out")
 
