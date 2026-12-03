@@ -2144,6 +2144,20 @@ def test_an_anonymous_read_pages_a_head_with_over_100_check_runs(env, monkeypatc
     assert len(_check_requests(env)) == 2, env["asked"]
 
 
+def test_an_anonymous_read_pages_a_head_with_over_100_statuses(env, monkeypatch):
+    """The commit statuses read pages too: a pending status on page 2 shows, at one request a page."""
+    from ttp import ghanon, watchers
+    two = [{"context": f"s{i}", "state": "SUCCESS"} for i in range(2)]
+    _anon_pr(env, monkeypatch, {"total_count": 1, "check_runs": [{"name": "c", "status": "completed",
+                                                                   "conclusion": "success"}]}, [],
+             more={"status": (200, {"state": "x", "total_count": 3, "statuses": two}, {}),
+                   "status?per_page=100&page=2": (200, {"state": "x", "total_count": 3,
+                                                        "statuses": two + [{"context": "late", "state": "PENDING"}]}, {})})
+    sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))
+    assert sig["checks"] == "pending", sig
+    assert len([a for a, _ in env["asked"] if "/status" in a]) == 2, env["asked"]
+
+
 def test_an_anonymous_read_stopped_by_the_call_budget_is_partial_never_passing(env, monkeypatch):
     """The cap (pull, comments, reviews, page 1 of the runs) is spent before page 2: the rows read all pass,
     yet the rollup is pending and the partial read is not pinned as a finished head."""

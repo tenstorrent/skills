@@ -28,6 +28,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 DIR = "gh-anon"
@@ -210,23 +211,37 @@ def _decision(reviews: list[dict]) -> str:
     return "CHANGES_REQUESTED" if "CHANGES_REQUESTED" in states else "APPROVED" if "APPROVED" in states else ""
 
 
-def get_rows(path: str, field: str, ttl: float, home: Path | None, cap: int, key: str) -> tuple[dict, bool]:
-    """A list endpoint's first page (100 rows) with the rows of every further page its `total_count` says
-    exist, each page cached under its own key. (body with all rows read, complete): False once the call
-    budget stops the read before `total_count`."""
-    body = get(f"{path}?per_page=100", ttl, home, cap, key=key)
-    rows, total = list(body.get(field) or []), int(body.get("total_count") or 0)
-    page = 1
-    try:
-        while len(rows) < total:
-            page += 1
-            more = get(f"{path}?per_page=100&page={page}", ttl, home, cap, key=f"{key} p{page}").get(field) or []
-            if not more:
-                break
-            rows += more
-    except Spent:
-        pass
-    return {**body, field: rows}, len(rows) >= total
+def get_rows(read: Callable[[int], dict | None], field: str) -> tuple[dict, bool]:
+    """A paged list endpoint's every page: `read(page)` is that page's body, or None once the page
+    cannot be read. (page 1's body with every page's rows merged into `field`, the read is whole):
+    whole is False once a page cannot be read, or answers fewer rows than the endpoint's
+    `total_count`; a body without one is read as its first page."""
+    body = read(1)
+    if not isinstance(body, dict):
+        return {}, False
+    rows, page, whole = list(body.get(field) or []), 1, True
+    while whole and len(rows) < int(body.get("total_count") or 0):
+        page += 1
+        more = read(page)
+        whole = isinstance(more, dict) and bool(more.get(field))
+        if whole:
+            rows += more[field]
+    return {**body, field: rows}, whole
+
+
+def _pager(path: str, ttl: float, home: Path | None, cap: int, key: str) -> Callable[[int], dict | None]:
+    """`read(page)` for one list endpoint: each page cached under its own key, a page further pages
+    are asked for only while its `total_count` says rows are left. A page the call budget stops is
+    a page that cannot be read; on page 1 the PR stays unread instead."""
+    def read(page: int) -> dict | None:
+        suffix, k = ("", key) if page == 1 else (f"&page={page}", f"{key} p{page}")
+        try:
+            return get(f"{path}?per_page=100{suffix}", ttl, home, cap, key=k)
+        except Spent:
+            if page == 1:
+                raise
+            return None
+    return read
 
 
 def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) -> dict:
@@ -245,8 +260,8 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
     if sha:
         k = f"k {repo}@{sha}"
         done = _cached(_dir(home), k + " done", TTL_PINNED)
-        runs, whole = (done["body"], True) if done else get_rows(f"repos/{repo}/commits/{sha}/check-runs",
-                                                                  "check_runs", TTL_OPEN, home, cap, k)
+        runs, whole = (done["body"], True) if done else get_rows(_pager(f"repos/{repo}/commits/{sha}/check-runs",
+                                                                         TTL_OPEN, home, cap, k), "check_runs")
         checks = [{"__typename": "CheckRun", "name": c.get("name") or "?", "status": str(c.get("status") or "").upper(),
                    "conclusion": str(c.get("conclusion") or "").upper()} for c in (runs or {}).get("check_runs") or []]
         if whole and checks and all(c["status"] == "COMPLETED" for c in checks):
@@ -254,15 +269,15 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
         # Legacy commit statuses (the combined status) count as gh's statusCheckRollup counts them.
         s = f"s {repo}@{sha}"
         done = _cached(_dir(home), s + " done", TTL_PINNED)
-        combined, whole_s = (done["body"], True) if done else get_rows(f"repos/{repo}/commits/{sha}/status",
-                                                                        "statuses", TTL_OPEN, home, cap, s)
+        combined, whole_s = (done["body"], True) if done else get_rows(_pager(f"repos/{repo}/commits/{sha}/status",
+                                                                          TTL_OPEN, home, cap, s), "statuses")
         statuses = [{"__typename": "StatusContext", "context": c.get("context") or "?",
                      "state": str(c.get("state") or "").upper()} for c in (combined or {}).get("statuses") or []]
         if whole_s and statuses and all(c["state"] != "PENDING" for c in statuses):
             _put(_dir(home), s + " done", 200, combined)   # every status final: pinned by sha
         checks += statuses
         if not (whole and whole_s):   # rows past the budget are unread: never a passing rollup
-            checks.append({"__typename": "CheckRun", "name": "(more checks not read: call budget spent)",
+            checks.append({"__typename": "CheckRun", "name": "(more checks not read)",
                            "status": "IN_PROGRESS", "conclusion": ""})
     m = p.get("mergeable")
     return {"state": "MERGED" if p.get("merged_at") else "CLOSED" if p.get("state") == "closed" else "OPEN",

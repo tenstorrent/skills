@@ -19,7 +19,7 @@ import subprocess
 import time
 from datetime import datetime
 
-from . import ghauth, ghroute
+from . import ghauth, ghanon, ghroute
 
 FACTOR = 3.0
 FLOOR_MIN = 10.0     # a job is never called hung before this, however short it usually is
@@ -218,19 +218,12 @@ def pr_checks(repo: str | None, branch: str | None, sha: str | None) -> tuple[in
             or (c.get("state") or "SUCCESS") in ("PENDING", "EXPECTED")]
     if live:
         return 75, [f"running: {len(live)} of {len(checks)} checks on {head[:12]} not completed"]
-    runs = _api(repo, f"runs?head_sha={head}&per_page=100")
-    rows, page = list(runs.get("workflow_runs") or []) if isinstance(runs, dict) else [], 1
-    while isinstance(runs, dict) and len(rows) < int(runs.get("total_count") or 0):
-        # a head with over 100 runs: read every page; a page gh cannot read leaves the read partial
-        page += 1
-        more = _api(repo, f"runs?head_sha={head}&per_page=100&page={page}")
-        if not isinstance(more, dict) or not more.get("workflow_runs"):
-            runs = None
-            break
-        rows += more["workflow_runs"]
-    if not isinstance(runs, dict):   # the list itself, or one of its pages, gh could not read
+    runs, whole = ghanon.get_rows(
+        lambda page: _api(repo, f"runs?head_sha={head}&per_page=100" + ("" if page == 1 else f"&page={page}")),
+        "workflow_runs")
+    if not whole:   # the list itself, or one of its pages, gh could not read
         return 75, [f"not yet: gh could not read the workflow runs on {head[:12]}"]
-    going = [r for r in rows if (r.get("status") or "completed") != "completed"]
+    going = [r for r in runs.get("workflow_runs") or [] if (r.get("status") or "completed") != "completed"]
     if going:
         return 75, [f"running: {len(going)} workflow runs on {head[:12]} not completed "
                     f"({', '.join(sorted({r.get('name') or '?' for r in going}))})"]
