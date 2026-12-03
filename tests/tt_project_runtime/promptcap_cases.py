@@ -48,7 +48,7 @@ def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(e
     assert len(use["charter_left"]) == 30 and "Ship a faster widget." in text   # the short goal is whole already
     assert not any(x == "Ship a faster widget." for x in use["charter_left"])
     assert "Goal 07: tune the flange path in src/flange.py." in text
-    assert "g" * 100 not in text and str(p.charter_path) in text
+    assert "g" * 300 not in text and str(p.charter_path) in text   # cut at GOAL_LINE_CHARS
     assert any("g" * 600 in x for x in use["charter_left"])
     system = worker_system(p)
     assert charter_restrictions(p.charter_path.read_text()) in system
@@ -56,10 +56,33 @@ def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(e
 
 
 def test_a_long_goal_line_is_cut_at_a_word_and_a_short_one_stays_whole(env):
-    from ttp.prompts import GOAL_LINE_CHARS, _goal_line
-    assert _goal_line("Ship a faster widget.\n\nMore about it.") == "Ship a faster widget."
-    line = _goal_line("word " * 200)
+    from ttp.prompts import GOAL_LINE_CHARS, _goal_items
+    from ttp.coordinator import clip
+    assert _goal_items("Ship a faster widget.\nMore about it.") == ["Ship a faster widget. More about it."]
+    line = clip(_goal_items("word " * 200)[0], GOAL_LINE_CHARS)
     assert line.endswith("word…") and len(line) <= GOAL_LINE_CHARS + 1
+
+
+def _goals_digest(env, goals_text):
+    from ttp.prompts import worker_context
+    p = make(env)
+    p.charter_path.write_text("# demo charter\n\n## Goals\n" + goals_text + "\n\n## Restrictions\n- Never push to main. (user msg #1)\n")
+    return worker_context(p)
+
+
+def test_numbered_goals_and_goals_with_abbreviations_show_their_content_in_the_digest(env):
+    text, _, use = _goals_digest(env, "1. Reliability: no lost work.\n\n2) Cost: use e.g. fewer calls for the same outcome.\n\n"
+                                       "Be quick, e.g. in review.")
+    assert "1. Reliability: no lost work." in text and "2) Cost: use e.g. fewer calls for the same outcome." in text
+    assert "Be quick, e.g. in review." in text and use["charter_left"] == []
+
+
+def test_a_compact_goal_list_shows_each_item_past_the_first_goal_line_chars(env):
+    from ttp.prompts import GOAL_LINE_CHARS
+    first = "- Alpha: " + "a" * (GOAL_LINE_CHARS + 50)
+    text, _, use = _goals_digest(env, first + "\n- Beta: ship it.\n  and keep going\n* Gamma: last one.")
+    assert "- Beta: ship it. and keep going" in text and "* Gamma: last one." in text
+    assert "a" * (GOAL_LINE_CHARS + 50) not in text and use["charter_left"] == [first]
 
 
 def test_a_goals_block_the_digest_left_out_reaches_only_the_task_that_shares_its_words(env):

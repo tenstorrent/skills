@@ -493,14 +493,18 @@ def _blocks(body: list[str]) -> list[str]:
 GOAL_LINE_CHARS = 240   # a goal's one line in a worker's digest; the whole item stays in the charter
 
 
-def _goal_line(item: str) -> str:
-    """A goal item as the one line a worker's digest carries: its first sentence, whitespace collapsed,
-    cut at a word boundary past GOAL_LINE_CHARS (the whole item stays in the charter, and a task whose
-    words it shares carries it whole)."""
-    from .coordinator import clip
-    text = " ".join(item.split())
-    m = re.match(r"^.*?[.!?](?=\s|$)", text)
-    return clip(m.group(0) if m else text, GOAL_LINE_CHARS)
+_LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+[.)])\s")
+
+
+def _goal_items(block: str) -> list[str]:
+    """A Goals block as its items: each list line (with the lines that continue it) and the paragraph
+    before the list, each with its whitespace collapsed."""
+    items: list[list[str]] = [[]]
+    for line in block.splitlines():
+        if _LIST_ITEM.match(line):
+            items.append([])
+        items[-1].append(line)
+    return [" ".join(" ".join(x).split()) for x in items if any(y.strip() for y in x)]
 
 
 def goal_for_workers(item: str, resource: bool = False) -> bool:
@@ -568,7 +572,7 @@ def restated_in(block: str):
 
 def worker_context(p: Project, task: dict | None = None,
                    entries: list[dict] | None = None, reserve: int = 0) -> tuple[str, list[dict], dict]:
-    """A worker's digest of the charter and memory: the Resources whole, the Goals one line each under
+    """A worker's digest of the charter and memory: the Resources whole, the Goals one line per item under
     a pointer to the charter file (the Brief only when no Goals are stated) and the policies and other
     charter items meant for workers (see for_workers) within what those leave of WORKER_MEMORY_CHARS,
     never less than WORKER_POLICY_MIN_CHARS; then memory pinned for workers (see worker_memory) in
@@ -588,15 +592,17 @@ def worker_context(p: Project, task: dict | None = None,
     whole = lambda h: name(h).startswith(("goal", "resource")) or (not goals and name(h).startswith("brief"))
     heads = sum(len(x) + 2 for x in _worker_heads(p, 999, 99999))   # their longest
     keep = lambda h, x: goal_for_workers(x, name(h).startswith("resource"))
+    from .coordinator import clip
     left, shown, goals_whole = [], {}, []   # a Resources section's blocks past WORKER_WHOLE_CHARS; Goals are one line each
     for h, b in secs:
         if whole(h):
             size, shown[h] = 0, []
             for x in (x for x in _blocks(b) if keep(h, x)):
                 if name(h).startswith("goal"):   # one line each; the whole item only to a task that shares its words
-                    shown[h].append(_goal_line(x))
-                    if shown[h][-1] != x:
-                        goals_whole.append(x)
+                    for item in _goal_items(x):
+                        shown[h].append(clip(item, GOAL_LINE_CHARS))
+                        if shown[h][-1] != item:
+                            goals_whole.append(item)
                 elif size + len(x) + 2 <= WORKER_WHOLE_CHARS:
                     shown[h].append(x)
                     size += len(x) + 2
