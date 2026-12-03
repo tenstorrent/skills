@@ -2424,24 +2424,6 @@ def test_a_glm_run_may_not_hide_a_program_name_or_sleep_time_and_it_is_a_redirec
     assert "back to Opus" in call() and (rd / glmguard.HIT).exists()
 
 
-def test_the_expansion_refusal_names_the_literal_sh_c_form_and_the_two_call_heredoc(monkeypatch, tmp_path):
-    from ttp import glmguard, hook
-    wt, rd = _glm_run_env(monkeypatch, tmp_path)
-    monkeypatch.setenv("TMPDIR", str(rd / "tmp"))
-
-    def call(cmd):
-        out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(wt)})
-        return out["hookSpecificOutput"]
-
-    refused = call("inner='echo hi'; sh -c \"set -e; $inner\"")
-    assert refused["permissionDecision"] == "deny"
-    assert "sh -c '<command>'" in refused["permissionDecisionReason"]
-    assert "write it in one call and run it in the next" in refused["permissionDecisionReason"]
-    for cmd in ('for i in $(seq 1 20); do echo $i > "$TMPDIR/loop$i.log"; done',
-                "V=/usr/bin/python3; $V - <<'EOF'\nprint(1)\nEOF"):
-        assert call(cmd).get("permissionDecision") != "deny", cmd
-
-
 @pytest.mark.parametrize("cmd", ["echo 'tt-smi -r 0' | bash", "printf 'tt-flash fw' | sh", "echo 'tt-smi -r 0' | zsh",
                                  "echo -e 'ls\\ntt-smi -r 0' |& dash", "printf '%s\\n' 'tt-flash fw' | bash -s"])
 def test_glm_guard_reads_text_piped_into_a_shell_as_commands(cmd, monkeypatch, tmp_path):

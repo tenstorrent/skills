@@ -1117,10 +1117,10 @@ FIT_NAMES = ("memory", "context", "rules")
 
 
 def fit_cuts(p: Project) -> dict | None:
-    """What the last _fit cut for `p`: which flex parts it trimmed and by how many bytes. None when nothing was
-    cut (promptdrift.final_cuts weighs what is still over worker.prompt_max_bytes)."""
+    """What the last _fit cut for `p`: which flex parts it trimmed and by how many bytes, and the bytes the
+    prompt is still over worker.prompt_max_bytes once every flex part is trimmed. None when nothing was cut."""
     cuts = getattr(p, "_fit_cuts", None)
-    return cuts if cuts and cuts["cut"] else None
+    return cuts if cuts and (cuts["cut"] or cuts["over"]) else None
 
 
 def _fit(p: Project, task: dict, parts: list[str], flex: list[str]) -> list[str]:
@@ -1132,7 +1132,7 @@ def _fit(p: Project, task: dict, parts: list[str], flex: list[str]) -> list[str]
     spec = next(x for x in parts if x.startswith("# YOUR TASK #"))
     over = cap and len("\n\n".join(parts).encode()) + len(worker_system(p, task).encode()) - cap \
         - len(restrictions_block(p).encode()) - len(spec.encode())
-    p._fit_cuts = {"cut": []}
+    p._fit_cuts = {"cut": [], "over": 0}
     for x, what in zip(flex, FIT_NAMES):
         if over > 0 and x.strip():
             i = next(i for i, y in enumerate(parts) if y is x)
@@ -1141,6 +1141,7 @@ def _fit(p: Project, task: dict, parts: list[str], flex: list[str]) -> list[str]
             over -= cut
             if cut:
                 p._fit_cuts["cut"].append([what, cut])
+    p._fit_cuts["over"] = max(over, 0)
     return [x for x in parts if x.strip()]
 
 
