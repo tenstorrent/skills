@@ -3614,7 +3614,7 @@ def test_the_remote_wrapper_reads_the_test_summary_too(tmp_path):
 
 
 def test_a_failed_step_of_a_live_driver_wakes_its_waiting_task_once_and_a_healthy_one_sleeps(
-        env, tmp_path, monkeypatch):
+        env, tmp_path, monkeypatch, request):
     """`ttp progress report failure` inside a `ttp detach` job marks the job's step failed: its check still
     exits 1 (running; every probe consumer reads it as not yet) and names the failure, and the daemon wakes
     the task waiting on that check at once, past its on_pass_cmd, once per batch of failures. A refusal
@@ -3627,7 +3627,9 @@ def test_a_failed_step_of_a_live_driver_wakes_its_waiting_task_once_and_a_health
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     rc = jobs / "driver.rc"
-    (jobs / "detached.json").write_text(json.dumps([{"name": "driver", "rc": str(rc), "pid": os.getpid(),
+    wrapper = subprocess.Popen(["sh", "-c", "sleep 120; exit 0", "driver", str(rc)], start_new_session=True)   # a live wrapper carries its .rc
+    request.addfinalizer(wrapper.kill)
+    (jobs / "detached.json").write_text(json.dumps([{"name": "driver", "rc": str(rc), "pid": wrapper.pid,
                                                      "started": time.time(), "status": "running"}]))
     lk = open(rc.with_suffix(".lock"), "a")
     fcntl.flock(lk, fcntl.LOCK_EX)   # the driver lives
