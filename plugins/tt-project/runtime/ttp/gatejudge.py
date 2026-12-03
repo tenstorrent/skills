@@ -78,6 +78,7 @@ BUSY_WAIT_S = 600.0  # checks.judge_busy_wait_s: the backoff sleeps of one rerun
 BUSY_FIRST_S = 30.0  # the first backoff; each next one doubles
 EVENT = "checks_flaky_test"   # the feed line (handled: no coordinator turn) naming the deflake task
 DEFLAKE_KEY = "deflake_tasks"  # kv {task id: {module, ids, ts}}: the queued deflake task of a module's tests
+MINUTE_S = 60
 DEFLAKE_JOIN_MIN = 60  # gates.deflake_join_min: minutes a new deflake task waits for more flakes of its module
 DEFLAKE_KEEP_S = 30 * 86400.0  # records kept this long, past any quarantine's life
 DEFLAKE_WHY = "flake batch window"  # its start_why: why its not_before holds it (coordinator.starts_text)
@@ -422,7 +423,7 @@ def deflake(db, ids: list[str], evidence: dict, now: float, budget_usd: float | 
                 db.update_task(int(key), title=title, spec="\n".join([spec, *kept]))
             else:
                 key = str(db.add_task(title, spec, kind="code", tier="standard", priority=2, origin="daemon",
-                                      budget_usd=budget_usd, not_before=now + join_min * 60,
+                                      budget_usd=budget_usd, not_before=now + join_min * MINUTE_S,
                                       labels=[f"start_why:{DEFLAKE_WHY}"]))
                 db.update_task(int(key), spec=f"{spec}\n{premise_line(key)}")   # its id is known only now
             recs[key] = {"module": module, "ids": all_ids, "ts": now}
