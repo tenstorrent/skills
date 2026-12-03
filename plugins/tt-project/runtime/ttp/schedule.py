@@ -65,6 +65,7 @@ RUN_SQL = ("COALESCE(tasks.origin,'')='schedule' AND EXISTS (SELECT 1 FROM json_
 
 _EVERY = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
 _UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+DAY_S = _UNIT["d"]
 
 
 def parse_every(spec: str | int) -> int:
@@ -85,7 +86,7 @@ def ignored_at(every_s: int, at: str | None) -> str:
         return ""
     if every_s <= 0:
         return "no interval"
-    return "interval does not divide a day" if every_s < 86400 and 86400 % every_s else ""
+    return "interval does not divide a day" if every_s < DAY_S and DAY_S % every_s else ""
 
 
 def next_run(every_s: int, at: str | None, after: float, tz: str | None = None) -> float:
@@ -97,7 +98,7 @@ def next_run(every_s: int, at: str | None, after: float, tz: str | None = None) 
         hh, mm = (int(x) for x in at.split(":"))
         zone = ZoneInfo(timefmt.valid(tz)) if timefmt.valid(tz) else None
         base = datetime.fromtimestamp(after, zone).replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if every_s < 86400:
+        if every_s < DAY_S:
             return base.timestamp() + ((after - base.timestamp()) // every_s + 1) * every_s
         while base.timestamp() <= after:
             base += timedelta(seconds=every_s)
