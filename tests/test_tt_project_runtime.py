@@ -46435,6 +46435,15 @@ def test_an_away_from_tmp_test_gets_a_folder_outside_tmp_with_no_pytest_file_abo
 
 
 @pytest.mark.away_from_tmp
+def test_a_folder_with_a_codex_folder_above_it_is_not_away_from_tmp(tmp_path):
+    import conftest
+    (tmp_path / "home" / ".codex").mkdir(parents=True)
+    (tmp_path / "home" / "work").mkdir()
+    assert conftest._away_from_tmp(tmp_path / "home" / "work") is False
+    assert conftest._away_from_tmp(tmp_path)
+
+
+@pytest.mark.away_from_tmp
 def test_away_from_tmp_falls_back_to_the_account_cache_folder_when_the_test_home_is_under_tmp(tmp_path, monkeypatch):
     import conftest
     from ttp import glmguard, hoststate

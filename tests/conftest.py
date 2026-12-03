@@ -432,12 +432,14 @@ _PYTEST_FILES = ("conftest.py", "pytest.ini", ".pytest.ini", "tox.ini", "setup.c
 
 def _away_from_tmp(path: Path) -> bool:
     """`path` is outside the temp folders a GLM run may always write (glmguard._TMP) and no folder above it
-    holds a file pytest would pick up (_PYTEST_FILES)."""
+    holds a file pytest would pick up (_PYTEST_FILES) or a .codex folder (the hook sources the codex provider
+    counts in every folder above a working directory)."""
     from ttp import glmguard
     real = Path(os.path.realpath(path))
     skip = {Path(p) for t in glmguard._TMP for p in (t, os.path.realpath(t))}
     return not any(d in skip for d in (real, *real.parents)) and not any(
-        (d / f).is_file() for d in real.parents for f in _PYTEST_FILES)
+        (d / f).is_file() for d in real.parents for f in _PYTEST_FILES) and not any(
+        (d / ".codex").exists() for d in real.parents)
 
 
 def _away_base() -> str | None:
@@ -473,7 +475,7 @@ def tmp_path(request, tmp_path):
     root = _away_base()
     if root is None:
         pytest.fail("away_from_tmp needs a writable folder outside the guard's temp roots with no pytest file "
-                    f"above it ($XDG_RUNTIME_DIR, /run/user/{os.getuid()} or the account's cache folder)")
+                    f"or .codex folder above it ($XDG_RUNTIME_DIR, /run/user/{os.getuid()} or the account's cache folder)")
     own = tempfile.mkdtemp(prefix="ttp-away-", dir=root)
     try:
         yield Path(os.path.realpath(own))

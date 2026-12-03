@@ -3997,7 +3997,8 @@ def test_replay_a_hanging_gh_in_the_pr_watcher_does_not_stall_the_tick(env, monk
     monkeypatch.setattr(d, "dispatch", lambda: later.append("dispatch"))
     try:
         d.tick()
-        assert later == ["dispatch"] and calls and not answered, "the tick went on while the gh call still hung"
+        assert later == ["dispatch"] and not answered, "the tick went on while the gh call still hung"
+        assert _wait_for(lambda: calls, 60), "the run reaches its gh call"
         assert _wait_for(lambda: d.run_schedules() or d._sched_runs["prs"].timed_out, 60), "its deadline passes"
         row = p.db.one("SELECT * FROM schedules WHERE name='prs'")
         assert row["last_status"] == "error: timed out after 1 s", row["last_status"]
