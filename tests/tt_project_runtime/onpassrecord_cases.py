@@ -124,3 +124,27 @@ def test_a_record_past_the_tick_budget_still_keeps_its_branch_steps(env, monkeyp
     d._poll_on_pass(time.time())
     assert steps == ["rescue", "adopt"], steps
     assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]
+
+
+def test_a_command_that_exited_0_without_a_result_is_not_run_again_when_recording_its_on_pass_failed(
+        env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import daemon as dmod
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    count = tmp_path / "starts"
+    monkeypatch.setenv("COUNT", str(count))
+    tid, run_dir = _on_pass_cmd_task(p, tmp_path, 'echo start >> "$COUNT"')
+    task = p.db.task(tid)
+    fallback = {"status": "done", "summary": "published"}
+    assert d._start_on_pass(task, time.time(), fallback=fallback) is True
+    d._on_pass[tid][0].wait(60)
+    monkeypatch.setattr(dmod.Daemon, "_finish_rounds", lambda self, t: (_ for _ in ()).throw(RuntimeError("db busy")))
+    d._poll_on_pass(time.time())
+    assert _starts(count) == ["start"] and tid not in d._on_pass
+    monkeypatch.undo()
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    # The next pass of its probe adopts the exit 0 it saw instead of running the command again.
+    assert d._start_on_pass(p.db.task(tid), time.time(), fallback=fallback) is True
+    assert _starts(count) == ["start"], _starts(count)
+    assert "recording the result its earlier start left" in p.db.task(tid)["blocked_reason"]

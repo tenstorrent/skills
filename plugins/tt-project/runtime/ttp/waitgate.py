@@ -163,7 +163,7 @@ _CPU: dict[str, float] = {}   # a detached job's CPU seconds at the last look (t
 def cpu_seconds(rc: Path) -> float | None:
     """The CPU seconds of the live job tree at this .rc (jobuse's sample); None when it is not running."""
     from . import detach, jobuse
-    pid = jobuse.live_pid({"rc": str(rc), **detach._entry(Path(rc))})
+    pid = jobuse.live_pid({**detach._entry(Path(rc)), "rc": str(rc)})
     got = jobuse.sample(pid) if pid else None
     return got["cpu"] if got else None
 

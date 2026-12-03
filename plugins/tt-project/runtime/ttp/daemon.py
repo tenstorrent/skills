@@ -19650,7 +19650,7 @@ class Daemon:
         env.update(TTP_NOTE_RUN_DIR=str(r["dir"]), TTP_RESULT=str(out / RESULT_FILE))
         where = f"HOME={env.get('HOME', '(unset)')}, cwd={self.p.root}"
         starts = self._on_pass_starts(r, cmd)
-        if self._adopted_on_pass(out, starts):
+        if self._adopted_on_pass(out, starts, fallback):
             # A command that already ended with its hand-off on disk is never run again (a push script
             # would do harm twice): that hand-off is what _poll_on_pass records.
             self._on_pass[tid] = (_Ended(), now, timeout, out, r["id"], cmd, where, said, fallback)
@@ -19686,17 +19686,23 @@ class Daemon:
             else {"cmd": cmd, "n": 0}
 
     @staticmethod
-    def _adopted_on_pass(out: Path, starts: dict) -> bool:
+    def _adopted_on_pass(out: Path, starts: dict, fallback: dict | None = None) -> bool:
         """True when an earlier start of this wait's command left a hand-off that _poll_on_pass would record:
-        done or needs_review, valid, and its exit (when it was seen) 0."""
+        done or needs_review, valid, and its exit (when it was seen) 0. A command with no result.json that
+        was seen to exit 0 counts too when the hand-off names an on_pass to record in its place (`fallback`)."""
         result = _read_result(out / RESULT_FILE)
-        if not starts["n"] or not isinstance(result, dict) or result.get("status") not in ("done", "needs_review") \
-                or on_pass_problem(result):
+        if not starts["n"]:
             return False
         try:
-            return (out / ON_PASS_EXIT).read_text().strip() in ("", "0")
+            seen = (out / ON_PASS_EXIT).read_text().strip()
         except OSError:
-            return True   # its daemon ended before it saw the exit
+            seen = None   # its daemon ended before it saw the exit
+        if result is None and fallback is not None:
+            return seen == "0"
+        if not isinstance(result, dict) or result.get("status") not in ("done", "needs_review") \
+                or on_pass_problem(result):
+            return False
+        return seen in (None, "", "0")
 
     def _count_on_pass_start(self, task: dict, r: dict, cmd: str, starts: dict) -> None:
         """Record one more start of this wait's command; the third raises one alarm to the coordinator."""
