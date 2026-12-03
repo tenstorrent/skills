@@ -1789,8 +1789,8 @@ WORKER_PINNED_MIN_CHARS = WORKER_MEMORY_CHARS // 2
 # Likewise the charter's policies and other items for workers get what its Goals and Resources leave
 # of it, never less than this, and never less because pinned memory is large.
 WORKER_POLICY_MIN_CHARS = WORKER_MEMORY_CHARS // 2
-# Each Goals or Resources section of the charter shows workers this many chars whole; the blocks past it
-# are offered by the words they share with the task (prompts.worker_rules).
+# Each Resources section of the charter shows workers this many chars whole; the blocks past it are
+# offered by the words they share with the task (prompts.worker_rules). Goals show one line each.
 WORKER_WHOLE_CHARS = WORKER_MEMORY_CHARS
 # Room for a worker's unpinned (task-ranked) memory past the pinned entries shown, whatever the
 # charter digest leaves: ranking always has room to show something.

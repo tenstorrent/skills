@@ -45,7 +45,8 @@ def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(e
     from ttp.prompts import charter_restrictions, restrictions_block, worker_context, worker_system
     p = _capped_project(env, goals=30)
     text, _, use = worker_context(p)
-    assert len(use["charter_left"]) == 31
+    assert len(use["charter_left"]) == 30 and "Ship a faster widget." in text   # the short goal is whole already
+    assert not any(x == "Ship a faster widget." for x in use["charter_left"])
     assert "Goal 07: tune the flange path in src/flange.py." in text
     assert "g" * 100 not in text and str(p.charter_path) in text
     assert any("g" * 600 in x for x in use["charter_left"])

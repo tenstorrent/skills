@@ -595,7 +595,8 @@ def worker_context(p: Project, task: dict | None = None,
             for x in (x for x in _blocks(b) if keep(h, x)):
                 if name(h).startswith("goal"):   # one line each; the whole item only to a task that shares its words
                     shown[h].append(_one_line(x))
-                    goals_whole.append(x)
+                    if shown[h][-1] != x:
+                        goals_whole.append(x)
                 elif size + len(x) + 2 <= WORKER_WHOLE_CHARS:
                     shown[h].append(x)
                     size += len(x) + 2
@@ -821,7 +822,7 @@ def worker_rules(p: Project, task: dict) -> str:
 PROMPT_MAX_BYTES = 60000
 TASK_RULES_HEADER = "TASK RULES (binding, as in the system prompt's section named)"
 TASK_MEMORY_HEADER = "MORE MEMORY FOR THIS TASK"
-TASK_CHARTER_HEADER = "MORE OF THE CHARTER FOR THIS TASK (Goals and Resources the digest above leaves out)"
+TASK_CHARTER_HEADER = "MORE OF THE CHARTER FOR THIS TASK (the whole Goals and Resources the digest above shortens or leaves out)"
 
 
 def prompt_cap(p: Project) -> int:

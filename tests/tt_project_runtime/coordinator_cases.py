@@ -19782,7 +19782,8 @@ def test_worker_memory_gives_task_ranked_entries_a_floor_past_a_long_charter(env
     p = make(env)
     from ttp.project import WORKER_RANKED_MIN_CHARS
     from ttp.prompts import WORKER_MEMORY_CHARS, worker_context, worker_rules, worker_system
-    p.charter_path.write_text(_LONG_GOALS_CHARTER)
+    policies = [f"- Policy {i}: workers open a draft PR only once the tests pass. " + "p" * 280 for i in range(14)]
+    p.charter_path.write_text(_LONG_GOALS_CHARTER.replace("## Policies\n", "## Policies\n" + "\n".join(policies) + "\n"))
     _memories(p, [("resource", "Box B (alias box-b): spare runner. " + "p" * 400),
                   ("restriction", "Never reboot box B mid-job. " + "q" * 400),
                   ("fact", "OLD-PATH: src/widget/cache.py holds the warm-up switch; " + "a" * 300)]
