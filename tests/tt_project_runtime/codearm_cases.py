@@ -2921,7 +2921,7 @@ def test_a_covered_glm_code_arm_takes_a_conclusion_only_task_and_keeps_the_rest(
         return codearm.choose(p.db, cfg, t, "standard")["run"]
     assert run("Fix it.\nconclusion: the fix is in") == "glm"
     assert run("Fix it.", reply_chat="c1") == "glm"
-    assert run("Fix it, then post a summary to the Slack channel.") == "glm"
+    assert run("Fix it.\nThen post a summary to the Slack channel.") == "glm"
     assert run("Redesign the push queue.") == "claude"
     assert run("Run the soak on the box.") == "claude"
     off = {**cfg, "route": {"glm_work": {**cfg["route"]["glm_work"], "person_writeup": False}}}
@@ -3686,10 +3686,10 @@ def test_a_glm_run_runs_a_program_name_from_a_variable_once_its_value_is_written
 @_pytest.mark.parametrize("cmd", [
     "echo a; T=ls; $T -d /; cat > notes.txt <<'EOF'\neval \"make all\"\nEOF",
     "cat > notes.txt <<'EOF'\neval \"make all\"\nEOF"])
-def test_staging_never_changes_a_heredoc_command(cmd, monkeypatch, tmp_path):
+def test_staging_never_changes_a_heredoc_body(cmd, monkeypatch, tmp_path):
     _fresh_home(monkeypatch, tmp_path)
     kind, _, text = _glm_staged(monkeypatch, tmp_path, cmd)
-    assert kind != "staged", text
+    assert kind != "staged" or cmd.startswith("echo a;"), text   # only the line it opens on is ever read out
     if kind != "deny":   # where it runs, the file holds the body as written
         assert (tmp_path / "wt" / "notes.txt").read_text() == 'eval "make all"\n'
 
@@ -3898,10 +3898,60 @@ def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypat
     """cells: guard_loop_write"""
     from ttp import glmguard
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
-    cmd = 'for i in $(seq 1 3); do echo x > "$TMPDIR/loop$i.log"; done'
+    cmd = 'for i in $(cat list.txt); do echo x > "$TMPDIR/loop$i.log"; done'
     why = glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")})
     assert why and why.startswith(glmguard.LOOP_WHY)
     assert glmguard.classify(why)[:2] == ("expansion", glmguard.REDIRECTED), "the run resends it, never hands back"
+
+
+def test_glm_guard_passes_a_counting_loop_that_writes_inside_the_run_and_refuses_one_that_writes_elsewhere(monkeypatch, tmp_path):
+    """`for i in $(seq 1 20)` holds only digits, so its variable cannot name a path of its own: a body
+    writing under the run's own folders passes; one writing elsewhere, or over a list it cannot read, is refused."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    env = {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")}
+    ref = lambda c: glmguard.shell_refusal(c, str(wt), str(rd), env)
+    assert not ref('for i in $(seq 1 20); do echo $i > "$TMPDIR/run$i.log"; done')
+    assert not ref("for i in $(seq 1 20); do echo $i; done")
+    for bad in ['for i in $(seq 1 3); do echo x > /etc/x$i; done',
+                'for i in $(seq 1 3); do echo x > "$TTP_RUN_DIR/glm_guard.on$i"; done',
+                'for i in $(seq 1 3); do rm -rf /srv/x$i; done',
+                'N=3; for i in $(seq 1 $N); do echo x > "$TMPDIR/l$i.log"; done',
+                'for i in $(cat l); do echo x > "$TMPDIR/l$i.log"; done']:
+        assert ref(bad), bad
+
+
+def _sub(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return tmp_path / name
+
+
+def test_a_glm_run_runs_a_script_heredoc_through_a_variable(monkeypatch, tmp_path):
+    """`V=<python>; $V - <<'EOF'` stages like any once-set variable: only the line the heredoc opens on is
+    read out and its body stays a file as written."""
+    import sys
+    _fresh_home(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    py = sys.executable
+    kind, rc, text = _glm_staged(monkeypatch, _sub(tmp_path, "a"), f"V={py}; $V - <<'EOF'\nprint('hi')\nEOF")
+    assert kind == "staged" and rc == 0 and "hi" in text, text
+    kind, _, _ = _glm_staged(monkeypatch, _sub(tmp_path, "c"), f"V={py}\ncat <<'EOF'\n$V\nEOF\n$V - <<'EOF'\nprint(1)\nEOF", run=False)
+    assert kind == "deny"   # a heredoc not on the line a program is named on is not staged
+
+
+def test_a_glm_run_reads_its_own_guard_record_and_cannot_write_it(monkeypatch, tmp_path):
+    """A read-only cat piped to json.tool of the run's own glm_guard.json passes under the run-time judge;
+    any write to that file stays refused."""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    _audited_env(monkeypatch, tmp_path)
+    env = {**__import__("os").environ, "TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")}
+    ref = lambda c: glmguard.shell_refusal(c, str(wt), str(rd), env)
+    assert not ref("cat $TTP_RUN_DIR/glm_guard.json | python3 -m json.tool")
+    assert not ref("cat $TTP_RUN_DIR/outbox.jsonl $TTP_RUN_DIR/glm_guard.json")
+    for bad in ["echo {} > $TTP_RUN_DIR/glm_guard.json", "rm $TTP_RUN_DIR/glm_guard.json",
+                "cat x | tee $TTP_RUN_DIR/glm_guard.json", "sed -i s/a/b/ $TTP_RUN_DIR/glm_guard.json"]:
+        assert ref(bad), bad
 
 
 def test_glm_guard_a_heredoc_python_naming_the_guards_files_is_refused_without_the_judge_and_says_why(monkeypatch, tmp_path):

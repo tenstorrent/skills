@@ -1215,12 +1215,17 @@ def _set_once(text: str, home: str) -> str:
 _COMPUTED_FOR = re.compile(r"(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*for\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*[$`][^;\n]*?)\s*(?:;|\n)\s*do\b")
 
 
+_COUNTING = re.compile(r"\$\(\s*seq(?:\s+\d+){1,3}\s*\)")
+
+
 def computed_loop_write(view: str) -> str | None:
     """The `for` head of a loop over a computed list whose variable a write or delete in `view` names (a writer of
     sidefx.WRITE_RE, or a redirect), else None."""
     from . import sidefx
     plain = _plain(view)
     for m in _COMPUTED_FOR.finditer(plain):
+        if _COUNTING.fullmatch(m[2].strip()):   # only digits: its variable cannot name a path of its own
+            continue
         rest, var = plain[m.end():], re.compile(rf"\$\{{?{m[1]}(?!\w)")
         # the writer's own words count too (`find "$f" -delete`, `git -C "$f" checkout .`), up to the command's end
         if (re.search(rf"[<>]?>[|&]?\s*[^\s;&|]*{var.pattern}", rest)
@@ -1246,8 +1251,8 @@ def resolved(cmd: str, env) -> str:
     plain value as a top-level statement of its own (`cd x; T=/x/bin/ttp; $T lock`, a staged `$(...)` already
     written in) written as that value. The rules judge the text that then runs, so no reading of how bash would
     expand it is trusted; the checks here only keep what runs what the command meant. Comments, `$'...'` and a quote
-    in `${...}` are left as written, as is a command naming IFS (its word splitting). The caller never passes a heredoc
-    command: its bodies are files, not commands."""
+    in `${...}` are left as written, as is a command naming IFS (its word splitting). The caller passes only the line a
+    heredoc opens on, never its body: bodies are files, not commands."""
     if "$'" in cmd or re.search(r"\bIFS\b|\$\{[^}]*['\"\\]", cmd) \
             or re.search(r"(?<![^\s;&|()<>])#", _single_blank(cmd)):
         return cmd

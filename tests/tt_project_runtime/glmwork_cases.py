@@ -101,7 +101,7 @@ def test_glm_work_keeps_every_protected_run_on_core(env):
     assert kc(_gw_task(p, labels=["untrusted_input"])) == "untrusted"
     assert kc(_gw_task(p), picked={"by": "retry"}) == "retry"
     assert kc(_gw_task(p, reply_chat="chat-1")) == ""   # Opus writes the post (writeup.py), GLM does the work
-    assert kc(_gw_task(p, "Post a comment on the GitHub issue saying it is fixed.")) == ""   # a draft the coordinator relays
+    assert kc(_gw_task(p, "Tidy it.\nThen post a comment on the GitHub issue saying it is fixed.")) == ""   # a draft the coordinator relays
     assert kc(_gw_task(p, "Tidy it.\nconclusion: the tidy-up is done")) == ""   # that hand-off reaches only the coordinator
     off = _gw_cfg(person_writeup=False)
     assert glmwork.keeps_core(p.db, off, _gw_task(p, reply_chat="chat-1"), "standard") == "person"
@@ -285,7 +285,7 @@ def test_glm_work_takes_code_tasks_through_the_guarded_code_arm(env):
     assert codearm.choose(p.db, cfg, t, "standard")["run"] == "glm"
     got = _gw_daemon(p, cfg)._route(t, "standard", None, 1.0, cls="routine")
     assert got and got["to"] == "chat" and got[codearm.KEY] == "glm" and got[glmwork.KEY] == "glm"
-    person = _gw_task(p, "Fix it, then post a comment on the GitHub issue.", kind="code")
+    person = _gw_task(p, "Fix it.\nThen post a comment on the GitHub issue.", kind="code")
     assert codearm.choose(p.db, cfg, person, "standard")["run"] == "glm", "the post is a draft the coordinator relays"
     conclusion = _gw_task(p, "Fix it.\nconclusion: the fix is in", kind="code")
     assert codearm.choose(p.db, cfg, conclusion, "standard")["run"] == "glm", "a conclusion line alone keeps nothing"
@@ -453,7 +453,7 @@ def test_glm_work_only_an_instruction_to_a_person_keeps_a_run_on_core(env):
     report = ("Daily report. Read-only. The coordinator posts your result in chat; do not post to any chat "
               "yourself.\nReturn: a one-line verdict first, then a small table.\n\nconclusion: the report text.")
     for spec in (*posts, report):   # with the outward-drafts redirect on (default), GLM works and the post is a draft
-        assert kc(spec) == "", spec
+        assert kc(f"Fix the helper.\n{spec}") == "", spec
     noredirect = {**cfg, "route": {**cfg["route"], "glm_refusals": {"redirect": False}}}
     assert glmwork.keeps_core(p.db, noredirect, _gw_task(p, report), "standard") == ""   # a conclusion line alone keeps nothing
     for spec in posts:
@@ -726,3 +726,38 @@ def test_the_daemon_bounces_a_glm_code_runs_empty_done_or_fails_it_with_bounce_o
     git("update-ref", f"refs/heads/{branch}", fix)   # a commit of its own, from this run or an earlier one
     res.write_text(json.dumps({"status": "done", "summary": "delivered an earlier run's commit"}))
     assert daemon.Daemon._empty_done(me, r, run_dir) == "" and json.loads(res.read_text())["status"] == "done"
+
+
+def test_glm_work_an_outward_post_goal_runs_on_core_whatever_the_drafts_redirect(env):
+    """A task whose goal is itself an outward post (open a PR, post a comment) runs on core up front, even with the
+    outward-drafts redirect on, so GLM never talks to a person and the run is no bounce; a spec that only mentions
+    a PR or a comment keeps the GLM arm."""
+    from ttp import glmwork
+    p = make(env)
+    cfg = _gw_cfg()
+    assert glmwork.drafts_on(cfg)
+    kc = lambda spec, title="tidy": glmwork.keeps_core(
+        p.db, cfg, p.db.task(p.db.add_task(title, spec, kind="work", tier="standard", priority=3, budget_usd=1.0)), "standard")
+    assert kc("Goal: open one draft PR for the branch against main.\nReturn: its URL.") == "person"
+    assert kc("Return the url.", title="Open the draft PR for the warm-worker branch on the device repo") == "person"
+    assert kc("Return the url.", title="mechanical: open the draft PR for the recovery-check fix against main") == "person"
+    assert kc("Goal: post the findings as a comment on the issue.") == "person"
+    assert kc("Goal: tidy the helper.\nThen post the result as a comment on the issue.") == ""
+    assert kc("Goal: fix the PR-opening helper so it retries.") == ""
+    assert kc("Goal: fix the handler.\n\nContext:\n- Open the draft PR later, by hand.") == ""
+
+
+def test_glm_work_a_harness_task_writing_outside_its_worktree_runs_on_core(env):
+    """A harness task whose goal edits a notes file beside the checkout, or removes a temporary worktree of its own,
+    runs on core up front (the guard refuses both writes); a code task, a negated mention and a Context-only
+    mention keep the GLM arm."""
+    from ttp import glmwork
+    p = make(env)
+    cfg = _gw_cfg()
+    kc = lambda spec, kind="harness": glmwork.keeps_core(p.db, cfg, _gw_task(p, spec, kind=kind), "standard")
+    assert kc("Goal: add one rule to notes/worker-rules.md where scripts are covered.").startswith("harness")
+    assert kc("Goal: upgrade the template.\n- Exit 0: done, remove <tmp>.").startswith("harness")
+    assert kc("Goal: upgrade.\n- then rm -rf /tmp/x/worktrees/t1-upgrade").startswith("harness")
+    assert kc("Goal: add one rule to notes/worker-rules.md.", kind="code") == ""
+    assert kc("Goal: fix the script; do not edit notes/worker-rules.md.") == ""
+    assert kc("Goal: fix the script.\n\nContext:\n- Add a rule to notes/worker-rules.md later.") == ""
