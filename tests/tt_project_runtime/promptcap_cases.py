@@ -237,9 +237,11 @@ def test_the_size_line_counts_runs_whose_prompt_the_cap_cut_and_the_text_added_a
     for n in (1000, 3000):
         _add_sized_run(p, "worker", "w" * n, system=system, note={"prompt_cuts": {**cut, "appended": n}})
     _add_sized_run(p, "worker", "w" * 500, system=system)
+    _add_sized_run(p, "worker", "w" * 800, system=system, note={"prompt_cuts": {"cut": [], "over": 40, "appended": 5000}})
     got = promptdrift.sizes(p, time.time())["worker"]
-    assert got["cut"] == 2 and got["appended"] == 2000
-    assert "2 worker runs had text cut to fit it, 2000 B added after the cut" in promptdrift.size_line(p, time.time())
+    assert got["cut"] == 2, "a run over the cap only for the text added after _fit had nothing cut"
+    assert got["appended"] == 3000   # the median over the three runs that have the note
+    assert "2 worker runs had text cut to fit it, 3000 B added after the cut" in promptdrift.size_line(p, time.time())
 
 
 def test_final_cuts_weighs_the_whole_prompt_and_is_empty_within_the_cap(env):

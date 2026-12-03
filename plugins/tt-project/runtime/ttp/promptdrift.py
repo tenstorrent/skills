@@ -174,17 +174,18 @@ def final_cuts(p: Project, system: str, prompt: str, fitted: int) -> dict | None
 def sizes(p: Project, now: float | None = None, days: float = 1) -> dict[str, dict]:
     """{role: {"median", "runs", "over", "cut", "appended"}}: counted_bytes of the runs started in the last `days`;
     `over` is how many passed worker.prompt_max_bytes (never with the cap 0), `cut` how many had memory, context
-    or rules trimmed by it (final_cuts, in the run's note) and `appended` the median bytes those runs added
-    after the cap (0 without any)."""
+    or rules trimmed by it and `appended` the median bytes the daemon added after the cut, over the runs whose
+    note has prompt_cuts (final_cuts: a cut, or over the cap after the added text; 0 without any)."""
     from . import prompts
-    now, cap, got, cuts = time.time() if now is None else now, prompts.prompt_cap(p), {}, {}
+    now, cap, got, cuts, noted = time.time() if now is None else now, prompts.prompt_cap(p), {}, {}, {}
     for r in p.db.q("SELECT role, dir, id, note FROM runs WHERE role!='coordinator' AND started>=?", (now - days * 86400,)):
         if (n := counted_bytes(p, Path(r["dir"]) if r["dir"] else p.runs / str(r["id"]))) is not None:
             got.setdefault(r["role"], []).append(n)
-            if cut := json.loads(r["note"] or "{}").get("prompt_cuts"):
-                cuts.setdefault(r["role"], []).append(cut.get("appended", 0))
+            if note := json.loads(r["note"] or "{}").get("prompt_cuts"):
+                noted.setdefault(r["role"], []).append(note.get("appended", 0))
+                cuts[r["role"]] = cuts.get(r["role"], 0) + bool(note.get("cut"))
     return {role: {"median": int(statistics.median(v)), "runs": len(v), "over": sum(cap > 0 and n > cap for n in v),
-                   "cut": len(cuts.get(role, [])), "appended": int(statistics.median(cuts.get(role) or [0]))}
+                   "cut": cuts.get(role, 0), "appended": int(statistics.median(noted.get(role) or [0]))}
             for role, v in got.items()}
 
 
@@ -198,4 +199,4 @@ def size_line(p: Project, now: float | None = None) -> str:
             + ", ".join(f"{role} {x['median'] // 1024} KB ({x['runs']} runs)" for role, x in sorted(got.items()))
             + (f"; {over} over worker.prompt_max_bytes: trim the memory and charter text they carry" if over else "")
             + "".join(f"; {x['cut']} {role} runs had text cut to fit it, {x['appended']} B added after the cut (median)"
-                      for role, x in sorted(got.items()) if x["cut"]))
+                      for role, x in sorted(got.items()) if x["cut"] or x["appended"]))
