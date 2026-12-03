@@ -756,22 +756,22 @@ def test_the_warm_step_is_skipped_when_the_de_slop_gate_is_off(env):
 
 
 def test_the_saved_cache_stays_within_the_scanned_tree_across_processes(tmp_path, monkeypatch):
-    """Each process loads the saved file and scans the head after a few changed files: the file settles
+    """Each process loads the saved file and runs a delta over a few changed files: the file settles
     at the room the tree needs, it does not grow with each restart."""
     from ttp import slop
     files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
     root = _slop_repo(tmp_path, files)
     cache = str(tmp_path / "cache.json")
     monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    prev = _git_out(root, "rev-parse", "HEAD")
     sizes = []
     for n in range(12):
         slop._CACHE.clear()                                   # a new process
         slop._loaded.clear()
         monkeypatch.setitem(slop._STATE, "cap", 0)
         monkeypatch.setitem(slop._STATE, "loaded", 0)
-        slop._load(cache)
         head = _slop_commit(root, {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 100 * n + 500}\n" for i in range(6)})
-        slop.read_tree(root, head, only={f"pkg/m{i:03}.py" for i in range(6)})
-        slop.scan(root, head, {"subsystems": []}, None, cache)
+        slop.delta(root, prev, head, None, cache, 0)
+        prev = head
         sizes.append(len(json.loads(open(cache).read())["files"]))
     assert max(sizes) <= 2 * 24, sizes

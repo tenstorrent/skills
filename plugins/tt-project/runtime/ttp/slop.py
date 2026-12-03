@@ -311,7 +311,8 @@ _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a 
 # "dirty": _CACHE gained or lost an entry since the last _save (else the cache file is not rewritten);
 # "delta": (key, result) of the last delta, which one finish's gate and block share;
 # "cap": the scanned-file count of the largest tree a scan plans to read, times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX;
-# "loaded": the room a loaded file needs until this process has read a whole tree, whose "cap" replaces it, so no later process inherits it
+# "loaded": the size of the loaded file, kept (with room for a delta's new files) until this process has read a whole tree, whose "cap" replaces it;
+# a save never writes more than that, so no later process inherits the room
 _STATE: dict = {"dirty": False, "delta": None, "cap": 0, "loaded": 0}
 
 
@@ -337,15 +338,22 @@ def _load(cache: str | None) -> None:
             for f in _Info.__slots__[2:]:
                 setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
             _CACHE[(blob, path, maxl)] = i
-        _STATE["loaded"] = len(_CACHE) + len(_CACHE) // 8   # a file over the floor stays whole, with room for a delta's new files
+        _STATE["loaded"] = len(_CACHE)
+
+
+def _keep() -> int:
+    """How many entries a saved cache keeps: the tree-derived cap, or the loaded file's size until a whole tree is read."""
+    return max(_CACHE_MAX, _STATE["cap"], _STATE["loaded"])
 
 
 def _save(cache: str | None) -> None:
-    if not cache or not _STATE["dirty"]:
+    if not cache or not (_STATE["dirty"] or len(_CACHE) > _keep()):
         return
     with _LOCK:   # one writer at a time: the tmp file and the flag are shared by every thread
-        if not _STATE["dirty"]:
+        if not (_STATE["dirty"] or len(_CACHE) > _keep()):
             return
+        while len(_CACHE) > _keep():   # the oldest entries go
+            _CACHE.pop(next(iter(_CACHE)))
         files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
                  for (b, p, m), i in _CACHE.items()}
         tmp = f"{cache}.{os.getpid()}.tmp"
@@ -372,7 +380,7 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
         with _LOCK:
-            while len(_CACHE) >= max(_CACHE_MAX, _STATE["cap"], _STATE["loaded"]):   # evict the oldest entry
+            while len(_CACHE) >= _keep() + _STATE["loaded"] // 8:   # evict the oldest entry
                 _CACHE.pop(next(iter(_CACHE)))
             _CACHE[ck] = info
             _STATE["dirty"] = True
