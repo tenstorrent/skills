@@ -33,9 +33,10 @@ def due(cfg: dict, state, model: str, provider) -> bool:
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model)
 
 
-def start(p, cfg, log, run_dir, background: bool = True) -> bool:
+def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0) -> bool:
     """Compact the session after the wake whose run dir this is, in the background (the next wake
-    waits for it: cacherefresh.in_flight). False when the wake's request cannot be replayed."""
+    waits for it: cacherefresh.in_flight). `context_tokens` is the size the wake recorded: the floor
+    of a provider whose turn reports none. False when the wake's request cannot be replayed."""
     from .providers import get_provider
     prov = get_provider(cfg.get("core_provider") or "claude")
     got = cacherefresh.replay_spec(run_dir, resumes=bool(prov.compact_prompt))
@@ -67,7 +68,7 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
                 post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
                 _book(p, proc, cfg, base)
                 if post is not None:
-                    _record(p, cfg, True, post, prov, proc, log)
+                    _record(p, cfg, True, post, prov, proc, log, context_tokens)
                     return
                 log(f"session compaction try {attempt} failed (exit {proc.returncode}): "
                     f"{(proc.stderr or b'no compact boundary in its output').decode(errors='replace').strip()[:200]}")
@@ -83,7 +84,7 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     return True
 
 
-def _record(p, cfg, ok: bool, post: int, prov, proc, log) -> None:
+def _record(p, cfg, ok: bool, post: int, prov, proc, log, wake_tokens: int = 0) -> None:
     sid = ""
     if proc is not None:
         import tempfile
@@ -93,16 +94,16 @@ def _record(p, cfg, ok: bool, post: int, prov, proc, log) -> None:
             sid = str(prov.parse(Path(f.name)).session_id or "")
     d = dbm.DB(p.db.path)
     try:
-        st = d.kv(coordsession.KEY)
         note = prov.compact_note(proc.stdout) if ok and proc is not None else ""
-        if note and not post:   # the chat is not shrunk: its size stays the floor, or the next wake compacts again
-            post = int(coordsession.as_float((st or {}).get("context_tokens"), 0))
-        state = coordsession.compacted_after(st, ok, time.time(), post, sid)
+        if note and not post:   # the chat is not shrunk: the wake's size stays the floor, or the next wake compacts again
+            post = wake_tokens
+        with d.tx():   # waits for the daemon's own write of the wake: only the compaction's fields go over a fresh read
+            state = coordsession.compacted_after(d.kv(coordsession.KEY), ok, time.time(), post, sid)
+            d.set_kv(coordsession.KEY, state)
         if note:   # no switch: the answer is the summary
             from .relay import agent_orders
             if path := coordsession.save_note(SimpleNamespace(db=d, state=p.state), sid or state["id"], note, agent_orders(cfg)):
                 log(f"coordinator session note saved to {path}")
-        d.set_kv(coordsession.KEY, state)
     finally:
         d.close()
     if ok:

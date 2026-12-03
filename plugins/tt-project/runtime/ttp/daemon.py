@@ -7443,7 +7443,8 @@ class Daemon:
                 core = self.cfg.get("core_provider") or "claude"
                 gate = self.gates.get(core) or bud.evaluate(db, self.cfg, core, bud.plan_windows(db))
                 if gate.allow_optional:   # a paid turn, like the cache refresh: never past a cap or at red
-                    compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]))
+                    compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]),
+                                      context_tokens=int(coordsession.as_float(state.get("context_tokens"), 0)))
                 else:
                     log(self.p, f"coordinator session compaction after the answer skipped: the budget gate is "
                                 f"{gate.level}; the ceiling guards the session")

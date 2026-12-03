@@ -3845,6 +3845,30 @@ def test_cursor_compact_turn_resumes_the_chat_and_reads_the_summary_from_its_ans
     assert cursor.compact_note(stream("done")) == "" and cursor.compact_result(stream("done"), "chat-1", 0.0) is None
 
 
+def test_a_summary_turn_ending_while_the_daemon_writes_its_wake_keeps_the_wake_size_and_fields(env):
+    """The compaction turn's thread records only its own fields over what the daemon wrote last: the
+    wake's size is the floor of a provider that reports none, and no wake field is lost."""
+    from types import SimpleNamespace
+    from ttp import compactturn, coordsession
+    from ttp.providers import get_provider
+    p = make(env)
+    stale = {"id": "chat-1", "wakes": 1, "context_tokens": 0, "pending": {"# STANDING": "x"}}
+    fresh = {"id": "chat-1", "wakes": 2, "context_tokens": 101000, "base_tokens": 500}
+    p.db.set_kv(coordsession.KEY, stale)
+    proc = SimpleNamespace(stdout=json.dumps({"type": "result", "subtype": "success", "session_id": "chat-1",
+                                              "result": json.dumps({"session_note": "open threads: x"})}).encode())
+    t = threading.Thread(target=compactturn._record, args=(p, p.config(), True, 0, get_provider("cursor"), proc,
+                                                          lambda m: None, 101000))
+    with p.db.tx():   # the daemon's end-of-wake write is not committed yet when the thread starts
+        p.db.set_kv(coordsession.KEY, fresh)
+        t.start()
+        time.sleep(0.3)
+    t.join(30)
+    st = p.db.kv(coordsession.KEY)
+    assert not t.is_alive() and st["wakes"] == 2 and "pending" not in st and st["base_tokens"] == 500
+    assert st["compact_floor"] == st["context_tokens"] == 101000 and st["compactions"][-1]["before"] == 101000
+
+
 def test_chat_keeps_no_coordinator_session_so_no_wake_of_it_is_compacted():
     from ttp import coordsession
     from ttp.providers import get_provider
