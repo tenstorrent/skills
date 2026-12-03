@@ -73,10 +73,16 @@ def test_a_failed_exit_is_not_adopted_even_with_a_valid_result_on_disk(env, monk
     from ttp import daemon as dmod
     monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
     d = dmod.Daemon(p.base)
-    tid, run_dir = _on_pass_cmd_task(p, tmp_path, 'printf \'{"status":"done","summary":"x"}\' > "$TTP_RESULT"; exit 3')
+    count = tmp_path / "starts"
+    monkeypatch.setenv("COUNT", str(count))
+    tid, run_dir = _on_pass_cmd_task(p, tmp_path, 'echo start >> "$COUNT"; '
+                                     'printf \'{"status":"done","summary":"x"}\' > "$TTP_RESULT"; exit 3')
     _settle_on_pass(d, tid)
     task = p.db.task(tid)
     assert task["status"] != "done" and "exit 3" in json.loads(task["result"])["woke"], dict(task)
+    # The next pass of the probe runs the command again: its valid result came with a failed exit.
+    _settle_on_pass(dmod.Daemon(p.base), tid)
+    assert _starts(count) == ["start", "start"], _starts(count)
 
 
 def test_a_wait_whose_command_ended_unrecorded_says_so_and_a_third_start_raises_one_alarm(env, monkeypatch, tmp_path):
@@ -100,3 +106,21 @@ def test_a_wait_whose_command_ended_unrecorded_says_so_and_a_third_start_raises_
         alarms = p.db.q("SELECT * FROM events WHERE kind='on_pass_restarts' AND task=?", (tid,))
         assert len(alarms) == (1 if i >= 2 else 0), (i, [a["text"] for a in alarms])
     assert "3 times" in alarms[0]["text"]
+
+
+def test_a_record_past_the_tick_budget_still_keeps_its_branch_steps(env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import daemon as dmod, stepclock
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    tid, run_dir, count = _counted_on_pass_task(p, tmp_path, monkeypatch)
+    _settle_probe(d, tid)
+    d._on_pass[tid][0].wait(120)
+    steps = []
+    monkeypatch.setattr(dmod.Daemon, "_prefetch_remote", lambda self, *a, **kw: steps.append("prefetch"))
+    monkeypatch.setattr(dmod.Daemon, "_rescue_detached", lambda self, *a, **kw: steps.append("rescue"))
+    monkeypatch.setattr(dmod.Daemon, "_adopt_own_branch", lambda self, *a, **kw: steps.append("adopt"))
+    monkeypatch.setattr(stepclock, "over", lambda: True)   # the budget is spent before the record starts
+    d._poll_on_pass(time.time())
+    assert steps == ["rescue", "adopt"], steps
+    assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]

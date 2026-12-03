@@ -19780,6 +19780,9 @@ class Daemon:
                     # records without it (the finish reads what it has), as the command must not run again.
                     if not stepclock.over():
                         self._prefetch_remote(tid, result, Path(r["dir"]))
+                    else:   # the two quick git steps the record still needs: the branch its review names
+                        self._rescue_detached(tid, result, Path(r["dir"]))
+                        self._adopt_own_branch(tid, result)
                 except stepclock.StepBudgetSpent:
                     log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
                 try:
@@ -24709,7 +24712,6 @@ ON_PASS_UNRECORDED = "on_pass_cmd ended, hand-off not recorded"   # a wait's sta
 
 class _Ended:
     """Stands for an on_pass_cmd that already ended with exit 0 (a result adopted from an earlier start)."""
-    pid = 0
 
     @staticmethod
     def poll() -> int:
