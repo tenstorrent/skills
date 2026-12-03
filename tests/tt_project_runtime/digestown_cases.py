@@ -70,6 +70,6 @@ def test_temporary_instruction_lines_are_never_folded_in_the_digest(env, monkeyp
     head = "## Temporary instructions possibly over (retire each that clearly is)"
     items = ["- Hold releases: until the freeze is lifted", "- Quiet hours: until the audit is done"]
     monkeypatch.setattr(ends, "digest_lines", lambda *a, **k: [head] + items)
-    parts, seen = coord.digest_parts(p, {}, [], [])
+    seen = coord.digest_parts(p, {}, [], [])[1]
     text = dict(coord.digest_parts(p, {}, [], [], seen)[0])["ends"]
     assert all(i in text for i in items) and "advisory lines unchanged" not in text, text

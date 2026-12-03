@@ -12668,7 +12668,7 @@ def test_a_note_a_waiting_hand_off_lists_is_recorded_when_its_on_pass_became_the
 
 
 def test_a_revert_reopens_the_notes_it_took_out_and_the_re_land_records_them_at_its_own_version(env, monkeypatch):
-    """A forward revert (`reverts:<id>`) that lands takes the fix of a note recorded fixed in version V
+    """A forward revert (`reverts:<review id>`) that lands takes the fix of a note recorded fixed in version V
     off the push branch: the note reads open again with no V, even for a re-land cut in V. The fix
     task that re-lands it (`relands:<id>`) records it at its own version, though its hand-off lists none."""
     from ttp import pushq, upstream
@@ -12678,7 +12678,7 @@ def test_a_revert_reopens_the_notes_it_took_out_and_the_re_land_records_them_at_
     s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": [fp]}))
     pushq._resolve_upstream(s.p, [s.review], "0.3.1")
     assert upstream.resolution(fp)["fixed_in"] == "0.3.1"
-    rev = s.p.db.add_task("Revert #1 b: post-landing tests fail", "s", kind="review", labels=[f"reverts:{s.code}"])
+    rev = s.p.db.add_task("Revert #1 b: post-landing tests fail", "s", kind="review", labels=[f"reverts:{s.review}"])
     pushq._reopen_reverted(s.p, [rev])
     assert upstream.state(fp) == "open" and upstream.resolution(fp) is None
     n = len(upstream._ledger_records())
@@ -12686,7 +12686,7 @@ def test_a_revert_reopens_the_notes_it_took_out_and_the_re_land_records_them_at_
     assert len(upstream._ledger_records()) == n, "reopened twice"
     pushq._resolve_upstream(s.p, [rev], "0.3.1")
     assert upstream.resolution(fp) is None, "a revert fixes nothing"
-    fix = s.p.db.add_task("Fix #1 b: post-landing tests fail", "s", kind="code", labels=[f"relands:{s.code}"])
+    fix = s.p.db.add_task("Fix #1 b: post-landing tests fail", "s", kind="code", labels=[f"relands:{s.review}"])
     s.p.db.update_task(fix, status="done", result=json.dumps({"status": "done", "summary": "fixed again"}))
     again = s.p.db.add_task(f"Review #{fix}: the fix", "s", kind="review")
     pushq._resolve_upstream(s.p, [again], "0.3.1")

@@ -3500,11 +3500,12 @@ OWN_KEY = "own_notes"   # kv mark: the push tip and post-landing mark last fully
 
 
 def _relanded(p: Project, t: dict) -> list[dict]:
-    """The tasks `t` says it re-lands (`relands:<id>` labels): a fix task that re-applies a change the
-    post-landing checks reverted carries that task's notes."""
+    """The tasks `t` says it re-lands (`relands:<id>` labels) and the code tasks each covers: a fix task
+    that re-applies a change the post-landing checks reverted carries the notes of the change's own task
+    (the revert names the review that pushed it, whose hand-off lists none)."""
     ids = {lb.partition(":")[2] for lb in task_labels(t)
            if lb.startswith("relands:") and lb.partition(":")[2].isdigit()}
-    return [r for r in (p.db.task(int(i)) for i in ids) if r]
+    return [x for r in (p.db.task(int(i)) for i in ids) if r for x in (r, *push._reviewed_tasks(p, str(r["id"])))]
 
 
 def _first_fixed_in(p: Project, fp: str, tid: int, shas: list[str], tip: str) -> str:
