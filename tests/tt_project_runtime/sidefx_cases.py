@@ -267,6 +267,8 @@ def test_inline_python_that_writes_marks_only_its_write_call_paths_written():
                  "import joblib\njoblib.dump(m, '/srv/b')\nopen('/rd/r', 'w')", "import shelve\nshelve.open('/srv/b')\nopen('/rd/r', 'w')"):
         assert sidefx.classify_paths("python3 - <<'E'\n" + code + "\nE\n", "/srv/u", "/wt", "/rd")["/srv/b"][0] \
             == "write", code
+    item = {"tool": "Bash", "kind": "shell", "what": "python3 -c \"import sys\nopen(sys.argv[1], 'w')\nx = 'see /srv/b, then'\""}
+    assert sidefx._classes(item, "/srv/u", "/wt", "/rd") == {"/srv/b": ("write", "python3 -c inline code that writes")}
 
 
 def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_them(tmp_path):

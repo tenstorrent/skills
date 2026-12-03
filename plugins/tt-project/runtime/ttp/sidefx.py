@@ -860,6 +860,7 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
             if cls.get(p, ("mentioned",))[0] == "mentioned":
                 cls[p] = ("write", "redirect or tee target")
     writes = any(v[0] == "write" for v in cls.values())
+    named = [p if p in cls or TRAIL_RE.sub("", p) not in cls else TRAIL_RE.sub("", p) for p in named]   # `/a/b,` in code
     return {p: cls.get(p) or ("mentioned", "named") for p in named if writes or sensitive(p, home)}
 
 
