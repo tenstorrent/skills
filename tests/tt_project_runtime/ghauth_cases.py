@@ -2176,7 +2176,7 @@ def test_ci_wait_on_the_workstation_route_reads_every_page_of_a_heads_runs(env, 
         if args[0] == "pr":
             return {"headRefOid": head, "statusCheckRollup": [{"name": "w", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
         asked.append(args[1])
-        return pages.get(int(args[1].split("page=")[1]) if "page=" in args[1] else 1)
+        return pages.get(int(args[1].split("&page=")[1]) if "&page=" in args[1] else 1)
     monkeypatch.setattr(ciwait, "_gh", gh)
     rc, lines = ciwait.probe(repo="o/r", branch="b")
     assert rc == 75 and "late" in lines[0] and len(asked) == 2, (rc, lines, asked)
