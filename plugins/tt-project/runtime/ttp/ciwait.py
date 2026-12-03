@@ -218,10 +218,17 @@ def pr_checks(repo: str | None, branch: str | None, sha: str | None) -> tuple[in
             or (c.get("state") or "SUCCESS") in ("PENDING", "EXPECTED")]
     if live:
         return 75, [f"running: {len(live)} of {len(checks)} checks on {head[:12]} not completed"]
-    runs = _api(repo, f"runs?head_sha={head}&per_page=100")   # first page only: a head with over 100 runs is read in part
+    runs = _api(repo, f"runs?head_sha={head}&per_page=100")
     if not isinstance(runs, dict):
         return 75, [f"not yet: gh could not read the workflow runs on {head[:12]}"]
-    going = [r for r in runs.get("workflow_runs") or [] if (r.get("status") or "completed") != "completed"]
+    rows, page = list(runs.get("workflow_runs") or []), 1
+    while len(rows) < int(runs.get("total_count") or 0):   # a head with over 100 runs: every page, else not yet
+        page += 1
+        more = _api(repo, f"runs?head_sha={head}&per_page=100&page={page}")
+        if not isinstance(more, dict) or not more.get("workflow_runs"):
+            return 75, [f"not yet: gh could not read all {runs.get('total_count')} workflow runs on {head[:12]}"]
+        rows += more["workflow_runs"]
+    going = [r for r in rows if (r.get("status") or "completed") != "completed"]
     if going:
         return 75, [f"running: {len(going)} workflow runs on {head[:12]} not completed "
                     f"({', '.join(sorted({r.get('name') or '?' for r in going}))})"]

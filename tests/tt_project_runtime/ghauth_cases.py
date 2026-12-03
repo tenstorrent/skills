@@ -986,7 +986,8 @@ def _anon_github(env, monkeypatch, routes):
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append((self.path, dict(self.headers)))
-            status, body, headers = routes.get(self.path.split("?")[0], (404, {"message": "Not Found"}, {}))
+            status, body, headers = routes.get(self.path) or routes.get(self.path.split("?")[0],
+                                                                         (404, {"message": "Not Found"}, {}))
             data = json.dumps(body).encode()
             self.send_response(status)
             for k, v in {"Content-Type": "application/json", **headers}.items():
@@ -1050,9 +1051,10 @@ def test_pr_watch_reads_a_public_pr_anonymously_while_gh_is_logged_out(env, monk
     assert watchers.watch_prs(Daemon(p.base)).startswith("ok (1 PRs read anonymously") and len(asked) == 5, asked
 
 
-def _anon_pr(env, monkeypatch, checks: dict, statuses: list) -> tuple[str, str]:
+def _anon_pr(env, monkeypatch, checks: dict, statuses: list, more: dict | None = None) -> tuple[str, str]:
     """A public PR acme/widgets#3 served anonymously (gh logged out) with these check runs and commit
-    statuses on its head; returns (its URL, its head sha)."""
+    statuses on its head, plus `more` routes (a path with its query); returns (its URL, its head sha) and
+    leaves the list of requests the stand-in API was asked in env["asked"]."""
     _stub_gh(env, monkeypatch, rc=4, err="To get started with GitHub CLI, please run:  gh auth login")
     _logged_out()
     remote = env["tmp"] / "gitbase" / "acme" / "widgets"
@@ -1066,12 +1068,13 @@ def _anon_pr(env, monkeypatch, checks: dict, statuses: list) -> tuple[str, str]:
     url = "https://github.com/acme/widgets/pull/3"
     pull = {"state": "open", "draft": True, "mergeable": True, "html_url": url, "title": "t",
             "user": {"login": "a"}, "updated_at": "2026-01-01T00:00:00Z", "head": {"ref": "b", "sha": sha}}
-    _anon_github(env, monkeypatch, {
+    env["asked"] = _anon_github(env, monkeypatch, {
         "/repos/acme/widgets/pulls/3": (200, pull, {}),
         "/repos/acme/widgets/issues/3/comments": (200, [], {}),
         "/repos/acme/widgets/pulls/3/reviews": (200, [], {}),
         f"/repos/acme/widgets/commits/{sha}/check-runs": (200, checks, {}),
-        f"/repos/acme/widgets/commits/{sha}/status": (200, {"state": "x", "statuses": statuses}, {})})
+        f"/repos/acme/widgets/commits/{sha}/status": (200, {"state": "x", "statuses": statuses}, {}),
+        **{f"/repos/acme/widgets/commits/{sha}/{leaf}": r for leaf, r in (more or {}).items()}})
     return url, sha
 
 
@@ -2119,3 +2122,66 @@ def test_gh_queue_run_new_word_sets_the_dispatch_word(env, monkeypatch):
     with pytest.raises(SystemExit):
         cli.cmd_gh_queue(argparse.Namespace(action="run", args=["--new", "--", "workflow", "run", "ci.yml"]))
     assert len(seen) == 1
+
+
+def _rows(n, start=0, bad=()):
+    return [{"name": f"c{i}", "status": "completed", "conclusion": "failure" if i in bad else "success"}
+            for i in range(start, start + n)]
+
+
+def _check_requests(env):
+    return [a for a, _ in env["asked"] if "/check-runs" in a]
+
+
+def test_an_anonymous_read_pages_a_head_with_over_100_check_runs(env, monkeypatch):
+    """180 runs over two pages, the failing one on page 2: it shows, at one request per page."""
+    from ttp import ghanon, watchers
+    page2 = (200, {"total_count": 180, "check_runs": _rows(80, 100, bad=(150,))}, {})
+    _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _rows(100)}, [],
+             more={"check-runs?per_page=100&page=2": page2})
+    sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))
+    assert sig["checks"] == "failing" and sig["failing"] == ["c150"], sig
+    assert len(_check_requests(env)) == 2, env["asked"]
+
+
+def test_an_anonymous_read_stopped_by_the_call_budget_is_partial_never_passing(env, monkeypatch):
+    """The cap (pull, comments, reviews, page 1 of the runs) is spent before page 2: the rows read all pass,
+    yet the rollup is pending and the partial read is not pinned as a finished head."""
+    from ttp import ghanon, watchers
+    _, sha = _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _rows(100)}, [])
+    ghanon._put(ghanon._dir(None), f"s acme/widgets@{sha} done", 200, {"statuses": []})   # no call left for it
+    sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3, cap=4))
+    assert sig["checks"] == "pending", sig
+    assert ghanon._cached(ghanon._dir(None), f"k acme/widgets@{sha} done", 1e9) is None
+
+
+def test_an_anonymous_read_of_a_small_head_costs_one_request_for_its_runs(env, monkeypatch):
+    from ttp import ghanon, watchers
+    _anon_pr(env, monkeypatch, {"total_count": 40, "check_runs": _rows(40)}, [])
+    assert watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))["checks"] == "passing"
+    assert len(_check_requests(env)) == 1, env["asked"]
+
+
+def test_ci_wait_on_the_workstation_route_reads_every_page_of_a_heads_runs(env, monkeypatch):
+    """A head with 150 runs, the one still going on page 2: not yet; a page that cannot be read: not yet."""
+    from ttp import ciwait, ghroute
+    monkeypatch.setattr(ghroute, "route", lambda cfg=None, cwd=None: ghroute.WORKSTATION)
+    head = "a" * 40
+    done = {"name": "w", "status": "completed", "conclusion": "success"}
+    pages = {1: {"total_count": 150, "workflow_runs": [dict(done)] * 100},
+             2: {"total_count": 150, "workflow_runs": [dict(done)] * 49 + [{**done, "name": "late", "status": "queued"}]}}
+    asked = []
+
+    def gh(args):
+        if args[0] == "pr":
+            return {"headRefOid": head, "statusCheckRollup": [{"name": "w", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        asked.append(args[1])
+        return pages.get(int(args[1].split("page=")[1]) if "page=" in args[1] else 1)
+    monkeypatch.setattr(ciwait, "_gh", gh)
+    rc, lines = ciwait.probe(repo="o/r", branch="b")
+    assert rc == 75 and "late" in lines[0] and len(asked) == 2, (rc, lines, asked)
+    pages[2]["workflow_runs"][-1]["status"] = "completed"
+    assert ciwait.probe(repo="o/r", branch="b")[0] == 0
+    pages.pop(2)
+    rc, lines = ciwait.probe(repo="o/r", branch="b")
+    assert rc == 75 and "all 150" in lines[0], (rc, lines)

@@ -210,9 +210,28 @@ def _decision(reviews: list[dict]) -> str:
     return "CHANGES_REQUESTED" if "CHANGES_REQUESTED" in states else "APPROVED" if "APPROVED" in states else ""
 
 
+def get_rows(path: str, field: str, ttl: float, home: Path | None, cap: int, key: str) -> tuple[dict, bool]:
+    """A list endpoint's first page (100 rows) with the rows of every further page its `total_count` says
+    exist, each page cached under its own key. (body with all rows read, complete): False once the call
+    budget stops the read before `total_count`."""
+    body = get(f"{path}?per_page=100", ttl, home, cap, key=key)
+    rows, total = list(body.get(field) or []), int(body.get("total_count") or 0)
+    page = 1
+    try:
+        while len(rows) < total:
+            page += 1
+            more = get(f"{path}?per_page=100&page={page}", ttl, home, cap, key=f"{key} p{page}").get(field) or []
+            if not more:
+                break
+            rows += more
+    except Spent:
+        pass
+    return {**body, field: rows}, len(rows) >= total
+
+
 def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) -> dict:
     """The PR as `gh pr view --json` prints watchers.PR_FIELDS, read anonymously. Comments and reviews
-    are read again only once the PR's update time moves; check runs and commit statuses only once its head
+    are read again only once the PR's update time moves; check runs and commit statuses (every page) only once its head
     moves. A call over the budget raises Spent: the PR is then unread, never read as passing."""
     p = get(f"repos/{repo}/pulls/{number}", TTL_OPEN, home, cap)
     stamp = f"{repo}#{number}@{p.get('updated_at')}"
@@ -226,22 +245,25 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
     if sha:
         k = f"k {repo}@{sha}"
         done = _cached(_dir(home), k + " done", TTL_PINNED)
-        runs = done["body"] if done else get(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", TTL_OPEN,
-                                               home, cap, key=k)
+        runs, whole = (done["body"], True) if done else get_rows(f"repos/{repo}/commits/{sha}/check-runs",
+                                                                  "check_runs", TTL_OPEN, home, cap, k)
         checks = [{"__typename": "CheckRun", "name": c.get("name") or "?", "status": str(c.get("status") or "").upper(),
                    "conclusion": str(c.get("conclusion") or "").upper()} for c in (runs or {}).get("check_runs") or []]
-        if checks and all(c["status"] == "COMPLETED" for c in checks):
+        if whole and checks and all(c["status"] == "COMPLETED" for c in checks):
             _put(_dir(home), k + " done", 200, runs)   # a finished head's runs no longer change
         # Legacy commit statuses (the combined status) count as gh's statusCheckRollup counts them.
         s = f"s {repo}@{sha}"
         done = _cached(_dir(home), s + " done", TTL_PINNED)
-        combined = done["body"] if done else get(f"repos/{repo}/commits/{sha}/status?per_page=100", TTL_OPEN,
-                                                   home, cap, key=s)
+        combined, whole_s = (done["body"], True) if done else get_rows(f"repos/{repo}/commits/{sha}/status",
+                                                                        "statuses", TTL_OPEN, home, cap, s)
         statuses = [{"__typename": "StatusContext", "context": c.get("context") or "?",
                      "state": str(c.get("state") or "").upper()} for c in (combined or {}).get("statuses") or []]
-        if statuses and all(c["state"] != "PENDING" for c in statuses):
+        if whole_s and statuses and all(c["state"] != "PENDING" for c in statuses):
             _put(_dir(home), s + " done", 200, combined)   # every status final: pinned by sha
         checks += statuses
+        if not (whole and whole_s):   # rows past the budget are unread: never a passing rollup
+            checks.append({"__typename": "CheckRun", "name": "(more checks not read: call budget spent)",
+                           "status": "IN_PROGRESS", "conclusion": ""})
     m = p.get("mergeable")
     return {"state": "MERGED" if p.get("merged_at") else "CLOSED" if p.get("state") == "closed" else "OPEN",
             "isDraft": bool(p.get("draft")), "reviewDecision": _decision(reviews),
