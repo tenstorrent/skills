@@ -7652,8 +7652,9 @@ def _checks_quarantine(p: Project, cfg: dict, v: dict, c, head: str, now: float,
     seen = {"head": head, "check": str(c), "host": v["host"], "task": os.environ.get("TTP_TASK") or ""}
     new = gatejudge.quarantine(p.state, [i for i in v["flaky"] if i not in gatejudge.before_fix(p, v["flaky"], head)],
                                seen, now, days)
-    if new:   # into the day's deflake task of each module, model-free: a feed line, no coordinator turn
-        tasks = gatejudge.deflake(p.db, new, seen, now, p, bud.task_default_usd(cfg, "standard"))
+    if new:   # into the deflake task of each module, model-free: a feed line, no coordinator turn
+        tasks = gatejudge.deflake(p.db, new, seen, now, p, bud.task_default_usd(cfg, "standard"),
+                                  gatejudge.settings(cfg)["join_min"])
         pushq._event(p.db, None, gatejudge.EVENT, gatejudge.note_text(new, head, str(c), tasks), queued=False)
 
 

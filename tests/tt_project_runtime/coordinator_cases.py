@@ -17032,6 +17032,24 @@ def _resleep_sweep(p, monkeypatch):
     return d, db, t0, at, run, ids, lambda ts: resleep(db, ts, ids)
 
 
+def test_blocker_sweep_skips_a_deflake_task_on_its_join_window_model_free(env, monkeypatch):
+    """A queued deflake task the daemon holds only for its join window ends the sweep item on its start time:
+    with it beside the other held items, an unchanged second sweep is skipped, the receipt naming "starts
+    after"."""
+    from ttp import gatejudge, sweep, sweepskip
+    p = make(env)
+
+    def before(db, t0, ids):
+        (ids["flake"],) = gatejudge.deflake(db, ["tests/test_m.py::test_a"], {"head": "f" * 40}, t0, "UTC", None, 1440)
+    d, db, t0, at, run, ids = _held_sweep(p, monkeypatch, before)
+    key = f"task:{ids['flake']}"
+    items = {i["key"]: i for i in sweep.items(db, t0, d.cfg)}
+    assert items[key]["kind"] == "deferred" and items[key]["ends"] == "time"
+    eid, recs = run(t0 + 6 * 3600 + 60)
+    assert eid is None, "every item held and unchanged: no sweep turn"
+    assert dict(recs[0]["items"])[key].startswith("starts after ")
+
+
 def test_blocker_sweep_skip_ignores_the_times_the_daemon_rewrites_between_sweeps(env, monkeypatch):
     """Two sweeps over an unchanged stuck set skip the second: a time-deferred task's not_before, which the
     daemon pushes on at each still-failing hourly probe (its "starts after" reason and end with it), a

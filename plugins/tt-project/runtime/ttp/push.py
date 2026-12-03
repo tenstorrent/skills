@@ -5290,8 +5290,9 @@ def _tests_gate(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], hea
         seen = {"head": head, "check": str(cmd), "host": host_, "task": os.environ.get("TTP_TASK") or ""}
         new = gatejudge.quarantine(p.state, [i for i in v["flaky"] if i not in gatejudge.before_fix(p, v["flaky"], head)],
                                    seen, now, s["days"])
-        if new:   # into the day's deflake task of each module, model-free: a feed line, no coordinator turn
-            tasks = gatejudge.deflake(p.db, new, seen, now, p, task_default_usd(cfg, "standard"))
+        if new:   # into the deflake task of each module, model-free: a feed line, no coordinator turn
+            tasks = gatejudge.deflake(p.db, new, seen, now, p, task_default_usd(cfg, "standard"),
+                                      gatejudge.settings(cfg)["join_min"])
             # pushq._event's row, written here: pushq imports push (and landed) at import time, and a
             # sibling import inside a function on the push path is refused
             p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",

@@ -1325,12 +1325,35 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
                       for r in pushed if (r["landed_sha"] or r["pushed_sha"]) == head) else ""
 
 
+def _taken_out(p, repo: Path, tid: int, tip: str, shas: list[str]) -> str:
+    """The revert on `tip` that took task `tid`'s own change out of its landing `shas`, else "". A review
+    records one landed commit for every task it covered, so a revert of that commit is not the task's when
+    the commit is another member's (none of the task's own commits has its patch-id, and the task's own
+    head is on the push branch), nor when a later landing of the task (after the revert, on `tip`, not
+    reverted itself) carries it again."""
+    from . import integrate   # late: integrate loads worktree, whose imports reach this module
+    for x in shas:
+        if not (c := _commit(repo, x)) or not (r := reverted_by(repo, c, tip)):
+            continue
+        later = [d for y in shas if y != x and (d := _commit(repo, y))
+                 and _git(repo, "merge-base", "--is-ancestor", r, d).returncode == 0
+                 and _git(repo, "merge-base", "--is-ancestor", d, tip).returncode == 0 and not reverted_by(repo, d, tip)]
+        if later:
+            continue
+        own, head = integrate.member_commits(repo, tid), integrate.member_head(repo, tid)
+        if own and head and c not in own and _patch_ids(repo, "-1", c).get(c) not in \
+                set(_patch_ids(repo, "--no-walk", *own).values()) and on_push(p, repo, [head], tip):
+            continue
+        return r
+    return ""
+
+
 def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebased: str = "") -> str:
     """carried's answer for the landed commits `shas` alone. `rebased`: the task's branch's current head,
     when the branch landed as rebased: the handed-off head the record does not hold is the review's
     rebase at work, not a dropped change."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
-    if tip and (r := next((g for x in shas if (c := _commit(repo, x)) and (g := reverted_by(repo, c, tip))), "")):
+    if tip and (r := _taken_out(p, repo, tid, tip, shas)):
         return f"{src or 'its landing'} was reverted by {r[:10]}, which took its change off the push branch"
     from . import push   # late: push imports this module
     exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
@@ -1368,10 +1391,20 @@ def _holds_part(repo: Path, head: str, sha: str, exclude: tuple[str, ...] = ()) 
     return 2 * held >= added
 
 
-def drops(p, days: float = 14, record: bool = True, skip: set[int] | None = None) -> list[tuple[int, str]]:
+class SweepCut(Exception):
+    """drops reached its `until` time: `found` is what it judged so far; tasks it did not reach stay unjudged."""
+
+    def __init__(self, found: list[tuple[int, str]]):
+        super().__init__("dropped-landing sweep cut at its time slice")
+        self.found = found
+
+
+def drops(p, days: float = 14, record: bool = True, skip: set[int] | None = None,
+          until: float | None = None) -> list[tuple[int, str]]:
     """[(task, why)] of each done code task of the last `days` recorded as landed whose change is not on the
     push branch (carried). `record`: drop each one (an event apiece); `skip`: tasks already found carried,
-    and each found carried is added to it. The daemon runs this once per push-branch tip."""
+    and each found carried is added to it. The daemon runs this once per push-branch tip. `until`: a
+    time.monotonic() time after which it stops before the next task (SweepCut), once it has judged one."""
     repo = p.root
     try:
         tip = _commit(repo, _push_ref(p, repo))
@@ -1383,11 +1416,14 @@ def drops(p, days: float = 14, record: bool = True, skip: set[int] | None = None
     ids = [t["id"] for t in p.db.q(
         "SELECT id FROM tasks WHERE kind='code' AND status='done' AND COALESCE(updated, 0) >= ? AND "
         "id NOT IN (SELECT task FROM task_abandoned) ORDER BY id", (time.time() - days * 86400,)) if t["id"] not in skip]
-    rows, out = Rows(p.db, ids), []
+    rows, out, judged = Rows(p.db, ids), [], 0
     for tid in ids:
         shas, src = recorded(p.db, tid, rows=rows)
         if not shas:
             continue
+        if until is not None and judged and time.monotonic() >= until:
+            raise SweepCut(out)
+        judged += 1
         if why := carried(p, repo, tid, tip, shas, src, rows):
             if record and not drop(p, tid, shas, why, recheck=True):
                 skip.add(tid)   # a supersession recorded after its drop keeps the sha landed
@@ -1612,6 +1648,8 @@ def check(p, repo: Path, sha: str | None = None, tid: int | None = None, onto: s
         if fetching or not fetch:   # a local ref behind the remote may miss a re-landing: the fetched tip decides
             gone = [reverted_by(repo, s, tip) for s in shas if _commit(repo, s)]
             if r := next((g for g in gone if g), ""):
+                if tid is not None and p is not None and not _taken_out(p, repo, tid, tip, shas):
+                    return 0, f"{what} is on {ref}: the revert {r[:10]} took out another task's change"
                 return NOT_YET, f"{what} reverted by {r[:10]} on {ref}"
             if None in gone:   # the revert test could not run: unverified, never "not landed"
                 return CANNOT, f"cannot tell whether {what} was reverted on {ref}"

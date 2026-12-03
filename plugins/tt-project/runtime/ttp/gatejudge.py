@@ -11,7 +11,7 @@ base with the push target), then the rest once on the head. Per id:
   confirm it (on a loaded host those reruns alone outlasted a push's checks).
 - passes on the base (or is not there) and on the head rerun: flaky. It goes into the project's
   quarantine (QUARANTINE_FILE: first seen, evidence, expiry after checks.quarantine_days, default 7),
-  which status shows, and into the deflake task of its test module for that day (deflake: model-free,
+  which status shows, and into the queued deflake task of its test module (deflake: model-free,
   no coordinator note). It does not block.
 - passes on the base (or is not there) and fails on the head rerun: new. It blocks.
 - fails on the base another way, or the head's run shows no mark to compare: it reruns on the head. Failing
@@ -58,10 +58,9 @@ import json
 import re
 import socket
 import time
-from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import checkwait, sharedchecks, timefmt
+from . import checkwait, sharedchecks
 from .util import flocked, read_dict
 
 QUARANTINE_FILE = "test_quarantine.json"   # in the project's state: {id: entry}
@@ -78,9 +77,10 @@ BUSY_TRIES = 3      # checks.judge_busy_tries: reruns of one busy rerun
 BUSY_WAIT_S = 600.0  # checks.judge_busy_wait_s: the backoff sleeps of one rerun, in all
 BUSY_FIRST_S = 30.0  # the first backoff; each next one doubles
 EVENT = "checks_flaky_test"   # the feed line (handled: no coordinator turn) naming the deflake task
-DEFLAKE_KEY = "deflake_tasks"  # kv {task id: {day, module, ids, ts}}: the deflake task of a module's tests of a day
+DEFLAKE_KEY = "deflake_tasks"  # kv {task id: {module, ids, ts}}: the queued deflake task of a module's tests
+DEFLAKE_JOIN_MIN = 60  # gates.deflake_join_min: minutes a new deflake task waits for more flakes of its module
 DEFLAKE_KEEP_S = 30 * 86400.0  # records kept this long, past any quarantine's life
-DEFLAKE_WHY = "next-day flake batch"  # its start_why: why its not_before holds it (coordinator.starts_text)
+DEFLAKE_WHY = "flake batch window"  # its start_why: why its not_before holds it (coordinator.starts_text)
 LIFTS_FILE = "test_quarantine_lifts.jsonl"   # in the project's state: one line per lift
 LIFT_EVERY_S = 600.0   # the daemon's sweep for fixed or gone entries
 LIFT_SHOW_S = 86400.0  # status shows the lifts of the last day
@@ -91,7 +91,7 @@ MARK_MAX = 300      # the characters of a failure mark's line or message kept
 
 def settings(cfg: dict) -> dict:
     """checks.judge (default on), checks.quarantine_days, checks.judge_max_ids, checks.judge_rerun_s,
-    checks.judge_busy_tries, checks.judge_busy_wait_s."""
+    checks.judge_busy_tries, checks.judge_busy_wait_s, gates.deflake_join_min (minutes; 0 = at once)."""
     c = (cfg or {}).get("checks") or {}
 
     def num(key, default):
@@ -100,7 +100,8 @@ def settings(cfg: dict) -> dict:
     return {"on": c.get("judge") is not False, "days": num("quarantine_days", DAYS),
             "max_ids": int(num("judge_max_ids", MAX_IDS)), "rerun_s": num("judge_rerun_s", RERUN_S),
             "busy_tries": int(num("judge_busy_tries", BUSY_TRIES)),
-            "busy_wait_s": num("judge_busy_wait_s", BUSY_WAIT_S)}
+            "busy_wait_s": num("judge_busy_wait_s", BUSY_WAIT_S),
+            "join_min": ((cfg or {}).get("gates") or {}).get("deflake_join_min")}
 
 
 def host() -> str:
@@ -374,14 +375,14 @@ def fix_tasks(db, test_id: str, entry: dict) -> list[int]:
     return sorted(got, reverse=True)[:FIX_TRIES]
 
 
-def _next_day(now: float, where) -> float:
-    """The start of the day after `now` in the home zone of `where`."""
-    tz = timefmt.tzinfo(where)
-    day = datetime.fromtimestamp(now, tz).date() + timedelta(days=1)
-    return datetime(day.year, day.month, day.day, tzinfo=tz).timestamp()
+def _join_s(join_min) -> float:
+    try:
+        return max(float(DEFLAKE_JOIN_MIN if join_min is None else join_min), 0.0) * 60
+    except (TypeError, ValueError):
+        return DEFLAKE_JOIN_MIN * 60.0
 
 
-def deflake_spec(module: str, ids: list[str], day: str, evidence: dict, tid=None) -> str:
+def deflake_spec(module: str, ids: list[str], evidence: dict, tid=None) -> str:
     return "\n".join([
         f"Make these tests of {module} deterministic. Each failed, then passed on a rerun at the same head at "
         f"the tests gate, so it is quarantined (excused there until its fix lands):",
@@ -392,19 +393,21 @@ def deflake_spec(module: str, ids: list[str], day: str, evidence: dict, tid=None
         "the hand-off.",
         "Do not lift the quarantine and queue no lift task: once this task's change lands on the push branch, "
         "the daemon lifts these tests itself, model-free.",
-        f"Collected by the tests gate: tests of {module} quarantined on {day} join this task until it starts.",
+        f"Collected by the tests gate: tests of {module} quarantined before this task starts join it.",
         # Run by the daemon before each dispatch: exit 1 (no test left in the quarantine, or a landed fix
         # resolves each) closes the task as not needed before a worker spends on it.
         *([premise_line(tid)] if tid is not None else [])])
 
 
-def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: float | None = None) -> list[int]:
-    """File newly quarantined `ids` into one deflake code task per test module and home-zone day: the
-    module's task of that day while it is queued and never started gets them (spec and title rewritten),
-    else a new one, held until the next day starts so the rest of the day's flakes join it. An id already
-    listed by an unfinished deflake task is skipped. Model-free; the tasks touched, ascending."""
+def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: float | None = None,
+            join_min: float | None = None) -> list[int]:
+    """File newly quarantined `ids` into one deflake code task per test module: the module's task while it
+    is queued and never started gets them (spec and title rewritten), else a new one, held `join_min`
+    minutes (gates.deflake_join_min, default DEFLAKE_JOIN_MIN, 0 = start at once) so the flakes reported
+    meanwhile join it. An id already listed by an unfinished deflake task is skipped. Model-free; the
+    tasks touched, ascending."""
     from .db import TERMINAL_TASK_STATES
-    day, out = timefmt.today(now, where), set()
+    out = set()
     with db.tx():   # one writer at a time: two gates flaking at once never open two tasks
         recs = {k: v for k, v in db.kv_dict(DEFLAKE_KEY)[0].items()
                 if isinstance(v, dict) and now - float(v.get("ts") or 0) < DEFLAKE_KEEP_S}
@@ -415,21 +418,21 @@ def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: f
             new = [i for i in dict.fromkeys(ids) if i.partition("::")[0] == module and i not in busy]
             if not new:
                 continue
-            key = next((k for k, v in recs.items() if v.get("day") == day and v.get("module") == module
+            key = next((k for k, v in recs.items() if v.get("module") == module
                         and tasks.get(k) and tasks[k]["status"] == "queued" and not tasks[k]["attempts"]), None)
             have = list(recs[key]["ids"]) if key else []
             all_ids = have + new
             names = ", ".join(dict.fromkeys(_name(i) or i for i in all_ids))
-            title, spec = f"Deflake {module}: {names}"[:200], deflake_spec(module, all_ids, day, evidence, key)
+            title, spec = f"Deflake {module}: {names}"[:200], deflake_spec(module, all_ids, evidence, key)
             if key:   # the post-landing sightings (seen_again) stay on the rewritten spec
                 kept = [ln for ln in (tasks[key]["spec"] or "").splitlines() if ln.startswith(SEEN_AGAIN)]
                 db.update_task(int(key), title=title, spec="\n".join([spec, *kept]))
             else:
                 key = str(db.add_task(title, spec, kind="code", tier="standard", priority=2, origin="daemon",
-                                      budget_usd=budget_usd, not_before=_next_day(now, where),
+                                      budget_usd=budget_usd, not_before=now + _join_s(join_min),
                                       labels=[f"start_why:{DEFLAKE_WHY}"]))
                 db.update_task(int(key), spec=f"{spec}\n{premise_line(key)}")   # its id is known only now
-            recs[key] = {"day": day, "module": module, "ids": all_ids, "ts": now}
+            recs[key] = {"module": module, "ids": all_ids, "ts": now}
             out.add(int(key))
         db.set_kv(DEFLAKE_KEY, recs)
     return sorted(out)
@@ -508,9 +511,11 @@ def file_orphans(p, now: float | None = None, budget_usd: float | None = None) -
     now = time.time() if now is None else now
     q = active(p.state, now)
     out: set[int] = set()
-    for i in unfiled(p.db, q) if q else []:
+    unf = unfiled(p.db, q) if q else []
+    join_min = settings(p.config())["join_min"] if unf else None
+    for i in unf:
         ev = [x for x in q[i].get("evidence") or [] if isinstance(x, dict)]
-        out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, p, budget_usd))
+        out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, p, budget_usd, join_min))
     return sorted(out)
 
 
@@ -788,7 +793,7 @@ def note_text(ids: list[str], head: str, cmd: str, tasks: list[int]) -> str:
     return (f"flaky test{'s' if many else ''} at the tests gate: {', '.join(ids)} failed, then passed on a rerun "
             f"at the same head ({head[:12]}) with {cmd}, so {'they were' if many else 'it was'} quarantined and "
             f"did not block; deflake task{'s' if len(tasks) > 1 else ''} "
-            f"{', '.join(f'#{t}' for t in tasks) or 'already open'} (one per test module and day).")
+            f"{', '.join(f'#{t}' for t in tasks) or 'already open'} (one per test module).")
 
 
 NOT_FOUND = "not found at the push-branch tip; lift by hand if the test was removed"

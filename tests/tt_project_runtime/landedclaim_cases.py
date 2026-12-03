@@ -765,3 +765,97 @@ def test_a_landed_word_in_code_a_name_or_an_adjective_is_no_claim(env, monkeypat
         assert claimcheck.detect(text) == [], text
     fixed = pushclaim.correct_landed_claims(p, "The fix uses landed.check. The fix landed.", p.root, head)
     assert fixed.startswith("The fix uses landed.check. The fix not landed") and head[:12] in fixed, fixed
+
+
+def _review_pair_setup(env, monkeypatch):
+    """One review landed two done code tasks as separate commits (A then B): both push-queue rows carry the
+    review's one landed sha (B's commit). Returns (p, repo, other, a, b, a_sha, b_sha)."""
+    from ttp import integrate, worktree
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    base, now, ids, shas = _git_out(repo, "rev-parse", "origin/proj"), time.time(), [], []
+    for name in ("a", "b"):
+        tid = p.db.add_task(f"task {name}", "spec", kind="code")
+        p.db.update_task(tid, status="done")
+        _commit(other, f"{name}.txt", f"{name}: a change with a line long enough to hold\n")
+        ids.append(tid)
+        shas.append(_git_out(other, "rev-parse", "HEAD"))
+    _git_out(other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    for tid, sha, fork in zip(ids, shas, (base, shas[0])):
+        integrate.record_member_head(repo, tid, sha)
+        worktree.record_fork_point(repo, tid, fork)
+        p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+               "VALUES(?, 'b', ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, sha, shas[1], now, now))
+    return p, repo, other, ids[0], ids[1], shas[0], shas[1]
+
+
+def _push_from(other, repo):
+    _git_out(other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    return _git_out(other, "rev-parse", "HEAD")
+
+
+def _reland(p, other, repo, tid, sha):
+    """The change of `sha` lands again as a commit of its own with an extra file (no patch-id twin, as a
+    squashed re-land is), and a push-queue row records it for task `tid`."""
+    _git_out(other, "cherry-pick", "--no-commit", sha)
+    _commit(other, "extra.txt", "extra\n")
+    new = _push_from(other, repo)
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, 'b', ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, new, new, now, now))
+    return new
+
+
+def test_a_revert_of_one_tasks_commit_raises_landing_dropped_for_that_task_only(env, monkeypatch):
+    """One review landed A and B as separate commits and a revert took out only B's: the revert is blamed on
+    B, never on A, whose own commit is on the push branch all along."""
+    from ttp import landed
+    p, repo, other, a, b, a_sha, b_sha = _review_pair_setup(env, monkeypatch)
+    _git_out(other, "revert", "--no-edit", b_sha)
+    r = _push_from(other, repo)
+    ((got, why),) = landed.drops(p)
+    assert got == b and f"reverted by {r[:10]}" in why, (got, why)
+    assert p.db.q("SELECT task FROM events WHERE kind=?", (landed.DROP_EVENT,)) == [{"task": b}]
+    assert landed.check(p, repo, tid=a, fetch=False)[0] == 0
+
+
+def test_a_task_whose_reverted_change_landed_again_clears_its_landing_dropped_and_raises_no_new_one(env, monkeypatch):
+    """B's landing was reverted and dropped, then B landed again as a new commit: B reads landed, the
+    sweep finds nothing and raises no second event."""
+    from ttp import landed
+    p, repo, other, a, b, a_sha, b_sha = _review_pair_setup(env, monkeypatch)
+    _git_out(other, "revert", "--no-edit", b_sha)
+    _push_from(other, repo)
+    assert [t for t, _ in landed.drops(p)] == [b]
+    assert landed.check(p, repo, tid=b, fetch=False)[0] == landed.NOT_YET
+    _reland(p, other, repo, b, b_sha)
+    assert landed.drops(p) == []
+    assert landed.check(p, repo, tid=b, fetch=False)[0] == 0
+    assert p.db.q("SELECT task FROM events WHERE kind=?", (landed.DROP_EVENT,)) == [{"task": b}]
+
+
+def test_a_revert_that_predates_a_tasks_later_landing_is_ignored(env, monkeypatch):
+    """B's first landing was reverted, then the push queue landed B again before the sweep ever ran: the
+    revert is older than B's last landing, which stands, so nothing is raised."""
+    from ttp import landed
+    p, repo, other, a, b, a_sha, b_sha = _review_pair_setup(env, monkeypatch)
+    _git_out(other, "revert", "--no-edit", b_sha)
+    _push_from(other, repo)
+    _reland(p, other, repo, b, b_sha)
+    assert landed.drops(p) == []
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (landed.DROP_EVENT,))
+    assert landed.check(p, repo, tid=b, fetch=False)[0] == 0
+
+
+def test_a_task_whose_own_commits_are_unknown_is_still_blamed_for_a_revert_of_its_landing(env, monkeypatch):
+    """With no head or fork point recorded the revert cannot be told apart from the task's own: as before,
+    it counts against the task."""
+    from ttp import landed
+    p, repo, x, r = _reverted_setup(env, monkeypatch)
+    tid = p.db.add_task("the fix", "spec", kind="code")
+    p.db.update_task(tid, status="done")
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, 'b', ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, x, x, now, now))
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid]

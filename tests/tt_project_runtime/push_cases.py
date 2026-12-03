@@ -24151,6 +24151,45 @@ def test_the_kept_sweep_answers_expire_and_a_cut_short_sweep_goes_on_next_tick(e
     assert landkeep.load(p.db, d.cfg, now)[0] == set(), "0 keeps nothing"
 
 
+def test_an_unchanged_push_tip_makes_the_next_tick_do_no_dropped_landing_scan(env, monkeypatch):
+    """The sweep runs inside the tick once per push-branch tip: a second tick on the same tip calls neither
+    landed.drops nor git for any task."""
+    from ttp import landed
+    from ttp.daemon import Daemon
+    p, tasks, judged = _kept_sweep_setup(env, monkeypatch)
+    d, sweeps = Daemon(p.base), []
+    real = landed.drops
+    monkeypatch.setattr(landed, "drops", lambda *a, **kw: sweeps.append(1) or real(*a, **kw))
+    d._landing_drops()
+    assert sweeps == [1] and sorted(set(judged)) == tasks
+    judged.clear()
+    d._landing_drops()
+    assert sweeps == [1] and judged == [], "an unchanged tip is not scanned again"
+
+
+def test_the_dropped_landing_sweep_judges_for_one_time_slice_a_tick_and_goes_on_next_tick(env, monkeypatch):
+    """A sweep past landed.drops_slice_s stops before the next task it has not judged (one task is always
+    judged), leaves the tip unmarked and the next tick goes on there: no tick holds its step for the whole
+    sweep, and a slice of 0 judges every task in one go."""
+    from ttp.daemon import Daemon
+    from ttp import landed
+    p, (first, second), judged = _kept_sweep_setup(env, monkeypatch)
+    d = Daemon(p.base)
+    d.cfg["landed"] = {"drops_slice_s": 0.0001}
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(landed.time, "monotonic", lambda: next(clock))
+    d._landing_drops()
+    assert judged == [first] and d._drop_tip == "", "one task judged, the tip is not marked judged"
+    judged.clear()
+    d._landing_drops()
+    assert judged == [second] and d._drop_tip, "the next tick judges the task left, and the tip is marked"
+    monkeypatch.undo()
+    d2 = Daemon(p.base)
+    d2.cfg["landed"] = {"drops_slice_s": 0, "drops_recheck_h": 0}
+    d2._landing_drops()
+    assert d2._drop_tip
+
+
 def test_a_daemon_that_keeps_starting_too_many_processes_raises_one_event(env):
     """Daemon._log_spawns measured the daemon's own process starts but nothing judged them, so a loop
     that held the shared host at load 50 raised nothing. Two windows (20 min) at or above

@@ -484,32 +484,30 @@ def test_ttp_checks_quarantines_a_flaky_failure_and_notes_the_coordinator_once(e
     assert "quarantined test tests/test_gate.py::test_flaky" in cli.status_text(p)
 
 
-def test_tests_quarantined_on_one_day_share_one_deflake_task_per_module(env):
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
+def test_tests_quarantined_while_a_deflake_task_is_queued_join_it_per_module(env):
     from ttp import gatejudge
     p = make(env)
     tz = "America/Los_Angeles"
-    now = datetime(2026, 1, 5, 10, 0, tzinfo=ZoneInfo(tz)).timestamp()
+    now = 1_800_000_000.0
     a, b, c, d, e, f = (f"tests/test_m.py::test_{n}" for n in "abcdef")
     other = "tests/test_n.py::test_x"
     ev = {"head": "f" * 40, "check": "pytest"}
     (t1,) = gatejudge.deflake(p.db, [a], ev, now, tz)
-    assert gatejudge.deflake(p.db, [b, c, other], ev, now + 3600, tz) == sorted([t1, t1 + 1])
+    assert gatejudge.deflake(p.db, [b, c, other], ev, now + 1800, tz) == sorted([t1, t1 + 1])
     assert gatejudge.deflake(p.db, [a], ev, now + 7200, tz) == [], "already listed by an open deflake task"
     t = p.db.task(t1)
     assert t["title"] == "Deflake tests/test_m.py: test_a, test_b, test_c" and t["status"] == "queued"
     assert all(f"- {i}" in t["spec"] for i in (a, b, c)) and other not in t["spec"]
-    # Held until the home zone's next day starts, so the rest of the day's flakes join it.
-    assert t["not_before"] == datetime(2026, 1, 6, tzinfo=ZoneInfo(tz)).timestamp()
+    # A new task waits the join window (default one hour) from its first flake, not to the next day.
+    assert t["not_before"] == now + 3600
     assert p.db.task(t1 + 1)["title"] == "Deflake tests/test_n.py: test_x"
-    # The next day (home zone) opens a new task, even with the first still queued.
+    # A later flake, even a day on, joins the module's task while it is queued and never started.
     (t3,) = gatejudge.deflake(p.db, [d], ev, now + 86400, tz)
-    assert t3 not in (t1, t1 + 1) and "- " + d in p.db.task(t3)["spec"] and d not in p.db.task(t1)["spec"]
-    # A task that already started is never rewritten: a same-day flake after it opens another.
-    p.db.update_task(t3, attempts=1)
+    assert t3 == t1 and "- " + d in p.db.task(t1)["spec"]
+    # A task that already started is never rewritten: a later flake opens another.
+    p.db.update_task(t1, attempts=1)
     (t4,) = gatejudge.deflake(p.db, [e], ev, now + 86400 + 60, tz)
-    assert t4 != t3 and e not in p.db.task(t3)["spec"]
+    assert t4 != t1 and e not in p.db.task(t1)["spec"]
     # A finished task's tests may flake again and get a new task.
     p.db.update_task(t1, status="done")
     (t5,) = gatejudge.deflake(p.db, [a, f], ev, now + 86400 + 120, tz)
@@ -517,7 +515,20 @@ def test_tests_quarantined_on_one_day_share_one_deflake_task_per_module(env):
     assert not p.db.q("SELECT id FROM events WHERE status='queued'")
 
 
-def test_a_deflake_task_held_to_the_next_day_says_when_it_starts_and_why_in_every_view(env, capsys):
+def test_the_deflake_join_window_follows_gates_deflake_join_min_and_zero_starts_at_once(env):
+    from ttp import gatejudge
+    p = make(env)
+    ev = {"head": "f" * 40, "check": "pytest"}
+    now = 1_800_000_000.0
+    assert gatejudge.settings({})["join_min"] is None
+    assert gatejudge.settings({"gates": {"deflake_join_min": 5}})["join_min"] == 5
+    (t1,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], ev, now, "UTC", None, 5)
+    assert p.db.task(t1)["not_before"] == now + 300
+    (t2,) = gatejudge.deflake(p.db, ["tests/test_n.py::test_a"], ev, now, "UTC", None, 0)
+    assert p.db.task(t2)["not_before"] == now, "0 starts at once"
+
+
+def test_a_deflake_task_on_its_join_window_says_when_it_starts_and_why_in_every_view(env, capsys):
     """A queued task whose not_before is ahead says 'starts <home-zone time> (daemon: <why>)' in status,
     `ttp task list`, the digest and the web task view, whatever set it; the deflake one's why is its batch."""
     from ttp import cli, gatejudge
@@ -528,7 +539,7 @@ def test_a_deflake_task_held_to_the_next_day_says_when_it_starts_and_why_in_ever
     t = p.db.task(tid)
     assert t["not_before"] > time.time() and t["status"] == "queued"
     said = coord.starts_text(t, plain=True, where=p, db=p.db)
-    assert said.startswith("starts ") and said.endswith(" (daemon: next-day flake batch)"), said
+    assert said.startswith("starts ") and said.endswith(" (daemon: flake batch window)"), said
     assert f"deferred, {said}: " in cli.status_text(p)
     assert _ttp_task(p, "list") in (0, None)
     assert f"#{tid}\t" in (out := capsys.readouterr().out) and said in out, out

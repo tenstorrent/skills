@@ -452,6 +452,7 @@ STEP_STUCK_N = 3   # a tick step stopped at its budget on the same item this oft
 # an item that takes longer than the budget (run 247's end: 40 min of git under load) is otherwise cut off
 # and started over every tick and never finishes. Once per run of stops on that item.
 STEP_LONG_PASS_AFTER, STEP_LONG_PASS_S = 2, 300.0
+DROPS_SLICE_S = 8.0   # seconds of one tick the dropped-landing sweep judges tasks (config landed.drops_slice_s; 0: no slice)
 WATCHER_MAX_S = HEARTBEAT_STALE_S - 60   # a command watcher's timeout_s is capped here, well below WATCHDOG_S
 # Schedule runs go on off the tick (schedrun); a tick waits this long for them, so quick ones are recorded
 # in the tick that started them and a slow one never holds it.
@@ -5688,7 +5689,12 @@ class Daemon:
             self._drop_ok, self._drop_since = landkeep.load(self.p.db, self.cfg, time.time())
         self._drop_tip = tip
         try:
-            for tid, why in landed.drops(self.p, skip=self._drop_ok):
+            slice_s = float((self.cfg.get("landed") or {}).get("drops_slice_s", DROPS_SLICE_S))
+            try:
+                found = landed.drops(self.p, skip=self._drop_ok, until=time.monotonic() + slice_s if slice_s > 0 else None)
+            except landed.SweepCut as cut:   # one slice per tick: the next goes on with the tasks not judged yet
+                found, self._drop_tip = cut.found, ""
+            for tid, why in found:
                 log(self.p, f"task {tid}: recorded as landed but dropped: {why}")
         except stepclock.StepBudgetSpent:
             self._drop_tip = ""   # cut short: the next tick goes on with the tasks not judged yet

@@ -2714,7 +2714,7 @@ def test_dispatch_compares_the_tests_of_daemon_deflake_tasks_not_their_shared_mo
     p = make(env)
     mod = "tests/test_mod.py"
     mk = lambda ids, status: p.db.add_task(f"Deflake {mod}: {', '.join(i.split('::')[-1] for i in ids)}",
-                                           gatejudge.deflake_spec(mod, ids, "d", {}), kind="code", origin="daemon",
+                                           gatejudge.deflake_spec(mod, ids, {}), kind="code", origin="daemon",
                                            status=status)
     done = mk([f"{mod}::test_a"], "done")
     other = mk([f"{mod}::test_b"], "queued")

@@ -208,7 +208,8 @@ def probe_of(task: dict, cfg: dict | None = None) -> str | None:
 
 
 def time_only(task: dict, now: float | None = None) -> bool:
-    """A queued task deferred only by `start_after`, still ahead."""
+    """A queued task deferred only by a time still ahead: its `start_after`, or the not_before the daemon
+    set itself with a stated why (a deflake task's join window)."""
     now = time.time() if now is None else now
     if task.get("status") != "queued":
         return False
@@ -216,5 +217,7 @@ def time_only(task: dict, now: float | None = None) -> bool:
         labels = json.loads(task.get("labels") or "[]")
     except (TypeError, ValueError):
         return False
-    return (isinstance(labels, list) and any(isinstance(lb, str) and lb.startswith("start_after:") for lb in labels)
-            and not deferral(task).get("when") and float(task.get("not_before") or 0) > now)
+    if not isinstance(labels, list) or deferral(task).get("when") or float(task.get("not_before") or 0) <= now:
+        return False
+    own = task.get("origin") == "daemon" and any(isinstance(lb, str) and lb.startswith("start_why:") for lb in labels)
+    return own or any(isinstance(lb, str) and lb.startswith("start_after:") for lb in labels)
