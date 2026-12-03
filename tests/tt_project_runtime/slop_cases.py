@@ -556,6 +556,30 @@ def test_a_cold_finish_scan_fits_inside_one_30s_step(env, monkeypatch):
     assert sum(budgets) < 30, budgets          # inside the step's own budget, so the hand-off is recorded in it
 
 
+def test_the_review_block_scan_budget_is_the_projects_deslop_budget_cut_to_the_step(env, monkeypatch):
+    import time as _time
+    from ttp import slop, stepclock
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-cfg")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-cfg", fork)
+    budgets = []
+    monkeypatch.setattr(slop, "delta", lambda root, base, head, cfg=None, cache=None, budget_s=None: (
+        budgets.append(budget_s) or {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}))
+    monkeypatch.setattr(_time, "monotonic", lambda: 0.0)
+    d = Daemon(p.base)
+    d.cfg["deslop"] = {"budget_s": 3}
+    stepclock.begin("reap_runs", 30, 5)
+    try:
+        d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    finally:
+        stepclock.end()
+    assert budgets == [17.5, 3.0], budgets    # the block takes the project's own budget when it is under the step's share
+
+
 def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):
     """A re-reap of a run an earlier daemon was cut off in reads no tree: the hand-off gate is off
     and the review's de-slop block is skipped, so the step is spent recording the hand-off."""

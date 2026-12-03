@@ -21921,7 +21921,7 @@ class Daemon:
             base, _ = worktree.own_base(self.p, task, branch)
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
                                      str(self.p.state / "slop-cache.json"),
-                                     handoffcheck.scan_budget(slop.DEFAULTS["budget_s"]))
+                                     handoffcheck.scan_budget(float((self.cfg.get("deslop") or {}).get("budget_s", slop.DEFAULTS["budget_s"]))))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE
