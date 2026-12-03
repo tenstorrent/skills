@@ -2182,6 +2182,6 @@ def test_ci_wait_on_the_workstation_route_reads_every_page_of_a_heads_runs(env, 
     assert rc == 75 and "late" in lines[0] and len(asked) == 2, (rc, lines, asked)
     pages[2]["workflow_runs"][-1]["status"] = "completed"
     assert ciwait.probe(repo="o/r", branch="b")[0] == 0
-    pages.pop(2)
+    pages.pop(2)   # the second page is now unreadable: the read is partial, never a pass
     rc, lines = ciwait.probe(repo="o/r", branch="b")
-    assert rc == 75 and "all 150" in lines[0], (rc, lines)
+    assert rc == 75 and "could not read" in lines[0], (rc, lines)
