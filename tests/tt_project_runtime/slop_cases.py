@@ -493,6 +493,31 @@ def test_a_tree_larger_than_the_cache_cap_is_served_wholly_from_the_cache_on_a_r
     assert reads == [24, 0, 0], reads                         # warm: nothing unchanged is read again
 
 
+def test_a_saved_cache_larger_than_the_cap_stays_whole_in_a_fresh_process(tmp_path, monkeypatch):
+    """A process that loads a saved cache and first reads only a changed file still holds the whole
+    cache: the whole-tree read after it reads no unchanged file."""
+    from ttp import slop
+    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
+    root = _slop_repo(tmp_path, files)
+    cache = str(tmp_path / "cache.json")
+    monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    slop._CACHE.clear()
+    slop._loaded.clear()
+    monkeypatch.setitem(slop._STATE, "cap", 0)
+    slop.scan(root, "HEAD", {"subsystems": []}, None, cache)
+    slop._CACHE.clear()                                       # a new process: nothing in memory
+    slop._loaded.clear()
+    slop._STATE["cap"] = 0
+    reads = []
+    real = slop._batch_texts
+    monkeypatch.setattr(slop, "_batch_texts", lambda r, b: (reads.append(len(b)), real(r, b))[1])
+    head = _slop_commit(root, {"pkg/new.py": "def new(x):\n    return x\n"})
+    slop._load(cache)
+    slop.read_tree(root, head, only={"pkg/new.py"})            # the changed file first, as a delta does
+    slop.read_tree(root, head)
+    assert reads == [1, 0], reads
+
+
 def test_the_cache_json_is_rewritten_only_when_a_scan_analyzed_something_new(tmp_path):
     from ttp import slop
     root = _slop_repo(tmp_path, {"pkg/a.py": "def a(x):\n    return x\n"})
