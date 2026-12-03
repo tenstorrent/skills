@@ -92,7 +92,7 @@ def test_a_code_run_the_endpoint_cannot_take_records_the_sonnet_code_route_not_u
     records `to: sonnet` (never `unknown`), and the fallback model never hides the decision."""
     from ttp import configwho, route, runclass
     from ttp.daemon import Daemon
-    p, d = _gf_setup(env, monkeypatch, cause)
+    p, _ = _gf_setup(env, monkeypatch, cause)
     p.set_config("route.code_sonnet", {"share": 1.0}, by=configwho.by("user", via="cli"))
     d = Daemon(p.base)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="tidy the helper", kind="code", tier="standard")
