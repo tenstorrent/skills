@@ -3870,7 +3870,7 @@ def test_a_relaunch_between_its_new_wrapper_and_the_registry_restamp_never_reads
     assert _until_true(lambda: detach.started(rc).exists())
     os.killpg(_record(rc)["pid"], signal.SIGKILL)
     assert _until_true(lambda: detach.locks.any_free([detach.locks.job_lock(rc)]))
-    holder = _lock_holder(tmp_path, rc)   # the new wrapper holds the lock; the registry still names the old pid
+    holder = _lock_holder(rc)   # the new wrapper holds the lock; the registry still names the old pid
     try:
         stamped = detach.started(rc).read_text()
         detach.started(rc).unlink()   # relaunch cleared it and the new wrapper has not written it yet
