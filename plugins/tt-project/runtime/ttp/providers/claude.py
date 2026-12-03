@@ -151,6 +151,7 @@ class Claude(Provider):
 
     caps_budget = True   # --max-budget-usd
     coord_session = "agent"   # --resume <session id>
+    compact_prompt = "/compact"   # a headless resume runs it and emits a compact_boundary
     resume_new_prompt = "reread"   # --system-prompt-file and --json-schema are per run, --resume or not
     session_format = "claude-code"   # projects/<cwd slug>/<id>.jsonl (fork_session); the chat provider's too
     tool_hooks = True

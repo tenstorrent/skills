@@ -47,13 +47,16 @@ def last_run(db) -> tuple[list[str], dict, Path, str] | None:
         return None
     row = db.one("SELECT dir FROM runs WHERE role='coordinator' AND status='ok' AND dir IS NOT NULL AND "
                  + OWN_SQL + " ORDER BY COALESCE(ended, started) DESC, id DESC LIMIT 1")
-    if not row or not row["dir"]:
-        return None
+    return replay_spec(row["dir"]) if row and row["dir"] else None
+
+
+def replay_spec(run_dir) -> tuple[list[str], dict, Path, str] | None:
+    """last_run()'s tuple for the wake whose run dir this is: None for a one-shot run or private files."""
     try:
-        spec = json.loads((Path(row["dir"]) / "run.json").read_text())
+        spec = json.loads((Path(run_dir) / "run.json").read_text())
         if not {"--resume", "--session-id"} & set(spec["argv"]) or spec.get("private_files"):   # a one-shot run refreshes a prefix no wake reads
             return None
-        return spec["argv"], spec.get("env") or {}, Path(row["dir"]), spec["cwd"]
+        return spec["argv"], spec.get("env") or {}, Path(run_dir), spec["cwd"]
     except (OSError, ValueError, KeyError):
         return None
 

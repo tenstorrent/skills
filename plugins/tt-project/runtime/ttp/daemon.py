@@ -64,6 +64,7 @@ from . import glmwork
 from . import slacklink
 from . import glmwait
 from . import cacherefresh
+from . import compactturn
 from . import coordroute
 from . import glmguard
 from . import glmharness, policyfiles
@@ -3970,7 +3971,8 @@ class Daemon:
                     self.cfg, self.p.db.kv(coordsession.KEY), key, model, effort,
                     lambda s: bool(prov.resume_args(s)) and prov.session_saved(s, cwd, env), time.time(),
                     no_session=coordsession.gap(prov), provider=provider,
-                    prompt_resumes=bool(prov.resume_new_prompt), daemon_started=self._started)
+                    prompt_resumes=bool(prov.resume_new_prompt), daemon_started=self._started,
+                    after_answer=bool(prov.compact_prompt))
             except Exception as e:   # the next session, seeded with the hand-off: never a stateless turn
                 session_mode, why = "new", f"decide failed: {type(e).__name__}: {e}"[:200]
                 log(self.p, f"coordinator session {why}")
@@ -4072,9 +4074,12 @@ class Daemon:
                 fixed = sum(len(t or "") for t in (system, context, append_system, prompt)) // CHARS_PER_TOKEN \
                     + TOOL_ALLOWANCE_TOKENS
                 src = (state or {}) if session_mode == "resume" else {}
-                compact_at = int(coordsession.limit(
-                    self.cfg, {**src, "base_tokens": max(int(src.get("base_tokens") or 0), fixed)}, model) or 0)
-                if coordsession.shrink_due(src):   # over the wake-cost alarm (wakecost.py): compact now
+                sized = {**src, "base_tokens": max(int(src.get("base_tokens") or 0), fixed)}
+                # A provider with a compaction prompt compacts after the answer (compactturn.py): its own
+                # switch is only the ceiling near the window, never the size a new digest crosses.
+                compact_at = int(coordsession.ceiling(self.cfg, sized, model) if prov.compact_prompt
+                                 else coordsession.limit(self.cfg, sized, model) or 0)
+                if coordsession.shrink_due(src) and not prov.compact_prompt:   # over the wake-cost alarm (wakecost.py): compact now
                     compact_at = min(compact_at, int(src.get("context_tokens") or 0)) or compact_at
                 env = {**env, **prov.compact_env(compact_at)}
                 argv = _before_stdin(argv, prov.compact_args(compact_at))
@@ -7433,6 +7438,9 @@ class Daemon:
                 log(self.p, f"coordinator run {r['id']}: session {c['session'][:8]} compacted in place "
                             f"({c['how']}): {c['before']} -> {c['after']} tokens")
             db.set_kv(coordsession.KEY, state)
+            if ok and session.get("mode") in ("new", "resume") and compactturn.due(
+                    self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
+                compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]))
         except Exception:   # bookkeeping: the next wake decides from what is saved
             log(self.p, "coordinator session record failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         return False

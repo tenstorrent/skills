@@ -25,6 +25,12 @@ from .base import Provider, RunUsage
 class Fake(Provider):
     name = "fake"
     coord_session = "agent"
+
+    @property
+    def compact_prompt(self) -> str:
+        # With TTP_FAKE_AGENT_COMPACTS set, a resumed session compacts when asked, like Claude Code's.
+        return "/compact" if os.environ.get("TTP_FAKE_AGENT_COMPACTS") else ""
+
     resume_new_prompt = "reread"
     efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
     subagent_model_env = "TTP_FAKE_SUBAGENT_MODEL"
@@ -77,6 +83,7 @@ class Fake(Provider):
         u.structured = data if isinstance(data, dict) else None
         u.cost_usd = float(data.get("_cost", 0.0)) if isinstance(data, dict) else 0.0
         u.output_tokens = int(data.get("_output_tokens", 0)) if isinstance(data, dict) else 0
+        u.input_tokens = int(data.get("_input_tokens", 0)) if isinstance(data, dict) else 0
         u.session_id = str(data.get("_session") or "") if isinstance(data, dict) else ""
         if isinstance(data, dict) and data.get("_error"):
             u.error, u.extra["subtype"] = str(data["_error"]), str(data["_error"])
@@ -104,7 +111,11 @@ def _main(role: str, args: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps({"_cost": cost, "_session": session, "_error": "error_max_budget_usd",
                                      "_output_tokens": 1000}))
         return 1
-    if role == "coordinator":
+    if prompt.strip() == "/compact":   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
+        post = int(os.environ.get("TTP_FAKE_POST_TOKENS") or 0)
+        out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {
+            "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "post_tokens": post}}
+    elif role == "coordinator":
         scripted = os.environ.get("TTP_FAKE_ACTIONS")
         if scripted:
             out = {"actions": json.loads(scripted)}
@@ -150,6 +161,8 @@ def _main(role: str, args: list[str] | None = None) -> int:
             out["summary"] = os.environ.get("TTP_FAKE_COMPACT_SUMMARY") or f"fake {role} summary"
     out["_cost"] = cost
     out["_session"] = session
+    if os.environ.get("TTP_FAKE_USAGE_CONTEXT"):   # the session's size the run reports (its usage)
+        out["_input_tokens"] = int(os.environ["TTP_FAKE_USAGE_CONTEXT"])
     if os.environ.get("TTP_FAKE_MODEL"):   # the model the session reports (claude: its init event)
         out["_model"] = os.environ["TTP_FAKE_MODEL"]
     sys.stdout.write(json.dumps(out))

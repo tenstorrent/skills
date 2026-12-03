@@ -105,6 +105,8 @@ DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_windo
 LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compact_growth_tokens",
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
+DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
+AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
 # A failed resume's error that says the provider rejected the session id (lost or expired on its side).
@@ -219,7 +221,7 @@ def prefix_key(system: str | None, context: str | None, schema: dict | None, pro
 
 def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, now: float,
            no_session: str = "", provider: str = "", prompt_resumes: bool = True,
-           daemon_started: float | None = None) -> tuple[str, str]:
+           daemon_started: float | None = None, after_answer: bool = False) -> tuple[str, str]:
     """(mode, why) of one wake: "resume" or "new" (the next session, seeded with the hand-off). A daemon
     restart or a reboot changes nothing here: the saved session is resumed by its id (a transcript gone
     since a restart only says so in why; `daemon_started` is when this daemon started). `state`
@@ -228,7 +230,8 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
     "stateless". No setting in `cfg` changes the mode; it only sizes compaction (limit()). A changed
     `prefix_key` resumes ("prompt changed": the wake leads with changed_block()) unless the wake's
     `provider` differs from the session's or cannot resume with a changed prompt (`prompt_resumes`
-    False: Provider.resume_new_prompt "")."""
+    False: Provider.resume_new_prompt ""). `after_answer`: the provider's session compacts after a
+    wake's answer (compact_due), so a wake with a new digest is never compacted first."""
     if no_session:
         return "stateless", no_session
     st = state if isinstance(state, dict) else {}
@@ -251,10 +254,8 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
         return "new", "session not saved since daemon restart" if restarted else "session not saved"
     if st.get("rerun"):   # a failed resume the provider did not reject (a crash, a lost process): same session
         return "resume", "rerun"
-    if as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model):
+    if not after_answer and compact_due(cfg, st, model):
         return "resume", "compact"   # the same session compacts in place (agent switch or session_note)
-    if shrink_due(st):   # over the wake-cost alarm (wakecost.py): compacts in place now, once
-        return "resume", "compact"
     return "resume", "prompt changed" if changed else "continued"
 
 
@@ -350,6 +351,47 @@ def limit(cfg: dict, state, model: str = "") -> float:
     return _limit(cfg, st, model)
 
 
+def compact_due(cfg: dict, state, model: str = "") -> bool:
+    """Whether the session is over its compaction size (limit(), or a wake-cost shrink request): a
+    wake's answer is followed by a compaction in place, or the wake that follows compacts first for an
+    agent with no after-answer turn. After AFTER_TRIES failed tries in a row it waits for a compaction."""
+    st = state if isinstance(state, dict) else {}
+    if as_float(st.get("compact_fails"), 0) >= AFTER_TRIES:
+        return False
+    return as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model) or shrink_due(st)
+
+
+def ceiling(cfg: dict, state, model: str = "") -> int:
+    """The size the agent's own compaction switch is set to when the harness compacts after each
+    answer: a safety ceiling near the window, at least COMPACT_HEADROOM_TOKENS over limit(), so the
+    digest of the wake after a compaction never trips it."""
+    st = state if isinstance(state, dict) else {}
+    window = as_float(settings(cfg).get("context_window_tokens"), 0) \
+        or (LONG_WINDOW if str(model or "").endswith("[1m]") else DEFAULT_WINDOW)
+    near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
+    return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
+
+
+def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str = "") -> dict:
+    """kv KEY after the harness's compaction turn between wakes (compactturn.py) ended: `after` is
+    the history's size right after, when the agent gave it. A success is recorded like the agent's own
+    compaction (the next wake leads with restore()); a failure leaves the session as it was and counts
+    its AFTER_TRIES tries."""
+    st = dict(state) if isinstance(state, dict) else {}
+    if not ok:
+        st["compact_fails"] = int(as_float(st.get("compact_fails"), 0)) + AFTER_TRIES
+        return st
+    before = int(as_float(st.get("context_tokens"), 0))
+    after = int(after) or int(max(as_float(st.get("base_tokens"), 0), as_float(st.get("compact_floor"), 0)))
+    st.pop("compact_fails", None)
+    st.pop("shrink", None)
+    st["compactions"] = [*(st.get("compactions") or []), {"at": now, "session": st.get("id") or "", "before": before,
+                                                          "after": after, "how": "after-answer"}][-COMPACTIONS_KEPT:]
+    st.update({"id": session_id or st.get("id") or "", "context_tokens": after, "compact_floor": after,
+               "restore": True})
+    return st
+
+
 def _limit(cfg: dict, st: dict, model: str) -> float:
     s = settings(cfg)
     fixed = as_float(s.get("compact_tokens"), 0)
@@ -426,7 +468,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
         st.pop(k, None)
     if mode == "new":   # failed-resume times stay: fail() bounds them to the hour across sessions
         st.update({"started": now, "wakes": 0, "prev": st.get("id") or ""})
-        for k in ("base_tokens", "compact_floor", "restore"):
+        for k in ("base_tokens", "compact_floor", "restore", "compact_fails"):
             st.pop(k, None)
     sid = str(getattr(usage, "session_id", "") or session_id or "")
     st.update({"id": sid or st.get("id") or "", "provider": turn.get("provider", ""),
@@ -456,6 +498,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
                 row["post"] = post
             st["compactions"] = [*(st.get("compactions") or []), row][-COMPACTIONS_KEPT:]
             st.update({"restore": True, "compact_floor": st["context_tokens"]})
+            st.pop("compact_fails", None)
         # A wake-cost shrink request lasts one wake: it compacted, or the session had too little to free.
         st.pop("shrink", None)
     elif mode == "new" and st["id"]:   # a kept first wake (its cap, its timeout): its rerun resumes it

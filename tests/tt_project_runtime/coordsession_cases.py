@@ -727,6 +727,7 @@ def _cs_session_project(env, monkeypatch):
     from ttp.daemon import Daemon
     p = make(env)
     sessions = _sessions(env, monkeypatch)
+    monkeypatch.setenv("PYTHONPATH", str(RUNTIME))   # the fake agent a turn replays is this tree's
     p.charter_path.write_text(_CS_CHARTER)
     p.set_config("coordinator.debounce_s", 0)
     p.set_config("coordinator.session.compact_growth_tokens", 100000)   # the cases measure a 100k step
@@ -738,6 +739,10 @@ def _cs_session_project(env, monkeypatch):
         p.db.post("in", text, chat="c1")
         rid = _cs_wake(p, d)
         assert rid and p.db.one("SELECT status FROM runs WHERE id=?", (rid,))["status"] == "ok"
+        from ttp import cacherefresh
+        end = time.time() + 30
+        while cacherefresh.in_flight() and time.time() < end:   # the compaction turn after the answer
+            time.sleep(0.05)
         run = p.runs / str(rid)
         return (json.loads(p.db.one("SELECT note FROM runs WHERE id=?", (rid,))["note"])["turn"]["session"],
                 (run / "system.md").read_text(), (run / "prompt.md").read_text())
@@ -798,61 +803,97 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
         assert "context reached" not in line, line
 
 
-def test_coordsession_an_agent_that_compacts_itself_keeps_its_session_and_the_pinned_record(env, monkeypatch):
-    """Claude Code and Codex compact on their own switch, which every session wake sets below the
-    limit; the harness asks no summary, records the agent's compaction and restores the record."""
+def _cs_compactions_asked(sessions, sid):
+    """How many compaction prompts the session's transcript holds (the harness's turns between wakes)."""
+    rows = [json.loads(x) for x in (sessions / f"{sid}.jsonl").read_text().splitlines() if x.strip()]
+    return sum(1 for r in rows if str(r.get("prompt") or "").strip() == "/compact")
+
+
+def test_coordsession_a_wake_with_a_digest_over_the_limit_is_not_compacted_first(env, monkeypatch):
+    """Claude Code and Codex compact on their own switch. It sits at the ceiling near the window, not at
+    the compaction size a new digest crosses: the wake over the limit resumes as it is, and compacts
+    after its answer."""
+    from ttp import coordsession
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
+    wake("first order")
+    st = p.db.kv(coordsession.KEY)
+    over = int(coordsession.limit(p.config(), st)) + 1000
+    p.db.set_kv(coordsession.KEY, {**st, "context_tokens": over})
+    monkeypatch.setenv("TTP_FAKE_CONTEXT", str(over))
+    second, _, prompt2 = wake("second order")
+    assert (second["mode"], second["why"]) == ("resume", "continued") and coordsession.COMPACT_HEAD not in prompt2
+    assert second["compact_at"] > over, "the switch is not the ceiling"
+    assert coordsession.limit(p.config(), st) < second["compact_at"], "the switch still sits at the compaction size"
+    ran = json.loads((p.runs / str(p.db.one("SELECT MAX(id) n FROM runs")["n"]) / "output.jsonl").read_text())
+    assert "subtype" not in ran, "the agent compacted before the answer"
+
+
+def test_coordsession_the_session_compacts_after_its_answer_only_over_the_limit(env, monkeypatch):
+    from ttp import coordsession
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
+    monkeypatch.setenv("TTP_FAKE_POST_TOKENS", "20000")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", "1000")   # the wake reports a session under the limit: no compaction turn
+    wake("second order")
+    assert _cs_compactions_asked(sessions, sid) == 0 and not p.db.kv(coordsession.KEY).get("compactions")
+    st = p.db.kv(coordsession.KEY)
+    over = int(coordsession.limit(p.config(), st)) + 1000
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(over))   # the wake reports a session over it
+    wake("third order")
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 1, "over the limit, the answer was not followed by a compaction"
+    assert st["id"] == sid, "the compaction made another session"
+    assert [(c["session"], c["after"], c["how"]) for c in st["compactions"]] == [(sid, 20000, "after-answer")]
+    assert st["context_tokens"] == 20000 and st["restore"] is True and not st.get("compact_fails")
+
+
+def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_disk_as_before(env, monkeypatch):
     from ttp import coordsession, obligations
     p, d, sessions, wake = _cs_session_project(env, monkeypatch)
     monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
-    monkeypatch.setenv("TTP_FAKE_SESSION_NOTE", "never asked")
-    first, _, _ = wake("first order")
-    assert first["mode"] == "new" and first["compact_at"] > 0
+    monkeypatch.setenv("TTP_FAKE_POST_TOKENS", "20000")
+    wake("first order")
     sid = p.db.kv(coordsession.KEY)["id"]
     oid = obligations.add(p, "Report the soak result by 17:00 PST")
-    # At the limit the wake resumes with the switch set, and asks for no summary of its own.
-    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "context_tokens": 400000})
-    monkeypatch.setenv("TTP_FAKE_CONTEXT", "400000")
-    second, _, prompt2 = wake("second order")
-    assert (second["mode"], second["why"]) == ("resume", "compact") and coordsession.COMPACT_HEAD not in prompt2
-    assert 0 < second["compact_at"] <= 400000 and "compact_ask" not in second
     st = p.db.kv(coordsession.KEY)
-    assert st["id"] == sid and st["restore"] is True and not coordsession.load_note(p, sid)
-    assert [(c["session"], c["before"], c["how"]) for c in st["compactions"]] == [(sid, 400000, "agent")]
-    monkeypatch.delenv("TTP_FAKE_CONTEXT")
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), st)) + 1000))
+    wake("second order")
+    monkeypatch.delenv("TTP_FAKE_USAGE_CONTEXT")
     third, _, prompt3 = wake("third order")
     assert (third["mode"], third["restore"]) == ("resume", True) and coordsession.RESTORE_HEAD in prompt3
     pinned = prompt3.split(coordsession.RESTORE_HEAD, 1)[1]
     assert oid in pinned and "second order" in pinned and p.db.kv(coordsession.KEY)["id"] == sid
-    assert len(p.db.kv(coordsession.KEY)["compactions"]) == 1
-    # An agent compaction below the harness limit (its own auto-compact) is recorded the same way.
-    monkeypatch.setenv("TTP_FAKE_CONTEXT", str(third["compact_at"]))
-    wake("fourth order")
-    st = p.db.kv(coordsession.KEY)
-    assert st["id"] == sid and len(st["compactions"]) == 2 and st["compactions"][-1]["how"] == "agent"
+    assert "restore" not in p.db.kv(coordsession.KEY) and len(p.db.kv(coordsession.KEY)["compactions"]) == 1
 
 
-def test_coordsession_a_compact_wake_whose_agent_switch_did_not_fire_records_no_compaction(env, monkeypatch):
-    """Review #7250: on a provider that compacts itself the harness asks no summary, so a compact
-    wake whose context stayed below the switch (compact_at above the agent's size) compacted
-    nothing: no row, no restore, the compaction point stays."""
+def test_coordsession_a_failed_after_answer_compaction_is_retried_once_and_keeps_the_session(env, monkeypatch):
     from ttp import coordsession
     p, d, sessions, wake = _cs_session_project(env, monkeypatch)
     monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
-    monkeypatch.setenv("TTP_FAKE_SESSION_NOTE", "never asked")
+    monkeypatch.setenv("TTP_FAKE_COMPACT_FAIL", "1")
     wake("first order")
     sid = p.db.kv(coordsession.KEY)["id"]
-    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "context_tokens": 400000})
-    before = p.db.kv(coordsession.KEY)
-    monkeypatch.setenv("TTP_FAKE_CONTEXT", "1000")
-    second, _, prompt2 = wake("second order")
-    assert (second["mode"], second["why"]) == ("resume", "compact") and "compact_ask" not in second
-    assert 1000 < second["compact_at"] and coordsession.COMPACT_HEAD not in prompt2
     st = p.db.kv(coordsession.KEY)
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), st)) + 1000))
+    wake("second order")
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 2, "one try and its one retry"
     assert st["id"] == sid and not st.get("compactions") and "restore" not in st
-    assert st.get("compact_floor") == before.get("compact_floor")
-    third, _, prompt3 = wake("third order")
-    assert "restore" not in third and coordsession.RESTORE_HEAD not in prompt3
-    assert not p.db.kv(coordsession.KEY).get("compactions")
+    third, _, _ = wake("third order")   # the session is usable, and no third try follows
+    assert third["mode"] == "resume" and _cs_compactions_asked(sessions, sid) == 2
+
+
+def test_coordsession_decide_never_compacts_before_the_answer_when_the_provider_compacts_after_it():
+    from ttp import coordsession as cs
+    st = _cs_state(context_tokens=10**6)
+    assert cs.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0) == ("resume", "compact")
+    assert cs.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0, after_answer=True) == ("resume", "continued")
+    assert cs.compact_due(_cs_cfg(), st) and not cs.compact_due(_cs_cfg(), _cs_state())
+    assert not cs.compact_due(_cs_cfg(), {**st, "compact_fails": cs.AFTER_TRIES}), "a failed pair of tries goes on"
+    assert cs.ceiling(_cs_cfg(), st) >= cs.limit(_cs_cfg(), st) + cs.COMPACT_HEADROOM_TOKENS
 
 
 def test_every_provider_compacts_a_session_in_place():

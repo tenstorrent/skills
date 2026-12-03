@@ -277,6 +277,10 @@ class Provider:
     # provider only; every agent CLI the coordinator runs on keeps one).
     coord_session = ""
     session_gap = "its CLI keeps no session the harness can resume"
+    # The prompt that makes a resumed session compact itself in place (a slash command in a headless
+    # run), sent by the harness after a wake's answer (compactturn.py). "": the CLI has none, so its
+    # session compacts at the start of the wake that crosses coordsession.limit().
+    compact_prompt = ""
     # How a resumed coordinator session takes a changed system prompt, charter or schema
     # (coordsession.decide, changed_block): "reread", the resumed run takes this run's system prompt
     # and schema; "diff", the harness also sends the system prompt's diff, as the resume may keep the
