@@ -168,7 +168,7 @@ def test_the_daemon_stops_its_own_runaway_marks_the_task_and_notifies_once(env, 
     d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
     tag = f"# tt-project:{p.base}"
     d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [f"@reboot start {tag}"],
-                                   units=lambda: [], ssh=lambda alias: None)
+                                   units=lambda: [], host=lambda alias: None)
     d.check_self_watch()
     assert {t for _k, t, _s in sent} == {500, 951}, sent
     ev = p.db.q("SELECT * FROM events WHERE kind='selfwatch_runaway'")
@@ -272,7 +272,7 @@ def test_selfaudit_probes_held_machines_never_a_paused_one_and_skips_an_unreacha
             return None
         counter["a"] += 500
         return _sa_probe(counter["a"])
-    a = selfaudit.Audit("/x/tt-project", "tt-project-x", crontab=lambda: [], units=lambda: [], ssh=ssh)
+    a = selfaudit.Audit("/x/tt-project", "tt-project-x", crontab=lambda: [], units=lambda: [], host=ssh)
     a.probe(0.0, ["a", "b", "c"], held=lambda alias: alias == "b")
     a.wait()
     got = a.probe(10.0, ["a", "b", "c"], held=lambda alias: alias == "b")   # not due: last results
@@ -290,13 +290,38 @@ def test_selfaudit_probes_held_machines_never_a_paused_one_and_skips_an_unreacha
     assert selfaudit.parse_probe("garbage") is None and selfaudit.line({}) == ""
 
 
+def test_selfaudit_probes_the_daemons_own_host_here_without_ssh_and_every_other_alias_over_ssh(env, monkeypatch):
+    import subprocess
+    from ttp import machines, project, selfaudit
+    monkeypatch.delenv("TTP_TEST_NO_SELFAUDIT_READ")
+    monkeypatch.setattr(machines, "load", lambda: {"box": {"hostname": f"{project.hostname()}.example.org"},
+                                                  "far": {"hostname": "far.example.org"}, "bare": {}})
+    monkeypatch.setattr(machines, "local_names", lambda: {project.hostname(), f"{project.hostname()}.example.org"})
+    ran = []
+    def out(argv, timeout):
+        ran.append(argv)
+        ok = argv[0] == "sh"   # every ssh fails, as with no agent loaded
+        return subprocess.CompletedProcess(argv, 0 if ok else 255, _sa_probe(1000) if ok else "", "")
+    monkeypatch.setattr(selfaudit, "_out", out)
+    a = selfaudit.Audit("/x/tt-project", "tt-project-x", crontab=lambda: [], units=lambda: [])
+    a.probe(0.0, ["box", "far", "bare"], held=lambda alias: False)
+    a.wait()
+    got = a.probe(1.0, ["box", "far", "bare"], held=lambda alias: False)
+    assert ran[0] == ["sh", "-c", selfaudit.PROBE_CMD], "the own host is probed here, never over ssh"
+    assert [x[0] for x in ran[1:]] == ["ssh", "ssh"] and ran[1][-2:] == ["far", selfaudit.PROBE_CMD] \
+        and ran[2][-2] == "bare", "a remote alias and one with no recorded host keep the ssh probe"
+    assert got["box"]["cores"] == 8 and got["far"] == got["bare"] == {"skipped": "unreachable"}, got
+    line = selfaudit.line({"machines": got})
+    assert "box load 3.5 on 8 cores," in line and "box unreachable" not in line and "far unreachable" in line, line
+
+
 def test_selfaudit_lists_its_own_installed_entries_and_flags_a_new_one_with_the_run_it_appeared_during():
     from ttp import selfaudit
     tag = "# tt-project:/x/tt-project"
     cron = [f"@reboot start {tag}", f"@reboot other # tt-project:/x/tt-project-two", "0 * * * * user-own"]
     units = ["tt-project-x.service", "tt-project-x-watchdog.timer", "tt-project-x-two.service"]
     a = selfaudit.Audit("/x/tt-project", "tt-project-x", crontab=lambda: list(cron), units=lambda: list(units),
-                        ssh=lambda alias: None)
+                        host=lambda alias: None)
     got = a.entries(0.0, {"7"})
     assert got == {"crontab": 1, "units": ["tt-project-x-watchdog.timer", "tt-project-x.service"], "new": []}, \
         "the first read is the baseline; another project's tag or unit is not ours"
@@ -318,7 +343,7 @@ def test_selfaudit_lists_its_own_installed_entries_and_flags_a_new_one_with_the_
 def test_selfaudit_default_readers_never_read_the_real_crontab_units_or_hosts_under_the_suite(env):
     from ttp import selfaudit
     assert os.environ.get("TTP_TEST_NO_SELFAUDIT_READ") == "1"
-    assert selfaudit.read_crontab() is None and selfaudit.read_units() is None and selfaudit.ssh_probe("a") is None
+    assert selfaudit.read_crontab() is None and selfaudit.read_units() is None and selfaudit.read_host("a") is None
 
 
 def test_selfaudit_holdings_count_only_this_projects_held_locks_its_keeper_holds_and_live_jobs(env, monkeypatch, tmp_path):
@@ -477,7 +502,7 @@ def test_the_daemon_ends_a_leftover_of_a_done_task_once_audits_it_and_spares_liv
     monkeypatch.setattr(leftoverstop, "PROC", root)
     d = Daemon(p.base)
     d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
-    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], ssh=lambda alias: None)
+    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
     d._selfleaks = selfwatch.Leaks(root)
     d.check_self_watch()
     snap = p.db.kv(selfwatch.KV)
@@ -514,7 +539,7 @@ def _sw_leak_daemon_world(env, monkeypatch, tmp_path, build):
     monkeypatch.setattr(leftoverstop, "PROC", root)
     d = Daemon(p.base)
     d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
-    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], ssh=lambda alias: None)
+    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
     d._selfleaks = selfwatch.Leaks(root)
     return d, sent, p, root
 

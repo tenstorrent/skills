@@ -4,7 +4,8 @@
 spawn-rate logic: what else this project holds and installed, in the same one line.
 - Held machines: each machine alias (machines.json) a running task of the project names in its
   resources gets a read-only probe over its own ssh route (BatchMode, ConnectTimeout, at most
-  SSH_TIMEOUT_S) about every PROBE_EVERY_S, in a thread of its own so a slow host never delays the
+  SSH_TIMEOUT_S), or here with no ssh when the alias is the daemon's own host (machines.own_host),
+  about every PROBE_EVERY_S, in a thread of its own so a slow host never delays the
   daemon: load against its cores, processes created per second (the `processes` delta of /proc/stat
   between two probes), available memory and free disk. A machine under a pause or hold
   (lockprobe.pause_in: the user's pauses, shared pauses, fleet holds) is never probed; one that does
@@ -17,7 +18,7 @@ spawn-rate logic: what else this project holds and installed, in the same one li
   the check slots), the keeper holds kept for detached jobs (hold.holding) and the detached jobs of
   its running runs still alive. A runaway the self-watch stops gets its locks released at once
   (run_locks before and after the daemon's reaper sweep), and the stop text says how many.
-The readers (crontab, units, ssh) are injected, so tests never touch the real crontab or systemd."""
+The readers (crontab, units, host) are injected, so tests never touch the real crontab or systemd."""
 from __future__ import annotations
 
 import os
@@ -63,9 +64,13 @@ def read_units() -> list[str] | None:
     return [ln.split()[0] for ln in r.stdout.splitlines() if ln.split()]
 
 
-def ssh_probe(alias: str) -> str | None:
-    """PROBE_CMD's output on `alias` over its ssh route; None when it does not answer in time."""
-    r = _out(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias, PROBE_CMD], SSH_TIMEOUT_S)
+def read_host(alias: str) -> str | None:
+    """PROBE_CMD's output on `alias`: run here when it is this machine, else over its ssh route; None when
+    it does not answer in time."""
+    from . import machines
+    argv = ["sh", "-c", PROBE_CMD] if machines.own_host(alias) else \
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias, PROBE_CMD]
+    r = _out(argv, SSH_TIMEOUT_S)
     return r.stdout if r is not None and r.returncode == 0 else None
 
 
@@ -85,11 +90,11 @@ def parse_probe(text: str) -> dict | None:
 
 class Audit:
     def __init__(self, base, unit: str, crontab: Callable = read_crontab, units: Callable = read_units,
-                 ssh: Callable = ssh_probe):
+                 host: Callable = read_host):
         from .service import CRON_TAG
         self.tag, self.own_units = f"{CRON_TAG}{base}", {f"{unit}.service", f"{unit}-watchdog.service",
                                                          f"{unit}-watchdog.timer"}
-        self.read_cron, self.read_units, self.ssh = crontab, units, ssh
+        self.read_cron, self.read_units, self.read_host = crontab, units, host
         self.seen: dict[str, set] | None = None
         self.runs_then: set[str] = set()
         self.entries_at = self.probe_at = float("-inf")   # the first call reads at once
@@ -145,7 +150,7 @@ class Audit:
 
     def _round(self, aliases: list[str]) -> None:
         for a in aliases:
-            got = parse_probe(self.ssh(a) or "")
+            got = parse_probe(self.read_host(a) or "")
             t = time.time()
             if got is None:
                 self.machines[a] = {"skipped": "unreachable"}
