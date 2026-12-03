@@ -305,6 +305,7 @@ def _scan_lines(path: str, text: str, ext: str) -> _Info:
 _CACHE: dict[tuple, _Info] = {}
 _CACHE_MAX = 20000   # the cache's floor: it grows to hold the base and head of the tree a scan reads (_STATE["cap"])
 _TREES_PER_SCAN = 2   # one scan reads the base and head trees, so the cache holds that many of the largest tree
+_LOADED_ROOM = 8   # a loaded file's size gains 1/_LOADED_ROOM of room, in memory only, for a delta's new files
 VERSION = 2   # bump with a change to what a file's scan records: older cache files are ignored
 _loaded: set[str] = set()
 _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
@@ -341,18 +342,18 @@ def _load(cache: str | None) -> None:
         _STATE["loaded"] = len(_CACHE)
 
 
-def _keep() -> int:
+def _cache_room() -> int:
     """How many entries a saved cache keeps: the tree-derived cap, or the loaded file's size until a whole tree is read."""
     return max(_CACHE_MAX, _STATE["cap"], _STATE["loaded"])
 
 
 def _save(cache: str | None) -> None:
-    if not cache or not (_STATE["dirty"] or len(_CACHE) > _keep()):
+    if not cache or not (_STATE["dirty"] or len(_CACHE) > _cache_room()):
         return
     with _LOCK:   # one writer at a time: the tmp file and the flag are shared by every thread
-        if not (_STATE["dirty"] or len(_CACHE) > _keep()):
+        if not (_STATE["dirty"] or len(_CACHE) > _cache_room()):
             return
-        while len(_CACHE) > _keep():   # the oldest entries go
+        while len(_CACHE) > _cache_room():   # the oldest entries go
             _CACHE.pop(next(iter(_CACHE)))
         files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
                  for (b, p, m), i in _CACHE.items()}
@@ -380,7 +381,7 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
         with _LOCK:
-            while len(_CACHE) >= _keep() + _STATE["loaded"] // 8:   # evict the oldest entry
+            while len(_CACHE) >= _cache_room() + _STATE["loaded"] // _LOADED_ROOM:   # evict the oldest entry
                 _CACHE.pop(next(iter(_CACHE)))
             _CACHE[ck] = info
             _STATE["dirty"] = True
