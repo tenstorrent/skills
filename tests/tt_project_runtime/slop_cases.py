@@ -775,3 +775,22 @@ def test_the_saved_cache_stays_within_the_scanned_tree_across_processes(tmp_path
         prev = head
         sizes.append(len(json.loads(open(cache).read())["files"]))
     assert max(sizes) <= 2 * 24, sizes
+
+
+def test_a_scan_of_some_paths_does_not_shrink_the_saved_cache(tmp_path, monkeypatch):
+    from ttp import slop
+    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
+    root = _slop_repo(tmp_path, files)
+    cache = str(tmp_path / "cache.json")
+    monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    slop._CACHE.clear()
+    slop._loaded.clear()
+    monkeypatch.setitem(slop._STATE, "cap", 0)
+    monkeypatch.setitem(slop._STATE, "loaded", 0)
+    slop.scan(root, "HEAD", {"subsystems": []}, None, cache)
+    slop._CACHE.clear()                                       # a new process runs a narrow scan
+    slop._loaded.clear()
+    monkeypatch.setitem(slop._STATE, "cap", 0)
+    monkeypatch.setitem(slop._STATE, "loaded", 0)
+    slop.scan(root, "HEAD", {"subsystems": []}, ["pkg/m000.py"], cache)
+    assert len(json.loads(open(cache).read())["files"]) == 24

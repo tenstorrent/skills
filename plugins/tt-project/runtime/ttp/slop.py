@@ -504,7 +504,7 @@ def read_tree(root, ref: str | None = None, paths: list[str] | None = None, excl
             if paths and not any(PurePosixPath(path).match(g) for g in paths):
                 continue
             entries.append((path, parts[2]))
-        return _read_blobs(root, entries, max_lines, deadline, whole=only is None)
+        return _read_blobs(root, entries, max_lines, deadline, whole=only is None and not paths)
     else:
         from pathlib import Path
         names = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
