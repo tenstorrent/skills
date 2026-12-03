@@ -67,8 +67,8 @@ def read_units() -> list[str] | None:
 def read_host(alias: str) -> str | None:
     """PROBE_CMD's output on `alias`: run here when it is this machine, else over its ssh route; None when
     it does not answer in time."""
-    from . import machines
-    argv = ["sh", "-c", PROBE_CMD] if machines.own_host(alias) else \
+    from . import netwait
+    argv = ["sh", "-c", PROBE_CMD] if netwait.own(alias) else \
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias, PROBE_CMD]
     r = _out(argv, SSH_TIMEOUT_S)
     return r.stdout if r is not None and r.returncode == 0 else None

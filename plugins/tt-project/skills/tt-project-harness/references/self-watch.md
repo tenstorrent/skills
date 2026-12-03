@@ -50,7 +50,7 @@ The same line shows what the project holds and installed past its own host (runt
 
 - Held machines: each machine alias (`ttp machines`) a running task names in its resources gets a read-only
   probe over its own ssh route about every 2 min (BatchMode, a 5 s connect timeout, 8 s at most, from a
-  thread of its own): load against its cores, processes created per second (the /proc/stat `processes`
+  thread of its own; the daemon's own host is probed here, without ssh): load against its cores, processes created per second (the /proc/stat `processes`
   delta between two probes), available memory and free disk. A machine under a pause or hold (the user's,
   a shared pause or a fleet hold) is never probed; one that does not answer shows as unreachable.
 - Installed entries: about every minute `crontab -l` and the systemd user unit files are read. The line

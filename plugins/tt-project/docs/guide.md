@@ -3499,8 +3499,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   explain is shown as unattributed churn in the status line, never acted on. Known gap: a run's storm of processes
   that each live shorter than the gap between two pid listings (about 50 ms) may be under-counted and then shows
   only as unattributed churn. The reaper sweeps right after a stop, and the stop text says how many of the run's
-  locks were released. The same line also shows (selfaudit.py) a read-only ssh probe about every 2 min of each
-  machine a running task names (load, processes/s, memory, disk; never one paused or held; unreachable ones
+  locks were released. The same line also shows (selfaudit.py) a read-only probe about every 2 min (over ssh, or here
+  for the daemon's own host) of each machine a running task names (load, processes/s, memory, disk; never one paused or held; unreachable ones
   skipped), the crontab entries and systemd user units the project installed, with any new entry that appeared
   while one of its runs ran flagged with the run ids, and the locks, keeper holds and detached jobs it holds.
   Its one line is in `ttp status`, the web app and the coordinator's Host section. A
