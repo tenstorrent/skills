@@ -1329,8 +1329,8 @@ def _taken_out(p, repo: Path, tid: int, tip: str, shas: list[str]) -> str:
     """The revert on `tip` that took task `tid`'s own change out of its landing `shas`, else "". A review
     records one landed commit for every task it covered, so a revert of that commit is not the task's when
     the commit is another member's (none of the task's own commits has its patch-id, and the task's own
-    head is on the push branch), nor when a later landing of the task (after the revert, on `tip`, not
-    reverted itself) carries it again."""
+    head is an ancestor of `tip` and not reverted), nor when a later landing of the task (after the revert,
+    on `tip`, not reverted itself) carries it again."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     for x in shas:
         if not (c := _commit(repo, x)) or not (r := reverted_by(repo, c, tip)):
@@ -1342,7 +1342,8 @@ def _taken_out(p, repo: Path, tid: int, tip: str, shas: list[str]) -> str:
             continue
         own, head = integrate.member_commits(repo, tid), integrate.member_head(repo, tid)
         if own and head and c not in own and _patch_ids(repo, "-1", c).get(c) not in \
-                set(_patch_ids(repo, "--no-walk", *own).values()) and on_push(p, repo, [head], tip):
+                set(_patch_ids(repo, "--no-walk", *own).values()) \
+                and _git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0 and not reverted_by(repo, head, tip):
             continue
         return r
     return ""

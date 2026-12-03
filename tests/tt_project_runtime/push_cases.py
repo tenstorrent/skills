@@ -24177,13 +24177,13 @@ def test_the_dropped_landing_sweep_judges_for_one_time_slice_a_tick_and_goes_on_
     d = Daemon(p.base)
     d.cfg["landed"] = {"drops_slice_s": 0.0001}
     clock = iter(range(0, 1000, 5))
-    monkeypatch.setattr(landed.time, "monotonic", lambda: next(clock))
-    d._landing_drops()
-    assert judged == [first] and d._drop_tip == "", "one task judged, the tip is not marked judged"
-    judged.clear()
-    d._landing_drops()
-    assert judged == [second] and d._drop_tip, "the next tick judges the task left, and the tip is marked"
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(landed.time, "monotonic", lambda: next(clock))
+        d._landing_drops()
+        assert judged == [first] and d._drop_tip == "", "one task judged, the tip is not marked judged"
+        judged.clear()
+        d._landing_drops()
+        assert judged == [second] and d._drop_tip, "the next tick judges the task left, and the tip is marked"
     d2 = Daemon(p.base)
     d2.cfg["landed"] = {"drops_slice_s": 0, "drops_recheck_h": 0}
     d2._landing_drops()

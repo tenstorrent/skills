@@ -219,5 +219,5 @@ def time_only(task: dict, now: float | None = None) -> bool:
         return False
     if not isinstance(labels, list) or deferral(task).get("when") or float(task.get("not_before") or 0) <= now:
         return False
-    own = task.get("origin") == "daemon" and any(isinstance(lb, str) and lb.startswith("start_why:") for lb in labels)
+    own = task.get("origin") == "daemon" and not task.get("attempts") and any(isinstance(lb, str) and lb.startswith("start_why:") for lb in labels)
     return own or any(isinstance(lb, str) and lb.startswith("start_after:") for lb in labels)

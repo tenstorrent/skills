@@ -5689,7 +5689,10 @@ class Daemon:
             self._drop_ok, self._drop_since = landkeep.load(self.p.db, self.cfg, time.time())
         self._drop_tip = tip
         try:
-            slice_s = float((self.cfg.get("landed") or {}).get("drops_slice_s", DROPS_SLICE_S))
+            try:
+                slice_s = float((self.cfg.get("landed") or {}).get("drops_slice_s", DROPS_SLICE_S))
+            except (TypeError, ValueError):
+                slice_s = DROPS_SLICE_S
             try:
                 found = landed.drops(self.p, skip=self._drop_ok, until=time.monotonic() + slice_s if slice_s > 0 else None)
             except landed.SweepCut as cut:   # one slice per tick: the next goes on with the tasks not judged yet

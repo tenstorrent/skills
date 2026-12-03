@@ -859,3 +859,22 @@ def test_a_task_whose_own_commits_are_unknown_is_still_blamed_for_a_revert_of_it
     p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
            "VALUES(?, 'b', ?, 'origin/proj', 'landed', ?, ?, ?)", (tid, x, x, now, now))
     assert [t for t, _ in landed.drops(p, record=False)] == [tid]
+
+
+def test_a_revert_is_still_blamed_when_the_tasks_head_stands_on_the_branch_only_as_an_equivalent_commit(env, monkeypatch):
+    """A's recorded head is a copy of its commit (same patch, not an ancestor of the push branch tip): that
+    does not show the revert of the review's landing took none of A's change, so it is still blamed."""
+    from ttp import integrate, landed
+    p, repo, other, a, b, a_sha, b_sha = _review_pair_setup(env, monkeypatch)
+    base = _git_out(other, "rev-parse", f"{a_sha}~1")
+    _git_out(other, "checkout", "-q", "-b", "side", base)
+    _git_out(other, "cherry-pick", "--no-commit", a_sha)
+    _git_out(other, "commit", "-q", "-m", "a copy of the change")
+    copy = _git_out(other, "rev-parse", "HEAD")
+    _git_out(other, "push", "-q", "origin", "side")
+    _git_out(other, "checkout", "-q", "-")
+    _git_out(repo, "fetch", "-q", "origin")
+    integrate.record_member_head(repo, a, copy)
+    _git_out(other, "revert", "--no-edit", b_sha)
+    _push_from(other, repo)
+    assert landed.check(p, repo, tid=a, fetch=False)[0] == landed.NOT_YET

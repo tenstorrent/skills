@@ -602,9 +602,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # branch closes as not needed without a run (false: off).
     "premise": {"cmd_timeout_s": 60, "recheck_min": 30, "landed_guard": True},
     # landed.drops_recheck_h: how long the dropped-landing sweep trusts a task it found carried, across a daemon
-    # restart (landkeep.py; 0: judged again after every restart). spawnwatch: one spawn_rate event when the
+    # restart (landkeep.py; 0: judged again after every restart); drops_slice_s: seconds of one tick the sweep
+    # judges tasks before it goes on next tick (0: no slice). spawnwatch: one spawn_rate event when the
     # daemon's own process starts stay at or above per_min for sustain_min minutes (spawnwatch.py; per_min 0: off).
-    "landed": {"drops_recheck_h": 6},
+    "landed": {"drops_recheck_h": 6, "drops_slice_s": 8},
     "spawnwatch": {"per_min": 600, "sustain_min": 20},
     # Builtin watchers (prs, logfile): one run stops at deadline_s (capped at 1800), keeps what it read
     # and reports one error saying it was cut short; each gh call times out after gh_timeout_s, cut to
