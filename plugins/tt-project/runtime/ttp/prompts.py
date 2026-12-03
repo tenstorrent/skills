@@ -399,8 +399,7 @@ def group_exceptions(binding: str) -> str:
         elif m[4] not in done:
             done.add(m[4])
             bans = [f"  - \"{x[2]}\" ({x[3]})" for x in parsed if x and x[4] == m[4]]
-            out.append(f"{m[1]}Exception to each ban quoted below, each of which holds everywhere except inside "
-                       f"this scope, where this item wins: {m[4]}\n" + "\n".join(bans))
+            out.append(f"{m[1]}Exception to each ban quoted below{tail[1:]}{m[4]}\n" + "\n".join(bans))
     return "\n".join(out)
 
 
