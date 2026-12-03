@@ -213,10 +213,11 @@ STATE_KEY = "heal:"             # kv per check: its state (see run)
 FIXED_KEY = "heal_fixed"        # kv: [{"at", "name"}] successful fixes, kept FIXED_KEEP_S
 FIXED_KEEP_S = 7 * DAY_S
 LABEL = "heal:"                 # task label of a check's self-fix task
-BUSY_RC = 75                    # busy or not yet: a lock held, a probe that cannot tell (EX_TEMPFAIL)
+TEMPFAIL_RC = 75                # not now, try again (EX_TEMPFAIL): a lock held, a probe that cannot tell
 TIMEOUT_RC = 124                # a command that ran past its timeout (as timeout(1) exits)
 CANNOT_RUN_RC = 127             # a command that could not start (as a shell exits)
-UNKNOWN_RCS = (75, 255)
+ROUTE_RC = 255                  # ssh's own exit code: a route failing (ROUTE_RE below)
+UNKNOWN_RCS = (TEMPFAIL_RC, ROUTE_RC)
 OUTAGE_S = HOUR_S               # a whole box or resource serving nothing this long is never kept quiet
 PAUSED_QUIET_S = 6 * HOUR_S     # heal.paused_quiet_s default: a down box under a pause it is not known by
 KNOWN_FAULT_S = 7 * DAY_S       # a known fault's longest life: `until` at most this far ahead, else this long
@@ -233,7 +234,6 @@ HOLD_CLEAR_S = 3600             # an untenanted hold's stretch ends only once ru
 RECOVERY_OFF = "ttp-heal: recovery-off"   # a check output line: automatic recovery is switched off (module doc)
 USER_ONLY_RE = re.compile(r"ttp-heal: user-only +(\S.*)")   # a check output line: only the user can act (module doc)
 # An unknown check result that is only its route failing (module doc): ssh's own exit code, or its words.
-ROUTE_RC = 255
 ROUTE_RE = re.compile(r"connection (refused|timed out|reset)|operation timed out|no route to host|"
                       r"(host|network) is unreachable|could not resolve host(name)?|name or service not known|"
                       r"temporary failure in name resolution|kex_exchange_identification|"
@@ -515,7 +515,7 @@ def _check_systemd(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
     if rc == ROUTE_RC and spec.get("host"):
         return ROUTE_RC, f"ssh failed: {out[-300:]}"
     if rc != 0:
-        return BUSY_RC, f"systemctl show failed (rc {rc}): {out[-300:]}"
+        return TEMPFAIL_RC, f"systemctl show failed (rc {rc}): {out[-300:]}"
     props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     active = props.get("ActiveState", "")
     try:
@@ -561,7 +561,7 @@ def _check_broker(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
     try:
         data = json.loads(out[out.find("{"):] if "{" in out else out)
     except ValueError:
-        return BUSY_RC, f"status command printed no JSON: {out[-300:]}"
+        return TEMPFAIL_RC, f"status command printed no JSON: {out[-300:]}"
     problems = []
     state["held"] = bool(_field(data, spec.get("hold_field") or BROKER_HOLD))
     if state["held"]:
@@ -593,7 +593,7 @@ def _check_broker(spec: dict, state: dict, cwd: str) -> tuple[int, str]:
     if problems:
         return 1, "; ".join(problems) + (f"\n{RECOVERY_OFF}" if off else "")
     if missing:
-        return BUSY_RC, f"status does not report {', '.join(missing)}"
+        return TEMPFAIL_RC, f"status does not report {', '.join(missing)}"
     return 0, "no hold; automatic recovery on"
 
 
@@ -606,7 +606,7 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     `env` is its project's (project.command_env), so a check calling `ttp lock` finds the project."""
     job = state.get("fix_job")
     if job and fix_running(job):   # its detached fix holds the resource: nothing to tell until it ends
-        return BUSY_RC, f"busy: its detached fix is running ({time.time() - float(job.get('started') or 0):.0f} s)"
+        return TEMPFAIL_RC, f"busy: its detached fix is running ({time.time() - float(job.get('started') or 0):.0f} s)"
     fn = _PRESET_CHECKS.get(spec.get("preset") or "")
     if fn and not spec.get("check"):
         return fn(spec, state, cwd)
@@ -622,7 +622,7 @@ def finding(rc: int, out: str) -> bool:
 def known_run(rc: int, out: str) -> tuple[str, str] | None:
     """(owner, why) of a run that exits 75 or 1 with a KNOWN_RE line of its own (module doc), else None;
     never for a run reporting automatic recovery off (RECOVERY_OFF): no owner covers that."""
-    if rc not in (1, BUSY_RC) or recovery_off(out):
+    if rc not in (1, TEMPFAIL_RC) or recovery_off(out):
         return None
     for line in (out or "").splitlines():
         m = KNOWN_RE.fullmatch(line.strip())
@@ -1357,7 +1357,7 @@ def _fix_ended(host: Any, name: str, spec: dict, st: dict, now: float, frc: int,
     db = host.p.db
     window = spec["window_h"] * HOUR_S
     st.update(fix_rc=frc, fix_out=fout[-1000:])
-    if frc == BUSY_RC and spec.get("resource"):
+    if frc == TEMPFAIL_RC and spec.get("resource"):
         # Only the lock exits 75 here (run_fix): the fix never started. Not counted; try again next run.
         st.update(fixes=fixes, phase=None)
         res = spec["resource"]
@@ -1379,7 +1379,7 @@ def _fix_ended(host: Any, name: str, spec: dict, st: dict, now: float, frc: int,
         _save(db, name, st)
         return f"unhealthy (fix deferred: {res} busy)", None
     if frc == FIX_OWN_75:
-        frc = st["fix_rc"] = BUSY_RC   # the fix's own 75 (run_fix), counted like any failed fix
+        frc = st["fix_rc"] = TEMPFAIL_RC   # the fix's own 75 (run_fix), counted like any failed fix
     if frc != 0:
         st["phase"] = None
         return _escalate(host, name, spec, st, now, f"the fix exited {frc}")
