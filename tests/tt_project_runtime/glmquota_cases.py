@@ -75,7 +75,7 @@ def test_glm_quota_429_numbers_set_size_used_and_reset_and_the_off_switch_turns_
     _gq_home(monkeypatch, tmp_path)
     body = json.dumps(_QUOTA_BODY)
     got = glmquota.parse(body)
-    assert got == {"limit": 100_000_000, "used": 105_832_148, "reset": _QUOTA_END, "window_s": 3600}
+    assert got == {"limit": 100_000_000, "used": 105_832_148, "reset": _QUOTA_END, "window_s": 3600, "resource": "llm_tokens"}
     assert glmquota.parse("{}", {"X-RateLimit-Limit-Tokens": "500", "x-ratelimit-remaining-tokens": "120"}) == \
         {"limit": 500, "used": 380}
     cfg = {"providers": {"chat": {"endpoint": "cloud"}}}   # no size set: counted, never paced
@@ -108,8 +108,8 @@ def test_glm_quota_bridge_counts_each_answer_and_syncs_a_quota_429(mock_chat, mo
         _post(b, {"max_tokens": 50, "messages": [{"role": "user", "content": "hi"}]})
         assert glmquota.view(_GQ_CFG)["used"] == 1050, "prompt (cached too) and completion tokens"
         _post(b, {"max_tokens": 50, "messages": [{"role": "user", "content": "hi"}]})
-        # The run's exit record keeps the 429's numbers only.
-        assert b.stats()["quota"] == {"limit": 100_000_000, "used": 105_832_148, "reset": _QUOTA_END, "window_s": 3600}
+        # The run's exit record keeps the 429 numbers (limit, used, reset, window, resource) only.
+        assert b.stats()["quota"] == {"limit": 100_000_000, "used": 105_832_148, "reset": _QUOTA_END, "window_s": 3600, "resource": "llm_tokens"}
     st = json.loads((tmp_path / "quota" / "cloud.json").read_text())
     assert (st["size"], st["used"], st["size_from"]) == (100_000_000, 105_832_148, "429")
     assert _CB_KEY not in json.dumps(st) and "Quota exceeded" not in json.dumps(st), "numbers only"
