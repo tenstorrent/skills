@@ -63,13 +63,16 @@ def _hash(t: dict) -> str:
     return hashlib.sha256(json.dumps([t["id"], t["status"], t["updated"], t["result"]]).encode()).hexdigest()[:12]
 
 
-def _entry(db, t: dict, tag: str, clip) -> str:
+def _entry(db, t: dict, tag: str, clip, raw: dict | None = None) -> str:
+    from .coordinator import user_only_config_advice
     r = load_result(t["result"])
     run = db.one("SELECT dir FROM runs WHERE task=? AND dir IS NOT NULL ORDER BY id DESC LIMIT 1", (t["id"],))
     path = f"{run['dir']}/result.json" if run and run["dir"] else "(no run)"
     push = db.one("SELECT status, COALESCE(landed_sha, pushed_sha) AS sha FROM push_queue WHERE task=? "
                   "ORDER BY id DESC LIMIT 1", (t["id"],))
-    summary = clip(r.get("summary") or leadmode.spec_result(t.get("spec")) or t.get("blocked_reason") or "", SUMMARY)
+    summary = user_only_config_advice(r.get("summary") or leadmode.spec_result(t.get("spec"))
+                                      or t.get("blocked_reason") or "", raw or {})
+    summary = clip(summary, SUMMARY)
     lines = [f"- #{t['id']} {task_outcome(t)}: {clip(t['title'], 90)}"]
     if summary:
         lines.append("  " + spans.wrap(summary, f"result of #{t['id']}", tag))
@@ -125,7 +128,7 @@ def lines(p, events: list[dict], said: str, seen: dict | None, now: float, tag: 
         if size >= CAP:
             left.append(t["id"])
             continue
-        e = _entry(db, t, tag, clip)
+        e = _entry(db, t, tag, clip, p.raw_config())
         size += len(e)
         whole.append(e)
         if old.get(str(t["id"])) != h:
