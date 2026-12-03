@@ -1496,7 +1496,7 @@ class Daemon:
         self._slot_resv_lapsed: set[tuple[str, int]] = set()
         self._slot_resv_pass: dict[str, int] | None = None
         # running on_pass_cmd: task -> proc, started, timeout, its output dir, the waiting run's id, command
-        self._on_pass: dict[int, tuple[subprocess.Popen | _Ended, float, float, Path, int, str, str, str]] = {}
+        self._on_pass: dict[int, tuple[subprocess.Popen | _Ended, float, float, Path, int, str, str, str, dict | None]] = {}
         self._on_pass_waits: set[tuple[int, int]] = set()   # (task, run) whose wait was logged once
         self._on_pass_notes_due = 0.0   # when runs are next swept for notes an unsettled on_pass_cmd queued
         self._reboot_told = False
@@ -19697,9 +19697,9 @@ class Daemon:
         """True when an earlier start of this wait's command left a hand-off that _poll_on_pass would record:
         done or needs_review, valid, and its exit (when it was seen) 0. A command with no result.json that
         was seen to exit 0 counts too when the hand-off names an on_pass to record in its place (`fallback`)."""
-        result = _read_result(out / RESULT_FILE)
         if not starts["n"]:
             return False
+        result = _read_result(out / RESULT_FILE)
         try:
             seen = (out / ON_PASS_EXIT).read_text().strip()
         except OSError:
@@ -19789,17 +19789,24 @@ class Daemon:
                 self._probe_rc.pop(tid, None)
                 db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: recording it")
                 cut = None
+                warm = False
                 try:
                     # Best effort, and never what the record waits on: a step stopped at its budget here
                     # records without it (the finish reads what it has), as the command must not run again.
                     if not stepclock.over():
                         self._prefetch_remote(tid, result, Path(r["dir"]))
+                        warm = True
                     else:   # the two quick git steps the record still needs: the branch its review names
                         self._rescue_detached(tid, result, Path(r["dir"]))
                         self._adopt_own_branch(tid, result)
                 except stepclock.StepBudgetSpent as e:
                     cut = e   # raised again once the hand-off is recorded: the step still ends
                     log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
+                if not warm:   # the project's hand-off checks run here, not inside the finish's write lock
+                    with stepclock.critical(), contextlib.suppress(Exception):
+                        task_now = db.task(tid)
+                        if task_now and not _push_rechecked(task_now):
+                            handoffcheck.prefetch(self.p, self.cfg, task_now, result, Path(r["dir"]))
                 try:
                     with stepclock.critical():   # the stop waits: the command ran, so the record must be written
                         for rnd in self._finish_rounds(tid):

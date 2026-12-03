@@ -125,9 +125,12 @@ def test_a_record_past_the_tick_budget_still_keeps_its_branch_steps(env, monkeyp
     monkeypatch.setattr(dmod.Daemon, "_prefetch_remote", lambda self, *a, **kw: steps.append("prefetch"))
     monkeypatch.setattr(dmod.Daemon, "_rescue_detached", lambda self, *a, **kw: steps.append("rescue"))
     monkeypatch.setattr(dmod.Daemon, "_adopt_own_branch", lambda self, *a, **kw: steps.append("adopt"))
+    checks = []
+    monkeypatch.setattr(dmod.handoffcheck, "prefetch", lambda *a, **kw: checks.append("checks"))
     monkeypatch.setattr(stepclock, "over", lambda: True)   # the budget is spent before the record starts
     d._poll_on_pass(time.time())
     assert steps == ["rescue", "adopt"], steps
+    assert checks == ["checks"], checks   # the project's hand-off checks still run before the finish's write lock
     assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]
 
 
