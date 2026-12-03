@@ -304,12 +304,13 @@ def _scan_lines(path: str, text: str, ext: str) -> _Info:
 
 _CACHE: dict[tuple, _Info] = {}
 _CACHE_MAX = 20000   # the cache's floor: it grows to hold the base and head of the tree a scan reads (_STATE["cap"])
+_TREES_PER_SCAN = 2   # one scan reads the base and head trees, so the cache holds that many of the largest tree
 VERSION = 2   # bump with a change to what a file's scan records: older cache files are ignored
 _loaded: set[str] = set()
 _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
 # "dirty": _CACHE gained or lost an entry since the last _save (else the cache file is not rewritten);
 # "delta": (key, result) of the last delta, which one finish's gate and block share;
-# "cap": twice the scanned-file count of the largest tree read, the cache's size once that passes _CACHE_MAX
+# "cap": the scanned-file count of the largest tree read times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX
 _STATE: dict = {"dirty": False, "delta": None, "cap": 0}
 
 
@@ -335,7 +336,7 @@ def _load(cache: str | None) -> None:
             for f in _Info.__slots__[2:]:
                 setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
             _CACHE[(blob, path, maxl)] = i
-        _STATE["cap"] = max(_STATE["cap"], 2 * len(_CACHE))   # a restart keeps the room base and head need
+        _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(_CACHE))   # a restart keeps the room base and head need
 
 
 def _save(cache: str | None) -> None:
@@ -449,7 +450,7 @@ def _read_blobs(root, entries: list[tuple[str, str]], max_lines: int, deadline: 
     Each entry's hit or miss is decided once, up front: re-deciding it per entry would let a cache
     clear part-way through the read take the next miss's text for an entry that was a hit."""
     entries = [e for e in entries if PurePosixPath(e[0]).suffix in PY | set(LINE_LANGS)]
-    _STATE["cap"] = max(_STATE["cap"], 2 * len(entries))   # a tree over the cap would re-read its overflow on every scan
+    _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(entries))   # a tree over the cap would re-read its overflow on every scan
     planned = [(e, _CACHE.get((e[1], e[0], max_lines))) for e in entries]
     texts = _batch_texts(root, [e[1] for e, hit in planned if hit is None])
     infos: list[_Info] = []
