@@ -299,7 +299,7 @@ def still_on_line(alias: str, its: list[dict], own: str | None = None) -> str:
     if own:
         n = sum(i["project"] == own and i["kind"] == "change" for i in its)
         if n:
-            shown.append(f"{n} open machine changes ({own} {n}; `ttp machines change list {alias}`)")
+            shown.append(f"{n} open machine changes (`ttp machines change list {alias}`)")
         other: dict[str, dict[str, int]] = {}
         for i in its:
             if i["project"] != own:

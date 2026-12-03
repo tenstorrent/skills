@@ -770,6 +770,7 @@ ADVISORY_FULL_S = 86400   # fold_advisory shows every advisory line whole again 
 ADVISORY_NAMES = 10   # entries a folded advisory line names (fold_advisory)
 ADVISORY_SEEN_KEY = "advisory_lines"   # in digest_seen: {"lines": {hash: first shown}, "full": when all last showed}
 ADVISORY_LINE = re.compile(r"- (expiring:|review:|user msg \d+ may retire:)")
+ADVISORY_CMD = "`ttp advisory`"   # lists the lines the last digest folded (cmd_advisory)
 # Open-task rows collapse per row too: a 'pushing' row, or a 'queued' one deferred to a later start,
 # whose line (ages and read times aside) is as the previous turn saw it is one '#id title' entry on
 # its group's line. A row stays whole when it is new, changed or named by this turn's new events or
@@ -1246,13 +1247,13 @@ def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[lis
     day = now - float(before.get("full") or 0) >= ADVISORY_FULL_S
     fold = [ln for ln in adv if not day and _sha(ln) in old]
     store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
-             "full": before.get("full") if not day and before else now}
+             "full": before.get("full") if not day and before else now, "text": adv}
     if not fold:
         return lines, store
     since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
     names = [ln[2:].split(" (")[0].split("; ")[0][:50] for ln in fold[:ADVISORY_NAMES]]
     more = f", {len(fold) - ADVISORY_NAMES} more" if len(fold) > ADVISORY_NAMES else ""
-    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (shown in full again within a day)"
+    note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (list them: {ADVISORY_CMD})"
     out = [note if ln is fold[0] else ln for ln in lines if ln not in fold[1:]]
     return out, store
 

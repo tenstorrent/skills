@@ -828,6 +828,20 @@ def test_a_refused_connection_start_backs_off_for_every_caller_and_doubles_per_s
     assert [rc for rc, _ in out] == [0] * 20 and _backoff_rec(tmp_path) is None and (tmp_path / "master").exists()
 
 
+def test_a_refused_start_on_a_loopback_forward_reads_route_down_and_starts_no_backoff(tmp_path, short_cm):
+    for err in (_REFUSED, "ssh: connect to host 127.0.0.1 port 2222: Connection refused"):
+        out, log = _spawn_wrappers(tmp_path, short_cm, 3, args=("127.0.0.1", "true"), FAKE_RC=255,
+                                   FAKE_OPEN_ERR=err, FAKE_OPEN_DELAY=0.3)
+        assert [rc for rc, _ in out] == [255] * 3 and len(_opens(log)) == 1
+        assert all("route (bridge or tunnel) down" in e and "backing off" not in e for _, e in out)
+        assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
+        (tmp_path / "log").unlink()
+        for f in short_cm.glob("*.fail"):
+            f.unlink()
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)   # a real host still backs off
+    assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60"
+
+
 def test_a_start_that_fails_without_a_refusal_line_starts_no_backoff(tmp_path, short_cm):
     out, log = _spawn_wrappers(tmp_path, short_cm, 3, FAKE_OPEN_DELAY=0.3,
                                FAKE_RC=255, FAKE_OPEN_ERR="Permission denied (publickey).")

@@ -73,3 +73,17 @@ def test_temporary_instruction_lines_are_never_folded_in_the_digest(env, monkeyp
     seen = coord.digest_parts(p, {}, [], [])[1]
     text = dict(coord.digest_parts(p, {}, [], [], seen)[0])["ends"]
     assert all(i in text for i in items) and "advisory lines unchanged" not in text, text
+
+
+def test_the_folded_advisory_line_names_a_command_that_lists_the_folded_lines(env, monkeypatch, capsys):
+    from ttp import cli, coordinator as coord
+    p = make(env, "alpha")
+    now = time.time()
+    lines = ["- expiring: rule-a (last cited never)", "- expiring: rule-b (last cited never)"]
+    _, store = coord.fold_advisory(p, lines, None, now)
+    out, store = coord.fold_advisory(p, lines, store, now + 3600)
+    assert "2 advisory lines unchanged since " in out[0] and "(list them: `ttp advisory`)" in out[0], out
+    p.db.set_kv(coord.DIGEST_SEEN_KEY, {coord.ADVISORY_SEEN_KEY: store})   # what the daemon stores after a turn
+    monkeypatch.setattr(cli, "need", lambda name, argv: p)
+    cli.cmd_advisory(type("A", (), {"name": "alpha"})())
+    assert capsys.readouterr().out.splitlines() == lines
