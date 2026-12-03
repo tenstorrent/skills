@@ -794,7 +794,7 @@ def _pl_owner(p, ids=(_PL_X,)):
     from ttp import gatejudge
     now = time.time()
     gatejudge.quarantine(p.state, list(ids), {"head": "0" * 12, "check": "the tests gate"}, now)
-    (tid,) = gatejudge.deflake(p.db, list(ids), {"head": "0" * 12}, now, p)
+    (tid,) = gatejudge.deflake(p.db, list(ids), {"head": "0" * 12}, now)
     return tid
 
 

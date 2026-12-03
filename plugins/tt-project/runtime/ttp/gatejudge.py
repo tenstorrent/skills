@@ -392,7 +392,7 @@ def deflake_spec(module: str, ids: list[str], evidence: dict, tid=None) -> str:
         *([premise_line(tid)] if tid is not None else [])])
 
 
-def deflake(db, ids: list[str], evidence: dict, now: float, where, budget_usd: float | None = None,
+def deflake(db, ids: list[str], evidence: dict, now: float, budget_usd: float | None = None,
             join_min: float = DEFLAKE_JOIN_MIN) -> list[int]:
     """File newly quarantined `ids` into one deflake code task per test module: the module's task while it
     is queued and never started gets them (spec and title rewritten), else a new one, held `join_min`
@@ -508,7 +508,7 @@ def file_orphans(p, now: float | None = None, budget_usd: float | None = None) -
     join_min = settings(p.config())["join_min"]
     for i in unf:
         ev = [x for x in q[i].get("evidence") or [] if isinstance(x, dict)]
-        out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, p, budget_usd, join_min))
+        out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, budget_usd, join_min))
     return sorted(out)
 
 

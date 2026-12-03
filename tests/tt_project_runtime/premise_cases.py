@@ -619,7 +619,7 @@ def test_a_deflake_task_ends_before_dispatch_once_its_test_left_the_quarantine(e
     p.db.update_task(_, status="cancelled")
     test_id, now = "tests/test_m.py::test_a", time.time()
     gatejudge.quarantine(p.state, [test_id], {"head": "e" * 40, "check": "pytest"}, now - 600, 7)
-    (cid,) = gatejudge.deflake(p.db, [test_id], {"head": "e" * 40}, now - 300, p)
+    (cid,) = gatejudge.deflake(p.db, [test_id], {"head": "e" * 40}, now - 300)
     cmd = premise.command(p.db.task(cid)["spec"])
     assert cmd == f"ttp quarantine still {cid}" and premise.guard(cmd) == "" and premise.runs_cmd(p.db.task(cid))
     p.db.update_task(cid, not_before=None)

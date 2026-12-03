@@ -142,7 +142,7 @@ def test_a_deflake_task_waits_in_the_workers_queue_only_from_its_not_before(env)
     busy = p.db.add_task("busy", "s", kind="code")
     p.db.update_task(busy, status="running")
     p.db.x("INSERT INTO runs(task,role,started,status) VALUES(?,?,?,'running')", (busy, "worker", now - 3600))
-    (tid,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], {"head": "f" * 40, "check": "pytest"}, now, p)
+    (tid,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], {"head": "f" * 40, "check": "pytest"}, now)
     p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 3 * 3600, tid))
     assert p.db.task(tid)["not_before"] > now
     cfg = {**QW_CFG, "budget": {"max_parallel_workers": 1}}

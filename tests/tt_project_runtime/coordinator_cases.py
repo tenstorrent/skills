@@ -17040,7 +17040,7 @@ def test_blocker_sweep_skips_a_deflake_task_on_its_join_window_model_free(env, m
     p = make(env)
 
     def before(db, t0, ids):
-        (ids["flake"],) = gatejudge.deflake(db, ["tests/test_m.py::test_a"], {"head": "f" * 40}, t0, "UTC", None, 1440)
+        (ids["flake"],) = gatejudge.deflake(db, ["tests/test_m.py::test_a"], {"head": "f" * 40}, t0, None, 1440)
     d, db, t0, at, run, ids = _held_sweep(p, monkeypatch, before)
     key = f"task:{ids['flake']}"
     items = {i["key"]: i for i in sweep.items(db, t0, d.cfg)}

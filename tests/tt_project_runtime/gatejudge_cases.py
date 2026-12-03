@@ -487,14 +487,13 @@ def test_ttp_checks_quarantines_a_flaky_failure_and_notes_the_coordinator_once(e
 def test_tests_quarantined_while_a_deflake_task_is_queued_join_it_per_module(env):
     from ttp import gatejudge
     p = make(env)
-    tz = "America/Los_Angeles"
     now = 1_800_000_000.0
     a, b, c, d, e, f = (f"tests/test_m.py::test_{n}" for n in "abcdef")
     other = "tests/test_n.py::test_x"
     ev = {"head": "f" * 40, "check": "pytest"}
-    (t1,) = gatejudge.deflake(p.db, [a], ev, now, tz)
-    assert gatejudge.deflake(p.db, [b, c, other], ev, now + 1800, tz) == sorted([t1, t1 + 1])
-    assert gatejudge.deflake(p.db, [a], ev, now + 7200, tz) == [], "already listed by an open deflake task"
+    (t1,) = gatejudge.deflake(p.db, [a], ev, now)
+    assert gatejudge.deflake(p.db, [b, c, other], ev, now + 1800) == sorted([t1, t1 + 1])
+    assert gatejudge.deflake(p.db, [a], ev, now + 7200) == [], "already listed by an open deflake task"
     t = p.db.task(t1)
     assert t["title"] == "Deflake tests/test_m.py: test_a, test_b, test_c" and t["status"] == "queued"
     assert all(f"- {i}" in t["spec"] for i in (a, b, c)) and other not in t["spec"]
@@ -502,15 +501,15 @@ def test_tests_quarantined_while_a_deflake_task_is_queued_join_it_per_module(env
     assert t["not_before"] == now + 3600
     assert p.db.task(t1 + 1)["title"] == "Deflake tests/test_n.py: test_x"
     # A later flake, even a day on, joins the module's task while it is queued and never started.
-    (t3,) = gatejudge.deflake(p.db, [d], ev, now + 86400, tz)
+    (t3,) = gatejudge.deflake(p.db, [d], ev, now + 86400)
     assert t3 == t1 and "- " + d in p.db.task(t1)["spec"]
     # A task that already started is never rewritten: a later flake opens another.
     p.db.update_task(t1, attempts=1)
-    (t4,) = gatejudge.deflake(p.db, [e], ev, now + 86400 + 60, tz)
+    (t4,) = gatejudge.deflake(p.db, [e], ev, now + 86400 + 60)
     assert t4 != t1 and e not in p.db.task(t1)["spec"]
     # A finished task's tests may flake again and get a new task.
     p.db.update_task(t1, status="done")
-    (t5,) = gatejudge.deflake(p.db, [a, f], ev, now + 86400 + 120, tz)
+    (t5,) = gatejudge.deflake(p.db, [a, f], ev, now + 86400 + 120)
     assert t5 == t4 and p.db.task(t4)["title"] == "Deflake tests/test_m.py: test_e, test_a, test_f"
     assert not p.db.q("SELECT id FROM events WHERE status='queued'")
 
@@ -522,9 +521,9 @@ def test_the_deflake_join_window_follows_gates_deflake_join_min_and_zero_starts_
     now = 1_800_000_000.0
     assert gatejudge.settings({})["join_min"] == gatejudge.DEFLAKE_JOIN_MIN
     assert gatejudge.settings({"gates": {"deflake_join_min": 5}})["join_min"] == 5
-    (t1,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], ev, now, "UTC", None, 5)
+    (t1,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], ev, now, None, 5)
     assert p.db.task(t1)["not_before"] == now + 300
-    (t2,) = gatejudge.deflake(p.db, ["tests/test_n.py::test_a"], ev, now, "UTC", None, 0)
+    (t2,) = gatejudge.deflake(p.db, ["tests/test_n.py::test_a"], ev, now, None, 0)
     assert p.db.task(t2)["not_before"] == now, "0 starts at once"
 
 
@@ -535,7 +534,7 @@ def test_a_deflake_task_on_its_join_window_says_when_it_starts_and_why_in_every_
     from ttp import coordinator as coord
     from ttp.web import state_payload
     p = make(env)
-    (tid,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], {"head": "f" * 40, "check": "pytest"}, time.time(), p)
+    (tid,) = gatejudge.deflake(p.db, ["tests/test_m.py::test_a"], {"head": "f" * 40, "check": "pytest"}, time.time())
     t = p.db.task(tid)
     assert t["not_before"] > time.time() and t["status"] == "queued"
     said = coord.starts_text(t, plain=True, where=p, db=p.db)
@@ -563,7 +562,7 @@ def test_a_quarantined_test_with_no_fix_owner_is_filed_once_by_the_daemons_sweep
     owned, orphan, other = "tests/test_m.py::test_a", "tests/test_m.py::test_b", "tests/test_n.py::test_c"
     ev = {"head": "e" * 40, "check": "post_land_checks"}
     gatejudge.quarantine(p.state, [owned, orphan, other], ev, now - 600, 7)
-    (t0,) = gatejudge.deflake(p.db, [owned], ev, now - 300, p)
+    (t0,) = gatejudge.deflake(p.db, [owned], ev, now - 300)
     assert gatejudge.unfiled(p.db, gatejudge.active(p.state, now)) == [orphan, other]
     got = gatejudge.file_orphans(p, now, 4.0)
     assert len(got) == 2 and t0 in got, "the module's queued, never-started task takes its orphan"
@@ -590,7 +589,7 @@ def test_a_deflake_tasks_landing_lifts_its_tests_model_free_even_past_its_cut_ti
     ids = [f"tests/test_q.py::{n}" for n in names]
     ev = {"head": _git_out(repo, "rev-parse", "origin/proj"), "check": "pytest", "host": "h", "task": "1"}
     gatejudge.quarantine(p.state, ids, ev, now - 60)
-    (tid,) = gatejudge.deflake(p.db, ids, ev, now - 60, p)
+    (tid,) = gatejudge.deflake(p.db, ids, ev, now - 60)
     assert names[2] not in p.db.task(tid)["title"], "the title is cut: only the deflake record names it"
     assert gatejudge.lift_due(p, now) == [], "not lifted before the fix landed"
     path, branch = worktree.ensure(p, p.db.task(tid))
