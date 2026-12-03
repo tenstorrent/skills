@@ -3719,6 +3719,33 @@ def test_coordsession_a_failed_size_switch_turn_is_retried_once_and_keeps_the_se
     assert _cs_compactions_asked(sessions, sid) == 2 and st["id"] == sid and not st.get("compactions")
 
 
+def _cs_no_paid_compaction_at_red(env, monkeypatch, mode):
+    """The after-answer turn is a paid run like the cache refresh: a gate that allows no optional work
+    (red, or over a project or account cap) gets none; the agent's own ceiling guards, and the skip is logged."""
+    from ttp import budget as bud, coordsession
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", mode)
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    over = str(int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000)
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", over)
+    d.gates["fake"] = bud.Gate("fake", level="red", allow_optional=False)
+    wake("second order")
+    assert _cs_compactions_asked(sessions, sid) == 0 and not p.db.kv(coordsession.KEY).get("compactions")
+    assert "compaction after the answer skipped: the budget gate is red" in (p.state / "logs" / "daemon.log").read_text()
+    d.gates["fake"] = bud.Gate("fake")
+    wake("third order")
+    assert _cs_compactions_asked(sessions, sid) == 1, "a green gate compacts"
+
+
+def test_coordsession_no_compaction_turn_is_paid_for_at_red_or_past_a_cap_with_a_prompt(env, monkeypatch):
+    _cs_no_paid_compaction_at_red(env, monkeypatch, "1")
+
+
+def test_coordsession_no_compaction_turn_is_paid_for_at_red_or_past_a_cap_with_a_size_switch(env, monkeypatch):
+    _cs_no_paid_compaction_at_red(env, monkeypatch, "turn")
+
+
 def test_codex_compact_turn_resumes_the_session_with_a_one_token_limit_and_reads_the_rollout(tmp_path, monkeypatch):
     from ttp.providers import get_provider
     codex = get_provider("codex")

@@ -7440,7 +7440,13 @@ class Daemon:
             db.set_kv(coordsession.KEY, state)
             if ok and session.get("mode") in ("new", "resume") and compactturn.due(
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
-                compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]))
+                core = self.cfg.get("core_provider") or "claude"
+                gate = self.gates.get(core) or bud.evaluate(db, self.cfg, core, bud.plan_windows(db))
+                if gate.allow_optional:   # a paid turn, like the cache refresh: never past a cap or at red
+                    compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]))
+                else:
+                    log(self.p, f"coordinator session compaction after the answer skipped: the budget gate is "
+                                f"{gate.level}; the agent's own ceiling guards the session")
         except Exception:   # bookkeeping: the next wake decides from what is saved
             log(self.p, "coordinator session record failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         return False
