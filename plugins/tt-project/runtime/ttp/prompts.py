@@ -497,10 +497,10 @@ def _one_line(item: str) -> str:
     """A goal item as the one line a worker's digest carries: its first sentence, whitespace collapsed,
     cut at a word boundary past GOAL_LINE_CHARS (the whole item stays in the charter, and a task whose
     words it shares carries it whole)."""
+    from .coordinator import clip
     text = " ".join(item.split())
     m = re.match(r"^.*?[.!?](?=\s|$)", text)
-    line = m.group(0) if m else text
-    return line if len(line) <= GOAL_LINE_CHARS else line[:GOAL_LINE_CHARS].rsplit(" ", 1)[0] + "…"
+    return clip(m.group(0) if m else text, GOAL_LINE_CHARS)
 
 
 def goal_for_workers(item: str, resource: bool = False) -> bool:
