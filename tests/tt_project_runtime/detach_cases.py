@@ -3861,6 +3861,29 @@ def test_a_job_whose_pids_are_all_dead_reads_died_though_another_process_holds_i
         holder.wait()
 
 
+def test_a_relaunch_between_its_new_wrapper_and_the_registry_restamp_never_reads_lost(env, tmp_path):
+    from ttp import detach
+    p = make(env)
+    run_dir = p.runs / "7"
+    run_dir.mkdir(parents=True)
+    rc = _detach_job(p, run_dir, env, "job", _until(tmp_path / "never"))
+    assert _until_true(lambda: detach.started(rc).exists())
+    os.killpg(_record(rc)["pid"], signal.SIGKILL)
+    assert _until_true(lambda: detach.locks.any_free([detach.locks.job_lock(rc)]))
+    holder = _lock_holder(tmp_path, rc)   # the new wrapper holds the lock; the registry still names the old pid
+    try:
+        stamped = detach.started(rc).read_text()
+        detach.started(rc).unlink()   # relaunch cleared it and the new wrapper has not written it yet
+        assert detach.state(rc) == ("running", "") and not rc.with_suffix(".lost").exists()
+        detach.started(rc).write_text(f"{holder.pid} 1\n")   # it names the new wrapper, not the registry's pid
+        assert detach.state(rc) == ("running", "") and not rc.with_suffix(".lost").exists()
+        detach.started(rc).write_text(stamped)   # the registry and .started agree on a dead pid again
+        assert detach.state(rc)[0] == "lost"
+    finally:
+        holder.kill()
+        holder.wait()
+
+
 def test_a_job_with_a_live_pid_still_reads_running_and_one_with_an_rc_its_exit_code(env, tmp_path):
     from ttp import detach
     p = make(env)

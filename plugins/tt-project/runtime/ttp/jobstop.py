@@ -226,11 +226,18 @@ def all_dead(rc: Path) -> bool:
     """Whether every process of the job at this .rc is dead (a zombie counts as dead): its wrapper is
     recorded and not alive here, and no process lives in its group, its session or below its members.
     False where the wrapper's pid cannot be read, or a live process still carries the job. A lock that a
-    leaked descriptor holds after that does not keep the job running."""
+    leaked descriptor holds after that does not keep the job running. False too while <name>.started is
+    missing or names another pid than the registry: a relaunch is between starting its wrapper and
+    restamping the registry."""
     from .liveness import UNKNOWN, pid_state
     rc = Path(rc)
     pid = _wrapper_pid(rc)
     if not pid or pid_state(pid) == UNKNOWN or (_stat(pid) is not None and str(rc) in _argv(pid)):
+        return False
+    try:
+        if int(detach.started(rc).read_text().split()[0]) != pid:
+            return False
+    except (OSError, ValueError, IndexError):
         return False
     return not members(pid) and not strays(pid)
 
