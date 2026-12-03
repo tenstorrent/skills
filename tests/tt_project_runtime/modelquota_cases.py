@@ -379,6 +379,8 @@ def test_quota_empty_alert_fires_once_a_day_and_not_on_a_short_dip(env, monkeypa
     ev = p.db.q("SELECT severity, text FROM events WHERE kind='quota_bucket_empty'")
     assert len(ev) == 1 and ev[0]["severity"] == "normal", ev
     assert "w-model" in ev[0]["text"] and "daily request limit" in ev[0]["text"] and "5.0 h" in ev[0]["text"], ev
+    from ttp import timefmt
+    assert f"resets {timefmt.long(now - 3600, d.p)}" in ev[0]["text"], "the 429's own reset, not the hold's end"
     from ttp import project
     assert project.unknown_key_hint("coordinator.quota_empty_alert_h") is None, "settable through ttp config"
     d.cfg["coordinator"] = {"quota_empty_alert_h": 0.5}   # its own threshold

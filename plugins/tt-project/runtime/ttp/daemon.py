@@ -2630,7 +2630,7 @@ class Daemon:
             hours = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S
             if hours <= limit_h or not modelquota.claim_daily_alert(model, now):
                 continue
-            lim = f"; {modelquota.limit_name(*why[model][:2])}, resets {timefmt.long(why[model][3], self.p)}" if model in why else ""
+            lim = f"; {modelquota.limit_name(*why[model][:2])}, resets {timefmt.long(why[model][4], self.p)}" if model in why else ""
             self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                         (now, "daemon", "quota_bucket_empty", "normal",
                          f"quota bucket of {model} empty {hours:.1f} h of the last 24{lim}"[:500], "queued"))
