@@ -568,10 +568,10 @@ def restated_in(block: str):
 
 def worker_context(p: Project, task: dict | None = None,
                    entries: list[dict] | None = None, reserve: int = 0) -> tuple[str, list[dict], dict]:
-    """A worker's digest of the charter and memory: the Goals and Resources whole (the Brief only when
-    no Goals are stated) and the policies and other charter items meant for workers (see
-    for_workers) within what those leave of WORKER_MEMORY_CHARS, never less than
-    WORKER_POLICY_MIN_CHARS; then memory pinned for workers (see worker_memory) in
+    """A worker's digest of the charter and memory: the Resources whole, the Goals one line each under
+    a pointer to the charter file (the Brief only when no Goals are stated) and the policies and other
+    charter items meant for workers (see for_workers) within what those leave of WORKER_MEMORY_CHARS,
+    never less than WORKER_POLICY_MIN_CHARS; then memory pinned for workers (see worker_memory) in
     what is left of it, never less than WORKER_PINNED_MIN_CHARS, and the entries that share words with
     `task`, those that speak of workers and the newest facts while all still fit WORKER_MEMORY_CHARS,
     or WORKER_RANKED_MIN_CHARS past the pinned ones if that is more (see worker_memory_select).

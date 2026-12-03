@@ -9,8 +9,9 @@ suggesting it merge its copy toward the template. The harness never edits a proj
 coordinator owns its own.
 
 `sizes` and `size_line` do the same for what a worker prompt weighs: the median bytes (system.md and prompt.md,
-less the binding restrictions and the task) per role over the last day, and the runs over worker.prompt_max_bytes;
-forked runs, whose context is the coordinator's, are left out."""
+less the binding restrictions and the task) per role over the last day, the runs over worker.prompt_max_bytes,
+how many of them had text cut to fit it and the median bytes added after the cut; forked runs, whose
+context is the coordinator's, are left out."""
 from __future__ import annotations
 
 import hashlib
