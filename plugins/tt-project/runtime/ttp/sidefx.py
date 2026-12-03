@@ -514,18 +514,26 @@ CODE_WRITE_RE = re.compile(r"""open\([^)]*['"][wax]|\.write(?:_text|_bytes)?\(|u
                            r"""replace\(|mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 
 
-FILE_MODULES = {"io", "os", "codecs", "gzip", "bz2", "lzma"}   # their open() takes the path first, the mode second
 TARGET_CALLS = {"write_text", "write_bytes", "touch", "mkdir", "makedirs", "unlink", "remove", "rmdir", "rmtree",
                 "chmod", "rename", "renames", "replace", "symlink_to", "hardlink_to"}
 MOVE_CALLS = {"rename", "replace", "symlink_to", "hardlink_to"}   # a path method whose argument is a path too
 COPY_CALLS = {"copy", "copy2", "copyfile", "copytree", "move"}   # shutil: what they write is the destination
+# Calls that only read, test or build values (or write data to a file another call opened): a path they take is named
+NAMING_CALLS = {"print", "len", "str", "repr", "sorted", "list", "dict", "set", "tuple", "enumerate", "zip", "any", "all",
+                "isinstance", "endswith", "startswith", "split", "rsplit", "strip", "rstrip", "lstrip", "join", "format",
+                "lower", "upper", "get", "append", "extend", "add", "update", "setdefault", "dump", "dumps", "load",
+                "loads", "write", "writelines", "read", "read_text", "read_bytes", "readlines", "exists", "isfile",
+                "isdir", "is_file", "is_dir", "stat", "getsize", "listdir", "glob", "rglob", "iterdir", "basename",
+                "dirname", "abspath", "realpath", "normpath", "relpath", "expanduser", "Path", "match", "search",
+                "fullmatch", "sub", "findall", "splitlines", "partition", "rpartition", "count", "find", "index"}
 TRAIL_RE = re.compile(r"(?<=[^/.])[,.;:)]+$")   # prose punctuation after a path: `/a/b,` `/a/b.` (never `/a/..`)
 
 
-def _code_writes(code: str) -> tuple[list[str] | None, list[str]] | None:
-    """Inline Python's (write targets, prose): the source text of each path its write calls take and of the
-    values bound to the names those use (None when one names no absolute path the scan can place), and the
-    string literals with spaces in them that no target uses. None when the code does not parse."""
+def _code_writes(code: str) -> list[str] | None:
+    """The source text of each path inline Python's write calls take, and of the values bound to the names those
+    use; None (every path it names may be written) when it does not parse, a call it holds is not one the scan
+    knows (a process, a library writer) yet takes a path, an argument is unpacked, or a target names no
+    absolute path the scan can place."""
     import ast
     try:
         tree = ast.parse(code)
@@ -542,39 +550,40 @@ def _code_writes(code: str) -> tuple[list[str] | None, list[str]] | None:
         for x in ast.walk(t):
             if isinstance(x, ast.Name):
                 binds.setdefault(x.id, []).append(v)
+
+    def texts(e, seen) -> list[str]:   # e and the values bound to the names in it, `d / 'a'` not read as a path
+        names = [x.id for x in ast.walk(e) if isinstance(x, ast.Name) and x.id not in seen]
+        seen.update(names)
+        return [re.sub(r"\s/\s", " ", ast.get_source_segment(code, e) or "")] \
+            + [y for nm in names for v in binds.get(nm, []) for y in texts(v, seen)]
+
+    def placed(e) -> bool:   # names an absolute path, never only a relative one
+        return any(w[:1] in "/~$" for x in texts(e, set()) for w in _path_words(x))
+
     targets: list = []
     for c in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
         f, args = c.func, [a for a in c.args if not (isinstance(a, ast.Constant) and not isinstance(a.value, str))]
         attr = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
         own = isinstance(f, ast.Attribute) and not (isinstance(f.value, ast.Name) and f.value.id in mods)
         kws = [k.value for k in c.keywords if k.arg in ("file", "path", "dst", "src", "name", "target")]
+        mode = c.args[0 if own else 1] if len(c.args) > (0 if own else 1) else \
+            next((k.value for k in c.keywords if k.arg == "mode"), None)
+        if any(isinstance(a, ast.Starred) for a in c.args) or any(k.arg is None for k in c.keywords):
+            return None
         if attr == "open":
-            i = 0 if own else 1
-            mode = c.args[i] if len(c.args) > i else next((k.value for k in c.keywords if k.arg == "mode"), None)
-            if any(k.arg is None for k in c.keywords) or mode is not None and not (
-                    isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not set(mode.value) & set("wax+")):
+            if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                                         and not set(mode.value) & set("wax+")):
                 targets += [f.value] if own else c.args[:1] + kws
         elif attr in COPY_CALLS:
             targets += args[1:] + [k.value for k in c.keywords if k.arg == "dst"]
         elif attr in TARGET_CALLS and not (attr == "replace" and own and len(c.args) + len(kws) != 1):   # str.replace(a, b)
             targets += [f.value] + (args + kws if attr in MOVE_CALLS else []) if own else args + kws
-    used, out, placed = set(), [], True
-
-    def closure(e, seen) -> list:
-        names = [x.id for x in ast.walk(e) if isinstance(x, ast.Name) and x.id not in seen]
-        seen.update(names)
-        return [e] + [y for nm in names for v in binds.get(nm, []) for y in closure(v, seen)]
-
-    for t in targets:
-        nodes = closure(t, set())
-        used.update(id(x) for e in nodes for x in ast.walk(e))
-        texts = [re.sub(r"\s/\s", " ", ast.get_source_segment(code, e) or "") for e in nodes]   # not `d / 'a'`
-        placed = placed and any(w[:1] in "/~$" for x in texts for w in _path_words(x))   # never a relative target
-        out += texts
-    parts = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
-    prose = [ast.get_source_segment(code, n) or "" for n in ast.walk(tree) if isinstance(n, ast.Constant)
-             and isinstance(n.value, str) and re.search(r"\S\s+\S", n.value) and id(n) not in used | parts]
-    return out if placed else None, prose
+        elif attr not in NAMING_CALLS and any(placed(e) for e in c.args + [k.value for k in c.keywords]
+                                              + ([f.value] if own else [])):
+            return None
+    if not targets or not all(placed(t) for t in targets):
+        return None
+    return [x for t in targets for x in texts(t, set())]
 
 
 def _own_writes(name: str, code: str, home: str, cwd: str, run_dir: str, base: str | None) -> bool:
@@ -688,7 +697,8 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
         if not found and target and word and (not word.startswith("-") or word in operands):
             found = [word]   # a relative target, under the last cd (an operand may look like an option)
         for w in found:
-            w = TRAIL_RE.sub("", w) if trim else w   # a path in code text ends before prose punctuation
+            if trim and _expand(w, home, cwd, run_dir, base) not in out:   # not a target named with its dot
+                w = TRAIL_RE.sub("", w)   # a path in code text ends before prose punctuation
             p = _expand(w, home, cwd, run_dir, base)
             if p not in out or _use_rank(cls, why) > _use_rank(*out[p]):
                 out[p] = (cls, why)
@@ -743,13 +753,9 @@ def classify_paths(cmd: str, home: str, cwd: str, run_dir: str, depth: int = 0) 
                 cls, why = ("write", f"{name} {a} inline code that writes") if writes \
                     else ("mentioned", f"in {name} {a} inline code")
                 got = _code_writes(code) if writes and name.startswith("python") else None
-                if got and got[0] is not None:   # only its write calls' paths are written; the rest is text it holds
-                    for t in got[0]:
-                        put(t, cls, why)
-                    cls, why = "mentioned", f"in {name} {a} inline code"
-                for t in (got[1] if got else []):   # a path in prose (a string with spaces) is only named
-                    put(t, "mentioned", f"in {name} {a} inline code", trim=True)
-                    code = code.replace(t, " ")
+                for t in got or []:   # only its write calls' paths are written; the rest is text it holds
+                    put(t, cls, why)
+                cls, why = ("mentioned", f"in {name} {a} inline code") if got else (cls, why)
                 put(code, cls, why, trim=True)
                 k += 2
                 continue

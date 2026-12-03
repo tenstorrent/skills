@@ -259,8 +259,13 @@ def test_inline_python_that_writes_marks_only_its_write_call_paths_written():
             out = "/srv/out" if "Path" in code else "/srv/out/a"
             assert got[out] == ("write", "python3 -c inline code that writes"), (cmd, got)
             assert all(c != "write" for p, (c, _) in got.items() if not p.startswith("/srv/out")), (cmd, got)
-    unplaced = 'python3 -c "import sys; open(sys.argv[1], \'w\'); x = \'/srv/b\'"'
-    assert sidefx.classify_paths(unplaced, "/srv/u", "/wt", "/rd")["/srv/b"][0] == "write"
+    for code in ("import sys\nopen(sys.argv[1], 'w')\nx = 'rm -rf /srv/b now'",   # a target it cannot place
+                 "import os\nos.system('rm -rf /srv/b now')\nopen('/rd/r', 'w')",   # a call it does not model
+                 "import subprocess\nsubprocess.run(['rm', '-rf', '/srv/b'])\nopen('/rd/r', 'w')",
+                 "import os\nopen('/rd/r', 'w')\nos.symlink('/srv/a', '/srv/b')",
+                 "import shutil\npair = ('/srv/a', '/srv/b')\nshutil.copy(*pair)"):
+        assert sidefx.classify_paths("python3 - <<'E'\n" + code + "\nE\n", "/srv/u", "/wt", "/rd")["/srv/b"][0] \
+            == "write", code
 
 
 def test_an_unparseable_heredocs_records_paths_stay_writes_only_the_judge_frees_them(tmp_path):
