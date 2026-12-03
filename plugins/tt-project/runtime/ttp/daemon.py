@@ -2626,10 +2626,9 @@ class Daemon:
             return
         why = modelquota.empty_why(now - modelquota.DAY_S, now)
         for model, hs in modelquota.empty_minutes(now - modelquota.DAY_S, now).items():
-            hours, key = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S, f"quota_empty_alarm:{model}"
-            if hours <= limit_h or now - float(self.p.db.kv(key, 0) or 0) < modelquota.DAY_S:
+            hours = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S
+            if hours <= limit_h or not modelquota.alert_due(model, now):
                 continue
-            self.p.db.set_kv(key, now)
             lim = f"; {modelquota.limit_name(*why[model][:2])}, resets {timefmt.long(why[model][3], self.p)}" if model in why else ""
             self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                         (now, "daemon", "quota_bucket_empty", "normal",
