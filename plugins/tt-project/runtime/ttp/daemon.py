@@ -19702,7 +19702,7 @@ class Daemon:
         """Record one more start of this wait's command; the third raises one alarm to the coordinator."""
         n = starts["n"] + 1
         try:
-            (Path(r["dir"]) / ON_PASS_STARTS).write_text(json.dumps({"cmd": cmd, "n": n}))
+            durable_write(Path(r["dir"]) / ON_PASS_STARTS, json.dumps({"cmd": cmd, "n": n}))
         except OSError:
             return
         if n < ON_PASS_STARTS_ALARM:
@@ -19733,7 +19733,7 @@ class Daemon:
             if rc is None:
                 probespawn.kill(proc)
             with contextlib.suppress(OSError):   # a start that finds a result here adopts it only after an exit 0
-                (out / ON_PASS_EXIT).write_text(f"{'timeout' if rc is None else rc}\n")
+                durable_write(out / ON_PASS_EXIT, f"{'timeout' if rc is None else rc}\n")
             r = db.one("SELECT * FROM runs WHERE id=?", (run_id,))
             if r and r["dir"]:
                 # Its notes were acknowledged when sent: they go out whatever it ends with.
