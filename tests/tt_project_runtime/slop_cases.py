@@ -337,6 +337,7 @@ def test_slop_reads_every_file_of_a_ref_with_its_own_text_when_the_cache_evicts_
                                "pkg/zz.py": "def h(x):\n    return x\n"})
     infos = slop.read_tree(root, head)
     assert len(infos) == 42, [i.path for i in infos]
+    assert len(slop._CACHE) == slop._CACHE_MAX, len(slop._CACHE)   # the cap evicts the oldest, it does not clear
     by_path = {i.path: i for i in infos}
     assert [n for n, _, _ in by_path["pkg/zz.py"].funcs] == ["h"]
     assert [n for n, _, _ in by_path["pkg/a_new.py"].funcs] == ["a_new"]
