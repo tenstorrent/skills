@@ -3789,11 +3789,11 @@ def test_coordsession_a_provider_with_no_switch_compacts_after_its_answer_and_sa
     assert _cs_compactions_asked(sessions, sid) == 1 and st["id"] == sid and st["restore"] is True
     assert [c["how"] for c in st["compactions"]] == ["after-answer"]
     assert coordsession.load_note(p, sid) == "fake compaction summary"
-    monkeypatch.delenv("TTP_FAKE_USAGE_CONTEXT")
-    third, _, prompt3 = wake("third order")
+    third, _, prompt3 = wake("third order")   # its chat is not shrunk and still reports the same size
     assert third["restore"] is True and coordsession.RESTORE_HEAD in prompt3
     restored = prompt3.split(coordsession.RESTORE_HEAD, 1)[1]
     assert oid in restored and "fake compaction summary" in restored
+    assert _cs_compactions_asked(sessions, sid) == 1, "the size it was compacted at is its floor: no summary after every wake"
 
 
 def test_coordsession_a_no_switch_provider_is_compacted_before_the_digest_only_past_the_ceiling():

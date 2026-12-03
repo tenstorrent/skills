@@ -93,8 +93,12 @@ def _record(p, cfg, ok: bool, post: int, prov, proc, log) -> None:
             sid = str(prov.parse(Path(f.name)).session_id or "")
     d = dbm.DB(p.db.path)
     try:
-        state = coordsession.compacted_after(d.kv(coordsession.KEY), ok, time.time(), post, sid)
-        if ok and proc is not None and (note := prov.compact_note(proc.stdout)):   # no switch: the answer is the summary
+        st = d.kv(coordsession.KEY)
+        note = prov.compact_note(proc.stdout) if ok and proc is not None else ""
+        if note and not post:   # the chat is not shrunk: its size stays the floor, or the next wake compacts again
+            post = int(coordsession.as_float((st or {}).get("context_tokens"), 0))
+        state = coordsession.compacted_after(st, ok, time.time(), post, sid)
+        if note:   # no switch: the answer is the summary
             from .relay import agent_orders
             if path := coordsession.save_note(SimpleNamespace(db=d, state=p.state), sid or state["id"], note, agent_orders(cfg)):
                 log(f"coordinator session note saved to {path}")
