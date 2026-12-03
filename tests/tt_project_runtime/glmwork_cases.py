@@ -746,6 +746,9 @@ def test_glm_work_an_outward_post_goal_runs_on_core_whatever_the_drafts_redirect
     assert kc("Fix it, then post a summary to the Slack channel.") == ""   # a post as a later step is a draft
     assert kc("Post the findings as a comment on the issue.", title="Fix the helper.") == "person"
     assert kc("Goal: fix the PR-opening helper so it retries.") == ""
+    assert kc("Goal:\nOpen a draft PR for the branch against main.\nReturn: its URL.") == "person"   # a bare header line is skipped
+    assert kc("mechanical:\n\nPost the findings as a comment on the issue.") == "person"
+    assert kc("Goal:\nTidy the helper.\nThen open a draft PR.") == ""
     assert kc("Goal: fix the handler.\n\nContext:\n- Open the draft PR later, by hand.") == ""
 
 

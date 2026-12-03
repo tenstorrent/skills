@@ -47,6 +47,8 @@ PERSON = re.compile(
     r"people|channel|thread|pr|pull\s+request|issue|chat)\b"
     r"|(?:open|create|raise)\s+(?:(?:a|an|the|one)\s+)?(?:(?:draft|pull)\s+)?(?:pr|pull\s+request)\b(?![-/\w]))"
     r"|(?i:\b(?:run|use|call|via)\s+`?(?:gh\s+(?:pr|issue)\s+(?:comment|review)|ttp\s+(?:notify|urgent-reply))\b)")
+# A first spec line that only names the goal ('Goal:', 'mechanical:'), the words after it on the next line.
+GOAL_HEADER = re.compile(r"(?i)[ \t>*#-]*(?:goal|mechanical|task)\s*:\s*$")
 # A harness task whose goal edits a project file outside its worktree (a notes file) or removes a temporary
 # worktree of its own: the guard refuses every such write, so the run starts on core.
 OUTSIDE_WORKTREE = re.compile(
@@ -424,7 +426,10 @@ def _ledger_write(m: re.Match) -> bool:
 
 def _goal_line(task: dict) -> str:
     """`task`'s title and the first line of its own words: what the task is for, apart from later steps."""
-    spec = next((ln for ln in own_spec(task.get("spec")).splitlines() if ln.strip()), "")
+    lines = [ln for ln in own_spec(task.get("spec")).splitlines() if ln.strip()]
+    if lines and GOAL_HEADER.match(lines[0]):
+        lines = lines[1:]   # a bare 'Goal:' header: the goal is the line below it
+    spec = lines[0] if lines else ""
     return f"{task.get('title') or ''}\n{spec}"
 
 
