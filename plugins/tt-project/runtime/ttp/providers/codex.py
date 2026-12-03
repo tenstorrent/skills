@@ -161,7 +161,7 @@ class Codex(Provider):
         tail = ["-"] if body[-1:] == ["-"] else []
         return body[:len(body) - len(tail)] + resume + self.compact_args(COMPACT_TURN_LIMIT) + tail, COMPACT_TURN_PROMPT
 
-    def compact_result(self, out, session_id, since, env=None):
+    def compact_result(self, _out, session_id, since, env=None):
         # `codex exec --json` shows no compaction: the rollout's "compacted" record does, and the turn's
         # own call, made on the compacted history, is the size right after.
         got = self.session_context(session_id, since, env)

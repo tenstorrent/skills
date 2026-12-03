@@ -221,7 +221,7 @@ class Cursor(Provider):
         body = [a for i, a in enumerate(argv) if a != "--resume" and argv[i - 1:i] != ["--resume"]]
         return body + resume, COMPACT_TURN_PROMPT
 
-    def compact_result(self, out, session_id, since, env=None):
+    def compact_result(self, out, _session_id, _since, _env=None):
         # The summary is the turn's answer; 0: it has no per-call size (the next wake's usage gives it).
         return 0 if self.compact_note(out) else None
 

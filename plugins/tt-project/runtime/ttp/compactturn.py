@@ -13,8 +13,6 @@ The turn is retried once; a failure leaves the session as it was (coordsession.c
 The next wake leads with the restore from disk (coordsession.restore), as after any compaction.
 Its spend is booked in the ledger under the "compaction" source, netted against the session's total."""
 from __future__ import annotations
-
-import json
 import subprocess
 import threading
 import time

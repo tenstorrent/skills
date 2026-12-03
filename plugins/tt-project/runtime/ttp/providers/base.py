@@ -288,17 +288,17 @@ class Provider:
         rather than at the start of the wake that crosses coordsession.limit()."""
         return bool(self.compact_prompt)
 
-    def compact_turn(self, argv: list[str], session_id: str) -> tuple[list[str], str] | None:
+    def compact_turn(self, argv: list[str], _session_id: str) -> tuple[list[str], str] | None:
         """(argv, stdin text) of the harness's compaction request on the resumed session: the answer's
         recorded request `argv` (already resuming it) with the compaction prompt. None: it cannot be built."""
         return (argv, self.compact_prompt) if self.compact_prompt else None
 
-    def compact_note(self, out: bytes) -> str:
+    def compact_note(self, _out: bytes) -> str:
         """The summary a compaction turn returned as its answer (a provider with no compaction switch,
         compactturn.py saves it as the session's note); "" for one whose CLI compacts itself."""
         return ""
 
-    def compact_result(self, out: bytes, session_id: str, since: float, env: dict | None = None) -> int | None:
+    def compact_result(self, out: bytes, _session_id: str, since: float, _env: dict | None = None) -> int | None:
         """The history's size right after a compaction turn that began at `since` (`out`: its output;
         0: the agent gave none), from Claude Code's compact_boundary event; None when nothing compacted."""
         for line in out.splitlines():
