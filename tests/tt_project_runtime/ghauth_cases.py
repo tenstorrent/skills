@@ -2124,7 +2124,7 @@ def test_gh_queue_run_new_word_sets_the_dispatch_word(env, monkeypatch):
     assert len(seen) == 1
 
 
-def _rows(n, start=0, bad=()):
+def _check_rows(n, start=0, bad=()):
     return [{"name": f"c{i}", "status": "completed", "conclusion": "failure" if i in bad else "success"}
             for i in range(start, start + n)]
 
@@ -2136,8 +2136,8 @@ def _check_requests(env):
 def test_an_anonymous_read_pages_a_head_with_over_100_check_runs(env, monkeypatch):
     """180 runs over two pages, the failing one on page 2: it shows, at one request per page."""
     from ttp import ghanon, watchers
-    page2 = (200, {"total_count": 180, "check_runs": _rows(80, 100, bad=(150,))}, {})
-    _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _rows(100)}, [],
+    page2 = (200, {"total_count": 180, "check_runs": _check_rows(80, 100, bad=(150,))}, {})
+    _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _check_rows(100)}, [],
              more={"check-runs?per_page=100&page=2": page2})
     sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))
     assert sig["checks"] == "failing" and sig["failing"] == ["c150"], sig
@@ -2148,7 +2148,7 @@ def test_an_anonymous_read_stopped_by_the_call_budget_is_partial_never_passing(e
     """The cap (pull, comments, reviews, page 1 of the runs) is spent before page 2: the rows read all pass,
     yet the rollup is pending and the partial read is not pinned as a finished head."""
     from ttp import ghanon, watchers
-    _, sha = _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _rows(100)}, [])
+    _, sha = _anon_pr(env, monkeypatch, {"total_count": 180, "check_runs": _check_rows(100)}, [])
     ghanon._put(ghanon._dir(None), f"s acme/widgets@{sha} done", 200, {"statuses": []})   # no call left for it
     sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3, cap=4))
     assert sig["checks"] == "pending", sig
@@ -2157,7 +2157,7 @@ def test_an_anonymous_read_stopped_by_the_call_budget_is_partial_never_passing(e
 
 def test_an_anonymous_read_of_a_small_head_costs_one_request_for_its_runs(env, monkeypatch):
     from ttp import ghanon, watchers
-    _anon_pr(env, monkeypatch, {"total_count": 40, "check_runs": _rows(40)}, [])
+    _anon_pr(env, monkeypatch, {"total_count": 40, "check_runs": _check_rows(40)}, [])
     assert watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))["checks"] == "passing"
     assert len(_check_requests(env)) == 1, env["asked"]
 
