@@ -493,20 +493,6 @@ def _blocks(body: list[str]) -> list[str]:
 GOAL_LINE_CHARS = 240   # a goal's one line in a worker's digest; the whole item stays in the charter
 
 
-_LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+[.)])\s")
-
-
-def _goal_items(block: str) -> list[str]:
-    """A Goals block as its items: each list line (with the lines that continue it) and the paragraph
-    before the list, each with its whitespace collapsed."""
-    items: list[list[str]] = [[]]
-    for line in block.splitlines():
-        if _LIST_ITEM.match(line):
-            items.append([])
-        items[-1].append(line)
-    return [" ".join(" ".join(x).split()) for x in items if any(y.strip() for y in x)]
-
-
 def goal_for_workers(item: str, resource: bool = False) -> bool:
     """Whether an item of a section workers get whole (Goals, Resources, the Brief) is in a worker's
     prompt: its audience tag wins; untagged, all but an item that names the coordinator or the daily
@@ -599,7 +585,7 @@ def worker_context(p: Project, task: dict | None = None,
             size, shown[h] = 0, []
             for x in (x for x in _blocks(b) if keep(h, x)):
                 if name(h).startswith("goal"):   # one line each; the whole item only to a task that shares its words
-                    for item in _goal_items(x):
+                    for item in (" ".join(i.split()) for i in _items(x.splitlines())):
                         shown[h].append(clip(item, GOAL_LINE_CHARS))
                         if shown[h][-1] != item:
                             goals_whole.append(item)
