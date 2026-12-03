@@ -506,7 +506,7 @@ def file_orphans(p, now: float | None = None, budget_usd: float | None = None) -
     q = active(p.state, now)
     out: set[int] = set()
     unf = unfiled(p.db, q) if q else []
-    join_min = settings(p.config())["join_min"]
+    join_min = settings(p.config())["join_min"] if unf else 0
     for i in unf:
         ev = [x for x in q[i].get("evidence") or [] if isinstance(x, dict)]
         out.update(deflake(p.db, [i], ev[-1] if ev else {}, now, budget_usd, join_min))

@@ -1328,22 +1328,19 @@ def rebased_head(p, repo: Path, tid: int, tip: str, rows: Rows | None = None) ->
 def _taken_out(repo: Path, tid: int, tip: str, shas: list[str]) -> str:
     """The revert on `tip` that took task `tid`'s own change out of its landing `shas`, else "". A review
     records one landed commit for every task it covered, so a revert of that commit is not the task's when
-    the commit is another member's (none of the task's own commits has its patch-id, and the task's own
-    head is an ancestor of `tip` and not reverted), nor when a later landing of the task (after the revert,
-    on `tip`, not reverted itself) carries it again."""
+    the commit is not on the task's own head and that head is still on `tip` (on_branch, which reads a
+    rebased head through its equivalents), nor when a later landing of the task (after the revert, on
+    `tip`) carries it again."""
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     for x in shas:
         if not (c := _commit(repo, x)) or not (r := reverted_by(repo, c, tip)):
             continue
         later = [d for y in shas if y != x and (d := _commit(repo, y))
-                 and _git(repo, "merge-base", "--is-ancestor", r, d).returncode == 0
-                 and _git(repo, "merge-base", "--is-ancestor", d, tip).returncode == 0 and not reverted_by(repo, d, tip)]
+                 and _git(repo, "merge-base", "--is-ancestor", r, d).returncode == 0 and on_branch(repo, d, tip)]
         if later:
             continue
-        own, head = integrate.member_commits(repo, tid), integrate.member_head(repo, tid)
-        if own and head and c not in own and _patch_ids(repo, "-1", c).get(c) not in \
-                set(_patch_ids(repo, "--no-walk", *own).values()) \
-                and _git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0 and not reverted_by(repo, head, tip):
+        head = integrate.member_head(repo, tid)
+        if head and not on_branch(repo, c, head) and on_branch(repo, head, tip):
             continue
         return r
     return ""

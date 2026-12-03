@@ -861,9 +861,9 @@ def test_a_task_whose_own_commits_are_unknown_is_still_blamed_for_a_revert_of_it
     assert [t for t, _ in landed.drops(p, record=False)] == [tid]
 
 
-def test_a_revert_is_still_blamed_when_the_tasks_head_stands_on_the_branch_only_as_an_equivalent_commit(env, monkeypatch):
-    """A's recorded head is a copy of its commit (same patch, not an ancestor of the push branch tip): that
-    does not show the revert of the review's landing took none of A's change, so it is still blamed."""
+def test_a_revert_of_another_tasks_commit_is_not_blamed_when_the_tasks_head_was_rebased_by_the_push_queue(env, monkeypatch):
+    """A's recorded head is a rebased copy of its commit (same patch, not an ancestor of the push branch
+    tip): a revert that takes out only B's commit is blamed on B alone."""
     from ttp import integrate, landed
     p, repo, other, a, b, a_sha, b_sha = _review_pair_setup(env, monkeypatch)
     base = _git_out(other, "rev-parse", f"{a_sha}~1")
@@ -876,5 +876,7 @@ def test_a_revert_is_still_blamed_when_the_tasks_head_stands_on_the_branch_only_
     _git_out(repo, "fetch", "-q", "origin")
     integrate.record_member_head(repo, a, copy)
     _git_out(other, "revert", "--no-edit", b_sha)
-    _push_from(other, repo)
-    assert landed.check(p, repo, tid=a, fetch=False)[0] == landed.NOT_YET
+    r = _push_from(other, repo)
+    ((got, why),) = landed.drops(p)
+    assert got == b and f"reverted by {r[:10]}" in why, (got, why)
+    assert landed.check(p, repo, tid=a, fetch=False)[0] == 0
