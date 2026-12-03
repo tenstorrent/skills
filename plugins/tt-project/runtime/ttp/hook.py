@@ -1562,18 +1562,20 @@ def _proven(payload: dict) -> dict:
 
 
 def _staged(payload: dict, judged: dict) -> dict | None:
-    """The hook's reply for a Bash call of a GLM run the guards refuse only for an expansion they cannot read: each
-    `$(...)` the rules pass runs alone first and its output is written in (glmguard.staged_parts, written_in), and
-    so is each variable read glmguard.resolved can write out; the literal command is judged by every rule and, if
-    it passes, runs as judged; a harmful one is refused
-    with its reason. None when it cannot be staged (a heredoc command only when it opens on its first line: its
-    bodies are files, not commands): the up-front refusal stands."""
+    """The hook's reply for a Bash call of a GLM run the guards refuse only for an expansion or a loop list they
+    cannot read: each `$(...)` the rules pass runs alone first and its output is written in
+    (glmguard.staged_parts, written_in), and so is each variable read glmguard.resolved can write out; the literal
+    command, a loop list included, is judged by every rule and, if it passes, runs as judged; a harmful one is
+    refused with its reason. None when it cannot be staged (a heredoc command only when it opens on its first
+    line: its bodies are files, not commands): the up-front refusal stands."""
     from . import glmguard
     args, cmd = payload.get("tool_input"), (judged.get("tool_input") or {}).get("command")
     cwd = str(payload.get("cwd") or os.getcwd())
-    if glmguard.glm_run() is None or not isinstance(args, dict) or not isinstance(cmd, str) or glmguard.HIDDEN_WHY not in (
-            glmguard.shell_refusal(cmd, cwd, os.environ.get("TTP_RUN_DIR", "")) or ""):
+    if glmguard.glm_run() is None or not isinstance(args, dict) or not isinstance(cmd, str):
         return None
+    why = glmguard.shell_refusal(cmd, cwd, os.environ.get("TTP_RUN_DIR", "")) or ""
+    if glmguard.HIDDEN_WHY not in why and glmguard.LOOP_WHY not in why:
+        return None   # a loop list is staged the same way: what fills it runs alone, judged, before the loop does
     if (parts := glmguard.staged_parts(args["command"])) is not None:   # as written: a loop runs it once
         cmd = args["command"]
     elif (parts := glmguard.staged_parts(cmd)) is None:   # else with a literal loop written out (_proven)
@@ -1606,7 +1608,8 @@ def _staged(payload: dict, judged: dict) -> dict | None:
     if why := glmguard.secret_in("\n".join([*outputs, new])):
         return _deny(glmguard.refused(run_dir, f"{why}, which it may print"))
     staged = _proven({**payload, "tool_input": {**args, "command": new}})
-    if glmguard.HIDDEN_WHY in (glmguard.shell_refusal(staged["tool_input"]["command"], cwd, run_dir) or ""):
+    why = glmguard.shell_refusal(staged["tool_input"]["command"], cwd, run_dir) or ""
+    if glmguard.HIDDEN_WHY in why or glmguard.LOOP_WHY in why:
         return None   # still unreadable once expanded: the up-front refusal stands, recorded once
     out, _ = _pre_tool_use(staged)
     spec = (out or {}).get("hookSpecificOutput") or {}

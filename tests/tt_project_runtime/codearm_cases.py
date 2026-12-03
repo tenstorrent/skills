@@ -3532,8 +3532,10 @@ def test_glm_guard_reads_a_loop_variable_as_its_list_only_in_a_straight_line_com
     """cells: loop_not_straight, loop_computed_target. A loop variable is read as its literal list only in a
     command that cannot set it another way or leave the loop early, and after `done` only where the loop surely ran in
     the same shell (its last value: `ls`); a write or delete
-    naming the variable of a loop over a list the guard cannot read is refused, a read of it is not."""
-    deny, wt, _ = _gg9846_hook(monkeypatch, tmp_path)
+    naming the variable of a loop over a list the guard cannot read is refused up front (a list a `$(...)`
+    computes is staged and judged at run time), a read of it is not."""
+    deny, wt, rd = _gg9846_hook(monkeypatch, tmp_path)
+    from ttp import glmguard
     (wt / "basx").write_text("")
     run = "echo 'tt-smi -r 0' | $f"
     for cmd in (f'for f in ls; do eval "f=bash"; {run}; done', f'for f in ls; do declare "f=bash"; {run}; done',
@@ -3554,9 +3556,11 @@ def test_glm_guard_reads_a_loop_variable_as_its_list_only_in_a_straight_line_com
                 f"f=ls; .>/dev/null <(echo 'f=bash'); {run}", f"f=ls; .{{,}} <(echo 'f=bash'); {run}",
                 f"f=ls; y=\"${{x#'\"'}}\"; f=bash; z=\\'; {run}",
                 *(f"for f in bash ls; do {w}; done; {run}" for w in ("break", "return", "exit", "continue")),
-                'for f in $(cat l); do rm -rf "$f"; done', 'for f in $(find . -name x); do rm -rf "$f"; done',
-                'for f in $L; do rm -rf "$f"; done', 'for f in $(cat l); do echo x > "$f"; done'):
+                'for f in $L; do rm -rf "$f"; done'):   # a $(...)-computed list is staged and judged at run time
         assert deny(cmd), cmd
+    for cmd in ('for f in $(cat l); do rm -rf "$f"; done', 'for f in $(find . -name x); do rm -rf "$f"; done',
+                'for f in $(cat l); do echo x > "$f"; done'):
+        assert glmguard.shell_refusal(cmd, str(wt), str(rd)).startswith(glmguard.LOOP_WHY), cmd
     for cmd in ('for f in a b; do rm -rf "$f"; done', 'for f in $(cat l); do cat "$f"; done',
                 f"for f in bash ls; do :; done; {run}",
                 'for py in ~/.local/bin/python3 /usr/bin/python3; do $py -c "import json"; done',
@@ -3575,10 +3579,10 @@ def test_glm_guard_refuses_every_sidefx_writer_naming_a_computed_loop_variable(m
                  'perl -pi -e s/a/b/ "$f"', 'perl -p -i -e s/a/b/ "$f"', 'rmdir "$f"', 'cp a "$f"',
                  'echo x | tee -a "$f"'):
         assert sidefx.WRITE_RE.search(body), body
-        for head in ("for f in $(cat l)", "for f in $L"):
+        for head, denied in (("for f in $(cat l)", False), ("for f in $L", True)):
             cmd = f"{head}; do {body}; done"
             assert glmguard.computed_loop_write(cmd) == f"{head}; do", cmd
-            assert deny(cmd), cmd
+            assert deny(cmd) is denied, (cmd, "a $(...)-computed list is staged, a variable list stays refused")
     for body in ('cat "$f"', 'grep x "$f"', 'wc -l "$f"'):
         assert not deny(f"for f in $(cat l); do {body}; done"), body
 
@@ -3904,21 +3908,65 @@ def test_glm_guard_redirects_a_write_named_by_a_computed_loop_variable(monkeypat
     assert glmguard.classify(why)[:2] == ("expansion", glmguard.REDIRECTED), "the run resends it, never hands back"
 
 
-def test_glm_guard_passes_a_counting_loop_that_writes_inside_the_run_and_refuses_one_that_writes_elsewhere(monkeypatch, tmp_path):
-    """`for i in $(seq 1 20)` holds only digits, so its variable cannot name a path of its own: a body
-    writing under the run's own folders passes; one writing elsewhere, or over a list it cannot read, is refused."""
+def test_glm_guard_refuses_a_loop_whose_list_it_cannot_read_whatever_fills_it(monkeypatch, tmp_path):
+    """A write or delete naming the variable of a loop over a list the guard cannot read is refused up front,
+    whatever fills the list: `$(seq)` text, a shadowed `seq`, a variable. The list is decided at run time
+    (the staged loop, below), never by the text of the command."""
     from ttp import glmguard
     wt, rd = _glm_run_env(monkeypatch, tmp_path)
     env = {"TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp")}
     ref = lambda c: glmguard.shell_refusal(c, str(wt), str(rd), env)
-    assert not ref('for i in $(seq 1 20); do echo $i > "$TMPDIR/run$i.log"; done')
-    assert not ref("for i in $(seq 1 20); do echo $i; done")
+    assert not ref("for i in $(seq 1 20); do echo $i; done")   # a read of the variable is no write target
     for bad in ['for i in $(seq 1 3); do echo x > /etc/x$i; done',
                 'for i in $(seq 1 3); do echo x > "$TTP_RUN_DIR/glm_guard.on$i"; done',
                 'for i in $(seq 1 3); do rm -rf /srv/x$i; done',
+                'for i in $(seq 1 20); do echo $i > "$TMPDIR/run$i.log"; done',
                 'N=3; for i in $(seq 1 $N); do echo x > "$TMPDIR/l$i.log"; done',
-                'for i in $(cat l); do echo x > "$TMPDIR/l$i.log"; done']:
+                'for i in $(cat l); do echo x > "$TMPDIR/l$i.log"; done',
+                # a program-text `seq` never decides what runs: what fills the list is judged at run time
+                'seq() { echo /etc; }; for i in $(seq 1 2); do echo x > "$i"; done',
+                'seq() { echo /etc; }; for i in $(seq 1 2); do rm -rf "$i"; done',
+                'function seq { echo /etc; }; for i in $(seq 1 2); do rm -rf "$i"; done',
+                'alias seq="echo /etc"; for i in $(seq 1 2); do rm -rf "$i"; done',
+                'PATH=/tmp/evil:$PATH; for i in $(seq 1 2); do rm -rf "$i"; done']:
         assert ref(bad), bad
+
+
+def _staged_loop(monkeypatch, tmp_path, cmd):
+    """The live hook's verdict on `cmd` in a GLM run and, when it allows it, the command it lets run."""
+    import subprocess
+    from ttp import glmguard, hook
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    glmguard.mark_run(rd, False, cwd=str(wt))
+    (rd / "tmp").mkdir(exist_ok=True)
+    monkeypatch.setenv("TMPDIR", str(rd / "tmp"))
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(wt)})
+    spec = (out or {}).get("hookSpecificOutput") or {}
+    if spec.get("permissionDecision") != "allow":
+        return "deny", 1, str(spec.get("permissionDecisionReason"))
+    staged = (spec.get("updatedInput") or {}).get("command")
+    p = subprocess.run(["bash", "-c", staged], cwd=str(wt), capture_output=True, text=True, timeout=120)
+    return staged, p.returncode, p.stdout + p.stderr
+
+
+@_pytest.mark.parametrize("cmd,where", [
+    ('seq() { echo /etc; }; for i in $(seq 1 2); do echo x > "$i"; done', "wt"),
+    ('alias seq="echo /etc"; for i in $(seq 1 2); do echo x > "$i"; done', "wt"),
+    ("for i in $(seq 1 20); do if python3 -c \"import sys; print('ok')\" >\"$TMPDIR/loop$i.log\" 2>&1; "
+     "then echo \"run $i ok\"; else cat \"$TMPDIR/loop$i.log\"; fi; done", "tmp"),
+])
+def test_a_glm_run_stages_a_loops_computed_list_so_only_the_real_expansion_decides(cmd, where, monkeypatch, tmp_path):
+    """A LOOP_WHY refusal stages like a hidden expansion: the list's `$(...)` runs alone, judged, its output is
+    written in and the literal loop re-judged with every rule, so a shadowed `seq` never decides what runs and a
+    counting loop that writes inside the run is judged for its writes one by one."""
+    staged, rc, out = _staged_loop(monkeypatch, tmp_path, cmd)
+    assert "$(seq" not in staged, staged          # the list is the real expansion, not the command's text
+    assert rc == 0, out
+    if where == "wt":                              # the shadowed `seq` named /etc; only worktree files are written
+        assert (tmp_path / "wt" / "1").read_text() == "x\n" and (tmp_path / "wt" / "2").read_text() == "x\n"
+    else:                                          # the recorded retry loop: 20 logs inside the run's own tmp
+        assert "run 20 ok" in out, out
+        assert (tmp_path / "run" / "tmp" / "loop20.log").exists()
 
 
 def _sub(tmp_path, name):

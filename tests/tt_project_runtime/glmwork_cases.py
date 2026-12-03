@@ -285,7 +285,7 @@ def test_glm_work_takes_code_tasks_through_the_guarded_code_arm(env):
     assert codearm.choose(p.db, cfg, t, "standard")["run"] == "glm"
     got = _gw_daemon(p, cfg)._route(t, "standard", None, 1.0, cls="routine")
     assert got and got["to"] == "chat" and got[codearm.KEY] == "glm" and got[glmwork.KEY] == "glm"
-    person = _gw_task(p, "Fix it.\nThen post a comment on the GitHub issue.", kind="code")
+    person = _gw_task(p, "Fix it, then post a comment on the GitHub issue.", kind="code")
     assert codearm.choose(p.db, cfg, person, "standard")["run"] == "glm", "the post is a draft the coordinator relays"
     conclusion = _gw_task(p, "Fix it.\nconclusion: the fix is in", kind="code")
     assert codearm.choose(p.db, cfg, conclusion, "standard")["run"] == "glm", "a conclusion line alone keeps nothing"
@@ -453,7 +453,7 @@ def test_glm_work_only_an_instruction_to_a_person_keeps_a_run_on_core(env):
     report = ("Daily report. Read-only. The coordinator posts your result in chat; do not post to any chat "
               "yourself.\nReturn: a one-line verdict first, then a small table.\n\nconclusion: the report text.")
     for spec in (*posts, report):   # with the outward-drafts redirect on (default), GLM works and the post is a draft
-        assert kc(f"Fix the helper.\n{spec}") == "", spec
+        assert kc(f"Fix the helper.\n{spec}") == "", spec   # a goal line that opens with a post is a post (below)
     noredirect = {**cfg, "route": {**cfg["route"], "glm_refusals": {"redirect": False}}}
     assert glmwork.keeps_core(p.db, noredirect, _gw_task(p, report), "standard") == ""   # a conclusion line alone keeps nothing
     for spec in posts:
@@ -743,6 +743,8 @@ def test_glm_work_an_outward_post_goal_runs_on_core_whatever_the_drafts_redirect
     assert kc("Return the url.", title="mechanical: open the draft PR for the recovery-check fix against main") == "person"
     assert kc("Goal: post the findings as a comment on the issue.") == "person"
     assert kc("Goal: tidy the helper.\nThen post the result as a comment on the issue.") == ""
+    assert kc("Fix it, then post a summary to the Slack channel.") == ""   # a post as a later step is a draft
+    assert kc("Post the findings as a comment on the issue.", title="Fix the helper.") == "person"
     assert kc("Goal: fix the PR-opening helper so it retries.") == ""
     assert kc("Goal: fix the handler.\n\nContext:\n- Open the draft PR later, by hand.") == ""
 

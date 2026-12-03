@@ -434,7 +434,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     (untrusted_input), a tier-up retry after a finished attempt (infra_failed: not one after a crash, timeout or
     endpoint error, though a recorded fallback pins the task to core, route.fell_back_before), a GLM bounce (needs Opus or deep), a run that talks to a person (`reply_chat` with
     person_writeup off, or an instruction to post, comment or notify with the outward-drafts redirect off: with
-    them on, Opus writes the words and GLM does the work; a task whose title or first line is itself a post goes to Opus either way), a task titled as a review of another, optimization or
+    them on, Opus writes the words and GLM does the work; a task whose goal line opens with a post goes to Opus either way), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes) or a merge, land or promote of one (MERGES), a commit
     in the harness tree (HARNESS_COMMIT: the guard refuses every such write; a harness task's notes-file edit or temporary-worktree removal, OUTSIDE_WORKTREE), the GLM guard's own files
     (glmguard.GUARD_FILE: a run that works on them meets the guard's tamper rule), any other step the guard refuses a GLM run
@@ -464,8 +464,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     # only with the outward-drafts redirect off (else the post is a draft the Opus coordinator relays, glmguard.py).
     if task.get("reply_chat") and not person_writeup(cfg):
         return "person"
-    if PERSON.search(text) and not drafts_on(cfg) or PERSON.search(_goal_line(task)):
-        return "person"   # a task whose job is itself an outward post runs on Opus whatever the redirect
+    if PERSON.search(text) and not drafts_on(cfg) or any(map(PERSON.match, _goal_line(task).splitlines())):
+        return "person"   # a task whose goal line opens with an outward post runs on Opus whatever the redirect
     if kind in ("question", "work") and REVIEW_TITLE.search(str(task.get("title") or "")):
         return "review"
     goal = own_words(task)
