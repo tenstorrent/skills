@@ -7987,7 +7987,10 @@ class Daemon:
         """The project's hand-off checks (handoffcheck), run before the transaction that records the hand-off."""
         try:
             if task and not _push_rechecked(task):
-                handoffcheck.prefetch(self.p, self.cfg, task, result, run_dir)
+                cfg = self.cfg
+                if self._lean_reap:   # a lean re-reap runs no scan: the hand-off gate is switched off
+                    cfg = {**cfg, "worker": {**(cfg.get("worker") or {}), "handoff_slop_check": False}}
+                handoffcheck.prefetch(self.p, cfg, task, result, run_dir)
         except Exception as e:   # verdict runs them again inside the transaction
             log(self.p, f"task {task_id}: the hand-off checks failed to run early: {type(e).__name__}: {e}")
 
@@ -8061,7 +8064,10 @@ class Daemon:
 
     def _prefetch_slop(self, task: dict) -> None:
         """The de-slop block of the review _auto_review queues for this code task, read now, outside the
-        finish transaction and its git memo: the scan reads whole trees, which must never hold the write lock."""
+        finish transaction and its git memo: the scan reads whole trees, which must never hold the write lock.
+        A lean re-reap reads no tree: its step is for recording the hand-off, not for scanning again."""
+        if self._lean_reap:
+            return
         try:
             full = worktree._git(self.p.root, "rev-parse", "--verify", "--quiet", f"{task['branch']}^{{commit}}",
                                  check=False)
@@ -21913,8 +21919,10 @@ class Daemon:
             return f"(the scan was not read for this head: run `ttp slop --diff <its base>..{full[:12]}`)\n" + slop.RULE
         try:
             base, _ = worktree.own_base(self.p, task, branch)
+            left = stepclock.left()
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
-                                     str(self.p.state / "slop-cache.json"))
+                                     str(self.p.state / "slop-cache.json"),
+                                     20.0 if left is None else min(20.0, left))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE

@@ -305,6 +305,9 @@ _CACHE: dict[tuple, _Info] = {}
 _CACHE_MAX = 20000
 VERSION = 2   # bump with a change to what a file's scan records: older cache files are ignored
 _loaded: set[str] = set()
+_dirty = False   # _CACHE gained or lost an entry since the last _save: without it the cache file is not rewritten
+
+_DELTA: tuple[tuple, dict] | None = None   # (key, result) of the last delta: one finish's gate and block share it
 
 
 class Deadline(Exception):
@@ -331,7 +334,8 @@ def _load(cache: str | None) -> None:
 
 
 def _save(cache: str | None) -> None:
-    if not cache:
+    global _dirty
+    if not cache or not _dirty:
         return
     import os
     files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
@@ -341,6 +345,7 @@ def _save(cache: str | None) -> None:
         with open(tmp, "w") as f:
             json.dump({"version": VERSION, "files": files}, f)
         os.replace(tmp, cache)
+        _dirty = False
     except OSError:
         pass
 
@@ -358,9 +363,11 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
         return None
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
-        if len(_CACHE) >= _CACHE_MAX:
-            _CACHE.clear()
+        global _dirty
+        while len(_CACHE) >= _CACHE_MAX:   # evict the oldest entry: a tree over the cap keeps its newest
+            _CACHE.pop(next(iter(_CACHE)))
         _CACHE[ck] = info
+        _dirty = True
     return info
 
 
@@ -633,13 +640,27 @@ def new_noisy(root, base: str, head: str) -> list[dict]:
     return _new_noise(read_tree(root, base, only=changed), read_tree(root, head, only=changed)) if changed else []
 
 
+def _committish(root, ref: str) -> str:
+    """`ref` as the full commit id its scan reads, or `ref` itself when git cannot resolve it."""
+    try:
+        return _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip() or ref
+    except RuntimeError:
+        return ref
+
+
 def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None = None,
           budget_s: float | None = None) -> dict:
     """What the change base..head adds: per-subsystem differences of the counted numbers (changed ones
     only), the duplicate groups new at head and the incident-style comment lines new at head.
     The counted numbers come from the changed files alone, since an unchanged file adds the same to both
     sides. The duplicate groups need both whole trees, read only while the budget lasts: past it the
-    change's own duplicates are kept and the result says the check is partial."""
+    change's own duplicates are kept and the result says the check is partial.
+    The last delta is kept for the same base..head and config: a finish's hand-off gate and review
+    block then scan once between them, whichever of the two runs first."""
+    global _DELTA
+    memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str))
+    if _DELTA and _DELTA[0] == memo:
+        return _DELTA[1]
     c = {**DEFAULTS, **(cfg or {})}
     maxl, ex = int(c["max_function_lines"]), list(c["exclude"] or [])
     budget = float(budget_s if budget_s is not None else c["budget_s"])
@@ -671,6 +692,7 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
         out = {"base": base, "head": head, "subsystems": rows, "new_duplicates": new_dups, "new_noisy": _new_noise(a, b)}
         if whole is None:
             out["duplicates_partial"] = True
+        _DELTA = (memo, out)
         return out
     finally:
         _save(cache)
@@ -701,6 +723,8 @@ def review_block(root, base: str, head: str, cfg: dict | None = None, cache: str
     cache: the next one resumes) or cannot run leaves the rule alone and names the command that gives the numbers."""
     cmd = f"`ttp slop --diff {base[:12]}..{head[:12]}`"
     try:
+        if budget_s <= 0:   # the step is out of time: no scan starts, the command is named instead
+            raise Deadline()
         lines = delta_lines(delta(root, base, head, cfg, cache, budget_s))
     except Deadline:
         lines = [f"(the scan is still warming its cache: run {cmd} for the numbers)"]

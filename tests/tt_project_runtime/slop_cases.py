@@ -465,3 +465,120 @@ def test_blob_reads_in_a_blob_less_partial_clone_never_fetch_one_blob_at_a_time(
     assert len(packs()) == len(before) + 1
     env = gitmemo.no_lazy_env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"})
     assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"]) == ("2", "a.b", "protocol.allow")
+
+
+def test_a_tree_larger_than_the_cache_cap_keeps_a_warm_cache_on_a_rescan(tmp_path, monkeypatch):
+    """The cache cap evicts the oldest entries instead of clearing, so a tree with more scanned files
+    than the cap serves its next scan from the cache for everything the cap still holds."""
+    from ttp import slop
+    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
+    root = _slop_repo(tmp_path, files)
+    slop._CACHE.clear()
+    slop._loaded.clear()
+    monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    reads = []
+    real = slop._batch_texts
+
+    def counted(root, blobs):
+        reads.append(len(blobs))
+        return real(root, blobs)
+    monkeypatch.setattr(slop, "_batch_texts", counted)
+    slop.scan(root, "HEAD", {"subsystems": []}, None, None)   # cold: every file read
+    assert reads == [24], reads
+    slop.scan(root, "HEAD", {"subsystems": []}, None, None)   # warm: only the evicted slice is read
+    assert reads[-1] == 4, reads                              # the cap evicted the 4 oldest entries
+    slop.scan(root, "HEAD", {"subsystems": []}, None, None)
+    assert reads[-1] == 4, reads                              # the evicted slice is stable: the same 4
+
+
+def test_the_cache_json_is_rewritten_only_when_a_scan_analyzed_something_new(tmp_path):
+    from ttp import slop
+    root = _slop_repo(tmp_path, {"pkg/a.py": "def a(x):\n    return x\n"})
+    cache = tmp_path / "cache.json"
+    slop.scan(root, "HEAD", {"subsystems": []}, None, str(cache))
+    assert cache.exists()
+    before = (cache.read_bytes(), cache.stat().st_mtime_ns)
+    slop.scan(root, "HEAD", {"subsystems": []}, None, str(cache))   # every file a cache hit
+    assert (cache.read_bytes(), cache.stat().st_mtime_ns) == before
+
+
+def test_one_finish_shares_one_delta_between_the_hand_off_gate_and_the_review_block(env, monkeypatch):
+    """A finish's slop gate and its review's de-slop block scan the same base..head: the delta is
+    computed once, whichever of the two runs first, instead of once per scanner."""
+    from ttp import slop
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-share")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-share", fork)
+    scans = []
+    real = slop._changed_paths
+
+    def counted(root, base, head):
+        scans.append((base[:12], head[:12]))
+        return real(root, base, head)
+    monkeypatch.setattr(slop, "_changed_paths", counted)
+    d = Daemon(p.base)
+    d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    assert len(scans) == 1, scans                      # the gate and the block share the one delta
+    assert "Scan delta of this change" in d._slop_blocks[task["id"]][1]
+
+
+def test_a_cold_finish_scan_fits_inside_one_30s_step(env, monkeypatch):
+    """The hand-off gate and the review's de-slop block ask for scan budgets that together stay
+    inside one tick step's hard stop, not a fixed budget each that runs past it."""
+    import time as _time
+    from ttp import slop, stepclock
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-step")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-step", fork)
+    budgets = []
+    clock = [0.0]
+
+    def delta(root, base, head, cfg=None, cache=None, budget_s=None):
+        budgets.append(budget_s)
+        clock[0] += budget_s or 0.0        # a scan spends the budget it asked for
+        return {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}
+    monkeypatch.setattr(slop, "delta", delta)
+    monkeypatch.setattr(_time, "monotonic", lambda: clock[0])
+    stepclock.begin("reap_runs", 30, 5)    # the step: 30 s budget, 5 s slack, hard stop at 35
+    try:
+        Daemon(p.base)._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    finally:
+        stepclock.end()
+    assert budgets == [17.5, 17.5], budgets    # the gate's share, then the block bounded by what is left
+    assert sum(budgets) <= 35, budgets         # the step's hard stop
+
+
+def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):
+    """A re-reap of a run an earlier daemon was cut off in reads no tree: the hand-off gate is off
+    and the review's de-slop block is skipped, so the step is spent recording the hand-off."""
+    from ttp.daemon import Daemon
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-lean")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-lean", fork)
+    from ttp import slop
+    calls = []
+
+    def delta(*a, **k):
+        calls.append(a)
+        return {"subsystems": {}, "new_duplicates": [], "new_noisy": []}
+    monkeypatch.setattr(slop, "delta", delta)
+    d = Daemon(p.base)
+    d._lean_reap = True
+    d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    assert calls == [] and d._slop_blocks == {}
+    d._lean_reap = False
+    d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
+    assert calls and "Scan delta of this change" in d._slop_blocks[task["id"]][1]
+
+
