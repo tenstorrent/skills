@@ -156,7 +156,7 @@ def empty_now_lines(now: float, fmt) -> list[str]:
             for m, (r, w, a, b) in sorted(empty_why(now - DAY_S, now).items()) if b > now]
 
 
-def alert_due(model: str, now: float) -> bool:
+def claim_daily_alert(model: str, now: float) -> bool:
     """True once per DAY_S per model, host-wide: the first caller stamps the shared record, so projects sharing it
     raise one alert between them."""
     with glmquota._locked(FILE) as path:

@@ -375,7 +375,7 @@ def test_quota_empty_alert_fires_once_a_day_and_not_on_a_short_dip(env, monkeypa
     d.watch_quota_empty()
     d._quota_empty_checked = 0.0
     d.watch_quota_empty()   # once a day
-    assert not modelquota.alert_due("w-model", now), "the stamp is host-wide: another project's daemon stays quiet too"
+    assert not modelquota.claim_daily_alert("w-model", now), "the stamp is host-wide: another project's daemon stays quiet too"
     ev = p.db.q("SELECT severity, text FROM events WHERE kind='quota_bucket_empty'")
     assert len(ev) == 1 and ev[0]["severity"] == "normal", ev
     assert "w-model" in ev[0]["text"] and "daily request limit" in ev[0]["text"] and "5.0 h" in ev[0]["text"], ev
