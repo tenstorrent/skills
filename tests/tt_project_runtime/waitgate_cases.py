@@ -1392,6 +1392,14 @@ def test_a_probe_that_composes_a_detached_check_with_tests_or_its_rewritten_form
     lk.close()
 
 
+def test_a_negated_command_is_a_model_free_wait_only_when_it_is_a_shell_test(tmp_path):
+    from ttp import daemon as dmod
+    rc = tmp_path / "job.rc"
+    plain = f"ttp detach --check {rc}"
+    assert dmod._waited_jobs(f"! test -e /nonexistent || {plain}") == [rc]
+    assert dmod._waited_jobs(f"! curl http://x || {plain}") == []
+
+
 def _busy_job(tmp_path, name="job"):
     """A detached job whose wrapper (a session leader carrying its .rc) lives, whose lock is held and whose
     log is an hour old; (rc, lock file, process)."""

@@ -134,6 +134,25 @@ def test_a_record_past_the_tick_budget_still_keeps_its_branch_steps(env, monkeyp
     assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]
 
 
+def test_a_record_past_the_tick_budget_logs_a_branch_step_that_fails_and_still_records(env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import daemon as dmod, stepclock
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    tid, run_dir, count = _counted_on_pass_task(p, tmp_path, monkeypatch)
+    _settle_probe(d, tid)
+    d._on_pass[tid][0].wait(120)
+
+    def fail(*a, **kw):
+        raise OSError("remote unreachable")
+    monkeypatch.setattr(dmod.Daemon, "_prefetch_remote", lambda self, *a, **kw: None)
+    monkeypatch.setattr(dmod.handoffcheck, "prefetch", fail)
+    monkeypatch.setattr(stepclock, "over", lambda: True)
+    d._poll_on_pass(time.time())
+    assert "the hand-off checks failed to run early: OSError: remote unreachable" in (p.logs / "daemon.log").read_text()
+    assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]
+
+
 def test_a_command_that_exited_0_without_a_result_is_not_run_again_when_recording_its_on_pass_failed(
         env, monkeypatch, tmp_path):
     p = make(env)

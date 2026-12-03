@@ -7970,6 +7970,14 @@ class Daemon:
             log(self.p, f"task {task_id}: a {task['kind']} task that committed its change on its own branch "
                         f"{branch}; now a code task on it, so its change gets its review")
 
+    def _prefetch_checks(self, task_id: int, task: dict | None, result, run_dir: Path | None) -> None:
+        """The project's hand-off checks (handoffcheck), run before the transaction that records the hand-off."""
+        try:
+            if task and not _push_rechecked(task):
+                handoffcheck.prefetch(self.p, self.cfg, task, result, run_dir)
+        except Exception as e:   # verdict runs them again inside the transaction
+            log(self.p, f"task {task_id}: the hand-off checks failed to run early: {type(e).__name__}: {e}")
+
     def _prefetch_lint(self, task_id: int, result, run_dir: Path | None = None) -> dict | None:
         """What the hand-off lint (handofflint.lint, in _finish_worker) reads from the remote, and the
         project's hand-off checks (handoffcheck), asked before the transaction. Returns the task."""
@@ -7979,11 +7987,7 @@ class Daemon:
                 handofflint.prefetch(self.p, self.cfg, task, result)
         except Exception as e:
             log(self.p, f"task {task_id}: asking the remote for the hand-off lint failed: {type(e).__name__}: {e}")
-        try:
-            if task and not _push_rechecked(task):
-                handoffcheck.prefetch(self.p, self.cfg, task, result, run_dir)
-        except Exception as e:   # verdict runs them again inside the transaction
-            log(self.p, f"task {task_id}: the hand-off checks failed to run early: {type(e).__name__}: {e}")
+        self._prefetch_checks(task_id, task, result, run_dir)
         if task:   # the landed-claim check's one fetch: inside the transaction a git network call is
             # refused (db.TxNetworkError) and the error swallowed, so the cache is warmed here
             try:
@@ -19805,12 +19809,14 @@ class Daemon:
                     cut = e   # raised again once the hand-off is recorded: the step still ends
                     log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
                 if not warm:   # what the record still needs: the branch its review names, and the project's
-                    with stepclock.critical(), contextlib.suppress(Exception):   # hand-off checks, outside its write lock
-                        self._rescue_detached(tid, result, Path(r["dir"]))
-                        self._adopt_own_branch(tid, result)
-                        task_now = db.task(tid)
-                        if task_now and not _push_rechecked(task_now):
-                            handoffcheck.prefetch(self.p, self.cfg, task_now, result, Path(r["dir"]))
+                    try:   # hand-off checks, outside its write lock
+                        with stepclock.critical():
+                            self._rescue_detached(tid, result, Path(r["dir"]))
+                            self._adopt_own_branch(tid, result)
+                            self._prefetch_checks(tid, db.task(tid), result, Path(r["dir"]))
+                    except Exception as e:
+                        log(self.p, f"task {tid}: keeping its branch before recording its on_pass_cmd's hand-off "
+                                    f"failed: {type(e).__name__}: {e}")
                 try:
                     with stepclock.critical():   # the stop waits: the command ran, so the record must be written
                         for rnd in self._finish_rounds(tid):
@@ -24869,7 +24875,7 @@ def _waited_jobs(retry_when: str) -> list[Path]:
                                       for a in args):
                 return []
             rcs = [Path(a) for a in args]
-        elif not cmd or cmd[0] not in _PROBE_TESTS:
+        elif not cmd or cmd[0] not in _PROBE_TESTS or (cmd[0] == "!" and cmd[1:2] and cmd[1] not in _PROBE_TESTS):
             return []
     return rcs
 
