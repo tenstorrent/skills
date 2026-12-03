@@ -56,9 +56,9 @@ def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(e
 
 
 def test_a_long_goal_line_is_cut_at_a_word_and_a_short_one_stays_whole(env):
-    from ttp.prompts import GOAL_LINE_CHARS, _one_line
-    assert _one_line("Ship a faster widget.\n\nMore about it.") == "Ship a faster widget."
-    line = _one_line("word " * 200)
+    from ttp.prompts import GOAL_LINE_CHARS, _goal_line
+    assert _goal_line("Ship a faster widget.\n\nMore about it.") == "Ship a faster widget."
+    line = _goal_line("word " * 200)
     assert line.endswith("word…") and len(line) <= GOAL_LINE_CHARS + 1
 
 

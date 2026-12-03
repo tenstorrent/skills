@@ -493,7 +493,7 @@ def _blocks(body: list[str]) -> list[str]:
 GOAL_LINE_CHARS = 240   # a goal's one line in a worker's digest; the whole item stays in the charter
 
 
-def _one_line(item: str) -> str:
+def _goal_line(item: str) -> str:
     """A goal item as the one line a worker's digest carries: its first sentence, whitespace collapsed,
     cut at a word boundary past GOAL_LINE_CHARS (the whole item stays in the charter, and a task whose
     words it shares carries it whole)."""
@@ -594,7 +594,7 @@ def worker_context(p: Project, task: dict | None = None,
             size, shown[h] = 0, []
             for x in (x for x in _blocks(b) if keep(h, x)):
                 if name(h).startswith("goal"):   # one line each; the whole item only to a task that shares its words
-                    shown[h].append(_one_line(x))
+                    shown[h].append(_goal_line(x))
                     if shown[h][-1] != x:
                         goals_whole.append(x)
                 elif size + len(x) + 2 <= WORKER_WHOLE_CHARS:
