@@ -777,3 +777,19 @@ def test_the_warm_step_is_skipped_when_the_de_slop_gate_is_off(env):
     d.cfg["worker"] = {"handoff_slop_check": False}
     d.warm_slop_cache(every_s=0)
     assert d._slop_warm is None and d._slop_warmed == {}
+
+
+def test_loading_a_cache_under_the_floor_does_not_raise_the_cache_size(tmp_path, monkeypatch):
+    """Restarts do not grow the cap while the saved cache fits the floor."""
+    from ttp import slop
+    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(10)}
+    root = _slop_repo(tmp_path, files)
+    cache = str(tmp_path / "cache.json")
+    slop._CACHE.clear()
+    slop._loaded.clear()
+    slop.scan(root, "HEAD", {"subsystems": []}, None, cache)
+    slop._CACHE.clear()
+    slop._loaded.clear()
+    monkeypatch.setitem(slop._STATE, "cap", 0)
+    slop._load(cache)
+    assert len(slop._CACHE) == 10 and slop._STATE["cap"] == 0

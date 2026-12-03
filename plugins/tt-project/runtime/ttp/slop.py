@@ -336,7 +336,7 @@ def _load(cache: str | None) -> None:
             for f in _Info.__slots__[2:]:
                 setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
             _CACHE[(blob, path, maxl)] = i
-        _STATE["cap"] = max(_STATE["cap"], len(_CACHE))   # a restart keeps what the file held; the next scan sizes it again
+        _STATE["cap"] = max(_STATE["cap"], len(_CACHE) + len(_CACHE) // 8 if len(_CACHE) > _CACHE_MAX else 0)   # a file over the floor stays whole, with room for a delta's new files
 
 
 def _save(cache: str | None) -> None:
