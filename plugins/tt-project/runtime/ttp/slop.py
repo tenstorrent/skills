@@ -336,7 +336,7 @@ def _load(cache: str | None) -> None:
             for f in _Info.__slots__[2:]:
                 setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
             _CACHE[(blob, path, maxl)] = i
-        _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(_CACHE))   # a restart keeps the room base and head need
+        _STATE["cap"] = max(_STATE["cap"], len(_CACHE))   # a restart keeps what the file held; the next scan sizes it again
 
 
 def _save(cache: str | None) -> None:

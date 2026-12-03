@@ -21965,10 +21965,9 @@ class Daemon:
             return f"(the scan was not read for this head: run `ttp slop --diff <its base>..{full[:12]}`)\n" + slop.RULE
         try:
             base, _ = worktree.own_base(self.p, task, branch)
-            budget = float((self.cfg.get("deslop") or {}).get("budget_s") or 0)   # 0 or less: no limit in slop.delta, the default here
+            budget = coordlimits.positive((self.cfg.get("deslop") or {}).get("budget_s"), slop.DEFAULTS["budget_s"])   # 0 or less: the default (slop.delta alone reads 0 as no limit)
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
-                                     str(self.p.state / "slop-cache.json"),
-                                     handoffcheck.scan_budget(budget if budget > 0 else slop.DEFAULTS["budget_s"]))
+                                     str(self.p.state / "slop-cache.json"), handoffcheck.scan_budget(budget))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE
