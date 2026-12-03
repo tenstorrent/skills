@@ -173,7 +173,7 @@ def test_worker_charter_digest_drops_coordinator_goal_blocks_and_says_how_many(e
         "## Goals\nShip a faster widget: halve the p50 latency without losing accuracy.\n", goals))
     system = worker_system(p)
     assert "Ship a faster widget." in system
-    assert keep_tagged.split(" [")[0] in system and keep_named in system   # a goal shows as its first sentence
+    assert keep_tagged in system and keep_named in system
     assert drop not in system and review not in system
     head = next(line for line in system.splitlines() if line.startswith("# CHARTER"))
     before = next(line for line in worker_system(_reset_charter(p)).splitlines() if line.startswith("# CHARTER"))

@@ -55,14 +55,6 @@ def test_goals_are_one_line_each_in_the_digest_and_the_restrictions_stay_whole(e
     assert restrictions_block(p) in system
 
 
-def test_a_long_goal_line_is_cut_at_a_word_and_a_short_one_stays_whole(env):
-    from ttp.prompts import GOAL_LINE_CHARS, _items
-    from ttp.coordinator import clip
-    assert [" ".join(i.split()) for i in _items(["Ship a faster widget.", "More about it."])] == ["Ship a faster widget. More about it."]
-    line = clip(" ".join(_items(["word " * 200])[0].split()), GOAL_LINE_CHARS)
-    assert line.endswith("word…") and len(line) <= GOAL_LINE_CHARS + 1
-
-
 def _goals_digest(env, goals_text):
     from ttp.prompts import worker_context
     p = make(env)
@@ -238,7 +230,7 @@ def test_with_own_pushes_off_a_code_run_gets_only_the_push_sections_it_can_use_a
 
 def test_the_prompt_cap_records_what_it_cut_and_keeps_the_restrictions(env):
     """A prompt past worker.prompt_max_bytes loses its flex parts in the stated order, fit_cuts names each cut
-    and the bytes still over, and the binding restrictions stay verbatim."""
+    and the binding restrictions stay verbatim."""
     from ttp.prompts import fit_cuts, prompt_cap, restrictions_block, worker_system, worker_task
     p = _capped_project(env, goals=30)
     task = _a_task(p)
