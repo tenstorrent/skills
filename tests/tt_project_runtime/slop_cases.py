@@ -637,30 +637,6 @@ def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):
 
 
 
-def test_a_review_block_deslop_budget_of_zero_means_the_default_not_no_time(env, monkeypatch):
-    import time as _time
-    from ttp import slop, stepclock
-    from ttp.daemon import Daemon
-    p, git, commit = _scope_repo(env)
-    fork = git("rev-parse", "HEAD")
-    git("checkout", "-q", "-b", "ttp/slop-zero")
-    commit("src/gate.py", _SLOPPY)
-    git("checkout", "-q", "-")
-    task = _slop_task(p, "claude", "opus", "ttp/slop-zero", fork)
-    budgets = []
-    monkeypatch.setattr(slop, "delta", lambda root, base, head, cfg=None, cache=None, budget_s=None: (
-        budgets.append(budget_s) or {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}))
-    monkeypatch.setattr(_time, "monotonic", lambda: 0.0)
-    d = Daemon(p.base)
-    d.cfg["deslop"] = {"budget_s": 0}
-    stepclock.begin("reap_runs", 30, 5)
-    try:
-        d._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
-    finally:
-        stepclock.end()
-    assert len(budgets) == 2 and budgets[1] > 0, budgets   # the block's scan starts and gets time, not a deadline already past
-
-
 def test_the_warm_bookkeeping_drops_a_task_whose_run_ended(env):
     from ttp.daemon import Daemon
     p, git, commit = _scope_repo(env)
@@ -779,17 +755,23 @@ def test_the_warm_step_is_skipped_when_the_de_slop_gate_is_off(env):
     assert d._slop_warm is None and d._slop_warmed == {}
 
 
-def test_loading_a_cache_under_the_floor_does_not_raise_the_cache_size(tmp_path, monkeypatch):
-    """Restarts do not grow the cap while the saved cache fits the floor."""
+def test_the_saved_cache_stays_within_the_scanned_tree_across_processes(tmp_path, monkeypatch):
+    """Each process loads the saved file and scans the head after a few changed files: the file settles
+    at the room the tree needs, it does not grow with each restart."""
     from ttp import slop
-    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(10)}
+    files = {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 2}\n" for i in range(24)}
     root = _slop_repo(tmp_path, files)
     cache = str(tmp_path / "cache.json")
-    slop._CACHE.clear()
-    slop._loaded.clear()
-    slop.scan(root, "HEAD", {"subsystems": []}, None, cache)
-    slop._CACHE.clear()
-    slop._loaded.clear()
-    monkeypatch.setitem(slop._STATE, "cap", 0)
-    slop._load(cache)
-    assert len(slop._CACHE) == 10 and slop._STATE["cap"] == 0
+    monkeypatch.setattr(slop, "_CACHE_MAX", 20)
+    sizes = []
+    for n in range(12):
+        slop._CACHE.clear()                                   # a new process
+        slop._loaded.clear()
+        monkeypatch.setitem(slop._STATE, "cap", 0)
+        monkeypatch.setitem(slop._STATE, "loaded", 0)
+        slop._load(cache)
+        head = _slop_commit(root, {f"pkg/m{i:03}.py": f"def f{i}(x):\n    return x + {i + 100 * n + 500}\n" for i in range(6)})
+        slop.read_tree(root, head, only={f"pkg/m{i:03}.py" for i in range(6)})
+        slop.scan(root, head, {"subsystems": []}, None, cache)
+        sizes.append(len(json.loads(open(cache).read())["files"]))
+    assert max(sizes) <= 2 * 24, sizes

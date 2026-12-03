@@ -310,8 +310,9 @@ _loaded: set[str] = set()
 _LOCK = threading.Lock()   # _CACHE's mutations and saves: a warming scan and a finish's scan may share them
 # "dirty": _CACHE gained or lost an entry since the last _save (else the cache file is not rewritten);
 # "delta": (key, result) of the last delta, which one finish's gate and block share;
-# "cap": the scanned-file count of the largest tree a scan plans to read, times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX
-_STATE: dict = {"dirty": False, "delta": None, "cap": 0}
+# "cap": the scanned-file count of the largest tree a scan plans to read, times _TREES_PER_SCAN, the cache's size once that passes _CACHE_MAX;
+# "loaded": the room a loaded file needs until this process has read a whole tree, whose "cap" replaces it, so no later process inherits it
+_STATE: dict = {"dirty": False, "delta": None, "cap": 0, "loaded": 0}
 
 
 class Deadline(Exception):
@@ -336,7 +337,7 @@ def _load(cache: str | None) -> None:
             for f in _Info.__slots__[2:]:
                 setattr(i, f, [tuple(x) for x in v[f]] if isinstance(v[f], list) else v[f])
             _CACHE[(blob, path, maxl)] = i
-        _STATE["cap"] = max(_STATE["cap"], len(_CACHE) + len(_CACHE) // 8 if len(_CACHE) > _CACHE_MAX else 0)   # a file over the floor stays whole, with room for a delta's new files
+        _STATE["loaded"] = len(_CACHE) + len(_CACHE) // 8   # a file over the floor stays whole, with room for a delta's new files
 
 
 def _save(cache: str | None) -> None:
@@ -371,7 +372,7 @@ def _analyze(path: str, key: str, text_fn, max_lines: int) -> _Info | None:
     info = _scan_py(path, text, max_lines) if ext in PY else _scan_lines(path, text, ext)
     if key:
         with _LOCK:
-            while len(_CACHE) >= max(_CACHE_MAX, _STATE["cap"]):   # evict the oldest entry
+            while len(_CACHE) >= max(_CACHE_MAX, _STATE["cap"], _STATE["loaded"]):   # evict the oldest entry
                 _CACHE.pop(next(iter(_CACHE)))
             _CACHE[ck] = info
             _STATE["dirty"] = True
@@ -444,7 +445,7 @@ def _batch_texts(root, blobs: list[str]):
         p.wait()
 
 
-def _read_blobs(root, entries: list[tuple[str, str]], max_lines: int, deadline: float | None) -> list[_Info]:
+def _read_blobs(root, entries: list[tuple[str, str]], max_lines: int, deadline: float | None, whole: bool = False) -> list[_Info]:
     """Each (path, blob id) entry scanned once: cache hits taken from the cache, the misses fetched
     from one `git cat-file --batch` stream, so a ref is read by one git process whatever its size.
     Each entry's hit or miss is decided once, up front: re-deciding it per entry would let a cache
@@ -452,6 +453,8 @@ def _read_blobs(root, entries: list[tuple[str, str]], max_lines: int, deadline: 
     entries = [e for e in entries if PurePosixPath(e[0]).suffix in PY | set(LINE_LANGS)]
     with _LOCK:   # a warming scan and a finish's scan share _STATE
         _STATE["cap"] = max(_STATE["cap"], _TREES_PER_SCAN * len(entries))   # a tree over the cap would re-read its overflow on every scan
+        if whole:
+            _STATE["loaded"] = 0
     planned = [(e, _CACHE.get((e[1], e[0], max_lines))) for e in entries]
     texts = _batch_texts(root, [e[1] for e, hit in planned if hit is None])
     infos: list[_Info] = []
@@ -493,7 +496,7 @@ def read_tree(root, ref: str | None = None, paths: list[str] | None = None, excl
             if paths and not any(PurePosixPath(path).match(g) for g in paths):
                 continue
             entries.append((path, parts[2]))
-        return _read_blobs(root, entries, max_lines, deadline)
+        return _read_blobs(root, entries, max_lines, deadline, whole=only is None)
     else:
         from pathlib import Path
         names = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
