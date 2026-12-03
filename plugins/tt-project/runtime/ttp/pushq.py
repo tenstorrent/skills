@@ -3387,20 +3387,21 @@ def tend_scope_holds(p: Project, cfg: dict | None = None, now: float | None = No
     return back
 
 
-def resolves_of(p: Project, review_id: int) -> list[tuple[str, dict]]:
+def resolves_of(p: Project, review_id: int, recorded: bool = False) -> list[tuple[str, dict]]:
     """The upstream note fingerprints (upstream.fingerprint) the change review `review_id` approved
     fixes, each with the task that names it: the `resolves` lists in the hand-offs of the review, of
     the code tasks it covers (push._reviewed_tasks), of the tasks whose commits it accepted (`inherited` in
     its push entries) and of the tasks they continue, plus the open known notes their specs name as
     `[note <fp>]`. A note several hand-offs list goes to the earliest done code task that lists it:
-    the one the note was given to, not a later task that only continued or unblocked it."""
+    the one the note was given to, not a later task that only continued or unblocked it. `recorded`: also
+    the spec-named notes already recorded fixed for the task that names them (see notes_of)."""
     review = p.db.task(review_id)
     entries = load_result(review.get("result")).get("push") if review else None
     inherited = [p.db.task(int(str(i).lstrip("#"))) for e in (entries if isinstance(entries, list) else [])
                  if isinstance(e, dict) and isinstance(e.get("inherited"), list)
                  for i in e["inherited"] if str(i).lstrip("#").isdigit()]
     seeds = ([review] if review else []) + push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]
-    return notes_of(note_chain(p, [*seeds, *(r for t in seeds for r in _relanded(p, t))]))
+    return notes_of(note_chain(p, [*seeds, *(r for t in seeds for r in _relanded(p, t))]), recorded)
 
 
 def note_chain(p: Project, seeds: list[dict]) -> list[dict]:
@@ -3418,10 +3419,11 @@ def note_chain(p: Project, seeds: list[dict]) -> list[dict]:
     return tasks
 
 
-def notes_of(tasks: list[dict]) -> list[tuple[str, dict]]:
+def notes_of(tasks: list[dict], recorded: bool = False) -> list[tuple[str, dict]]:
     """resolves_of's per-task part: the notes the hand-offs of `tasks` list in `resolves`, then the
     open known notes their specs name as `[note <fp>]`, each note kept with the earliest done code
-    task that lists it (reviews and unfinished tasks come last)."""
+    task that lists it (reviews and unfinished tasks come last). `recorded` adds the spec-named notes
+    whose latest resolution was recorded for that task (_resolution_text), for a revert to reopen."""
     out: dict[str, dict] = {}
     for t in sorted(tasks, key=lambda t: (t.get("kind") == "review", t.get("status") != "done", t["id"])):
         got = load_result(t.get("result")).get("resolves")
@@ -3432,7 +3434,9 @@ def notes_of(tasks: list[dict]) -> list[tuple[str, dict]]:
     for t in tasks:   # a split or fix task may drop `resolves`: the specs still name the notes
         for fp in re.findall(r"\[note ([0-9a-fA-F]{16})\]", str(t.get("spec") or "")):
             fp = fp.lower()
-            if len(out) < RESOLVES_MAX and fp not in out and upstream._filed(fp) and upstream.state(fp) == "open":
+            if len(out) < RESOLVES_MAX and fp not in out and upstream._filed(fp) and (
+                    upstream.state(fp) == "open" or recorded and str((upstream.resolution(fp) or {}).get("note", "")
+                                                                     ).startswith(f"#{t['id']} ")):
                 out[fp] = t
     return list(out.items())
 
@@ -3453,7 +3457,7 @@ def _reopen_reverted(p: Project, review_ids: list[int]) -> None:
         for lb in task_labels(t) if t else []:
             if lb.startswith("reverts:") and lb.partition(":")[2].isdigit():
                 owner = int(lb.partition(":")[2])
-                for fp, _ in resolves_of(p, owner):
+                for fp, _ in resolves_of(p, owner, recorded=True):
                     try:
                         if not upstream.wontfixed(fp) and upstream.reopen_note(fp, f"#{rid} reverted #{owner}", p.name):
                             _event(p.db, None, "upstream_reopened", f"revert #{rid} of #{owner} took out the fix of "

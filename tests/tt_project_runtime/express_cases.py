@@ -184,6 +184,20 @@ def test_an_express_landing_gets_the_full_checks_after_it_lands_and_a_failure_re
     assert postland.tend(p, p.config()) == "", "checked once"
 
 
+def test_a_post_landing_forward_revert_names_the_review_whose_landing_it_takes_off(env, tmp_path, monkeypatch):
+    """The revert task carries `reverts:<review id>` of the landed entry: the label the push queue reads to
+    reopen the notes that landing recorded fixed."""
+    from ttp import postland
+    from ttp.util import task_labels
+    p, g, pushed, entries = _pl_land(env, tmp_path, monkeypatch,
+                                     f"sh -c \"grep -qs bad pl*.txt && {{ {_PL_FAIL}; }}; {_PL_PASS}\"", n=1, bad_at=0)
+    [landed] = p.db.q("SELECT task FROM push_queue WHERE batch='b1'")
+    assert postland.tend(p, p.config()).startswith("post-landing checks started")
+    assert postland.tend(p, p.config()) == "guilty"
+    [rev] = p.db.q("SELECT * FROM tasks WHERE title LIKE 'Revert #%'")
+    assert task_labels(rev) == [f"reverts:{landed['task']}"]
+
+
 def test_the_push_queue_lands_a_priority_1_approval_express_while_a_regular_batch_runs(env, monkeypatch):
     """A priority-1 approved head lands alone, ahead of a push batch that is running, with
     only its targeted checks; the running batch is neither waited for nor stopped."""

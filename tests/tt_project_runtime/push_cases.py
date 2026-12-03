@@ -12696,6 +12696,29 @@ def test_a_revert_reopens_the_notes_it_took_out_and_the_re_land_records_them_at_
     assert r["fixed_in"] == "0.3.2" and f"#{s.code}" in r["note"], r
 
 
+def test_a_revert_reopens_a_note_only_the_code_task_spec_names_and_the_re_land_records_it_again(env, monkeypatch):
+    """A note named only as `[note <fp>]` in the code task's spec is recorded fixed through that spec, so it
+    is no longer open when a forward revert takes the landing out: it is reopened all the same, and
+    the re-land records it at its own version. A note a different task's fix resolved stays fixed."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    upstream.append("other", 2, [{"title": "upstream: named", "spec": "s"}, {"title": "upstream: other fix", "spec": "s"}])
+    fp, other = upstream.fingerprint("upstream: named", "s"), upstream.fingerprint("upstream: other fix", "s")
+    s.p.db.update_task(s.code, spec=f"Fix it [note {fp}] and [note {other}]",
+                       result=json.dumps({"status": "done", "summary": "fixed"}))
+    upstream.resolve(other, "0.3.0", "#99 another task's fix", "demo")
+    pushq._resolve_upstream(s.p, [s.review], "0.3.1")
+    assert upstream.resolution(fp)["fixed_in"] == "0.3.1"
+    rev = s.p.db.add_task("Revert #1 b: post-landing tests fail", "s", kind="review", labels=[f"reverts:{s.review}"])
+    pushq._reopen_reverted(s.p, [rev])
+    assert upstream.state(fp) == "open" and upstream.resolution(other)["fixed_in"] == "0.3.0"
+    fix = s.p.db.add_task("Fix #1 b: post-landing tests fail", "s", kind="code", labels=[f"relands:{s.review}"])
+    s.p.db.update_task(fix, status="done", result=json.dumps({"status": "done", "summary": "fixed again"}))
+    again = s.p.db.add_task(f"Review #{fix}: the fix", "s", kind="review")
+    pushq._resolve_upstream(s.p, [again], "0.3.2")
+    assert upstream.resolution(fp)["fixed_in"] == "0.3.2" and upstream.resolution(other)["fixed_in"] == "0.3.0"
+
+
 def test_a_note_is_recorded_fixed_from_the_task_given_it_never_from_a_task_that_only_unblocked_it(env, monkeypatch):
     """A review that accepts an earlier task's commits (`inherited`) reads that task's hand-off: a note
     it lists is recorded with its own summary, even when the reviewed task (which only fixed a test in
