@@ -552,8 +552,8 @@ def test_a_cold_finish_scan_fits_inside_one_30s_step(env, monkeypatch):
         Daemon(p.base)._prefetch_lint(task["id"], {"status": "done", "summary": "made the change"}, None)
     finally:
         stepclock.end()
-    assert budgets == [17.5, 17.5], budgets    # the gate's share, then the block bounded by what is left
-    assert sum(budgets) <= 35, budgets         # the step's hard stop
+    assert budgets == [17.5, 8.75], budgets    # the gate's share, then the block's share of what is left
+    assert sum(budgets) < 30, budgets          # inside the step's own budget, so the hand-off is recorded in it
 
 
 def test_a_lean_or_quarantine_reap_runs_no_de_slop_scan(env, monkeypatch):

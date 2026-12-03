@@ -21922,7 +21922,7 @@ class Daemon:
             left = stepclock.left()
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
                                      str(self.p.state / "slop-cache.json"),
-                                     20.0 if left is None else min(20.0, left))
+                                     20.0 if left is None else min(20.0, left * handoffcheck.SLOP_STEP_SHARE))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE
