@@ -829,3 +829,38 @@ def test_a_work_hand_off_still_gets_its_cells_mark(env):
     assert load_result(p.db.task(tid)["result"])["summary"] == "cells unreported: 3 requested. sweep finished"
     assert "recorded as progress, not a receipt" in ob.record(p, oid, "receipt", f"delivered by #{tid}", tid)
     assert ob.get(p.db, oid)["receipt"] is None
+
+
+def _end_run(p, env, tid, name, result, role=None):
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    run_dir = env["tmp"] / f"run-{tid}-{name}"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps(result))
+    Daemon(p.base)._finish_worker({"task": tid, **({"role": role} if role else {})}, Usage(cost_usd=1.0), "ok", run_dir)
+    return load_result(p.db.task(tid)["result"])
+
+
+def test_a_fix_run_after_a_failed_inline_review_keeps_the_cells_the_work_run_reported(env):
+    """The worker run that fixes review findings repeats no cells: its hand-off replaces the
+    review's, which carries the work run's, so the record keeps them and is left unmarked."""
+    from ttp import carry
+    p = make(env)
+    tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
+    _end_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W", "200W", "250W"]})
+    _end_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
+    carry.advance(p.db, tid, carry.FIX)
+    res = _end_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
+    assert res["summary"] == "fixed the findings" and res["cells"] == ["150W", "200W", "250W"]
+
+
+def test_a_fix_run_keeps_the_mark_the_work_run_earned(env):
+    from ttp import carry
+    p = make(env)
+    tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
+    _end_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W"]})
+    _end_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
+    carry.advance(p.db, tid, carry.FIX)
+    res = _end_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
+    assert res["summary"].startswith("partial: 1 of 3 cells (missing: 200W, 250W). fixed the findings")
+    assert res["cells"] == ["150W"]

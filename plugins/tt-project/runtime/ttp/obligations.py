@@ -1424,7 +1424,7 @@ def detail(db, oid: str, where=None) -> list[str]:
     progress line, oldest first, each with who recorded it."""
     from . import timefmt
     o = _need(_load(db), oid)
-    out = [next(l for l in lines(db, where=where) if l.startswith(f"{oid}  "))]
+    out = [next((l for l in lines(db, where=where) if l.startswith(f"{oid}  ")), f"{oid}  {o['text'][:100]}")]
     rows = [(e["at"], f"#{tid}", e["text"]) for tid, own in o["owners"].items()
             for e in (own.get("evidence") or [])]
     rows += [(h["at"], "coordinator", h["evidence"]) for h in (o.get("history") or []) if h.get("evidence")]

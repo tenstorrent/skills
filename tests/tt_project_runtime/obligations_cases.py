@@ -2033,3 +2033,14 @@ def test_obligation_list_and_show_read_inside_a_run_writes_stay_refused(env, mon
         with pytest.raises(SystemExit) as e:
             cli.main(args)
         assert e.value.code == 2 and "not inside a run" in capsys.readouterr().err
+
+
+def test_obligation_show_without_a_list_line_still_prints_its_head_and_progress(env, monkeypatch):
+    from ttp import obligations as ob
+    p = make(env)
+    tid = p.db.add_task("build the deliverable", "make it", kind="work", tier="light", origin="coordinator")
+    oid = ob.add(p, "the urgent report", [tid])
+    ob.record(p, oid, "progress", "half done", tid)
+    monkeypatch.setattr(ob, "lines", lambda *a, **k: [])
+    out = ob.detail(p.db, oid)
+    assert out[0].startswith(f"{oid}  the urgent report") and any("half done" in l for l in out)

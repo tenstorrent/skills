@@ -8642,8 +8642,11 @@ class Daemon:
         else:
             new = "failed"
         carry_run = r.get("role") == carry.ROLE and task["kind"] == "code"   # an inline review: never an attempt when it ends
-        if carry_run and isinstance(result, dict):
-            # A review hand-off replaces the work hand-off on the task's record, so what the work run
+        # A fix run (the worker run after a failed inline review) is a plain worker run: its hand-off
+        # replaces the review's, which already carries the work run's cells.
+        fix_run = not carry_run and task["kind"] == "code" and (carry.state(db, task["id"]) or {}).get("phase") == carry.FIX
+        if (carry_run or fix_run) and isinstance(result, dict):
+            # A review or fix hand-off replaces the work hand-off on the task's record, so what the work run
             # reported about the `cells:` line stays on it: the cells it reported, and the mark it
             # earned (a receipt stays refused for cells no run ever reported).
             prev = load_result(task["result"])
