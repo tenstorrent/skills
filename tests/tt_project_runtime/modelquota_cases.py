@@ -344,12 +344,22 @@ def test_model_quota_names_the_limit_that_emptied_the_bucket_and_waits_for_its_o
         assert line[0].endswith(f"; {name} reached {clock(h + 600)} UTC, resets {clock(reset)} UTC"), line
         with glmquota._locked(modelquota.FILE) as path:   # the next case starts from an empty bucket
             glmquota._write(path, {})
+    # Status names it while the bucket is empty, and stops at the reset.
+    modelquota.mark("w-model", glmquota.parse(_mq_429("llm_requests", "hourly", iso(h + 3600), 25, 25)), now=h + 700, cut=True)
+    assert modelquota.empty_now_lines(h + 800, lambda t: f"T{int(t - h)}") == [
+        "quota bucket of w-model empty: hourly request limit reached T700, resets T3600"]
+    assert modelquota.empty_now_lines(h + 3601, str) == []
+    with glmquota._locked(modelquota.FILE) as path:
+        glmquota._write(path, {})
     # A header-only mark names no limit: the line stays as it was, and a later 429 names it on the same window.
     modelquota.note("w-model", {"x-quota-remaining-llm_tokens": "0"}, now=h + 1800)
     assert modelquota.empty_why(h, h + 3600) == {}
     assert "reached" not in glmshare.empty_lines(modelquota.empty_minutes(h, h + 3600))[0]
     modelquota.mark("w-model", glmquota.parse(_mq_429("llm_tokens", "daily", iso(midnight), 9, 9)), now=h + 2000, cut=True)
     assert modelquota.empty_why(h, h + 3600)["w-model"] == ("llm_tokens", 86400, h + 1800, midnight)
+    # A later window marked from a header alone is not paired with the older window's name.
+    modelquota.note("w-model", {"x-quota-remaining-llm_tokens": "0"}, now=midnight + 100)
+    assert modelquota.empty_why(h, midnight + 200) == {}
 
 
 def test_quota_empty_alert_fires_once_a_day_and_not_on_a_short_dip(env, monkeypatch):
@@ -365,9 +375,12 @@ def test_quota_empty_alert_fires_once_a_day_and_not_on_a_short_dip(env, monkeypa
     d.watch_quota_empty()
     d._quota_empty_checked = 0.0
     d.watch_quota_empty()   # once a day
+    assert not modelquota.alert_due("w-model", now), "the stamp is host-wide: another project's daemon stays quiet too"
     ev = p.db.q("SELECT severity, text FROM events WHERE kind='quota_bucket_empty'")
     assert len(ev) == 1 and ev[0]["severity"] == "normal", ev
     assert "w-model" in ev[0]["text"] and "daily request limit" in ev[0]["text"] and "5.0 h" in ev[0]["text"], ev
+    from ttp import project
+    assert project.unknown_key_hint("coordinator.quota_empty_alert_h") is None, "settable through ttp config"
     d.cfg["coordinator"] = {"quota_empty_alert_h": 0.5}   # its own threshold
     d._quota_empty_checked = 0.0
     d.watch_quota_empty()

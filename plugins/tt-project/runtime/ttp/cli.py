@@ -2050,6 +2050,7 @@ def status_text(p: Project, verbose: bool = False) -> str:
     from . import modelquota
     if tally := modelquota.tally_line(p.name, now):   # started, ok, ended limit and held by admission today
         lines.append(tally)
+    lines += modelquota.empty_now_lines(now, lambda ts: at(ts, now, tz))   # which limit emptied a bucket, its reset
     from . import loadcaps, pushq
     # Routine diagnostics print only with --verbose; a line that reports an anomaly always prints.
     from . import checkcap, checkjoin, checklane, checkspill, heal, locks, shared, testslots
