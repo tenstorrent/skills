@@ -337,7 +337,7 @@ def test_model_quota_names_the_limit_that_emptied_the_bucket_and_waits_for_its_o
         assert got["resource"] == res and got["window_s"] == {"hourly": 3600, "daily": 86400}[win], got
         modelquota.mark("w-model", got, now=h + 600, cut=True)
         assert modelquota.until("w-model", now=h + 900) == reset, "the window's own reset, not the hour's end"
-        assert modelquota.empty_why(h, h + 900)["w-model"] == (res, got["window_s"], h + 600, reset)
+        assert modelquota.empty_why(h, h + 900)["w-model"] == (res, got["window_s"], h + 600, reset, reset)
         assert modelquota.limit_name(res, got["window_s"]) == name
         line = glmshare.empty_lines(modelquota.empty_minutes(h, h + 900), modelquota.empty_why(h, h + 900))
         clock = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%m-%d %H:%M")   # noqa: E731
@@ -356,7 +356,7 @@ def test_model_quota_names_the_limit_that_emptied_the_bucket_and_waits_for_its_o
     assert modelquota.empty_why(h, h + 3600) == {}
     assert "reached" not in glmshare.empty_lines(modelquota.empty_minutes(h, h + 3600))[0]
     modelquota.mark("w-model", glmquota.parse(_mq_429("llm_tokens", "daily", iso(midnight), 9, 9)), now=h + 2000, cut=True)
-    assert modelquota.empty_why(h, h + 3600)["w-model"] == ("llm_tokens", 86400, h + 1800, midnight)
+    assert modelquota.empty_why(h, h + 3600)["w-model"] == ("llm_tokens", 86400, h + 1800, midnight, midnight)
     # A later window marked from a header alone is not paired with the older window's name.
     modelquota.note("w-model", {"x-quota-remaining-llm_tokens": "0"}, now=midnight + 100)
     assert modelquota.empty_why(h, midnight + 200) == {}
@@ -899,3 +899,45 @@ def test_model_quota_a_glm_start_whose_launch_fails_is_not_counted_as_started(en
     tid = p.db.add_task("no launch", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
     _mq_start(p, d, tid, route.TO, monkeypatch)
     assert "0 started" in modelquota.tally_line(p.name), modelquota.tally_line(p.name)
+
+
+def test_model_quota_status_shows_the_429s_own_reset_while_the_hold_runs_past_it(env, monkeypatch):
+    import datetime
+    from ttp import glmquota, glmshare, modelquota
+    _mq_home(env, monkeypatch)
+    h = 1_800_000_000 // 3600 * 3600
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()   # noqa: E731
+    got = glmquota.parse(_mq_429("llm_tokens", "hourly", iso(h + 650), 100, 100))
+    modelquota.mark("w-model", got, now=h + 600, cut=True)   # the reset is 50 s away; the cut hold is longer
+    hold = modelquota.until("w-model", now=h + 601)
+    assert hold > h + 650, "the hold keeps the cut backoff"
+    assert modelquota.empty_why(h, h + 900)["w-model"] == ("llm_tokens", 3600, h + 600, hold, h + 650)
+    assert modelquota.empty_now_lines(h + 620, lambda t: f"T{int(t - h)}") == [
+        "quota bucket of w-model empty: hourly token limit reached T600, resets T650"]
+    assert modelquota.empty_now_lines(h + 700, lambda t: f"T{int(t - h)}") == [
+        "quota bucket of w-model empty: hourly token limit reached T600, resets T650"], "still shown while held"
+    clock = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%m-%d %H:%M")   # noqa: E731
+    line = glmshare.empty_lines(modelquota.empty_minutes(h, h + 900), modelquota.empty_why(h, h + 900))
+    assert line[0].endswith(f"reached {clock(h + 600)} UTC, resets {clock(h + 650)} UTC"), line
+
+
+def test_a_cut_run_names_the_limit_the_429_named_in_its_limit_note(env, monkeypatch):
+    from ttp import route
+    from ttp.daemon import Daemon
+    _mq_home(env, monkeypatch)
+    p = make(env)
+    _route_config(p)
+    d = Daemon(p.base)
+    monkeypatch.setattr(d, "observe", lambda *a, **k: None)
+    seen = {}
+    for resource, window_s, name in (("llm_requests", 3600, "hourly request limit"),
+                                     ("llm_tokens", 3600, "hourly token limit"), (None, None, "token quota")):
+        tid = p.db.add_task(f"cut {name}", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+        end = time.time() + 2400
+        hit = {"used": 5, "limit": 5, **({"resource": resource, "window_s": window_s} if resource else {})}
+        run, _ = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+            "last_fault": "rate_limit", "faults": {"rate_limit": 3}, "quota_until": end, "quota": hit,
+            "upstream": {"status": 429, "code": "quota_exceeded"}}})
+        seen[name] = route.of(run["note"])["cause"]
+    for name, cause in seen.items():
+        assert cause.startswith(f"{name} used up until "), seen

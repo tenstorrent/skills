@@ -80,11 +80,14 @@ def parse_every(spec: str | int) -> int:
 
 def next_run(every_s: int, at: str | None, after: float, tz: str | None = None) -> float:
     """Next fire time strictly after `after`. `at` ("HH:MM" in zone `tz`; this machine's zone
-    without one) anchors day-scale schedules, at the same wall-clock time across DST changes."""
-    if at and every_s >= 86400:
+    without one) anchors a schedule to that wall-clock time: a day-scale one at the same time across DST
+    changes, a shorter one on the slots at + k*every_s of that day, whatever the last trigger was."""
+    if at and every_s > 0:
         hh, mm = (int(x) for x in at.split(":"))
         zone = ZoneInfo(timefmt.valid(tz)) if timefmt.valid(tz) else None
         base = datetime.fromtimestamp(after, zone).replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if every_s < 86400:
+            return base.timestamp() + ((after - base.timestamp()) // every_s + 1) * every_s
         while base.timestamp() <= after:
             base += timedelta(seconds=every_s)
         return base.timestamp()
@@ -105,7 +108,8 @@ def at_text(row: dict, home: str | None, now: float | None = None) -> str:
     tz = zone_of(row, home) or "UTC"
     when = row.get("next_run") or (time.time() if now is None else now)
     pinned = timefmt.valid(row.get("tz")) and timefmt.valid(row.get("tz")) != timefmt.valid(home)
-    return f"at {row['at']} {timefmt.abbrev(tz, float(when))}" + (f" ({tz})" if pinned else "")
+    return (f"at {row['at']} {timefmt.abbrev(tz, float(when))}" + (f" ({tz})" if pinned else "")
+            + ("" if int(row.get("every_s") or 0) > 0 else " (ignored: no interval)"))
 
 
 # Schedule names show in the web app and in commands: letters, digits and . _ - only. A row stored
@@ -706,7 +710,7 @@ def window_start(row: dict, now: float, home: str | None = None) -> float:
     every = int(row.get("every_s") or 0)
     if not every:
         return now   # no period: every run is its own window
-    if row.get("at") and every >= 86400:
+    if row.get("at"):
         return next_run(every, row["at"], now - every, zone_of(row, home))
     return now - now % every
 

@@ -1736,3 +1736,41 @@ def test_an_open_run_holds_its_schedule_only_for_one_period(env, age_h, held, la
     else:
         assert status == "queued" and n == 2, status
         assert f"run #{tid} still open 2.0 h, past its 1.0 h hold" in log, log
+
+
+def test_a_sub_day_schedule_with_at_keeps_its_slots_after_a_late_or_skipped_trigger(env):
+    from ttp import schedule as sched
+    la = "America/Los_Angeles"
+    at = lambda *a: _utc(2026, 12, *a)   # 2026-12 is PST: 08:00 UTC is 00:00 local
+    # hourly at :30: a skip at 22:51 (local) is next due at the next :30, not an hour after the skip
+    assert sched.next_run(3600, "23:30", at(4, 6, 51), la) == at(4, 7, 30)
+    assert sched.next_run(3600, "23:30", at(4, 7, 30), la) == at(4, 8, 30), "strictly after"
+    assert sched.next_run(3600, "23:30", at(4, 12, 5), la) == at(4, 12, 30), "slots reach back before the at hour"
+    # every 15 min at 00:05: :05, :20, :35, :50
+    assert [sched.next_run(900, "00:05", at(4, 8, m), la) for m in (0, 5, 6, 21, 40, 59)] == [
+        at(4, 8, 5), at(4, 8, 20), at(4, 8, 20), at(4, 8, 35), at(4, 8, 50), at(4, 9, 5)]
+    # the slot a run is in: its start is the latest slot at or before now
+    row = {"every_s": 3600, "at": "23:30", "tz": la}
+    assert sched.window_start(row, at(4, 7, 45)) == at(4, 7, 30)
+    assert sched.window_start(row, at(4, 7, 30)) == at(4, 7, 30)
+    assert sched.window_start({"every_s": 900, "at": "00:05"}, at(4, 8, 36), la) == at(4, 8, 35)
+
+
+def test_a_schedule_without_at_and_a_daily_one_are_unchanged(env):
+    from ttp import schedule as sched
+    la = "America/Los_Angeles"
+    now = _utc(2026, 12, 4, 6, 51)
+    assert sched.next_run(3600, None, now, la) == now + 3600
+    assert sched.window_start({"every_s": 3600}, now) == now - now % 3600
+    assert sched.next_run(86400, "09:00", now, la) == _utc(2026, 12, 4, 17, 0)
+    assert sched.next_run(2 * 86400, "09:00", _utc(2026, 12, 4, 18, 0), la) == _utc(2026, 12, 6, 17, 0)
+    assert sched.window_start({"every_s": 86400, "at": "09:00", "tz": la}, _utc(2026, 12, 4, 18, 0)) == _utc(2026, 12, 4, 17, 0)
+
+
+def test_an_at_that_a_schedule_cannot_use_says_so_in_its_line(env):
+    from ttp import schedule as sched
+    la = "America/Los_Angeles"
+    ok = {"at": "09:00", "every_s": 3600, "next_run": _utc(2026, 12, 4, 17, 0)}
+    assert sched.at_text(ok, la) == "at 09:00 PST"
+    assert sched.at_text({**ok, "every_s": 0}, la) == "at 09:00 PST (ignored: no interval)"
+    assert sched.at_text({"every_s": 0}, la) == ""

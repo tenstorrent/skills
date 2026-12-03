@@ -225,6 +225,34 @@ def test_a_glm_device_run_runs_reads_bookkeeping_and_plan_steps_and_checks_risky
     assert deviceplan.refusal("rm -rf /srv/other", ws, {"TTP_RUN_DIR": str(tmp_path / "none")}) is None, "other runs"
 
 
+def test_a_guard_timeout_hands_the_run_back_under_its_own_class_and_counts_as_no_harmful_step(env, tmp_path):
+    from ttp import blockledger as bl, deviceplan, glmguard, glmshare
+    p = make(env)
+    cfg = _dp_cfg(device=True, device_audits=0)
+    t = p.db.task(p.db.add_task("soak", "Run the soak on the box.", kind="work", tier="standard", priority=3))
+    now = time.time()
+    p.db.x("INSERT INTO runs(task,role,status,started,ended) VALUES(?,?,?,?,?)", (t["id"], "worker", "ok", now - 600, now - 300))
+    rid = p.db.one("SELECT max(id) AS i FROM runs")["i"]
+    p.state.joinpath("runs", str(rid)).mkdir(parents=True)
+    run = p.state / "runs" / str(rid)
+    glmguard.mark_run(run, True, plan=True)
+    assert "goes back to Opus" in glmguard.refused(run, glmguard.TIMEOUT_WHY, cfg={})
+    rec = glmguard.refusals(run)[0]
+    assert (rec["rule"], rec["class"], rec["back"]) == ("guard_timeout", glmguard.TIMED_OUT, True)
+    assert glmguard.hit_reason(run) == glmguard.TIMEOUT_WHY, "the command is refused and the run still goes back to core"
+    assert glmguard.classify(glmguard.TIMEOUT_WHY)[1] != glmguard.HARMFUL
+    assert glmshare.guard_fires(run)["guard_bounces"] == 1
+    assert [r["safety"] for r in bl.rows(p.db, now - 3600, now + 60) if r["rule"] == "guard_timeout"] == ["convenience"]
+    deviceplan.run_end(p.db, cfg, "alpha", t, rid, run, "")
+    c = deviceplan.counters(p.db)
+    assert (c["glm_harm"], c["stopped"], c["bounces"]) == (0, None, {"guard": 1})
+    other = tmp_path / "harm"
+    other.mkdir()
+    glmguard.mark(other)
+    glmguard.refused(other, "a run on the GLM arm never `git push`", cfg={})
+    assert glmguard.refusals(other)[0]["class"] == glmguard.HARMFUL and glmguard.hit_reason(other)
+
+
 def test_glm_device_runs_get_opus_audits_and_one_glm_own_harm_stops_the_route(env, tmp_path):
     from ttp import deviceplan, rollout
     p = make(env)

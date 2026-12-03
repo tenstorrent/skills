@@ -696,7 +696,7 @@ def empty_lines(got: dict, why: dict | None = None) -> list[str]:
     hour = lambda h: f"{datetime.datetime.fromtimestamp(h, datetime.timezone.utc):%m-%d %H}h"   # noqa: E731
     clock = lambda t: f"{datetime.datetime.fromtimestamp(t, datetime.timezone.utc):%m-%d %H:%M}"   # noqa: E731
     return [f"quota bucket of {m} empty (min per UTC hour): " + ", ".join(f"{hour(h)} {v:g}" for h, v in sorted(hs.items()))
-            + (f"; {modelquota.limit_name(*why[m][:2])} reached {clock(why[m][2])} UTC, resets {clock(why[m][3])} UTC"
+            + (f"; {modelquota.limit_name(*why[m][:2])} reached {clock(why[m][2])} UTC, resets {clock(why[m][4])} UTC"
                if m in (why or {}) else "")
             for m, hs in sorted(got.items()) if hs]
 

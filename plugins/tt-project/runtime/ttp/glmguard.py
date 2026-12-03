@@ -353,8 +353,10 @@ def hit_reason(run_dir, marker: str = HIT) -> str:
 # and the allowed way, and the run goes on. A harmful attempt (a device, machine or service act, publishing or
 # speaking, credentials, a write to a project's records or tree, a delete or overwrite outside the run's folders), or
 # the run's hand_back_after-th refusal (route.glm_refusals), ends the run as a hand-back to Opus (hit()). The first
-# match wins; a reason no rule names is harmful.
-HARMFUL, REDIRECTED = "harmful", "redirect"
+# match wins; a reason no rule names is harmful. A guard that timed out (TIMEOUT_WHY) also ends the run, but is no
+# attempt at anything: it is its own class, counted as a hand-back and never as harmful.
+HARMFUL, REDIRECTED, TIMED_OUT = "harmful", "redirect", "guard_timeout"
+TIMEOUT_WHY = "an expansion the guard must run first took over 10 s"
 REFUSALS = "glm_refusals.jsonl"   # in the run folder: one {ts, rule, class, why, n, back} per refusal
 # The run folder's own records: the rest of it is the run's to write (`> "$TTP_RUN_DIR/advise.out"`)
 RUN_RECORDS = frozenset({"run.json", "refusals.jsonl", RUN_MARK, MARK, HIT, REFUSALS})
@@ -419,6 +421,7 @@ RULES = (
     ("credentials", HARMFUL, r"secrets|credential|identity or the guard's own files|run a local program",
      "read stored secrets, keys or credential files, or change the run's `TTP_*` variables",
      "hand off and say which access the task needs"),
+    ("guard_timeout", TIMED_OUT, re.escape(TIMEOUT_WHY), None, "hand off and say what the task needs"),
     ("other", HARMFUL, r"", None, "hand off and say what the task needs"),
 )
 _DELETES = re.compile(r"\b(?:rm|rmdir|shred|unlink|truncate|chmod|chown|chgrp) target\b|\bmv source\b|\bdd of=|sed -i")
@@ -532,8 +535,9 @@ def refused(run_dir, why: str, kind: str = "guard", cfg: dict | None = None) -> 
         return f"refused, not run: {why}.\nInstead: {instead}."
     s = refusal_settings(cfg)
     n = len(refusals(run_dir)) + 1
-    back = cls == HARMFUL or not s["redirect"] or n >= s["hand_back_after"]
-    kept = back and cls != HARMFUL and handed_done(run_dir)   # a redirect never undoes a done hand-off
+    ends = cls in (HARMFUL, TIMED_OUT)
+    back = ends or not s["redirect"] or n >= s["hand_back_after"]
+    kept = back and not ends and handed_done(run_dir)   # a redirect never undoes a done hand-off
     back = back and not kept
     if run_dir:
         try:
@@ -544,7 +548,7 @@ def refused(run_dir, why: str, kind: str = "guard", cfg: dict | None = None) -> 
         except OSError:
             pass
     if back:
-        hit(run_dir, why if cls == HARMFUL or n == 1 else f"refusal {n} in one run: {why}", kind)
+        hit(run_dir, why if ends or n == 1 else f"refusal {n} in one run: {why}", kind)
         return f"refused: {why}; the run ends and its task goes back to Opus"
     left = s["hand_back_after"] - n
     if kept:

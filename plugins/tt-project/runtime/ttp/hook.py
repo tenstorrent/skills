@@ -1596,7 +1596,7 @@ def _staged(payload: dict, judged: dict) -> dict | None:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
-            return _deny(glmguard.refused(run_dir, "an expansion the guard must run first took over 10 s"))
+            return _deny(glmguard.refused(run_dir, glmguard.TIMEOUT_WHY))
         left -= time.monotonic() - start
     if (new := glmguard.resolved(glmguard.written_in(cmd, parts, outputs), os.environ)) == cmd:
         return None

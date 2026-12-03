@@ -113,8 +113,9 @@ def mark(model: str, got: dict | None = None, now: float | None = None, cut: boo
         if cut and reset > now:
             end = max(end, now + min(BACKOFF_S << streak, BACKOFF_MAX_S))
         empty = [w for w in m.get("empty") or [] if w[1] > now - EMPTY_S]
-        # what ran out (the 429's resource and window): kept with the window, so status can name the limit
-        tag = [str(got["resource"]), int(got["window_s"])] if got.get("resource") and got.get("window_s") else []
+        # what ran out (the 429's resource, window and own reset, which may be earlier than the hold's end): kept
+        # with the window, so status can name the limit and when it resets
+        tag = [str(got["resource"]), int(got["window_s"]), reset] if got.get("resource") and got.get("window_s") else []
         if empty and empty[-1][1] >= now:
             empty[-1][1:] = [end, *(tag or empty[-1][2:])]   # still empty: the window grows
         else:
@@ -140,21 +141,22 @@ def empty_minutes(since: float, now: float, st: dict | None = None) -> dict[str,
 
 
 def empty_why(since: float, now: float, st: dict | None = None) -> dict[str, tuple]:
-    """{model: (resource, window_s, start, end)} of its latest empty window in [since, now), start and end unclipped;
-    a model whose latest window the 429 did not name (a header mark) is left out."""
+    """{model: (resource, window_s, start, end, reset)} of its latest empty window in [since, now), start and end
+    (the hold's) unclipped, reset the 429's own (the end when it gave none); a model whose latest window the 429
+    did not name (a header mark) is left out."""
     out: dict[str, tuple] = {}
     for model, m in (_state() if st is None else st).items():
         wins = [w for w in (m.get("empty") or []) if float(w[1]) > since and float(w[0]) < now] if isinstance(m, dict) else []
         if wins and len(w := max(wins, key=lambda w: w[0])) >= NAMED_WINDOW:   # the latest window, named or not
-            out[model] = (str(w[2]), int(w[3]), float(w[0]), float(w[1]))
+            out[model] = (str(w[2]), int(w[3]), float(w[0]), float(w[1]), float(w[4] if len(w) > 4 and w[4] else w[1]))
     return out
 
 
 def empty_now_lines(now: float, fmt) -> list[str]:
     """The status lines of buckets empty now whose limit the 429 named: the limit, since when and its reset
     (`fmt` writes a time)."""
-    return [f"quota bucket of {m} empty: {limit_name(r, w)} reached {fmt(a)}, resets {fmt(b)}"
-            for m, (r, w, a, b) in sorted(empty_why(now - DAY_S, now).items()) if b > now]
+    return [f"quota bucket of {m} empty: {limit_name(r, w)} reached {fmt(a)}, resets {fmt(t)}"
+            for m, (r, w, a, b, t) in sorted(empty_why(now - DAY_S, now).items()) if b > now]
 
 
 def claim_daily_alert(model: str, now: float) -> bool:

@@ -6678,12 +6678,16 @@ class Daemon:
         if quota := float((exit_info.get("bridge") or {}).get("quota_until") or 0):
             # The endpoint's token quota is used up (chatbridge.quota_until): the provider's limit pause
             # holds new runs off it to the window's end (below), and the route entry and alert say so.
-            usage.limit_note = f"token quota used up until {timefmt.long(quota, p)}"
-            if float((exit_info["bridge"].get("quota") or {}).get("window_s") or 3600) <= modelquota.MINUTE_S:
+            hit = exit_info["bridge"].get("quota") or {}
+            # the limit the 429 named (a request or a token limit, its window); the token quota when it named none
+            name = (modelquota.limit_name(hit["resource"], int(hit["window_s"]))
+                    if hit.get("resource") and hit.get("window_s") else "token quota")
+            usage.limit_note = f"{name} used up until {timefmt.long(quota, p)}"
+            if float(hit.get("window_s") or 3600) <= modelquota.MINUTE_S:
                 usage.extra["minute_cut_until"] = quota   # the per-minute cap: its task waits for that reset (_finish_worker)
                 modelquota.mark(r["model"] or "", {"reset": quota, "window_s": modelquota.MINUTE_S})   # a short hold, even if the bridge's mark missed
             else:   # an hourly cut marks the model's bucket for every project even if the bridge's mark missed
-                modelquota.mark(r["model"] or "", {**{k: v for k, v in ((exit_info["bridge"].get("quota") or {})).items()
+                modelquota.mark(r["model"] or "", {**{k: v for k, v in hit.items()
                                                       if k in ("used", "limit", "window_s", "resource")}, "reset": quota}, cut=True)
         # glm_quota_alt: the model's own bucket (modelquota.py) holds it, not a pause of the whole provider,
         # while a listed alternate has room for runs of some tier (each run's dispatch picks for its own)
