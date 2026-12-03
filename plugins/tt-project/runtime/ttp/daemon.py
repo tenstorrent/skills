@@ -2221,8 +2221,9 @@ class Daemon:
                 except Exception:
                     log(self.p, "tick step alert error: " + traceback.format_exc().replace("\n", " | ")[:2000])
         else:
-            self._step_stuck.pop(name, None)
-            self._step_long.pop(name, None)
+            if name not in self._step_cursor:   # a polite stop at the budget leaves its cursor: the step is not finished
+                self._step_stuck.pop(name, None)
+                self._step_long.pop(name, None)
             if self._step_fails.pop(name, None):
                 try:
                     self._clear_step(name)

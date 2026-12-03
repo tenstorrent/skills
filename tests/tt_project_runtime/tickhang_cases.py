@@ -471,7 +471,7 @@ def test_an_item_stopped_at_the_step_budget_twice_in_a_row_gets_one_long_pass(en
     assert d._step_allowance("reap") == 3600
 
 
-def test_two_items_that_alternate_at_the_step_budget_each_get_the_long_pass(env, monkeypatch):
+def test_two_items_that_alternate_at_the_step_budget_get_the_long_pass_and_both_finish(env, monkeypatch):
     """The resume cursor moves past the stopped item, so two slow items stop in turn (1, 2, 1, ...): their
     stops count per item, not in a row, and both finish in the long pass."""
     p = make(env)
@@ -493,6 +493,18 @@ def test_two_items_that_alternate_at_the_step_budget_each_get_the_long_pass(env,
     d._run_step(step, "reap")
     assert sorted(done) == [1, 2], "the long pass let both ends finish"
     assert "reap" not in d._step_stuck and "reap" not in d._step_long
+
+
+def test_a_step_that_stops_politely_at_its_budget_keeps_its_per_item_stops(env):
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    d._step_stuck["reap"] = {"run 1's end": 1}
+    d._run_step(lambda: d._step_cursor.__setitem__("reap", 5), "reap")
+    assert d._step_stuck["reap"] == {"run 1's end": 1}, "not finished: the cursor says where it resumes"
+    d._step_cursor.pop("reap")
+    d._run_step(lambda: None, "reap")
+    assert "reap" not in d._step_stuck
 
 
 def test_a_coordinator_turn_whose_run_dir_is_missing_writes_no_apply_journal(env, tmp_path, monkeypatch):
