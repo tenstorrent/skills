@@ -19649,8 +19649,8 @@ class Daemon:
         env = self._on_pass_env(tid)
         env.update(TTP_NOTE_RUN_DIR=str(r["dir"]), TTP_RESULT=str(out / RESULT_FILE))
         where = f"HOME={env.get('HOME', '(unset)')}, cwd={self.p.root}"
-        starts = self._on_pass_starts(task, r, cmd)
-        if self._adopted_on_pass(out, cmd, starts):
+        starts = self._on_pass_starts(r, cmd)
+        if self._adopted_on_pass(out, starts):
             # A command that already ended with its hand-off on disk is never run again (a push script
             # would do harm twice): that hand-off is what _poll_on_pass records.
             self._on_pass[tid] = (_Ended(), now, timeout, out, r["id"], cmd, where, said, fallback)
@@ -19676,7 +19676,7 @@ class Daemon:
         return True
 
     @staticmethod
-    def _on_pass_starts(task: dict, r: dict, cmd: str) -> dict:
+    def _on_pass_starts(r: dict, cmd: str) -> dict:
         """How often this wait's on_pass_cmd was started (the run dir's ON_PASS_STARTS), as {cmd, n}."""
         try:
             got = json.loads((Path(r["dir"]) / ON_PASS_STARTS).read_text())
@@ -19686,7 +19686,7 @@ class Daemon:
             else {"cmd": cmd, "n": 0}
 
     @staticmethod
-    def _adopted_on_pass(out: Path, cmd: str, starts: dict) -> bool:
+    def _adopted_on_pass(out: Path, starts: dict) -> bool:
         """True when an earlier start of this wait's command left a hand-off that _poll_on_pass would record:
         done or needs_review, valid, and its exit (when it was seen) 0."""
         result = _read_result(out / RESULT_FILE)
