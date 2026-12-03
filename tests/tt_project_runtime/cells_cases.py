@@ -831,7 +831,7 @@ def test_a_work_hand_off_still_gets_its_cells_mark(env):
     assert ob.get(p.db, oid)["receipt"] is None
 
 
-def _end_run(p, env, tid, name, result, role=None):
+def _hand_off_run(p, env, tid, name, result, role=None):
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage as Usage
     run_dir = env["tmp"] / f"run-{tid}-{name}"
@@ -847,10 +847,10 @@ def test_a_fix_run_after_a_failed_inline_review_keeps_the_cells_the_work_run_rep
     from ttp import carry
     p = make(env)
     tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
-    _end_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W", "200W", "250W"]})
-    _end_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
+    _hand_off_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W", "200W", "250W"]})
+    _hand_off_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
     carry.advance(p.db, tid, carry.FIX)
-    res = _end_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
+    res = _hand_off_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
     assert res["summary"] == "fixed the findings" and res["cells"] == ["150W", "200W", "250W"]
 
 
@@ -858,10 +858,10 @@ def test_a_fix_run_keeps_the_mark_the_work_run_earned(env):
     from ttp import carry
     p = make(env)
     tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
-    _end_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W"]})
-    _end_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
+    _hand_off_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W"]})
+    _hand_off_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
     carry.advance(p.db, tid, carry.FIX)
-    res = _end_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
+    res = _hand_off_run(p, env, tid, "fix", {"status": "done", "summary": "fixed the findings"})
     assert res["summary"].startswith("partial: 1 of 3 cells (missing: 200W, 250W). fixed the findings")
     assert res["cells"] == ["150W"]
 
@@ -870,8 +870,8 @@ def test_a_fix_run_that_reports_its_own_cells_is_checked_against_them_not_the_ea
     from ttp import carry
     p = make(env)
     tid = p.db.add_task("power sweep", SWEEP, kind="code", tier="standard", origin="coordinator")
-    _end_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W"]})
-    _end_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
+    _hand_off_run(p, env, tid, "work", {"status": "done", "summary": "measured", "cells": ["150W"]})
+    _hand_off_run(p, env, tid, "review", {"status": "done", "summary": "changes needed"}, role="reviewer")
     carry.advance(p.db, tid, carry.FIX)
-    res = _end_run(p, env, tid, "fix", {"status": "done", "summary": "re-measured", "cells": ["150W", "200W", "250W"]})
+    res = _hand_off_run(p, env, tid, "fix", {"status": "done", "summary": "re-measured", "cells": ["150W", "200W", "250W"]})
     assert res["summary"] == "re-measured"
