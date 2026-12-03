@@ -21919,10 +21919,9 @@ class Daemon:
             return f"(the scan was not read for this head: run `ttp slop --diff <its base>..{full[:12]}`)\n" + slop.RULE
         try:
             base, _ = worktree.own_base(self.p, task, branch)
-            left = stepclock.left()
             return slop.review_block(self.p.root, base, full, self.cfg.get("deslop"),
                                      str(self.p.state / "slop-cache.json"),
-                                     20.0 if left is None else min(20.0, left * handoffcheck.SLOP_STEP_SHARE))
+                                     handoffcheck.scan_budget(slop.DEFAULTS["budget_s"]))
         except Exception as e:
             log(self.p, f"task {task['id']}: slop delta not read: {e}")
             return slop.RULE

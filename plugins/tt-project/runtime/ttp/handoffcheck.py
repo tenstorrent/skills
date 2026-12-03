@@ -267,6 +267,15 @@ def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | No
     return None
 
 
+def scan_budget(cap: float, deadline: float | None = None) -> float:
+    """The seconds a slop scan may run: `cap`, cut to what is left before `deadline` (time.monotonic) and,
+    inside a daemon tick step, to SLOP_STEP_SHARE of the step's time left. The gate and the review block use it."""
+    from . import stepclock
+    step_left = stepclock.left()
+    return min([cap, *([] if deadline is None else [deadline - time.monotonic()]),
+                *([] if step_left is None else [step_left * SLOP_STEP_SHARE])])
+
+
 def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
               deadline: float | None = None) -> tuple[str | None, str, set[str]]:
     """The de-slop scan of the run's diff (slop.delta, model-free) as a hand-off gate: the first
@@ -276,12 +285,10 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
     `deadline`, time.monotonic, and inside a daemon tick step to SLOP_STEP_SHARE of the step's time
     left) never holds a hand-off: it passes with a note. (line, note, the new_noisy `at`s the line
     lists). `worker.handoff_slop_check` in `cfg` set to false turns the gate off (on by default)."""
-    from . import slop, stepclock
+    from . import slop
     if (cfg.get("worker") or {}).get("handoff_slop_check") is False:
         return None, "", set()
-    step_left = stepclock.left()
-    budget = min([SLOP_BUDGET_S, *([] if deadline is None else [deadline - time.monotonic()]),
-                  *([] if step_left is None else [step_left * SLOP_STEP_SHARE])])
+    budget = scan_budget(SLOP_BUDGET_S, deadline)
     try:
         if budget <= 0:   # slop.delta reads a budget of 0 as none
             raise slop.Deadline()
