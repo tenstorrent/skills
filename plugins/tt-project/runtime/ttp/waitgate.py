@@ -157,32 +157,22 @@ def checks_hold(cfg: dict, probe: Any, now: float, answer: tuple | None = None) 
     return "running", "its checks still run and their log advances"
 
 
-_CPU: dict[str, int] = {}   # a detached job's CPU ticks at the last look (this process only)
+_CPU: dict[str, float] = {}   # a detached job's CPU seconds at the last look (this process only)
 
 
-def cpu_ticks(rc: Path) -> int | None:
-    """The CPU ticks (user + system, each member's own) of the live processes of the job at this .rc, read
-    from /proc/<pid>/stat alone, never a command line or environment; None when no process of it lives."""
-    from . import jobstop
-    pid = jobstop._wrapper_pid(rc)
-    if not pid:
-        return None
-    total, alive = 0, False
-    for m in jobstop.members(pid):
-        try:
-            f = Path(f"/proc/{m}/stat").read_text().rsplit(")", 1)[1].split()
-            total += int(f[11]) + int(f[12])   # utime, stime
-            alive = True
-        except (OSError, IndexError, ValueError):
-            continue
-    return total if alive else None
+def cpu_seconds(rc: Path) -> float | None:
+    """The CPU seconds of the live job tree at this .rc (jobuse's sample); None when it is not running."""
+    from . import detach, jobuse
+    pid = jobuse.live_pid({"rc": str(rc), **detach._entry(Path(rc))})
+    got = jobuse.sample(pid) if pid else None
+    return got["cpu"] if got else None
 
 
 def _cpu_grew(rcs: list) -> bool:
     """Whether any of these jobs used CPU since the last look; a first look only records the count."""
     grew = False
     for rc in rcs:
-        now_t, before = cpu_ticks(rc), _CPU.get(str(rc))
+        now_t, before = cpu_seconds(rc), _CPU.get(str(rc))
         if now_t is None:
             _CPU.pop(str(rc), None)
             continue
@@ -448,10 +438,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         d = Decision(True, "cap", capped)   # its probe answered: its model-free path, never a watcher skip
     elif cap:   # the cap re-asks the watcher, which may skip with a next look; no answer wakes as before
         got = _ask_jev(db, cfg, s, jev, task, prev, probe, last_run, now)
-        if got and got.by == "fallback" and got.extra.get("unanswered") and probe and probe[0] in _not_yet():
-            d = Decision(False, "rule", f"{capped}; {got.reason}, and its probe still says not yet "
-                                        f"(exit {probe[0]})")
-        elif got is None or got.by == "fallback" or got.extra.get("pending") and gate.get("pending"):
+        if got is None or got.by == "fallback" or got.extra.get("pending") and gate.get("pending"):
             d = Decision(True, "cap", capped + (f"; {got.reason}" if got and got.by == "fallback" else ""))
         else:
             d = got

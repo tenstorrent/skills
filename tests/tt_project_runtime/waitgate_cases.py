@@ -1366,9 +1366,9 @@ def test_a_model_timeout_with_the_probe_still_not_yet_keeps_the_wait_and_never_c
         assert not d.wake and d.by == "rule" and f"exit {rc}" in d.reason, d
     # Each look is a skip, so the cap still ends the wait: it wakes after max_skips.
     skips = [{"at": time.time() - 60 * i, "reason": "x"} for i in range(5)]
-    _gate_set(p, tid, wake_gate={"skips": skips})
+    _gate_set(p, tid, wake_gate={"log": skips})
     d = _gate_decide(p, tid, jev=_GateJev(error=TimeoutError("slow")), probe=(rc, "not yet"))
-    assert d.by in ("rule", "cap"), d
+    assert d.wake and d.by == "cap", d
 
 
 def test_a_probe_that_composes_a_detached_check_with_tests_or_its_rewritten_form_holds_while_the_log_advances(
@@ -1457,15 +1457,15 @@ def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
         lk.close()
 
 
-def test_the_cpu_reader_reads_only_proc_stat(env, tmp_path, monkeypatch):
+def test_the_cpu_reader_never_reads_a_command_line_or_environment(env, tmp_path, monkeypatch):
     from ttp import waitgate
     rc, lk, proc = _busy_job(tmp_path)
     opened = []
     real = pathlib.Path.read_text
     monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: opened.append(str(self)) or real(self, *a, **k))
     try:
-        assert waitgate.cpu_ticks(rc) is not None
+        assert waitgate.cpu_seconds(rc) is not None
     finally:
         proc.kill()
         lk.close()
-    assert not [f for f in opened if f.startswith("/proc/") and not f.endswith("/stat")], opened
+    assert not [f for f in opened if f.startswith("/proc/") and f.endswith(("/cmdline", "/environ"))], opened
