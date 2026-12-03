@@ -686,8 +686,8 @@ def daily_lines(p, now: float) -> list[str]:
     since = now - BAD_DAYS * 86400
     rows = p.db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? "
                   "AND started<?", (since, now))
-    return bad_lines(bad_output(p, rows)) + empty_lines(modelquota.empty_minutes(now - 86400, now),
-                                                         modelquota.empty_why(now - 86400, now))
+    return bad_lines(bad_output(p, rows)) + empty_lines(modelquota.empty_minutes(now - modelquota.DAY_S, now),
+                                                         modelquota.empty_why(now - modelquota.DAY_S, now))
 
 
 def empty_lines(got: dict, why: dict | None = None) -> list[str]:

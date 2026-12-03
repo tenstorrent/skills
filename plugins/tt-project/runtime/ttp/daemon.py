@@ -2621,13 +2621,13 @@ class Daemon:
             return
         self._quota_empty_checked = now
         try:
-            limit_h = float(((self.cfg.get("coordinator") or {}).get("quota_empty_alert_h", 4)))
+            limit_h = float(((self.cfg.get("coordinator") or {}).get("quota_empty_alert_h", modelquota.ALERT_H)))
         except (TypeError, ValueError):
             return
-        why = modelquota.empty_why(now - 86400, now)
-        for model, hs in modelquota.empty_minutes(now - 86400, now).items():
-            hours, key = sum(hs.values()) / 60, f"quota_empty_alarm:{model}"
-            if hours <= limit_h or now - float(self.p.db.kv(key, 0) or 0) < 86400:
+        why = modelquota.empty_why(now - modelquota.DAY_S, now)
+        for model, hs in modelquota.empty_minutes(now - modelquota.DAY_S, now).items():
+            hours, key = sum(hs.values()) * modelquota.MINUTE_S / modelquota.HOUR_S, f"quota_empty_alarm:{model}"
+            if hours <= limit_h or now - float(self.p.db.kv(key, 0) or 0) < modelquota.DAY_S:
                 continue
             self.p.db.set_kv(key, now)
             lim = f"; {modelquota.limit_name(*why[model][:2])}, resets {timefmt.long(why[model][3], self.p)}" if model in why else ""
