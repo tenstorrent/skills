@@ -880,3 +880,33 @@ def test_a_revert_of_another_tasks_commit_is_not_blamed_when_the_tasks_head_was_
     ((got, why),) = landed.drops(p)
     assert got == b and f"reverted by {r[:10]}" in why, (got, why)
     assert landed.check(p, repo, tid=a, fetch=False)[0] == 0
+
+
+def test_a_revert_of_a_rebased_commit_is_blamed_on_its_own_task(env, monkeypatch):
+    """A's head was rebased by the push queue onto a commit landed meanwhile (so the commit on the push
+    branch is a copy, with another commit in front of it), and that copy was reverted: the revert took out
+    A's own change, so the landing is dropped."""
+    from ttp import integrate, landed, worktree
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    base = _git_out(repo, "rev-parse", "origin/proj")
+    a = p.db.add_task("task a", "spec", kind="code")
+    p.db.update_task(a, status="done")
+    _git_out(other, "checkout", "-q", "-b", "side")
+    _commit(other, "a.txt", "a: a change with a line long enough to hold\n")
+    a_head = _git_out(other, "rev-parse", "HEAD")
+    _git_out(other, "push", "-q", "origin", "side")
+    _git_out(other, "checkout", "-q", "proj")
+    _commit(other, "x.txt", "x: a change another task landed first\n")
+    _git_out(other, "cherry-pick", a_head)
+    copy = _git_out(other, "rev-parse", "HEAD")
+    _push_from(other, repo)
+    integrate.record_member_head(repo, a, a_head)
+    worktree.record_fork_point(repo, a, base)
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+           "VALUES(?, 'b', ?, 'origin/proj', 'landed', ?, ?, ?)", (a, a_head, copy, now, now))
+    assert landed.drops(p, record=False) == []
+    _git_out(other, "revert", "--no-edit", copy)
+    r = _push_from(other, repo)
+    ((got, why),) = landed.drops(p)
+    assert got == a and f"reverted by {r[:10]}" in why, (got, why)
