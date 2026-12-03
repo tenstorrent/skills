@@ -4175,3 +4175,14 @@ def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_ra
     row = codearm.guard_check(p.db, cfg, now + 1)
     assert row["tripped"] and row["why"] == ("GLM had 5 reverts in 18 decided tasks within 3 days against "
                                              "Claude's 0 in 15"), row
+
+
+@_pytest.mark.parametrize("cmd", [
+    'for i in $(printf "/etc/x1 /etc/x2"); do echo x > "$i"; done',
+    'for i in $(echo /srv/a); do rm -rf "$i"; done',
+    'for i in $(seq 1 2; echo /etc); do rm -rf "$i"; done',
+])
+def test_a_glm_run_refuses_a_staged_loop_whose_real_list_names_paths_outside_the_run(cmd, monkeypatch, tmp_path):
+    """Staging writes the list's real output in, so a loop whose list really names a path outside the run is
+    judged as the literal loop and refused."""
+    assert _staged_loop(monkeypatch, tmp_path, cmd)[0] == "deny", cmd
