@@ -32,7 +32,8 @@ def test_an_on_pass_cmd_that_wrote_done_is_recorded_after_one_start_when_its_han
     monkeypatch.setattr(dmod.Daemon, "_prefetch_remote", lambda self, *a, **kw: time.sleep(5))
     stepclock.begin("probe_waiting", 0.2, 0.1)
     try:
-        d._poll_on_pass(time.time())
+        with pytest.raises(stepclock.StepBudgetSpent):   # the step ends once the hand-off is recorded
+            d._poll_on_pass(time.time())
     finally:
         stepclock.end()
     task = p.db.task(tid)
@@ -143,11 +144,11 @@ def test_a_command_that_exited_0_without_a_result_is_not_run_again_when_recordin
     fallback = {"status": "done", "summary": "published"}
     assert d._start_on_pass(task, time.time(), fallback=fallback) is True
     d._on_pass[tid][0].wait(60)
+    real = dmod.Daemon._finish_rounds
     monkeypatch.setattr(dmod.Daemon, "_finish_rounds", lambda self, t: (_ for _ in ()).throw(RuntimeError("db busy")))
     d._poll_on_pass(time.time())
     assert _starts(count) == ["start"] and tid not in d._on_pass
-    monkeypatch.undo()
-    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    monkeypatch.setattr(dmod.Daemon, "_finish_rounds", real)
     # The next pass of its probe adopts the exit 0 it saw instead of running the command again.
     assert d._start_on_pass(p.db.task(tid), time.time(), fallback=fallback) is True
     assert _starts(count) == ["start"], _starts(count)
@@ -169,3 +170,36 @@ def test_each_then_stage_runs_its_command_even_when_it_is_the_same_command(env, 
     task = p.db.task(tid)
     assert task["status"] == "done", (task["status"], task["blocked_reason"])
     assert _starts(count) == ["start", "start"], "the last stage adopted the first stage's exit"
+
+
+def test_a_step_stop_during_the_record_is_raised_again_once_the_hand_off_is_recorded(env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import daemon as dmod, stepclock
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    tid, run_dir, count = _counted_on_pass_task(p, tmp_path, monkeypatch)
+    _settle_probe(d, tid)
+    d._on_pass[tid][0].wait(120)
+
+    def cut(self, *a, **kw):
+        raise stepclock.StepBudgetSpent("probe_waiting")
+    monkeypatch.setattr(dmod.Daemon, "_prefetch_remote", cut)
+    with pytest.raises(stepclock.StepBudgetSpent):   # the step still ends: nothing swallows its stop
+        d._poll_on_pass(time.time())
+    assert p.db.task(tid)["status"] == "done" and _starts(count) == ["start"]
+
+
+def test_a_record_that_keeps_failing_raises_the_alarm_though_the_command_never_runs_again(env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import daemon as dmod
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    tid, run_dir, count = _counted_on_pass_task(p, tmp_path, monkeypatch)
+    _settle_probe(d, tid)
+    d._on_pass[tid][0].wait(120)
+    monkeypatch.setattr(dmod.Daemon, "_finish_rounds", lambda self, t: (_ for _ in ()).throw(RuntimeError("db busy")))
+    for _ in range(3):   # each pass adopts the result, and its record fails again
+        d._poll_on_pass(time.time())
+        d._start_on_pass(p.db.task(tid), time.time())
+    assert _starts(count) == ["start"]
+    assert len(p.db.q("SELECT * FROM events WHERE kind='on_pass_restarts' AND task=?", (tid,))) == 1

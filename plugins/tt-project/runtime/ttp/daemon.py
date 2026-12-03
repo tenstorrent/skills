@@ -19660,6 +19660,7 @@ class Daemon:
             # A command that already ended with its hand-off on disk is never run again (a push script
             # would do harm twice): that hand-off is what _poll_on_pass records.
             self._on_pass[tid] = (_Ended(), now, timeout, out, r["id"], cmd, where, said, fallback)
+            self._count_on_pass_start(task, r, cmd, starts)   # a record that keeps failing still ends in the alarm
             self.p.db.update_task(tid, not_before=max(task["not_before"] or 0, now + PROBE_TIMEOUT_S),
                                   blocked_reason=f"{ON_PASS_UNRECORDED}: recording the result its earlier start left")
             log(self.p, f"task {tid} retry_when {said}; adopting the result its on_pass_cmd already wrote")
@@ -19724,11 +19725,11 @@ class Daemon:
             return
         self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
                     (time.time(), "daemon", "on_pass_restarts", fp, "normal",
-                     f"#{task['id']} {task['title']}: its on_pass_cmd was started {n} times for one wait and its hand-off "
+                     f"#{task['id']} {task['title']}: its on_pass_cmd was tried {n} times for one wait and its hand-off "
                      f"is still not recorded (command: {cmd[:200]}). A command that is not safe to run twice may have "
                      f"run more than once. Decide: look at its output ({Path(r['dir']) / ON_PASS_DIR / ON_PASS_LOG}), "
                      f"then record its hand-off or clear its on_pass_cmd.", "queued", task["id"]))
-        log(self.p, f"task {task['id']} on_pass_cmd started {n} times for one wait; raised to the coordinator")
+        log(self.p, f"task {task['id']} on_pass_cmd tried {n} times for one wait; raised to the coordinator")
 
     def _poll_on_pass(self, now: float) -> None:
         """Settle finished (or overdue) on_pass commands. Exit 0 with a result.json at $TTP_RESULT that
@@ -19787,6 +19788,7 @@ class Daemon:
                 from .providers.base import RunUsage
                 self._probe_rc.pop(tid, None)
                 db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: recording it")
+                cut = None
                 try:
                     # Best effort, and never what the record waits on: a step stopped at its budget here
                     # records without it (the finish reads what it has), as the command must not run again.
@@ -19795,7 +19797,8 @@ class Daemon:
                     else:   # the two quick git steps the record still needs: the branch its review names
                         self._rescue_detached(tid, result, Path(r["dir"]))
                         self._adopt_own_branch(tid, result)
-                except stepclock.StepBudgetSpent:
+                except stepclock.StepBudgetSpent as e:
+                    cut = e   # raised again once the hand-off is recorded: the step still ends
                     log(self.p, f"task {tid}: asking before recording its on_pass_cmd's hand-off ran past the tick step")
                 try:
                     with stepclock.critical():   # the stop waits: the command ran, so the record must be written
@@ -19807,8 +19810,12 @@ class Daemon:
                     db.update_task(tid, blocked_reason=f"{ON_PASS_UNRECORDED}: {type(e).__name__}: {e}"[:500])
                     log(self.p, f"task {tid} on_pass_cmd ended, hand-off not recorded: {type(e).__name__}: {e}\n"
                                 + traceback.format_exc())
+                    if cut:
+                        raise cut
                     continue
                 log(self.p, f"task {tid} on_pass_cmd recorded {result['status']} model-free")
+                if cut:
+                    raise cut
                 continue
             # Self-explaining: what it ran with goes next to its exit and output.
             log(self.p, f"task {tid} on_pass_cmd did not record done: {why or 'its run is gone'} "
