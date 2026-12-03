@@ -45,9 +45,12 @@ declared output requires it.
 - If it exceeds one hour, warn the user before the long run. Offer the full contracted check and
   feasible faster choices with an ETA and acceptance consequence for each. A fixed subset gives
   an early signal, not a full-dataset pass; final use requires an explicit contract, protocol and
-  threshold revision plus review.
+  threshold revision plus review. Record the estimate and choices in the stage work log and, when
+  enabled, its telemetry packet before waiting for a reply.
 - Reuse predictions or a faster path only after verifying identical samples and metric semantics.
   Do not promise savings from an unverified path or a pilot followed by the full run.
-- Await a choice unless already authorized. Without a runner reply path, report the pending
-  decision and leave the long check unstarted. On an authorized resume, preserve work and update
-  the ETA without asking again.
+- A pinned dataset or general bringup authorization is not an informed choice about a newly
+  estimated long run. Proceed without asking again only when the user already chose after seeing
+  a comparable ETA and tradeoffs. Without a runner reply path, report the pending decision, end
+  the turn and leave the goal incomplete; do not start the long check. On an authorized resume,
+  preserve work and update the ETA.
