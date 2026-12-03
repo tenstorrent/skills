@@ -526,6 +526,8 @@ NAMING_CALLS = {"print", "len", "str", "repr", "sorted", "list", "dict", "set", 
                 "isdir", "is_file", "is_dir", "stat", "getsize", "listdir", "glob", "rglob", "iterdir", "basename",
                 "dirname", "abspath", "realpath", "normpath", "relpath", "expanduser", "Path", "match", "search",
                 "fullmatch", "sub", "findall", "splitlines", "partition", "rpartition", "count", "find", "index"}
+OPEN_MODULES = {"io", "codecs", "gzip", "bz2", "lzma", "tarfile"}   # their open() writes only in a w, a, x or + mode
+DATA_MODULES = {"json", "pickle", "marshal", "yaml"}   # their dump() writes to a file another call opened
 TRAIL_RE = re.compile(r"(?<=[^/.])[,.;:)]+$")   # prose punctuation after a path: `/a/b,` `/a/b.` (never `/a/..`)
 
 
@@ -570,7 +572,10 @@ def _code_writes(code: str) -> list[str] | None:
             next((k.value for k in c.keywords if k.arg == "mode"), None)
         if any(isinstance(a, ast.Starred) for a in c.args) or any(k.arg is None for k in c.keywords):
             return None
-        if attr == "open":
+        recv = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
+        foreign = attr == "open" and recv in mods and recv not in OPEN_MODULES or attr in ("write", "writelines", "dump") \
+            and not own and recv not in DATA_MODULES   # shelve.open, joblib.dump, a module's write(path)
+        if attr == "open" and not foreign:
             if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
                                          and not set(mode.value) & set("wax+")):
                 targets += [f.value] if own else c.args[:1] + kws
@@ -578,7 +583,7 @@ def _code_writes(code: str) -> list[str] | None:
             targets += args[1:] + [k.value for k in c.keywords if k.arg == "dst"]
         elif attr in TARGET_CALLS and not (attr == "replace" and own and len(c.args) + len(kws) != 1):   # str.replace(a, b)
             targets += [f.value] + (args + kws if attr in MOVE_CALLS else []) if own else args + kws
-        elif attr not in NAMING_CALLS and any(placed(e) for e in c.args + [k.value for k in c.keywords]
+        elif (foreign or attr not in NAMING_CALLS) and any(placed(e) for e in c.args + [k.value for k in c.keywords]
                                               + ([f.value] if own else [])):
             return None
     if not targets or not all(placed(t) for t in targets):

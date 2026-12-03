@@ -263,7 +263,8 @@ def test_inline_python_that_writes_marks_only_its_write_call_paths_written():
                  "import os\nos.system('rm -rf /srv/b now')\nopen('/rd/r', 'w')",   # a call it does not model
                  "import subprocess\nsubprocess.run(['rm', '-rf', '/srv/b'])\nopen('/rd/r', 'w')",
                  "import os\nopen('/rd/r', 'w')\nos.symlink('/srv/a', '/srv/b')",
-                 "import shutil\npair = ('/srv/a', '/srv/b')\nshutil.copy(*pair)"):
+                 "import shutil\npair = ('/srv/a', '/srv/b')\nshutil.copy(*pair)",
+                 "import joblib\njoblib.dump(m, '/srv/b')\nopen('/rd/r', 'w')", "import shelve\nshelve.open('/srv/b')\nopen('/rd/r', 'w')"):
         assert sidefx.classify_paths("python3 - <<'E'\n" + code + "\nE\n", "/srv/u", "/wt", "/rd")["/srv/b"][0] \
             == "write", code
 
