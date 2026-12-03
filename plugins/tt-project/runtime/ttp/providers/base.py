@@ -293,6 +293,11 @@ class Provider:
         recorded request `argv` (already resuming it) with the compaction prompt. None: it cannot be built."""
         return (argv, self.compact_prompt) if self.compact_prompt else None
 
+    def compact_note(self, out: bytes) -> str:
+        """The summary a compaction turn returned as its answer (a provider with no compaction switch,
+        compactturn.py saves it as the session's note); "" for one whose CLI compacts itself."""
+        return ""
+
     def compact_result(self, out: bytes, session_id: str, since: float, env: dict | None = None) -> int | None:
         """The history's size right after a compaction turn that began at `since` (`out`: its output;
         0: the agent gave none), from Claude Code's compact_boundary event; None when nothing compacted."""

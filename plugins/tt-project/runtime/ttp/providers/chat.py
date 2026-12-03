@@ -26,6 +26,7 @@ class Chat(Claude):
     # whole-wake protected-file guard: ttp's tool hooks and system-prompt flags are wired for claude.
     coord_session = ""
     session_gap = "the coordinator session is not enabled on this provider yet"
+    compact_prompt = ""   # no session to compact: the Claude CLI's /compact has nothing to resume
     tool_hooks = False
 
     # Claude Code prices a model name it does not know at its fallback rate. With pricing.chat rows

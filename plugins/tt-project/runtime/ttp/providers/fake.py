@@ -22,6 +22,7 @@ from .base import Provider, RunUsage
 
 
 TURN_PROMPT = "compact now (a short turn on the session)"
+NOTE_PROMPT = "compact now: answer with your session_note"
 
 
 @register
@@ -32,18 +33,32 @@ class Fake(Provider):
     @property
     def compact_prompt(self) -> str:
         # With TTP_FAKE_AGENT_COMPACTS set, a resumed session compacts when asked, like Claude Code's;
-        # set to "turn" it has no prompt but a size switch, like Codex (compact_turn).
-        return "/compact" if os.environ.get("TTP_FAKE_AGENT_COMPACTS") not in (None, "", "turn") else ""
+        # set to "turn" it has no prompt but a size switch, like Codex (compact_turn), and to "note" no switch at
+        # all, like Cursor: the turn's answer is the summary (compact_note).
+        return "/compact" if os.environ.get("TTP_FAKE_AGENT_COMPACTS") not in (None, "", "turn", "note") else ""
 
     @property
     def after_answer(self) -> bool:
         return bool(os.environ.get("TTP_FAKE_AGENT_COMPACTS"))
 
     def compact_turn(self, argv, session_id):
-        if os.environ.get("TTP_FAKE_AGENT_COMPACTS") != "turn":
+        mode = os.environ.get("TTP_FAKE_AGENT_COMPACTS")
+        if mode not in ("turn", "note"):
             return super().compact_turn(argv, session_id)
         body = [a for i, a in enumerate(argv) if a != "--resume" and argv[i - 1:i] != ["--resume"]]
-        return body + ["--resume", session_id, "--compact-now"], TURN_PROMPT
+        return (body + ["--resume", session_id, "--compact-now"], TURN_PROMPT) if mode == "turn" else (
+            body + ["--resume", session_id], NOTE_PROMPT)
+
+    def compact_note(self, out):
+        try:
+            return str(json.loads(out).get("session_note") or "") if os.environ.get("TTP_FAKE_AGENT_COMPACTS") == "note" else ""
+        except ValueError:
+            return ""
+
+    def compact_result(self, out, session_id, since, env=None):
+        if os.environ.get("TTP_FAKE_AGENT_COMPACTS") == "note":
+            return 0 if self.compact_note(out) else None
+        return super().compact_result(out, session_id, since, env)
 
     resume_new_prompt = "reread"
     efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -62,7 +77,8 @@ class Fake(Provider):
     def compact_env(self, tokens: int) -> dict[str, str]:
         # With TTP_FAKE_AGENT_COMPACTS set, it has a compaction switch like Claude Code's: a context
         # past `tokens` (TTP_FAKE_CONTEXT) compacts in place (a compact_boundary in its output).
-        return {"TTP_FAKE_COMPACT_AT": str(int(tokens))} if tokens and os.environ.get("TTP_FAKE_AGENT_COMPACTS") else {}
+        return {"TTP_FAKE_COMPACT_AT": str(int(tokens))} if tokens and os.environ.get("TTP_FAKE_AGENT_COMPACTS") not in (
+            None, "", "note") else {}
 
     def build(self, *, role, model, effort, cwd, budget_usd, read_only, schema, restrictions,
               disallowed_tools=(), denied_reads=(), web=True):
@@ -125,7 +141,9 @@ def _main(role: str, args: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps({"_cost": cost, "_session": session, "_error": "error_max_budget_usd",
                                      "_output_tokens": 1000}))
         return 1
-    if prompt.strip() == "/compact" or "--compact-now" in args:   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
+    if prompt.strip() == NOTE_PROMPT:   # the summary-as-answer turn of a CLI with no switch (TTP_FAKE_COMPACT_FAIL: it fails)
+        out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {"session_note": "fake compaction summary"}
+    elif prompt.strip() == "/compact" or "--compact-now" in args:   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
         post = int(os.environ.get("TTP_FAKE_POST_TOKENS") or 0)
         out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {
             "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "post_tokens": post}}

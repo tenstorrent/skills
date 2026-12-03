@@ -39,8 +39,12 @@ from pathlib import Path
 from .. import cursorhook
 from . import register
 from .base import (_CLI_OUTPUT, CMD_MAX, LIMIT_RE, Provider, RunUsage, auth_error, challenged, cli_output, head80, input_hash,
-                   jsonl_from, price_row, request_rejected, status_check, stderr_tail)
+                   jsonl_from, last_json_object, price_row, request_rejected, status_check, stderr_tail)
 
+COMPACT_TURN_PROMPT = ("Compact this session. Reply with only a JSON object whose one key `session_note` holds your summary of it "
+                       "(at most 4,000 tokens: open threads, promises in your chat wording, pending checks, decisions with "
+                       "reasons, user corrections; quote a user's words only verbatim with their msg #N; names and terms in "
+                       "backticks). The next wake resends this session with the open orders, memory and last chats from disk.")
 PRICES = {"default": (3.0, 0.3, 15.0)}
 # A named model with no pricing.cursor row (a tier resolved from the CLI's own list, cursortiers.py,
 # can be the strongest reasoning model listed) is priced at TOP, the top published list rate of the
@@ -205,6 +209,30 @@ class Cursor(Provider):
         # `--resume [chatId]` continues a chat; the id is the session_id every stream event carries.
         ok = session_id and re.fullmatch(r"[A-Za-z0-9-]+", session_id)
         return ["--resume", session_id] if ok and "--resume" in cli_output(self.binary() or "agent", "--help") else []
+
+    after_answer = True
+
+    def compact_turn(self, argv, session_id):
+        # No compaction switch: the harness's turn on the same chat asks for the summary (a session_note)
+        # that compactturn saves. The recorded request's own resume is replaced; the prompt stays on stdin.
+        resume = self.resume_args(session_id)
+        if not resume:
+            return None
+        body = [a for i, a in enumerate(argv) if a != "--resume" and argv[i - 1:i] != ["--resume"]]
+        return body + resume, COMPACT_TURN_PROMPT
+
+    def compact_result(self, out, session_id, since, env=None):
+        # The summary is the turn's answer; 0: it has no per-call size (the next wake's usage gives it).
+        return 0 if self.compact_note(out) else None
+
+    def compact_note(self, out):
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".jsonl") as f:
+            f.write(out)
+            f.flush()
+            u = self.parse(Path(f.name))
+        got = u.structured if isinstance(u.structured, dict) else last_json_object(u.final_text or "")
+        return str((got or {}).get("session_note") or "").strip()
 
     def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
         # The CLI keeps each chat in <config>/chats/<md5 of the resolved cwd>/<chatId>/store.db, its config

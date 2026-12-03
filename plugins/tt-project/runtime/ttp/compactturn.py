@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import cacherefresh, coordsession, db as dbm
 
@@ -66,11 +67,11 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
                 post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
                 _book(p, proc, cfg, base)
                 if post is not None:
-                    _record(p, True, post, prov, proc, log)
+                    _record(p, cfg, True, post, prov, proc, log)
                     return
                 log(f"session compaction try {attempt} failed (exit {proc.returncode}): "
                     f"{(proc.stderr or b'no compact boundary in its output').decode(errors='replace').strip()[:200]}")
-            _record(p, False, 0, prov, None, log)
+            _record(p, cfg, False, 0, prov, None, log)
         finally:
             with cacherefresh._lock:
                 cacherefresh._inflight.discard(str(run_dir))
@@ -82,7 +83,7 @@ def start(p, cfg, log, run_dir, background: bool = True) -> bool:
     return True
 
 
-def _record(p, ok: bool, post: int, prov, proc, log) -> None:
+def _record(p, cfg, ok: bool, post: int, prov, proc, log) -> None:
     sid = ""
     if proc is not None:
         import tempfile
@@ -93,6 +94,10 @@ def _record(p, ok: bool, post: int, prov, proc, log) -> None:
     d = dbm.DB(p.db.path)
     try:
         state = coordsession.compacted_after(d.kv(coordsession.KEY), ok, time.time(), post, sid)
+        if ok and proc is not None and (note := prov.compact_note(proc.stdout)):   # no switch: the answer is the summary
+            from .relay import agent_orders
+            if path := coordsession.save_note(SimpleNamespace(db=d, state=p.state), sid or state["id"], note, agent_orders(cfg)):
+                log(f"coordinator session note saved to {path}")
         d.set_kv(coordsession.KEY, state)
     finally:
         d.close()

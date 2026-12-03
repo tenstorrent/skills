@@ -3972,7 +3972,7 @@ class Daemon:
                     lambda s: bool(prov.resume_args(s)) and prov.session_saved(s, cwd, env), time.time(),
                     no_session=coordsession.gap(prov), provider=provider,
                     prompt_resumes=bool(prov.resume_new_prompt), daemon_started=self._started,
-                    after_answer=prov.after_answer)
+                    after_answer=prov.after_answer, switch=coordsession.agent_compacts(prov))
             except Exception as e:   # the next session, seeded with the hand-off: never a stateless turn
                 session_mode, why = "new", f"decide failed: {type(e).__name__}: {e}"[:200]
                 log(self.p, f"coordinator session {why}")

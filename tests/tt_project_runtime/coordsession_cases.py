@@ -805,9 +805,9 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
 
 def _cs_compactions_asked(sessions, sid):
     """How many compaction prompts the session's transcript holds (the harness's turns between wakes)."""
-    from ttp.providers.fake import TURN_PROMPT
+    from ttp.providers.fake import NOTE_PROMPT, TURN_PROMPT
     rows = [json.loads(x) for x in (sessions / f"{sid}.jsonl").read_text().splitlines() if x.strip()]
-    return sum(1 for r in rows if str(r.get("prompt") or "").strip() in ("/compact", TURN_PROMPT))
+    return sum(1 for r in rows if str(r.get("prompt") or "").strip() in ("/compact", TURN_PROMPT, NOTE_PROMPT))
 
 
 def test_coordsession_a_wake_with_a_digest_over_the_limit_is_not_compacted_first(env, monkeypatch):
@@ -3772,14 +3772,84 @@ def test_codex_compact_turn_resumes_the_session_with_a_one_token_limit_and_reads
     assert codex.compact_result(b"", "sid-1", since + 100) is None, "a compaction before the turn is not this one's"
 
 
-def test_cursor_and_chat_keep_their_compaction_paths():
-    """Cursor has no switch, so it keeps the harness-supplied summary at the wake; the chat provider keeps
-    no coordinator session, so no wake of it is compacted, before or after an answer."""
+def test_coordsession_a_provider_with_no_switch_compacts_after_its_answer_and_saves_the_summary(env, monkeypatch):
+    """Cursor has no compaction switch: the harness's turn on the resumed session asks for the summary as
+    its answer and saves it as the session's note; the digest's wake is not asked for it first."""
+    from ttp import coordsession, obligations
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "note")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    oid = obligations.add(p, "Report the soak result by 17:00 PST")
+    over = int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(over))
+    second, _, prompt2 = wake("second order")
+    assert (second["mode"], second["why"]) == ("resume", "continued") and coordsession.COMPACT_HEAD not in prompt2
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 1 and st["id"] == sid and st["restore"] is True
+    assert [c["how"] for c in st["compactions"]] == ["after-answer"]
+    assert coordsession.load_note(p, sid) == "fake compaction summary"
+    monkeypatch.delenv("TTP_FAKE_USAGE_CONTEXT")
+    third, _, prompt3 = wake("third order")
+    assert third["restore"] is True and coordsession.RESTORE_HEAD in prompt3
+    restored = prompt3.split(coordsession.RESTORE_HEAD, 1)[1]
+    assert oid in restored and "fake compaction summary" in restored
+
+
+def test_coordsession_a_no_switch_provider_is_compacted_before_the_digest_only_past_the_ceiling():
+    from ttp import coordsession
+    cfg, ceil = _cs_cfg(), None
+    st = _cs_state(context_tokens=int(coordsession.limit(_cs_cfg(), _cs_state())) + 1000)
+    ceil = coordsession.ceiling(cfg, st)
+    args = (cfg, st, "k1", "m", "high", lambda s: True, 1000.0)
+    assert coordsession.decide(*args, after_answer=True, switch=False)[1] == "continued"
+    assert coordsession.decide(*args, after_answer=True, switch=True)[1] == "continued"
+    over = {**st, "context_tokens": ceil + 1}
+    assert coordsession.decide(cfg, over, "k1", "m", "high", lambda s: True, 1000.0, after_answer=True, switch=False) == (
+        "resume", "compact"), "nothing else guards its window"
+    assert coordsession.decide(cfg, over, "k1", "m", "high", lambda s: True, 1000.0, after_answer=True, switch=True)[1] == "continued"
+
+
+def test_coordsession_a_failed_summary_turn_is_retried_once_and_keeps_the_session(env, monkeypatch):
+    from ttp import coordsession
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "note")
+    monkeypatch.setenv("TTP_FAKE_COMPACT_FAIL", "1")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000))
+    wake("second order")
+    st = p.db.kv(coordsession.KEY)
+    assert _cs_compactions_asked(sessions, sid) == 2 and st["id"] == sid and not st.get("compactions")
+    assert not coordsession.load_note(p, sid)
+
+
+def test_coordsession_no_compaction_turn_is_paid_for_at_red_or_past_a_cap_with_a_summary_answer(env, monkeypatch):
+    _cs_no_paid_compaction_at_red(env, monkeypatch, "note")
+
+
+def test_cursor_compact_turn_resumes_the_chat_and_reads_the_summary_from_its_answer(tmp_path, monkeypatch):
+    from ttp.providers import get_provider
+    cursor = get_provider("cursor")
+    monkeypatch.setattr(cursor, "resume_args", lambda sid: ["--resume", sid])
+    assert cursor.after_answer and not cursor.compact_prompt
+    argv, prompt = cursor.compact_turn(["agent", "-p", "--resume", "old", "--model", "m"], "chat-1")
+    assert argv == ["agent", "-p", "--model", "m", "--resume", "chat-1"] and "session_note" in prompt
+    monkeypatch.setattr(cursor, "resume_args", lambda sid: [])
+    assert cursor.compact_turn(["agent", "-p"], "chat-1") is None, "a CLI that cannot resume has no such turn"
+
+    def stream(text):
+        return json.dumps({"type": "result", "subtype": "success", "session_id": "chat-1", "result": text}).encode()
+    note = json.dumps({"session_note": "open threads: x"})
+    assert cursor.compact_note(stream(note)) == "open threads: x" and cursor.compact_result(stream(note), "chat-1", 0.0) == 0
+    assert cursor.compact_note(stream("done")) == "" and cursor.compact_result(stream("done"), "chat-1", 0.0) is None
+
+
+def test_chat_keeps_no_coordinator_session_so_no_wake_of_it_is_compacted():
     from ttp import coordsession
     from ttp.providers import get_provider
-    cursor, chat = get_provider("cursor"), get_provider("chat")
-    assert not cursor.after_answer and not coordsession.agent_compacts(cursor)
-    assert chat.coord_session == "" and coordsession.gap(chat)
+    chat = get_provider("chat")
+    assert chat.coord_session == "" and coordsession.gap(chat) and not chat.after_answer
     st = _cs_state(context_tokens=10**6)
     assert coordsession.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0,
                                no_session=coordsession.gap(chat), after_answer=chat.after_answer)[0] == "stateless"

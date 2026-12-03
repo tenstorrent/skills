@@ -221,7 +221,8 @@ def prefix_key(system: str | None, context: str | None, schema: dict | None, pro
 
 def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, now: float,
            no_session: str = "", provider: str = "", prompt_resumes: bool = True,
-           daemon_started: float | None = None, after_answer: bool = False) -> tuple[str, str]:
+           daemon_started: float | None = None, after_answer: bool = False,
+           switch: bool = True) -> tuple[str, str]:
     """(mode, why) of one wake: "resume" or "new" (the next session, seeded with the hand-off). A daemon
     restart or a reboot changes nothing here: the saved session is resumed by its id (a transcript gone
     since a restart only says so in why; `daemon_started` is when this daemon started). `state`
@@ -231,7 +232,8 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
     `prefix_key` resumes ("prompt changed": the wake leads with changed_block()) unless the wake's
     `provider` differs from the session's or cannot resume with a changed prompt (`prompt_resumes`
     False: Provider.resume_new_prompt ""). `after_answer`: the provider's session compacts after a
-    wake's answer (compact_due), so a wake with a new digest is never compacted first."""
+    wake's answer (compact_due), so a wake with a new digest is never compacted first, except one with no
+    own `switch` (agent_compacts) past ceiling(): nothing else guards its window."""
     if no_session:
         return "stateless", no_session
     st = state if isinstance(state, dict) else {}
@@ -254,7 +256,8 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
         return "new", "session not saved since daemon restart" if restarted else "session not saved"
     if st.get("rerun"):   # a failed resume the provider did not reject (a crash, a lost process): same session
         return "resume", "rerun"
-    if not after_answer and compact_due(cfg, st, model):
+    if compact_due(cfg, st, model) and (not after_answer or (
+            not switch and as_float(st.get("context_tokens"), 0) >= ceiling(cfg, st, model))):
         return "resume", "compact"   # the same session compacts in place (agent switch or session_note)
     return "resume", "prompt changed" if changed else "continued"
 
