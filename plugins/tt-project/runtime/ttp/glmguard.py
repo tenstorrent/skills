@@ -153,10 +153,11 @@ LOOP_WHY = "a write or delete names the variable of a loop over a list the guard
 STATE_DB_WHY = "a run on the GLM arm may not read or write the project's database or machine records by hand"
 # the plain literal form to resend, named in every such refusal
 HIDDEN_HINT = ("write the target path literally in the command's own words, with no $VAR, ${...}, $( ), backticks or "
-               "globs in it (for example `rm /abs/dir/file` or `echo x > /abs/dir/file`); a variable inside a "
-               "double-quoted `sh -c` or `bash -c` string is written out as the literal `sh -c '<command>'`; a "
-               "heredoc script with a variable program is refused only when written and run in one command, so write "
-               "it in one call and run it in the next")
+               "globs in it (for example `rm /abs/dir/file` or `echo x > /abs/dir/file`)")
+# the refusal's longer form: the two cases that most often need a rewrite beyond the plain literal path
+HIDDEN_REFUSAL_HINT = (HIDDEN_HINT + "; a variable inside a double-quoted `sh -c` or `bash -c` string is written out as "
+                       "the literal `sh -c '<command>'`; a heredoc script with a variable program is refused only when "
+                       "written and run in one command, so write it in one call and run it in the next")
 STATE_DB = re.compile(r"\bproject\.db\b|\bmachine-workers\.json\b|\b\.tt-project/(?:locks|machines)\b")
 # Every run on the chat model (the code arm, a GLM work route, a routine coordinator lane, a bench run as a task):
 # human interaction stays on Opus, so its outward posts become drafts an Opus step reviews and sends.
@@ -1661,9 +1662,9 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         return f"{SERVICE_WHY}: {svc.group(0)[:120]}"
     if writes and (m := HIDDEN.search(_inert(_audited_code(command_view(True), e, True)))) \
             and not _readers_only(view):
-        return f"{HIDDEN_WHY}: {m.group(0).strip()[:80]}; {HIDDEN_HINT}"
+        return f"{HIDDEN_WHY}: {m.group(0).strip()[:80]}; {HIDDEN_REFUSAL_HINT}"
     if writes and (loop := computed_loop_write(_inert(view))):
-        return f"{LOOP_WHY} (`{loop[:80]}`); {HIDDEN_HINT}"
+        return f"{LOOP_WHY} (`{loop[:80]}`); {HIDDEN_REFUSAL_HINT}"
     commands, _ = hook._split(cmd)   # heredoc bodies a program, not a shell, reads are its input
     for sub in pathguard._substitutions(commands):   # "$(...)" runs a command too
         if why := shell_refusal(sub, cwd, run_dir, e, remote, writes, power, services):
