@@ -118,6 +118,9 @@ def test_a_waiting_hand_offs_self_check_reaches_the_final_hand_off_and_metrics_s
     assert with_waiting_followups(done, waited) == {**done, "self_check": "steps ticked"}
     own = {**done, "self_check": "its own"}
     assert with_waiting_followups(own, waited) == own, "never overwritten"
+    keep = with_waiting_followups(done, {**waited, "resolves": ["28a36eb48e4dd603"]})
+    assert keep["resolves"] == ["28a36eb48e4dd603"], "the note the waiting hand-off fixes is kept"
+    assert with_waiting_followups({**done, "resolves": ["its own"]}, {**waited, "resolves": ["x"]})["resolves"] == ["its own"]
     assert with_waiting_followups({**done, "self_check": " "}, waited)["self_check"] == "steps ticked"
     for no in ({"status": "waiting"}, {"self_check": " "}, {"self_check": True}, None):
         assert with_waiting_followups(done, no) == done, no

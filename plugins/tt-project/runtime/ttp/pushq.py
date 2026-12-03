@@ -3272,6 +3272,7 @@ def _apply(p: Project, b: dict, m: dict, alert: Callable, now: float) -> None:
         for tid in dict.fromkeys(r["task"] for r in rows):
             _settle(p, tid, b, m, now)
         # In the transaction that finalizes the batch: a crash before it commits records them again.
+        _reopen_reverted(p, shipped)
         _resolve_upstream(p, shipped, version)
         if outcome in ("moved", "busy", "env_fault", "worker_loss", "script_torn", "setup_fault", "rejected", "nothing", "landed", "pushed",
                        "tip_failed", "yielded", "retargeted", "stopped") and back:
@@ -3399,7 +3400,7 @@ def resolves_of(p: Project, review_id: int) -> list[tuple[str, dict]]:
                  if isinstance(e, dict) and isinstance(e.get("inherited"), list)
                  for i in e["inherited"] if str(i).lstrip("#").isdigit()]
     seeds = ([review] if review else []) + push._reviewed_tasks(p, str(review_id)) + [t for t in inherited if t]
-    return notes_of(note_chain(p, seeds))
+    return notes_of(note_chain(p, [*seeds, *(r for t in seeds for r in _relanded(p, t))]))
 
 
 def note_chain(p: Project, seeds: list[dict]) -> list[dict]:
@@ -3441,6 +3442,26 @@ def _resolution_text(t: dict) -> str:
     summary (its title when it has none), never another task's."""
     summary = " ".join(str(load_result(t.get("result")).get("summary") or "").split())
     return f"#{t['id']} {summary or t.get('title') or ''}"[:300]
+
+
+def _reopen_reverted(p: Project, review_ids: list[int]) -> None:
+    """Reopen (upstream.reopen) each note recorded fixed for a task whose change a pushed forward revert
+    took off the push branch (the revert's `reverts:<id>` label): its fixed-in version no longer holds.
+    The task that re-lands the change (`relands:<id>`) records it again at its own version."""
+    for rid in dict.fromkeys(review_ids):
+        t = p.db.task(rid)
+        for lb in task_labels(t) if t else []:
+            if lb.startswith("reverts:") and lb.partition(":")[2].isdigit():
+                owner = int(lb.partition(":")[2])
+                for fp, _ in resolves_of(p, owner):
+                    try:
+                        if not upstream.wontfixed(fp) and upstream.reopen(fp, f"#{rid} reverted #{owner}", p.name):
+                            _event(p.db, None, "upstream_reopened", f"revert #{rid} of #{owner} took out the fix of "
+                                   f"upstream note {fp}: it is open again until it is re-landed", queued=False,
+                                   severity="low")
+                    except (OSError, ValueError) as e:
+                        _event(p.db, None, "upstream_resolve_failed", f"could not reopen upstream note {fp} after "
+                               f"revert #{rid} ({e})", queued=True)
 
 
 def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) -> None:

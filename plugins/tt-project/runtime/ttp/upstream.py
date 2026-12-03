@@ -1416,9 +1416,19 @@ def wontfixed(fp: str, recs: list[dict] | None = None) -> dict | None:
 
 
 def resolution(fp: str, recs: list[dict] | None = None) -> dict | None:
-    """The latest resolution of note `fp`, or None."""
-    got = [r for r in (_ledger_records() if recs is None else recs) if r.get("kind") == "resolve" and r.get("fp") == fp]
-    return got[-1] if got else None
+    """The latest resolution of note `fp`, or None (also after a reopen no later resolution replaced)."""
+    got = [r for r in (_ledger_records() if recs is None else recs) if r.get("kind") in ("resolve", "reopen") and r.get("fp") == fp]
+    return got[-1] if got and got[-1].get("kind") == "resolve" else None
+
+
+def reopen(fp: str, note: str = "", by: str = "", now: float | None = None) -> dict | None:
+    """The fix of note `fp` is no longer live (a revert took it out): it reads open again, with no
+    fixed-in version, until it is resolved afresh. None, writing nothing, when it has no resolution."""
+    fp = _check_fp(fp)
+    if not resolution(fp):
+        return None
+    return _clean_record({"kind": "reopen", "fp": fp, "note": cut(" ".join(note.split()), "it"), "by": by,
+                          "ts": now or time.time()})
 
 
 def ack(fp: str, name: str, evidence: str, now: float | None = None) -> dict:
@@ -1679,6 +1689,8 @@ def wake_fixed(p: project.Project, version: str, now: float | None = None) -> li
             out.append(wf)
             continue
         res = resolution(fp, recs)
+        if not res:   # reopened: no fix to tell of
+            continue
         key = f"{fp}@{res['fixed_in']}"
         if fp not in mine or key in seen or acked(fp, recs) or not at_least(version, res["fixed_in"]):
             continue
@@ -2225,7 +2237,9 @@ def _resolved_for(via: str) -> list[dict]:
         return []
     out = []
     for fp in dict.fromkeys(r["fp"] for r in recs if r.get("kind") in ("resolve", "wontfix") and r.get("fp") in fps):
-        out.append([r for r in recs if r.get("fp") == fp and r.get("kind") in ("resolve", "wontfix")][-1])
+        last = [r for r in recs if r.get("fp") == fp and r.get("kind") in ("resolve", "wontfix", "reopen")][-1]
+        if last.get("kind") != "reopen":   # a reopened note has nothing to send back
+            out.append(last)
     out.sort(key=lambda r: float(r.get("ts") or 0))
     return [{k: r.get(k) for k in ("kind", "fp", "fixed_in", "note", "by", "ts") if k != "kind" or r.get(k) == "wontfix"}
             for r in out[-RESOLVED_BACK_MAX:]]

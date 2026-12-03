@@ -12650,6 +12650,52 @@ def test_upstream_wontfix_closes_a_note_with_a_reason_and_no_release(env, monkey
     assert len(upstream._ledger_records()) == n and upstream.resolution(fp) is None
 
 
+def test_a_note_a_waiting_hand_off_lists_is_recorded_when_its_on_pass_became_the_final_hand_off(env, monkeypatch):
+    """A code task hands off `waiting` on its checks with `resolves` at the top and an on_pass of only
+    status and summary: the on_pass is what is stored, so the push queue and `--resolve`'s version check
+    saw no note. The stored hand-off keeps the waiting one's `resolves`."""
+    from ttp import pushq, upstream
+    from ttp.daemon import with_waiting_followups
+    s = _pq(env, monkeypatch)
+    upstream.append("other", 2, [{"title": "upstream: waited", "spec": "s"}])
+    fp = upstream.fingerprint("upstream: waited", "s")
+    on_pass = {"status": "done", "summary": "fixed"}
+    s.p.db.update_task(s.code, result=json.dumps(with_waiting_followups(
+        on_pass, {"status": "waiting", "resolves": [fp], "on_pass": on_pass})))
+    assert upstream.fixing_task(s.p.db, fp) == s.code
+    pushq._resolve_upstream(s.p, [s.review], "0.3.1")
+    assert upstream.resolution(fp)["fixed_in"] == "0.3.1"
+
+
+def test_a_revert_reopens_the_notes_it_took_out_and_the_re_land_records_them_at_its_own_version(env, monkeypatch):
+    """A forward revert (`reverts:<id>`) that lands takes the fix of a note recorded fixed in version V
+    off the push branch: the note reads open again with no V, even for a re-land cut in V. The fix
+    task that re-lands it (`relands:<id>`) records it at its own version, though its hand-off lists none."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    upstream.append("other", 2, [{"title": "upstream: reverted", "spec": "s"}])
+    fp = upstream.fingerprint("upstream: reverted", "s")
+    s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": [fp]}))
+    pushq._resolve_upstream(s.p, [s.review], "0.3.1")
+    assert upstream.resolution(fp)["fixed_in"] == "0.3.1"
+    rev = s.p.db.add_task("Revert #1 b: post-landing tests fail", "s", kind="review", labels=[f"reverts:{s.code}"])
+    pushq._reopen_reverted(s.p, [rev])
+    assert upstream.state(fp) == "open" and upstream.resolution(fp) is None
+    n = len(upstream._ledger_records())
+    pushq._reopen_reverted(s.p, [rev])
+    assert len(upstream._ledger_records()) == n, "reopened twice"
+    pushq._resolve_upstream(s.p, [rev], "0.3.1")
+    assert upstream.resolution(fp) is None, "a revert fixes nothing"
+    fix = s.p.db.add_task("Fix #1 b: post-landing tests fail", "s", kind="code", labels=[f"relands:{s.code}"])
+    s.p.db.update_task(fix, status="done", result=json.dumps({"status": "done", "summary": "fixed again"}))
+    again = s.p.db.add_task(f"Review #{fix}: the fix", "s", kind="review")
+    pushq._resolve_upstream(s.p, [again], "0.3.1")
+    assert upstream.resolution(fp)["fixed_in"] == "0.3.1", "the stale version is not kept as the skip"
+    pushq._resolve_upstream(s.p, [again], "0.3.2")
+    r = upstream.resolution(fp)
+    assert r["fixed_in"] == "0.3.2" and f"#{s.code}" in r["note"], r
+
+
 def test_a_note_is_recorded_fixed_from_the_task_given_it_never_from_a_task_that_only_unblocked_it(env, monkeypatch):
     """A review that accepts an earlier task's commits (`inherited`) reads that task's hand-off: a note
     it lists is recorded with its own summary, even when the reviewed task (which only fixed a test in

@@ -363,6 +363,7 @@ def apply(p: Project, job: dict, got: dict) -> str:
         if c.get("revert_head"):   # the revert first; the fix starts once it has landed, on top of it
             with db.tx():
                 tid = db.add_task(f"Revert {who}{REVERT_TITLE_TAIL}", kind="review", status="pushing",
+                                  labels=[f"reverts:{owner}"] if owner else None,
                                   spec=(f"Forward revert of ..{c['guilty']} by the post-landing checks: {only}."
                                         if only else f"Forward revert of {span} by the post-landing checks.")
                                   + (f" Not narrower: {c['narrow_why']}" if c.get("narrow_why") else ""))
