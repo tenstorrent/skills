@@ -173,7 +173,7 @@ disk untouched, with no migration; nothing else is reclaimed by check recovery.
    before its turn: no new row and no new question. Each decision names the model that answered
    (the watcher's, Jev, or the Haiku fallback). Model-free rules
    then skip what is still pending (a detached job with no exit code, a lock still held, checks or
-   a push still running or queued, a probe pass the last turn already saw); Jev, where its
+   a push still running or queued, a probe pass the last turn already saw and ended ok on); Jev, where its
    `wake_gate` use is on, judges the rest; anything else wakes as before. A skip re-defers the
    task with a doubling backoff (`backoff_s` to `max_backoff_s`) and keeps the probe answer it
    saw; the probe loop wakes it at once when that answer changes. The next real turn settles each
