@@ -1565,7 +1565,7 @@ def text(rep: dict) -> str:
                    + (f", serialized {ln['serialized']}" if ln.get("serialized") else "")
                    + ("; classes: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(ln["classes"].items()))
                       if ln.get("classes") else "")
-                   + (f" ({ln['outer']} under a provider window or machine limit, not the slot count)"
+                   + (f"; {ln['outer']} of the contention under a provider window or machine limit, not the slot count"
                       if ln.get("outer") else "")
                    + (f", {ln['waiting_now']} waiting now" if ln["waiting_now"] else "") + extra)
     if hc := rep.get("host_checks"):
