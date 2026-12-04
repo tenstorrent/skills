@@ -387,7 +387,7 @@ def adopt_branch(p: Project, tid: int, name: str, why: str = "") -> str:
     the task is running, a running task works on its branch (works_on) or a push is pending, the branch is missing, checked
     out with uncommitted changes, held by an open task outside the lineage, or its head is neither
     the saved result's head nor built on a lineage branch."""
-    from .db import TERMINAL_TASK_STATES, load_result
+    from .db import load_result
     task = p.db.task(tid)
     if not task:
         raise ValueError(f"no task {tid}")
@@ -798,7 +798,6 @@ def prune_rebase_starts(p: Project, open_tasks: list[dict]) -> list[int]:
     """Delete the REBASE_START_REF and FORK_POINT_REF of every finished task whose worktree is gone
     and that no open task still continues or names (needed_by); returns the task ids pruned. Safe to
     repeat."""
-    from .db import TERMINAL_TASK_STATES
     pruned = []
     refs = _git(p.root, "for-each-ref", "--format=%(refname)", REBASE_START_REF[:-1], FORK_POINT_REF[:-1],
                 check=False).split()
@@ -1680,7 +1679,6 @@ def _sweep_stray(p: Project, w: dict, open_tasks: list[dict], now: float, older_
     (changed tracked and untracked ones, and hand-off artifacts) are first copied to
     state/archive/worktrees/<folder name>/ with a patch of the tracked changes, when they total at
     most STRAY_ARCHIVE_MAX_MB; more keeps it. A worktree of an open task is never touched."""
-    from .db import TERMINAL_TASK_STATES
     path, rec = w["path"], w["rec"]
     task = p.db.task(w["task"])
     res = {"task": w["task"], "run": None, "stray": True, "path": str(path),
@@ -2293,7 +2291,6 @@ def run_held(p: Project, w: dict, task: dict | None, open_tasks: list[dict], now
     """Why the worktree `w` in a run directory (see run_worktrees) must stay for now, or None: no run
     of this project owns it, its run is still going, its task is still open, its run ended under
     FINISH_GRACE_S (or `older_than_s`) ago, or the task's own worktree would be held (held_by)."""
-    from .db import TERMINAL_TASK_STATES
     run = w["run"]
     if run is None:
         return "no run of this project owns its folder"
@@ -2315,7 +2312,7 @@ def review_over(p: Project, task: dict) -> bool:
     """Whether the review a finished task's worktree is kept for is over: the task is itself a
     review, or a review of it has ended (passed or failed) and the coordinator has seen that. A failed
     review's fix continues the task, so needed_by keeps the worktree for it."""
-    from .db import TERMINAL_TASK_STATES, dependency_ids
+    from .db import dependency_ids
     if task.get("kind") == "review":
         return True
     rows = p.db.q("SELECT id, depends_on FROM tasks WHERE kind='review' AND status IN (%s) AND depends_on LIKE ?"
