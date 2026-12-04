@@ -1147,7 +1147,7 @@ def safe_eta(fn, default):
 
 
 def clip(text: Any, n: int) -> str:
-    """`text` on one line, at most `n` characters, cut at a word where one is near; a cut inside a
+    """`text` on one line, about `n` characters, cut at a word where one is near; a cut inside a
     `ttp config` command moves past it (config_safe_cut), so the key and value stay whole."""
     s = " ".join(str(text or "").split())
     if len(s) <= n:
@@ -2030,9 +2030,10 @@ OFF_VALUE = {"coordinator.session.tools": "read_only", "delivery.own_push": "off
 
 
 # A `ttp config <project> <key> <value>` command named in a hand-off (the one the worker cannot
-# run itself); its value is one whitespace-free word, as a hand-off states it.
-CONFIG_CMD = re.compile(r"\bttp config \S+ (?P<key>[\w.]+)(?P<val> \S+)?")
+# run itself); its value is one whitespace-free word, as a hand-off states it, and the advice
+# marker after it belongs to the command, so a cut never separates the two.
 USER_ONLY_ADVICE = " (user-only setting: ask the user)"
+CONFIG_CMD = re.compile(r"\bttp config \S+ (?P<key>[\w.]+)(?P<val> \S+)?(?P<marked>" + re.escape(USER_ONLY_ADVICE) + ")?")
 
 
 def user_only_change(raw: dict, key: str, val) -> str | None:
@@ -2075,7 +2076,7 @@ def user_only_config_advice(text: str, raw: dict) -> str:
     uses): what reads the hand-off asks the user instead of queueing a run that cannot set it."""
     out, at = [], 0
     for m in CONFIG_CMD.finditer(text):
-        if not m.group("val"):   # a read: no value is being set
+        if not m.group("val") or m.group("marked"):   # a read sets nothing; a marked one is done
             continue
         val = m.group("val").strip()
         try:
