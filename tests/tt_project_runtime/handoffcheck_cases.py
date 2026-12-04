@@ -1425,7 +1425,7 @@ def _cover_venv(root, pkg_dir):
     (bin_ / "pytest").write_text("")
 
 
-def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(env, monkeypatch):
+def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(env):
     from ttp import handoffcheck
     pkgs = env["tmp"] / "pkgs"
     pkgs.mkdir()
@@ -1443,7 +1443,7 @@ def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(e
     assert handoffcheck.cover_python({"worker": {"handoff_python": "/no/such/python"}}, p.root).endswith(".venv/bin/python")
 
 
-def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_still_counts(env, monkeypatch):
+def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_still_counts(env):
     from ttp import handoffcheck
     p, task, _ = _cover_branch(env, (
         "import pytest\n\n@pytest.fixture\ndef needs():\n    import nosuchpackage_x\n\n"
