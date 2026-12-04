@@ -11927,7 +11927,7 @@ class Daemon:
                        lost.get(sp, 0), "route_wait" if tid in ctx.get("route_wait", {}) else None) if gate else (
                 "budget.max_parallel_workers", workers, sum(busy.values()), sum(lost.values()))
             if float((glm_waits.get(str(tid)) or {}).get("until") or 0) > now:   # a known wait: nothing raised before its bound
-                self._ready_note(acc, t, "other", now, was_ready, last, capinfo[:4] + ("glm_window",))
+                self._ready_note(acc, t, "glm_window", now, was_ready, last, capinfo)
                 self._unstarted_held.add(tid)
                 obligations._retire(db, now, "held: GLM window wait", fp)
                 continue
