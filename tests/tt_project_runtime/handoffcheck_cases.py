@@ -1290,9 +1290,11 @@ def test_a_done_hand_off_is_refused_in_run_for_a_covering_test_that_fails_and_pa
     got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "test_rules_decide fails on the base too"},
                                run_dir)
     assert got["failed"] is None and "covering tests: " in got["notes"][0], got
-    assert (run_dir / handoffcheck.COVER_FILE).read_text() == head
+    assert (run_dir / handoffcheck.COVER_FILE).read_text().split("\n")[0] == head
     monkeypatch.setattr(handoffcheck, "_pytest", lambda *a: 1 / 0)
-    assert handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir) == {}, "a passed head is not rerun"
+    again = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir)
+    assert again.get("failed") is None and again["notes"] == ["covering tests: 2 of 2 ran in the 45 s cap, 0 skipped"], \
+        "a passed head is not rerun, and its note is kept"
     assert handoffcheck.verdict(p, {}, task, {"status": "blocked", "summary": "x"}, None) == {}, "only a finished hand-off"
 
 

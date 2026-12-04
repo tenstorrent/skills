@@ -7999,8 +7999,8 @@ class Daemon:
         try:
             if task and not _push_rechecked(task):
                 cfg = self.cfg
-                if self._lean_reap:   # a lean re-reap runs no scan: the hand-off gate is switched off
-                    cfg = {**cfg, "worker": {**(cfg.get("worker") or {}), "handoff_slop_check": False}}
+                if self._lean_reap:   # a lean re-reap runs no scan and no covering tests: their hand-off gates are switched off
+                    cfg = {**cfg, "worker": {**(cfg.get("worker") or {}), "handoff_slop_check": False, "handoff_covering_cap_s": 0}}
                 handoffcheck.prefetch(self.p, cfg, task, result, run_dir)
         except Exception as e:   # verdict runs them again inside the transaction
             log(self.p, f"task {task_id}: the hand-off checks failed to run early: {type(e).__name__}: {e}")

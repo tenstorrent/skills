@@ -49,13 +49,13 @@ import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+from . import boundedchild
 from .project import Project, durable_write
 
 KEY = "handoff_check_sendbacks"   # in the task's result: send-backs so far
@@ -82,6 +82,7 @@ SLOP_BUDGET_S = 60                  # the slop scan's own time box at a hand-off
 SLOP_STEP_SHARE = 0.5               # inside a daemon tick step, the share of the step's time left the scan may use
 SLOP_SHOW = 20                      # the findings a send-back lists
 COVER_CAP_S = 45                    # the covering tests' time box at a hand-off (worker.handoff_covering_cap_s)
+COVER_FIRST = 0.8                   # the share of the time the first run gets: the rest reruns what failed
 COVER_MIN_S = 15                    # less time than this left: they are skipped, a pytest start alone takes seconds
 COVER_MAX_NODES = 300               # the tests one run names, best ranked first
 COVER_SHOW = 20                     # the failing tests a send-back lists
@@ -323,7 +324,7 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
             {n["at"] for n in d["new_noisy"][:SLOP_SHOW]})
 
 
-def covering_nodes(root: Path, diff: str) -> list[str]:
+def covering_nodes(root: Path, diff: str, fork: str | None = None) -> list[str]:
     """The pytest node ids of the tests that cover the modules `diff` touches, best first: a test whose body
     names a function the diff changes, then the rest of the module's own tests (`tests/test_<module>.py`, or
     `tests/<dir>/<module>_cases.py`, run under `tests/test_<dir>.py`, which includes them), then any other test, in a case file too, that
@@ -332,18 +333,30 @@ def covering_nodes(root: Path, diff: str) -> list[str]:
     mods = {Path(f).stem for f in files}
     prefixes = tuple(f"test_{m.group(1).replace('-', '_')}" for f in files if (m := re.match(r"plugins/([^/]+)/", f)))   # a plugin's tests only
     funcs = {a or b for a, b in re.findall(r"^@@.*?@@\s*(?:async\s+)?def (\w+)|^[+-]\s*(?:async\s+)?def (\w+)", diff, re.M)}
+    if fork:   # the functions the diff really changes, where testpick can tell, else the hunk headers' guess
+        from . import testpick
+        exact = [testpick.changed_defs(root, fork, "HEAD", f) for f in files]
+        if all(e is not None for e in exact):
+            funcs = set().union(*exact)
     func_re = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(funcs))) + r")\b") if funcs else None
     ranked: dict[str, int] = {}
+    parsed: dict[Path, tuple | None] = {}
+
+    def parse(path: Path):
+        if path not in parsed:
+            try:
+                text = path.read_text(encoding="utf-8")
+                parsed[path] = (text, text.splitlines(), ast.parse(text))
+            except (OSError, SyntaxError, ValueError):
+                parsed[path] = None
+        return parsed[path]
 
     def add(path: Path, host: str, mod: str, own: bool) -> None:
         mod_re = re.compile(rf"\b{re.escape(mod)}\b")
-        try:
-            text = path.read_text(encoding="utf-8")
-            if not own and not mod_re.search(text):
-                return
-            lines, tree = text.splitlines(), ast.parse(text)
-        except (OSError, SyntaxError, ValueError):
+        got = parse(path)
+        if got is None or (not own and not mod_re.search(got[0])):
             return
+        _, lines, tree = got
         for n in tree.body:
             if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"):
                 body = "\n".join(lines[n.lineno - 1:n.end_lineno])
@@ -366,21 +379,14 @@ def _pytest(root: Path, nodes: list[str], seconds: float) -> tuple[list[str], in
     """Run `nodes` under pytest in `root` for at most `seconds`: (the ids that failed, the ids that finished).
     The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id."""
     env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}   # a kill keeps what ran
-    proc = subprocess.Popen([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", *nodes],
-                            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            start_new_session=True)
-    try:
-        out = proc.communicate(timeout=max(seconds, 1))[0]
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        out = proc.communicate()[0]
-    out = out or ""
+    out = boundedchild.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", *nodes],
+                           max(seconds, 1), cwd=str(root), env=env, stderr="stdout").out or ""
     return (sorted(set(re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)", out, re.M))),
             len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)))
 
 
 def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run_dir: Path | None = None,
-                 deadline: float | None = None) -> tuple[str | None, str]:
+                 deadline: float | None = None, fork: str | None = None) -> tuple[str | None, str]:
     """The run of the tests that cover the modules the diff touches (covering_nodes), beyond the smoke
     set, as a done hand-off's gate: (a send-back line naming the ones that fail at the head twice, or None;
     a note for the log saying what was skipped). It runs only where the checkout is at `head`, for at most
@@ -395,25 +401,28 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
     try:
         shas = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD", head], capture_output=True, text=True,
                               timeout=DEFAULT_TIMEOUT_S).stdout.split()
-        budget = scan_budget(cap, deadline)
-        if not cap or len(shas) != 2 or shas[0] != shas[1] or budget < COVER_MIN_S or \
-                (marker and marker.exists() and marker.read_text() == shas[0]):
+        if not cap or len(shas) != 2 or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
             return None, ""
-        nodes = covering_nodes(root, diff)[:COVER_MAX_NODES]
-        if not nodes:
+        if marker and marker.exists():   # a head that passed is not run again; its note is kept
+            seen = marker.read_text().split("\n", 1)
+            if seen[0] == shas[0]:
+                return None, seen[-1]
+        nodes = covering_nodes(root, diff, fork)[:COVER_MAX_NODES]
+        budget = scan_budget(cap, deadline)   # after the selection, which counts against the time too
+        if not nodes or budget < COVER_MIN_S:
             return None, ""
         started = time.monotonic()
-        bad, ran = _pytest(root, nodes, budget * 0.8)   # the rest of the time is for rerunning what failed
+        bad, ran = _pytest(root, nodes, budget * COVER_FIRST)
         ran = min(ran, len(nodes))   # a parametrized test finishes more ids than it was named by
         if bad:   # a flake is no finding: what failed runs once more in the time left; a rerun that cannot finish confirms nothing
             again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), 1))
             bad = again if done >= len(bad) else bad
         named = json.dumps(handoff)
-        bad = [b for b in bad if b.rsplit("::", 1)[-1] not in named]
+        bad = [b for b in bad if not re.search(rf"\b{re.escape(b.rsplit('::', 1)[-1])}\b", named)]
         note = f"covering tests: {ran} of {len(nodes)} ran in the {cap:g} s cap, {len(nodes) - ran} skipped"
         if not bad:
             if marker:
-                durable_write(marker, shas[0])
+                durable_write(marker, f"{shas[0]}\n{note}")
             return None, note
         return (f"{len(bad)} of the tests that cover the modules this change touches fail at your head "
                 f"({note}; the full required suite is not re-run here):\n" + "\n".join(bad[:COVER_SHOW]) +
@@ -510,7 +519,7 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
     line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline) if done else (None, "", set())
-    cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline) if done else (None, "")
+    cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork) if done else (None, "")
     notes = [n for n in (note, cover_note) if n]
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
@@ -575,7 +584,6 @@ def _run_one(p: Project, check: dict, task: dict, path: Path,
         except (OSError, subprocess.SubprocessError) as e:
             env["TTP_HARNESS_LANDING"], env["TTP_HARNESS_LANDING_WHY"] = "", f"git could not tell: {e}"
     cmd = check["run"].replace("{result}", shlex.quote(str(path)))
-    from . import boundedchild
     res = boundedchild.run(cmd, check["timeout_s"], shell=True, cwd=str(p.root), env=env, text=False,
                            stderr="stdout", grace=KILL_WAIT_S)
     out = _tail(res.out.decode(errors="replace"))
