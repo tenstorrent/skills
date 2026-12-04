@@ -390,3 +390,5 @@ def test_a_start_that_does_not_wait_carries_the_cause_it_fell_back_for(env, monk
     assert cause(9, _gw_routed("quota", now + 600)) == "start_wait_expired", "its waits used up the bound"
     assert cause(10, _gw_routed("quota", 0)) == "other", "no window to be beyond the bound"
     assert cause(11, _gw_routed("quota", now - 60)) == "other", "its window already ended"
+    p.db.set_kv(glmwait.KV_TOTAL, {"12": {"s": 16 * 60, "ts": now}})   # most of the bound spent
+    assert cause(12, _gw_routed("quota", now + 20 * 60)) == "window_beyond_bound", "past the wait left, within the full bound"
