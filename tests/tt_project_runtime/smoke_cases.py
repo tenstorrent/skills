@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 
-def test_smoke_list_names_existing_tests_and_covers_each_area():
+def defined(path):
     import ast
+    return {n.name for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef)}
+
+
+def test_smoke_list_names_existing_tests_and_covers_each_area():
     import conftest
     tests = pathlib.Path(__file__).parent
     ids = conftest.smoke_ids(tests / "tt_project_smoke.txt")
@@ -16,8 +20,6 @@ def test_smoke_list_names_existing_tests_and_covers_each_area():
     assert set(by_file) <= {"tests/test_tt_project_plugin.py", "tests/test_tt_project_runtime.py",
                             "tests/test_plugin_catalogue.py"}
 
-    def defined(path):
-        return {n.name for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef)}
     here = {n for n, f in globals().items() if n.startswith("test_") and callable(f)}
     # each area's case file, the plugin manifests and catalogue, and the leak scan are in the smoke suite
     smoked = by_file["tests/test_tt_project_runtime.py"]
@@ -32,14 +34,13 @@ def test_smoke_list_names_existing_tests_and_covers_each_area():
     assert by_file["tests/test_plugin_catalogue.py"]
 
 
-def _stale_smoke_names(ids, tests):
-    """The listed ids whose test no longer exists: a name is a top-level `def` of its file, and the runtime
-    file's tests also live in its area case files. A def-name scan, not a collection run."""
-    files = {f"tests/{f}": [tests / f] for f in ("test_tt_project_plugin.py", "test_plugin_catalogue.py")}
-    files["tests/test_tt_project_runtime.py"] = [tests / "test_tt_project_runtime.py",
-                                                 *sorted((tests / "tt_project_runtime").glob("*_cases.py"))]
-    defs = {f: set(re.findall(r"^def (test_\w+)", "".join(p.read_text() for p in ps), re.M))
-            for f, ps in files.items()}
+def _stale_smoke_names(ids, runtime_tests, tests):
+    """The listed ids whose test no longer exists: `runtime_tests` are the runtime file's test names (this
+    namespace holds its area case files' too), the plugin and catalogue files' are their own top-level defs.
+    A name check, not a collection run."""
+    defs = {"tests/test_tt_project_runtime.py": set(runtime_tests)}
+    for f in ("test_tt_project_plugin.py", "test_plugin_catalogue.py"):
+        defs[f"tests/{f}"] = defined(tests / f)
     return sorted(i for i in ids if i.partition("::")[2] not in defs.get(i.partition("::")[0], ()))
 
 
@@ -53,7 +54,7 @@ def test_smoke_list_lines_are_unique_ids_in_the_three_required_files():
     bad = [i for i in ids if not re.fullmatch(
         r"tests/(test_tt_project_plugin|test_tt_project_runtime|test_plugin_catalogue)\.py::test_\w+", i)]
     assert not bad, bad
-    stale = _stale_smoke_names(ids, pathlib.Path(__file__).parent)
+    stale = _stale_smoke_names(ids, {n for n in globals() if n.startswith("test_")}, pathlib.Path(__file__).parent)
     assert not stale, f"tests/tt_project_smoke.txt names tests that no longer exist: {stale[:10]}"
 
 
@@ -61,4 +62,4 @@ def test_a_stale_smoke_list_name_is_found_by_the_fast_name_check():
     tests = pathlib.Path(__file__).parent
     real = "tests/test_tt_project_runtime.py::test_smoke_list_lines_are_unique_ids_in_the_three_required_files"
     stale = ["tests/test_tt_project_runtime.py::test_renamed_away", "tests/test_plugin_catalogue.py::test_gone"]
-    assert _stale_smoke_names([real, *stale], tests) == sorted(stale)
+    assert _stale_smoke_names([real, *stale], {real.partition("::")[2]}, tests) == sorted(stale)

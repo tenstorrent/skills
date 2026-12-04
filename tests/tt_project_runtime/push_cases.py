@@ -24544,13 +24544,23 @@ def test_a_self_landed_task_whose_landing_never_reached_the_push_branch_records_
     note = [{"title": "upstream: unpushed", "spec": "s"}]
     upstream.append("other", 2, note)
     fp = upstream.fingerprint(note[0]["title"], "s")
+    _git_out(s.path, "switch", "-q", "-c", "unpushed")
     (s.path / "unpushed.txt").write_text("local only\n")
     _git_out(s.path, "add", "unpushed.txt")
     _git_out(s.path, "commit", "-qm", "edit unpushed.txt")
     head = _git_out(s.path, "rev-parse", "HEAD")
+    _git_out(s.path, "switch", "-q", "-")
     s.p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
              ("m-unpushed", s.code, head, "origin/proj", time.time()))
     s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": [fp]}))
+    (s.path / "pyproject.toml").write_text('version = "0.2.0"\n')
+    _git_out(s.path, "add", "pyproject.toml")
+    _git_out(s.path, "commit", "-qm", "tt-project: 0.2.0")
+    _git_out(s.path, "push", "-q", "origin", "HEAD:refs/heads/proj")
+    s.p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, pushed_sha, version, tip, "
+             "finalized) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             ("b-unpushed", "m", "origin/proj", time.time() - 2, time.time() - 1, "pushed",
+              _git_out(s.path, "rev-parse", "HEAD"), "0.2.0", head, time.time()))
     assert pushq.tend_own_resolves(s.p) == [] and upstream.state(fp) == "open"
 
 
