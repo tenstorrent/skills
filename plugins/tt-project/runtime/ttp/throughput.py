@@ -189,6 +189,34 @@ def _unseen(run: dict | None) -> bool:
     return isinstance(causes, dict) and bool(causes.get("daemon_gap"))
 
 
+UNRECORDED = "unknown (not recorded)"
+WAIT_CLASSES = ("lost_runner", "capacity_contention", "idle_eligible_capacity", "blocked_dependency")
+
+
+def _cap_state(c) -> str | None:
+    """The class one sight's cap record (readywait.cap) shows, None for a record that is not one."""
+    if not isinstance(c, dict) or not isinstance(c.get("limit"), int) or not isinstance(c.get("running"), int):
+        return None
+    if not c.get("ready"):
+        return "blocked_dependency"
+    if c["running"] < c["limit"]:
+        return "idle_eligible_capacity"
+    return "lost_runner" if c["running"] - int(c.get("lost") or 0) < c["limit"] else "capacity_contention"
+
+
+def wait_class(run: dict | None) -> str:
+    """How the wait before `run` started is classed from the cap record its ready_wait keeps at the wait's
+    start and end: a slot held by a run with no live process, capacity contention (ready, at the cap), idle
+    eligible capacity (ready, under it), a blocked dependency (not ready), "unknown" (recorded, but part of
+    the wait unseen or the record unreadable), UNRECORDED (a run started before the record was kept)."""
+    rw = _ready_wait(run)
+    wc = rw.get("wait_cap")
+    if not isinstance(wc, dict):
+        return UNRECORDED
+    states = {_cap_state(wc.get(k)) for k in ("start", "end")}
+    return "unknown" if _unseen(run) else next((c for c in WAIT_CLASSES if c in states), "unknown")
+
+
 def safe(key: str) -> bool:
     return key in LEVERS and not FORBIDDEN.search(key)
 
@@ -500,12 +528,20 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                                        "serialized": 0, "waiting_now": 0, "measured": True})
 
     def add(ln: dict, w: float, prio: int, start: float, end: float, limit: int | None, queued: bool,
-            known: bool = True) -> None:
+            known: bool = True, run: dict | None = None) -> None:
         ln["waits"].append(w)
         if prio <= 1:
             ln["p1"].append(w)
         ln["waiting_now"] += queued
         if limit and w > (p1_s if prio <= 1 else other_s):
+            cls = wait_class(run)
+            ln.setdefault("classes", {})[cls] = ln.get("classes", {}).get(cls, 0) + 1
+            if cls != UNRECORDED:   # the cap and ready state seen then, not the caps and runs as they are now
+                if cls in ("capacity_contention", "idle_eligible_capacity"):
+                    ln["at_limit" if cls == "capacity_contention" else "idle"] += 1
+                elif cls == "unknown":
+                    ln["unknown"] += 1
+                return
             then, by = _limit_then(db, ln["limit_key"], limit, start, end, hist) if ln["limit_key"] else (limit, None)
             peak = _peak(spans, start, end)
             if then is None or (not known and peak < limit):
@@ -905,14 +941,15 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                 if end > max(gate_end, ready):   # from the gate's passing to its start: a slot wait
                     w0 = max(gate_end, ready)
                     add(lane("worker_slots", "budget.max_parallel_workers", workers), end - w0, prio, w0,
-                        end, workers, queued, known)
+                        end, workers, queued, known, next((r for r in by_task.get(t["id"], ())
+                                                           if float(r["started"]) == start), None))
             elif not by_rule(t, d, why, max([base, *[x for x in dones if x is not None]]), end, prio, queued):
                 # Its dependencies are read as they are now: one dropped since may have held it, which only a
                 # ready check that never saw it ready shows (_unseen); such a wait is unknown, never idle.
                 ready = max([base, *[x for x in dones if x is not None]])
                 run1 = next((r for r in by_task.get(t["id"], ()) if float(r["started"]) == start), None)
                 add(lane("worker_slots", "budget.max_parallel_workers", workers), max(0.0, end - ready), prio, ready,
-                    end, workers, queued, known and not _unseen(run1))
+                    end, workers, queued, known and not _unseen(run1), run1)
         # Re-queue waits: from each task_waiting event (a waiting hand-off) to the task's next run, and
         # the current one from the last run's end to now while the task still waits.
         trs = by_task.get(t["id"], [])
@@ -924,7 +961,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             if nxt is None or (k + 1 < len(evs) and float(evs[k + 1]["ts"]) < nxt):
                 continue   # the current wait below, or a later hand-off before the same run
             ran = next(r for r in trs if float(r["started"]) > w0)
-            spans_w.append((w0, nxt, _wait_for(t, e), False, _self_wait(e), _ready_since(ran), _stream_wait(e)))
+            spans_w.append((w0, nxt, _wait_for(t, e), False, _self_wait(e), _ready_since(ran), _stream_wait(e), ran))
         lr = last_run.get(t["id"])
         if lr and not lr["live"] and lr["ended"] and t["status"] in ("queued", "blocked", "waiting"):
             # Its hand-off is the last event after its last run started, when there is one. Still queued with
@@ -934,8 +971,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             nb = float(t.get("not_before") or 0)
             ready_now = nb if t["status"] == "queued" and float(lr["ended"]) < nb <= now else None
             spans_w.append((float(lr["ended"]), now, why, True, mine, ready_now,
-                            handed and _stream_wait(evs[-1])))
-        for s0, s1, reason, queued, selfw, ready, stream in spans_w:
+                            handed and _stream_wait(evs[-1]), None))
+        for s0, s1, reason, queued, selfw, ready, stream, ran1 in spans_w:
             if s1 <= t0 or s1 < s0:
                 continue
             key = slot_held(t["id"], s0, s1)
@@ -988,6 +1025,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     cut = min(max(ready, w0), w1) if ready is not None else None
                     if cut is None:
                         rl["unknown"] += 1
+                        rl.setdefault("classes", {})[UNRECORDED] = rl.get("classes", {}).get(UNRECORDED, 0) + 1
                     r1 = cut if cut is not None else w1
                     # The host was down (its last heartbeat to its next boot): neither the retry condition
                     # nor a slot held it then.
@@ -999,7 +1037,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                         add(rl, r1 - w0 - sum(b - a for a, b in down), prio, w0, r1, None, queued and cut is None)
                     if cut is not None and w1 > cut:
                         add(lane("worker_slots", "budget.max_parallel_workers", workers), w1 - cut, prio, cut, w1,
-                            workers, queued, known)
+                            workers, queued, known, ran1)
     # Reviews: a code task's last run ending to its review queued (sweep) and started (stall). A wait the
     # checks held is measured but judges neither limit (the swept and free lists plan() reads).
     sweep_s = float(_cfg(cfg, "review.sweep_after_s", 1800) or 0)
@@ -1498,6 +1536,8 @@ def text(rep: dict) -> str:
                       + (f", {ln['unknown']} with capacity unknown" if ln.get("unknown") else "")
                       if ln["at_limit"] or ln["idle"] or ln["lane"] == "worker_slots" else "")
                    + (f", serialized {ln['serialized']}" if ln.get("serialized") else "")
+                   + ("; classes: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(ln["classes"].items()))
+                      if ln.get("classes") else "")
                    + (f", {ln['waiting_now']} waiting now" if ln["waiting_now"] else "") + extra)
     if hc := rep.get("host_checks"):
         cap = (f"cap {hc['cap']}, fair share {hc['share']} each now" if hc.get("cap") else "no cap")

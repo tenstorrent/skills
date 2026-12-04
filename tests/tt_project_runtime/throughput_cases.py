@@ -2080,3 +2080,65 @@ def test_throughput_the_hosts_downtime_inside_a_retry_wait_is_its_own_blocked_la
     out, rw = _tp_lane(rep, "host_outage"), _tp_lane(rep, "retry_wait")
     assert (out["kind"], out["slow"], out["count"], out["p90_s"]) == ("blocked", False, 1, 7200), out
     assert abs(rw["p90_s"] - 3 * 3600) <= 1, rw
+
+
+def _tp_classed_wait(p, now, start, end, causes=None, record=True):
+    """One first wait (8 h from creation to its run) whose run's ready_wait keeps the cap seen at the wait's
+    start and end (readywait.cap); record=False: a run started before the record was kept."""
+    t = _tp_task(p, "queued work", now - 8 * 3600)
+    from ttp import throughput
+    rw = {"since": now - 8 * 3600, "causes": causes or {"project_cap": 8 * 3600 - 60},
+          **({"wait_cap": {"start": start, "end": end}} if record else {})}
+    p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
+           (t, "worker", now - 2 * 3600, now - 3600, "ok", json.dumps({"ready_wait": rw})))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t,))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    return _tp_lane(rep, "worker_slots"), throughput.text({**rep, "changes": [], "kept": []})
+
+
+def _tp_cap(running, ready=True, lost=0, limit=2):
+    return {"key": "budget.max_parallel_workers", "limit": limit, "running": running, "lost": lost, "ready": ready}
+
+
+def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_start_and_end(env):
+    """Each wait over threshold is classed from the cap record its run's ready_wait keeps: ready at the cap
+    is capacity contention, ready under it idle eligible capacity, not ready a blocked dependency, a counted
+    slot with no live process a lost runner, and a wait a ready check did not see whole is unknown."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    cases = [("capacity_contention", _tp_cap(2), _tp_cap(2), None, "at_limit"),
+             ("idle_eligible_capacity", _tp_cap(1), _tp_cap(1), None, "idle"),
+             ("blocked_dependency", _tp_cap(2, ready=False), _tp_cap(2, ready=False), None, None),
+             ("lost_runner", _tp_cap(2, lost=1), _tp_cap(2, lost=1), None, None),
+             ("unknown", _tp_cap(2), _tp_cap(2), {"daemon_gap": 7 * 3600, "project_cap": 3600}, "unknown")]
+    for cls, start, end, causes, counter in cases:
+        p.db.x("DELETE FROM runs")
+        p.db.x("DELETE FROM tasks")
+        w, txt = _tp_classed_wait(p, now, start, end, causes)
+        assert w["classes"] == {cls: 1}, (cls, w)
+        assert [k for k in ("at_limit", "idle", "unknown") if w[k]] == ([counter] if counter else []), (cls, w)
+        assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
+
+
+def test_throughput_a_wait_recorded_before_the_cap_record_is_unknown_not_recorded(env):
+    """A run started before the cap record was kept has no wait_cap: its wait says `unknown (not recorded)`,
+    on the worker slots and on a retry wait with no ready record alike, and keeps the old judgement."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    w, txt = _tp_classed_wait(p, now, None, None, record=False)
+    assert w["classes"] == {"unknown (not recorded)": 1} and w["idle"] == 1, w
+    assert "classes: 1 unknown (not recorded)" in txt, txt
+    t = _tp_task(p, "requeued", now - 23 * 3600)
+    _tp_run(p, t, now - 23 * 3600, now - 22 * 3600)
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
+           (now - 22 * 3600 + 1, f"task:{t}", "task_waiting", "low", f"#{t} requeued: CI",
+            json.dumps({"wait": "external", "why": "hand-off", "for": "ci"}), "handled", t))
+    p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
+           (t, "worker", now - 3600, now - 1800, "ok", "{}"))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t,))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    assert _tp_lane(rep, "retry_wait")["classes"] == {"unknown (not recorded)": 1}

@@ -1151,3 +1151,28 @@ def test_ready_not_started_counts_a_glm_window_wait_inside_its_bound_as_a_hold_a
     check(start + 40 * 60)   # the window has passed: nothing holds it now, so it counts from this check
     got = check(start + 52 * 60)
     assert [e["task"] for e in got] == [tid], got
+
+
+def test_the_ready_check_keeps_the_cap_in_force_and_ready_state_at_a_waits_start_and_end(env, monkeypatch):
+    """Each sight of a ready task keeps the limit in force, the runs counted against it (and how many have
+    no live process) and whether the task was ready; the run's ready_wait carries the first and the last."""
+    from ttp import readywait
+    p, d, check = _ready_setup(env, monkeypatch)
+    p.set_config("budget.max_parallel_workers", 1)
+    d.cfg = p.config()
+    d.gates = {}   # no provider gate: the project's own worker limit is the one in force
+    busy = p.db.add_task("running work", "s", kind="work", tier="light", origin="coordinator", priority=3)
+    p.db.x("INSERT INTO runs(task, role, started, status, provider) VALUES(?,?,?,?,?)",
+           (busy, "worker", time.time(), "running", "claude"))
+    monkeypatch.setattr(d, "_run_alive", lambda r: False)   # its process is gone: a slot no work holds
+    tid = p.db.add_task("waiting work", "s", kind="work", tier="light", origin="coordinator", priority=3)
+    p.db.x("UPDATE tasks SET status='running' WHERE id=?", (busy,))
+    start = time.time()
+    check(start + 60)
+    check(start + 120)
+    e = d._ready_acc[tid]
+    want = {"key": "budget.max_parallel_workers", "limit": 1, "running": 1, "lost": 1, "ready": True}
+    assert e["cap0"] == want and e["cap1"] == want, e
+    rw = readywait.take(d._ready_acc, tid, start + 130, start, start + 120)
+    assert rw["wait_cap"] == {"start": want, "end": want}, rw
+    assert readywait.cap("resource", "k", 2, 2, 0)["ready"] is False   # held by a pause or lock: not ready

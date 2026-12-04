@@ -101,15 +101,26 @@ def cause(why, held_by: str | None, gate, free: bool, held: bool = False, preche
     return "checks"   # _own_checks_wait's words: its own checks or push run is queued or running
 
 
-def note(acc: dict, tid: int, c: str, now: float, since) -> None:
+def cap(c: str, key: str, limit: int, running: int, lost: int) -> dict:
+    """One sight's cap record: the limit in force (`key`, `limit`), the runs counted against it (`running`,
+    `lost` of them with no live process), and whether the task was ready: its dependencies met and start
+    condition passed (it is in the ready list) and not held by a pause or lock (cause "resource")."""
+    return {"key": key, "limit": limit, "running": running, "lost": lost, "ready": c != "resource"}
+
+
+def note(acc: dict, tid: int, c: str, now: float, since, cap: dict | None = None) -> None:
     """One ready check's sight of task `tid` held by cause `c`; `since` (a value or a callable) when it
     became ready, read only on its first sight. The time since the previous sight goes to that sight's cause;
-    a gap over GAP_S goes to "daemon_gap" (no check ran: the daemon stopped, the host asleep)."""
+    a gap over GAP_S goes to "daemon_gap" (no check ran: the daemon stopped, the host asleep). `cap`
+    (cap()) is kept from the first sight (wait start) and the latest (wait end)."""
     e = acc.get(tid)
     if e is None:
         acc[tid] = {"since": float(since() if callable(since) else since), "first": now, "first_cause": c,
-                    "last": now, "cause": c, "causes": {}}
+                    "last": now, "cause": c, "causes": {}, **({"cap0": cap, "cap1": cap} if cap else {})}
         return
+    if cap:
+        e["cap0"] = e.get("cap0") or cap
+        e["cap1"] = cap
     gap = now - e["last"]
     k = e["cause"] if gap <= GAP_S else "daemon_gap"   # a longer gap: no check ran meanwhile
     if gap > 0:
@@ -140,7 +151,8 @@ def prune(acc: dict, ready: set) -> None:
 
 
 def take(acc: dict, tid: int, now: float, since, last_check: float | None, last_ready: set | None = None) -> dict:
-    """The run note's "ready_wait" for task `tid` starting now: {"since", "causes"} (seconds, rounded).
+    """The run note's "ready_wait" for task `tid` starting now: {"since", "causes"} (seconds, rounded), and
+    "wait_cap" {"start", "end"} (cap() at its first and last sight) where it was seen with a cap.
     Without a sight of it, a ready check within GAP_S that looked (`last_ready`, its ready ids, not None)
     and did not find it ready bounds its ready time and the wait is dispatch's; with no ready check within
     GAP_S (or none since a daemon start) it is daemon_gap's; else unrecorded."""
@@ -166,7 +178,8 @@ def take(acc: dict, tid: int, now: float, since, last_check: float | None, last_
             start = max(start, last_check)
         no_check = last_check is None or last_ready is None or not 0 <= now - last_check <= GAP_S
         add("dispatch" if recent else "daemon_gap" if no_check else "unrecorded", now - start)
-    return {"since": round(start, 1), "causes": {k: round(v, 1) for k, v in causes.items()}}
+    return {"since": round(start, 1), "causes": {k: round(v, 1) for k, v in causes.items()},
+            **({"wait_cap": {"start": e["cap0"], "end": e["cap1"]}} if e and e.get("cap0") else {})}
 
 
 def _event_cause(kind: str, text: str, data: str | None) -> str | None:

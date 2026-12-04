@@ -11908,6 +11908,10 @@ class Daemon:
             (now - max(unstarted.READY_S, unstarted.READY_P1_S),))} if backlog else {}
         wait_s = 60 * float(self.cfg["coordinator"].get("urgent_slot_wait_min", 10) or 0)
         glm_waits = glmwait.waits(db, now)   # a kept, bounded wait for GLM's window (glmwait.gate)
+        lost: dict[str, int] = {}   # running runs with no live process, per provider: their slots are not work
+        for r in db.q("SELECT * FROM runs WHERE role!='coordinator' AND status='running'") if ready else ():
+            if not self._run_alive(r):
+                lost[r["provider"]] = lost.get(r["provider"], 0) + 1
         for t in ready:
             tid, prov = t["id"], t["provider"] or core
             why = self._start_hold(t, prov, ctx)
@@ -11922,6 +11926,9 @@ class Daemon:
             gate = gate and bud.for_task(gate, bool(getattr(gate, "lane", None)) and self._priority_task(t, ctx))
             free = (gate.allow_new_work and busy.get(prov, 0) < gate.max_parallel) if gate else \
                 sum(busy.values()) < int(self.cfg["budget"].get("max_parallel_workers", 6))
+            capinfo = ("gate.max_parallel", gate.max_parallel, busy.get(prov, 0), lost.get(prov, 0)) if gate else (
+                "budget.max_parallel_workers", int(self.cfg["budget"].get("max_parallel_workers", 6)),
+                sum(busy.values()), sum(lost.values()))
             # deadline work (a stated `urgent:` line or an obligation owner) held only by full slots is still
             # raised, naming what fills them, once a start with empty slots finds nothing else holding it
             # (as _log_slot_fill checks), after READY_URGENT_S or urgent_slot_wait_min if shorter (0: off)
@@ -11932,12 +11939,12 @@ class Daemon:
             if ((why in self.SKIP_HOLDS or not free) and not (hot and (slots_only or why is None))) \
                     or pre or (why is None and (why := self._own_checks_wait(t) or self._glm_window_hold(t, now))):
                 self._ready_note(acc, t, readywait.cause(why, ctx.get("held_by", {}).get(tid), gate, free, held=True,
-                                                         precheck=pre, cut=tid in ctx.get("cut", ())), now, was_ready, last)
+                                                         precheck=pre, cut=tid in ctx.get("cut", ())), now, was_ready, last, capinfo)
                 self._unstarted_held.add(tid)
                 obligations._retire(db, now, f"held: {why or 'no free slot'}", fp)
                 continue
             self._ready_note(acc, t, readywait.cause(why, ctx.get("held_by", {}).get(tid), gate, free,
-                                                     cut=tid in ctx.get("cut", ())), now, was_ready, last)
+                                                     cut=tid in ctx.get("cut", ())), now, was_ready, last, capinfo)
             since = seen.get(tid) or (now if tid in held_before else unstarted.ready_since(db, t))
             if was_ready is not None and tid not in was_ready:
                 since = max(since, last)
@@ -12177,13 +12184,14 @@ class Daemon:
         return "glm_window" if w and float(w.get("until") or 0) > now else None
 
     # Holds with an alert of their own, or no free slot: ready_not_started leaves them out.
-    def _ready_note(self, acc: dict, t: dict, c: str, now: float, was_ready, last: float) -> None:
+    def _ready_note(self, acc: dict, t: dict, c: str, now: float, was_ready, last: float, capinfo=None) -> None:
         """readywait.note for one ready task; on its first sight it became ready by its records
-        (unstarted.ready_since), and not before the previous check when that one did not find it ready."""
+        (unstarted.ready_since), and not before the previous check when that one did not find it ready.
+        `capinfo`: (limit key, limit, running, lost) in force for it, kept as the wait's cap record."""
         def since() -> float:
             at = readywait.ready_since(self.p.db, t)
             return max(at, last) if was_ready is not None and t["id"] not in was_ready else at
-        readywait.note(acc, t["id"], c, now, since)
+        readywait.note(acc, t["id"], c, now, since, readywait.cap(c, *capinfo) if capinfo else None)
 
     SKIP_HOLDS = frozenset({"paused", "resource", "device", "logged_out", "net", "gate", "optional", "caps"})
 
