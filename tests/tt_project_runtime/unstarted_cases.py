@@ -1225,3 +1225,20 @@ def test_the_ready_check_does_not_read_a_routed_slot_wait_as_idle_capacity(env, 
         return "gate"
     rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4}, hold=routed)
     assert (rec["running"] < rec["limit"], rec["by"], state) == (True, "route_wait", None), rec
+
+
+def test_the_ready_check_records_a_glm_window_wait_as_a_hold_the_provider_window_made(env, monkeypatch):
+    """A task waiting for GLM's window keeps a cap record naming it, which the daily line classes as capacity
+    contention, not unknown."""
+    from ttp import glmwait, throughput
+    p, d, check = _ready_setup(env, monkeypatch)
+    d.settling = lambda: False
+    d.gates = {}
+    start = time.time()
+    tid = p.db.add_task("waits for glm", "s", kind="work", tier="light", origin="coordinator", priority=3)
+    p.db.set_kv(glmwait.KV, {str(tid): {"since": start, "until": start + 25 * 60, "reason": "quota", "tier": "light",
+                                        "max_min": 30, "then": "Sonnet"}})
+    check(start + 60)
+    check(start + 120)
+    rec = d._ready_acc[tid]["cap1"]
+    assert (rec["by"], rec["ready"], throughput._cap_state(rec)) == ("glm_window", True, "capacity_contention"), rec

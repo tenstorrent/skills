@@ -11917,11 +11917,6 @@ class Daemon:
             why = self._start_hold(t, prov, ctx)
             ran = db.one("SELECT MAX(id) id FROM runs WHERE task=?", (tid,))
             fp = f"{unstarted.READY_KIND}:{tid}:{(ran or {}).get('id') or 0}"
-            if float((glm_waits.get(str(tid)) or {}).get("until") or 0) > now:   # a known wait: nothing raised before its bound
-                self._ready_note(acc, t, "other", now, was_ready, last)
-                self._unstarted_held.add(tid)
-                obligations._retire(db, now, "held: GLM window wait", fp)
-                continue
             gate = self.gates.get(prov)
             gate = gate and bud.for_task(gate, bool(getattr(gate, "lane", None)) and self._priority_task(t, ctx))
             workers = int(self.cfg["budget"].get("max_parallel_workers", 6))
@@ -11931,6 +11926,11 @@ class Daemon:
             capinfo = ("gate.max_parallel", ctx.get("full", {}).get(tid, gate.max_parallel), busy.get(prov, 0),
                        lost.get(prov, 0), routed) if gate else (
                 "budget.max_parallel_workers", workers, sum(busy.values()), sum(lost.values()))
+            if float((glm_waits.get(str(tid)) or {}).get("until") or 0) > now:   # a known wait: nothing raised before its bound
+                self._ready_note(acc, t, "other", now, was_ready, last, capinfo[:4] + ("glm_window",))
+                self._unstarted_held.add(tid)
+                obligations._retire(db, now, "held: GLM window wait", fp)
+                continue
             # deadline work (a stated `urgent:` line or an obligation owner) held only by full slots is still
             # raised, naming what fills them, once a start with empty slots finds nothing else holding it
             # (as _log_slot_fill checks), after READY_URGENT_S or urgent_slot_wait_min if shorter (0: off)

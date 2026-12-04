@@ -2141,6 +2141,27 @@ def test_throughput_counts_a_recorded_idle_wait_with_no_worker_started_through_i
     assert (w["classes"], w.get("stalled")) == ({"idle_eligible_capacity": 1}, 1), w
 
 
+def test_throughput_classes_a_retry_waits_worker_slot_part_from_its_cap_record(env):
+    """A re-queued task's wait splits into its retry condition and the time it was ready for a slot; that slot
+    part carrying a cap record is classed from it (here at the cap), not unknown."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    t = _tp_task(p, "requeued work", now - 23 * 3600)
+    _tp_run(p, t, now - 23 * 3600, now - 22 * 3600)
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
+           (now - 22 * 3600 + 1, f"task:{t}", "task_waiting", "low", f"#{t} requeued work: CI on the branch",
+            json.dumps({"wait": "external", "why": "hand-off", "for": "ci on the branch"}), "handled", t))
+    nxt = now - 3600
+    rw = {"since": nxt - 2 * 3600, "causes": {"project_cap": 2 * 3600}, "wait_cap": {"start": _tp_cap(2), "end": _tp_cap(2)}}
+    p.db.x("INSERT INTO runs(task, role, started, ended, status, note) VALUES(?,?,?,?,?,?)",
+           (t, "worker", nxt, nxt + 600, "ok", json.dumps({"ready_wait": rw})))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (t,))
+    w = _tp_lane(throughput.measure(p.db, p.config(), now=now, gates={}), "worker_slots")
+    assert (w["classes"], w["at_limit"], w["unknown"]) == ({"capacity_contention": 1}, 1, 0), w
+
+
 def test_throughput_a_recorded_cap_below_the_limit_now_is_not_proof_of_meeting_it(env):
     """A wait that met a cap of 1 (a spend gate's cut) while the limit is 2 now is capacity contention in
     its class, but no at-the-limit finding: plan() would raise a limit that was never met."""

@@ -199,7 +199,7 @@ def _cap_state(c) -> str | None:
         return None
     if not c.get("ready"):
         return "blocked_dependency"
-    if c.get("by") == "machine_limit":   # the machine's workers were full, whatever this project ran
+    if c.get("by") in ("machine_limit", "glm_window"):   # the machine's workers or the provider's window held it
         return "capacity_contention"
     if c.get("by") == "budget_gate":   # the gate's cut slots all taken is contention; a closed gate is not
         return "capacity_contention" if c["running"] >= c["limit"] else None
