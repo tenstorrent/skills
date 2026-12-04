@@ -40,7 +40,8 @@ The checkout is marked as trusted in the Claude config before each start, so no 
 2. Draft the run spec: copy the kit's `run_spec.json` into the work dir; put the max context in place of 128K and
    each reference score as `{"score": X, "source": "..."}` (`"card"` for one not found, which the run then looks
    for). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
-   state, and the Hugging Face login command (with a leading `!`) if the host has no token file. For example:
+   state, the Hugging Face login command (with a leading `!`) if the host has no token file, and a link to each
+   gated dataset the evals need whose terms the user must accept (GPQA; DeepSWE if used). For example:
    > **`org/name`** (revision `<commit>`, max context N) on this host (boards free, X of Y GB RAM available, Z TB
    > disk free). Run spec, reply "go" or what to change:
    > - tt-metal latest `main` · budget 48 h · scope open (tt-metal outside the model folder may change)

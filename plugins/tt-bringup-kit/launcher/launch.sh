@@ -19,7 +19,8 @@ ${CTR:+docker exec $CTR} test -x "$CK/python_env/bin/python" || no "python_env i
 lsof /dev/tenstorrent/* >/dev/null 2>&1 && no "free boards; in use by: $(lsof /dev/tenstorrent/* | awk 'NR>1{print $1"/"$2}' | sort -u | tr '\n' ' ')"
 [ -f "${CCD:-$HOME/.claude}/.credentials.json" ] || no "Claude login (claude auth login)"
 grep -q '"swe' "$IN" && ! docker info >/dev/null 2>&1 && no "Docker for $USER (SWE evals run each task in a container)"
-for r in "model:$HF_MODEL" $(grep -q '"gpqa' "$IN" && echo dataset:Idavidrein/gpqa); do
+for r in "model:$HF_MODEL" $(grep -q '"gpqa' "$IN" && echo dataset:Idavidrein/gpqa) \
+         $(grep -qi '"deep-\?swe' "$IN" && echo dataset:datacurve/deep-swe); do   # gated eval datasets: terms accepted
   ${CTR:+docker exec -i -e HF_TOKEN_PATH $CTR} "$CK/python_env/bin/python" - "$r" 2>/dev/null <<'PY' || no "Hugging Face access to ${r#*:} (hf auth login; accept the terms on its page if gated)"
 import sys; from huggingface_hub import HfApi
 t, n = sys.argv[1].split(":", 1); HfApi().auth_check(n, repo_type=t)
