@@ -1076,3 +1076,37 @@ def test_the_share_line_leaves_out_the_project_the_setting_names(env, monkeypatc
                         lambda: {p.name: p, other.name: other, named.name: named})
     share = next(l for l in rollout.digest_lines(p, now - 60, now) if l.startswith("- GLM share"))
     assert f"without {named.name} 25.0%" in share and "all projects 33.3%" in share, share
+
+
+def test_glm_share_splits_the_capacity_fallback_by_cause_with_recorded_and_read_back_rows(env):
+    """cells: capacity-causes"""
+    from ttp import glmshare, glmwait, modelquota, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t, cl = now - 23 * 3600, {"provider": "claude", "model": "sonnet"}
+
+    def run(hours, entry, task=None, **kw):
+        _gs_run(p, task or _gs_task(p), t, hours, note={"code_arm": {"arm": "glm", "why": "coin at holdout 0.1"},
+                                                        route.KEY: {"to": "chat", **entry}}, **{**cl, **kw})
+
+    run(0.1, {"fallback": "quota", "capacity_cause": "wait_skipped_exempt"})   # recorded at its start
+    run(0.2, {"fallback": "paced", "capacity_cause": "wait_off"})
+    run(0.4, {"fallback": "quota", modelquota.KEY: {"until": t + 3 * 3600}})   # read back: its window was far
+    run(0.8, {"fallback": "quota", modelquota.KEY: {"until": t + 300}})       # read back: near, no wait: unknown
+    run(1.6, {"fallback": "busy_wait_expired", "waited_s": 90.0})
+    urgent = _gs_task(p)
+    p.db.x("UPDATE tasks SET priority=1 WHERE id=?", (urgent,))
+    run(3.2, {"fallback": "paced"}, task=urgent)
+    waited = _gs_task(p)
+    with open(p.state / glmwait.FILE, "w") as f:
+        f.write(json.dumps({"task": waited, "outcome": "sonnet", "started": t + 10}) + "\n")
+    run(6.4, {"fallback": "quota"}, task=waited)
+    got = glmshare.held(p, now - 86400, now)["GLM capacity fallback"]
+    assert {c: (v["runs"], v["hours"], v["recorded"]) for c, v in got["causes"].items()} == {
+        "start_wait_expired": (2, 8.0, 0), "wait_skipped_urgent": (1, 3.2, 0),
+        "wait_off": (1, 0.2, 1), "wait_skipped_exempt": (1, 0.1, 1), "window_beyond_bound": (1, 0.4, 0),
+        "other": (1, 0.8, 0)}, got["causes"]
+    text = glmshare.text({"project": "p", "days": 1, "total": {"hour_pct": 1, "hours": 1, "run_pct": 1, "runs": 1},
+                          "roles": {}, "arms": {}, "held": {"GLM capacity fallback": {**got, "user_rule": False}},
+                          "claude_usd_per_day": 0, "corrections": {"n": 0}})
+    assert "      start_wait_expired: 8.00 h, 2 runs (0 recorded, 2 read back)" in text

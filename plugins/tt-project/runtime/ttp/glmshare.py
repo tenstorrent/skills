@@ -77,7 +77,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import codearm, costlevers, glmassist, modelquota, route, runclass
+from . import codearm, costlevers, glmassist, glmquota, glmwait, modelquota, route, runclass, urgent
 from .db import load_result
 from .util import task_labels
 
@@ -403,12 +403,13 @@ def _requeued(db, since: float) -> set[int]:
 # What keeps eligible work on Claude: the user's own rule (True: deep thinking, optimization or design, a run that
 # talks to a person, a review or plan, the Claude holdout, outside text, an explicit pin or a bounce back for Opus)
 # or a rule that is not (False).
+CAPACITY_KEEPER = "GLM capacity fallback"
 KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True, "needs_opus bounce": True,
            "design or optimization": True, "person": True, "person:reply_chat": True, "person:instruction": True,
            "person:conclusion": True, "holdout": True, "untrusted": True, "pin": True,
            "bounced": True, "device": True, "policy files": False, "lineage misses": False, "rerun after a fallback": False,
            "conclusion floor": False, "verdict wording": False, "retry": False, "urgent": False, "kind off the list": False,
-           "unrecorded": False, "GLM capacity fallback": False}
+           "unrecorded": False, CAPACITY_KEEPER: False}
 CAPACITY = ("quota", "paced", "busy_wait_expired")   # route fallbacks for GLM having no room, not a rule keeping it off
 _WHY = (("policy", "policy files"), ("lineage", "lineage misses"), ("needs opus", "needs_opus bounce"),
         ("needs_opus", "needs_opus bounce"), ("person", "person"), ("untrusted", "untrusted"),
@@ -426,6 +427,44 @@ def _person(task: dict) -> str:
     if glmwork.PERSON.search(f"{task.get('title') or ''}\n{task.get('spec') or ''}"):
         return "person:instruction"
     return "person:conclusion" if codearm.CONCLUSION.search(str(task.get("spec") or "")) else ""
+
+
+def _expired_waits(p, since: float) -> list[tuple]:
+    """(task, started) of each start since `since` that waited for GLM and ended on its core model (glmwait.jsonl)."""
+    out = []
+    try:
+        with open(Path(p.db.path).parent / glmwait.FILE) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("outcome") == "sonnet" and float(e.get("started") or 0) >= since - 3600:
+                    out.append((e.get("task"), float(e["started"])))
+    except OSError:
+        pass
+    return out
+
+
+def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], cfg: dict) -> tuple[str, bool]:
+    """(why a capacity-fallback run left GLM, whether its route entry recorded it). A run with no recorded
+    cause is read back: it ended a recorded wait
+    (start_wait_expired), waited out the route's slot wait (waited_s: start_wait_expired), belongs to an
+    urgent task (wait_skipped_urgent) or its window (the quota alternate's refill, else the next UTC hour for
+    paced) opened beyond the wait bound (window_beyond_bound). A back-fill cannot tell a user-ordered exemption
+    or the flag off from a start whose window opened within the bound, and window_beyond_bound hides an exempt
+    start with a far window: those are `other`."""
+    if ent.get("capacity_cause"):
+        return str(ent["capacity_cause"]), True
+    started = float(run.get("started") or 0)
+    if ent.get("waited_s") is not None or any(t == run.get("task") and abs(s - started) < 300 for t, s in waits):
+        return "start_wait_expired", False
+    if urgent.is_urgent(task):
+        return "wait_skipped_urgent", False
+    fb = ent.get("fallback")
+    until = float((ent.get(modelquota.KEY) or {}).get("until") or 0) if fb == "quota" else \
+        (started // glmquota.HOUR_S + 1) * glmquota.HOUR_S if fb == "paced" else 0.0
+    return ("window_beyond_bound" if until - started > glmwait.max_s(cfg) else "other"), False
 
 
 def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
@@ -450,7 +489,7 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
     if arm.get("arm") == "glm" and why.startswith("coin at"):
         why = ""   # picked for GLM: "coin at holdout 0.1" names the coin, not the holdout arm; its route says why not
     if not why and ent.get("fallback") in CAPACITY:
-        return "GLM capacity fallback"
+        return CAPACITY_KEEPER
     if not why and ent.get("fallback"):
         why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback"}.get(
             str(ent["fallback"]), "")
@@ -483,20 +522,32 @@ def held(p, since: float, now: float) -> dict:
     rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
     tasks, dev, groups = _tasks(db, (r["task"] for r in rows)), {}, {}
-    total = 0.0
+    total, waits = 0.0, _expired_waits(p, since)
     for r in rows:
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
         total += h
         if row_on_glm(r):
             continue
         name = keeper(p, cfg, r, tasks.get(r["task"]), dev)
-        g = groups.setdefault(name, {"runs": 0, "hours": 0.0, "tasks": set(), "user_rule": KEEPERS.get(name, False)})
+        g = groups.setdefault(name, {"runs": 0, "hours": 0.0, "tasks": set(), "user_rule": KEEPERS.get(name, False),
+                                     "causes": {}})
         g["runs"] += 1
         g["hours"] += h
         if r["task"]:
             g["tasks"].add(r["task"])
+        if name == CAPACITY_KEEPER:   # why each of these left GLM, with the part the route entry itself recorded
+            note = _note(r.get("note"))
+            why, kept = capacity_cause(r, note.get(route.KEY) if isinstance(note.get(route.KEY), dict) else {},
+                                       tasks.get(r["task"]), waits, cfg)
+            c = g["causes"].setdefault(why, {"runs": 0, "hours": 0.0, "recorded": 0})
+            c["runs"] += 1
+            c["hours"] += h
+            c["recorded"] += kept
     out = {k: {"runs": v["runs"], "hours": round(v["hours"], 3), "tasks": len(v["tasks"]), "user_rule": v["user_rule"],
-               "hour_pct": round(100.0 * v["hours"] / total, 1) if total else None} for k, v in groups.items()}
+               "hour_pct": round(100.0 * v["hours"] / total, 1) if total else None,
+               **({"causes": {c: {**x, "hours": round(x["hours"], 3)} for c, x in sorted(
+                   v["causes"].items(), key=lambda kv: -kv[1]["hours"])}} if v["causes"] else {})}
+           for k, v in groups.items()}
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["hours"]))
 
 
@@ -712,8 +763,10 @@ def text(s: dict) -> str:
         lines.append("  GLM share of hours by role: " + "; ".join(parts))
     if s.get("held"):
         lines.append("  held off GLM by rule (model-h, runs; * = the user's own rule):")
-        lines += [f"    {k}{'*' if v['user_rule'] else ''}: {v['hours']:.2f} h ({pct(v['hour_pct'])} of the window), {v['runs']} runs"
-                  for k, v in s["held"].items()]
+        for k, v in s["held"].items():
+            lines.append(f"    {k}{'*' if v['user_rule'] else ''}: {v['hours']:.2f} h ({pct(v['hour_pct'])} of the window), {v['runs']} runs")
+            lines += [f"      {c}: {x['hours']:.2f} h, {x['runs']} runs ({x['recorded']} recorded, {x['runs'] - x['recorded']} read back)"
+                      for c, x in v.get("causes", {}).items()]
     for a, q in s["arms"].items():
         lines.append(f"  {a}: {q['tasks']} tasks, {q['done']} done ({q['done_per_day'] or 0:g}/day), {q['failed']} failed, "
                      f"{q['reopened']} reopened, first review passed {pct(q['first_pass_pct'])} of {q['reviewed']}, "

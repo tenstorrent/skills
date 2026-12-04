@@ -9,7 +9,7 @@ restarts) count, so a task held, fallen back and held again waits only what is l
 only up to its window (`_waited`): a task another gate holds past it (a full slot, a busy resource, the budget) is not waiting for GLM.
 `end_unheld`, run at every start-loop pass, ends a wait whose task is no longer held by the wait itself (another gate holds it, it is not
 re-tried, the wait is older than the bound, or its waits reached the bound in total). Urgent and user-ordered work
-never waits (the caller's `exempt`). The quota alternate (modelquota.route) comes first: a run it takes
+never waits (the caller's `exempt`: the cause name it stores, `fallback_stay_cause`). The quota alternate (modelquota.route) comes first: a run it takes
 routes with fallback 'none' and never waits here. No in-flight cap is raised.
 
 The wait shows: kv `glm_wait` ({task id: {since, until, reason, tier, max_min, then}}) feeds `ttp status`
@@ -95,9 +95,23 @@ def totals(db, now: float | None = None) -> dict:
     return {k: v for k, v in got.items() if isinstance(v, dict) and now - float(v.get("ts") or 0) < STALE_S}
 
 
-def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exempt: bool, enabled: bool) -> dict | None:
+def fallback_stay_cause(routed: dict, exempt, enabled: bool, waited: bool) -> str:
+    """Why a REASONS fallback starts on its core model, stored on the route entry as `capacity_cause`:
+    `exempt` (a cause name, or true for wait_skipped_exempt), a wait before it (start_wait_expired), the flag
+    off (wait_off), else GLM's window was beyond the bound (window_beyond_bound)."""
+    if routed.get("fallback") not in REASONS:
+        return ""
+    if exempt:
+        return exempt if isinstance(exempt, str) else "wait_skipped_exempt"
+    if waited or routed.get("waited_s") is not None:
+        return "start_wait_expired"
+    return "window_beyond_bound" if enabled else "wait_off"
+
+
+def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exempt: bool | str, enabled: bool) -> dict | None:
     """The wait `task` keeps now (its kv entry), or None: it starts as routed, and a wait it kept ends
-    (recorded). It waits only with the flag `enabled`, not `exempt`, GLM-picked and a REASONS fallback."""
+    (recorded). It waits only with the flag `enabled`, not `exempt`, GLM-picked and a REASONS fallback;
+    a start that does not wait carries its `fallback_stay_cause`."""
     all_w = waits(db, now)
     tid = str(task["id"])
     w = all_w.get(tid)
@@ -116,6 +130,9 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
         all_w.pop(tid)
         db.set_kv(KV, all_w)
         _record(db, project, task, routed, w, now, "exempt" if exempt else routed["fallback"])
+    spent = float(totals(db, now).get(tid, {}).get("s") or 0) >= max_s(cfg)   # its waits used up the bound
+    if cause := fallback_stay_cause(routed, exempt, enabled, bool(w) or spent):
+        routed["capacity_cause"] = cause
     return None
 
 

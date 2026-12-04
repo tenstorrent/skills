@@ -358,3 +358,33 @@ def test_a_start_past_a_wait_window_counts_only_the_window_when_it_ends_or_waits
     now += 20 * 60
     assert glmwait.gate(p.db, cfg, p.name, b, _gw_routed("none"), now, False, True) is None
     assert _gw_record(p)[-1]["waited_s"] == 25 * 60 and glmwait.totals(p.db, now)[str(b["id"])]["s"] == 25 * 60
+
+
+def test_a_start_that_does_not_wait_carries_the_cause_it_fell_back_for(env, monkeypatch):
+    # cells: cause-labels
+    from ttp import glmwait
+    p, d = _gw_setup(env, monkeypatch, "quota")
+    cfg, now = d.cfg, 1_000_000.0
+
+    def cause(tid, routed, exempt=False, enabled=True):
+        glmwait.gate(p.db, cfg, p.name, {"id": tid}, routed, now, exempt, enabled)
+        return routed.get("capacity_cause")
+
+    assert cause(1, _gw_routed("quota", now + 600), exempt="wait_skipped_urgent") == "wait_skipped_urgent"
+    assert cause(2, _gw_routed("quota", now + 600), exempt=True) == "wait_skipped_exempt"
+    assert cause(3, _gw_routed("quota", now + 600), enabled=False) == "wait_off"
+    assert cause(4, _gw_routed("quota", now + 45 * 60)) == "window_beyond_bound"
+    assert cause(5, _gw_routed("none")) is None, "a start on GLM carries no cause"
+    assert glmwait.gate(p.db, cfg, p.name, {"id": 6}, _gw_routed("quota", now + 600), now, False, True)
+    later = now + 31 * 60
+    routed = _gw_routed("quota", later + 45 * 60)
+    glmwait.gate(p.db, cfg, p.name, {"id": 6}, routed, later, False, True)
+    assert routed["capacity_cause"] == "start_wait_expired", "it waited before: the wait ended, not never offered"
+    slot = _gw_routed("busy_wait_expired")
+    slot["waited_s"] = 60.0
+    glmwait.gate(p.db, cfg, p.name, {"id": 7}, slot, now, False, False)
+    assert slot["capacity_cause"] == "start_wait_expired", "the route's own slot wait expired"
+    p.db.set_kv(glmwait.KV_TOTAL, {"8": {"s": 60.0, "ts": now}})   # an earlier short wait left most of the bound
+    assert cause(8, _gw_routed("quota", now + 45 * 60)) == "window_beyond_bound"
+    p.db.set_kv(glmwait.KV_TOTAL, {"9": {"s": glmwait.max_s(cfg), "ts": now}})
+    assert cause(9, _gw_routed("quota", now + 600)) == "start_wait_expired", "its waits used up the bound"
