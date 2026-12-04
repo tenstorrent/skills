@@ -133,7 +133,7 @@ def check(spec, result) -> dict | None:
     """None when `spec` requests no cells. Else {"requested": [...], "missing": [...], "unrunnable": [...]}:
     "missing" every requested cell not finished, "unrunnable" those of them the hand-off marks unrunnable
     (unrunnable()); "missing" is None, with no "unrunnable", when the hand-off has no `cells` list or dict
-    (a string is read as one `cells:` line)."""
+    and does not mark every requested cell unrunnable (a string is read as one `cells:` line, its label optional)."""
     return check_req(requested(spec), result)
 
 
@@ -143,15 +143,18 @@ def check_req(req: list[str], result) -> dict | None:
         return None
     got = result.get(FIELD) if isinstance(result, dict) else None
     if isinstance(got, str):
-        got = split(got)
+        label = LINE.match(got)
+        got = split(label.group(1) if label else got)
+    off = unrunnable(result)
     if not isinstance(got, (list, dict)):
+        if all(norm(c) in off for c in req):
+            return {"requested": req, "missing": list(req), "unrunnable": list(req)}
         return {"requested": req, "missing": None}
     if isinstance(got, dict):
         done = {norm(k) for k, v in got.items() if _valid(v)}
     else:
         done = {norm(c) for c in got if isinstance(c, (str, int, float)) and not isinstance(c, bool)}
     missing = [c for c in req if norm(c) not in done]
-    off = unrunnable(result)
     return {"requested": req, "missing": missing, "unrunnable": [c for c in missing if norm(c) in off]}
 
 

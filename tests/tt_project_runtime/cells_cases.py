@@ -921,6 +921,22 @@ def test_a_done_hand_off_with_unreported_cells_is_refused_with_the_form_that_pas
     assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "summary": "x"}), cells_req=[])
 
 
+def test_a_labelled_string_cells_and_all_cells_unrunnable_without_a_cells_field_are_complete(tmp_path):
+    from ttp import cells, hook
+    spec, req = "cells: a, b", ["a", "b"]
+    for got in ("cells: a, b", "a, b"):
+        res = {"status": "done", "cells": got}
+        assert not hook.handoff_problem(_cells_handoff(tmp_path, res), cells_req=req)
+        assert cells.prefix(cells.check(spec, res)) == ""
+    res = {"status": "done", "cells_unrunnable": {"a": "no board", "b": "no board"}}
+    assert not hook.handoff_problem(_cells_handoff(tmp_path, res), cells_req=req)
+    assert cells.prefix(cells.check(spec, res)).startswith("partial: 0 of 2 cells (unrunnable: a, b)")
+    # One cell still unnamed and not unrunnable stays a real gap.
+    res = {"status": "done", "cells_unrunnable": {"a": "no board"}}
+    assert hook.handoff_problem(_cells_handoff(tmp_path, res), cells_req=req)
+    assert cells.prefix(cells.check(spec, res)).startswith("cells unreported")
+
+
 def test_the_stop_hook_bounces_a_done_hand_off_with_unreported_cells_on_the_run_env(monkeypatch, tmp_path):
     from ttp import cells, hook
     for k, v in (("TTP_RUN_DIR", str(tmp_path)), ("TTP_TASK", "7"), ("TTP_HANDOFF_GUARD", "1"),
