@@ -403,6 +403,24 @@ def test_a_bad_then_or_a_waits_only_follow_up_resumes_the_session_once_without_a
         assert t["status"] == "done" and t["attempts"] == 1, (said, dict(t))
 
 
+def test_a_done_hand_off_missing_requested_cells_resumes_the_session_once_without_a_stop_hook(env, monkeypatch):
+    from ttp.daemon import Daemon, HANDOFF_RESUME_KEY
+    p = make(env)
+    _sessions(env, monkeypatch, "s1")
+    d = Daemon(p.base)
+    monkeypatch.setenv("TTP_FAKE_SESSION", "s1")
+    monkeypatch.setenv("TTP_FAKE_RESULT", json.dumps({"status": "done", "summary": "| a | 1 |"}))
+    tid = p.db.add_task("run the matrix", "Run it.\ncells: a, b", kind="work", tier="light", origin="user")
+    d.dispatch()
+    _finish_runs(p, d)
+    t = p.db.task(tid)
+    res = load_result(t["result"])
+    # Not taken as a marked hand-off: the session is resumed once with the cells reason and the passing forms.
+    assert t["status"] == "queued" and t["attempts"] == 0, dict(t)
+    assert res[HANDOFF_RESUME_KEY]["session"] == "s1" and "`cells:` line requests 2 cell(s)" in res["woke"], res
+    assert "cells unreported" not in json.dumps(res)
+
+
 def test_a_second_bad_then_or_waits_only_hand_off_is_taken_as_before(env, monkeypatch):
     from ttp.daemon import Daemon, HANDOFF_RESUME_KEY
     for bad in (BAD_THEN, WAITS_ONLY):

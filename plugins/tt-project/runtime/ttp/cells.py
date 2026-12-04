@@ -159,7 +159,7 @@ def handoff_problem(req, result) -> str | None:
     """Why a done hand-off cannot be taken as it is for a spec requesting `req`: its `cells` is missing or
     leaves a requested cell unnamed (one marked unrunnable aside), with the form that passes. None
     otherwise. Prose or tables in `summary` are never read. The daemon's own check stays the backstop."""
-    chk = check_req(list(req or []), result) if isinstance(result, dict) and result.get("status") == "done" else None
+    chk = check_req(req, result) if isinstance(result, dict) and result.get("status") == "done" else None
     if not chk or chk["missing"] == []:
         return None
     left = chk["missing"] if chk["missing"] is None else [c for c in chk["missing"] if c not in chk["unrunnable"]]
