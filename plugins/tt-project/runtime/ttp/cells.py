@@ -24,10 +24,12 @@ chain's from the last REJECTED_S) is `rejected`, and not one another open task n
 """
 from __future__ import annotations
 
+import json
 import re
 
 FIELD = "cells"   # the hand-off field: the requested cells finished with a valid result
 UNRUNNABLE = "cells_unrunnable"   # the hand-off field: requested cells no run can produce, each with why
+ENV = "TTP_CELLS_REQUESTED"   # set by the daemon for a worker run: JSON list of the cells its done hand-off must report
 NO_HOP = "cells_no_hop"   # the daemon's record of missing cells it left out of the continue hop
 REJECTED_S = 86400   # a chain's tried entry rejecting a cell counts this long
 WHY_CHARS = 160   # a reason's length in the recorded line
@@ -132,7 +134,11 @@ def check(spec, result) -> dict | None:
     "missing" every requested cell not finished, "unrunnable" those of them the hand-off marks unrunnable
     (unrunnable()); "missing" is None, with no "unrunnable", when the hand-off has no `cells` list or dict
     (a string is read as one `cells:` line)."""
-    req = requested(spec)
+    return check_req(requested(spec), result)
+
+
+def check_req(req: list[str], result) -> dict | None:
+    """check() for an already read list of requested cells."""
     if not req:
         return None
     got = result.get(FIELD) if isinstance(result, dict) else None
@@ -147,6 +153,24 @@ def check(spec, result) -> dict | None:
     missing = [c for c in req if norm(c) not in done]
     off = unrunnable(result)
     return {"requested": req, "missing": missing, "unrunnable": [c for c in missing if norm(c) in off]}
+
+
+def handoff_problem(req, result) -> str | None:
+    """Why a done hand-off cannot be taken as it is for a spec requesting `req`: its `cells` is missing or
+    leaves a requested cell unnamed (one marked unrunnable aside), with the form that passes. None
+    otherwise. Prose or tables in `summary` are never read. The daemon's own check stays the backstop."""
+    chk = check_req(list(req or []), result) if isinstance(result, dict) and result.get("status") == "done" else None
+    if not chk or chk["missing"] == []:
+        return None
+    left = chk["missing"] if chk["missing"] is None else [c for c in chk["missing"] if c not in chk["unrunnable"]]
+    if left == []:
+        return None
+    ask = ", ".join(chk["requested"])
+    what = f"leaves {', '.join(left)} unnamed in `{FIELD}`" if left else f"has no `{FIELD}` naming them"
+    return (f"the spec's `cells:` line requests {len(chk['requested'])} cell(s) and your done hand-off {what}; "
+            f"a table or prose in `summary` is not read. Write `{FIELD}` naming each requested cell, as a list "
+            f"{json.dumps(chk['requested'])}, a dict {{\"<cell>\": <its result>}} or the string \"{ask}\"; a cell no "
+            f"run can produce goes in `{UNRUNNABLE}` ({{\"<cell>\": \"<why>\"}}) instead")
 
 
 def prefix(chk: dict | None) -> str:

@@ -4496,6 +4496,9 @@ class Daemon:
                 env.pop(NO_BRANCH_ENV, None)   # never an inherited value
                 # A ponytail-lane review hands off done only with the lane's verdict (ponytail.FILE).
                 env[ponytail.ENV] = "1" if role == "reviewer" and ponytail.labelled(row) is not None else ""
+                # A worker's done hand-off must name every cell the spec requests (cells.handoff_problem); a fix
+                # run's hand-off carries the work run's cells instead.
+                env[cells.ENV] = json.dumps(self._cells_guard(row, role))
                 if role == "worker" and task.get("kind") == "code" \
                         and not (self.p.db.task(task["id"]) or task).get("branch"):
                     env[NO_BRANCH_ENV] = "1"
@@ -8434,7 +8437,8 @@ class Daemon:
             # A bad `then` or a waits-only `continue:` follow-up (hook.handoff_problem): a provider without a
             # Stop hook gets the session back once to fix it, as one with a hook is refused in-run.
             if (bad := handoff_problem(run_dir / RESULT_FILE, lane=task["kind"] == "review"
-                                       and ponytail.labelled(task) is not None)) \
+                                       and ponytail.labelled(task) is not None,
+                                       cells_req=self._cells_guard(task, r.get("role")))) \
                     and (redo := self._handoff_resume(r, task, usage, run_dir,
                                                       f"it ended without a valid hand-off: {bad}")):
                 rstatus, result = None, {}
@@ -15087,6 +15091,14 @@ class Daemon:
         from .hook import handoff_problem
         text = text or f"it ended without a valid hand-off: {handoff_problem(run_dir / RESULT_FILE) or 'none was read'}"
         return {"run": r["id"], "session": session, "text": text[:1500]}
+
+    def _cells_guard(self, task: dict, role: str | None) -> list[str]:
+        """The cells a worker run's done hand-off must name (hook.handoff_problem); [] for a review, an
+        inline review or the fix run after one, whose hand-off carries the work run's cells."""
+        if role != "worker" or task.get("kind") == "review" or \
+                (task.get("kind") == "code" and (carry.state(self.p.db, task["id"]) or {}).get("phase") == carry.FIX):
+            return []
+        return cells.requested(task.get("spec"))
 
     def _resumable(self, task: dict, provider: str) -> dict | None:
         """The task's last run, when the host took it away (reboot, sleep, lost supervisor) or its

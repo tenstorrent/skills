@@ -875,3 +875,76 @@ def test_a_fix_run_that_reports_its_own_cells_is_checked_against_them_not_the_ea
     carry.advance(p.db, tid, carry.FIX)
     res = _hand_off_run(p, env, tid, "fix", {"status": "done", "summary": "re-measured", "cells": ["150W", "200W", "250W"]})
     assert res["summary"] == "re-measured"
+
+
+# A comma-separated string `cells` naming every requested cell (an upstream report had a project-local rule read it
+# as 'partial: 0 of 4'): the plugin's own check and hand-off refusal both take it.
+STRING_SPEC = "Run the on/off matrix.\ncells: lx-on, lx-offB, hf-on, hf-offB\nEach cell's numbers go in the summary."
+STRING_CELLS = "lx-on, lx-offB, hf-on, hf-offB"
+
+
+def test_a_string_cells_naming_every_requested_cell_is_complete_in_the_daemon_check(env):
+    from ttp import cells
+    p = make(env)
+    assert cells.check(STRING_SPEC, {"cells": STRING_CELLS})["missing"] == []
+    tid, ev = _finish_cells(env, p, STRING_SPEC, {"status": "done", "summary": "lx-on 1.0, lx-offB 2.0, hf-on 3.0, hf-offB 4.0",
+                                                  "cells": STRING_CELLS}, kind="work")
+    res = load_result(p.db.task(tid)["result"])
+    assert not res["summary"].startswith(("partial:", "cells unreported:")) and not res.get("followups")
+
+
+def _cells_handoff(tmp_path, result):
+    (tmp_path / "result.json").write_text(json.dumps(result))
+    return tmp_path / "result.json"
+
+
+def test_a_done_hand_off_with_unreported_cells_is_refused_with_the_form_that_passes(tmp_path):
+    from ttp import hook
+    req = cells_req = ["lx-on", "lx-offB", "hf-on", "hf-offB"]
+    # No `cells` field: the table in the summary is never read.
+    why = hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "summary": "| lx-on | 1 |"}), cells_req=req)
+    assert why and "has no `cells`" in why and '["lx-on", "lx-offB", "hf-on", "hf-offB"]' in why
+    assert f'the string "{STRING_CELLS}"' in why and "cells_unrunnable" in why
+    # A `cells` that leaves one out names it.
+    why = hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": ["lx-on", "hf-on"]}), cells_req=cells_req)
+    assert why and "leaves lx-offB, hf-offB unnamed" in why
+    # Every cell named, as a string, a list or a dict, passes; so does a cell marked unrunnable.
+    for got in (STRING_CELLS, req, {c: {"valid": True} for c in req}):
+        assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": got}), cells_req=req)
+    assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": req[:3],
+                                    "cells_unrunnable": {"hf-offB": "no board"}}), cells_req=req)
+    # Only a done hand-off is held to it; a spec with no cells holds nothing.
+    assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "waiting", "summary": "x"}), cells_req=req)
+    assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "summary": "x"}), cells_req=[])
+
+
+def test_the_stop_hook_bounces_a_done_hand_off_with_unreported_cells_on_the_run_env(monkeypatch, tmp_path):
+    from ttp import cells, hook
+    for k, v in (("TTP_RUN_DIR", str(tmp_path)), ("TTP_TASK", "7"), ("TTP_HANDOFF_GUARD", "1"),
+                 (cells.ENV, json.dumps(cells.requested(STRING_SPEC)))):
+        monkeypatch.setenv(k, v)
+    _cells_handoff(tmp_path, {"status": "done", "summary": "all four measured"})
+    out, _ = hook.stop({"stop_hook_active": False})
+    assert out["decision"] == "block" and "`cells:` line requests 4 cell(s)" in out["reason"]
+    _cells_handoff(tmp_path, {"status": "done", "summary": "all four measured", "cells": STRING_CELLS})
+    assert hook.stop({"stop_hook_active": False})[0] is None
+
+
+def test_the_daemon_names_the_cells_a_worker_run_must_report_and_none_for_a_review_or_fix_run(env):
+    from ttp import carry
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    tid = p.db.add_task("matrix", STRING_SPEC, kind="code", tier="standard", origin="coordinator")
+    task = p.db.task(tid)
+    assert d._cells_guard(task, "worker") == ["lx-on", "lx-offB", "hf-on", "hf-offB"]
+    assert d._cells_guard(task, "reviewer") == [] and d._cells_guard({**task, "kind": "review"}, "worker") == []
+    carry.advance(p.db, tid, carry.FIX)
+    assert d._cells_guard(task, "worker") == []
+
+
+def test_a_run_that_ended_with_a_done_hand_off_missing_cells_is_still_marked_by_the_daemon(env):
+    p = make(env)
+    tid, ev = _finish_cells(env, p, STRING_SPEC, {"status": "done", "summary": "measured all four"}, kind="work")
+    res = load_result(p.db.task(tid)["result"])
+    assert res["summary"].startswith("cells unreported: 4 requested. ") and res["cells_checked"]

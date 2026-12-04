@@ -193,10 +193,11 @@ NO_BRANCH_ENV = "TTP_NO_BRANCH_ON_RECORD"
 HANDOFF_STATES = ("done", "blocked", "failed", "needs_review", "waiting")
 
 
-def handoff_problem(path: Path, lane: bool | None = None) -> str | None:
+def handoff_problem(path: Path, lane: bool | None = None, cells_req: list | None = None) -> str | None:
     """Why `path` is no hand-off the daemon would take (it reads it with json.loads, as
     daemon._read_result does), None when it is one. A ponytail-lane review (`lane`, default its run's
-    ponytail.ENV) hands off done only with a readable lane verdict beside it."""
+    ponytail.ENV) hands off done only with a readable lane verdict beside it; a worker's done hand-off
+    names every cell the spec requests (`cells_req`, default its run's cells.ENV)."""
     try:
         text = path.read_text()
     except FileNotFoundError:
@@ -217,6 +218,14 @@ def handoff_problem(path: Path, lane: bool | None = None) -> str | None:
             (why := ponytail.lane_problem(path.parent)) and not why.startswith(ponytail.FAILED):
         return (f"{why}: run the ponytail lane (skill tt-ponytail-review, in a fresh-context subagent) and "
                 f"write its verdict to {ponytail.FILE} in the run dir first")
+    from . import cells
+    if cells_req is None:
+        try:
+            cells_req = json.loads(os.environ.get(cells.ENV) or "[]")
+        except ValueError:
+            cells_req = []
+    if why := cells.handoff_problem(cells_req if isinstance(cells_req, list) else [], data):
+        return f"{RESULT_FILE}: {why}"
     if why := ponytail.midline_problem(str(data.get("summary") or "")):
         return f"{RESULT_FILE}: {why}"
     if "then" in data:
