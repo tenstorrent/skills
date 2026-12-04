@@ -119,9 +119,19 @@ class _LcProc:
 def _lc_end(*procs):
     for proc in procs:
         if proc.alive():
-            os.kill(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):   # it ended after the check
+                os.kill(proc.pid, signal.SIGKILL)
         if proc.reaper:
             _lc_end(proc.reaper)
+
+
+def test_a_stand_in_that_ends_between_its_alive_check_and_its_kill_is_no_teardown_error(monkeypatch):
+    """A stand-in already ending (sent SIGKILL by the test's own finally, or a subreaper ending with its last
+    child) still reads as alive until it has exited, and its new parent can reap it before _lc_end's kill:
+    a pid gone by the kill is the end the teardown wants, never an error."""
+    gone = 1 << 22   # above every Linux pid_max: no process ever has it
+    monkeypatch.setattr(_LcProc, "alive", lambda self: True)   # it read as alive at the check
+    _lc_end(_LcProc(gone, _LcProc(gone)))
 
 
 def test_a_leftover_checks_run_with_a_deleted_folder_and_ended_run_is_reaped_and_its_slot_freed(env, tmp_path, monkeypatch, lc_spawn):
