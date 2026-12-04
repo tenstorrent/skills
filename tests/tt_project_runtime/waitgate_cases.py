@@ -172,6 +172,24 @@ def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path
     assert d.by == "event" and "again" in d.reason, d
 
 
+@pytest.mark.parametrize("ended", ["limit", "auth", "lost", "killed"])
+def test_the_wake_gate_wakes_a_same_answer_pass_after_a_cut_off_turn(env, tmp_path, ended):
+    """Replay of the recorded same-answer skips: each followed a last turn the provider's quota or a
+    logout cut off before it acted on the answer, and each missed or delayed work. A turn that ended ok
+    and handed the same wait back still skips that pass once."""
+    p = make(env)
+    from ttp import waitgate
+    out = "gate open"
+    hand = {"status": "waiting", "waiting_for": "the job", "retry_when": "exit 0"}
+    note = {"wake_gate": {"seen": waitgate.evidence(0, out), "key": waitgate.wait_key(hand)}}
+    tid = _gate_task(p, tmp_path, "exit 0", note=note, woke="probe passed")
+    d = _gate_decide(p, tid, probe=(0, out))
+    assert not d.wake and d.reason == waitgate.SAME_ANSWER, d
+    p.db.x("UPDATE runs SET status=? WHERE task=?", (ended, tid))
+    d = _gate_decide(p, tid, probe=(0, out))
+    assert d.wake and d.by == "event" and f"ended {ended}, not ok" in d.reason, d
+
+
 @pytest.mark.parametrize("plan_by", ["jev", "plain"])
 def test_the_wake_gate_sleeps_a_blind_planned_check_once_then_runs_it(env, tmp_path, plan_by):
     """Replay of the recorded chains: a planned check no rule or Jev judged slept twice, and the turn
@@ -1503,8 +1521,6 @@ def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
     finally:
         proc.kill()
         lk.close()
-
-
 
 
 def test_the_wake_gate_line_names_the_rule_skip_with_the_most_misses(env):

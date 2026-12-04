@@ -77,7 +77,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import codearm, costlevers, glmassist, glmquota, glmwait, modelquota, route, runclass, urgent
+from . import codearm, costlevers, glmassist, glmwait, modelquota, route, runclass, urgent
 from .db import load_result
 from .util import task_labels
 
@@ -442,7 +442,7 @@ def _expired_waits(p, since: float) -> list[tuple]:
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if e.get("outcome") == "sonnet" and float(e.get("started") or 0) >= since - glmquota.HOUR_S:
+                if e.get("outcome") == "sonnet" and float(e.get("started") or 0) >= since - WAIT_MATCH_S:
                     out.append((e.get("task"), float(e["started"])))
     except OSError:
         pass
@@ -772,7 +772,8 @@ def text(s: dict) -> str:
                       for c, x in v.get("causes", {}).items()]
             if any(x["runs"] > x["recorded"] for x in v.get("causes", {}).values()):
                 lines.append("      read back: wait_skipped_exempt and wait_off count as other; an exempt start with a far "
-                             "window counts as window_beyond_bound; a paced start with the quota exhausted counts as other; no run inherits a capacity route (a rerun is its own rule)")
+                             "window counts as window_beyond_bound; a paced start with the quota exhausted counts as other; no run inherits a capacity route (a rerun is its own rule); "
+                             "wait_skipped_urgent is judged by the task's priority now, not at its start")
     for a, q in s["arms"].items():
         lines.append(f"  {a}: {q['tasks']} tasks, {q['done']} done ({q['done_per_day'] or 0:g}/day), {q['failed']} failed, "
                      f"{q['reopened']} reopened, first review passed {pct(q['first_pass_pct'])} of {q['reviewed']}, "

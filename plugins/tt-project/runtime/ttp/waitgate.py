@@ -430,8 +430,13 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             d.reason = f"at the cap ({capped}): {got.reason}"[:300]
     elif woke == "probe passed":
         lg = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
+        ends = str((last_run or {}).get("status") or "")
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
             d = Decision(True, "event", "its probe passed and its spec changed since the last turn")
+        elif seen and lg.get("seen") == seen and ends != "ok":
+            # A turn cut off (quota, logout, lost, killed) never acted on the answer it saw: every
+            # recorded same-answer skip followed one and missed or delayed work.
+            d = Decision(True, "event", f"its probe passed and its last turn ended {ends or 'unknown'}, not ok")
         elif seen and lg.get("seen") == seen and lg.get("key") == wait_key(prev) and gate.get("reason") == SAME_ANSWER:
             # A probe that keeps passing is the wait's own condition holding, not news the last turn
             # missed: skipped once, its next pass is a real turn (recorded skips of it all ended in a

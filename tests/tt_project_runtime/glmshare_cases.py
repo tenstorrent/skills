@@ -135,7 +135,6 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
 
 
-
 _GS_CFG = {"route": {"glm_work": {"min_tasks": 4, "min_base": 4, "worse_p": 1.0}}}
 
 
@@ -1148,4 +1147,3 @@ def test_glm_share_reads_a_paced_run_back_without_the_quota_files_current_reset(
         "code_arm": {"arm": "glm", "why": "coin at holdout 0.1"}, route.KEY: {"to": "chat", "fallback": "paced"}})
     got = glmshare.held(p, now - 86400, now)["GLM capacity fallback"]["causes"]
     assert list(got) == ["other"], got
-

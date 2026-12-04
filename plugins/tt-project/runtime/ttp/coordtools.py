@@ -725,8 +725,9 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
         said = " ".join(str(args.get("description") or "").split())[:WHAT_CHARS] if tool == "Bash" else ""
         why = coordfix.intent(run)   # the why, order and undo declared before it (coordfix.py)
         with audit_locked(run):
-            durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": stored_command(what),
-                                                          "what": said or f"{tool} {stored_command(what)[:WHAT_CHARS]}", "exit": code,
+            target = stored_command(what)
+            durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": target,
+                                                          "what": said or f"{tool} {target[:WHAT_CHARS]}", "exit": code,
                                                           **({"reads": True} if reads else {}), **why}) + "\n")
         line = " ".join(what.split())[:200]
         tag = (f" (why: {why['why'][:120]}; serves {why['serves']})" if why
