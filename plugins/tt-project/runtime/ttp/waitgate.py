@@ -604,13 +604,20 @@ def stats(db: DB, cfg: dict, now: float | None = None) -> dict:
                "SUM(decision='skip' AND outcome='miss' AND by='jev') jev_miss, "
                "SUM(CASE WHEN decision='skip' AND COALESCE(outcome,'')!='miss' THEN avoided_usd ELSE 0 END) saved "
                "FROM wake_gate WHERE ts>=?", (since,))
+    by_rule: dict = {}
+    for row in db.q("SELECT reason, outcome FROM wake_gate WHERE ts>=? AND decision='skip' AND by='rule'", (since,)):
+        k = re.sub(r"\d+(\.\d+)?", "N", str(row["reason"] or ""))[:80]   # numbers differ per skip: one key per rule
+        c = by_rule.setdefault(k, [0, 0])
+        c[0] += 1
+        c[1] += row["outcome"] == "miss"
     j = jevuse.stats(db, cfg, now).get(USE) or {}   # Jev's own calls: the watcher's are counted apart
     w = jevuse.watcher_stats(db, cfg, now).get(USE) or {}
     return {k: (float(r[k] or 0) if k == "saved" else int(r[k] or 0)) for k in
             ("n", "skips", "rule_skips", "jev_skips", "babysit_skips", "wakes", "skip_miss", "wake_miss",
              "rule_miss", "babysit_miss", "jev_miss", "saved")} | {
         "jev_calls": int(j.get("calls", 0)), "jev_cost": float(j.get("cost", 0.0)),
-        "watcher_calls": int(w.get("calls", 0))}
+        "watcher_calls": int(w.get("calls", 0)),
+        "rule_misses": sorted(((k, n, m) for k, (n, m) in by_rule.items() if m), key=lambda t: (-t[2], t[0]))}
 
 
 def line(db: DB, cfg: dict, now: float | None = None) -> str:
@@ -626,9 +633,14 @@ def line(db: DB, cfg: dict, now: float | None = None) -> str:
     return (f"Wait-wake gate over the last {days:g} d: {s['n']} decisions, {s['skips']} skipped "
             f"({s['rule_skips']} by rules, {s['babysit_skips']} by the watcher, {s['jev_skips']} by Jev), {s['wakes']} woke; misses: "
             f"{s['skip_miss']} skips ({s['rule_miss']} by rules, {s['babysit_miss']} by the watcher, {s['jev_miss']} by Jev), "
-            f"{s['wake_miss']} wakes; Jev {s['jev_calls']} calls {_usd(s['jev_cost'])} "
+            f"{s['wake_miss']} wakes{_worst(s['rule_misses'])}; Jev {s['jev_calls']} calls {_usd(s['jev_cost'])} "
             f"({per}){' (Jev step off)' if off else ''}; the watcher {s['watcher_calls']} calls (free); estimated saving {_usd(s['saved'])}, net {_usd(net)}"
             + (f", {_usd(net / s['skips'])} a skip" if s["skips"] else ""))
+
+
+def _worst(rules: list) -> str:
+    """The rule skip with the most misses, as `; most rule misses: <rule> (m of n skips)`."""
+    return f"; most rule misses: {rules[0][0]} ({rules[0][2]} of {rules[0][1]} skips)" if rules else ""
 
 
 def _usd(v: float) -> str:

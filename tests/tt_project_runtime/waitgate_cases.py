@@ -1505,3 +1505,18 @@ def test_a_busy_job_that_wrote_its_exit_code_passes_at_once(env, tmp_path):
         lk.close()
 
 
+
+
+def test_the_wake_gate_line_names_the_rule_skip_with_the_most_misses(env):
+    """cells: rule-miss-breakdown, correct-skips-stay-out"""
+    p = make(env)
+    from ttp import waitgate
+    rows = [("its job has run 12 min of 90", "miss"), ("its job has run 40 min of 90", "miss"),
+            ("its job has run 55 min of 90", "right"), ("same answer as the last skip", "miss"),
+            ("same answer as the last skip", "right"), ("same answer as the last skip", "right")]
+    for why, out in rows:
+        i = waitgate.log(p.db, 1, waitgate.Decision(False, "rule", why), avoided_usd=0.5)
+        p.db.x("UPDATE wake_gate SET outcome=? WHERE id=?", (out, i))
+    s = waitgate.stats(p.db, p.config())
+    assert s["rule_misses"] == [("its job has run N min of N", 3, 2), ("same answer as the last skip", 3, 1)]
+    assert "; most rule misses: its job has run N min of N (2 of 3 skips); Jev" in waitgate.line(p.db, p.config())
