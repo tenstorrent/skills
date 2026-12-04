@@ -2116,6 +2116,9 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
              ("blocked_dependency", _tp_cap(2, ready=False), _tp_cap(2, ready=False), None, None),
              ("lost_runner", _tp_cap(2, lost=1), _tp_cap(2, lost=1), None, None),
              ("capacity_contention", _tp_cap(1, by="machine_limit"), _tp_cap(1, by="machine_limit"), None, "at_limit"),
+             ("unknown", _tp_cap(1, by="budget_gate"), _tp_cap(1, by="budget_gate"), None, "unknown"),   # gate closed
+             ("capacity_contention", _tp_cap(2, by="budget_gate"), _tp_cap(2, by="budget_gate"), None, "at_limit"),
+             ("unknown", _tp_cap(1, by="route_wait"), _tp_cap(1, by="route_wait"), None, "unknown"),
              ("unknown", _tp_cap(1, by="logged_out"), _tp_cap(1, by="logged_out"), None, "unknown"),
              ("unknown", _tp_cap(2), _tp_cap(2), {"daemon_gap": 7 * 3600, "project_cap": 3600}, "unknown")]
     for cls, start, end, causes, counter in cases:
@@ -2125,6 +2128,17 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
         assert w["classes"] == {cls: 1}, (cls, w)
         assert [k for k in ("at_limit", "idle", "unknown") if w[k]] == ([counter] if counter else []), (cls, w)
         assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
+
+
+def test_throughput_counts_a_recorded_idle_wait_with_no_worker_started_through_it_as_stalled(env):
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    early = _tp_task(p, "earlier work", now - 9 * 3600)
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)",
+           (early, "worker", now - 9 * 3600, now - 8.5 * 3600, "ok"))
+    w, _ = _tp_classed_wait(p, now, _tp_cap(1), _tp_cap(1))
+    assert (w["classes"], w.get("stalled")) == ({"idle_eligible_capacity": 1}, 1), w
 
 
 def test_throughput_a_recorded_cap_below_the_limit_now_is_not_proof_of_meeting_it(env):

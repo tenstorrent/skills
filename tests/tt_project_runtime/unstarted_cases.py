@@ -1178,3 +1178,50 @@ def test_the_ready_check_keeps_the_cap_in_force_and_ready_state_at_a_waits_start
     assert readywait.cap_record("resource", "k", 2, 2, 0)["ready"] is False   # held by a pause or lock: not ready
     assert "by" not in readywait.cap_record("project_cap", "k", 2, 2, 0)
     assert readywait.cap_record("machine_limit", "k", 2, 1, 0)["by"] == "machine_limit"   # not the project cap's doing
+
+
+def _cap_seen(env, monkeypatch, gate_kw, running=3, hold=None, reserve=0):
+    """Run two ready checks of a held task under a provider gate; the cap record kept for its wait."""
+    from ttp import budget as bud, throughput, urgent
+    p, d, check = _ready_setup(env, monkeypatch)
+    core = d.cfg.get("core_provider", "claude")
+    d.gates = {core: bud.Gate(provider=core, **gate_kw)}
+    for i in range(running):
+        t = p.db.add_task(f"running {i}", "s", kind="work", tier="light", origin="coordinator", priority=3)
+        p.db.x("UPDATE tasks SET status='running' WHERE id=?", (t,))
+        p.db.x("INSERT INTO runs(task, role, started, status, provider) VALUES(?,?,?,?,?)",
+               (t, "worker", time.time(), "running", core))
+    monkeypatch.setattr(d, "_run_alive", lambda r: True)
+    monkeypatch.setattr(urgent, "reserve_slots", lambda *a, **k: reserve)
+    if hold:
+        monkeypatch.setattr(d, "_start_hold", hold)
+    tid = p.db.add_task("waiting work", "s", kind="work", tier="light", origin="coordinator", priority=3)
+    start = time.time()
+    check(start + 60)
+    check(start + 120)
+    rec = d._ready_acc[tid]["cap1"]
+    return rec, throughput._cap_state(rec)
+
+
+def test_the_ready_check_records_the_slot_count_the_start_hold_enforced_not_the_providers_limit(env, monkeypatch):
+    """3 of 4 slots busy with one kept for urgent work: the task waits at its effective cap of 3, a wait at
+    the cap, not idle capacity under the provider's 4."""
+    rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4}, reserve=1)
+    assert (rec["limit"], rec["running"], "by" in rec) == (3, 3, False), rec
+    assert state == "capacity_contention", rec
+
+
+def test_the_ready_check_does_not_read_a_closed_spend_gate_as_idle_capacity(env, monkeypatch):
+    """Free slots under the provider's limit, held by a closed spend gate: not idle eligible capacity."""
+    rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4, "allow_new_work": False})
+    assert (rec["running"] < rec["limit"], rec["by"], state) == (True, "budget_gate", None), rec
+
+
+def test_the_ready_check_does_not_read_a_routed_slot_wait_as_idle_capacity(env, monkeypatch):
+    """Free slots under the provider's limit, held because the host's routed slots are full: the record
+    names the route wait, not the provider's count."""
+    def routed(task, provider, ctx, **kw):
+        ctx.setdefault("route_wait", {})[task["id"]] = provider
+        return "gate"
+    rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4}, hold=routed)
+    assert (rec["running"] < rec["limit"], rec["by"], state) == (True, "route_wait", None), rec

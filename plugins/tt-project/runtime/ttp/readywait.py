@@ -37,7 +37,7 @@ from .db import dependency_ids
 
 CAUSES = ("project_cap", "machine_limit", "checks", "budget_gate", "resource", "dispatch", "logged_out", "daemon_gap",
           "glm_window", "other", "unrecorded")
-CAP_CAUSES = ("project_cap", "budget_gate", "dispatch", "resource")   # holds the cap record of a sight explains
+CAP_CAUSES = ("project_cap", "dispatch", "resource")   # holds the cap record of a sight explains
 LABELS = {"project_cap": "project cap", "machine_limit": "machine-wide limit", "checks": "own checks",
           "budget_gate": "budget gate", "resource": "resource", "dispatch": "dispatch (free place)",
           "logged_out": "logged out", "daemon_gap": "no ready check",
@@ -102,14 +102,16 @@ def cause(why, held_by: str | None, gate, free: bool, held: bool = False, preche
     return "checks"   # _own_checks_wait's words: its own checks or push run is queued or running
 
 
-def cap_record(c: str, key: str, limit: int, running: int, lost: int) -> dict:
+def cap_record(c: str, key: str, limit: int, running: int, lost: int, by: str | None = None) -> dict:
     """One sight's cap record: the limit in force (`key`, `limit`), the runs counted against it (`running`,
     `lost` of them with no live process), and whether the task was ready: its dependencies met and start
     condition passed (it is in the ready list) and not held by a pause or lock (cause "resource"). A hold
     the project's own cap does not explain (the machine-wide limit, a login, its own checks) keeps its cause
-    as `by`, so the count against the project's cap is not read as the reason."""
+    as `by` (so does the budget gate, whose closed state the counts do not show), as does an explicit `by`;
+    the count against the project's cap is then not read as the reason."""
+    by = by or (c if c not in CAP_CAUSES else None)
     return {"key": key, "limit": limit, "running": running, "lost": lost, "ready": c != "resource",
-            **({} if c in CAP_CAUSES else {"by": c})}
+            **({"by": by} if by else {})}
 
 
 def note(acc: dict, tid: int, c: str, now: float, since, cap: dict | None = None) -> None:

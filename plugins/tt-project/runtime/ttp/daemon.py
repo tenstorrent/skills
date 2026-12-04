@@ -11927,7 +11927,9 @@ class Daemon:
             workers = int(self.cfg["budget"].get("max_parallel_workers", 6))
             free = (gate.allow_new_work and busy.get(prov, 0) < gate.max_parallel) if gate else \
                 sum(busy.values()) < workers
-            capinfo = ("gate.max_parallel", gate.max_parallel, busy.get(prov, 0), lost.get(prov, 0)) if gate else (
+            routed = "route_wait" if ctx.get("route_wait", {}).get(tid) == prov else None
+            capinfo = ("gate.max_parallel", ctx.get("full", {}).get(tid, gate.max_parallel), busy.get(prov, 0),
+                       lost.get(prov, 0), routed) if gate else (
                 "budget.max_parallel_workers", workers, sum(busy.values()), sum(lost.values()))
             # deadline work (a stated `urgent:` line or an obligation owner) held only by full slots is still
             # raised, naming what fills them, once a start with empty slots finds nothing else holding it

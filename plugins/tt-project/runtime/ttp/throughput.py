@@ -201,6 +201,8 @@ def _cap_state(c) -> str | None:
         return "blocked_dependency"
     if c.get("by") == "machine_limit":   # the machine's workers were full, whatever this project ran
         return "capacity_contention"
+    if c.get("by") == "budget_gate":   # the gate's cut slots all taken is contention; a closed gate is not
+        return "capacity_contention" if c["running"] >= c["limit"] else None
     if c.get("by"):   # held by a login, its own checks or the like: the project's cap says nothing
         return None
     if c["running"] < c["limit"]:
@@ -552,6 +554,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             if cls != UNRECORDED and not (cls == "capacity_contention" and _cap_limit(run) < limit):
                 if cls in ("capacity_contention", "idle_eligible_capacity"):
                     ln["at_limit" if cls == "capacity_contention" else "idle"] += 1
+                    if cls == "idle_eligible_capacity" and _stalled(starts, start, end) * 2 >= end - start:
+                        ln["stalled"] = ln.get("stalled", 0) + 1
                 elif cls == "unknown":
                     ln["unknown"] += 1
                 return
