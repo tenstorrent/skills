@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import gitcache, gitmemo, repoid
-from .db import continues_id
+from .db import TERMINAL_TASK_STATES, continues_id
 from .project import Project, durable_write
 
 GIT_TIMEOUT_S = 120   # a git call's default time limit
@@ -2421,10 +2421,14 @@ class _Sweeper:
 
     DEFERRED = "archiving deferred to a later sweep (each daemon tick step archives at most one worktree)"
 
-    def __init__(self, p: Project, stop: float | None, opts: dict) -> None:
-        from .db import TERMINAL_TASK_STATES
+    def __init__(self, p: Project, stop: float | None, *, older_than_s, names, skip, leftovers_max_mb, archive_max_mb,
+                 patch_tracked, archive_limit, deadline, reserve_bytes, progress, dry_run, skip_run, full_view,
+                 reader_memo) -> None:
         self.p, self.stop, self.out = p, stop, []
-        vars(self).update(opts)   # sweep's keyword arguments
+        self.older_than_s, self.names, self.skip, self.skip_run = older_than_s, names, skip, skip_run   # sweep's options
+        self.leftovers_max_mb, self.archive_max_mb, self.patch_tracked = leftovers_max_mb, archive_max_mb, patch_tracked
+        self.archive_limit, self.deadline, self.reserve_bytes = archive_limit, deadline, reserve_bytes
+        self.progress, self.dry_run, self.full_view, self.reader_memo = progress, dry_run, full_view, reader_memo
         self.now = time.time()
         self.entries = None
         self.records: dict | None = None
@@ -2459,7 +2463,6 @@ class _Sweeper:
 
     def targets(self) -> list[tuple[Path, dict | None, dict | None]]:
         """(path, task, run worktree or None): finished tasks' worktrees, then the ones inside finished runs."""
-        from .db import TERMINAL_TASK_STATES
         p, found = self.p, []
         for path in sorted(p.worktrees.iterdir()) if p.worktrees.is_dir() else []:
             m = re.fullmatch(r"t(\d+)", path.name)
@@ -2560,6 +2563,11 @@ class _Sweeper:
             self.out.append({**res, "why": None, "half": True})
         return half
 
+    @staticmethod
+    def _beyond(files: list[str], arts: list[str]) -> list[str]:
+        """The files that are no hand-off artifact and sit under none."""
+        return [f for f in files if not any(f == a or f.startswith(a + "/") for a in arts)]
+
     def _classify(self, path: Path, task: dict | None, w: dict | None, res: dict) -> tuple | None:
         """Clear caches and sort the worktree's files: (why it stays or None, hand-off files, other files to
         keep, tracked patch, inspect); None once reported as deferred."""
@@ -2583,7 +2591,7 @@ class _Sweeper:
             untracked = _git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
             untracked = [u for u in untracked if u]
             arts += handoff_artifacts(self.p, tid, path, ignored=set(untracked), entries=entries)
-            others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
+            others = self._beyond(untracked, arts)
             why = None
         elif info["dirty"] == "tracked":
             res.update(tracked=info["tracked"], fingerprint=info["fingerprint"])
@@ -2593,7 +2601,7 @@ class _Sweeper:
         elif info["dirty"] == "untracked":
             untracked = info["untracked"]
             arts += handoff_artifacts(self.p, tid, path, ignored=set(untracked), entries=entries)
-            others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
+            others = self._beyond(untracked, arts)
             why = None
             home = self.p.runs / str(w["run"]["id"]) if w else last_run_dir(self.p, task["id"])
             size, run = (_size(path, others), home) if others else (0, None)
@@ -2603,8 +2611,7 @@ class _Sweeper:
                     move_leftovers(path, others, run / LEFTOVERS_DIR)
                 others = []
         if why is None:
-            others += [f for f in _small_logs(path) if f not in others and not any(
-                f == a or f.startswith(a + "/") for a in arts)]
+            others += [f for f in self._beyond(_small_logs(path), arts) if f not in others]
         return why, arts, others, patch, info
 
     def _store(self, path: Path, task: dict, res: dict, arts: list, others: list, patch, info: dict) -> bool:
@@ -2750,11 +2757,11 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
             return []
         if full_view:
             bound.enter_context(gitmemo.bounded(SWEEP_GIT_S))
-        sw = _Sweeper(p, time.monotonic() + SWEEP_BUDGET_S if full_view else None, dict(
+        sw = _Sweeper(p, time.monotonic() + SWEEP_BUDGET_S if full_view else None,
             older_than_s=older_than_s, names=names, skip=skip, leftovers_max_mb=leftovers_max_mb,
             archive_max_mb=archive_max_mb, patch_tracked=patch_tracked, archive_limit=archive_limit,
             deadline=deadline, reserve_bytes=reserve_bytes, progress=progress, dry_run=dry_run,
-            skip_run=skip_run, full_view=full_view, reader_memo=reader_memo))
+            skip_run=skip_run, full_view=full_view, reader_memo=reader_memo)
         for path, task, w in sw.targets():
             sw.one(path, task, w)
         return sw.finish()
