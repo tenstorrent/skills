@@ -406,9 +406,9 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         if not cap or len(shas) != len(revs) or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
             return None, ""
         if marker and marker.exists():   # a head that passed is not run again; its note is kept
-            seen = marker.read_text().split("\n", 1)
-            if seen[0] == shas[0]:
-                return None, seen[-1]
+            sha, _, saved = marker.read_text().partition("\n")
+            if sha == shas[0]:
+                return None, saved
         nodes = covering_nodes(root, diff, fork)[:COVER_MAX_NODES]
         budget = scan_budget(cap, deadline)   # after the selection, which counts against the time too
         if not nodes or budget < COVER_MIN_S:
