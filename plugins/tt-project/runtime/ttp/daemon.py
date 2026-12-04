@@ -11917,14 +11917,14 @@ class Daemon:
             why = self._start_hold(t, prov, ctx)
             ran = db.one("SELECT MAX(id) id FROM runs WHERE task=?", (tid,))
             fp = f"{unstarted.READY_KIND}:{tid}:{(ran or {}).get('id') or 0}"
-            gate = self.gates.get(prov)
+            sp = ctx.get("slot", {}).get(tid, prov)   # the provider whose slots _start_hold checked (a routed one)
+            gate = self.gates.get(sp)
             gate = gate and bud.for_task(gate, bool(getattr(gate, "lane", None)) and self._priority_task(t, ctx))
             workers = int(self.cfg["budget"].get("max_parallel_workers", 6))
-            free = (gate.allow_new_work and busy.get(prov, 0) < gate.max_parallel) if gate else \
+            free = (gate.allow_new_work and busy.get(sp, 0) < gate.max_parallel) if gate else \
                 sum(busy.values()) < workers
-            routed = "route_wait" if ctx.get("route_wait", {}).get(tid) == prov else None
-            capinfo = ("gate.max_parallel", ctx.get("full", {}).get(tid, gate.max_parallel), busy.get(prov, 0),
-                       lost.get(prov, 0), routed) if gate else (
+            capinfo = ("gate.max_parallel", ctx.get("full", {}).get(tid, gate.max_parallel), busy.get(sp, 0),
+                       lost.get(sp, 0), "route_wait" if tid in ctx.get("route_wait", {}) else None) if gate else (
                 "budget.max_parallel_workers", workers, sum(busy.values()), sum(lost.values()))
             if float((glm_waits.get(str(tid)) or {}).get("until") or 0) > now:   # a known wait: nothing raised before its bound
                 self._ready_note(acc, t, "other", now, was_ready, last, capinfo[:4] + ("glm_window",))

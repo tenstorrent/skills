@@ -1180,12 +1180,14 @@ def test_the_ready_check_keeps_the_cap_in_force_and_ready_state_at_a_waits_start
     assert readywait.cap_record("machine_limit", "k", 2, 1, 0)["by"] == "machine_limit"   # not the project cap's doing
 
 
-def _cap_seen(env, monkeypatch, gate_kw, running=3, hold=None, reserve=0):
+def _cap_seen(env, monkeypatch, gate_kw, running=3, hold=None, reserve=0, routed_to=None):
     """Run two ready checks of a held task under a provider gate; the cap record kept for its wait."""
     from ttp import budget as bud, throughput, urgent
     p, d, check = _ready_setup(env, monkeypatch)
     core = d.cfg.get("core_provider", "claude")
     d.gates = {core: bud.Gate(provider=core, **gate_kw)}
+    if routed_to:
+        d.gates[routed_to] = bud.Gate(provider=routed_to, max_parallel=2)
     for i in range(running):
         t = p.db.add_task(f"running {i}", "s", kind="work", tier="light", origin="coordinator", priority=3)
         p.db.x("UPDATE tasks SET status='running' WHERE id=?", (t,))
@@ -1221,10 +1223,12 @@ def test_the_ready_check_does_not_read_a_routed_slot_wait_as_idle_capacity(env, 
     """Free slots under the provider's limit, held because the host's routed slots are full: the record
     names the route wait, not the provider's count."""
     def routed(task, provider, ctx, **kw):
-        ctx.setdefault("route_wait", {})[task["id"]] = provider
+        ctx.setdefault("route_wait", {})[task["id"]] = "glm"   # the provider its tier is routed to
+        ctx.setdefault("slot", {})[task["id"]] = "glm"
+        ctx.setdefault("full", {})[task["id"]] = 2
         return "gate"
-    rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4}, hold=routed)
-    assert (rec["running"] < rec["limit"], rec["by"], state) == (True, "route_wait", None), rec
+    rec, state = _cap_seen(env, monkeypatch, {"max_parallel": 4}, hold=routed, routed_to="glm")
+    assert (rec["by"], rec["limit"], rec["running"], state) == ("route_wait", 2, 0, None), rec   # glm's slots, not core's
 
 
 def test_the_ready_check_records_a_glm_window_wait_as_a_hold_the_provider_window_made(env, monkeypatch):
