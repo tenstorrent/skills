@@ -1,0 +1,6 @@
+{
+  "name": "tt-bringup",
+  "version": "3.3.0-dev",
+  "description": "Bring a Hugging Face LLM up on a Tenstorrent QB2 (4x Blackhole p300c): served tokens/s per user and time to first token near the hardware floors, accurate against fp32, served through vLLM, evaluated against the model card.",
+  "author": { "name": "Tenstorrent" }
+}
