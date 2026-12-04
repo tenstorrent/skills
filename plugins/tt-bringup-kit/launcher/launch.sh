@@ -32,7 +32,7 @@ loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes || echo "WARNING:
 
 # 2. the run folder, and the settings and cost script in the checkout
 mkdir -p "$RD/kit" "$RD/tmux" "$CK/bringup"
-tar -C "$KIT" --exclude=.git --exclude=launcher -cf - . | tar -C "$RD/kit" -xf -
+tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md -cf - . | tar -C "$RD/kit" -xf -
 sed "s#HF_MODEL#$HF_MODEL#g" "$KIT/prompt.md" > "$RD/prompt.md"
 [ -z "${PROMPT_EXTRA:-}" ] || { echo; cat "$PROMPT_EXTRA"; } >> "$RD/prompt.md"
 jq --arg t "$(date -u +%FT%TZ)" '. + {started_at: $t}' "$IN" > "$RD/run_spec.json"
