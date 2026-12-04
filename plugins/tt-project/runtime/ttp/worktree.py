@@ -439,7 +439,7 @@ def _existing_refs(p: Project, *refs: str) -> list[str]:
     return [r for r in refs if r and _has(p, r)]
 
 
-def _git_bytes(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> bytes:
+def _stdout_bytes(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> bytes:
     """git's output as bytes: a diff or a file name need not be UTF-8."""
     out = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=timeout)
     if out.returncode != 0:
@@ -449,7 +449,7 @@ def _git_bytes(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> bytes:
 
 def _git_paths(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> list[str]:
     """The paths a `-z` git listing names, decoded as the file system does (any bytes survive)."""
-    return [e.rstrip("/") for e in (os.fsdecode(b) for b in _git_bytes(path, *args, "-z", timeout=timeout).split(b"\0"))
+    return [e.rstrip("/") for e in (os.fsdecode(b) for b in _stdout_bytes(path, *args, "-z", timeout=timeout).split(b"\0"))
             if e.strip("/")]
 
 
@@ -490,7 +490,7 @@ def _other_branch(p: Project, task: dict, path: Path, there: str, branch: str) -
                              f"is checked out in {held}")
     dest = p.state / LEFTOVERS_DIR / f"t{task['id']}-{time.strftime('%Y%m%d-%H%M%S')}"
     links = set((p.config().get("worktree") or {}).get("link_paths", LINK_PATHS) or [])
-    patch = _git_bytes(path, "diff", "HEAD", "--binary", timeout=t)
+    patch = _stdout_bytes(path, "diff", "HEAD", "--binary", timeout=t)
     changed = [e for e in _git_paths(path, "diff", "HEAD", "--name-only", timeout=t) if (path / e).exists()]
     others = ["ls-files", "--others", "--exclude-standard", "--directory"]
     ignored = _git_paths(path, *others, "--ignored", timeout=t)
