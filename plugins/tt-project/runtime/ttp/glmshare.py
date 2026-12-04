@@ -116,6 +116,7 @@ BAD_KEYS = ("tool_input_errors", "args_unparsed", "args_repaired", "empty_conten
 FIRE_KEYS = ("outward_drafts", "gate_stops", "guard_bounces", "guard_redirects")
 LOOP_KEYS = {"loop_nudges": "nudges", "loop_stops": "stops"}   # chatbridge stats loop (the loop guard)
 BAD_DAYS = 7
+HOURS_DP = 3   # decimal places the per-group model-hours are reported to
 
 
 def served_model(model: str, note, run_dir=None) -> str:
@@ -545,9 +546,9 @@ def held(p, since: float, now: float) -> dict:
             c["runs"] += 1
             c["hours"] += h
             c["recorded"] += kept
-    out = {k: {"runs": v["runs"], "hours": round(v["hours"], 3), "tasks": len(v["tasks"]), "user_rule": v["user_rule"],
+    out = {k: {"runs": v["runs"], "hours": round(v["hours"], HOURS_DP), "tasks": len(v["tasks"]), "user_rule": v["user_rule"],
                "hour_pct": round(100.0 * v["hours"] / total, 1) if total else None,
-               **({"causes": {c: {**x, "hours": round(x["hours"], 3)} for c, x in sorted(
+               **({"causes": {c: {**x, "hours": round(x["hours"], HOURS_DP)} for c, x in sorted(
                    v["causes"].items(), key=lambda kv: -kv[1]["hours"])}} if v["causes"] else {})}
            for k, v in groups.items()}
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["hours"]))
