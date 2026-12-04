@@ -24537,7 +24537,10 @@ def test_a_self_landed_task_whose_hand_off_names_no_note_records_none(env, monke
 
 def test_a_self_landed_task_whose_landing_never_reached_the_push_branch_records_nothing(env, monkeypatch):
     """A landing row whose commit is only local (the push never reached the push branch) records nothing,
-    even with a bump commit on the branch after it: the note stays open until the change lands."""
+    even when that commit is itself a bump to a version the push branch has (cut by another commit), so
+    the version a candidate reads is real. Two guards each stop it (the landed check in tend_own_resolves
+    and the version-carries-the-landing check in upstream.check_fixed_in); the test fails only when both
+    are removed, and the reverted-landing test below pins the first alone."""
     from ttp import pushq, upstream
     s = _pq(env, monkeypatch)
     s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
@@ -24546,7 +24549,8 @@ def test_a_self_landed_task_whose_landing_never_reached_the_push_branch_records_
     fp = upstream.fingerprint(note[0]["title"], "s")
     _git_out(s.path, "switch", "-q", "-c", "unpushed")
     (s.path / "unpushed.txt").write_text("local only\n")
-    _git_out(s.path, "add", "unpushed.txt")
+    (s.path / "pyproject.toml").write_text('version = "0.2.0"\n')
+    _git_out(s.path, "add", "unpushed.txt", "pyproject.toml")
     _git_out(s.path, "commit", "-qm", "edit unpushed.txt")
     head = _git_out(s.path, "rev-parse", "HEAD")
     _git_out(s.path, "switch", "-q", "-")
@@ -24557,10 +24561,6 @@ def test_a_self_landed_task_whose_landing_never_reached_the_push_branch_records_
     _git_out(s.path, "add", "pyproject.toml")
     _git_out(s.path, "commit", "-qm", "tt-project: 0.2.0")
     _git_out(s.path, "push", "-q", "origin", "HEAD:refs/heads/proj")
-    s.p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, pushed_sha, version, tip, "
-             "finalized) VALUES(?,?,?,?,?,?,?,?,?,?)",
-             ("b-unpushed", "m", "origin/proj", time.time() - 2, time.time() - 1, "pushed",
-              _git_out(s.path, "rev-parse", "HEAD"), "0.2.0", head, time.time()))
     assert pushq.tend_own_resolves(s.p) == [] and upstream.state(fp) == "open"
 
 
