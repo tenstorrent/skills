@@ -19,10 +19,6 @@ def test_smoke_list_names_existing_tests_and_covers_each_area():
     def defined(path):
         return {n.name for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef)}
     here = {n for n, f in globals().items() if n.startswith("test_") and callable(f)}
-    missing = sorted(by_file.get("tests/test_tt_project_runtime.py", set()) - here)
-    for f in ("test_tt_project_plugin.py", "test_plugin_catalogue.py"):
-        missing += sorted(by_file.get(f"tests/{f}", set()) - defined(tests / f))
-    assert not missing, f"tests/tt_project_smoke.txt names tests that no longer exist: {missing[:10]}"
     # each area's case file, the plugin manifests and catalogue, and the leak scan are in the smoke suite
     smoked = by_file["tests/test_tt_project_runtime.py"]
     # checkreap_cases reads other processes' environments (/proc), which macOS lacks: every test in it fails
@@ -36,9 +32,20 @@ def test_smoke_list_names_existing_tests_and_covers_each_area():
     assert by_file["tests/test_plugin_catalogue.py"]
 
 
+def _stale_smoke_names(ids, tests):
+    """The listed ids whose test no longer exists: a name is a top-level `def` of its file, and the runtime
+    file's tests also live in its area case files. A def-name scan, not a collection run."""
+    files = {f"tests/{f}": [tests / f] for f in ("test_tt_project_plugin.py", "test_plugin_catalogue.py")}
+    files["tests/test_tt_project_runtime.py"] = [tests / "test_tt_project_runtime.py",
+                                                 *sorted((tests / "tt_project_runtime").glob("*_cases.py"))]
+    defs = {f: set(re.findall(r"^def (test_\w+)", "".join(p.read_text() for p in ps), re.M))
+            for f, ps in files.items()}
+    return sorted(i for i in ids if i.partition("::")[2] not in defs.get(i.partition("::")[0], ()))
+
+
 def test_smoke_list_lines_are_unique_ids_in_the_three_required_files():
-    """The fast smoke stand-in for this file: the coverage scan above (seconds of ast parsing) runs after
-    landing, and every entry's push_entry_checks keep the list's names current before it lands."""
+    """The fast smoke stand-in for this file: every listed name still exists, so a rename fails before
+    landing; the area coverage scan above (seconds of ast parsing) runs after landing."""
     import conftest
     text = conftest.SMOKE_LIST.read_text()
     ids = [s for line in text.splitlines() if (s := line.split("#", 1)[0].strip())]
@@ -46,3 +53,12 @@ def test_smoke_list_lines_are_unique_ids_in_the_three_required_files():
     bad = [i for i in ids if not re.fullmatch(
         r"tests/(test_tt_project_plugin|test_tt_project_runtime|test_plugin_catalogue)\.py::test_\w+", i)]
     assert not bad, bad
+    stale = _stale_smoke_names(ids, pathlib.Path(__file__).parent)
+    assert not stale, f"tests/tt_project_smoke.txt names tests that no longer exist: {stale[:10]}"
+
+
+def test_a_stale_smoke_list_name_is_found_by_the_fast_name_check():
+    tests = pathlib.Path(__file__).parent
+    real = "tests/test_tt_project_runtime.py::test_smoke_list_lines_are_unique_ids_in_the_three_required_files"
+    stale = ["tests/test_tt_project_runtime.py::test_renamed_away", "tests/test_plugin_catalogue.py::test_gone"]
+    assert _stale_smoke_names([real, *stale], tests) == sorted(stale)

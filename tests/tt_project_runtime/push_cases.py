@@ -24518,6 +24518,58 @@ def test_a_self_landed_note_recorded_early_is_reopened_when_its_landing_is_rever
     assert r and r["fixed_in"] == "0.3.0" and f"#{s.code}" in r["note"], "the reverted task's note, at the re-land"
 
 
+def test_a_self_landed_task_whose_hand_off_names_no_note_records_none(env, monkeypatch):
+    """A task that landed itself and lists no `resolves` (the key absent, or an empty list) records no
+    open note as fixed, however many are open: a note records only when the hand-off names it."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    notes = [{"title": "upstream: unnamed1", "spec": "s"}, {"title": "upstream: unnamed2", "spec": "s"}]
+    upstream.append("other", 2, notes)
+    fps = [upstream.fingerprint(n["title"], "s") for n in notes]
+    _own_landing(s, s.code, s.path, "0.2.0", None)
+    assert pushq.tend_own_resolves(s.p) == []
+    s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": []}))
+    assert pushq.tend_own_resolves(s.p) == []
+    assert [upstream.state(fp) for fp in fps] == ["open", "open"]
+    assert not s.p.db.q("SELECT 1 FROM events WHERE kind='upstream_resolved'")
+
+
+def test_a_self_landed_task_whose_landing_never_reached_the_push_branch_records_nothing(env, monkeypatch):
+    """A landing row whose commit is only local (the push never reached the push branch) records nothing,
+    even with a bump commit on the branch after it: the note stays open until the change lands."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    note = [{"title": "upstream: unpushed", "spec": "s"}]
+    upstream.append("other", 2, note)
+    fp = upstream.fingerprint(note[0]["title"], "s")
+    (s.path / "unpushed.txt").write_text("local only\n")
+    _git_out(s.path, "add", "unpushed.txt")
+    _git_out(s.path, "commit", "-qm", "edit unpushed.txt")
+    head = _git_out(s.path, "rev-parse", "HEAD")
+    s.p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
+             ("m-unpushed", s.code, head, "origin/proj", time.time()))
+    s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": [fp]}))
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.state(fp) == "open"
+
+
+def test_a_self_landed_task_whose_landing_was_reverted_before_the_scan_records_nothing(env, monkeypatch):
+    """A landing a forward revert took off the push branch before any scan saw it records nothing: the
+    note stays open, though a version bump commit sits after the landing."""
+    from ttp import pushq, upstream
+    s = _pq(env, monkeypatch)
+    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    note = [{"title": "upstream: reverted", "spec": "s"}]
+    upstream.append("other", 2, note)
+    fp = upstream.fingerprint(note[0]["title"], "s")
+    _own_landing(s, s.code, s.path, "0.2.0", [fp], files=[("probe.txt", "landed\n")])
+    landed_sha = s.p.db.q("SELECT sha FROM task_landings WHERE task=?", (s.code,))[0]["sha"]
+    _git_out(s.path, "revert", "--no-edit", landed_sha)
+    _git_out(s.path, "push", "-q", "origin", "HEAD:refs/heads/proj")
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.state(fp) == "open"
+
+
 def test_a_note_the_push_queue_already_recorded_keeps_its_first_version(env, monkeypatch):
     """A self-landed task never re-records a note the push queue already recorded fixed: the note
     keeps its first version, and nothing is recorded twice."""

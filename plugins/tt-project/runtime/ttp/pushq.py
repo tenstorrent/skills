@@ -3558,10 +3558,7 @@ def tend_own_resolves(p: Project) -> list[str]:
     done: list[str] = []
     failed: list[str] = []
     if tip:
-        own: dict[int, list[dict]] = {}
-        for r in postland.own_landings(p, 0):
-            own.setdefault(int(r["task"]), []).append(r)
-        for tid in own:
+        for tid in dict.fromkeys(int(r["task"]) for r in postland.own_landings(p, 0)):   # oldest landing first
             t = p.db.task(tid)
             if not t or t.get("kind") != "code":
                 continue   # not its own code landing

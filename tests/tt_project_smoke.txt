@@ -7,9 +7,9 @@ tests/test_tt_project_runtime.py::test_a_project_cap_above_the_account_cap_says_
 tests/test_tt_project_runtime.py::test_a_project_cap_is_named_when_the_account_cap_is_the_default_or_off
 tests/test_tt_project_runtime.py::test_an_unset_project_cap_uses_the_account_cap_and_says_nothing_of_a_project_cap
 # One test per line (file::name, all its parametrizations); a renamed or removed test fails
-# test_smoke_list_names_existing_tests_and_covers_each_area. Each case file keeps at least one test here.
+# test_smoke_list_lines_are_unique_ids_in_the_three_required_files. Each case file keeps at least one test here.
 # Left out (they fail on the base branch on the Mac too; they run after landing): test_the_sweep_leaves_a_running_sandbox_alone, test_kill_guard_allows_a_group_its_tasks_earlier_run_detached_and_nothing_forged, test_the_dry_run_can_be_switched_off. All of checkreap_cases fails on the Mac (needs /proc), so it has no entry here.
-# Left out as slow (over ~3 s each; they run after landing): test_runtime_has_no_walrus_python39_rejects_and_compiles_under_a_real_39, test_every_runtime_module_ending_in_an_import_ends_with_the_project_imports_marker, test_smoke_list_names_existing_tests_and_covers_each_area (delivery.push_entry_checks keep the list current per entry). The leak scan stays.
+# Left out as slow (over ~3 s each; they run after landing): test_runtime_has_no_walrus_python39_rejects_and_compiles_under_a_real_39, test_every_runtime_module_ending_in_an_import_ends_with_the_project_imports_marker, test_smoke_list_names_existing_tests_and_covers_each_area (area coverage only: the names are checked by the fast test). The leak scan stays.
 tests/test_plugin_catalogue.py::test_codex_manifests_have_complete_install_surfaces
 tests/test_plugin_catalogue.py::test_each_plugin_has_matching_host_manifests
 tests/test_plugin_catalogue.py::test_finder_catalogues_every_optional_plugin
@@ -400,6 +400,7 @@ tests/test_tt_project_runtime.py::test_sudowatch_nested_wrappers_skip_each_other
 tests/test_tt_project_runtime.py::test_a_runner_fault_with_no_pip_run_before_it_says_none_was_found
 tests/test_tt_project_runtime.py::test_keep_local_imports_takes_only_a_tail_of_imports
 tests/test_tt_project_runtime.py::test_smoke_list_lines_are_unique_ids_in_the_three_required_files
+tests/test_tt_project_runtime.py::test_a_stale_smoke_list_name_is_found_by_the_fast_name_check
 tests/test_tt_project_runtime.py::test_detach_stop_runs_a_registered_stop_on_an_owned_folder_in_the_home
 tests/test_tt_project_runtime.py::test_detach_stop_refuses_absolute_folders_not_the_users_own_in_the_home
 tests/test_tt_project_runtime.py::test_a_batch_deploy_waits_for_the_earlier_one_and_a_newer_waiting_deploy_supersedes_it
