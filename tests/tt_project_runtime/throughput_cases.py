@@ -2115,7 +2115,8 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
              ("idle_eligible_capacity", _tp_cap(1), _tp_cap(1), None, "idle"),
              ("blocked_dependency", _tp_cap(2, ready=False), _tp_cap(2, ready=False), None, None),
              ("lost_runner", _tp_cap(2, lost=1), _tp_cap(2, lost=1), None, None),
-             ("capacity_contention", _tp_cap(1, by="machine_limit"), _tp_cap(1, by="machine_limit"), None, "at_limit"),
+             ("capacity_contention", _tp_cap(1, by="machine_limit"), _tp_cap(1, by="machine_limit"), None, "outer"),
+             ("capacity_contention", _tp_cap(0, by="glm_window"), _tp_cap(0, by="glm_window"), None, "outer"),
              ("unknown", _tp_cap(1, by="budget_gate"), _tp_cap(1, by="budget_gate"), None, "unknown"),   # gate closed
              ("capacity_contention", _tp_cap(2, by="budget_gate"), _tp_cap(2, by="budget_gate"), None, "at_limit"),
              ("unknown", _tp_cap(1, by="route_wait"), _tp_cap(1, by="route_wait"), None, "unknown"),
@@ -2126,8 +2127,26 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
         p.db.x("DELETE FROM tasks")
         w, txt = _tp_classed_wait(p, now, start, end, causes)
         assert w["classes"] == {cls: 1}, (cls, w)
-        assert [k for k in ("at_limit", "idle", "unknown") if w[k]] == ([counter] if counter else []), (cls, w)
+        assert [k for k in ("at_limit", "idle", "unknown", "outer") if w.get(k)] == ([counter] if counter else []), (cls, w)
         assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
+
+
+def test_throughput_plan_never_raises_the_slots_for_a_wait_held_above_them(env):
+    """A wait held by the provider's window or the machine's workers is capacity contention, but free project
+    slots mean a raise of budget.max_parallel_workers cannot help; a wait at the project's own cap still raises."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    for by, raised in (("glm_window", False), ("machine_limit", False), (None, True)):
+        p.db.x("DELETE FROM runs")
+        p.db.x("DELETE FROM tasks")
+        running = 2 if by is None else 0
+        _tp_classed_wait(p, now, _tp_cap(running, by=by), _tp_cap(running, by=by))
+        rep = throughput.measure(p.db, p.config(), now=now, gates={})
+        changes, _ = throughput.plan(p.db, p.config(), rep)
+        keys = [c["key"] for c in changes]
+        assert ("budget.max_parallel_workers" in keys) == raised, (by, changes)
 
 
 def test_throughput_counts_a_recorded_idle_wait_with_no_worker_started_through_it_as_stalled(env):

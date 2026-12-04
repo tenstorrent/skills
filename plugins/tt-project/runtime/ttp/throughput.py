@@ -190,6 +190,7 @@ def _unseen(run: dict | None) -> bool:
 
 
 UNRECORDED = "unknown (not recorded)"
+OUTER_CAPS = ("machine_limit", "glm_window")   # limits above the project's own worker slots
 WAIT_CLASSES = ("lost_runner", "capacity_contention", "idle_eligible_capacity", "blocked_dependency")
 
 
@@ -199,7 +200,7 @@ def _cap_state(c) -> str | None:
         return None
     if not c.get("ready"):
         return "blocked_dependency"
-    if c.get("by") in ("machine_limit", "glm_window"):   # the machine's workers or the provider's window held it
+    if c.get("by") in OUTER_CAPS:   # the machine's workers or the provider's window held it
         return "capacity_contention"
     if c.get("by") == "budget_gate":   # the gate's cut slots all taken is contention; a closed gate is not
         return "capacity_contention" if c["running"] >= c["limit"] else None
@@ -215,6 +216,13 @@ def _cap_limit(run: dict | None) -> int:
     wc = _ready_wait(run).get("wait_cap")
     return min((c["limit"] for c in (wc or {}).values() if isinstance(c, dict) and isinstance(c.get("limit"), int)),
                default=0)
+
+
+def _own_cap_contention(run: dict | None) -> bool:
+    """Whether a cap record of the run's wait shows contention under the project's own slot cap, not under a
+    limit above it (OUTER_CAPS)."""
+    wc = _ready_wait(run).get("wait_cap")
+    return any(_cap_state(c) == "capacity_contention" and c.get("by") not in OUTER_CAPS for c in (wc or {}).values())
 
 
 def wait_class(run: dict | None) -> str:
@@ -552,7 +560,9 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             # The cap and ready state seen then, not the caps and runs as they are now; a record under the
             # limit now (a gate's cut, a raise since) is no proof of meeting it: the old judgement decides.
             if cls != UNRECORDED and not (cls == "capacity_contention" and _cap_limit(run) < limit):
-                if cls in ("capacity_contention", "idle_eligible_capacity"):
+                if cls == "capacity_contention" and not _own_cap_contention(run):
+                    ln["outer"] = ln.get("outer", 0) + 1   # held by a limit a raise of the project's slots cannot lift
+                elif cls in ("capacity_contention", "idle_eligible_capacity"):
                     ln["at_limit" if cls == "capacity_contention" else "idle"] += 1
                     if cls == "idle_eligible_capacity" and _stalled(starts, start, end) * 2 >= end - start:
                         ln["stalled"] = ln.get("stalled", 0) + 1
@@ -1555,6 +1565,8 @@ def text(rep: dict) -> str:
                    + (f", serialized {ln['serialized']}" if ln.get("serialized") else "")
                    + ("; classes: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(ln["classes"].items()))
                       if ln.get("classes") else "")
+                   + (f" ({ln['outer']} under a provider window or machine limit, not the slot count)"
+                      if ln.get("outer") else "")
                    + (f", {ln['waiting_now']} waiting now" if ln["waiting_now"] else "") + extra)
     if hc := rep.get("host_checks"):
         cap = (f"cap {hc['cap']}, fair share {hc['share']} each now" if hc.get("cap") else "no cap")
