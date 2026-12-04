@@ -33,7 +33,8 @@ through with them noted for the reviewer, and a scan that cannot run or finish n
 A done hand-off also runs the tests that cover the modules its diff touches (covering_gap), beyond the smoke set,
 for at most `worker.handoff_covering_cap_s` seconds (45; 0 turns it off): the failures at the head go back in the
 same session under the send-back cap, what the time did not fit is skipped and noted, and the full required suite
-still runs only after landing.
+still runs only after landing. They run under `worker.handoff_python` when set, else the repository's venv python
+(cover_python), and a collection or setup error is a broken check, noted and never a failed test.
 The tests count only the tests its own commits add (_own_tests: never those a known base or the accepted
 head it continues already reaches); a run on the GLM model is checked
 further: its branch's added test lines must not name the real /tmp, /home, ~ or Path.home()
@@ -384,15 +385,28 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
     return sorted(ranked, key=lambda n: ranked[n])
 
 
-def _pytest(root: Path, nodes: list[str], seconds: float) -> tuple[list[str], int]:
-    """Run `nodes` under pytest in `root` for at most `seconds`: (the ids that failed, the ids that finished).
-    The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id. With no
+def cover_python(cfg: dict, root: Path) -> str:
+    """The interpreter the covering tests run under: `worker.handoff_python` when set, else the repository's
+    venv (push.venv_python: the one its own checks use), else the daemon's, which lacks the project's packages."""
+    from . import push
+    set_ = (cfg.get("worker") or {}).get("handoff_python")
+    if isinstance(set_, str) and set_ and os.access(set_, os.X_OK):
+        return set_
+    return str(push.venv_python(root) or sys.executable)
+
+
+def _pytest(root: Path, nodes: list[str], seconds: float, python: str = sys.executable) -> tuple[list[str], int, int]:
+    """Run `nodes` under pytest (`python`) in `root` for at most `seconds`: (the ids that failed, the ids that
+    finished, the collection or setup errors). The run is killed at the limit, and what finished counts. An
+    error is a broken check, not a failing test (a package the interpreter lacks), and fails no id. With no
     tracebacks, asserts are not rewritten: rewriting a large test module on a cold cache takes most of the cap."""
     env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}   # a kill keeps what ran
-    out = boundedchild.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", "--assert=plain", *nodes],
+    out = boundedchild.run([python, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", "--assert=plain",
+                            "--continue-on-collection-errors", *nodes],
                            max(seconds, COVER_FLOOR_S), cwd=str(root), env=env, stderr="stdout").out or ""
-    return (sorted(set(re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)", out, re.M))),
-            len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)))
+    return (sorted(set(re.findall(r"^(\S+::\S+) FAILED", out, re.M))),
+            len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)),
+            len(re.findall(r"^ERROR \S", out, re.M)))   # pytest's short summary: one line per error
 
 
 def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run_dir: Path | None = None,
@@ -424,19 +438,21 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         if not nodes or budget < COVER_MIN_S:
             return None, ""
         started = time.monotonic()
-        bad, ran = [], 0
+        bad, ran, broken, python = [], 0, 0, cover_python(cfg, root)
         for part in (nodes[:COVER_HEAD], nodes[COVER_HEAD:]):   # the best first: a test runner may reorder one run's ids
             left = budget * COVER_FIRST - (time.monotonic() - started)
             if part and left >= (COVER_FLOOR_S if not ran else COVER_MIN_S):
-                failed, done = _pytest(root, part, left)
-                bad, ran = bad + failed, ran + min(done, len(part))   # a parametrized test finishes more ids than it was named by
+                failed, done, errs = _pytest(root, part, left, python)
+                bad, ran, broken = bad + failed, ran + min(done, len(part)), broken + errs   # a parametrized test finishes more ids than it was named by
         if bad:   # a flake is no finding: what failed runs once more in the time left; a rerun that cannot finish confirms nothing
-            again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), COVER_FLOOR_S))
+            again, done, _ = _pytest(root, bad, max(budget - (time.monotonic() - started), COVER_FLOOR_S), python)
             bad = again if done >= len(bad) else bad
         named = json.dumps(handoff)
         answered = [b for b in bad if re.search(rf"\b{re.escape(b.rsplit('::', 1)[-1])}\b", named)]
         bad = [b for b in bad if b not in answered]
         note = f"covering tests: {ran} of {len(picked)} ran in the {cap:g} s cap, {len(picked) - ran} skipped"
+        if broken:   # the interpreter lacks a package the tests import: no finding, and the reviewer sees it
+            note += f"; {broken} collection or setup errors, a broken check and not counted as failures"
         if answered:   # no base check: the reviewer sees which failures the hand-off took on itself
             note += "; failing and named in the hand-off: " + ", ".join(answered[:COVER_SHOW])
         if not bad:

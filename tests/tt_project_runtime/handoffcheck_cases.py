@@ -1414,3 +1414,49 @@ def test_the_covering_tests_stop_at_their_cap_run_the_best_first_and_say_what_wa
     assert got["notes"] == ["covering tests: 1 of 2 ran in the 45 s cap, 1 skipped"], got
     off = {"worker": {"handoff_covering_cap_s": 0}}
     assert handoffcheck.verdict(p, off, task, {"status": "done", "summary": "x"}, None) == {}, "0 turns it off"
+
+
+def _cover_venv(root, pkg_dir):
+    """root/.venv with a python that runs the test interpreter with pkg_dir on its path, and a pytest file."""
+    bin_ = root / ".venv" / "bin"
+    bin_.mkdir(parents=True)
+    (bin_ / "python").write_text(f'#!/bin/sh\nPYTHONPATH={pkg_dir} exec {sys.executable} "$@"\n')
+    (bin_ / "python").chmod(0o755)
+    (bin_ / "pytest").write_text("")
+
+
+def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(env, monkeypatch):
+    from ttp import handoffcheck
+    pkgs = env["tmp"] / "pkgs"
+    pkgs.mkdir()
+    (pkgs / "venvonlypkg.py").write_text("VALUE = 1\n")
+    p, task, _ = _cover_branch(env, "import venvonlypkg\n\ndef test_rules_pkg():\n    assert venvonlypkg.VALUE == 1\n")
+    hand = {"status": "done", "summary": "x"}
+    assert "broken" in handoffcheck.verdict(p, {}, task, hand, None)["notes"][0], "the daemon's python lacks the package"
+    _cover_venv(p.root, pkgs)
+    got = handoffcheck.verdict(p, {}, task, hand, None)
+    assert got["failed"] is None and got["notes"] == ["covering tests: 1 of 1 ran in the 45 s cap, 0 skipped"], got
+    other = env["tmp"] / "other-python"
+    other.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    other.chmod(0o755)
+    assert handoffcheck.cover_python({"worker": {"handoff_python": str(other)}}, p.root) == str(other), "the setting wins"
+    assert handoffcheck.cover_python({"worker": {"handoff_python": "/no/such/python"}}, p.root).endswith(".venv/bin/python")
+
+
+def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_still_counts(env, monkeypatch):
+    from ttp import handoffcheck
+    p, task, _ = _cover_branch(env, (
+        "import pytest\n\n@pytest.fixture\ndef needs():\n    import nosuchpackage_x\n\n"
+        "def test_rules_setup(needs):\n    assert True\n\ndef test_rules_real():\n    assert False\n"))
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, None)
+    assert got["failed"] and "1 of the tests" in got["failed"] and "test_rules_real" in got["failed"], got
+    assert "test_rules_setup" not in got["failed"] and "1 collection or setup errors" in got["failed"], got
+    (env["tmp"] / "t").mkdir()
+    (env["tmp"] / "t" / "test_c.py").write_text("import nosuchpackage_x\n\ndef test_c():\n    assert True\n")
+    assert handoffcheck._pytest(env["tmp"], ["t/test_c.py::test_c"], 30) == ([], 0, 1)
+
+
+def test_the_hand_off_covering_settings_are_known_config_keys():
+    from ttp import project
+    assert project.unknown_key_hint("worker.handoff_python") is None
+    assert project.unknown_key_hint("worker.handoff_covering_cap_s") is None

@@ -784,6 +784,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
 META_KEYS = {"name", "id", "host", "root", "created", "tt_project_version", "pricing", "restrictions",
              "home_timezone", "home_timezone_from"}
 EXTRA_KEYS = {
+    # worker: handoff_covering_cap_s, handoff_python (handoffcheck.covering_gap, cover_python): the covering tests' time box
+    # in seconds (45; 0 off) and the interpreter they run under (default: the repository's venv, else the daemon's).
+    "worker": {"handoff_covering_cap_s", "handoff_python"},
     "waste": {"moved_at"},
     "chat": {"max_inflight"},   # account-level only (HOST_WIDE_KEYS): the host's chat calls in flight (inflight.py)
     "machine": {"max_workers"},   # account-level only (HOST_WIDE_KEYS): the machine's worker ceiling (machinecap.ceiling)
