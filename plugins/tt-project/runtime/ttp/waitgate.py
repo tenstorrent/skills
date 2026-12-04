@@ -481,10 +481,11 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                 else:
                     d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
                                  extra={"blind_plan": not why})
-            if d and d.by == "fallback" and d.extra.get("unanswered") and probe and probe[0] in _not_yet():
-                # The model timing out is no news: the probe still says not yet, so the wait stays and
-                # is looked at again later; the skip cap still wakes it in the end.
-                d = Decision(False, "rule", f"{d.reason}, and its probe still says not yet (exit {probe[0]})")
+            if (d is None or d.by == "fallback") and probe and probe[0] in _not_yet():
+                # No verdict (a timeout, Jev off, no rule) is no news: the probe still says not yet, so
+                # the wait stays and is looked at again later; the skip cap still wakes it in the end.
+                d = Decision(False, "rule", f"{d.reason if d else 'no rule or Jev decided'}, and its probe "
+                                            f"still says not yet (exit {probe[0]})")
             d = d or Decision(True, "fallback", "no rule or Jev decided")
     d.seen = seen
     if not d.wake:

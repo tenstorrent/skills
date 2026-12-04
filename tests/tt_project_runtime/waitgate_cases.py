@@ -519,6 +519,25 @@ def test_the_wake_gate_asks_jev_when_no_rule_decides_and_keeps_the_wait_when_it_
     assert d.wake and d.by == "fallback"
 
 
+@pytest.mark.parametrize("jev_off", [True, False])
+def test_the_wake_gate_never_wakes_by_fallback_while_the_probe_still_says_not_yet(env, tmp_path, jev_off):
+    p = make(env)
+    if jev_off:
+        p.set_config("jev.uses.wake_gate", "off")   # no rule, no Jev verdict: a bare fallback
+    jev = _GateWatcher(None)   # the watcher gave no answer and Jev is off: a fallback without "unanswered"
+    tid = _gate_task(p, tmp_path)
+    d = _gate_decide(p, tid, jev=jev, probe=(1, "not yet"))
+    assert not d.wake and d.by == "rule" and "still says not yet (exit 1)" in d.reason, d
+    # The skip backs off like any other, and a probe that timed out or is absent still wakes.
+    assert d.delay_s > 0
+    for probe in (("timeout", ""), None):
+        d = _gate_decide(p, tid, jev=jev, probe=probe)
+        assert d.wake and d.by == "fallback", d
+    # Past the skip cap a not-yet probe still wakes, by the cap.
+    d = _gate_decide(p, _gate_task(p, tmp_path, ended_ago=4 * 3600 + 5), jev=jev, probe=(1, "not yet"))
+    assert d.wake and d.by == "cap", d
+
+
 def test_the_wake_gate_off_or_failing_wakes_the_model_as_before(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import daemon as dmod, waitgate
