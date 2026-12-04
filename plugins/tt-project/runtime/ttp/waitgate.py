@@ -64,6 +64,7 @@ from .util import read_dict
 from .liveness import pid_alive
 
 USE = "wake_gate"
+RULE_KEY_CHARS = 80   # chars of a skip reason that name its rule
 DEFAULTS = {"enabled": True,
             "max_skips": 4,          # skips in a row before the task wakes anyway
             "max_skip_h": 4.0,       # hours since the last real turn before the watcher must re-decide
@@ -606,7 +607,7 @@ def stats(db: DB, cfg: dict, now: float | None = None) -> dict:
                "FROM wake_gate WHERE ts>=?", (since,))
     by_rule: dict = {}
     for row in db.q("SELECT reason, outcome FROM wake_gate WHERE ts>=? AND decision='skip' AND by='rule'", (since,)):
-        k = re.sub(r"\d+(\.\d+)?", "N", str(row["reason"] or ""))[:80]   # numbers differ per skip: one key per rule
+        k = re.sub(r"\d+(\.\d+)?", "N", str(row["reason"] or ""))[:RULE_KEY_CHARS]   # numbers differ per skip: one key per rule
         c = by_rule.setdefault(k, [0, 0])
         c[0] += 1
         c[1] += row["outcome"] == "miss"

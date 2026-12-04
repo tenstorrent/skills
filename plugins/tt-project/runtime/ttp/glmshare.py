@@ -404,6 +404,7 @@ def _requeued(db, since: float) -> set[int]:
 # talks to a person, a review or plan, the Claude holdout, outside text, an explicit pin or a bounce back for Opus)
 # or a rule that is not (False).
 CAPACITY_KEEPER = "GLM capacity fallback"
+WAIT_MATCH_S = 300   # a logged start wait this close to a run's start belongs to that run
 KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True, "needs_opus bounce": True,
            "design or optimization": True, "person": True, "person:reply_chat": True, "person:instruction": True,
            "person:conclusion": True, "holdout": True, "untrusted": True, "pin": True,
@@ -439,7 +440,7 @@ def _expired_waits(p, since: float) -> list[tuple]:
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if e.get("outcome") == "sonnet" and float(e.get("started") or 0) >= since - 3600:
+                if e.get("outcome") == "sonnet" and float(e.get("started") or 0) >= since - glmquota.HOUR_S:
                     out.append((e.get("task"), float(e["started"])))
     except OSError:
         pass
@@ -457,7 +458,7 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
     if ent.get("capacity_cause"):
         return str(ent["capacity_cause"]), True
     started = float(run.get("started") or 0)
-    if ent.get("waited_s") is not None or any(t == run.get("task") and abs(s - started) < 300 for t, s in waits):
+    if ent.get("waited_s") is not None or any(t == run.get("task") and abs(s - started) < WAIT_MATCH_S for t, s in waits):
         return "start_wait_expired", False
     if urgent.is_urgent(task):
         return "wait_skipped_urgent", False
