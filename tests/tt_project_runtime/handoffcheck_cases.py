@@ -1234,7 +1234,20 @@ def test_the_slop_gate_holds_the_stop_hook_and_the_daemon_gate_alike(env, monkey
     assert t["status"] == "queued" and "de-slop scan" in json.loads(t["result"])["woke"], t["result"]
 
 
-_COVER_DIFF = "+++ b/src/rules.py\n@@ -1,2 +1,3 @@ def decide(x):\n+def other(x):\n+++ b/tests/test_rules.py\n"
+def _cover_repo(tmp_path, before, after):
+    """A git repo in tmp_path holding `before` (path -> text), then `after` committed on top: (git, the base)."""
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    base = ""
+    for files in (before, after):
+        for path, text in files.items():
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text(text)
+        git("add", "-A")
+        git("commit", "-qm", "step")
+        base = base or git("rev-parse", "HEAD")
+    return git, base
 
 
 def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_untouched_one_is_not(tmp_path):
@@ -1242,6 +1255,10 @@ def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_unt
     ahead), then any other test naming the module (those naming a changed function ahead); a module the
     diff leaves alone, and a test that names neither, add nothing."""
     from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {"src/rules.py": "def decide(x):\n    return x\n", "plugins/my-plug/rules.py": "LIMIT = 1\n"},
+                            {"src/rules.py": "def decide(x):\n    return x + 1\n\ndef other(x):\n    return x\n",
+                             "plugins/my-plug/rules.py": "LIMIT = 2\n"})
+    diff = lambda path: git("diff", "-U0", base, "HEAD", "--", path)
     (tmp_path / "tests" / "pkg").mkdir(parents=True)
     (tmp_path / "tests" / "pkg" / "rules_cases.py").write_text(
         "def test_own_plain():\n    assert 1\n\ndef test_own_names_it():\n    assert decide(1)\n")
@@ -1251,46 +1268,38 @@ def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_unt
         "def test_elsewhere_names_the_module():\n    import rules\n\n"
         "def test_elsewhere_names_nothing():\n    assert 1\n\n"
         "def test_elsewhere_names_both():\n    import rules\n    decide(2)\n")
-    assert handoffcheck.covering_nodes(tmp_path, _COVER_DIFF) == [
+    assert handoffcheck.covering_nodes(tmp_path, diff("src/rules.py"), base) == [
         "tests/test_pkg.py::test_own_names_it", "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_misc_names_it",
         "tests/test_pkg.py::test_elsewhere_names_both", "tests/test_pkg.py::test_elsewhere_names_the_module"]
     (tmp_path / "tests" / "test_my_plug_core.py").write_text("def test_core_names_it():\n    import rules\n")
-    assert handoffcheck.covering_nodes(tmp_path, "+++ b/plugins/my-plug/rules.py\n") == [   # a plugin's own tests only
+    assert handoffcheck.covering_nodes(tmp_path, diff("plugins/my-plug/rules.py"), base) == [   # a plugin's own tests only
         "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_own_names_it",
         "tests/test_pkg.py::test_misc_names_it", "tests/test_my_plug_core.py::test_core_names_it"]
-    assert handoffcheck.covering_nodes(tmp_path, "+++ b/src/unrelated.py\n") == []
-    assert handoffcheck.covering_nodes(tmp_path, "+++ b/tests/test_pkg.py\n") == []
+    assert handoffcheck.covering_nodes(tmp_path, "+++ b/src/unrelated.py\n", base) == []
+    assert handoffcheck.covering_nodes(tmp_path, "+++ b/tests/test_pkg.py\n", base) == []
 
 
 def test_each_touched_module_ranks_its_own_tests_first_and_only_its_own_changed_functions(tmp_path):
     """Two modules in one diff: a module-level change makes testpick give no answer for the first, so its own
     hunks count (top-level defs only, no nested `parse`); the second's functions do not rank tests of the first."""
     from ttp import handoffcheck
-    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
-                                    check=True, capture_output=True, text=True).stdout.strip()
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "alpha.py").write_text("LIMIT = 1\n\ndef run_alpha(x):\n    return x\n")
-    (tmp_path / "src" / "beta.py").write_text("def run_beta(x):\n    return x\n")
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-qm", "base")
-    base = git("rev-parse", "HEAD")
-    (tmp_path / "src" / "alpha.py").write_text(
-        "LIMIT = 2\n\ndef run_alpha(x):\n    def parse(y):\n        return y\n    return parse(x)\n")
-    (tmp_path / "src" / "beta.py").write_text("def run_beta(x):\n    return x + 1\n")
-    git("commit", "-aqm", "change")
+    git, base = _cover_repo(tmp_path, {"src/alpha.py": "LIMIT = 1\n\ndef run_alpha(x):\n    return x\n",
+                                       "src/beta.py": "def run_beta(x):\n    return x\n"},
+                            {"src/alpha.py": "LIMIT = 2\n\ndef run_alpha(x):\n    def parse(y):\n        return y\n    return parse(x)\n",
+                             "src/beta.py": "def run_beta(x):\n    return x + 1\n"})
     (tmp_path / "tests" / "pkg").mkdir(parents=True)
     (tmp_path / "tests" / "pkg" / "alpha_cases.py").write_text("def test_alpha_plain():\n    assert 1\n")
     (tmp_path / "tests" / "pkg" / "beta_cases.py").write_text(
         "def test_beta_names_alpha_function():\n    run_alpha(1)\n\ndef test_beta_names_its_function():\n    run_beta(1)\n")
     (tmp_path / "tests" / "test_pkg.py").write_text(
         "def test_elsewhere_plain():\n    import alpha\n\ndef test_elsewhere_nested_name():\n    import alpha\n    parse(1)\n\n"
-        "def test_elsewhere_function():\n    import alpha\n    run_alpha(1)\n")
+        "def test_elsewhere_function():\n    import alpha\n    run_alpha(1)\n\n"
+        "def test_elsewhere_string():\n    import alpha\n    return \'\'\'\ndef test_not_a_test():\n    pass\n\'\'\'\n")
     diff = git("diff", "-U0", base, "HEAD")
-    assert handoffcheck.covering_nodes(tmp_path, diff, base) == [
+    assert handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base) == [
         "tests/test_pkg.py::test_beta_names_its_function", "tests/test_pkg.py::test_alpha_plain",
         "tests/test_pkg.py::test_beta_names_alpha_function", "tests/test_pkg.py::test_elsewhere_function",
-        "tests/test_pkg.py::test_elsewhere_plain", "tests/test_pkg.py::test_elsewhere_nested_name"]
+        "tests/test_pkg.py::test_elsewhere_plain", "tests/test_pkg.py::test_elsewhere_nested_name", "tests/test_pkg.py::test_elsewhere_string"]
 
 
 def _cover_branch(env, tests_text):

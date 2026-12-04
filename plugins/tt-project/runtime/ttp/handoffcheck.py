@@ -324,32 +324,23 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
             {n["at"] for n in d["new_noisy"][:SLOP_SHOW]})
 
 
-def _changed_funcs(root: Path, hunks: str, path: str, fork: str | None) -> set[str]:
-    """The top-level functions of `path` its diff changes: testpick's exact answer where it has one, else
-    this file's own hunk headers and top-level def lines (a nested def is no name a test uses)."""
-    if fork:
-        from . import testpick
-        exact = testpick.changed_defs(root, fork, "HEAD", path)
-        if exact is not None:
-            return exact
-    return {a or b for a, b in re.findall(r"^@@.*?@@\s*(?:async\s+)?def (\w+)|^[+-](?:async\s+)?def (\w+)", hunks, re.M)}
-
-
-def covering_nodes(root: Path, diff: str, fork: str | None = None) -> list[str]:
-    """The pytest node ids of the tests that cover the modules `diff` touches, best first. A module's own
-    tests (`tests/test_<module>.py`, or `tests/<dir>/<module>_cases.py`, run under `tests/test_<dir>.py`,
-    which includes them) come before any other test, in a case file too, that names the module; within each
-    group the tests naming a function changed in that module come first."""
+def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
+    """The pytest node ids of the tests that cover the modules `diff` (from `fork` to HEAD) touches, best
+    first. A module's own tests (`tests/test_<module>.py`, or `tests/<dir>/<module>_cases.py`, run under
+    `tests/test_<dir>.py`, which includes them) come before any other test, in a case file too, that names
+    the module; within each group the tests naming a function changed in that module come first."""
+    from . import testpick
     funcs: dict[str, set[str]] = {}   # each touched module's changed functions
     plugins: list[str] = []
-    for chunk in re.split(r"^(?=\+\+\+ )", diff, flags=re.M):
-        m = re.match(r"\+\+\+ b/(.+\.py)$", chunk, re.M)
-        if m and not TEST_FILE.search(m.group(1)) and Path(m.group(1)).stem != "__init__":
-            funcs.setdefault(Path(m.group(1)).stem, set()).update(_changed_funcs(root, chunk, m.group(1), fork))
-            plugins += re.findall(r"^plugins/([^/]+)/", m.group(1))
+    for path in re.findall(r"^\+\+\+ b/(.+\.py)$", diff, re.M):
+        if not TEST_FILE.search(path) and Path(path).stem != "__init__":
+            exact = testpick.changed_defs(root, fork, "HEAD", path)   # a module-level change: the touched functions alone
+            funcs.setdefault(Path(path).stem, set()).update(testpick._touched(root, fork, "HEAD", path) if exact is None else exact)
+            plugins += re.findall(r"^plugins/([^/]+)/", path)
     prefixes = tuple(f"test_{p.replace('-', '_')}" for p in plugins)   # a plugin's tests only
     ranked: dict[str, tuple[bool, bool]] = {}
     texts: dict[Path, str | None] = {}
+    tops: dict[Path, list] = {}   # each file's top-level functions, parsed once and only where a module is named
 
     def add(path: Path, host: str, mod: str, own: bool) -> None:
         if path not in texts:
@@ -358,14 +349,20 @@ def covering_nodes(root: Path, diff: str, fork: str | None = None) -> list[str]:
             except (OSError, ValueError):
                 texts[path] = None
         text, mod_re = texts[path], re.compile(rf"\b{re.escape(mod)}\b")
-        if text is None or (not own and not mod_re.search(text)):   # a file that does not name the module is not split
+        if text is None or (not own and not mod_re.search(text)):
             return
+        if path not in tops:
+            try:
+                tops[path] = testpick._top(text)
+            except (SyntaxError, ValueError):
+                tops[path] = []
+        lines = text.splitlines()
         func_re = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(funcs[mod]))) + r")\b") if funcs[mod] else None
-        for body in re.split(r"^(?=def |async def |class |@)", text, flags=re.M):   # a top-level test's text, no parse
-            if m := re.match(r"def (test_\w+)", body):
-                if own or mod_re.search(body):
-                    key = (not own, not (func_re and func_re.search(body)))
-                    ranked[f"{host}::{m.group(1)}"] = min(key, ranked.get(f"{host}::{m.group(1)}", key))
+        for name, first, last in tops[path]:
+            body = "\n".join(lines[first - 1:last])
+            if name.startswith("test_") and (own or mod_re.search(body)):
+                key = (not own, not (func_re and func_re.search(body)))
+                ranked[f"{host}::{name}"] = min(key, ranked.get(f"{host}::{name}", key))
 
     for mod in sorted(funcs):
         for case in sorted((root / "tests").glob("*/*_cases.py"), key=lambda c: c.stem != f"{mod}_cases"):   # its own first
@@ -404,7 +401,7 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         revs = ["HEAD", head]
         shas = subprocess.run(["git", "-C", str(root), "rev-parse", *revs], capture_output=True, text=True,
                               timeout=DEFAULT_TIMEOUT_S).stdout.split()
-        if not cap or len(shas) != len(revs) or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
+        if not cap or not fork or len(shas) != len(revs) or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
             return None, ""
         if marker and marker.exists():   # a head that passed is not run again; its note is kept
             sha, _, saved = marker.read_text().partition("\n")
