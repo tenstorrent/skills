@@ -113,6 +113,15 @@ PROTECTED_ENV = "TTP_COORD_PROTECTED"   # the files no tool writes directly, os.
 TIMEOUT_ENV = "TTP_COORD_TOOL_TIMEOUT_S"
 POST_EVENT, FAIL_EVENT = "CoordPostToolUse", "CoordPostToolUseFailure"
 AUDIT = "tool-audit.jsonl"   # in the run dir: one line per mutating tool call
+CMD_BOUND = 8192             # chars of a call's command its AUDIT line keeps whole; a longer one is cut and marked
+
+
+def stored_command(text: str) -> str:
+    """The command as its AUDIT line stores it: stored secrets masked first, then at most CMD_BOUND chars
+    with a marker naming how many were cut."""
+    from . import redact
+    text = redact.scrub(text)
+    return text if len(text) <= CMD_BOUND else f"{text[:CMD_BOUND]} …[cut: {len(text) - CMD_BOUND} more chars]"
 ASKED = "why-asked"   # in the run dir: the why ask was made this turn (once)
 GUARD_DIR = "coord-guard"   # in the run dir: each Bash call's snapshot of the protected files (snapshot, guard)
 GUARD_EVENT = "coord_protected_write"   # the event of a protected file guard put back
@@ -715,8 +724,8 @@ def post_tool_use(payload: dict, failed: bool = False) -> tuple[dict | None, Non
         said = " ".join(str(args.get("description") or "").split())[:300] if tool == "Bash" else ""
         why = coordfix.intent(run)   # the why, order and undo declared before it (coordfix.py)
         with audit_locked(run):
-            durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": what[:2000],
-                                                          "what": said or f"{tool} {what[:300]}", "exit": code,
+            durable_append(Path(run) / AUDIT, json.dumps({"ts": time.time(), "tool": tool, "target": stored_command(what),
+                                                          "what": said or f"{tool} {stored_command(what)[:300]}", "exit": code,
                                                           **({"reads": True} if reads else {}), **why}) + "\n")
         line = " ".join(what.split())[:200]
         tag = (f" (why: {why['why'][:120]}; serves {why['serves']})" if why

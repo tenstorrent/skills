@@ -1782,3 +1782,30 @@ def test_the_log_and_the_why_ask_agree_on_what_a_change_is(tmp_path, monkeypatch
     monkeypatch.setattr(coordtools, "_logged", lambda *a: calls.append(a) or real(*a))
     coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
     assert len(calls) == 1, "the log and the ask read one answer"
+
+
+def test_the_audit_line_keeps_a_long_command_whole_marks_a_cut_one_and_masks_secrets(tmp_path, monkeypatch):
+    """cells: audit-long-command, audit-cut-marker, audit-redaction"""
+    from ttp import coordfix, coordtools
+    _, _, run = _full_env(tmp_path, monkeypatch)
+    monkeypatch.setattr("ttp.redact.pairs", lambda: [("s3cr3t-value", "[secret]")])
+    long = "make install " + "x" * 3000 + " && echo done"
+    huge = "make install " + "y" * (coordtools.CMD_BOUND + 50)
+    for cmd in (long, huge, "curl -H 'k: s3cr3t-value' make-it"):
+        coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}})
+    rows = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]
+    assert rows[0]["target"] == long and len(rows[0]["target"]) > 2000, "kept whole past the old 2000 cut"
+    assert rows[1]["target"].startswith(huge[:coordtools.CMD_BOUND]) and len(rows[1]["target"]) < len(huge)
+    assert rows[1]["target"].endswith(f"…[cut: {len(huge) - coordtools.CMD_BOUND} more chars]")
+    assert "s3cr3t-value" not in json.dumps(rows[2]) and "[secret]" in rows[2]["target"]
+    edge = "echo " + "z" * 290 + " s3cr3t-value"   # the secret straddles the 300-char display cut
+    coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": edge}})
+    last = json.loads((run / coordtools.AUDIT).read_text().splitlines()[-1])
+    assert "s3cr" not in last["what"] and "s3cr" not in last["target"], last
+    shown = coordfix.what(rows[0])
+    assert len(shown) <= 200 and long not in shown, "the display line stays short"
+
+    class Db:
+        def q(self, *a):
+            return [{"id": 1, "dir": str(run)}]
+    assert long in coordfix.fixes_text(Db(), 0, None), "ttp audit fixes lists the whole command"

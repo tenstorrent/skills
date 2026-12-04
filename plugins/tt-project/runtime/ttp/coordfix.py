@@ -29,7 +29,7 @@ import shlex
 import time
 from pathlib import Path
 
-from .coordtools import AUDIT, READ_COMMANDS, audit_locked
+from .coordtools import AUDIT, READ_COMMANDS, audit_locked, stored_command
 from .sidefx import HARMLESS, classify_paths
 
 INTENT = "coord-intent.json"   # in the run dir: the why the next mutating calls carry
@@ -65,7 +65,7 @@ def intent_check(why: str, serves_ref: str, undo: str) -> tuple[str, str, str]:
 def declare(run_dir: str | Path, why: str, serves_ref: str, undo: str) -> dict:
     """Write the run's intent (module doc); ValueError on a missing field or a bad --serves."""
     why, ref, undo = intent_check(why, serves_ref, undo)
-    rec = {"ts": time.time(), "why": why[:500], "serves": ref, "undo": undo[:500]}
+    rec = {"ts": time.time(), "why": why[:500], "serves": ref, "undo": stored_command(undo)}
     from .project import durable_write
     durable_write(Path(run_dir) / INTENT, json.dumps(rec))
     backfill(run_dir, rec)
@@ -620,6 +620,8 @@ def fixes_text(db, since: float, zone, now: float | None = None) -> str:
         out.append(f"{key}: {len(es)}")
         for e in es:
             out.append(f"  {timefmt.long(e['ts'], zone)} run {e['run']} {what(e)}")
+            if e.get("tool") == "Bash" and (cmd := str(e.get("target") or "")) and cmd != what(e).split(" (exit ")[0]:
+                out.append("    command: " + cmd.replace("\n", "\n      "))
             if e.get("why"):
                 out.append(f"    why: {e['why']}\n    undo: {e.get('undo') or '-'}")
     return "\n".join(out)
