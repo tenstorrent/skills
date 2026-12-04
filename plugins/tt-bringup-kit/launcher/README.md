@@ -37,7 +37,7 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    the card's scores for the long evals (GPQA Diamond, SWE-bench Verified: card text and tables, eval metadata, the
    linked report) with where each was found. Ask for the model's name only if the user gave none. Check the host:
    boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
-2. Draft the run spec: copy the kit's `run_spec.json` into the work dir; put the max context in place of 128K and
+2. Draft the run spec: copy the kit's `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
    each reference score as `{"score": X, "source": "..."}` (`"card"` for one not found, which the run then looks
    for). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
    state, the Hugging Face login command (with a leading `!`) if the host has no token file, and a link to each
