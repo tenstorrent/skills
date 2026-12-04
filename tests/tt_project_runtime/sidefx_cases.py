@@ -816,8 +816,8 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_stay
 
 
 def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_written_path(tmp_path):
-    """`</pre>` and `</h2>` in a page a command writes are text, not the paths `/pre` and `/h2`; a real write
-    outside the folders in the same command, and an input redirect from an absolute path, stay found."""
+    """`</pre>` and `</h2>` in a page inline code writes are text, not the paths `/pre` and `/h2`; the heredoc and
+    echo cases are guards. A real write outside the folders in the same command, and an input redirect, stay found."""
     from ttp import sidefx
     wt = str(tmp_path / "wt")
 
