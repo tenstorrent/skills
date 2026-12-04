@@ -57,6 +57,8 @@ stop)
   st=$([ -n "$r" ] && grep -m1 -i status "$r" | cut -c1-300)
   cost=$(head -1 "$RD/COST.md" | grep -o '\$[0-9,]*' | head -1)
   echo "$(ts) run finished ($WHY): ${st:-no status line} · ${cost:-?} API-equivalent (COST.md) · report ${r:-none}" >> "$RD/PULSE"
+  pp=$(tmux display -p -t "$RUN" '#{pane_pid}' 2>/dev/null)   # end Claude itself: closing tmux alone can leave it running
+  [ -n "$pp" ] && { pkill -P "$pp" 2>/dev/null; sleep 5; pkill -9 -P "$pp" 2>/dev/null; }
   tmux kill-session -t "$RUN" 2>/dev/null
   systemctl --user stop "bringup-$RUN" 2>/dev/null
   systemctl --user stop "watch-$RUN" 2>/dev/null;;   # last: the watcher may be the caller
