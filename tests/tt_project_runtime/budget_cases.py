@@ -5271,10 +5271,31 @@ def test_the_burn_rate_is_the_recent_slope_else_the_periods_average():
     assert len(t) == 5 and spendproj.rate(t, 2915.0, now, start) == pytest.approx(86.0)
     # A minute on: the reading now past an hour drops off, and none is added within 5 min of the last.
     assert spendproj.trail(t, 2915.0, now + 60, start) == t[1:]
-    # Older than an hour, from before the period's start, or above today's total: dropped.
-    assert spendproj.trail([[now - 4000, 1.0], [start - 1, 2.0], [now - 600, 9999.0]], 10.0, now, start) == [[now, 10.0]]
+    # Older than an hour, from before the period's start, or a little above today's total (a correction): dropped.
+    assert spendproj.trail([[now - 4000, 1.0], [start - 1, 2.0], [now - 600, 12.0]], 10.0, now, start) == [[now, 10.0]]
     assert spendproj.rate([[now - 60, 2900.0]], 2915.0, now, start) == pytest.approx(2915.0 / 23.6)
     assert spendproj.rate([], 5.0, now, None) is None and spendproj.trail("junk", 1.0, now) == [[now, 1.0]]
+
+
+def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base():
+    """A total rising $147/h, one reading of a partial sum in between (a machine woke with only its own
+    part): the trail keeps the earlier readings and the rate stays the true slope, with no 'reaches the
+    cap' line under a $5,000 cap. The old trail kept the partial sum as the base: ~$1,400/h."""
+    from ttp import spendproj
+    now, reset = _proj_now()
+    start = now - 23.6 * 3600
+    t = []
+    for i, usd in enumerate((1051.0, 1087.75, 1124.5)):   # +$36.75 per 15 min
+        t = spendproj.trail(t, usd, now - (4 - i) * 900, start)
+    assert spendproj.trail(t, 68.87, now - 900, start) == t   # bridged: nothing added, nothing dropped
+    t = spendproj.trail(t, 68.87, now - 900, start)
+    t = spendproj.trail(t, 1198.0, now, start)
+    per_h = spendproj.rate(t, 1198.0, now, start)
+    assert per_h == pytest.approx(147.0)
+    assert "reaches the cap" not in spendproj.line(1198.0, 5000.0, per_h, reset, now, _PROJ_ZONE)
+    # A new period still resets the trail, and a small downward correction is dropped as before.
+    assert spendproj.trail(t, 68.87, now + 3600 * 12, now + 3600 * 11) == [[now + 3600 * 12, 68.87]]
+    assert spendproj.trail([[now - 600, 100.0], [now - 300, 104.0]], 102.0, now, start) == [[now - 600, 100.0], [now, 102.0]]
 
 
 def test_a_one_off_jump_in_an_estimated_source_is_never_taken_for_a_rate():

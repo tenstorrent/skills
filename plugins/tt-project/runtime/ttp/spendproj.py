@@ -18,20 +18,26 @@ HOUR = 3600.0
 TRAIL_S = HOUR          # the readings the rate is measured over
 TRAIL_STEP_S = 300.0    # at most one reading kept per this long
 TRAIL_MIN_S = 900.0     # a slope over less than this is too noisy: the period's average instead
+TRAIL_DROP = 0.5        # a reading this far below the trail's latest one (a fraction of it) is a partial sum, not a total
 
 
 def trail(prev, spent: float, now: float, start: float | None = None) -> list[list[float]]:
     """`prev` (a saved trail of [ts, usd]) with this reading added: readings before `start` (the
     period's start), older than TRAIL_S, above `spent` (a new period or a correction) or not
-    readable are dropped; one reading per TRAIL_STEP_S."""
-    out: list[list[float]] = []
+    readable are dropped; one reading per TRAIL_STEP_S. A reading more than TRAIL_DROP below the
+    latest kept one in the same period (a partial sum, a short-lived reset) is bridged: the trail
+    stays as it was, so that reading is never the base of the next slope."""
+    kept: list[list[float]] = []
     for r in prev if isinstance(prev, list) else []:
         try:
             ts, usd = float(r[0]), float(r[1])
         except (TypeError, ValueError, IndexError):
             continue
-        if now - TRAIL_S <= ts < now and usd <= spent and (start is None or ts >= start):
-            out.append([ts, usd])
+        if now - TRAIL_S <= ts < now and (start is None or ts >= start):
+            kept.append([ts, usd])
+    if kept and spent < kept[-1][1] * (1 - TRAIL_DROP):
+        return kept
+    out = [r for r in kept if r[1] <= spent]
     if not out or now - out[-1][0] >= TRAIL_STEP_S:
         out.append([now, round(spent, 2)])
     return out
