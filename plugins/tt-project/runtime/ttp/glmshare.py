@@ -454,7 +454,7 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
     a recorded wait (start_wait_expired), waited out the route's slot wait (waited_s: start_wait_expired),
     belongs to an urgent task (wait_skipped_urgent) or its window (glmwait.window at its start) ends past the
     wait bound (window_beyond_bound), else other. A back-fill cannot tell a user-ordered exemption or the flag
-    off from `other`, and window_beyond_bound hides an exempt start with a far window. A run that inherits an
+    off from `other`, nor a paced start with the quota exhausted (its reset is not kept), and window_beyond_bound hides an exempt start with a far window. A run that inherits an
     earlier run's route carries the fallback `rerun` or `escalated`, never one of CAPACITY, so none is here."""
     if ent.get("capacity_cause"):
         return str(ent["capacity_cause"]), True
@@ -771,7 +771,7 @@ def text(s: dict) -> str:
                       for c, x in v.get("causes", {}).items()]
             if any(x["runs"] > x["recorded"] for x in v.get("causes", {}).values()):
                 lines.append("      read back: wait_skipped_exempt and wait_off count as other; an exempt start with a far "
-                             "window counts as window_beyond_bound; no run inherits a capacity route (a rerun is its own rule)")
+                             "window counts as window_beyond_bound; a paced start with the quota exhausted counts as other; no run inherits a capacity route (a rerun is its own rule)")
     for a, q in s["arms"].items():
         lines.append(f"  {a}: {q['tasks']} tasks, {q['done']} done ({q['done_per_day'] or 0:g}/day), {q['failed']} failed, "
                      f"{q['reopened']} reopened, first review passed {pct(q['first_pass_pct'])} of {q['reviewed']}, "
