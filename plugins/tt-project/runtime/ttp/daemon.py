@@ -8704,7 +8704,7 @@ class Daemon:
         carry_run = r.get("role") == carry.ROLE and task["kind"] == "code"   # an inline review: never an attempt when it ends
         # A fix run (the worker run after a failed inline review) is a plain worker run: its hand-off
         # replaces the review's, which already carries the work run's cells.
-        fix_run = not carry_run and task["kind"] == "code" and (carry.state(db, task["id"]) or {}).get("phase") == carry.FIX
+        fix_run = not carry_run and _in_fix_phase(db, task)
         if (carry_run or fix_run) and isinstance(result, dict):
             # A review or fix hand-off replaces the work hand-off on the task's record, so what the work run
             # reported about the `cells:` line stays on it: the cells it reported, and the mark it
@@ -15095,8 +15095,7 @@ class Daemon:
     def _cells_guard(self, task: dict, role: str | None) -> list[str]:
         """The cells a worker run's done hand-off must name (hook.handoff_problem); [] for a review, an
         inline review or the fix run after one, whose hand-off carries the work run's cells."""
-        if role != "worker" or task.get("kind") == "review" or \
-                (task.get("kind") == "code" and (carry.state(self.p.db, task["id"]) or {}).get("phase") == carry.FIX):
+        if role != "worker" or task.get("kind") == "review" or _in_fix_phase(self.p.db, task):
             return []
         return cells.requested(task.get("spec"))
 
@@ -24794,6 +24793,11 @@ def with_waiting_followups(final: dict, waited: dict) -> dict:
     seen = {(f.get("title"), f.get("spec")) for f in own if isinstance(f, dict)}
     add = [f for f in extra if isinstance(f, dict) and (f.get("title"), f.get("spec")) not in seen]
     return {**final, "followups": [*own, *add]} if add else final
+
+
+def _in_fix_phase(db, task: dict) -> bool:
+    """Whether a code task's next worker run is the fix after a failed inline review."""
+    return task["kind"] == "code" and (carry.state(db, task["id"]) or {}).get("phase") == carry.FIX
 
 
 def _handoff_value(value, key: str) -> bool:

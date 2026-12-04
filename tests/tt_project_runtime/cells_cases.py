@@ -907,7 +907,10 @@ def test_a_done_hand_off_with_unreported_cells_is_refused_with_the_form_that_pas
     assert f'the string "{STRING_CELLS}"' in why and "cells_unrunnable" in why
     # A `cells` that leaves one out names it.
     why = hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": ["lx-on", "hf-on"]}), cells_req=cells_req)
-    assert why and "leaves lx-offB, hf-offB unnamed" in why
+    assert why and "lx-offB, hf-offB" in why
+    # A cell named with an invalid row is not finished either: it is named in the refusal.
+    why = hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": {**{c: 1 for c in req[:3]}, "hf-offB": {"valid": False}}}), cells_req=req)
+    assert why and "hf-offB" in why and "valid result" in why
     # Every cell named, as a string, a list or a dict, passes; so does a cell marked unrunnable.
     for got in (STRING_CELLS, req, {c: {"valid": True} for c in req}):
         assert not hook.handoff_problem(_cells_handoff(tmp_path, {"status": "done", "cells": got}), cells_req=req)

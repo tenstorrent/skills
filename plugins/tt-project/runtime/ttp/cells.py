@@ -166,7 +166,7 @@ def handoff_problem(req, result) -> str | None:
     if left == []:
         return None
     ask = ", ".join(chk["requested"])
-    what = f"leaves {', '.join(left)} unnamed in `{FIELD}`" if left else f"has no `{FIELD}` naming them"
+    what = f"leaves {', '.join(left)} unnamed or without a valid result in `{FIELD}`" if left else f"has no `{FIELD}` naming them"
     return (f"the spec's `cells:` line requests {len(chk['requested'])} cell(s) and your done hand-off {what}; "
             f"a table or prose in `summary` is not read. Write `{FIELD}` naming each requested cell, as a list "
             f"{json.dumps(chk['requested'])}, a dict {{\"<cell>\": <its result>}} or the string \"{ask}\"; a cell no "
