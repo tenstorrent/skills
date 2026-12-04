@@ -16,8 +16,22 @@ from . import gitcache, gitmemo, repoid
 from .db import continues_id
 from .project import Project, durable_write
 
+GIT_TIMEOUT_S = 120   # a git call's default time limit
+GIT_TIMEOUT_MAX_S = 900   # the ceiling git_timeout scales a limit up to under load
+GIT_SLOW_TIMEOUT_S = 300   # whole-tree git reads: status, ls-files, ignored lists
+GIT_STEP_TIMEOUT_S = 60   # a single restore or check step
+GIT_QUICK_TIMEOUT_S = 30   # lock, unlock and the cheap state reads
+MINUTE_S = 60
+HOUR_S = 3600
+DAY_S = 86400
+BYTES_PER_MB = 1e6
+PRIVATE_FILE_MODE = 0o600
+LINEAGE_DEPTH = 6   # lineage: how many continues-links back it follows
+STALE_NAME_TRIES = 1000   # _clear_partial: stamped names tried for a moved-aside folder
+SMALL_LOG_FILES = 200   # _small_logs: the most log files one worktree lists
 
-def _git(cwd: Path, *args: str, check: bool = True, timeout: float = 120, env: dict | None = None) -> str:
+
+def _git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_TIMEOUT_S, env: dict | None = None) -> str:
     t = gitmemo.timeout(timeout, args)
     run = lambda: gitmemo.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,   # noqa: E731
                               timeout=t, env=env)
@@ -171,15 +185,15 @@ def git_timeout(p: Project, scale: float = 1.0) -> float:
     slower) and by `scale` (a later attempt waits longer), at most `worktree.git_timeout_max_s`
     (default 900 s)."""
     w = p.config().get("worktree") or {}
-    base = float(w.get("git_timeout_s") or 120)
+    base = float(w.get("git_timeout_s") or GIT_TIMEOUT_S)
     try:
         load = os.getloadavg()[0] / (os.cpu_count() or 1)
     except (OSError, AttributeError):
         load = 0.0
-    return min(float(w.get("git_timeout_max_s") or 900), base * max(1.0, load) * scale)
+    return min(float(w.get("git_timeout_max_s") or GIT_TIMEOUT_MAX_S), base * max(1.0, load) * scale)
 
 
-def _records(p: Project, repo: Path | None = None) -> dict[str, dict]:
+def _worktree_records(p: Project, repo: Path | None = None) -> dict[str, dict]:
     """Path -> `git worktree list --porcelain`'s record of each worktree of the repository (`repo`,
     default the project's) ({"path", "head", "branch" ("" when detached), "locked": its reason ("" when it has
     none) or None, "prunable": bool}). Raises when git fails or times out: an unknown record is no missing one."""
@@ -209,11 +223,11 @@ def _record_of(records: dict[str, dict], path: Path) -> dict | None:
 
 
 def _registered(p: Project, path: Path, repo: Path | None = None) -> dict | None:
-    """git's record of the worktree at `path` (see _records), or None when git has none there."""
-    return _record_of(_records(p, repo), path)
+    """git's record of the worktree at `path` (see _worktree_records), or None when git has none there."""
+    return _record_of(_worktree_records(p, repo), path)
 
 
-def _whole(p: Project, path: Path, rec: dict, branch: str) -> bool:
+def _is_whole(p: Project, path: Path, rec: dict, branch: str) -> bool:
     """Whether the registered worktree at `path` (`rec`, from _registered) is whole and can be reused
     (True), or positively half-made, so removing it loses nothing (False): locked "initializing" by a
     `git worktree add` that never finished its checkout (no `.git` file, no index or no HEAD), so no
@@ -253,7 +267,7 @@ STALE_PREFIX = ".stale-"   # worktrees/.stale-<UTC time>/<name>: a folder _clear
 def _clear_partial(p: Project, path: Path, rec: dict | None, repo: Path | None = None,
                    task: dict | None = None) -> None:
     """Remove what an unfinished `git worktree add` left at `path` so it can be made again: a half-made
-    registered worktree (`rec`, which _whole found half-made), or git's record of one whose directory is
+    registered worktree (`rec`, which _is_whole found half-made), or git's record of one whose directory is
     gone. A directory git does not know holding more than a `.git` file is never deleted: it is not
     ours (a copy restored from another host, say). It moves aside to <parent>/.stale-<UTC time>/<name>
     and a worktree_recovered event says where. `repo`: the repository it belongs to (default the
@@ -265,7 +279,7 @@ def _clear_partial(p: Project, path: Path, rec: dict | None, repo: Path | None =
     if path.is_dir() and not _registered(p, path, repo):
         if any(c.name != ".git" for c in path.iterdir()):
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            dest = next(d for n in range(1000) if not (d := path.parent / f"{STALE_PREFIX}{stamp}"
+            dest = next(d for n in range(STALE_NAME_TRIES) if not (d := path.parent / f"{STALE_PREFIX}{stamp}"
                                                        f"{f'-{n}' if n else ''}" / path.name).exists())
             dest.parent.mkdir(parents=True, exist_ok=True)
             path.rename(dest)
@@ -278,10 +292,10 @@ def _clear_partial(p: Project, path: Path, rec: dict | None, repo: Path | None =
 
 
 def _reusable(p: Project, path: Path, branch: str) -> tuple[bool, dict | None]:
-    """(whether the worktree at `path` is whole, git's record of it); see _whole."""
+    """(whether the worktree at `path` is whole, git's record of it); see _is_whole."""
     rec = _registered(p, path)
     if rec and not rec["prunable"] and path.is_dir():
-        return _whole(p, path, rec, branch), rec
+        return _is_whole(p, path, rec, branch), rec
     return False, rec
 
 
@@ -315,7 +329,7 @@ def _make_root(p: Project) -> None:
 RECOVERED_EVENT = "worktree_recovered"   # the task's event when ensure fixed a worktree on another branch or moved a folder aside
 
 
-def lineage(p: Project, task: dict, depth: int = 6) -> dict[int, dict]:
+def lineage(p: Project, task: dict, depth: int = LINEAGE_DEPTH) -> dict[int, dict]:
     """The tasks whose work is this task's own, by id: the task, the chain it continues and, where a
     link of that chain is a review, the code task that review reviewed and the chain it continues."""
     from .db import review_subject
@@ -347,7 +361,7 @@ def works_on(p: Project, task: dict, name: str, live: list[dict]):
     branches = {b for b in (task.get("branch"), name) if b}
     paths = {str(p.worktrees / f"t{task['id']}")}
     try:
-        paths |= {r["path"] for r in _records(p).values() if r["branch"] in branches}
+        paths |= {r["path"] for r in _worktree_records(p).values() if r["branch"] in branches}
     except (RuntimeError, OSError, subprocess.SubprocessError):
         pass
     for t in live:
@@ -392,7 +406,7 @@ def adopt_branch(p: Project, tid: int, name: str, why: str = "") -> str:
     head = _git(p.root, "rev-parse", "--verify", "-q", f"refs/heads/{name}^{{commit}}", check=False, timeout=t)
     if not head:
         raise ValueError(f"no branch {name}")
-    for r in _records(p).values():
+    for r in _worktree_records(p).values():
         if r["branch"] == name and dirty_tracked(Path(r["path"])):
             raise ValueError(f"branch {name} is checked out in {r['path']} with uncommitted changes")
     mine = lineage(p, task)
@@ -402,7 +416,7 @@ def adopt_branch(p: Project, tid: int, name: str, why: str = "") -> str:
         raise ValueError(f"branch {name} belongs to open task {other['id']}, outside task {tid}'s lineage")
     saved = str(load_result(task["result"]).get("head") or "")
     tips = [t2["branch"] for t2 in mine.values() if t2["branch"]] + \
-        [r["branch"] for r in _records(p).values() if any(r["branch"].startswith(f"ttp/t{i}-") for i in mine)]
+        [r["branch"] for r in _worktree_records(p).values() if any(r["branch"].startswith(f"ttp/t{i}-") for i in mine)]
     try:
         base = resolve_base(p)
     except RuntimeError:
@@ -421,11 +435,11 @@ def adopt_branch(p: Project, tid: int, name: str, why: str = "") -> str:
     return f"task {tid} now works on {name} at {head[:12]} (was {was or 'none'})"
 
 
-def _resolved(p: Project, *refs: str) -> list[str]:
+def _existing_refs(p: Project, *refs: str) -> list[str]:
     return [r for r in refs if r and _has(p, r)]
 
 
-def _raw(path: Path, *args: str, timeout: float = 120) -> bytes:
+def _git_bytes(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> bytes:
     """git's output as bytes: a diff or a file name need not be UTF-8."""
     out = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=timeout)
     if out.returncode != 0:
@@ -433,9 +447,9 @@ def _raw(path: Path, *args: str, timeout: float = 120) -> bytes:
     return out.stdout
 
 
-def _names(path: Path, *args: str, timeout: float = 120) -> list[str]:
+def _git_paths(path: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> list[str]:
     """The paths a `-z` git listing names, decoded as the file system does (any bytes survive)."""
-    return [e.rstrip("/") for e in (os.fsdecode(b) for b in _raw(path, *args, "-z", timeout=timeout).split(b"\0"))
+    return [e.rstrip("/") for e in (os.fsdecode(b) for b in _git_bytes(path, *args, "-z", timeout=timeout).split(b"\0"))
             if e.strip("/")]
 
 
@@ -458,28 +472,28 @@ def _other_branch(p: Project, task: dict, path: Path, there: str, branch: str) -
     except RuntimeError:
         base = ""
     ahead = int(_git(p.root, "rev-list", "--count", there, "--not",
-                     *_resolved(p, base, branch, f"origin/{branch}"), timeout=t) or 0)
+                     *_existing_refs(p, base, branch, f"origin/{branch}"), timeout=t) or 0)
     if ahead:
         if not _owns(p, task, there):
             raise WorkspaceStuck(f"worktree {path} left as it is: it is on branch {there}, not {branch}, and "
                                  f"{there} has {ahead} commit(s) of its own that are not this task's")
-        _recovered(p, task, f"worktree {path} was on branch {there}, not {branch}; {there} has {ahead} commit(s) "
+        _note_recovered(p, task, f"worktree {path} was on branch {there}, not {branch}; {there} has {ahead} commit(s) "
                    f"of this task's own, so the task now works on it", adopted=there, was=branch)
         return there
     why = inspect(path)["why"] or ""
     if why.startswith(("has submodules", "submodule ")):
         raise WorkspaceStuck(f"worktree {path} left as it is: it is on branch {there}, not {branch}, and {why}")
-    held = next((r["path"] for r in _records(p).values()
+    held = next((r["path"] for r in _worktree_records(p).values()
                  if r["branch"] == branch and Path(r["path"]).resolve() != path.resolve()), None)
     if held:
         raise WorkspaceStuck(f"worktree {path} left as it is: it is on branch {there}, not {branch}, and {branch} "
                              f"is checked out in {held}")
     dest = p.state / LEFTOVERS_DIR / f"t{task['id']}-{time.strftime('%Y%m%d-%H%M%S')}"
     links = set((p.config().get("worktree") or {}).get("link_paths", LINK_PATHS) or [])
-    patch = _raw(path, "diff", "HEAD", "--binary", timeout=t)
-    changed = [e for e in _names(path, "diff", "HEAD", "--name-only", timeout=t) if (path / e).exists()]
+    patch = _git_bytes(path, "diff", "HEAD", "--binary", timeout=t)
+    changed = [e for e in _git_paths(path, "diff", "HEAD", "--name-only", timeout=t) if (path / e).exists()]
     others = ["ls-files", "--others", "--exclude-standard", "--directory"]
-    ignored = _names(path, *others, "--ignored", timeout=t)
+    ignored = _git_paths(path, *others, "--ignored", timeout=t)
     caches = _caches(set(ignored), (p.config().get("disk") or {}).get("cache_dirs"))
     # As clear_caches' keep: a cache inside a hand-off artifact moves with it, and an artifact
     # inside a cache moves by itself.
@@ -487,7 +501,7 @@ def _other_branch(p: Project, task: dict, path: Path, there: str, branch: str) -
     caches = {c for c in caches if not any(c.startswith(a + "/") for a in arts)}
     held = [a for a in arts if any(a == c or a.startswith(c + "/") for c in caches)]
     loose: list[str] = []
-    for e in sorted(dict.fromkeys(_names(path, *others, timeout=t) + changed + held
+    for e in sorted(dict.fromkeys(_git_paths(path, *others, timeout=t) + changed + held
                                   + [i for i in ignored if i not in caches])):
         # An entry inside a directory that moves already goes with it.
         if not any(e.startswith(d + "/") for d in loose) and not ((path / e).is_symlink() and e in links):
@@ -500,13 +514,13 @@ def _other_branch(p: Project, task: dict, path: Path, there: str, branch: str) -
     _git(p.root, "worktree", "prune", check=False, timeout=t)
     kept = f"; its {moved} uncommitted file(s){' and patch' if patch else ''} moved to {dest}" \
         if moved or patch else "; it held no uncommitted files"
-    _recovered(p, task, f"worktree {path} was on branch {there} with no commits of its own, not on {branch}: "
+    _note_recovered(p, task, f"worktree {path} was on branch {there} with no commits of its own, not on {branch}: "
                f"made again on {branch}{kept}", leftovers=str(dest) if moved or patch else None,
                moved=loose[:50], bytes=size, caches=sorted(caches)[:50], was=there)
     return None
 
 
-def _recovered(p: Project, task: dict, text: str, **data) -> None:
+def _note_recovered(p: Project, task: dict, text: str, **data) -> None:
     # 2000: the text names whole paths (the worker's start note quotes it), under a deep project root too
     p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
            (time.time(), "daemon", RECOVERED_EVENT, "low", text[:2000], json.dumps(data), "handled", task["id"]))
@@ -526,7 +540,7 @@ def ensure(p: Project, task: dict) -> tuple[Path, str]:
     carrying a branch (`pr_branch:<branch>`) works on that branch when it may (on_carried), else on
     its own branch from that branch's head. A git command that times out (git_timeout) or fails
     because an earlier, timed-out attempt left the branch or worktree behind is recovered here: a
-    whole worktree is reused, a positively half-made one removed and made again (_whole), up to
+    whole worktree is reused, a positively half-made one removed and made again (_is_whole), up to
     `worktree.create_attempts` (default 2) attempts, each with a longer timeout. A check that fails
     raises and leaves the worktree as it is: an error never counts as half-made. A branch is never
     deleted: one with commits beyond where it would start is checked out as it is; one without is
@@ -920,7 +934,7 @@ def own_worktree(task) -> bool:
 def _ignores(repo: Path, rel: str) -> bool:
     """Git ignores `rel` in `repo` (a tracked path never counts as ignored)."""
     return gitmemo.run(["git", "-C", str(repo), "check-ignore", "-q", "--", rel],
-                       capture_output=True, timeout=120, read=True).returncode == 0
+                       capture_output=True, timeout=GIT_TIMEOUT_S, read=True).returncode == 0
 
 
 def prepare(p: Project, path: str | Path, root: str | Path | None = None) -> list[str]:
@@ -1049,14 +1063,14 @@ def covered_heads(p: Project, review: dict) -> list[str]:
     them: dependency_refs) first, then the other spec-named ones."""
     cands = {ref: (ref,) if _HEX.fullmatch(ref) else (ref, f"origin/{ref}")
              for ref in _dependency_first(p, review, reviewed_refs(p, review))}
-    found = _resolve(p, [c for cs in cands.values() for c in cs])
+    found = _resolve_refs(p, [c for cs in cands.values() for c in cs])
     heads = [next((found[c] for c in cs if c in found), "") for cs in cands.values()]
     return list(dict.fromkeys(h for h in heads if h))
 
 
 def is_ancestor(p: Project, older: str, newer: str) -> bool:
     return older == newer or gitmemo.run(["git", "-C", str(p.root), "merge-base", "--is-ancestor", older, newer],
-                                         capture_output=True, timeout=120, read=True).returncode == 0
+                                         capture_output=True, timeout=GIT_TIMEOUT_S, read=True).returncode == 0
 
 
 def reviewed_head(p: Project, review: dict) -> str | None:
@@ -1086,23 +1100,23 @@ def ancestry(p: Project | None, pairs, resolved: bool = False, root: Path | None
     input the walk does not reach is below that base, so an ancestor of every input. With no common
     base (unrelated histories) the walk reads the inputs' whole history. A git call that fails or
     times out answers no, as merge-base did. `resolved`: every input is already a full commit id here
-    (from _resolve), so the cat-file is skipped. In repo `root`, default the project root."""
+    (from _resolve_refs), so the cat-file is skipped. In repo `root`, default the project root."""
     pairs = list(dict.fromkeys(pairs))
     names = list(dict.fromkeys(c for pair in pairs for c in pair))
     root = root or p.root
-    full = {n: n for n in names} if resolved else _resolve(p, names, root)
+    full = {n: n for n in names} if resolved else _resolve_refs(p, names, root)
     out = {(a, b): a in full and b in full and full[a] == full[b] for a, b in pairs}
     ids = list(dict.fromkeys(full.values()))
     if len(ids) < 2:
         return out
     try:
         mb = gitmemo.run(["git", "-C", str(root), "merge-base", "--octopus", *ids], capture_output=True,
-                         text=True, timeout=120, read=True)
+                         text=True, timeout=GIT_TIMEOUT_S, read=True)
         base = (mb.stdout or "").strip() if mb.returncode == 0 else ""
         if mb.returncode not in (0, 1) or (mb.returncode == 0 and not base):
             return out
         walk = gitmemo.run(["git", "-C", str(root), "rev-list", "--parents", *ids, *([f"^{base}"] if base else [])],
-                           capture_output=True, text=True, timeout=120, read=True)
+                           capture_output=True, text=True, timeout=GIT_TIMEOUT_S, read=True)
     except subprocess.TimeoutExpired:
         return out
     if walk.returncode != 0:
@@ -1160,7 +1174,7 @@ def fix_head(p: Project, review: dict) -> str | None:
             "SELECT id, branch FROM tasks WHERE kind='code' AND id=?", (subj,))):
         rows.append(row)
     for fix in sorted(rows, key=lambda r: -r["id"]):
-        found = _resolve(p, [fix["branch"], f"origin/{fix['branch']}"])
+        found = _resolve_refs(p, [fix["branch"], f"origin/{fix['branch']}"])
         head = found.get(fix["branch"]) or found.get(f"origin/{fix['branch']}")
         if head:
             return head
@@ -1175,7 +1189,7 @@ def review_workdir(p: Project, review: dict, prefer: str = "") -> Path | None:
     its own (worktrees/t<id>, detached at reviewed_head) made here. None when it reviews no commit
     found here: it then runs in the root."""
     own = p.worktrees / f"t{review['id']}"
-    recs = _records(p)
+    recs = _worktree_records(p)
     names = [r for r in dict.fromkeys([prefer] + _dependency_first(p, review, reviewed_refs(p, review)))
              if r and not _HEX.fullmatch(r)]
     base = p.worktrees.resolve()
@@ -1201,7 +1215,7 @@ def review_workdir(p: Project, review: dict, prefer: str = "") -> Path | None:
 GIT_BUSY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
 
 
-def restore_root(repo: Path, branch: str, run_id: int, timeout_s: float = 60, tag: str = "") -> tuple[bool, str]:
+def restore_root(repo: Path, branch: str, run_id: int, timeout_s: float = GIT_STEP_TIMEOUT_S, tag: str = "") -> tuple[bool, str]:
     """Put the checkout at `repo` back on `branch` after a run left it detached or on another branch,
     losing nothing: a detached HEAD with commits `branch` lacks is saved first as rescue/root-run<id>-<sha>
     (rescue/root-<tag>-<sha> with a `tag`),
@@ -1257,7 +1271,7 @@ def rescue_detached(p: Project, task: dict, result: dict | None, cwd: str = "",
             and not res.get("branch") and not res.get("repo"):
         heads.append(named.strip().lower())
     try:
-        recs = [r for r in _records(p).values() if not r["branch"] and r["head"]
+        recs = [r for r in _worktree_records(p).values() if not r["branch"] and r["head"]
                 and os.path.realpath(r["path"]) != os.path.realpath(p.root)]
     except (RuntimeError, OSError, subprocess.SubprocessError):
         recs = []
@@ -1383,7 +1397,7 @@ def remove(p: Project, task_id: int, force: bool = False) -> None:
     remove_path(_repo_of(path) or p.root, path, force, git_timeout(p))
 
 
-def remove_path(repo: Path, path: Path, force: bool = False, timeout: float = 120) -> None:
+def remove_path(repo: Path, path: Path, force: bool = False, timeout: float = GIT_TIMEOUT_S) -> None:
     """remove() for the worktree at `path` of the repository `repo`, then `git worktree prune` there.
     The harness's own keep lock (keep) is lifted just before; any other lock makes git refuse. `timeout`
     bounds each git call (git_timeout(p) where the caller has the project). `path` is a harness worktree path:
@@ -1439,7 +1453,7 @@ def keep(path: Path) -> None:
     ad = _admin_dir(path)
     if ad is not None and not (ad / "locked").exists():
         try:   # best effort: a git that hangs or fails never stops a run or a sweep
-            _git(path, "worktree", "lock", "--reason", KEEP_LOCK, str(path), check=False, timeout=30)
+            _git(path, "worktree", "lock", "--reason", KEEP_LOCK, str(path), check=False, timeout=GIT_QUICK_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -1453,7 +1467,7 @@ def unkeep(path: Path) -> None:
         ours = False
     if ours:
         try:   # best effort, as keep(): a removal after a failed unlock reports the lock itself
-            _git(path, "worktree", "unlock", str(path), check=False, timeout=30)
+            _git(path, "worktree", "unlock", str(path), check=False, timeout=GIT_QUICK_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -1539,7 +1553,7 @@ def ensure_in(p: Project, task: dict, repo: Path) -> tuple[Path, str]:
             repo, "rev-parse", "--verify", "--quiet", f"{c}^{{commit}}", check=False, timeout=t)), "")
     _git(repo, "fetch", "--quiet", "origin", check=False, timeout=t)
     _git(repo, "worktree", "prune", check=False, timeout=t)
-    held = {r["branch"] for r in _records(p, repo).values() if not r["prunable"]}
+    held = {r["branch"] for r in _worktree_records(p, repo).values() if not r["prunable"]}
     want = task.get("branch") or carried_branch(task)
     _make_root(p)
     if want and want not in held and (start := ref(want)):
@@ -1586,7 +1600,7 @@ def run_worktrees(p: Project) -> list[dict]:
     records (`git worktree list`) of the project's repository and of each repository that a `.git`
     file directly in a run directory's subfolder points to; nothing else is scanned. One whose
     directory is gone is left to `git worktree prune`. Each is {"path", "repo", "run" (its runs row,
-    None when no run of this project owns the folder), "rec" (git's record, see _records)}; a
+    None when no run of this project owns the folder), "rec" (git's record, see _worktree_records)}; a
     repository whose git fails is skipped."""
     if not p.runs.is_dir():
         return []
@@ -1595,7 +1609,7 @@ def run_worktrees(p: Project) -> list[dict]:
     out = []
     for repo in sorted(repos):
         try:
-            recs = _records(p, repo)
+            recs = _worktree_records(p, repo)
         except Exception:
             continue
         for rec in recs.values():
@@ -1628,7 +1642,7 @@ def stray_worktrees(p: Project) -> list[dict]:
     the project's repository and of each repository directly in the project root; nothing else is
     scanned. Only a folder whose name starts with t, r or wt- and a number counts: that number is
     its task's id. Left out: the harness's own worktrees and anything inside another tt-project
-    project's folder. Each is {"path", "repo", "task" (the id), "rec" (git's record, see _records)};
+    project's folder. Each is {"path", "repo", "task" (the id), "rec" (git's record, see _worktree_records)};
     a repository whose git fails is skipped."""
     root = p.root.resolve()
     base, runs, own = p.base.resolve(), p.runs.resolve(), p.worktrees.resolve()
@@ -1641,7 +1655,7 @@ def stray_worktrees(p: Project) -> list[dict]:
     out, seen = [], set()
     for repo in sorted(repos):
         try:
-            recs = _records(p, repo)
+            recs = _worktree_records(p, repo)
         except Exception:
             continue
         for rec in recs.values():
@@ -1706,8 +1720,8 @@ def _sweep_stray(p: Project, w: dict, open_tasks: list[dict], now: float, older_
     files = [f for f in dict.fromkeys(tracked + untracked + arts) if (path / f).exists() or (path / f).is_symlink()]
     if tracked or files:
         size = _size(path, files)
-        if size > STRAY_ARCHIVE_MAX_MB * 1e6:
-            return {**res, "why": f"{len(files)} uncommitted file(s) of {size / 1e6:.1f} MB, over the "
+        if size > STRAY_ARCHIVE_MAX_MB * BYTES_PER_MB:
+            return {**res, "why": f"{len(files)} uncommitted file(s) of {size / BYTES_PER_MB:.1f} MB, over the "
                                   f"{STRAY_ARCHIVE_MAX_MB} MB archived before a stray worktree goes"}
         dest = p.state / STRAY_ARCHIVE_DIR / path.name
         n = 1
@@ -1725,7 +1739,7 @@ def _sweep_stray(p: Project, w: dict, open_tasks: list[dict], now: float, older_
                     shutil.copy2(src, to, follow_symlinks=False)
             if tracked:
                 patch = gitmemo.run(["git", "-C", str(path), "diff", "HEAD", "--binary"], capture_output=True,
-                                    timeout=300, read=True, check=True).stdout
+                                    timeout=GIT_SLOW_TIMEOUT_S, read=True, check=True).stdout
                 durable_write(dest / "tracked.patch", patch)
             durable_write(dest / "manifest.json", json.dumps(
                 {"path": str(path), "repo": str(w["repo"]), "task": w["task"], "branch": res["branch"], "head": head,
@@ -1754,7 +1768,7 @@ def inspect(path: Path) -> dict:
     def git(*args: str, text: bool = True) -> subprocess.CompletedProcess:
         # all of them only read (submodule status too), so a bounded() scope caps each (see sweep)
         return gitmemo.run(["git", "-C", str(path), *args], capture_output=True, text=text,
-                           timeout=300, read=True)
+                           timeout=GIT_SLOW_TIMEOUT_S, read=True)
     out = {"why": None, "dirty": None}
     # A submodule's repository lives in the worktree's own git directory (modules/), so its changes and
     # commits may exist nowhere else. The worktree stays unless each submodule is clean and its HEAD is
@@ -1812,7 +1826,7 @@ def _submodule_loss(sub: Path, mark: str, main: Path | None) -> str | None:
     repository of it), or None when nothing: it is clean and its HEAD is on one of its remote
     branches, or is the recorded commit and `main` has it too."""
     def git(*args: str) -> subprocess.CompletedProcess:
-        return gitmemo.run(["git", "-C", str(sub), *args], capture_output=True, text=True, timeout=300, read=True)
+        return gitmemo.run(["git", "-C", str(sub), *args], capture_output=True, text=True, timeout=GIT_SLOW_TIMEOUT_S, read=True)
     st = git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
     if st.returncode != 0:
         return "could not be read (git status failed)"
@@ -1823,7 +1837,7 @@ def _submodule_loss(sub: Path, mark: str, main: Path | None) -> str | None:
         return None
     if mark == " " and main is not None and main.is_dir() and gitmemo.run(
             ["git", f"--git-dir={main}", "cat-file", "-e", git("rev-parse", "HEAD").stdout.strip() + "^{commit}"],
-            capture_output=True, timeout=60, read=True, env=gitmemo.no_lazy_env()).returncode == 0:
+            capture_output=True, timeout=GIT_STEP_TIMEOUT_S, read=True, env=gitmemo.no_lazy_env()).returncode == 0:
         return None
     return "has commits on none of its remote branches and not in the main checkout's copy of it"
 
@@ -1900,7 +1914,7 @@ def prune_leftovers(p: Project, keep_days: float | None = None, now: float | Non
                 made = max(made, time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S")))
             except ValueError:
                 pass
-        if now - made < days * 86400:
+        if now - made < days * DAY_S:
             continue
         shutil.rmtree(d, ignore_errors=True)
         if not d.exists():
@@ -1920,7 +1934,7 @@ def _ignored(path: Path) -> set[str] | None:
     itself only when everything in it is ignored. None when git fails."""
     out = gitmemo.run(["git", "-C", str(path), "ls-files", "--others", "--ignored", "--exclude-standard",
                           "--directory", "-z"], capture_output=True, text=True,
-                      timeout=300, read=True)
+                      timeout=GIT_SLOW_TIMEOUT_S, read=True)
     return {e.rstrip("/") for e in out.stdout.split("\0") if e} if out.returncode == 0 else None
 
 
@@ -2270,7 +2284,7 @@ def held_by(p: Project, task: dict, open_tasks: list[dict], now: float, path: Pa
                 (task["id"], DIRTY_EVENT)):
         return "the coordinator has not yet seen how it ended"
     if now - float(task["updated"] or now) < FINISH_GRACE_S and not review_over(p, task):
-        return f"it ended under {FINISH_GRACE_S // 60} min ago; kept for a review"
+        return f"it ended under {FINISH_GRACE_S // MINUTE_S} min ago; kept for a review"
     return None
 
 
@@ -2289,7 +2303,7 @@ def run_held(p: Project, w: dict, task: dict | None, open_tasks: list[dict], now
         return f"its task #{task['id']} ({task['status']}) is still open"
     age, grace = now - float(run["ended"]), max(FINISH_GRACE_S, older_than_s)
     if age < grace:
-        return f"its run #{run['id']} ended under {grace / 3600:g} h ago"
+        return f"its run #{run['id']} ended under {grace / HOUR_S:g} h ago"
     if task:
         return held_by(p, task, open_tasks, now, path=w["path"], pushes=pushes, memo=memo)
     if _pushing_in(p, w["path"], pushes):
@@ -2326,7 +2340,7 @@ def gone_kept(p: Project) -> list[dict]:
     and its record stays. Call only where the whole tree is in view (the daemon's sweep)."""
     bases = [b.resolve() for b in (p.worktrees, p.runs) if _listing(b) is not None]
     out = []
-    for rec in _records(p).values():
+    for rec in _worktree_records(p).values():
         if not (rec["locked"] or "").startswith(KEEP_LOCK):
             continue
         path = Path(rec["path"])
@@ -2368,14 +2382,14 @@ READER_RECHECK_S = 1800   # reader_hold's memo: its git answer is read again aft
 ARCHIVE_MAX_MB = 200   # disk.worktree_archive_max_mb: unnamed untracked files archived per task, the rest dropped
 
 
-def _small_logs(path: Path, limit: int = 200) -> list[str]:
+def _small_logs(path: Path, limit: int = SMALL_LOG_FILES) -> list[str]:
     """Ignored *.log files of at most archive.LOG_MAX_MB each (up to `limit`), relative to the worktree:
     `git worktree remove` would delete them, and they are cheap to keep."""
     from . import archive
     out = []
     for f in archive.files_of(path, sorted(_ignored(path) or [])):
         try:
-            if f.endswith(".log") and not (path / f).is_symlink() and (path / f).stat().st_size <= archive.LOG_MAX_MB * 1e6:
+            if f.endswith(".log") and not (path / f).is_symlink() and (path / f).stat().st_size <= archive.LOG_MAX_MB * BYTES_PER_MB:
                 out.append(f)
         except OSError:
             continue
@@ -2400,6 +2414,284 @@ def _users(path: Path) -> list[int]:
         if cwd == root or root in cwd.parents:
             out.append(int(pid))
     return out
+
+
+class _Sweeper:
+    """One sweep's options and running state: sweep documents the rules, each method keeps one of them."""
+
+    DEFERRED = "archiving deferred to a later sweep (each daemon tick step archives at most one worktree)"
+
+    def __init__(self, p: Project, stop: float | None, opts: dict) -> None:
+        from .db import TERMINAL_TASK_STATES
+        self.p, self.stop, self.out = p, stop, []
+        vars(self).update(opts)   # sweep's keyword arguments
+        self.now = time.time()
+        self.entries = None
+        self.records: dict | None = None
+        self.archived = 0
+        self.pushes_now: list[list[dict]] = []
+        self.limit = LEFTOVERS_MAX_MB if self.leftovers_max_mb is None else float(self.leftovers_max_mb)
+        self.cap = ARCHIVE_MAX_MB if self.archive_max_mb is None else max(float(self.archive_max_mb), 0.0)
+        self.open_tasks = p.db.q("SELECT id, kind, status, spec, depends_on, labels, result FROM tasks WHERE status NOT IN (%s)"
+                                 % ",".join("?" * len(TERMINAL_TASK_STATES)), TERMINAL_TASK_STATES)
+
+    def costly_ok(self) -> bool:
+        return self.dry_run or ((self.archive_limit is None or self.archived < self.archive_limit)
+                                and (self.deadline is None or time.time() < self.deadline))
+
+    def pushes(self) -> list[dict]:
+        """The detached pushes, read once per sweep (not once per worktree); a removal rechecks live."""
+        if not self.pushes_now:
+            from .push import running
+            self.pushes_now.append(running(self.p))
+        return self.pushes_now[0]
+
+    def entries_now(self):
+        if self.entries is None:
+            self.entries = handoff_paths(self.p)
+        return self.entries
+
+    def over_budget(self, res: dict) -> bool:
+        if self.stop is None or time.monotonic() <= self.stop:
+            return False
+        self.out.append({**res, "why": BUDGET_SPENT, "deferred": True})
+        return True
+
+    def targets(self) -> list[tuple[Path, dict | None, dict | None]]:
+        """(path, task, run worktree or None): finished tasks' worktrees, then the ones inside finished runs."""
+        from .db import TERMINAL_TASK_STATES
+        p, found = self.p, []
+        for path in sorted(p.worktrees.iterdir()) if p.worktrees.is_dir() else []:
+            m = re.fullmatch(r"t(\d+)", path.name)
+            task = p.db.task(int(m.group(1))) if m else None
+            if (not task or task["status"] not in TERMINAL_TASK_STATES
+                    or self.now - float(task["updated"] or self.now) < self.older_than_s or self.skip(task)
+                    or p.db.one("SELECT id FROM runs WHERE task=? AND status='running' LIMIT 1", (task["id"],))):
+                continue
+            found.append((path, task, None))
+        for w in run_worktrees(p):
+            tid = (w["run"] or {}).get("task")
+            if not self.skip_run(w):
+                found.append((w["path"], p.db.task(tid) if tid else None, w))
+        return found
+
+    def admit(self, path: Path, w: dict | None) -> tuple[dict | None, str | None, bool] | None:
+        """(git's record, the lock reason, whether it is half-made) for a worktree this sweep may touch;
+        None when it is not a worktree."""
+        if w is not None:
+            rec = w["rec"]
+        else:
+            if self.records is None:
+                try:
+                    self.records = _worktree_records(self.p)
+                except Exception:
+                    self.records = {}
+            rec = _record_of(self.records, path)
+        lock = rec["locked"] if rec else None
+        half = lock is not None and lock.startswith(HARNESS_LOCKS) and not _has_git_entry(path, file=True)
+        # git's own record (one `git worktree list` for all) and a .git entry say it is a worktree without
+        # a git call per worktree; only one git does not list (another repository's, a prunable one) runs is_git
+        if not half and not (rec and not rec["prunable"] and _has_git_entry(path)) and not is_git(path):
+            return None
+        if w is None and lock is None and not self.dry_run:
+            keep(path)   # one made before keep() existed: from now on no partial-view prune orphans it
+        elif w is not None and (lock or "").startswith(KEEP_LOCK) and not self.dry_run:
+            unkeep(path)   # a run-folder worktree stays unlocked, so its worker can remove it itself
+        if (lock or "").startswith(KEEP_LOCK):
+            lock = None   # the harness's own keep lock: remove_path lifts it if the worktree goes
+        return rec, lock, half
+
+    @staticmethod
+    def result(path: Path, task: dict | None, w: dict | None, rec: dict | None) -> dict:
+        if w is None:
+            return {"task": task["id"], "path": str(path), "branch": task["branch"], "status": task["status"],
+                    "updated": task["updated"], "cleared": []}
+        run = w["run"] or {}
+        return {"task": task["id"] if task else None, "run": run.get("id"), "path": str(path),
+                "branch": rec["branch"] or (task or {}).get("branch"),
+                "status": (task or run).get("status") or "?", "updated": run.get("ended"), "cleared": []}
+
+    def held(self, path: Path, task: dict | None, w: dict | None, res: dict) -> bool:
+        """Whether something still wants the worktree (reported with `held` set)."""
+        p = self.p
+        try:   # held_by may inspect (reader_hold): a git read that timed out keeps the worktree
+            why = held_by(p, task, self.open_tasks, self.now, pushes=self.pushes(), memo=self.reader_memo) if w is None else \
+                run_held(p, w, task, self.open_tasks, self.now, self.older_than_s, self.pushes(), self.reader_memo)
+        except subprocess.TimeoutExpired as e:
+            self.out.append({**res, "why": f"error: {e}"[:300]})
+            return True
+        users = [] if why else _users(path)
+        if users:
+            why = f"process {users[0]} runs in it" + (f" (+{len(users) - 1} more)" if len(users) > 1 else "")
+        if why:
+            self.out.append({**res, "held": True, "why": why})
+        return bool(why)
+
+    def one(self, path: Path, task: dict | None, w: dict | None) -> None:
+        """Sweep one worktree: one result appended to `out`."""
+        admitted = self.admit(path, w)
+        if admitted is None:
+            return
+        rec, lock, half = admitted
+        res = self.result(path, task, w, rec)
+        if self.over_budget(res) or self.held(path, task, w, res):
+            return
+        self.progress()
+        try:
+            if not self._work(path, task, w, res, rec, lock, half):
+                self.out.append(res)
+        except Exception as e:
+            res["why"] = f"error: {e}"[:300]
+            self.out.append(res)
+
+    def _stale_lock(self, path: Path, w: dict | None, res: dict, rec: dict | None, lock: str, half: bool) -> bool:
+        """A locked worktree: only a stale lock git or the harness set is cleared. True once reported."""
+        if not lock.startswith(HARNESS_LOCKS):
+            self.out.append({**res, "why": f"locked ({lock or 'no reason given'}): only a stale lock git "
+                                           f"or the harness set is cleared"})
+            return True
+        res["unlocked"] = lock
+        if not self.dry_run:
+            if half:
+                _clear_partial(self.p, path, rec, w["repo"] if w else None)
+            else:
+                _git(w["repo"] if w else self.p.root, "worktree", "unlock", str(path), timeout=git_timeout(self.p))
+        if half:
+            self.out.append({**res, "why": None, "half": True})
+        return half
+
+    def _classify(self, path: Path, task: dict | None, w: dict | None, res: dict) -> tuple | None:
+        """Clear caches and sort the worktree's files: (why it stays or None, hand-off files, other files to
+        keep, tracked patch, inspect); None once reported as deferred."""
+        from . import archive
+        tid = task["id"] if task else None
+        entries = self.entries_now()
+        arts = handoff_artifacts(self.p, tid, path, entries=entries)
+        res["cleared"] = [] if self.dry_run else clear_caches(path, self.names, keep=arts)
+        info = inspect(path)
+        why = info["why"]
+        others: list[str] = []
+        patch = None
+        if info["dirty"] == "tracked" and self.patch_tracked and task and task["status"] in ("done", "cancelled") \
+                and _git(path, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes",
+                         check=False).strip():
+            if not self.costly_ok():
+                self.out.append({**res, "why": self.DEFERRED, "deferred": True})
+                return None
+            patch = archive.tracked_patch(path)
+            res["patched"] = info["tracked"]
+            untracked = _git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+            untracked = [u for u in untracked if u]
+            arts += handoff_artifacts(self.p, tid, path, ignored=set(untracked), entries=entries)
+            others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
+            why = None
+        elif info["dirty"] == "tracked":
+            res.update(tracked=info["tracked"], fingerprint=info["fingerprint"])
+        elif info["dirty"] == "untracked" and self.limit <= 0:
+            why = (f"uncommitted untracked files only ({len(info['untracked'])}); moving them out is off "
+                   f"(disk.worktree_leftovers_max_mb)")
+        elif info["dirty"] == "untracked":
+            untracked = info["untracked"]
+            arts += handoff_artifacts(self.p, tid, path, ignored=set(untracked), entries=entries)
+            others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
+            why = None
+            home = self.p.runs / str(w["run"]["id"]) if w else last_run_dir(self.p, task["id"])
+            size, run = (_size(path, others), home) if others else (0, None)
+            if others and size <= self.limit * BYTES_PER_MB and run is not None:
+                res["moved"] = {"files": len(others), "bytes": size, "to": str(run / LEFTOVERS_DIR)}
+                if not self.dry_run:
+                    move_leftovers(path, others, run / LEFTOVERS_DIR)
+                others = []
+        if why is None:
+            others += [f for f in _small_logs(path) if f not in others and not any(
+                f == a or f.startswith(a + "/") for a in arts)]
+        return why, arts, others, patch, info
+
+    def _store(self, path: Path, task: dict, res: dict, arts: list, others: list, patch, info: dict) -> bool:
+        """Archive the files that are not in git. True when it did not fit (reported)."""
+        from . import archive
+        if not self.dry_run:
+            self.archived += 1
+        try:
+            res["archived"] = (archive.plan(path, arts, others, self.cap, patch) if self.dry_run else archive.store(
+                self.p, task, path, arts, others, self.cap, head=_git(path, "rev-parse", "HEAD", check=False),
+                patch=patch, tracked=res.get("patched") or [], reserve_bytes=self.reserve_bytes,
+                progress=self.progress))
+        except archive.NoRoom as e:
+            self.archived -= 1   # nothing was written: it does not use up the step's archiving
+            if res.pop("patched", None):
+                res.update(tracked=info["tracked"], fingerprint=info["fingerprint"])
+            self.out.append({**res, "why": str(e)})
+            return True
+        except Exception:
+            if not self.dry_run:
+                self.archived -= 1   # failed (store rolled it back): the next worktree gets the slot
+            raise
+        return False
+
+    def _work(self, path: Path, task: dict | None, w: dict | None, res: dict, rec: dict | None,
+              lock: str | None, half: bool) -> bool:
+        """Archive what is not in git, then remove the worktree. True once it has reported itself."""
+        from . import archive
+        p = self.p
+        if not self.dry_run and task and archive.task_dir(p, task["id"]).is_dir():
+            archive.recover(p, task["id"])
+        if lock is not None and self._stale_lock(path, w, res, rec, lock, half):
+            return True
+        staged = self._classify(path, task, w, res)
+        if staged is None:
+            return True
+        why, arts, others, patch, info = staged
+        if why is None and (arts or others or patch):
+            if task is None:
+                why = f"no task to archive its {len(arts) + len(others)} file(s) under"
+            elif not self.costly_ok():
+                self.out.append({**res, "why": self.DEFERRED, "deferred": True})
+                return True
+            elif self._store(path, task, res, arts, others, patch, info):
+                return True
+        if why is None and not self.dry_run and not patch and (res.get("moved") or res.get("archived")):
+            why = keep_reason(path)
+        if why is None and not self.dry_run and _pushing_in(p, Path(path).resolve()):
+            why, res["held"] = "a detached `ttp push` runs in it", True   # began after the snapshot
+        res["why"] = why
+        if why is None and not self.dry_run:
+            if w is not None:
+                remove_path(w["repo"], path, force=bool(patch), timeout=git_timeout(p))
+            else:
+                remove(p, task["id"], force=bool(patch))
+        return False
+
+    def strays(self) -> None:
+        """Worktrees workers made elsewhere under the project root, swept last."""
+        for w in stray_worktrees(self.p):
+            if self.skip_run(w):
+                continue
+            res = {"task": w["task"], "run": None, "stray": True, "path": str(w["path"]),
+                   "branch": w["rec"]["branch"], "status": "?", "updated": None, "cleared": []}
+            if self.over_budget(res):
+                continue
+            self.progress()
+            entries = self.entries_now()
+            try:
+                self.out.append(_sweep_stray(self.p, w, self.open_tasks, self.now, self.older_than_s, entries,
+                                             self.dry_run, self.pushes()))
+            except Exception as e:
+                self.out.append({**res, "why": f"error: {e}"[:300]})
+
+    def finish(self) -> list[dict]:
+        if not self.dry_run:
+            try:
+                prune_rebase_starts(self.p, self.open_tasks)
+            except Exception:
+                pass
+        if self.full_view:
+            try:
+                self.out += _forget_gone(self.p, self.dry_run)
+            except Exception:   # git's records unreadable now: the next sweep tries again
+                pass
+        self.strays()
+        return self.out
 
 
 def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None,
@@ -2446,223 +2738,26 @@ def sweep(p: Project, *, older_than_s: float = 0, names: list[str] | None = None
     `deferred` (`why` BUDGET_SPENT). `reader_memo`: reader_hold's memo, kept by the caller across sweeps."""
     import contextlib
     import fcntl
-    import time
-    from . import archive
-    from .db import TERMINAL_TASK_STATES
     if not p.worktrees.is_dir() and not p.runs.is_dir():
         return []
     p.state.mkdir(parents=True, exist_ok=True)
-    fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT, PRIVATE_FILE_MODE)
     bound = contextlib.ExitStack()
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return []
-        stop = time.monotonic() + SWEEP_BUDGET_S if full_view else None
         if full_view:
             bound.enter_context(gitmemo.bounded(SWEEP_GIT_S))
-        out = []
-        now = time.time()
-        entries = None
-        records: dict | None = None
-        limit = LEFTOVERS_MAX_MB if leftovers_max_mb is None else float(leftovers_max_mb)
-        cap = ARCHIVE_MAX_MB if archive_max_mb is None else max(float(archive_max_mb), 0.0)
-        archived = 0
-
-        def costly_ok() -> bool:
-            return dry_run or ((archive_limit is None or archived < archive_limit)
-                               and (deadline is None or time.time() < deadline))
-        pushes_now: list[list[dict]] = []
-
-        def sweep_pushes() -> list[dict]:
-            """The detached pushes, read once per sweep (not once per worktree); a removal rechecks live."""
-            if not pushes_now:
-                from .push import running
-                pushes_now.append(running(p))
-            return pushes_now[0]
-        deferred = "archiving deferred to a later sweep (each daemon tick step archives at most one worktree)"
-        open_tasks = p.db.q("SELECT id, kind, status, spec, depends_on, labels, result FROM tasks WHERE status NOT IN (%s)"
-                            % ",".join("?" * len(TERMINAL_TASK_STATES)), TERMINAL_TASK_STATES)
-        targets: list[tuple[Path, dict | None, dict | None]] = []   # (path, task, run worktree or None)
-        for path in sorted(p.worktrees.iterdir()) if p.worktrees.is_dir() else []:
-            m = re.fullmatch(r"t(\d+)", path.name)
-            task = p.db.task(int(m.group(1))) if m else None
-            if (not task or task["status"] not in TERMINAL_TASK_STATES
-                    or now - float(task["updated"] or now) < older_than_s or skip(task)
-                    or p.db.one("SELECT id FROM runs WHERE task=? AND status='running' LIMIT 1", (task["id"],))):
-                continue
-            targets.append((path, task, None))
-        for w in run_worktrees(p):
-            tid = (w["run"] or {}).get("task")
-            if not skip_run(w):
-                targets.append((w["path"], p.db.task(tid) if tid else None, w))
-        for path, task, w in targets:
-            if w is not None:
-                rec = w["rec"]
-            else:
-                if records is None:
-                    try:
-                        records = _records(p)
-                    except Exception:
-                        records = {}
-                rec = _record_of(records, path)
-            lock = rec["locked"] if rec else None
-            half = lock is not None and lock.startswith(HARNESS_LOCKS) and not _has_git_entry(path, file=True)
-            # git's own record (one `git worktree list` for all) and a .git entry say it is a worktree without
-            # a git call per worktree; only one git does not list (another repository's, a prunable one) runs is_git
-            if not half and not (rec and not rec["prunable"] and _has_git_entry(path)) and not is_git(path):
-                continue
-            if w is None and lock is None and not dry_run:
-                keep(path)   # one made before keep() existed: from now on no partial-view prune orphans it
-            elif w is not None and (lock or "").startswith(KEEP_LOCK) and not dry_run:
-                unkeep(path)   # a run-folder worktree stays unlocked, so its worker can remove it itself
-            if (lock or "").startswith(KEEP_LOCK):
-                lock = None   # the harness's own keep lock: remove_path lifts it if the worktree goes
-            if w is None:
-                res = {"task": task["id"], "path": str(path), "branch": task["branch"], "status": task["status"],
-                       "updated": task["updated"], "cleared": []}
-            else:
-                run = w["run"] or {}
-                res = {"task": task["id"] if task else None, "run": run.get("id"), "path": str(path),
-                       "branch": rec["branch"] or (task or {}).get("branch"),
-                       "status": (task or run).get("status") or "?", "updated": run.get("ended"), "cleared": []}
-            if stop is not None and time.monotonic() > stop:
-                out.append({**res, "why": BUDGET_SPENT, "deferred": True})
-                continue
-            try:   # held_by may inspect (reader_hold): a git read that timed out keeps the worktree
-                why = held_by(p, task, open_tasks, now, pushes=sweep_pushes(), memo=reader_memo) if w is None else \
-                    run_held(p, w, task, open_tasks, now, older_than_s, sweep_pushes(), reader_memo)
-            except subprocess.TimeoutExpired as e:
-                out.append({**res, "why": f"error: {e}"[:300]})
-                continue
-            users = [] if why else _users(path)
-            if users:
-                why = f"process {users[0]} runs in it" + (f" (+{len(users) - 1} more)" if len(users) > 1 else "")
-            if why:
-                out.append({**res, "held": True, "why": why})
-                continue
-            progress()
-            try:
-                if not dry_run and task and archive.task_dir(p, task["id"]).is_dir():
-                    archive.recover(p, task["id"])
-                if lock is not None:
-                    if not lock.startswith(HARNESS_LOCKS):
-                        out.append({**res, "why": f"locked ({lock or 'no reason given'}): only a stale lock git "
-                                                  f"or the harness set is cleared"})
-                        continue
-                    res["unlocked"] = lock
-                    if not dry_run:
-                        if half:
-                            _clear_partial(p, path, rec, w["repo"] if w else None)
-                        else:
-                            _git(w["repo"] if w else p.root, "worktree", "unlock", str(path), timeout=git_timeout(p))
-                    if half:
-                        out.append({**res, "why": None, "half": True})
-                        continue
-                entries = handoff_paths(p) if entries is None else entries
-                tid = task["id"] if task else None
-                arts = handoff_artifacts(p, tid, path, entries=entries)
-                res["cleared"] = [] if dry_run else clear_caches(path, names, keep=arts)
-                info = inspect(path)
-                why = info["why"]
-                others: list[str] = []
-                patch = None
-                if info["dirty"] == "tracked" and patch_tracked and task and task["status"] in ("done", "cancelled") \
-                        and _git(path, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes",
-                                 check=False).strip():
-                    if not costly_ok():
-                        out.append({**res, "why": deferred, "deferred": True})
-                        continue
-                    patch = archive.tracked_patch(path)
-                    res["patched"] = info["tracked"]
-                    untracked = _git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-                    untracked = [u for u in untracked if u]
-                    arts += handoff_artifacts(p, tid, path, ignored=set(untracked), entries=entries)
-                    others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
-                    why = None
-                elif info["dirty"] == "tracked":
-                    res.update(tracked=info["tracked"], fingerprint=info["fingerprint"])
-                elif info["dirty"] == "untracked" and limit <= 0:
-                    why = (f"uncommitted untracked files only ({len(info['untracked'])}); moving them out is off "
-                           f"(disk.worktree_leftovers_max_mb)")
-                elif info["dirty"] == "untracked":
-                    untracked = info["untracked"]
-                    arts += handoff_artifacts(p, tid, path, ignored=set(untracked), entries=entries)
-                    others = [u for u in untracked if not any(u == a or u.startswith(a + "/") for a in arts)]
-                    why = None
-                    home = p.runs / str(w["run"]["id"]) if w else last_run_dir(p, task["id"])
-                    size, run = (_size(path, others), home) if others else (0, None)
-                    if others and size <= limit * 1e6 and run is not None:
-                        res["moved"] = {"files": len(others), "bytes": size, "to": str(run / LEFTOVERS_DIR)}
-                        if not dry_run:
-                            move_leftovers(path, others, run / LEFTOVERS_DIR)
-                        others = []
-                if why is None:
-                    others += [f for f in _small_logs(path) if f not in others and not any(
-                        f == a or f.startswith(a + "/") for a in arts)]
-                if why is None and (arts or others or patch) and task is None:
-                    why = f"no task to archive its {len(arts) + len(others)} file(s) under"
-                if why is None and (arts or others or patch) and not costly_ok():
-                    out.append({**res, "why": deferred, "deferred": True})
-                    continue
-                if why is None and (arts or others or patch):
-                    if not dry_run:
-                        archived += 1
-                    try:
-                        res["archived"] = (archive.plan(path, arts, others, cap, patch) if dry_run else archive.store(
-                            p, task, path, arts, others, cap, head=_git(path, "rev-parse", "HEAD", check=False),
-                            patch=patch, tracked=res.get("patched") or [], reserve_bytes=reserve_bytes,
-                            progress=progress))
-                    except archive.NoRoom as e:
-                        archived -= 1   # nothing was written: it does not use up the step's archiving
-                        if res.pop("patched", None):
-                            res.update(tracked=info["tracked"], fingerprint=info["fingerprint"])
-                        out.append({**res, "why": str(e)})
-                        continue
-                    except Exception:
-                        if not dry_run:
-                            archived -= 1   # failed (store rolled it back): the next worktree gets the slot
-                        raise
-                if why is None and not dry_run and not patch and (res.get("moved") or res.get("archived")):
-                    why = keep_reason(path)
-                if why is None and not dry_run and _pushing_in(p, Path(path).resolve()):
-                    why, res["held"] = "a detached `ttp push` runs in it", True   # began after the snapshot
-                res["why"] = why
-                if why is None and not dry_run:
-                    if w is not None:
-                        remove_path(w["repo"], path, force=bool(patch), timeout=git_timeout(p))
-                    else:
-                        remove(p, task["id"], force=bool(patch))
-            except Exception as e:
-                res["why"] = f"error: {e}"[:300]
-            out.append(res)
-        if not dry_run:
-            try:
-                prune_rebase_starts(p, open_tasks)
-            except Exception:
-                pass
-        if full_view:
-            try:
-                out += _forget_gone(p, dry_run)
-            except Exception:   # git's records unreadable now: the next sweep tries again
-                pass
-        for w in stray_worktrees(p):
-            if skip_run(w):
-                continue
-            res = {"task": w["task"], "run": None, "stray": True, "path": str(w["path"]),
-                   "branch": w["rec"]["branch"], "status": "?", "updated": None, "cleared": []}
-            if stop is not None and time.monotonic() > stop:
-                out.append({**res, "why": BUDGET_SPENT, "deferred": True})
-                continue
-            progress()
-            entries = handoff_paths(p) if entries is None else entries
-            try:
-                pushes = sweep_pushes()
-                out.append(_sweep_stray(p, w, open_tasks, now, older_than_s, entries, dry_run, pushes))
-            except Exception as e:
-                out.append({**res, "why": f"error: {e}"[:300]})
-        return out
+        sw = _Sweeper(p, time.monotonic() + SWEEP_BUDGET_S if full_view else None, dict(
+            older_than_s=older_than_s, names=names, skip=skip, leftovers_max_mb=leftovers_max_mb,
+            archive_max_mb=archive_max_mb, patch_tracked=patch_tracked, archive_limit=archive_limit,
+            deadline=deadline, reserve_bytes=reserve_bytes, progress=progress, dry_run=dry_run,
+            skip_run=skip_run, full_view=full_view, reader_memo=reader_memo))
+        for path, task, w in sw.targets():
+            sw.one(path, task, w)
+        return sw.finish()
     finally:
         bound.close()
         os.close(fd)
@@ -2727,7 +2822,7 @@ def _named_refs(p: Project, task: dict) -> list[str]:
                                     (spec,))
         if r["id"] in ids or names_branch(spec, r["branch"])))
     hashes = list(dict.fromkeys(_HEX.findall(spec)))
-    found = _resolve(p, [c for b in branches for c in (b, f"origin/{b}")]) if hashes else {}
+    found = _resolve_refs(p, [c for b in branches for c in (b, f"origin/{b}")]) if hashes else {}
     heads = list(dict.fromkeys(h for b in branches if (h := found.get(b) or found.get(f"origin/{b}"))))
     if heads:
         said = {m.group(1) for b in branches for i in _find_all(spec, b)
@@ -2753,10 +2848,10 @@ def _on_heads(p: Project, hashes: list[str], heads: list[str], said: set[str]) -
 
 def _commit_ids(p: Project, hashes: list[str]) -> dict[str, str]:
     """{hash: full commit id} for the `hashes` that name one commit here, in one git call."""
-    return {h: c for h, c in _resolve(p, hashes).items() if c.startswith(h)}
+    return {h: c for h, c in _resolve_refs(p, hashes).items() if c.startswith(h)}
 
 
-def _resolve(p: Project | None, names: list[str], root: Path | None = None) -> dict[str, str]:
+def _resolve_refs(p: Project | None, names: list[str], root: Path | None = None) -> dict[str, str]:
     """{name: full commit id} for the rev `names` (branches, hashes) that name one commit here (in repo
     `root`, default the project root), as `rev-parse --verify <name>^{commit}` would, in one
     `cat-file --batch-check` call for all of them; {} when it fails or times out."""
@@ -2766,7 +2861,7 @@ def _resolve(p: Project | None, names: list[str], root: Path | None = None) -> d
     try:
         out = gitmemo.run(["git", "-C", str(root or p.root), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
                           input="".join(f"{n}^{{commit}}\n" for n in names), capture_output=True, text=True,
-                          timeout=120, read=True, env=gitmemo.no_lazy_env())
+                          timeout=GIT_TIMEOUT_S, read=True, env=gitmemo.no_lazy_env())
     except subprocess.TimeoutExpired:
         return {}
     lines = (out.stdout or "").splitlines() if out.returncode == 0 else []
@@ -2785,7 +2880,7 @@ def branch_heads(p: Project, branches: list[str]) -> dict[str, str] | None:
     try:
         out = gitmemo.run(["git", "-C", str(p.root), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
                           input="".join(f"{b}^{{commit}}\n" for b in names), capture_output=True, text=True,
-                          timeout=120, read=True, env=gitmemo.no_lazy_env())
+                          timeout=GIT_TIMEOUT_S, read=True, env=gitmemo.no_lazy_env())
     except subprocess.TimeoutExpired:
         return None
     lines = (out.stdout or "").splitlines() if out.returncode == 0 else []
@@ -2875,7 +2970,7 @@ def diff_lines(p: Project | None, refs: list[str], base: str = "", root: Path | 
     root = root or p.root
     base = base or resolve_base(p)
     out: dict[str, int | None] = {}
-    found = _resolve(p, [*refs, base], root)   # one git call for all of them, not a rev-parse per ref
+    found = _resolve_refs(p, [*refs, base], root)   # one git call for all of them, not a rev-parse per ref
     base_sha = found.get(base, "")
     for ref in refs:
         if not (sha := found.get(ref)):
@@ -2916,7 +3011,7 @@ def own_base(p: Project, task: dict, ref: str) -> tuple[str, str]:
     default = _git(p.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
     cands = [f"{FORK_POINT_REF}{task['id']}", configured, *((f"origin/{push}", push) if push else ()), default,
              *retired_tips(p)]
-    found = _resolve(p, [*cands, ref])
+    found = _resolve_refs(p, [*cands, ref])
     if not found.get(ref):
         return configured, configured
     best, seen = None, set()
@@ -2939,7 +3034,7 @@ REFLOG_SCAN = 50   # reflog entries landed_from reads at most, newest first
 def contains(root: Path, tip: str, commit: str) -> bool:
     """Whether commit `commit` is `tip` or an ancestor of it, in repo `root`."""
     return gitmemo.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, tip],
-                       capture_output=True, timeout=120, read=True).returncode == 0
+                       capture_output=True, timeout=GIT_TIMEOUT_S, read=True).returncode == 0
 
 
 def landed_from(root: Path, base: str, head: str) -> str:
@@ -2978,7 +3073,7 @@ def _closest_ancestor(p: Project, heads: list[str], ref: str) -> str | None:
         if not _git(p.root, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False):
             continue
         if gitmemo.run(["git", "-C", str(p.root), "merge-base", "--is-ancestor", head, ref],
-                       capture_output=True, timeout=120, read=True).returncode != 0:
+                       capture_output=True, timeout=GIT_TIMEOUT_S, read=True).returncode != 0:
             continue
         n = int(_git(p.root, "rev-list", "--count", f"{head}..{ref}") or 0)
         if best is None or n < best[0]:
@@ -2989,7 +3084,7 @@ def _closest_ancestor(p: Project, heads: list[str], ref: str) -> str | None:
 FETCH_TIMEOUT_S = 30   # the local-only check's fetch; an unreachable remote must not hold up the tick
 
 
-def dirty_tracked(repo: Path, timeout_s: float = 30) -> list[str] | None:
+def dirty_tracked(repo: Path, timeout_s: float = GIT_QUICK_TIMEOUT_S) -> list[str] | None:
     """The tracked paths with uncommitted changes (staged or not) in the checkout at `repo`, sorted;
     untracked files and changes inside submodules are left out. None when `repo` is not a git work
     tree or git fails or is slow. Reads only: nothing is staged, committed or changed."""
@@ -3014,7 +3109,7 @@ def dirty_tracked(repo: Path, timeout_s: float = 30) -> list[str] | None:
 CHECKOUT_DIRTY_MAX = 2000   # checkout_state: past this many dirty paths, `dirty` is None (not compared)
 
 
-def checkout_state(repo: Path, timeout_s: float = 30, dirty: bool = True) -> dict | None:
+def checkout_state(repo: Path, timeout_s: float = GIT_QUICK_TIMEOUT_S, dirty: bool = True) -> dict | None:
     """Where the checkout at `repo` stands: `branch` (its short name, "" when HEAD is detached),
     `head` (the commit) and `dirty` (dirty_tracked; None past CHECKOUT_DIRTY_MAX, when git
     failed or without `dirty`). None when `repo` is not a git work tree or git fails. Reads only."""
@@ -3088,7 +3183,7 @@ def is_superseded(repo: Path, head: str, records) -> bool:
     contains. A branch that moved past its recorded head has work the record does not cover."""
     for rec_head, sha in records:
         if rec_head != head and gitmemo.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", head, rec_head],
-                                            capture_output=True, timeout=120, read=True).returncode != 0:
+                                            capture_output=True, timeout=GIT_TIMEOUT_S, read=True).returncode != 0:
             continue
         if _git(repo, "branch", "-r", "--contains", sha, check=False):
             return True
@@ -3104,7 +3199,7 @@ def queue_pushed(repo: Path, head: str, pushed: set | frozenset) -> bool:
     if head in pushed:
         return True
     r = gitmemo.run(["git", "-C", str(repo), "rev-list", "--ignore-missing", "-n1", head, "--not", *sorted(pushed)],
-                    capture_output=True, text=True, timeout=120, read=True)
+                    capture_output=True, text=True, timeout=GIT_TIMEOUT_S, read=True)
     return r.returncode == 0 and not r.stdout.strip()
 
 
@@ -3141,9 +3236,9 @@ def delivered(repo: Path, head: str, ref: str, pushed: set | frozenset = frozens
 
 def _patch_ids(repo: Path, cmd: list[str]) -> set[str]:
     """The `git patch-id --stable` ids of the patches git `cmd` prints."""
-    out = gitmemo.run(["git", "-C", str(repo), *cmd], capture_output=True, timeout=120, read=True).stdout
+    out = gitmemo.run(["git", "-C", str(repo), *cmd], capture_output=True, timeout=GIT_TIMEOUT_S, read=True).stdout
     ids = gitmemo.run(["git", "-C", str(repo), "patch-id", "--stable"], input=out, capture_output=True,
-                      timeout=120, read=True).stdout.decode(errors="replace")
+                      timeout=GIT_TIMEOUT_S, read=True).stdout.decode(errors="replace")
     return {ln.split()[0] for ln in ids.splitlines() if ln.split()}
 
 
@@ -3153,7 +3248,7 @@ def _delivered(repo: Path, head: str, ref: str) -> bool:
     if not base:
         return False
     cherry = gitmemo.run(["git", "-C", str(repo), "cherry", ref, head], capture_output=True, text=True,
-                         timeout=120, read=True)
+                         timeout=GIT_TIMEOUT_S, read=True)
     if cherry.returncode == 0 and not any(line.startswith("+") for line in cherry.stdout.splitlines()):
         return True
     fmt = "--format=%an%x00%ae%x00%at%x00%s"
@@ -3173,11 +3268,11 @@ def _delivered(repo: Path, head: str, ref: str) -> bool:
     if not set(files) <= theirs:
         return False   # a file `ref` left as it was at `base` cannot hold `head`'s change to it
     patch = gitmemo.run(["git", "-C", str(repo), "diff", "--binary", "--no-renames", base, head],
-                        capture_output=True, timeout=120, read=True).stdout
+                        capture_output=True, timeout=GIT_TIMEOUT_S, read=True).stdout
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         if gitmemo.run(["git", "-C", str(repo), "read-tree", ref], capture_output=True, env=env,
-                       timeout=120, read=True).returncode != 0:
+                       timeout=GIT_TIMEOUT_S, read=True).returncode != 0:
             return False
         return gitmemo.run(["git", "-C", str(repo), "apply", "--cached", "--reverse", "--check"], input=patch,
-                           capture_output=True, env=env, timeout=120, read=True).returncode == 0
+                           capture_output=True, env=env, timeout=GIT_TIMEOUT_S, read=True).returncode == 0
