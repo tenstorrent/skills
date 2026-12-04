@@ -1449,8 +1449,8 @@ def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_
         "import pytest\n\n@pytest.fixture\ndef needs():\n    import nosuchpackage_x\n\n"
         "def test_rules_setup(needs):\n    assert True\n\ndef test_rules_real():\n    assert False\n"))
     got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, None)
-    assert got["failed"] and "1 of the tests" in got["failed"] and "test_rules_real" in got["failed"], got
-    assert "test_rules_setup" not in got["failed"] and "1 collection or setup errors" in got["failed"], got
+    assert got["failed"] and "1 of the tests" in (out := got["failed"]["output"]) and "test_rules_real" in out, got
+    assert "test_rules_setup" not in out and "1 collection or setup errors" in out, got
     (env["tmp"] / "t").mkdir()
     (env["tmp"] / "t" / "test_c.py").write_text("import nosuchpackage_x\n\ndef test_c():\n    assert True\n")
     assert handoffcheck._pytest(env["tmp"], ["t/test_c.py::test_c"], 30) == ([], 0, 1)
