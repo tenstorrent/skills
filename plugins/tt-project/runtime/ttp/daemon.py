@@ -6907,6 +6907,7 @@ class Daemon:
                 log(p, f"run {r['id']}: model quota counts not kept: {type(e).__name__}: {e}")
         if routed:
             note[route.KEY] = {**routed, **({"fallback": fell} if fell else {}), **({"salvaged": True} if salvaged else {}),
+                               **({"capacity_cause": glmshare.MIDRUN} if fell in glmshare.CAPACITY else {}),   # on_route: it started on GLM
                                **({"cause": _route_cause(stopped or status, exit_info, usage, run_dir)} if own else
                                   {"cause": usage.limit_note} if fell == "quota" else {}),
                                **({"priced": priced} if priced is not None else {}),

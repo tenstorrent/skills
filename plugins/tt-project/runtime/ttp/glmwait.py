@@ -95,17 +95,20 @@ def totals(db, now: float | None = None) -> dict:
     return {k: v for k, v in got.items() if isinstance(v, dict) and now - float(v.get("ts") or 0) < STALE_S}
 
 
-def fallback_stay_cause(routed: dict, exempt, enabled: bool, waited: bool) -> str:
+def fallback_stay_cause(routed: dict, exempt, enabled: bool, waited: bool, beyond: bool) -> str:
     """Why a REASONS fallback starts on its core model, stored on the route entry as `capacity_cause`:
     `exempt` (a cause name, or true for wait_skipped_exempt), a wait before it (start_wait_expired), the flag
-    off (wait_off), else GLM's window was beyond the bound (window_beyond_bound)."""
+    off (wait_off), GLM's window ending past the wait left (`beyond`: window_beyond_bound), else other (no
+    window known, or one already open)."""
     if routed.get("fallback") not in REASONS:
         return ""
     if exempt:
         return exempt if isinstance(exempt, str) else "wait_skipped_exempt"
     if waited or routed.get("waited_s") is not None:
         return "start_wait_expired"
-    return "window_beyond_bound" if enabled else "wait_off"
+    if not enabled:
+        return "wait_off"
+    return "window_beyond_bound" if beyond else "other"
 
 
 def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exempt: bool | str, enabled: bool) -> dict | None:
@@ -115,13 +118,14 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
     all_w = waits(db, now)
     tid = str(task["id"])
     w = all_w.get(tid)
-    if enabled and not exempt and picked(routed) and routed["fallback"] in REASONS:
+    left, until = 0.0, 0.0
+    if not exempt and routed["fallback"] in REASONS:
         since = now - _waited(w, now) if w else now   # a wait renewed past its window: that time is not GLM wait
         left = max_s(cfg) - float(totals(db, now).get(tid, {}).get("s") or 0) - (now - since)
         until = window(cfg, routed, since, now)
         if routed["fallback"] == "busy_wait_expired":
             until = min(until, now + left)   # no window is known: it waits what is left of the bound
-        if left > 0 and now < until <= now + left:
+        if enabled and picked(routed) and left > 0 and now < until <= now + left:
             all_w[tid] = {"since": since, "until": until, "reason": routed["fallback"], "tier": routed.get("tier"),
                           "max_min": max(1, math.ceil((now + left - since) / 60)), "then": _then(cfg)}
             db.set_kv(KV, all_w)
@@ -130,8 +134,7 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
         all_w.pop(tid)
         db.set_kv(KV, all_w)
         _record(db, project, task, routed, w, now, "exempt" if exempt else routed["fallback"])
-    spent = float(totals(db, now).get(tid, {}).get("s") or 0) >= max_s(cfg)   # its waits used up the bound
-    if cause := fallback_stay_cause(routed, exempt, enabled, bool(w) or spent):
+    if cause := fallback_stay_cause(routed, exempt, enabled, bool(w) or left <= 0, until > now + left):
         routed["capacity_cause"] = cause
     return None
 

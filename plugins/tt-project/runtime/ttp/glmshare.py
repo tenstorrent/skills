@@ -404,6 +404,7 @@ def _requeued(db, since: float) -> set[int]:
 # talks to a person, a review or plan, the Claude holdout, outside text, an explicit pin or a bounce back for Opus)
 # or a rule that is not (False).
 CAPACITY_KEEPER = "GLM capacity fallback"
+MIDRUN = "midrun_refusal"   # a run that started on GLM and fell back for capacity
 WAIT_MATCH_S = 300   # a logged start wait this close to a run's start belongs to that run
 KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True, "needs_opus bounce": True,
            "design or optimization": True, "person": True, "person:reply_chat": True, "person:instruction": True,
@@ -449,23 +450,23 @@ def _expired_waits(p, since: float) -> list[tuple]:
 
 def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], cfg: dict) -> tuple[str, bool]:
     """(why a capacity-fallback run left GLM, whether its route entry recorded it). A run with no recorded
-    cause is read back: it ended a recorded wait
-    (start_wait_expired), waited out the route's slot wait (waited_s: start_wait_expired), belongs to an
-    urgent task (wait_skipped_urgent) or its window (the quota alternate's refill, else the next UTC hour for
-    paced) opened beyond the wait bound (window_beyond_bound). A back-fill cannot tell a user-ordered exemption
-    or the flag off from a start whose window opened within the bound, and window_beyond_bound hides an exempt
-    start with a far window: those are `other`."""
+    cause is read back: it started on its routed provider and its entry names the fallback (MIDRUN), it ended
+    a recorded wait (start_wait_expired), waited out the route's slot wait (waited_s: start_wait_expired),
+    belongs to an urgent task (wait_skipped_urgent) or its window (glmwait.window at its start) ends past the
+    wait bound (window_beyond_bound), else other. A back-fill cannot tell a user-ordered exemption or the flag
+    off from `other`, and window_beyond_bound hides an exempt start with a far window. A run that inherits an
+    earlier run's route carries the fallback `rerun` or `escalated`, never one of CAPACITY, so none is here."""
     if ent.get("capacity_cause"):
         return str(ent["capacity_cause"]), True
     started = float(run.get("started") or 0)
+    if ent.get("to") and run.get("provider") == ent["to"]:
+        return MIDRUN, False
     if ent.get("waited_s") is not None or any(t == run.get("task") and abs(s - started) < WAIT_MATCH_S for t, s in waits):
         return "start_wait_expired", False
     if urgent.is_urgent(task):
         return "wait_skipped_urgent", False
-    fb = ent.get("fallback")
-    until = float((ent.get(modelquota.KEY) or {}).get("until") or 0) if fb == "quota" else \
-        (started // glmquota.HOUR_S + 1) * glmquota.HOUR_S if fb == "paced" else 0.0
-    return ("window_beyond_bound" if until - started > glmwait.max_s(cfg) else "other"), False
+    beyond = glmwait.window(cfg, ent, started, started) > started + glmwait.max_s(cfg)
+    return ("window_beyond_bound" if beyond else "other"), False
 
 
 def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
@@ -768,6 +769,9 @@ def text(s: dict) -> str:
             lines.append(f"    {k}{'*' if v['user_rule'] else ''}: {v['hours']:.2f} h ({pct(v['hour_pct'])} of the window), {v['runs']} runs")
             lines += [f"      {c}: {x['hours']:.2f} h, {x['runs']} runs ({x['recorded']} recorded, {x['runs'] - x['recorded']} read back)"
                       for c, x in v.get("causes", {}).items()]
+            if any(x["runs"] > x["recorded"] for x in v.get("causes", {}).values()):
+                lines.append("      read back: wait_skipped_exempt and wait_off count as other; an exempt start with a far "
+                             "window counts as window_beyond_bound; no run inherits a capacity route (a rerun is its own rule)")
     for a, q in s["arms"].items():
         lines.append(f"  {a}: {q['tasks']} tasks, {q['done']} done ({q['done_per_day'] or 0:g}/day), {q['failed']} failed, "
                      f"{q['reopened']} reopened, first review passed {pct(q['first_pass_pct'])} of {q['reviewed']}, "

@@ -1475,6 +1475,20 @@ def test_a_quota_429_ends_the_chat_run_at_once_for_a_provider_fallback(tmp_path,
     assert info["ended"] - info["started"] < 30, "it ends at once, not after its retries or time limit"
 
 
+def test_a_run_that_started_on_glm_and_stopped_on_quota_records_the_midrun_cause(env, monkeypatch):
+    from ttp import route
+    from ttp.daemon import Daemon
+    p = make(env)
+    _route_config(p)
+    d = Daemon(p.base)
+    monkeypatch.setattr(d, "observe", lambda *a, **k: None)
+    tid = p.db.add_task("build", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    run, _ = _route_finish(p, d, tid, {"stopped": "quota", "bridge": {
+        "last_fault": "rate_limit", "faults": {"rate_limit": 3}, "quota_until": time.time() + 2400}})
+    e = route.of(run["note"])
+    assert e["fallback"] == "quota" and e["capacity_cause"] == "midrun_refusal", e
+
+
 def test_a_quota_stopped_routed_run_falls_back_and_chat_takes_no_new_run_until_the_window_resets(env, monkeypatch):
     from ttp import route
     from ttp.daemon import Daemon

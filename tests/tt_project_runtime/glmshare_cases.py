@@ -1110,3 +1110,28 @@ def test_glm_share_splits_the_capacity_fallback_by_cause_with_recorded_and_read_
                           "roles": {}, "arms": {}, "held": {"GLM capacity fallback": {**got, "user_rule": False}},
                           "claude_usd_per_day": 0, "corrections": {"n": 0}})
     assert "      start_wait_expired: 8.00 h, 2 runs (0 recorded, 2 read back)" in text
+
+
+def test_glm_share_counts_a_run_that_started_on_glm_and_was_refused_mid_run_as_its_own_cause(env):
+    """cells: capacity-causes"""
+    from ttp import glmshare, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t = now - 23 * 3600
+    chat = {"provider": "chat", "model": "claude-sonnet"}   # served by another model through the chat route
+
+    def run(hours, entry, **kw):
+        _gs_run(p, _gs_task(p), t, hours, note={"code_arm": {"arm": "glm", "why": "coin at holdout 0.1"},
+                                                route.KEY: {"to": "chat", "fallback": "quota", **entry}}, **{**chat, **kw})
+
+    run(0.5, {"capacity_cause": glmshare.MIDRUN})                 # recorded when the run finished
+    run(1.0, {})                                                    # an older run: its route target served it
+    run(2.0, {"capacity_cause": "wait_off"})                       # a recorded start cause wins over the read-back
+    got = glmshare.held(p, now - 86400, now)["GLM capacity fallback"]["causes"]
+    assert {c: (v["runs"], v["hours"], v["recorded"]) for c, v in got.items()} == {
+        "midrun_refusal": (2, 1.5, 1), "wait_off": (1, 2.0, 1)}, got
+    held = {"GLM capacity fallback": {**glmshare.held(p, now - 86400, now)["GLM capacity fallback"], "user_rule": False}}
+    text = glmshare.text({"project": "p", "days": 1, "total": {"hour_pct": 1, "hours": 1, "run_pct": 1, "runs": 1},
+                          "roles": {}, "arms": {}, "held": held, "claude_usd_per_day": 0, "corrections": {"n": 0}})
+    assert "      midrun_refusal: 1.50 h, 2 runs (1 recorded, 1 read back)" in text, text
+    assert "read back: wait_skipped_exempt and wait_off count as other" in text, text
