@@ -334,13 +334,17 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
     funcs: dict[str, set[str]] = {}   # each touched module's changed functions
     gones: dict[str, set[str]] = {}   # of them, the ones removed or renamed
     plugins: list[str] = []
-    for path, hunks in re.findall(r"^\+\+\+ b/([^\n]+\.py)$(.*?)(?=^\+\+\+ |\Z)", diff, re.M | re.S):
+    touched = [(path, hunks, False) for path, hunks in re.findall(r"^\+\+\+ b/([^\n]+\.py)$(.*?)(?=^\+\+\+ |\Z)", diff, re.M | re.S)]
+    touched += [(path, hunks, True) for path, hunks in   # a module the diff deletes whole: all its functions are gone
+                re.findall(r"^--- a/([^\n]+\.py)\n\+\+\+ /dev/null$(.*?)(?=^(?:diff --git |--- a/|--- /dev/null)|\Z)", diff, re.M | re.S)]
+    for path, hunks, deleted in touched:
         if not TEST_FILE.search(path) and Path(path).stem != "__init__":
-            exact = testpick.changed_defs(root, fork, "HEAD", path)   # a module-level change: the touched functions alone
+            exact = None if deleted else testpick.changed_defs(root, fork, "HEAD", path)   # a module-level change: the touched functions alone
             defs = [set(re.findall(rf"^\{sign}(?:async\s+)?def (\w+)", hunks, re.M)) for sign in "-+"]
             gone = defs[0] - defs[1]   # a removed or renamed function breaks its callers' tests
             gones.setdefault(Path(path).stem, set()).update(gone)
-            funcs.setdefault(Path(path).stem, set()).update(gone, testpick._touched(root, fork, "HEAD", path) if exact is None else exact)
+            funcs.setdefault(Path(path).stem, set()).update(
+                gone, set() if deleted else testpick._touched(root, fork, "HEAD", path) if exact is None else exact)
             plugins += re.findall(r"^plugins/([^/]+)/", path)
     prefixes = tuple(f"test_{p.replace('-', '_')}" for p in plugins)   # a plugin's tests only
     ranked: dict[str, tuple[bool, bool, bool]] = {}
@@ -353,8 +357,8 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
                 texts[path] = path.read_text(encoding="utf-8")
             except (OSError, ValueError):
                 texts[path] = None
-        text, mod_re = texts[path], re.compile(rf"\b{re.escape(mod)}\b")
-        if text is None or (not own and not mod_re.search(text)):
+        text = texts[path]
+        if text is None or (not own and not testpick._naming({"": text}, mod, True)):
             return
         if path not in tops:
             try:
@@ -366,7 +370,7 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
                             for names in (funcs[mod], gones[mod]))
         for name, first, last in tops[path]:
             body = "\n".join(lines[first - 1:last])
-            if name.startswith("test_") and (own or mod_re.search(body)):
+            if name.startswith("test_") and (own or testpick._naming({"": body}, mod, True)):
                 key = (not (gone_re and gone_re.search(body)), not (func_re and func_re.search(body)), not own)   # callers first, wherever they are
                 ranked[f"{host}::{name}"] = min(key, ranked.get(f"{host}::{name}", key))
 

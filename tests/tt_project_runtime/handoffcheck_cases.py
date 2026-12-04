@@ -1316,6 +1316,38 @@ def test_the_callers_of_a_renamed_function_rank_ahead_of_the_callers_of_the_one_
     assert handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base) == [
         "tests/test_pkg.py::test_cuts", "tests/test_pkg.py::test_shows", "tests/test_pkg.py::test_keeps", "tests/test_pkg.py::test_plain"]
 
+def test_a_test_naming_a_module_only_in_prose_is_not_picked_and_one_that_imports_it_is(tmp_path):
+    """The word alone (a docstring, a string, a comment) does not name a module: an import, an attribute use or
+    a `ttp.<module>` path does, as testpick decides."""
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {"src/rules.py": "LIMIT = 1\n"}, {"src/rules.py": "LIMIT = 2\n"})
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_pkg.py").write_text(
+        'def test_prose_only():\n    """Checks the rules of the road."""\n    assert 1\n\n'
+        "def test_imports_it():\n    import rules\n\n"
+        "def test_uses_an_attribute():\n    assert rules.LIMIT\n")
+    assert handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base) == [
+        "tests/test_pkg.py::test_imports_it", "tests/test_pkg.py::test_uses_an_attribute"]
+    (tmp_path / "tests" / "test_prose.py").write_text('def test_only_prose():\n    """The rules."""\n')
+    assert "tests/test_prose.py::test_only_prose" not in handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base)
+
+
+def test_a_module_the_diff_deletes_picks_the_tests_naming_it_and_its_functions_rank_first(tmp_path):
+    """A deleted .py file (`+++ /dev/null`) counts every function it had as removed: the tests naming one rank
+    ahead of the other tests naming the module."""
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {"src/rules.py": "def decide(x):\n    return x\n\ndef other(x):\n    return x\n"}, {"src/keep.py": "X = 1\n"})
+    (tmp_path / "src" / "rules.py").unlink()
+    git("add", "-A")
+    git("commit", "-qm", "delete")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_pkg.py").write_text(
+        "def test_plain():\n    import rules\n\ndef test_calls_decide():\n    import rules\n    decide(1)\n\n"
+        "def test_unrelated():\n    assert 1\n")
+    assert handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base) == [
+        "tests/test_pkg.py::test_calls_decide", "tests/test_pkg.py::test_plain"]
+
+
 def _cover_branch(env, tests_text):
     """A code task on a branch checked out in the project root (as a worker's own worktree is) that changes
     src/rules.py and adds tests/test_rules.py."""
