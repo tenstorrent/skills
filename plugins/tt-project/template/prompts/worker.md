@@ -209,7 +209,8 @@ No `result.json`, no credit.
 <!-- ttp:if cells -->
   A cell that ran without a valid result is not finished: the daemon marks a done that leaves
   requested cells out `partial:` (or `cells unreported:` without `cells`). `cells` may also be
-  a dict name -> row; an empty value, a `valid: false` row or a string starting `invalid` is not finished.
+  a dict name -> row, or a `cells: a, b` string; an empty value, a `valid: false` row or a string starting `invalid` is not finished.
+  A done hand-off whose `cells` leaves a requested cell unnamed is refused when you write it; a table in `summary` is not read.
   Its `continue:` hop leaves out cells in `cells_unrunnable`, cells your `tried` marks `rejected`
   and cells another open task's `cells:` line names; with none left, no hop.
 <!-- /ttp:if cells -->
