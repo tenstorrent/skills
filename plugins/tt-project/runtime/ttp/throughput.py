@@ -204,6 +204,13 @@ def _cap_state(c) -> str | None:
     return "lost_runner" if c["running"] - int(c.get("lost") or 0) < c["limit"] else "capacity_contention"
 
 
+def _cap_limit(run: dict | None) -> int:
+    """The lowest limit the run's wait_cap record shows (a spend gate may have cut the slots then), 0 if none."""
+    wc = _ready_wait(run).get("wait_cap")
+    return min((c["limit"] for c in (wc or {}).values() if isinstance(c, dict) and isinstance(c.get("limit"), int)),
+               default=0)
+
+
 def wait_class(run: dict | None) -> str:
     """How the wait before `run` started is classed from the cap record its ready_wait keeps at the wait's
     start and end: a slot held by a run with no live process, capacity contention (ready, at the cap), idle
@@ -536,7 +543,9 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
         if limit and w > (p1_s if prio <= 1 else other_s):
             cls = wait_class(run)
             ln.setdefault("classes", {})[cls] = ln.get("classes", {}).get(cls, 0) + 1
-            if cls != UNRECORDED:   # the cap and ready state seen then, not the caps and runs as they are now
+            # The cap and ready state seen then, not the caps and runs as they are now; a record under the
+            # limit now (a gate's cut, a raise since) is no proof of meeting it: the old judgement decides.
+            if cls != UNRECORDED and not (cls == "capacity_contention" and _cap_limit(run) < limit):
                 if cls in ("capacity_contention", "idle_eligible_capacity"):
                     ln["at_limit" if cls == "capacity_contention" else "idle"] += 1
                 elif cls == "unknown":
@@ -931,6 +940,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
         if (start is not None or (t["status"] in ("queued", "blocked") and t["id"] not in last_run)) \
                 and not (start is not None and start < t0):
             base = max(float(t["created"] or now), float(d.get("after") or 0), float(t.get("not_before") or 0))
+            run1 = next((r for r in by_task.get(t["id"], ()) if float(r["started"]) == start), None)
             dones = [done_at(t, dep, start) for dep in _deps(t)]
             end, queued = (start if start is not None else now), start is None
             if not d.get("when") and None in dones:
@@ -941,13 +951,11 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                 if end > max(gate_end, ready):   # from the gate's passing to its start: a slot wait
                     w0 = max(gate_end, ready)
                     add(lane("worker_slots", "budget.max_parallel_workers", workers), end - w0, prio, w0,
-                        end, workers, queued, known, next((r for r in by_task.get(t["id"], ())
-                                                           if float(r["started"]) == start), None))
+                        end, workers, queued, known, run1)
             elif not by_rule(t, d, why, max([base, *[x for x in dones if x is not None]]), end, prio, queued):
                 # Its dependencies are read as they are now: one dropped since may have held it, which only a
                 # ready check that never saw it ready shows (_unseen); such a wait is unknown, never idle.
                 ready = max([base, *[x for x in dones if x is not None]])
-                run1 = next((r for r in by_task.get(t["id"], ()) if float(r["started"]) == start), None)
                 add(lane("worker_slots", "budget.max_parallel_workers", workers), max(0.0, end - ready), prio, ready,
                     end, workers, queued, known and not _unseen(run1), run1)
         # Re-queue waits: from each task_waiting event (a waiting hand-off) to the task's next run, and
@@ -1025,7 +1033,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     cut = min(max(ready, w0), w1) if ready is not None else None
                     if cut is None:
                         rl["unknown"] += 1
-                        rl.setdefault("classes", {})[UNRECORDED] = rl.get("classes", {}).get(UNRECORDED, 0) + 1
+                        k = UNRECORDED if ran1 else "unknown"   # a wait still running has no run to record it
+                        rl.setdefault("classes", {})[k] = rl.get("classes", {}).get(k, 0) + 1
                     r1 = cut if cut is not None else w1
                     # The host was down (its last heartbeat to its next boot): neither the retry condition
                     # nor a slot held it then.

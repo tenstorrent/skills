@@ -2122,6 +2122,17 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
         assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
 
 
+def test_throughput_a_recorded_cap_below_the_limit_now_is_not_proof_of_meeting_it(env):
+    """A wait that met a cap of 1 (a spend gate's cut) while the limit is 2 now is capacity contention in
+    its class, but no at-the-limit finding: plan() would raise a limit that was never met."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("budget.max_parallel_workers", 2)
+    w, _ = _tp_classed_wait(p, now, _tp_cap(1, limit=1), _tp_cap(1, limit=1))
+    assert w["classes"] == {"capacity_contention": 1} and w["at_limit"] == 0, w
+
+
 def test_throughput_a_wait_recorded_before_the_cap_record_is_unknown_not_recorded(env):
     """A run started before the cap record was kept has no wait_cap: its wait says `unknown (not recorded)`,
     on the worker slots and on a retry wait with no ready record alike, and keeps the old judgement."""
