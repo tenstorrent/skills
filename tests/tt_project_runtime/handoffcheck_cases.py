@@ -1296,7 +1296,7 @@ def test_each_touched_module_ranks_its_own_tests_first_and_only_its_own_changed_
         "def test_elsewhere_function():\n    import alpha\n    run_alpha(1)\n\n"
         "def test_elsewhere_string():\n    import alpha\n    return \'\'\'\ndef test_not_a_test():\n    pass\n\'\'\'\n")
     diff = git("diff", "-U0", base, "HEAD")
-    assert handoffcheck.covering_nodes(tmp_path, git("diff", "-U0", base, "HEAD"), base) == [
+    assert handoffcheck.covering_nodes(tmp_path, diff, base) == [
         "tests/test_pkg.py::test_beta_names_its_function", "tests/test_pkg.py::test_alpha_plain",
         "tests/test_pkg.py::test_beta_names_alpha_function", "tests/test_pkg.py::test_elsewhere_function",
         "tests/test_pkg.py::test_elsewhere_plain", "tests/test_pkg.py::test_elsewhere_nested_name", "tests/test_pkg.py::test_elsewhere_string"]
