@@ -174,9 +174,10 @@ def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path
 
 @pytest.mark.parametrize("ended", ["limit", "auth", "lost", "killed"])
 def test_the_wake_gate_wakes_a_same_answer_pass_after_a_cut_off_turn(env, tmp_path, ended):
-    """Replay of the recorded same-answer skips: each followed a last turn the provider's quota or a
-    logout cut off before it acted on the answer, and each missed or delayed work. A turn that ended ok
-    and handed the same wait back still skips that pass once."""
+    """Replay of the recorded same-answer skips: each followed a last turn a provider quota or a logout
+    cut off before it acted on the answer. Each skip either missed work (a cap wake found it) or was
+    settled right only because the next wake, on the same answer, ran the turn anyway: none saved a
+    turn. No recorded skip followed an ok turn; that case (the rule's intent) still skips once."""
     p = make(env)
     from ttp import waitgate
     out = "gate open"
