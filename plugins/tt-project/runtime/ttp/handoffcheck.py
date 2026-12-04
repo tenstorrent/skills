@@ -43,7 +43,6 @@ changes code carries its adversarial `probes` (probe_gap). A failure sends back 
 the same cap."""
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import os
@@ -351,7 +350,6 @@ def covering_nodes(root: Path, diff: str, fork: str | None = None) -> list[str]:
     prefixes = tuple(f"test_{p.replace('-', '_')}" for p in plugins)   # a plugin's tests only
     ranked: dict[str, tuple[bool, bool]] = {}
     texts: dict[Path, str | None] = {}
-    trees: dict[Path, ast.Module | None] = {}
 
     def add(path: Path, host: str, mod: str, own: bool) -> None:
         if path not in texts:
@@ -360,23 +358,14 @@ def covering_nodes(root: Path, diff: str, fork: str | None = None) -> list[str]:
             except (OSError, ValueError):
                 texts[path] = None
         text, mod_re = texts[path], re.compile(rf"\b{re.escape(mod)}\b")
-        if text is None or (not own and not mod_re.search(text)):   # the cheap text test comes before the parse
+        if text is None or (not own and not mod_re.search(text)):   # a file that does not name the module is not split
             return
-        if path not in trees:
-            try:
-                trees[path] = ast.parse(text)
-            except (SyntaxError, ValueError):
-                trees[path] = None
-        if trees[path] is None:
-            return
-        lines = text.splitlines()
         func_re = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(funcs[mod]))) + r")\b") if funcs[mod] else None
-        for n in trees[path].body:
-            if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"):
-                body = "\n".join(lines[n.lineno - 1:n.end_lineno])
+        for body in re.split(r"^(?=def |async def |class |@)", text, flags=re.M):   # a top-level test's text, no parse
+            if m := re.match(r"def (test_\w+)", body):
                 if own or mod_re.search(body):
                     key = (not own, not (func_re and func_re.search(body)))
-                    ranked[f"{host}::{n.name}"] = min(key, ranked.get(f"{host}::{n.name}", key))
+                    ranked[f"{host}::{m.group(1)}"] = min(key, ranked.get(f"{host}::{m.group(1)}", key))
 
     for mod in sorted(funcs):
         for case in sorted((root / "tests").glob("*/*_cases.py"), key=lambda c: c.stem != f"{mod}_cases"):   # its own first
