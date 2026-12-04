@@ -11924,11 +11924,11 @@ class Daemon:
                 continue
             gate = self.gates.get(prov)
             gate = gate and bud.for_task(gate, bool(getattr(gate, "lane", None)) and self._priority_task(t, ctx))
+            workers = int(self.cfg["budget"].get("max_parallel_workers", 6))
             free = (gate.allow_new_work and busy.get(prov, 0) < gate.max_parallel) if gate else \
-                sum(busy.values()) < int(self.cfg["budget"].get("max_parallel_workers", 6))
+                sum(busy.values()) < workers
             capinfo = ("gate.max_parallel", gate.max_parallel, busy.get(prov, 0), lost.get(prov, 0)) if gate else (
-                "budget.max_parallel_workers", int(self.cfg["budget"].get("max_parallel_workers", 6)),
-                sum(busy.values()), sum(lost.values()))
+                "budget.max_parallel_workers", workers, sum(busy.values()), sum(lost.values()))
             # deadline work (a stated `urgent:` line or an obligation owner) held only by full slots is still
             # raised, naming what fills them, once a start with empty slots finds nothing else holding it
             # (as _log_slot_fill checks), after READY_URGENT_S or urgent_slot_wait_min if shorter (0: off)
@@ -12191,7 +12191,7 @@ class Daemon:
         def since() -> float:
             at = readywait.ready_since(self.p.db, t)
             return max(at, last) if was_ready is not None and t["id"] not in was_ready else at
-        readywait.note(acc, t["id"], c, now, since, readywait.cap(c, *capinfo) if capinfo else None)
+        readywait.note(acc, t["id"], c, now, since, readywait.cap_record(c, *capinfo) if capinfo else None)
 
     SKIP_HOLDS = frozenset({"paused", "resource", "device", "logged_out", "net", "gate", "optional", "caps"})
 

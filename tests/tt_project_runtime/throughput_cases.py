@@ -2084,7 +2084,7 @@ def test_throughput_the_hosts_downtime_inside_a_retry_wait_is_its_own_blocked_la
 
 def _tp_classed_wait(p, now, start, end, causes=None, record=True):
     """One first wait (8 h from creation to its run) whose run's ready_wait keeps the cap seen at the wait's
-    start and end (readywait.cap); record=False: a run started before the record was kept."""
+    start and end (readywait.cap_record); record=False: a run started before the record was kept."""
     t = _tp_task(p, "queued work", now - 8 * 3600)
     from ttp import throughput
     rw = {"since": now - 8 * 3600, "causes": causes or {"project_cap": 8 * 3600 - 60},

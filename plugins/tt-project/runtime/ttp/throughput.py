@@ -194,7 +194,7 @@ WAIT_CLASSES = ("lost_runner", "capacity_contention", "idle_eligible_capacity", 
 
 
 def _cap_state(c) -> str | None:
-    """The class one sight's cap record (readywait.cap) shows, None for a record that is not one."""
+    """The class one sight's cap record (readywait.cap_record) shows, None for a record that is not one."""
     if not isinstance(c, dict) or not isinstance(c.get("limit"), int) or not isinstance(c.get("running"), int):
         return None
     if not c.get("ready"):
