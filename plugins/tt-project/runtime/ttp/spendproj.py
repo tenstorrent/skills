@@ -6,7 +6,7 @@ the cap at 07:47 PST'. A cap reached after its reset is never reached in that pe
 reach time later than the reset is ever printed. Without a known reset (a rolling 24 h) the line
 says so and projects nothing. The coordinator quotes this line from STATE instead of computing one.
 
-The rate: the slope of the recent readings of a running total, less its largest step (`trail`, at most TRAIL_S old), else
+The rate: the slope of the recent readings of a running total, less its steepest step (`trail`, at most TRAIL_S old), else
 the period's average since its start. An estimated part of the total (another machine's local-log
 estimate of its other sessions) counts only at its period average (`split_rate`): a one-off jump
 in an estimate, when its logs are first read or re-read, is never taken for a rate."""
@@ -45,15 +45,16 @@ def trail(prev, spent: float, now: float, start: float | None = None) -> list[li
 
 def rate(readings, spent: float, now: float, start: float | None = None) -> float | None:
     """Dollars per hour: once `readings` span TRAIL_MIN_S, their slope to `spent` now (kept out when
-    it is below the newest reading: a partial sum) with the one largest step left out, so a single
-    jump up or down is never the rate; else `spent` over the time since `start`; None when neither
+    it is below the newest reading: a partial sum) with the one steepest step left out (while the
+    steps left still span TRAIL_MIN_S), so a single jump up or down is never the rate; else `spent` over the time since `start`; None when neither
     can be measured."""
     rows = [(float(r[0]), float(r[1])) for r in readings or [] if isinstance(r, (list, tuple)) and len(r) == 2]
     if rows and now - rows[0][0] >= TRAIL_MIN_S:
         pts = rows + ([(now, spent)] if now > rows[-1][0] and spent >= rows[-1][1] else [])
         steps = [(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:])]
-        if len(steps) > 1:
-            steps.remove(max(steps))
+        steep = max(steps, key=lambda s: s[0] / max(s[1], 1.0), default=None)
+        if len(steps) > 1 and sum(s[1] for s in steps) - steep[1] >= TRAIL_MIN_S:
+            steps.remove(steep)
         return max(sum(s[0] for s in steps), 0.0) / (max(sum(s[1] for s in steps), 1.0) / HOUR)
     if start is not None and now - start >= TRAIL_MIN_S:
         return max(spent, 0.0) / ((now - start) / HOUR)

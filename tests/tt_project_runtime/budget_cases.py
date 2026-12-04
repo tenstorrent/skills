@@ -5302,6 +5302,13 @@ def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base()
     assert spendproj.rate(stepped, 160.0, now, start) == pytest.approx(60.0, rel=0.15)
     # Two readings 20 min apart, the second just stored: that one step is the slope.
     assert spendproj.split_rate([[now - 1200, 100.0]], 120.0, 0, now, start)[1] == pytest.approx(60.0)
+    # A long gap in the readings holds the most dollars at a normal rate: the steepest step is left out, not it,
+    # and never one that leaves a span under the noise floor.
+    for gap, total, true in (([[now - 3600, 1000.0], [now - 300, 1100.0]], 1190.0, 109.0),
+                             ([[now - 1000, 100.0], [now - 30, 140.0]], 145.0, 148.0)):
+        per_h = spendproj.rate(gap, total, now, start)
+        assert per_h == pytest.approx(true, rel=0.05)
+        assert "reaches the cap" not in spendproj.line(total, 5000.0, per_h, reset, now, _PROJ_ZONE)
     # A new period still resets the trail, and a small downward correction is dropped as before.
     assert spendproj.trail(t, 68.87, now + 3600 * 12, now + 3600 * 11) == [[now + 3600 * 12, 68.87]]
     assert spendproj.trail([[now - 600, 100.0], [now - 300, 104.0]], 102.0, now, start) == [[now - 600, 100.0], [now, 102.0]]
