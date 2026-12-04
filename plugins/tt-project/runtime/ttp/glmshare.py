@@ -465,7 +465,7 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
         return "start_wait_expired", False
     if urgent.is_urgent(task):
         return "wait_skipped_urgent", False
-    beyond = glmwait.window(cfg, ent, started, started) > started + glmwait.max_s(cfg)
+    beyond = glmwait.window(cfg, ent, started, started, live=False) > started + glmwait.max_s(cfg)
     return ("window_beyond_bound" if beyond else "other"), False
 
 

@@ -61,15 +61,16 @@ def picked(routed: dict | None) -> bool:
     return bool(routed) and "glm" in (routed.get(codearm.KEY), routed.get(glmwork.KEY))
 
 
-def window(cfg: dict, routed: dict, since: float, now: float) -> float:
+def window(cfg: dict, routed: dict, since: float, now: float, live: bool = True) -> float:
     """When GLM's next window opens for this fallback: the empty bucket's refill (quota); the quota's reset
     when it is exhausted, else the next UTC hour but never before a reset the quota reports (paced);
-    unknown, so the bound (busy_wait_expired)."""
+    unknown, so the bound (busy_wait_expired). `live` False (a past run read back) ignores the quota file's
+    current state, which says nothing of that moment: a paced window is then the next UTC hour."""
     from . import glmquota, modelquota
     if routed["fallback"] == "quota":
         return float((routed.get(modelquota.KEY) or {}).get("until") or 0)
     if routed["fallback"] == "paced":
-        v = glmquota.view(cfg, now)
+        v = glmquota.view(cfg, now) if live else {}
         if v.get("exhausted") and v.get("reset"):
             return float(v["reset"])
         return max((now // glmquota.HOUR_S + 1) * glmquota.HOUR_S, float(v.get("reset") or 0))

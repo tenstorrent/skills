@@ -1135,3 +1135,17 @@ def test_glm_share_counts_a_run_that_started_on_glm_and_was_refused_mid_run_as_i
                           "roles": {}, "arms": {}, "held": held, "claude_usd_per_day": 0, "corrections": {"n": 0}})
     assert "      midrun_refusal: 1.50 h, 2 runs (1 recorded, 1 read back)" in text, text
     assert "read back: wait_skipped_exempt and wait_off count as other" in text, text
+
+
+def test_glm_share_reads_a_paced_run_back_without_the_quota_files_current_reset(env, monkeypatch):
+    """cells: capacity-causes"""
+    from ttp import glmquota, glmshare, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t = (now - 23 * 3600) // 3600 * 3600 + 2400   # 20 minutes before the next UTC hour: inside the wait bound
+    monkeypatch.setattr(glmquota, "view", lambda cfg, now=None: {"exhausted": True, "reset": now + 6 * 3600})
+    _gs_run(p, _gs_task(p), t, 1.0, provider="claude", model="sonnet", note={
+        "code_arm": {"arm": "glm", "why": "coin at holdout 0.1"}, route.KEY: {"to": "chat", "fallback": "paced"}})
+    got = glmshare.held(p, now - 86400, now)["GLM capacity fallback"]["causes"]
+    assert list(got) == ["other"], got
+
