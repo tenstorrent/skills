@@ -38,8 +38,8 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    linked report) with where each was found. Ask for the model's name only if the user gave none. Check the host:
    boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
 2. Draft the run spec: copy the kit's `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
-   each reference score as `{"score": X, "source": "..."}` (`"card"` for one not found, which the run then looks
-   for). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
+   each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
+   run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
    state, the Hugging Face login command (with a leading `!`) if the host has no token file, and a link to each
    gated dataset the evals need whose terms the user must accept (GPQA; DeepSWE if used). For example:
    > **`org/name`** (revision `<commit>`, max context N) on this host (boards free, X of Y GB RAM available, Z TB
@@ -51,7 +51,10 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    >   X% and SWE-bench Verified Y% (where each was found)
    > - the run: Claude Opus 5.5, medium effort, this session's Claude login
 3. Iterate with the user until they are happy. Put each request where it fits the bring-up best: a setting in the
-   spec when one holds it, otherwise a short addition to the run's prompt, written as the run needs it (rephrase and
+   spec when one holds it. An eval the kit does not know (e.g. DeepSWE in place of SWE) goes in the spec too: its
+   name in the eval lists, and under `reference_scores` its score, source and setup (version, task set, harness,
+   network as the benchmark sets it), facts only, no instructions. Only what the spec cannot hold becomes a short
+   addition to the run's prompt, written as the run needs it (rephrase and
    merge the user's words as you see fit, keeping their intent). Show what changed after each round. Recommend a
    reboot or a cleanup only when RAM or disk is short; never ask for a token's value (the user logs in).
 4. Before anything starts, show the full setup the run will get: the spec as it stands, the additional prompt text
