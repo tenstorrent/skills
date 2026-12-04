@@ -230,6 +230,11 @@ NO_CHANGE = "no_change"
 NO_COMMIT_LINE = ("\n\nA code task's done needs a commit of its own on your branch (yours or an earlier run's). If the task "
                   f"needs no change (its premise is false, it is already fixed), say why in result.json as `\"{NO_CHANGE}\": "
                   "\"<why>\"`; a done with neither goes back to Opus.\n")
+# A task that compares against another commit (a base, an older head): the read-only ways that pass the GLM guard.
+COMPARE_LINE = ("\nTo read or run another commit's files, copy them into your scratch folder: `git show <rev>:<path> > "
+                '"$TMPDIR/<name>"` or `mkdir -p "$TMPDIR/<dir>" && git archive <rev> [paths] | tar -x -C "$TMPDIR/<dir>"`, '
+                "then run there with `PYTHONPATH` set to it. Never use `git worktree`, `git checkout`, `git commit` or "
+                "`git stash` outside your own worktree, and keep scratch files under `$TMPDIR`, not `/tmp`.\n")
 
 
 def empty_done(res, kind: str, fork: str, head: str) -> str:

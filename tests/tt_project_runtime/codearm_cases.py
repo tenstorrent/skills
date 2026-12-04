@@ -4205,3 +4205,37 @@ def test_a_glm_run_refuses_a_staged_loop_whose_real_list_names_paths_outside_the
     """Staging writes the list's real output in, so a loop whose list really names a path outside the run is
     judged as the literal loop and refused."""
     assert _staged_loop(monkeypatch, tmp_path, cmd)[0] == "deny", cmd
+
+
+def test_glm_guard_allows_the_prompts_ways_to_read_another_commit_and_refuses_the_forms_they_replace(
+        monkeypatch, tmp_path):
+    """Replayed stop: a compare-with-base step that added a worktree, checked out and committed in a clone outside the
+    run's own folders. The commands the GLM code prompt suggests pass the live hook as written."""
+    import re
+    from ttp import glmwork, hook
+    wt, rd = _gg_run(tmp_path)
+    (rd / "tmp").mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(rd))
+    monkeypatch.setenv("TTP_PROJECT", str(tmp_path / "proj"))
+    monkeypatch.setenv("TTP_CODE_ARM_GUARD", "1")
+    monkeypatch.setenv("TMPDIR", str(rd / "tmp"))
+
+    def decision(c, cwd=wt):
+        out = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": c}, "cwd": str(cwd)})[0]
+        return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision", "allow")
+    named = {"<rev>": "HEAD~1", "<path>": "src/mod.py", "<name>": "mod.py", "<dir>": "base", " [paths]": " src"}
+    suggested = [c for c in re.findall(r"`([^`]+)`", glmwork.COMPARE_LINE) if c.startswith(("git show", "mkdir"))]
+    assert len(suggested) == 2
+    for c in suggested:
+        for k, v in named.items():
+            c = c.replace(k, v)
+        assert decision(c) == "allow", c
+    assert decision(f"git show HEAD~1:src/mod.py > {rd}/tmp/mod.py") == "allow"
+    assert decision(f"mkdir -p {rd}/tmp/base && git archive HEAD~1 src | tar -x -C {rd}/tmp/base") == "allow"
+    assert decision(f"cd {rd}/tmp/base && PYTHONPATH={rd}/tmp/base python3 -m pytest -q tests/x.py") == "allow"
+    clone = tmp_path / "base_clone"
+    for c in (f"cd {clone} && git worktree add -q --detach {clone}_b HEAD",
+              f"cd {clone} && git checkout -q HEAD~1",
+              f"git -C {clone} update-ref --no-deref HEAD HEAD~1",
+              f"cd {clone} && git commit -qm x"):
+        assert decision(c) == "deny", c
