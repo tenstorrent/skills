@@ -6670,40 +6670,6 @@ _IDLE_RESET_REFUSED = [
 ]
 
 
-def test_a_hand_off_naming_a_user_only_config_key_gets_the_ask_marker(env):
-    """A hand-off naming a `ttp config <project> <key> <value>` command whose key a run may not set
-    gets 'user-only setting: ask the user' next to it (user_only_change, the same check `ttp
-    config` uses); a run-settable key gets none."""
-    from ttp import coordinator as coord
-    p = make(env)
-    raw = p.raw_config()
-    text = ("The window is too small: ttp config demo budget.compact_window_tokens 60000 fixes it; "
-            "also ttp config demo checks.slots 8.")
-    got = coord.user_only_config_advice(text, raw)
-    assert "ttp config demo budget.compact_window_tokens 60000 (user-only setting: ask the user)" in got
-    assert "ttp config demo checks.slots 8 (user-only" not in got, "a run-settable key gets no marker"
-    assert coord.user_only_config_advice("read ttp config demo checks.slots", raw) == "read ttp config demo checks.slots"
-
-
-def test_a_shortened_hand_off_never_cuts_inside_a_ttp_config_command(env):
-    """A hand-off cut for an event or the digest keeps a `ttp config` command whole: the cut moves
-    past the command, so the key and value stay readable (daemon._cut, coordinator.clip)."""
-    from ttp import daemon as dm
-    from ttp import coordinator as coord
-    p = make(env)
-    filler = "x" * 40
-    text = f"{filler} ttp config demo budget.daily_usd 25 then more text"
-    cut = dm._cut(text, 80, "r")
-    assert "ttp config demo budget.daily_usd 25" in cut, "the cut split the command"
-    one = coord.clip(text, 55)
-    assert "ttp config demo budget.daily_usd 25" in one, "the clip split the command"
-    assert coord.clip("short enough", 60) == "short enough"
-    marked = coord.user_only_config_advice(f"{filler} ttp config demo budget.compact_window_tokens 60000 then more text", p.raw_config())
-    assert coord.USER_ONLY_ADVICE in dm._cut(marked, 90, "r"), "the cut dropped the marker after the command"
-    assert coord.USER_ONLY_ADVICE in coord.clip(marked, 70), "the clip dropped the marker after the command"
-    assert coord.user_only_config_advice(marked, p.raw_config()) == marked, "a marked command is marked once"
-
-
 def test_a_user_only_setting_is_named_by_its_key_not_by_a_plain_last_word():
     from ttp.coordinator import _names_needs_user
     for said in ("set guards.off to []", "turn the guards off", "session tools on?", "routine mode", "raise daily_usd"):

@@ -1147,8 +1147,7 @@ def safe_eta(fn, default):
 
 
 def clip(text: Any, n: int) -> str:
-    """`text` on one line, about `n` characters, cut at a word where one is near; a cut inside a
-    `ttp config` command moves past it (config_safe_cut), so the key and value stay whole."""
+    """`text` on one line, at most `n` characters, cut at a word where one is near."""
     s = " ".join(str(text or "").split())
     if len(s) <= n:
         return s
@@ -1156,7 +1155,7 @@ def clip(text: Any, n: int) -> str:
     space = cut.rfind(" ")
     if space > n * 2 // 3:
         cut = cut[:space]
-    return s[:config_safe_cut(s, len(cut.rstrip(" ,;:")))] + "…"
+    return cut.rstrip(" ,;:") + "…"
 
 
 def held_at_reboots(boots: list[dict], where=None) -> str:
@@ -2027,76 +2026,6 @@ HELD_SETTING = {k: {"spend": "gate", "access": "gate", "merge": "speaks"}.get(v,
                 for k, v in NEEDS_USER.items() if k != relay.AGENT_KEY}
 # The value that turns a SAFE_WHEN_OFF key off (the safe side), where it is not False, "" or [].
 OFF_VALUE = {"coordinator.session.tools": "read_only", "delivery.own_push": "off", "delivery.rebase_replace": "new_branch", "delivery.never_force": True}
-
-
-# A `ttp config <project> <key> <value>` command named in a hand-off (the one the worker cannot
-# run itself); its value is one whitespace-free word, as a hand-off states it, and the advice
-# marker after it belongs to the command, so a cut never separates the two.
-USER_ONLY_ADVICE = " (user-only setting: ask the user)"
-CONFIG_CMD = re.compile(r"\bttp config \S+ (?P<key>[\w.]+)(?P<val> \S+)?(?P<marked>" + re.escape(USER_ONLY_ADVICE) + ")?")
-
-
-def user_only_change(raw: dict, key: str, val) -> str | None:
-    """The user-only setting (needs_users_word) that writing `val` at `key` into the project.json
-    `raw` would change, or None. A parent key (`budget`, `delivery`) counts through what it holds,
-    and turning a SAFE_WHEN_OFF switch off is the safe direction, as in the coordinator's own gate."""
-    import copy
-
-    def at(node, dotted):
-        for part in dotted.split("."):
-            if not isinstance(node, dict) or part not in node:
-                return None
-            node = node[part]
-        return node
-
-    after = copy.deepcopy(raw)
-    node = after
-    for part in key.split(".")[:-1]:
-        nxt = node.get(part) if isinstance(node, dict) else None
-        node = node.setdefault(part, {}) if isinstance(nxt, dict) or nxt is None else None
-        if node is None:   # set_config fails on a scalar parent; nothing user-only changes here
-            return None
-    node[key.split(".")[-1]] = val
-
-    def leaves(node, dotted):
-        if not isinstance(node, dict) or not node:
-            return {dotted}
-        return set().union(*(leaves(v, f"{dotted}.{k}") for k, v in node.items()))
-    for k in sorted(leaves(at(raw, key), key) | leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
-        k = next((n for n in NEEDS_USER if k.startswith(n + ".")), k)
-        new = at(after, k)
-        if new != at(raw, k) and needs_users_word(k) and not (k in SAFE_WHEN_OFF and new in (False, "", [])):
-            return k
-    return None
-
-
-def user_only_config_advice(text: str, raw: dict) -> str:
-    """`text` with 'user-only setting: ask the user' after each `ttp config <project> <key>
-    <value>` command whose key a run may not set (user_only_change, the same check `ttp config`
-    uses): what reads the hand-off asks the user instead of queueing a run that cannot set it."""
-    out, at = [], 0
-    for m in CONFIG_CMD.finditer(text):
-        if not m.group("val") or m.group("marked"):   # a read sets nothing; a marked one is done
-            continue
-        val = m.group("val").strip()
-        try:
-            val = json.loads(val)
-        except ValueError:
-            pass   # the value as written is the plain string `ttp config` would parse
-        if user_only_change(raw, m.group("key"), val):
-            out.append(text[at:m.end()])
-            out.append(USER_ONLY_ADVICE)
-            at = m.end()
-    return "".join(out) + text[at:]
-
-
-def config_safe_cut(text: str, at: int) -> int:
-    """A cut point in `text` moved past any `ttp config <project> <key> <value>` command it lands
-    inside, so the key and the value always stay whole."""
-    for m in CONFIG_CMD.finditer(text):
-        if m.start() < at < m.end():
-            return m.end()
-    return at
 
 
 def tasks_made(db, since: float, review: bool = False) -> list[float]:

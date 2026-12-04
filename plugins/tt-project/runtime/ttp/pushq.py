@@ -3500,7 +3500,7 @@ def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) ->
 
 # a code task that lands its own change (no push-queue batch) records its notes here -------------
 
-OWN_KEY = "own_notes"   # kv mark: the push tip, post-landing mark and landed tasks' last update last fully scanned
+OWN_KEY = "own_notes"   # kv mark: the push tip and post-landing mark last fully scanned
 
 
 def _relanded(p: Project, t: dict) -> list[dict]:
@@ -3542,29 +3542,28 @@ def _first_fixed_in(p: Project, fp: str, tid: int, shas: list[str], tip: str) ->
 def tend_own_resolves(p: Project) -> list[str]:
     """Record the upstream notes a code task that landed its own change (`ttp push`, no push-queue
     batch) names, each in the first version whose bump commit carries its landed commit: the
-    recording _resolve_upstream gives a reviewed batch, for a task with no batch. A note records
-    once its hand-off is recorded and its landed commit is on the push branch; a task the post-landing
-    checks already dropped records nothing, and a note recorded before a revert is reopened by
-    _reopen_reverted. Only notes still open are recorded, each once. Returns the notes recorded."""
+    recording _resolve_upstream gives a reviewed batch, for a task with no batch. A landing whose
+    post-landing checks are still due waits for them (a failed check drops the task, so it never
+    records); only notes still open are recorded, each once. Returns the notes recorded."""
     try:
         ref = landed._push_ref(p, p.root)
     except ValueError:
         return []
     tip = landed._commit(p.root, ref)
-    handoffs = p.db.q("SELECT COUNT(*) n, MAX(updated) at FROM tasks WHERE id IN (SELECT task FROM task_landings)")[0]
-    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0), handoffs["n"], handoffs["at"] or 0]
+    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0)]
     if (p.db.kv(OWN_KEY) or {}).get("at") == at:
-        return []   # nothing landed and no landed task updated (a hand-off recorded) since the last full scan
+        return []   # nothing landed and no check settled since the last full scan
+    plc = push.check_list((p.config().get("delivery") or {}).get("post_land_checks"))
     done: list[str] = []
     failed: list[str] = []
     if tip:
         own: dict[int, list[dict]] = {}
         for r in postland.own_landings(p, 0):
             own.setdefault(int(r["task"]), []).append(r)
-        for tid in own:
+        for tid, rows in own.items():
             t = p.db.task(tid)
-            if not t or t.get("kind") != "code":
-                continue   # not its own code landing
+            if not t or t.get("kind") != "code" or (plc and max(float(r["ts"] or 0) for r in rows) > at[1]):
+                continue   # not its own code landing, or its newest landing's post-landing checks have not run
             notes = [(fp, note_task) for fp, note_task in notes_of(note_chain(p, [t, *_relanded(p, t)]))
                      if upstream.state(fp) == "open"]   # already recorded (never overwritten) or closed as not a bug
             if not notes:

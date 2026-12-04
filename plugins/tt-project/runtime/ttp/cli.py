@@ -13897,6 +13897,41 @@ def _log_account_change(key: str, old, new) -> None:
     print(f"logged in {accountset.log_path()}; undo: {undo}")
 
 
+def _user_only_change(raw: dict, key: str, val) -> str | None:
+    """The user-only setting (coordinator.needs_users_word) that writing `val` at `key` into the project.json
+    `raw` would change, or None. A parent key (`budget`, `delivery`) counts through what it holds, and
+    turning a SAFE_WHEN_OFF switch off is the safe direction, as in the coordinator's own gate."""
+    import copy
+    from .coordinator import NEEDS_USER, SAFE_WHEN_OFF, needs_users_word
+
+    def at(node, dotted):
+        for part in dotted.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return None
+            node = node[part]
+        return node
+
+    after = copy.deepcopy(raw)
+    node = after
+    for part in key.split(".")[:-1]:
+        nxt = node.get(part) if isinstance(node, dict) else None
+        node = node.setdefault(part, {}) if isinstance(nxt, dict) or nxt is None else None
+        if node is None:   # set_config fails on a scalar parent; nothing user-only changes here
+            return None
+    node[key.split(".")[-1]] = val
+
+    def leaves(node, dotted):
+        if not isinstance(node, dict) or not node:
+            return {dotted}
+        return set().union(*(leaves(v, f"{dotted}.{k}") for k, v in node.items()))
+    for k in sorted(leaves(at(raw, key), key) | leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
+        k = next((n for n in NEEDS_USER if k.startswith(n + ".")), k)
+        new = at(after, k)
+        if new != at(raw, k) and needs_users_word(k) and not (k in SAFE_WHEN_OFF and new in (False, "", [])):
+            return k
+    return None
+
+
 def _no_spill_run_refusal(key: str, value: str) -> str:
     """Why a run may not set the account's spill ban list to `value`: it drops a host the list bans now
     (only the user lifts a ban; a run may add hosts); else ""."""
@@ -14039,9 +14074,9 @@ def cmd_config(a) -> None:
         val = config_value(p, a.key, val)
     except ValueError as e:
         die(str(e))
-    from . import configwho, coordinator
+    from . import configwho
     setter, grant = configwho.from_env(), None
-    if run and (k := coordinator.user_only_change(p.raw_config(), a.key, val)):
+    if run and (k := _user_only_change(p.raw_config(), a.key, val)):
         # A run can be steered by text it reads; these change only in a coordinator turn that carries
         # the user's yes (coordinator.NEEDS_USER), as `ttp say` is refused inside a run, or for a dollar
         # cap, on the user's own logged message carrying the setting itself (capword).
@@ -14155,10 +14190,10 @@ def config_warnings(p, key: str) -> list[str]:
 def _config_remove(p, key: str, run) -> None:
     """`ttp config NAME KEY ''`: remove KEY from project.json so it reads its default again (as '' does for
     --account settings), never store "" over a list or object. The same who-may gates as setting it."""
-    from . import configwho, coordinator
+    from . import configwho
     if why := _worker_refused(key, removing=True):
         die(why)
-    if run and (k := coordinator.user_only_change(p.raw_config(), key, None)):
+    if run and (k := _user_only_change(p.raw_config(), key, None)):
         _refuse_user_only_in_run(k)
     was = configwho.at(p.raw_config(), key)
     try:

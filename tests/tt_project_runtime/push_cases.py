@@ -24478,37 +24478,23 @@ def test_a_code_task_that_lands_itself_records_its_notes_at_the_first_version_ca
     assert pushq.tend_own_resolves(s.p) == [] and len(upstream._ledger_records()) == n, "recorded twice"
 
 
-def test_a_self_landed_task_records_once_its_hand_off_arrives_after_a_scan(env, monkeypatch):
-    """A code task runs `ttp push` first and records its hand-off at run end: a scan between the two
-    finds no note, and the note records on the next scan once the hand-off names it, with no new
-    push or post-landing settle."""
-    from ttp import pushq, upstream
+def test_a_self_landed_task_waits_for_its_post_landing_checks_and_a_reverted_one_records_nothing(env, monkeypatch):
+    """With post-landing checks on, a self-landed task's note waits until they ran for its landing
+    (the daemon's post-land mark); a landing those checks reverted is dropped, so its note never
+    records, and a fix task that re-lands it records the note at the re-landed version."""
+    from ttp import landed, postland, pushq, upstream
     s = _pq(env, monkeypatch)
     s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
+    s.p.set_config("delivery.post_land_checks", ["pytest -q tests/a.py"])
     note = [{"title": "upstream: self3", "spec": "s"}]
     upstream.append("other", 2, note)
     fp = upstream.fingerprint(note[0]["title"], "s")
+    s.p.db.update_task(s.code, spec=f"fix [note {fp}]")
     _own_landing(s, s.code, s.path, "0.2.0", None)
-    assert pushq.tend_own_resolves(s.p) == [] and upstream.resolution(fp) is None
-    s.p.db.update_task(s.code, result=json.dumps({"status": "done", "summary": "fixed", "resolves": [fp]}))
-    assert pushq.tend_own_resolves(s.p) == [fp]
-    assert upstream.resolution(fp)["fixed_in"] == "0.2.0"
-
-
-def test_a_self_landed_note_recorded_early_is_reopened_when_its_landing_is_reverted(env, monkeypatch):
-    """A note recorded once the landing is on the push branch is reopened by the forward revert that takes
-    the landing off it (`reverts:<task id>`); a fix task that re-lands it records it at the re-landed version."""
-    from ttp import pushq, upstream
-    s = _pq(env, monkeypatch)
-    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
-    note = [{"title": "upstream: self4", "spec": "s"}]
-    upstream.append("other", 2, note)
-    fp = upstream.fingerprint(note[0]["title"], "s")
-    _own_landing(s, s.code, s.path, "0.2.0", [fp])
-    assert pushq.tend_own_resolves(s.p) == [fp]
-    rev = s.p.db.add_task("Revert: post-landing tests fail", "s", kind="review", labels=[f"reverts:{s.code}"])
-    pushq._reopen_reverted(s.p, [rev])
-    assert upstream.state(fp) == "open" and upstream.resolution(fp) is None
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.resolution(fp) is None, "recorded before its checks ran"
+    s.p.db.set_kv(postland.KEY, {"since": time.time() + 1})
+    landed.drop(s.p, s.code, [s.head], "forward revert after post-landing tests failed", event=False)
+    assert pushq.tend_own_resolves(s.p) == [] and upstream.resolution(fp) is None, "a reverted landing records"
     fix = s.p.db.add_task("Fix the change", "fix it", kind="code", origin="coordinator",
                           labels=[f"relands:{s.code}"])
     s.p.db.update_task(fix, status="done")
@@ -24516,22 +24502,6 @@ def test_a_self_landed_note_recorded_early_is_reopened_when_its_landing_is_rever
     assert pushq.tend_own_resolves(s.p) == [fp]
     r = upstream.resolution(fp)
     assert r and r["fixed_in"] == "0.3.0" and f"#{s.code}" in r["note"], "the reverted task's note, at the re-land"
-
-
-def test_a_note_the_push_queue_already_recorded_keeps_its_first_version(env, monkeypatch):
-    """A self-landed task never re-records a note the push queue already recorded fixed: the note
-    keeps its first version, and nothing is recorded twice."""
-    from ttp import pushq, upstream
-    s = _pq(env, monkeypatch)
-    s.p.set_config("delivery.version_bump", json.dumps({"files": ["pyproject.toml"]}))
-    notes = [{"title": "upstream: queued1", "spec": "s"}, {"title": "upstream: queued2", "spec": "s"}]
-    queued, fresh = (upstream.fingerprint(n["title"], "s") for n in notes)
-    upstream.append("other", 2, notes)
-    upstream.resolve(queued, "0.1.0", "an earlier reviewed batch", "demo")
-    _own_landing(s, s.code, s.path, "0.2.0", [queued, fresh])
-    assert pushq.tend_own_resolves(s.p) == [fresh]
-    assert upstream.resolution(queued)["fixed_in"] == "0.1.0", "the push queue's version is never replaced"
-    assert upstream.resolution(fresh)["fixed_in"] == "0.2.0"
 
 
 def test_a_self_landed_tasks_own_bump_commit_names_its_notes_version(env, monkeypatch):
