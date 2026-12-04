@@ -373,8 +373,9 @@ coordinator with that evidence.
   a scan that cannot run or finish in time never holds the hand-off.
   The built-in covering-tests gate (`worker.handoff_covering_cap_s`, 45; 0 turns it off) runs, at a done
   code hand-off whose checkout is at the branch head, the tests that cover the modules the diff touches
-  (each module's own `tests/<dir>/<module>_cases.py` or `tests/test_<module>.py` first, then any test naming the
-  module; within each, a test naming a function changed in that module first), beyond the smoke set. Those that fail twice are sent back in the same session
+  (first those naming a function the diff removed or renamed, then those naming one it changed, then any other
+  test naming a touched module; in each group the module's own `tests/<dir>/<module>_cases.py` or
+  `tests/test_<module>.py` first), beyond the smoke set. The best-ranked tests run on their own first. Those that fail twice are sent back in the same session
   under the send-back cap, a test the hand-off names counts as answered, and what the cap did not fit is
   skipped and noted, with the failures the hand-off named. The full required suite still runs once, after landing.
   A harness task's checks also get the daemon's verdict on whether its commits land:

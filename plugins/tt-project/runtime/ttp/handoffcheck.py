@@ -84,7 +84,8 @@ COVER_CAP_S = 45                    # the covering tests' time box at a hand-off
 COVER_FIRST = 0.8                   # the share of the time the first run gets: the rest reruns what failed
 COVER_FLOOR_S = 1                   # the least a pytest run is given
 COVER_MIN_S = 15                    # less time than this left: they are skipped, a pytest start alone takes seconds
-COVER_MAX_NODES = 300               # the tests one run names, best ranked first
+COVER_MAX_NODES = 300               # the tests the gate names, best ranked first
+COVER_HEAD = 10                     # the best-ranked tests, run on their own before the rest
 COVER_SHOW = 20                     # the failing tests a send-back lists
 COVER_FILE = "handoff_covering.ok"  # in the run dir: the head whose covering tests passed
 SLOP_NOTE_CHARS = 600               # the findings a passing hand-off's note carries into the log
@@ -326,19 +327,23 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
 
 def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
     """The pytest node ids of the tests that cover the modules `diff` (from `fork` to HEAD) touches, best
-    first. A module's own tests (`tests/test_<module>.py`, or `tests/<dir>/<module>_cases.py`, run under
-    `tests/test_<dir>.py`, which includes them) come before any other test, in a case file too, that names
-    the module; within each group the tests naming a function changed in that module come first."""
+    first: the tests naming a function removed or renamed in that module, then those naming one changed
+    there, then the rest. In each group a module's own tests (`tests/test_<module>.py`, or
+    `tests/<dir>/<module>_cases.py`, run under `tests/test_<dir>.py`, which includes them) come before any other test, in a case file too, that names the module."""
     from . import testpick
     funcs: dict[str, set[str]] = {}   # each touched module's changed functions
+    gones: dict[str, set[str]] = {}   # of them, the ones removed or renamed
     plugins: list[str] = []
-    for path in re.findall(r"^\+\+\+ b/(.+\.py)$", diff, re.M):
+    for path, hunks in re.findall(r"^\+\+\+ b/([^\n]+\.py)$(.*?)(?=^\+\+\+ |\Z)", diff, re.M | re.S):
         if not TEST_FILE.search(path) and Path(path).stem != "__init__":
             exact = testpick.changed_defs(root, fork, "HEAD", path)   # a module-level change: the touched functions alone
-            funcs.setdefault(Path(path).stem, set()).update(testpick._touched(root, fork, "HEAD", path) if exact is None else exact)
+            defs = [set(re.findall(rf"^\{sign}(?:async\s+)?def (\w+)", hunks, re.M)) for sign in "-+"]
+            gone = defs[0] - defs[1]   # a removed or renamed function breaks its callers' tests
+            gones.setdefault(Path(path).stem, set()).update(gone)
+            funcs.setdefault(Path(path).stem, set()).update(gone, testpick._touched(root, fork, "HEAD", path) if exact is None else exact)
             plugins += re.findall(r"^plugins/([^/]+)/", path)
     prefixes = tuple(f"test_{p.replace('-', '_')}" for p in plugins)   # a plugin's tests only
-    ranked: dict[str, tuple[bool, bool]] = {}
+    ranked: dict[str, tuple[bool, bool, bool]] = {}
     texts: dict[Path, str | None] = {}
     tops: dict[Path, list] = {}   # each file's top-level functions, parsed once and only where a module is named
 
@@ -357,11 +362,12 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
             except (SyntaxError, ValueError):
                 tops[path] = []
         lines = text.splitlines()
-        func_re = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(funcs[mod]))) + r")\b") if funcs[mod] else None
+        func_re, gone_re = (re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
+                            for names in (funcs[mod], gones[mod]))
         for name, first, last in tops[path]:
             body = "\n".join(lines[first - 1:last])
             if name.startswith("test_") and (own or mod_re.search(body)):
-                key = (not own, not (func_re and func_re.search(body)))
+                key = (not (gone_re and gone_re.search(body)), not (func_re and func_re.search(body)), not own)   # callers first, wherever they are
                 ranked[f"{host}::{name}"] = min(key, ranked.get(f"{host}::{name}", key))
 
     for mod in sorted(funcs):
@@ -376,9 +382,10 @@ def covering_nodes(root: Path, diff: str, fork: str) -> list[str]:
 
 def _pytest(root: Path, nodes: list[str], seconds: float) -> tuple[list[str], int]:
     """Run `nodes` under pytest in `root` for at most `seconds`: (the ids that failed, the ids that finished).
-    The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id."""
+    The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id. With no
+    tracebacks, asserts are not rewritten: rewriting a large test module on a cold cache takes most of the cap."""
     env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}   # a kill keeps what ran
-    out = boundedchild.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", *nodes],
+    out = boundedchild.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", "--assert=plain", *nodes],
                            max(seconds, COVER_FLOOR_S), cwd=str(root), env=env, stderr="stdout").out or ""
     return (sorted(set(re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)", out, re.M))),
             len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)))
@@ -413,8 +420,12 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         if not nodes or budget < COVER_MIN_S:
             return None, ""
         started = time.monotonic()
-        bad, ran = _pytest(root, nodes, budget * COVER_FIRST)
-        ran = min(ran, len(nodes))   # a parametrized test finishes more ids than it was named by
+        bad, ran = [], 0
+        for part in (nodes[:COVER_HEAD], nodes[COVER_HEAD:]):   # the best first: a test runner may reorder one run's ids
+            left = budget * COVER_FIRST - (time.monotonic() - started)
+            if part and left >= (COVER_FLOOR_S if not ran else COVER_MIN_S):
+                failed, done = _pytest(root, part, left)
+                bad, ran = bad + failed, ran + min(done, len(part))   # a parametrized test finishes more ids than it was named by
         if bad:   # a flake is no finding: what failed runs once more in the time left; a rerun that cannot finish confirms nothing
             again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), COVER_FLOOR_S))
             bad = again if done >= len(bad) else bad
