@@ -546,11 +546,13 @@ def test_only_a_tasks_ttp_checks_narrows_so_every_push_batch_runs_the_full_suite
     users = sorted(p.name for p in root.rglob("*.py") if p.name != "testpick.py"
                    and re.search(r"import testpick|testpick\.narrow\(", p.read_text(encoding="utf-8", errors="replace")))
     # batch.py narrows only an express landing's smoke checks (_express_checks); a normal batch runs the full set
-    assert users == ["batch.py", "cli.py"]
-    from ttp import batch, cli
+    # handoffcheck.py reads testpick's selection helpers to name covering tests; it never narrows a check run
+    assert users == ["batch.py", "cli.py", "handoffcheck.py"]
+    from ttp import batch, cli, handoffcheck
     import inspect
     assert inspect.getsource(batch).count("testpick.narrow(") == 1 and "testpick.narrow(" in inspect.getsource(batch.Batch._express_checks)
     assert inspect.getsource(cli).count("testpick.narrow(") == 1 and "testpick.narrow(" in inspect.getsource(cli._cmd_checks)
+    assert "testpick.narrow(" not in inspect.getsource(handoffcheck)
 
 
 def test_a_tasks_ttp_checks_runs_delivery_task_checks_while_the_push_train_keeps_the_push_checks(env, tmp_path,
