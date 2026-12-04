@@ -813,3 +813,25 @@ def test_a_writing_verbs_option_value_is_no_target_and_a_same_line_variable_stay
                 f'cd "$HOME"; HOME={wt}; touch .bashrc'):
         assert got(cmd, str(home)) == {f"{home}/.bashrc": "write"}, cmd
         assert "outside its worktree" in (glmguard.shell_refusal(cmd, wt, str(tmp_path / "rd"), {}) or ""), cmd
+
+
+def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_written_path(tmp_path):
+    """`</pre>` and `</h2>` in a page a command writes are text, not the paths `/pre` and `/h2`; a real write
+    outside the folders in the same command, and an input redirect from an absolute path, stay found."""
+    from ttp import sidefx
+    wt = str(tmp_path / "wt")
+
+    def writes(cmd):
+        return {p for p, (c, _) in sidefx.classify_paths(cmd, "/srv/u", wt, str(tmp_path / "rd")).items() if c == "write"}
+    page = "<h2>Title</h2><pre>rows</pre>"
+    assert writes(f"cat > page.html <<'EOF'\n{page}\nEOF\n") == {f"{wt}/page.html"}
+    assert writes(f"echo '{page}' > page.html") == {f"{wt}/page.html"}
+    assert writes(f"printf '%s' \"{page}\" > page.html") == {f"{wt}/page.html"}
+    assert writes(f"echo '{page}' > /srv/out/page.html") == {"/srv/out/page.html"}
+    assert writes(f"cat > /srv/out/page.html <<EOF\n{page}\nEOF\n") == {"/srv/out/page.html"}
+    # inline code whose write target the scan cannot place keeps every path in its text a write, but not a tag
+    code = ("import os\np = 'notes/page.py'\ns = open(p).read()\n"
+            "open(p + '.tmp', 'w').write(s + '<h2>T</h2><pre>x</pre> /srv/out/f')\nos.replace(p + '.tmp', p)\n")
+    assert writes(f"python3 - <<'EOF'\n{code}EOF\n") == {"/srv/out/f"}
+    assert writes("python3 -c \"open(p, 'w').write('</pre>')\"") == set()
+    assert sidefx.classify_paths("cat </srv/in/x", "/srv/u", wt, "")["/srv/in/x"][0] == "read"

@@ -44,6 +44,7 @@ PATCH_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move t
 # A path in shell text: ~ or $HOME first, or absolute after a word break (not s/a/b/ or a URL's //host)
 SHELL_PATH_RE = re.compile(r"""(?:^|(?<=[\s'"=<>(]))(?:(?:~|\$\{?HOME\}?|\$\{?TTP_RUN_DIR\}?)?/[^\s'"`;|&<>()]*"""
                            r"""|(?:~|\$\{?HOME\}?)(?=[\s'"`;|&<>()]|$))""")
+CLOSING_TAG_RE = re.compile(r"</[A-Za-z][\w:-]*>")   # `</pre>`: its `/pre` matches SHELL_PATH_RE after the `<`
 # `+ '` before a quoted literal (its quotes re-quoted when a heredoc body is read as shell text): joined onto a value
 JOINED_RE = re.compile(r"\+\s*['\"]+$")
 REDIRECT_RE = re.compile(r"(?<![0-9&<>=-])(?:[0-9]?>>?|&>>?)(?![=&])\s*(?!&)([^\s;|&<>()'\"]+|'[^']+'|\"[^\"]+\")")
@@ -295,8 +296,10 @@ def _blank(pattern: str, tool: str) -> str:
 
 def _path_words(text: str) -> list[str]:
     """The paths SHELL_PATH_RE finds in `text`, but regexes; a literal joined onto a value in inline code
-    (`d + '/out.json'`, JOINED_RE) is a relative tail (`out.json`), not a path under /."""
+    (`d + '/out.json'`, JOINED_RE) is a relative tail (`out.json`), not a path under /; a markup closing tag
+    (`</pre>`) is no path either."""
     return [w for m in SHELL_PATH_RE.finditer(text) if not REGEX_PATH_RE.search(m.group(0))
+            and not CLOSING_TAG_RE.fullmatch(text, max(m.start() - 1, 0), m.end() + 1)
             and (w := m.group(0).lstrip("/") if JOINED_RE.search(text, 0, m.start()) else m.group(0))]
 
 
