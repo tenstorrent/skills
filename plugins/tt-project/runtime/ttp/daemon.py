@@ -14304,10 +14304,11 @@ class Daemon:
     def _preempt_for_urgent(self, ready: list[dict], fate: dict[int, str], ctx: dict, core: str) -> list[int]:
         """Each ready user-ordered urgent task (urgent.extra_ok) this pass held only by full worker and burst
         slots, that would start with a slot free (re-checked with no slot taken, nothing reserved), gets one:
-        a stop already asked of a run of its provider counts as freeing one, else the lowest-priority
-        routine run is preempted (preempt.pick: never urgent work, a review, a push or a run holding a
-        lock). The preempted task is queued again with its work kept (_finish_worker); the urgent task
-        takes the slot on the next pass, ahead of it (db.ready_tasks). Returns the preempted run ids."""
+        a run of its provider whose stop is already asked, or that ended and waits to be reaped (its
+        exit.json), counts as freeing one (preempt.stopping), else the lowest-priority routine run is
+        preempted (preempt.pick: never urgent work, a review, a push or a run holding a lock). The
+        preempted task is queued again with its work kept (_finish_worker); the urgent task takes the
+        slot on the next pass, ahead of it (db.ready_tasks). Returns the preempted run ids."""
         db, now, out = self.p.db, ctx["now"], []
         freeing: dict[str, int] = {}
         held = None

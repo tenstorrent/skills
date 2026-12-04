@@ -8439,10 +8439,13 @@ def test_the_review_evidence_is_taken_at_enqueue_and_ignores_accounting(env):
     assert len(_reviews(p)) == 2
 
 
-def test_a_failed_review_never_earns_the_debounce_and_it_is_configurable(env):
+def test_a_failed_review_never_earns_the_debounce_and_it_is_configurable(env, monkeypatch):
     p = make(env)
-    from ttp import schedule as sched
+    from ttp import daemon as dmod, schedule as sched
     from ttp.daemon import Daemon
+    # An llm schedule's run is a thread the tick waits for at most SCHEDULE_WAIT_S; on a loaded host
+    # that ends before the run does, and its review is queued by a later tick. Wait on the run itself.
+    monkeypatch.setattr(dmod, "SCHEDULE_WAIT_S", 300.0)
     d = Daemon(p.base)
     d.gates = {}
     p.db.add_task("real work", "x", kind="work", tier="light", origin="user")

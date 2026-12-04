@@ -3489,20 +3489,29 @@ def test_bridge_refresh_moves_an_installed_watch_onto_the_new_runtime_with_no_br
         monkeypatch.setattr(release, "service_runtime", lambda: tmp_path / "lib" / "0.0.1" / "runtime")
 
 
-def test_bridge_relay_redials_a_steady_session_that_ends_well(tmp_path, capfd):
+def test_bridge_relay_redials_a_steady_session_that_ends_well(tmp_path, capfd, monkeypatch):
     # cells: relay-redial
     # A session that ran at least STEADY_S and lost no forward ends and redials inside the relay,
     # not through the service manager's restart pacing; a forward failure still cleans up.
+    # The relay's clock is a test clock: the first session is made to span STEADY_S by advancing
+    # it, so how long the fake ssh really takes on a loaded host decides nothing.
+    import types
     from ttp import bridge_relay
+    offset = [0.0]
+    monkeypatch.setattr(bridge_relay, "time", types.SimpleNamespace(
+        **{**vars(time), "monotonic": lambda: time.monotonic() + offset[0]}))
+    real_session, sessions = bridge_relay.session, []
+
+    def session(*a, **kw):
+        out = real_session(*a, **kw)
+        if not sessions:
+            offset[0] += bridge_relay.STEADY_S
+        sessions.append(1)
+        return out
+    monkeypatch.setattr(bridge_relay, "session", session)
     argv = _fake_relay_ssh(tmp_path / "s", ["hold", "", ""])
-    old_steady = bridge_relay.STEADY_S
-    bridge_relay.STEADY_S = 1.0
-    os.environ["FAKE_HOLD_S"] = "1.5"
-    try:
-        rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
-    finally:
-        bridge_relay.STEADY_S = old_steady
-        os.environ.pop("FAKE_HOLD_S", None)
+    monkeypatch.setenv("FAKE_HOLD_S", "0")
+    rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
     assert rc == 0
     calls = [c for c in _calls(tmp_path / "s") if "ttp-bridge-clean" not in c[-1]]
     assert len(calls) == 2, "the steady session redialed once; the quick session that followed ends it"
