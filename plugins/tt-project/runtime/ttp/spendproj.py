@@ -6,7 +6,7 @@ the cap at 07:47 PST'. A cap reached after its reset is never reached in that pe
 reach time later than the reset is ever printed. Without a known reset (a rolling 24 h) the line
 says so and projects nothing. The coordinator quotes this line from STATE instead of computing one.
 
-The rate: the slope of the recent readings of a running total (`trail`, at most TRAIL_S old), else
+The rate: the median slope of the recent readings of a running total (`trail`, at most TRAIL_S old), else
 the period's average since its start. An estimated part of the total (another machine's local-log
 estimate of its other sessions) counts only at its period average (`split_rate`): a one-off jump
 in an estimate, when its logs are first read or re-read, is never taken for a rate."""
@@ -44,11 +44,18 @@ def trail(prev, spent: float, now: float, start: float | None = None) -> list[li
 
 
 def rate(readings, spent: float, now: float, start: float | None = None) -> float | None:
-    """Dollars per hour: the slope from the oldest reading in `readings` to `spent` now once they span
-    TRAIL_MIN_S, else `spent` over the time since `start`; None when neither can be measured."""
-    rows = [r for r in readings or [] if isinstance(r, (list, tuple)) and len(r) == 2]
-    if rows and now - float(rows[0][0]) >= TRAIL_MIN_S:
-        return max(spent - float(rows[0][1]), 0.0) / ((now - float(rows[0][0])) / HOUR)
+    """Dollars per hour: once `readings` span TRAIL_MIN_S, the median slope between consecutive
+    readings (and `spent` now, unless it is below the newest reading: a partial sum), so one jump
+    up or down is never the rate; else `spent` over the time since `start`; None when neither can
+    be measured."""
+    rows = [(float(r[0]), float(r[1])) for r in readings or [] if isinstance(r, (list, tuple)) and len(r) == 2]
+    if rows and now - rows[0][0] >= TRAIL_MIN_S:
+        pts = rows + ([(now, spent)] if spent >= rows[-1][1] else [])
+        steps = sorted((b[1] - a[1]) / ((b[0] - a[0]) / HOUR) for a, b in zip(pts, pts[1:])
+                       if b[0] - a[0] >= TRAIL_STEP_S)
+        if steps:
+            return max(steps[(len(steps) - 1) // 2], 0.0)
+        return max(spent - rows[0][1], 0.0) / ((now - rows[0][0]) / HOUR)
     if start is not None and now - start >= TRAIL_MIN_S:
         return max(spent, 0.0) / ((now - start) / HOUR)
     return None

@@ -5289,10 +5289,14 @@ def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base()
         t = spendproj.trail(t, usd, now - (4 - i) * 900, start)
     assert spendproj.trail(t, 68.87, now - 900, start) == t   # bridged: nothing added, nothing dropped
     t = spendproj.trail(t, 68.87, now - 900, start)
+    assert spendproj.rate(t, 68.87, now - 900, start) == pytest.approx(147.0)   # the bridged tick is no $0/h
     t = spendproj.trail(t, 1198.0, now, start)
     per_h = spendproj.rate(t, 1198.0, now, start)
     assert per_h == pytest.approx(147.0)
     assert "reaches the cap" not in spendproj.line(1198.0, 5000.0, per_h, reset, now, _PROJ_ZONE)
+    # One upward jump (a stale part of the total coming back) is not the rate either.
+    up = spendproj.trail(t[:-1], 1198.0 + 600.0, now, start)
+    assert spendproj.rate(up, 1798.0, now, start) == pytest.approx(147.0)
     # A new period still resets the trail, and a small downward correction is dropped as before.
     assert spendproj.trail(t, 68.87, now + 3600 * 12, now + 3600 * 11) == [[now + 3600 * 12, 68.87]]
     assert spendproj.trail([[now - 600, 100.0], [now - 300, 104.0]], 102.0, now, start) == [[now - 600, 100.0], [now, 102.0]]
@@ -5301,7 +5305,7 @@ def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base()
 def test_a_one_off_jump_in_an_estimated_source_is_never_taken_for_a_rate():
     """Measured spend at $86/h; another machine's estimate of its other sessions jumps $370 in one
     reading (its logs read at last). The rate stays the measured slope plus the estimate's average
-    over the period, so no false 'reaches the cap' line; the plain trail would have read ~$450/h."""
+    over the period, so no false 'reaches the cap' line."""
     from ttp import spendproj
     now, reset = _proj_now()
     start = now - 23.6 * 3600
@@ -5313,7 +5317,7 @@ def test_a_one_off_jump_in_an_estimated_source_is_never_taken_for_a_rate():
     assert t[-1][1] == 1286.0   # the trail keeps the measured part only
     assert "reaches the cap" not in spendproj.line(1656.0, 3000.0, per_h, reset, now, _PROJ_ZONE)
     raw = spendproj.rate([[r[0], r[1]] for r in t[:-1]], 1656.0, now, start)
-    assert raw > 400   # what the old projection read
+    assert raw == pytest.approx(86.0)   # the median slope alone shrugs off one jump; the split also keeps the estimate's average
     # Without an estimate it is the plain slope; an estimate larger than the total is clamped.
     assert spendproj.split_rate(t[:-1], 1286.0, 0, now, start)[1] == pytest.approx(86.0)
     assert spendproj.split_rate([], 5.0, 50.0, now, None) == ([[now, 0.0]], None)
