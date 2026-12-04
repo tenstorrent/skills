@@ -1238,9 +1238,9 @@ _COVER_DIFF = "+++ b/src/rules.py\n@@ -1,2 +1,3 @@ def decide(x):\n+def other(x)
 
 
 def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_untouched_one_is_not(tmp_path):
-    """A diff touching src/rules.py picks the tests naming a changed function first, then the module's own
-    tests, then any test naming the module; a module the diff leaves alone, and a test that names
-    neither, add nothing."""
+    """A diff touching src/rules.py picks the module's own tests first (those naming a changed function
+    ahead), then any other test naming the module (those naming a changed function ahead); a module the
+    diff leaves alone, and a test that names neither, add nothing."""
     from ttp import handoffcheck
     (tmp_path / "tests" / "pkg").mkdir(parents=True)
     (tmp_path / "tests" / "pkg" / "rules_cases.py").write_text(
@@ -1252,14 +1252,45 @@ def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_unt
         "def test_elsewhere_names_nothing():\n    assert 1\n\n"
         "def test_elsewhere_names_both():\n    import rules\n    decide(2)\n")
     assert handoffcheck.covering_nodes(tmp_path, _COVER_DIFF) == [
-        "tests/test_pkg.py::test_misc_names_it", "tests/test_pkg.py::test_own_names_it", "tests/test_pkg.py::test_elsewhere_names_both",
-        "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_elsewhere_names_the_module"]
+        "tests/test_pkg.py::test_own_names_it", "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_misc_names_it",
+        "tests/test_pkg.py::test_elsewhere_names_both", "tests/test_pkg.py::test_elsewhere_names_the_module"]
     (tmp_path / "tests" / "test_my_plug_core.py").write_text("def test_core_names_it():\n    import rules\n")
     assert handoffcheck.covering_nodes(tmp_path, "+++ b/plugins/my-plug/rules.py\n") == [   # a plugin's own tests only
         "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_own_names_it",
         "tests/test_pkg.py::test_misc_names_it", "tests/test_my_plug_core.py::test_core_names_it"]
     assert handoffcheck.covering_nodes(tmp_path, "+++ b/src/unrelated.py\n") == []
     assert handoffcheck.covering_nodes(tmp_path, "+++ b/tests/test_pkg.py\n") == []
+
+
+def test_each_touched_module_ranks_its_own_tests_first_and_only_its_own_changed_functions(tmp_path):
+    """Two modules in one diff: a module-level change makes testpick give no answer for the first, so its own
+    hunks count (top-level defs only, no nested `parse`); the second's functions do not rank tests of the first."""
+    from ttp import handoffcheck
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "alpha.py").write_text("LIMIT = 1\n\ndef run_alpha(x):\n    return x\n")
+    (tmp_path / "src" / "beta.py").write_text("def run_beta(x):\n    return x\n")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "src" / "alpha.py").write_text(
+        "LIMIT = 2\n\ndef run_alpha(x):\n    def parse(y):\n        return y\n    return parse(x)\n")
+    (tmp_path / "src" / "beta.py").write_text("def run_beta(x):\n    return x + 1\n")
+    git("commit", "-aqm", "change")
+    (tmp_path / "tests" / "pkg").mkdir(parents=True)
+    (tmp_path / "tests" / "pkg" / "alpha_cases.py").write_text("def test_alpha_plain():\n    assert 1\n")
+    (tmp_path / "tests" / "pkg" / "beta_cases.py").write_text(
+        "def test_beta_names_alpha_function():\n    run_alpha(1)\n\ndef test_beta_names_its_function():\n    run_beta(1)\n")
+    (tmp_path / "tests" / "test_pkg.py").write_text(
+        "def test_elsewhere_plain():\n    import alpha\n\ndef test_elsewhere_nested_name():\n    import alpha\n    parse(1)\n\n"
+        "def test_elsewhere_function():\n    import alpha\n    run_alpha(1)\n")
+    diff = git("diff", "-U0", base, "HEAD")
+    assert handoffcheck.covering_nodes(tmp_path, diff, base) == [
+        "tests/test_pkg.py::test_beta_names_its_function", "tests/test_pkg.py::test_alpha_plain",
+        "tests/test_pkg.py::test_beta_names_alpha_function", "tests/test_pkg.py::test_elsewhere_function",
+        "tests/test_pkg.py::test_elsewhere_plain", "tests/test_pkg.py::test_elsewhere_nested_name"]
 
 
 def _cover_branch(env, tests_text):
@@ -1289,11 +1320,12 @@ def test_a_done_hand_off_is_refused_in_run_for_a_covering_test_that_fails_and_pa
     assert "test_rules_flaky" not in out["reason"] and "1 of the tests that cover" in out["reason"], out
     got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "test_rules_decide fails on the base too"},
                                run_dir)
-    assert got["failed"] is None and "covering tests: " in got["notes"][0], got
+    assert got["failed"] is None and got["notes"][0].endswith(
+        "failing and named in the hand-off: tests/test_rules.py::test_rules_decide"), got
     assert (run_dir / handoffcheck.COVER_FILE).read_text().split("\n")[0] == head
     monkeypatch.setattr(handoffcheck, "_pytest", lambda *a: 1 / 0)
     again = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir)
-    assert again.get("failed") is None and again["notes"] == ["covering tests: 2 of 2 ran in the 45 s cap, 0 skipped"], \
+    assert again.get("failed") is None and again["notes"][0].startswith("covering tests: 2 of 2 ran in the 45 s cap, 0 skipped"), \
         "a passed head is not rerun, and its note is kept"
     assert handoffcheck.verdict(p, {}, task, {"status": "blocked", "summary": "x"}, None) == {}, "only a finished hand-off"
 
@@ -1308,5 +1340,8 @@ def test_the_covering_tests_stop_at_their_cap_run_the_best_first_and_say_what_wa
     got = handoffcheck.verdict(p, cfg, task, {"status": "done", "summary": "x"}, None)
     assert time.monotonic() - started < 40, "the slow test is killed at the cap"
     assert got["failed"] is None and got["notes"] == ["covering tests: 1 of 2 ran in the 8 s cap, 1 skipped"], got
+    monkeypatch.setattr(handoffcheck, "COVER_MAX_NODES", 1)   # the tests cut before the run count as skipped too
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, None)
+    assert got["notes"] == ["covering tests: 1 of 2 ran in the 45 s cap, 1 skipped"], got
     off = {"worker": {"handoff_covering_cap_s": 0}}
     assert handoffcheck.verdict(p, off, task, {"status": "done", "summary": "x"}, None) == {}, "0 turns it off"
