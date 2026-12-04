@@ -3500,7 +3500,7 @@ def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) ->
 
 # a code task that lands its own change (no push-queue batch) records its notes here -------------
 
-OWN_KEY = "own_notes"   # kv mark: the push tip and post-landing mark last fully scanned
+OWN_KEY = "own_notes"   # kv mark: the push tip, post-landing mark and own-landing hand-offs last fully scanned
 
 
 def _relanded(p: Project, t: dict) -> list[dict]:
@@ -3543,24 +3543,25 @@ def tend_own_resolves(p: Project) -> list[str]:
     """Record the upstream notes a code task that landed its own change (`ttp push`, no push-queue
     batch) names, each in the first version whose bump commit carries its landed commit: the
     recording _resolve_upstream gives a reviewed batch, for a task with no batch. A note records
-    once its hand-off is recorded and its landed commit is on the push branch; a landing the
-    post-landing checks revert drops the task, so it records nothing. Only notes still open are
-    recorded, each once. Returns the notes recorded."""
+    once its hand-off is recorded and its landed commit is on the push branch; a task the post-landing
+    checks already dropped records nothing, and a note recorded before a revert is reopened by
+    _reopen_reverted. Only notes still open are recorded, each once. Returns the notes recorded."""
     try:
         ref = landed._push_ref(p, p.root)
     except ValueError:
         return []
     tip = landed._commit(p.root, ref)
-    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0)]
+    own: dict[int, list[dict]] = {}
+    for r in postland.own_landings(p, 0):
+        own.setdefault(int(r["task"]), []).append(r)
+    handoffs = hashlib.sha1(json.dumps([(tid, (p.db.task(tid) or {}).get("result")) for tid in sorted(own)]).encode())
+    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0), handoffs.hexdigest()]
     if (p.db.kv(OWN_KEY) or {}).get("at") == at:
-        return []   # nothing landed and no hand-off settled since the last full scan
+        return []   # nothing landed and no own-landing hand-off changed since the last full scan
     done: list[str] = []
     failed: list[str] = []
     if tip:
-        own: dict[int, list[dict]] = {}
-        for r in postland.own_landings(p, 0):
-            own.setdefault(int(r["task"]), []).append(r)
-        for tid, rows in own.items():
+        for tid in own:
             t = p.db.task(tid)
             if not t or t.get("kind") != "code":
                 continue   # not its own code landing
