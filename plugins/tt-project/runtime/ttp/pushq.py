@@ -3500,7 +3500,7 @@ def _resolve_upstream(p: Project, review_ids: list[int], version: str | None) ->
 
 # a code task that lands its own change (no push-queue batch) records its notes here -------------
 
-OWN_KEY = "own_notes"   # kv mark: the push tip, post-landing mark and own-landing hand-offs last fully scanned
+OWN_KEY = "own_notes"   # kv mark: the push tip, post-landing mark and landed tasks' last update last fully scanned
 
 
 def _relanded(p: Project, t: dict) -> list[dict]:
@@ -3551,16 +3551,16 @@ def tend_own_resolves(p: Project) -> list[str]:
     except ValueError:
         return []
     tip = landed._commit(p.root, ref)
-    own: dict[int, list[dict]] = {}
-    for r in postland.own_landings(p, 0):
-        own.setdefault(int(r["task"]), []).append(r)
-    handoffs = hashlib.sha1(json.dumps([(tid, (p.db.task(tid) or {}).get("result")) for tid in sorted(own)]).encode())
-    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0), handoffs.hexdigest()]
+    handoffs = p.db.q("SELECT COUNT(*) n, MAX(updated) at FROM tasks WHERE id IN (SELECT task FROM task_landings)")[0]
+    at = [tip or "", float((p.db.kv(postland.KEY, {}) or {}).get("since") or 0), handoffs["n"], handoffs["at"] or 0]
     if (p.db.kv(OWN_KEY) or {}).get("at") == at:
-        return []   # nothing landed and no own-landing hand-off changed since the last full scan
+        return []   # nothing landed and no landed task updated (a hand-off recorded) since the last full scan
     done: list[str] = []
     failed: list[str] = []
     if tip:
+        own: dict[int, list[dict]] = {}
+        for r in postland.own_landings(p, 0):
+            own.setdefault(int(r["task"]), []).append(r)
         for tid in own:
             t = p.db.task(tid)
             if not t or t.get("kind") != "code":
