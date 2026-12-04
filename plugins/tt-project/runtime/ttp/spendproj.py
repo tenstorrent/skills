@@ -50,7 +50,7 @@ def rate(readings, spent: float, now: float, start: float | None = None) -> floa
     can be measured."""
     rows = [(float(r[0]), float(r[1])) for r in readings or [] if isinstance(r, (list, tuple)) and len(r) == 2]
     if rows and now - rows[0][0] >= TRAIL_MIN_S:
-        pts = rows + ([(now, spent)] if spent >= rows[-1][1] else [])
+        pts = rows + ([(now, spent)] if now > rows[-1][0] and spent >= rows[-1][1] else [])
         steps = [(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:])]
         if len(steps) > 1:
             steps.remove(max(steps))

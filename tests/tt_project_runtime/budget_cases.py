@@ -5300,6 +5300,8 @@ def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base()
     # A total that only moves every 10 min (readings every 5 min) keeps its true slope.
     stepped = [[now - 3600 + 300 * i, 100.0 + 10.0 * (i // 2)] for i in range(12)]
     assert spendproj.rate(stepped, 160.0, now, start) == pytest.approx(60.0, rel=0.15)
+    # Two readings 20 min apart, the second just stored: that one step is the slope.
+    assert spendproj.split_rate([[now - 1200, 100.0]], 120.0, 0, now, start)[1] == pytest.approx(60.0)
     # A new period still resets the trail, and a small downward correction is dropped as before.
     assert spendproj.trail(t, 68.87, now + 3600 * 12, now + 3600 * 11) == [[now + 3600 * 12, 68.87]]
     assert spendproj.trail([[now - 600, 100.0], [now - 300, 104.0]], 102.0, now, start) == [[now - 600, 100.0], [now, 102.0]]
