@@ -1232,3 +1232,79 @@ def test_the_slop_gate_holds_the_stop_hook_and_the_daemon_gate_alike(env, monkey
     (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "adds the gate"}))
     t = _hc_finish(p, tid, run_dir)
     assert t["status"] == "queued" and "de-slop scan" in json.loads(t["result"])["woke"], t["result"]
+
+
+_COVER_DIFF = "+++ b/src/rules.py\n@@ -1,2 +1,3 @@ def decide(x):\n+def other(x):\n+++ b/tests/test_rules.py\n"
+
+
+def test_the_covering_tests_of_a_touched_module_are_picked_best_first_and_an_untouched_one_is_not(tmp_path):
+    """A diff touching src/rules.py picks the tests naming a changed function first, then the module's own
+    tests, then any test naming the module; a module the diff leaves alone, and a test that names
+    neither, add nothing."""
+    from ttp import handoffcheck
+    (tmp_path / "tests" / "pkg").mkdir(parents=True)
+    (tmp_path / "tests" / "pkg" / "rules_cases.py").write_text(
+        "def test_own_plain():\n    assert 1\n\ndef test_own_names_it():\n    assert decide(1)\n")
+    (tmp_path / "tests" / "pkg" / "other_cases.py").write_text("def test_untouched_cases():\n    assert 1\n")
+    (tmp_path / "tests" / "pkg" / "misc_cases.py").write_text("def test_misc_names_it():\n    import rules\n    decide(3)\n")
+    (tmp_path / "tests" / "test_pkg.py").write_text(
+        "def test_elsewhere_names_the_module():\n    import rules\n\n"
+        "def test_elsewhere_names_nothing():\n    assert 1\n\n"
+        "def test_elsewhere_names_both():\n    import rules\n    decide(2)\n")
+    assert handoffcheck.covering_nodes(tmp_path, _COVER_DIFF) == [
+        "tests/test_pkg.py::test_misc_names_it", "tests/test_pkg.py::test_own_names_it", "tests/test_pkg.py::test_elsewhere_names_both",
+        "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_elsewhere_names_the_module"]
+    (tmp_path / "tests" / "test_my_plug_core.py").write_text("def test_core_names_it():\n    import rules\n")
+    assert handoffcheck.covering_nodes(tmp_path, "+++ b/plugins/my-plug/rules.py\n") == [   # a plugin's own tests only
+        "tests/test_pkg.py::test_own_plain", "tests/test_pkg.py::test_own_names_it",
+        "tests/test_pkg.py::test_misc_names_it", "tests/test_my_plug_core.py::test_core_names_it"]
+    assert handoffcheck.covering_nodes(tmp_path, "+++ b/src/unrelated.py\n") == []
+    assert handoffcheck.covering_nodes(tmp_path, "+++ b/tests/test_pkg.py\n") == []
+
+
+def _cover_branch(env, tests_text):
+    """A code task on a branch checked out in the project root (as a worker's own worktree is) that changes
+    src/rules.py and adds tests/test_rules.py."""
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/cover1")
+    commit("src/rules.py", "def decide(x):\n    return x\n")
+    head = commit("tests/test_rules.py", tests_text)
+    return p, _scope_task(p, "ttp/cover1", fork), head
+
+
+def test_a_done_hand_off_is_refused_in_run_for_a_covering_test_that_fails_and_passes_once_it_is_named(env, monkeypatch):
+    """The Stop hook refuses a done hand-off while a test covering the touched module fails at the head,
+    naming it; a test the hand-off names is answered; a test that fails once and passes on the rerun is a flake
+    and no finding; a head that passed is not run again."""
+    from ttp import handoffcheck
+    flake = env["tmp"] / "flake-seen"
+    p, task, head = _cover_branch(env, (
+        "import pathlib\n\ndef test_rules_decide():\n    assert False, 'broken by the change'\n\n"
+        f"def test_rules_flaky():\n    f = pathlib.Path({str(flake)!r})\n    seen = f.exists()\n    f.write_text('x')\n    assert seen\n"))
+    run_dir = _hc_session(env, p, task["id"], monkeypatch)
+    out = _hc_stop(monkeypatch, run_dir, {"status": "done", "summary": "changes the rule"})
+    assert out and out["decision"] == "block", out
+    assert "tests/test_rules.py::test_rules_decide" in out["reason"], out
+    assert "test_rules_flaky" not in out["reason"] and "1 of the tests that cover" in out["reason"], out
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "test_rules_decide fails on the base too"},
+                               run_dir)
+    assert got["failed"] is None and "covering tests: " in got["notes"][0], got
+    assert (run_dir / handoffcheck.COVER_FILE).read_text() == head
+    monkeypatch.setattr(handoffcheck, "_pytest", lambda *a: 1 / 0)
+    assert handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir) == {}, "a passed head is not rerun"
+    assert handoffcheck.verdict(p, {}, task, {"status": "blocked", "summary": "x"}, None) == {}, "only a finished hand-off"
+
+
+def test_the_covering_tests_stop_at_their_cap_run_the_best_first_and_say_what_was_skipped(env, monkeypatch):
+    from ttp import handoffcheck
+    p, task, _ = _cover_branch(env, "import time\n\ndef test_rules_quick():\n    assert True\n\n"
+                                    "def test_rules_slow():\n    time.sleep(60)\n    assert False\n")
+    monkeypatch.setattr(handoffcheck, "COVER_MIN_S", 0)
+    cfg = {"worker": {"handoff_covering_cap_s": 8}}
+    started = time.monotonic()
+    got = handoffcheck.verdict(p, cfg, task, {"status": "done", "summary": "x"}, None)
+    assert time.monotonic() - started < 40, "the slow test is killed at the cap"
+    assert got["failed"] is None and got["notes"] == ["covering tests: 1 of 2 ran in the 8 s cap, 1 skipped"], got
+    off = {"worker": {"handoff_covering_cap_s": 0}}
+    assert handoffcheck.verdict(p, off, task, {"status": "done", "summary": "x"}, None) == {}, "0 turns it off"

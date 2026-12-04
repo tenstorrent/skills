@@ -5,6 +5,8 @@
   work keeps it. Git-ignored files are removed with it unless a result.json lists them.
 - Push ONLY your own branch. NEVER push to or force-push a shared branch, except as below.
 - De-slop: never add a second copy of a rule or an incident comment; tests assert the rule (`ttp slop --diff <base>..HEAD`).
+- A new decision or predicate function: `git grep` for the helper or settled area that already decides it first, and
+  name the one you reused, or why none fits, in the hand-off `summary`.
 - Ponytail mode (skill `tt-ponytail`): the smallest change that fully solves the task. No code it does not
   need (speculative options, layers, fallbacks, copied trees); reuse what exists; delete before you add.
 - Reproduce first, then fix. Add or update a test that fails without the fix (in its area's case file, if any).

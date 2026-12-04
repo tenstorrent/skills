@@ -30,6 +30,10 @@ of its new tests failing on the base commit (new_test_gap), whatever ran it, and
 review.stack_lines, either be a stacked part or say `why this size:` (size_gap); and every code hand-off meets the
 slop scan of its diff (slop_gate): the first one with findings is sent back with them, a later one goes
 through with them noted for the reviewer, and a scan that cannot run or finish never holds the hand-off.
+A done hand-off also runs the tests that cover the modules its diff touches (covering_gap), beyond the smoke set,
+for at most `worker.handoff_covering_cap_s` seconds (45; 0 turns it off): the failures at the head go back in the
+same session under the send-back cap, what the time did not fit is skipped and noted, and the full required suite
+still runs only after landing.
 The tests count only the tests its own commits add (_own_tests: never those a known base or the accepted
 head it continues already reaches); a run on the GLM model is checked
 further: its branch's added test lines must not name the real /tmp, /home, ~ or Path.home()
@@ -39,12 +43,15 @@ changes code carries its adversarial `probes` (probe_gap). A failure sends back 
 the same cap."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -74,6 +81,11 @@ CODE_CHECK = "new-test check"        # any other run's: a new test must be shown
 SLOP_BUDGET_S = 60                  # the slop scan's own time box at a hand-off
 SLOP_STEP_SHARE = 0.5               # inside a daemon tick step, the share of the step's time left the scan may use
 SLOP_SHOW = 20                      # the findings a send-back lists
+COVER_CAP_S = 45                    # the covering tests' time box at a hand-off (worker.handoff_covering_cap_s)
+COVER_MIN_S = 15                    # less time than this left: they are skipped, a pytest start alone takes seconds
+COVER_MAX_NODES = 300               # the tests one run names, best ranked first
+COVER_SHOW = 20                     # the failing tests a send-back lists
+COVER_FILE = "handoff_covering.ok"  # in the run dir: the head whose covering tests passed
 SLOP_NOTE_CHARS = 600               # the findings a passing hand-off's note carries into the log
 # The real machine's paths in a test (a temp dir or the user's home): a string literal that opens with one, or
 # Path.home(); tmp_path or monkeypatch on the line clears it. Paths in docstrings, comments, the middle of a string
@@ -311,6 +323,106 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
             {n["at"] for n in d["new_noisy"][:SLOP_SHOW]})
 
 
+def covering_nodes(root: Path, diff: str) -> list[str]:
+    """The pytest node ids of the tests that cover the modules `diff` touches, best first: a test whose body
+    names a function the diff changes, then the rest of the module's own tests (`tests/test_<module>.py`, or
+    `tests/<dir>/<module>_cases.py`, run under `tests/test_<dir>.py`, which includes them), then any other test, in a case file too, that
+    names the module."""
+    files = [f for f in re.findall(r"^\+\+\+ b/(.+\.py)$", diff, re.M) if not TEST_FILE.search(f) and Path(f).stem != "__init__"]
+    mods = {Path(f).stem for f in files}
+    prefixes = tuple(f"test_{m.group(1).replace('-', '_')}" for f in files if (m := re.match(r"plugins/([^/]+)/", f)))   # a plugin's tests only
+    funcs = {a or b for a, b in re.findall(r"^@@.*?@@\s*(?:async\s+)?def (\w+)|^[+-]\s*(?:async\s+)?def (\w+)", diff, re.M)}
+    func_re = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(funcs))) + r")\b") if funcs else None
+    ranked: dict[str, int] = {}
+
+    def add(path: Path, host: str, mod: str, own: bool) -> None:
+        mod_re = re.compile(rf"\b{re.escape(mod)}\b")
+        try:
+            text = path.read_text(encoding="utf-8")
+            if not own and not mod_re.search(text):
+                return
+            lines, tree = text.splitlines(), ast.parse(text)
+        except (OSError, SyntaxError, ValueError):
+            return
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"):
+                body = "\n".join(lines[n.lineno - 1:n.end_lineno])
+                names_mod = own or mod_re.search(body)
+                rank = 0 if names_mod and func_re and func_re.search(body) else 1 if own else 2 if names_mod else None
+                if rank is not None:
+                    ranked[f"{host}::{n.name}"] = min(rank, ranked.get(f"{host}::{n.name}", rank))
+
+    for mod in sorted(mods):
+        for case in sorted((root / "tests").glob("*/*_cases.py")):
+            add(case, f"tests/test_{case.parent.name}.py", mod, case.stem == f"{mod}_cases")
+        for path in sorted((root / "tests").glob("test_*.py")):
+            own = path.stem in (f"test_{mod}", f"{mod}_test")
+            if own or not prefixes or path.stem.startswith(prefixes):
+                add(path, f"tests/{path.name}", mod, own)
+    return sorted(ranked, key=lambda n: ranked[n])
+
+
+def _pytest(root: Path, nodes: list[str], seconds: float) -> tuple[list[str], int]:
+    """Run `nodes` under pytest in `root` for at most `seconds`: (the ids that failed, the ids that finished).
+    The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id."""
+    env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}   # a kill keeps what ran
+    proc = subprocess.Popen([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", *nodes],
+                            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        out = proc.communicate(timeout=max(seconds, 1))[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out = proc.communicate()[0]
+    out = out or ""
+    return (sorted(set(re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)", out, re.M))),
+            len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)))
+
+
+def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run_dir: Path | None = None,
+                 deadline: float | None = None) -> tuple[str | None, str]:
+    """The run of the tests that cover the modules the diff touches (covering_nodes), beyond the smoke
+    set, as a done hand-off's gate: (a send-back line naming the ones that fail at the head twice, or None;
+    a note for the log saying what was skipped). It runs only where the checkout is at `head`, for at most
+    `worker.handoff_covering_cap_s` seconds (COVER_CAP_S; 0 turns it off), cut to what is left before `deadline`
+    (scan_budget): the best-ranked tests run first and the rest are skipped and counted. A test the hand-off
+    names is taken as answered, and a passing head is not run again (COVER_FILE). It never holds a hand-off it
+    cannot run."""
+    cap = (cfg.get("worker") or {}).get("handoff_covering_cap_s", COVER_CAP_S)
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap < 0:
+        cap = COVER_CAP_S
+    marker = None if run_dir is None else run_dir / COVER_FILE
+    try:
+        shas = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD", head], capture_output=True, text=True,
+                              timeout=DEFAULT_TIMEOUT_S).stdout.split()
+        budget = scan_budget(cap, deadline)
+        if not cap or len(shas) != 2 or shas[0] != shas[1] or budget < COVER_MIN_S or \
+                (marker and marker.exists() and marker.read_text() == shas[0]):
+            return None, ""
+        nodes = covering_nodes(root, diff)[:COVER_MAX_NODES]
+        if not nodes:
+            return None, ""
+        started = time.monotonic()
+        bad, ran = _pytest(root, nodes, budget * 0.8)   # the rest of the time is for rerunning what failed
+        ran = min(ran, len(nodes))   # a parametrized test finishes more ids than it was named by
+        if bad:   # a flake is no finding: what failed runs once more in the time left; a rerun that cannot finish confirms nothing
+            again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), 1))
+            bad = again if done >= len(bad) else bad
+        named = json.dumps(handoff)
+        bad = [b for b in bad if b.rsplit("::", 1)[-1] not in named]
+        note = f"covering tests: {ran} of {len(nodes)} ran in the {cap:g} s cap, {len(nodes) - ran} skipped"
+        if not bad:
+            if marker:
+                durable_write(marker, shas[0])
+            return None, note
+        return (f"{len(bad)} of the tests that cover the modules this change touches fail at your head "
+                f"({note}; the full required suite is not re-run here):\n" + "\n".join(bad[:COVER_SHOW]) +
+                "\nRun them, fix what your change broke and stop again. A failure that is on the base too: name "
+                "the test in your hand-off and it passes.", note)
+    except (OSError, ValueError, subprocess.SubprocessError):   # a run that cannot happen holds nothing
+        return None, ""
+
+
 def _sendbacks(task: dict, run_dir: Path | None) -> int:
     """The send-backs this task's hand-offs have used: the count its last recorded hand-off carries
     (KEY) plus this run's Stop-hook refusals, so the slop gate never sends the same hand-off twice."""
@@ -398,11 +510,11 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
     line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline) if done else (None, "", set())
-    notes = [note] if note else []
+    cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline) if done else (None, "")
+    notes = [n for n in (note, cover_note) if n]
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
-        if line:
-            gaps.append(line)
+        gaps += [g for g in (cover, line) if g]
         return ({"name": CODE_CHECK, "output": "\n".join(gaps)}, notes) if gaps else (None, notes)
     from . import slop
     try:
@@ -416,7 +528,7 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
         + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff) if done else None] if gap] \
-        + ([line] if line else [])
+        + [g for g in (cover, line) if g]
     return ({"name": GLM_CHECK, "output": "\n".join(out)}, notes) if out else (None, notes)
 
 
