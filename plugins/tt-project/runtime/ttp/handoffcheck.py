@@ -83,6 +83,7 @@ SLOP_STEP_SHARE = 0.5               # inside a daemon tick step, the share of th
 SLOP_SHOW = 20                      # the findings a send-back lists
 COVER_CAP_S = 45                    # the covering tests' time box at a hand-off (worker.handoff_covering_cap_s)
 COVER_FIRST = 0.8                   # the share of the time the first run gets: the rest reruns what failed
+COVER_FLOOR_S = 1                   # the least a pytest run is given
 COVER_MIN_S = 15                    # less time than this left: they are skipped, a pytest start alone takes seconds
 COVER_MAX_NODES = 300               # the tests one run names, best ranked first
 COVER_SHOW = 20                     # the failing tests a send-back lists
@@ -380,7 +381,7 @@ def _pytest(root: Path, nodes: list[str], seconds: float) -> tuple[list[str], in
     The run is killed at the limit, and what finished counts. Faults of pytest itself fail no id."""
     env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}   # a kill keeps what ran
     out = boundedchild.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=no", *nodes],
-                           max(seconds, 1), cwd=str(root), env=env, stderr="stdout").out or ""
+                           max(seconds, COVER_FLOOR_S), cwd=str(root), env=env, stderr="stdout").out or ""
     return (sorted(set(re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)", out, re.M))),
             len(re.findall(r"^\S+::\S+ (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)", out, re.M)))
 
@@ -399,9 +400,10 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         cap = COVER_CAP_S
     marker = None if run_dir is None else run_dir / COVER_FILE
     try:
-        shas = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD", head], capture_output=True, text=True,
+        revs = ["HEAD", head]
+        shas = subprocess.run(["git", "-C", str(root), "rev-parse", *revs], capture_output=True, text=True,
                               timeout=DEFAULT_TIMEOUT_S).stdout.split()
-        if not cap or len(shas) != 2 or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
+        if not cap or len(shas) != len(revs) or shas[0] != shas[1] or scan_budget(cap, deadline) < COVER_MIN_S:
             return None, ""
         if marker and marker.exists():   # a head that passed is not run again; its note is kept
             seen = marker.read_text().split("\n", 1)
@@ -415,7 +417,7 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
         bad, ran = _pytest(root, nodes, budget * COVER_FIRST)
         ran = min(ran, len(nodes))   # a parametrized test finishes more ids than it was named by
         if bad:   # a flake is no finding: what failed runs once more in the time left; a rerun that cannot finish confirms nothing
-            again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), 1))
+            again, done = _pytest(root, bad, max(budget - (time.monotonic() - started), COVER_FLOOR_S))
             bad = again if done >= len(bad) else bad
         named = json.dumps(handoff)
         bad = [b for b in bad if not re.search(rf"\b{re.escape(b.rsplit('::', 1)[-1])}\b", named)]
