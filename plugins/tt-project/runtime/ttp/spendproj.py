@@ -44,15 +44,15 @@ def trail(prev, spent: float, now: float, start: float | None = None) -> list[li
 
 
 def rate(readings, spent: float, now: float, start: float | None = None) -> float | None:
-    """Dollars per hour: once `readings` span TRAIL_MIN_S, their slope to `spent` now (kept out when
-    it is below the newest reading: a partial sum) with the one steepest step left out (while the
-    steps left still span TRAIL_MIN_S), so a single jump up or down is never the rate; else `spent` over the time since `start`; None when neither
-    can be measured."""
+    """Dollars per hour: once the readings (and `spent` now, kept out when it is below the newest reading:
+    a partial sum) span TRAIL_MIN_S, their slope with the one steepest step left out while the steps left
+    still span TRAIL_MIN_S, so a single jump up or down is never the rate; else `spent` over the time
+    since `start`; None when neither can be measured."""
     rows = [(float(r[0]), float(r[1])) for r in readings or [] if isinstance(r, (list, tuple)) and len(r) == 2]
-    if rows and now - rows[0][0] >= TRAIL_MIN_S:
-        pts = rows + ([(now, spent)] if now > rows[-1][0] and spent >= rows[-1][1] else [])
+    pts = rows + ([(now, spent)] if rows and now > rows[-1][0] and spent >= rows[-1][1] else [])
+    if pts and pts[-1][0] - pts[0][0] >= TRAIL_MIN_S:
         steps = [(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:])]
-        steep = max(steps, key=lambda s: s[0] / max(s[1], 1.0), default=None)
+        steep = max(steps, key=lambda s: s[0] / max(s[1], 1.0))
         if len(steps) > 1 and sum(s[1] for s in steps) - steep[1] >= TRAIL_MIN_S:
             steps.remove(steep)
         return max(sum(s[0] for s in steps), 0.0) / (max(sum(s[1] for s in steps), 1.0) / HOUR)

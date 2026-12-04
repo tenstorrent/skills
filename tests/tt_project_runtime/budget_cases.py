@@ -5309,6 +5309,10 @@ def test_a_partial_sum_far_below_the_total_is_bridged_not_made_the_slopes_base()
         per_h = spendproj.rate(gap, total, now, start)
         assert per_h == pytest.approx(true, rel=0.05)
         assert "reaches the cap" not in spendproj.line(total, 5000.0, per_h, reset, now, _PROJ_ZONE)
+    # A bridged reading adds no point, so the span is the stored readings' own: under the floor, the period's average.
+    short = [[now - 1000, 1000.0], [now - 700, 1100.0]]
+    assert spendproj.trail(short, 400.0, now, start) == short
+    assert spendproj.rate(short, 400.0, now, start) == pytest.approx(400.0 / 23.6)
     # A new period still resets the trail, and a small downward correction is dropped as before.
     assert spendproj.trail(t, 68.87, now + 3600 * 12, now + 3600 * 11) == [[now + 3600 * 12, 68.87]]
     assert spendproj.trail([[now - 600, 100.0], [now - 300, 104.0]], 102.0, now, start) == [[now - 600, 100.0], [now, 102.0]]
