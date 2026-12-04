@@ -377,9 +377,11 @@ coordinator with that evidence.
   test naming a touched module; in each group the module's own `tests/<dir>/<module>_cases.py` or
   `tests/test_<module>.py` first), beyond the smoke set. The best-ranked tests run on their own first. Those that fail twice are sent back in the same session
   under the send-back cap, a test the hand-off names counts as answered, and what the cap did not fit is
-  skipped and noted, with the failures the hand-off named. The tests run under `worker.handoff_python` when set, else
+  skipped and noted, with the failures the hand-off named. The tests run under `worker.handoff_python` when set (a bare
+  name such as `python3` is looked up on PATH; a setting naming no executable is ignored, and the note says so), else
   the repository's venv python, else the daemon's; a collection or setup error (a package the interpreter lacks) is a
-  broken check, noted and never a failed test. The full required suite still runs once, after landing.
+  broken check, noted and never a failed test. A head where no covering test passed is not marked as passed, so a fix
+  at the same head runs them again. The full required suite still runs once, after landing.
   A harness task's checks also get the daemon's verdict on whether its commits land:
   `TTP_HARNESS_LANDING` is `merged` (in the harness HEAD), `lands` (on the task's branch
   `ttp/harness-t<id>`, which fast-forwards the harness HEAD: the daemon merges it when the run ends),

@@ -1425,22 +1425,31 @@ def _cover_venv(root, pkg_dir):
     (bin_ / "pytest").write_text("")
 
 
-def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(env):
-    from ttp import handoffcheck
+def _cover_pkg_branch(env):
+    """_cover_branch with a test that imports venvonlypkg, and the folder that has it (the daemon's python has not)."""
     pkgs = env["tmp"] / "pkgs"
     pkgs.mkdir()
     (pkgs / "venvonlypkg.py").write_text("VALUE = 1\n")
-    p, task, _ = _cover_branch(env, "import venvonlypkg\n\ndef test_rules_pkg():\n    assert venvonlypkg.VALUE == 1\n")
-    hand = {"status": "done", "summary": "x"}
-    assert "broken" in handoffcheck.verdict(p, {}, task, hand, None)["notes"][0], "the daemon's python lacks the package"
+    return (*_cover_branch(env, "import venvonlypkg\n\ndef test_rules_pkg():\n    assert venvonlypkg.VALUE == 1\n"), pkgs)
+
+
+def test_the_covering_tests_run_under_the_projects_venv_python_not_the_daemons(env):
+    """A head where every covering test errored is not marked as passed, so the fix at the same head runs them again."""
+    from ttp import handoffcheck
+    p, task, head, pkgs = _cover_pkg_branch(env)
+    run_dir, hand = env["tmp"] / "run-cover", {"status": "done", "summary": "x"}
+    run_dir.mkdir()
+    assert "broken" in handoffcheck.verdict(p, {}, task, hand, run_dir)["notes"][0], "the daemon's python lacks the package"
+    assert not (run_dir / handoffcheck.COVER_FILE).exists(), "nothing passed: no pass marker"
     _cover_venv(p.root, pkgs)
-    got = handoffcheck.verdict(p, {}, task, hand, None)
+    got = handoffcheck.verdict(p, {}, task, hand, run_dir)
     assert got["failed"] is None and got["notes"] == ["covering tests: 1 of 1 ran in the 45 s cap, 0 skipped"], got
+    assert (run_dir / handoffcheck.COVER_FILE).read_text().split("\n")[0] == head
     other = env["tmp"] / "other-python"
     other.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
     other.chmod(0o755)
-    assert handoffcheck.cover_python({"worker": {"handoff_python": str(other)}}, p.root) == str(other), "the setting wins"
-    assert handoffcheck.cover_python({"worker": {"handoff_python": "/no/such/python"}}, p.root).endswith(".venv/bin/python")
+    assert handoffcheck.cover_python({"worker": {"handoff_python": str(other)}}, p.root) == (str(other), ""), "the setting wins"
+    assert handoffcheck.cover_python({"worker": {"handoff_python": "/no/such/python"}}, p.root)[0].endswith(".venv/bin/python")
 
 
 def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_still_counts(env):
@@ -1453,10 +1462,51 @@ def test_a_collection_or_setup_error_is_a_broken_check_and_an_assertion_failure_
     assert "test_rules_setup" not in out and "1 collection or setup errors" in out, got
     (env["tmp"] / "t").mkdir()
     (env["tmp"] / "t" / "test_c.py").write_text("import nosuchpackage_x\n\ndef test_c():\n    assert True\n")
-    assert handoffcheck._pytest(env["tmp"], ["t/test_c.py::test_c"], 30) == ([], 0, 1)
+    assert handoffcheck._pytest(env["tmp"], ["t/test_c.py::test_c"], 30) == ([], 0, 1, 0)
+    bare = env["tmp"] / "no-pytest-python"
+    bare.write_text(f'#!/bin/sh\nexec {sys.executable} -I -S "$@"\n')   # no site-packages: no pytest
+    bare.chmod(0o755)
+    assert handoffcheck._pytest(env["tmp"], ["t/test_c.py::test_c"], 30, str(bare)) == ([], 0, 1, 0), "no pytest is a broken check"
 
 
 def test_the_hand_off_covering_settings_are_known_config_keys():
     from ttp import project
     assert project.unknown_key_hint("worker.handoff_python") is None
     assert project.unknown_key_hint("worker.handoff_covering_cap_s") is None
+
+
+def test_a_bare_handoff_python_name_is_looked_up_on_path_and_the_covering_tests_run_under_it(env, monkeypatch):
+    from ttp import handoffcheck
+    p, task, _, pkgs = _cover_pkg_branch(env)
+    _cover_venv(env["tmp"] / "on-path", pkgs)   # the python3 PATH finds has the package; the daemon's has not
+    found, which = env["tmp"] / "on-path" / ".venv" / "bin" / "python", shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: str(found) if name == "python3" else which(name, *a, **k))
+    got = handoffcheck.verdict(p, {"worker": {"handoff_python": "python3"}}, task, {"status": "done", "summary": "x"}, None)
+    assert got["failed"] is None and got["notes"] == ["covering tests: 1 of 1 ran in the 45 s cap, 0 skipped"], got
+
+
+def test_a_handoff_python_naming_no_executable_is_noted_as_ignored_and_the_tests_fall_back(env):
+    from ttp import handoffcheck
+    p, task, _ = _cover_branch(env, "def test_rules_plain():\n    assert True\n")
+    _cover_venv(p.root, env["tmp"])   # the fallback: the repository's venv
+    plain = env["tmp"] / "not-executable"
+    plain.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    got = handoffcheck.verdict(p, {"worker": {"handoff_python": str(plain)}}, task, {"status": "done", "summary": "x"}, None)
+    note = got["notes"][0]
+    assert got["failed"] is None and note.startswith("covering tests: 1 of 1 ran in the 45 s cap, 0 skipped; "), got
+    assert f"; worker.handoff_python {str(plain)!r} ignored (no executable file there): ran under " in note, got
+    assert note.endswith(".venv/bin/python"), got
+    _, why = handoffcheck.cover_python({"worker": {"handoff_python": "no-such-python-x"}}, p.root)
+    assert why.startswith("worker.handoff_python 'no-such-python-x' ignored (not found on PATH): ran under "), why
+
+
+def test_a_head_with_a_passing_covering_test_beside_a_broken_one_still_writes_its_pass_marker(env):
+    from ttp import handoffcheck
+    p, task, head = _cover_branch(env, (
+        "import pytest\n\n@pytest.fixture\ndef needs():\n    import nosuchpackage_x\n\n"
+        "def test_rules_setup(needs):\n    assert True\n\ndef test_rules_real():\n    assert True\n"))
+    run_dir = env["tmp"] / "run-cover"
+    run_dir.mkdir()
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir)
+    assert got["failed"] is None and "; 1 collection or setup errors" in got["notes"][0], got
+    assert (run_dir / handoffcheck.COVER_FILE).read_text().split("\n")[0] == head
