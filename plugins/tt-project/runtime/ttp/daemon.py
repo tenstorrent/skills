@@ -24352,7 +24352,7 @@ def _with_id(text: str, eid: int) -> str:
 
 
 def _cut(text: str, n: int, where: str) -> str:
-    """`text` within `n` characters; a cut one says so and where the whole text is. A cut point
+    """`text` within about `n` characters; a cut one says so and where the whole text is. A cut point
     inside a `ttp config` command moves past it (coord.config_safe_cut): its key and value stay
     whole, so what the coordinator reads never loses the setting a hand-off names."""
     if len(text) <= n:

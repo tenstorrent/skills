@@ -13897,12 +13897,6 @@ def _log_account_change(key: str, old, new) -> None:
     print(f"logged in {accountset.log_path()}; undo: {undo}")
 
 
-def _user_only_change(raw: dict, key: str, val) -> str | None:
-    """The user-only setting writing `val` at `key` would change: coordinator.user_only_change."""
-    from .coordinator import user_only_change
-    return user_only_change(raw, key, val)
-
-
 def _no_spill_run_refusal(key: str, value: str) -> str:
     """Why a run may not set the account's spill ban list to `value`: it drops a host the list bans now
     (only the user lifts a ban; a run may add hosts); else ""."""
@@ -14045,9 +14039,9 @@ def cmd_config(a) -> None:
         val = config_value(p, a.key, val)
     except ValueError as e:
         die(str(e))
-    from . import configwho
+    from . import configwho, coordinator
     setter, grant = configwho.from_env(), None
-    if run and (k := _user_only_change(p.raw_config(), a.key, val)):
+    if run and (k := coordinator.user_only_change(p.raw_config(), a.key, val)):
         # A run can be steered by text it reads; these change only in a coordinator turn that carries
         # the user's yes (coordinator.NEEDS_USER), as `ttp say` is refused inside a run, or for a dollar
         # cap, on the user's own logged message carrying the setting itself (capword).
@@ -14161,10 +14155,10 @@ def config_warnings(p, key: str) -> list[str]:
 def _config_remove(p, key: str, run) -> None:
     """`ttp config NAME KEY ''`: remove KEY from project.json so it reads its default again (as '' does for
     --account settings), never store "" over a list or object. The same who-may gates as setting it."""
-    from . import configwho
+    from . import configwho, coordinator
     if why := _worker_refused(key, removing=True):
         die(why)
-    if run and (k := _user_only_change(p.raw_config(), key, None)):
+    if run and (k := coordinator.user_only_change(p.raw_config(), key, None)):
         _refuse_user_only_in_run(k)
     was = configwho.at(p.raw_config(), key)
     try:

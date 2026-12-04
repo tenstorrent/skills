@@ -6685,11 +6685,12 @@ def test_a_hand_off_naming_a_user_only_config_key_gets_the_ask_marker(env):
     assert coord.user_only_config_advice("read ttp config demo checks.slots", raw) == "read ttp config demo checks.slots"
 
 
-def test_a_shortened_hand_off_never_cuts_inside_a_ttp_config_command():
+def test_a_shortened_hand_off_never_cuts_inside_a_ttp_config_command(env):
     """A hand-off cut for an event or the digest keeps a `ttp config` command whole: the cut moves
     past the command, so the key and value stay readable (daemon._cut, coordinator.clip)."""
     from ttp import daemon as dm
     from ttp import coordinator as coord
+    p = make(env)
     filler = "x" * 40
     text = f"{filler} ttp config demo budget.daily_usd 25 then more text"
     cut = dm._cut(text, 80, "r")
@@ -6697,6 +6698,10 @@ def test_a_shortened_hand_off_never_cuts_inside_a_ttp_config_command():
     one = coord.clip(text, 55)
     assert "ttp config demo budget.daily_usd 25" in one, "the clip split the command"
     assert coord.clip("short enough", 60) == "short enough"
+    marked = coord.user_only_config_advice(f"{filler} ttp config demo budget.compact_window_tokens 60000 then more text", p.raw_config())
+    assert coord.USER_ONLY_ADVICE in dm._cut(marked, 90, "r"), "the cut dropped the marker after the command"
+    assert coord.USER_ONLY_ADVICE in coord.clip(marked, 70), "the clip dropped the marker after the command"
+    assert coord.user_only_config_advice(marked, p.raw_config()) == marked, "a marked command is marked once"
 
 
 def test_a_user_only_setting_is_named_by_its_key_not_by_a_plain_last_word():
