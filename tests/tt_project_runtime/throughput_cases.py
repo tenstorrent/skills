@@ -2096,14 +2096,17 @@ def _tp_classed_wait(p, now, start, end, causes=None, record=True):
     return _tp_lane(rep, "worker_slots"), throughput.text({**rep, "changes": [], "kept": []})
 
 
-def _tp_cap(running, ready=True, lost=0, limit=2):
-    return {"key": "budget.max_parallel_workers", "limit": limit, "running": running, "lost": lost, "ready": ready}
+def _tp_cap(running, ready=True, lost=0, limit=2, by=None):
+    return {"key": "budget.max_parallel_workers", "limit": limit, "running": running, "lost": lost, "ready": ready,
+            **({"by": by} if by else {})}
 
 
 def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_start_and_end(env):
     """Each wait over threshold is classed from the cap record its run's ready_wait keeps: ready at the cap
     is capacity contention, ready under it idle eligible capacity, not ready a blocked dependency, a counted
-    slot with no live process a lost runner, and a wait a ready check did not see whole is unknown."""
+    slot with no live process a lost runner, a hold by the machine-wide limit capacity contention however few
+    this project runs, a hold the cap does not explain (a login) unknown, and a wait a ready check did not
+    see whole is unknown."""
     from ttp import throughput
     p = make(env)
     now = time.time()
@@ -2112,6 +2115,8 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
              ("idle_eligible_capacity", _tp_cap(1), _tp_cap(1), None, "idle"),
              ("blocked_dependency", _tp_cap(2, ready=False), _tp_cap(2, ready=False), None, None),
              ("lost_runner", _tp_cap(2, lost=1), _tp_cap(2, lost=1), None, None),
+             ("capacity_contention", _tp_cap(1, by="machine_limit"), _tp_cap(1, by="machine_limit"), None, "at_limit"),
+             ("unknown", _tp_cap(1, by="logged_out"), _tp_cap(1, by="logged_out"), None, "unknown"),
              ("unknown", _tp_cap(2), _tp_cap(2), {"daemon_gap": 7 * 3600, "project_cap": 3600}, "unknown")]
     for cls, start, end, causes, counter in cases:
         p.db.x("DELETE FROM runs")

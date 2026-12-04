@@ -199,6 +199,10 @@ def _cap_state(c) -> str | None:
         return None
     if not c.get("ready"):
         return "blocked_dependency"
+    if c.get("by") == "machine_limit":   # the machine's workers were full, whatever this project ran
+        return "capacity_contention"
+    if c.get("by"):   # held by a login, its own checks or the like: the project's cap says nothing
+        return None
     if c["running"] < c["limit"]:
         return "idle_eligible_capacity"
     return "lost_runner" if c["running"] - int(c.get("lost") or 0) < c["limit"] else "capacity_contention"

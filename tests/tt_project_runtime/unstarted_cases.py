@@ -1176,3 +1176,5 @@ def test_the_ready_check_keeps_the_cap_in_force_and_ready_state_at_a_waits_start
     rw = readywait.take(d._ready_acc, tid, start + 130, start, start + 120)
     assert rw["wait_cap"] == {"start": want, "end": want}, rw
     assert readywait.cap("resource", "k", 2, 2, 0)["ready"] is False   # held by a pause or lock: not ready
+    assert "by" not in readywait.cap("project_cap", "k", 2, 2, 0)
+    assert readywait.cap("machine_limit", "k", 2, 1, 0)["by"] == "machine_limit"   # not the project cap's doing

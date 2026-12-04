@@ -37,6 +37,7 @@ from .db import dependency_ids
 
 CAUSES = ("project_cap", "machine_limit", "checks", "budget_gate", "resource", "dispatch", "logged_out", "daemon_gap",
           "glm_window", "other", "unrecorded")
+CAP_CAUSES = ("project_cap", "budget_gate", "dispatch", "resource")   # holds the cap record of a sight explains
 LABELS = {"project_cap": "project cap", "machine_limit": "machine-wide limit", "checks": "own checks",
           "budget_gate": "budget gate", "resource": "resource", "dispatch": "dispatch (free place)",
           "logged_out": "logged out", "daemon_gap": "no ready check",
@@ -104,8 +105,11 @@ def cause(why, held_by: str | None, gate, free: bool, held: bool = False, preche
 def cap(c: str, key: str, limit: int, running: int, lost: int) -> dict:
     """One sight's cap record: the limit in force (`key`, `limit`), the runs counted against it (`running`,
     `lost` of them with no live process), and whether the task was ready: its dependencies met and start
-    condition passed (it is in the ready list) and not held by a pause or lock (cause "resource")."""
-    return {"key": key, "limit": limit, "running": running, "lost": lost, "ready": c != "resource"}
+    condition passed (it is in the ready list) and not held by a pause or lock (cause "resource"). A hold
+    the project's own cap does not explain (the machine-wide limit, a login, its own checks) keeps its cause
+    as `by`, so the count against the project's cap is not read as the reason."""
+    return {"key": key, "limit": limit, "running": running, "lost": lost, "ready": c != "resource",
+            **({} if c in CAP_CAUSES else {"by": c})}
 
 
 def note(acc: dict, tid: int, c: str, now: float, since, cap: dict | None = None) -> None:
