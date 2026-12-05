@@ -3953,6 +3953,7 @@ def test_coordsession_the_coordinator_wake_runs_the_long_form_of_its_model_and_a
     p, holder, sessions, turn, head, context = _cs_daemon(env, monkeypatch)
     monkeypatch.setattr(coordsession, "CLI_WINDOWS", {})
     monkeypatch.setattr(coordsession, "RUN_MODELS", {})
+    monkeypatch.setattr(coordsession, "PROBE_MISSES", {})
     cfg = p.raw_config()
     cfg.setdefault("providers", {}).setdefault("fake", {}).setdefault("tiers", {})["light"] = {"model": "fam-5-2"}
     p.config_path.write_text(json.dumps(cfg))
@@ -3982,6 +3983,7 @@ def test_coordsession_the_coordinator_wake_runs_the_long_form_of_its_model_and_a
     monkeypatch.setattr(Fake, "model_window", lambda self, m: 1 / 0)   # a probe that raises: the wake still runs
     turn("EVENTS 4")
     assert [m for r, m in built if r == "coordinator"][-1] == "fam-5-2"
+    assert "fam-5-2" in coordsession.PROBE_MISSES   # and it is not asked again at once
     # a provider that reports no window is never probed; a window the agent reports for a known model (1M)
     # does not widen the harness's safety ceiling, unless that model runs its "[1m]" form
     from ttp.providers import get_provider
@@ -4015,6 +4017,7 @@ esac
     script.chmod(0o755)
     monkeypatch.setattr(Claude, "binary", lambda self: str(script))
     monkeypatch.setattr(coordsession, "CLI_WINDOWS", {})
+    monkeypatch.setattr(coordsession, "PROBE_MISSES", {})
     monkeypatch.setattr(coordsession, "RUN_MODELS", {})
     prov = Claude()
     ids = ("fam-5-2", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]")

@@ -364,6 +364,7 @@ def probe_window(prov, model: str) -> int:
         run = prov.long_form(model)
         if window := int(prov.model_window(run) or 0):
             RUN_MODELS[model], CLI_WINDOWS[model] = run, window
+            PROBE_MISSES.pop(model, None)
     return CLI_WINDOWS.get(model, 0)
 
 
