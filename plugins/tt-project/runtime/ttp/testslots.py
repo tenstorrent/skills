@@ -140,7 +140,8 @@ GIT_PROBE_S = 10     # `git rev-parse` timeout
 XDIST_PROBE_S = 30   # the xdist import probe's timeout
 XDIST_MISSING_RC = 3   # XDIST_PROBE's exit code when xdist is not installed
 SHEBANG_READ_B = 512   # bytes of a script read for its interpreter line
-OPT_PAIR = 2         # an option word and its separate value; also a backslash and the character it escapes
+OPT_PAIR = 2         # an option word and its separate value
+ESCAPE_LEN = 2       # a backslash and the character it escapes
 SUBST_OPEN = "$("    # shell command substitution opener
 PROJECT_WORKERS_MAX = 8       # checks.test_project_workers base: at most this many test workers per project ...
 CORES_PER_PROJECT_WORKER = 8  # ... and one per this many cores, at least WORKERS_FLOOR (project_workers)
@@ -2061,8 +2062,8 @@ class _SuiteWait:
             if not self.told and self.waiting:
                 self.waiting(True)
             self.told = time.time()
-            line = self._wait_line(c)
-            self.tell and self.tell(line)
+            if self.tell:
+                self.tell(self._wait_line(c))
         if expired:
             return None
         time.sleep(poll_s(HEAD_POLL_S if c.pos < c.slots else POLL_S))
@@ -2141,11 +2142,11 @@ def _segments(cmd: str) -> list[list[tuple[int, int, str]]]:
         while i < n and (cmd[i] not in _STOP or (i == start and cmd.startswith("&>", i))):
             c = cmd[i]
             if cmd.startswith((">&", "<&", "&>"), i):
-                word.append(cmd[i:i + OPT_PAIR])
-                i += OPT_PAIR
+                word.append(cmd[i:i + len(">&")])
+                i += len(">&")
             elif c == "\\":
-                word.append(cmd[i + 1:i + OPT_PAIR])
-                i += OPT_PAIR
+                word.append(cmd[i + 1:i + ESCAPE_LEN])
+                i += ESCAPE_LEN
             elif cmd.startswith(SUBST_OPEN, i):
                 j = _paren_end(cmd, i + 1)
                 word.append(cmd[i:j + 1])
@@ -2186,7 +2187,7 @@ def _paren_end(cmd: str, i: int) -> int:
         elif c == '"':
             i += 1
             while i < n and cmd[i] != '"':
-                i += OPT_PAIR if cmd[i] == "\\" else 1
+                i += ESCAPE_LEN if cmd[i] == "\\" else 1
         elif c == "(":
             depth += 1
         elif c == ")":
@@ -2309,7 +2310,7 @@ def _pools(seg: list) -> bool:
             continue
         if b != "detach":
             return True
-        opts = words[i + OPT_PAIR:]
+        opts = words[i + len((a, b)):]
         opts = opts[:opts.index("--")] if "--" in opts else opts
         return not any(o == "--remote" or o.startswith("--remote=") for o in opts)
     return False
