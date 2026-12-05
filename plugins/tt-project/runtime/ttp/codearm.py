@@ -430,7 +430,7 @@ def task_handed_back(p, task_id) -> str:
 
 def run_summary(stats: dict | None) -> dict | None:
     """What a run note keeps of the chat bridge's stats for the per-arm table: tokens (uncached in, cached in,
-    out), calls, refusals (429/503 given up, rate-limit faults), busy waits and server wait seconds."""
+    out), calls, refusals (429/503 given up, rate-limit faults), hung calls (cut after the idle limit), busy waits and server wait seconds."""
     if not isinstance(stats, dict):
         return None
     u = stats.get("usage") if isinstance(stats.get("usage"), dict) else {}
@@ -443,7 +443,7 @@ def run_summary(stats: dict | None) -> dict | None:
         v = d.get(k)
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
     return {"calls": n(u, "calls"), "in": n(u, "input_tokens"), "cached": n(u, "cache_read_input_tokens"),
-            "out": n(u, "output_tokens"), "waits": n(busy, "waits"), "refusals": n(busy, "gave_up") + n(faults, "rate_limit"),
+            "out": n(u, "output_tokens"), "waits": n(busy, "waits"), "refusals": n(busy, "gave_up") + n(faults, "rate_limit"), "hung": n(faults, "hung"),
             "wait_s": round(sum(float(c.get("wait_s") or 0) for c in calls if isinstance(c, dict))
                             + float(busy.get("waited_s") or 0), 1)}
 

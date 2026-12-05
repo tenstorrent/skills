@@ -204,8 +204,9 @@ def note(model: str, headers, now: float | None = None) -> None:
             glmquota._write(path, st)
 
 
-def count(model: str, calls: int, refusals: int, now: float | None = None) -> None:
-    """Add a finished chat run's calls and server refusals to `model`'s counts (the flash rule)."""
+def count(model: str, calls: int, refusals: int, now: float | None = None, hung: int = 0) -> None:
+    """Add a finished chat run's calls, server refusals and hung calls (cut after the idle limit and retried)
+    to `model`'s counts (the flash rule reads the first two)."""
     if not model or calls <= 0:
         return
     now = time.time() if now is None else now
@@ -214,7 +215,8 @@ def count(model: str, calls: int, refusals: int, now: float | None = None) -> No
         m = st.get(model) or {}
         c = m.get("calls") if now - float((m.get("calls") or {}).get("since") or 0) < COUNT_S else None
         c = c or {"since": now, "n": 0, "refused": 0}
-        st[model] = {**m, "calls": {**c, "n": c["n"] + calls, "refused": c["refused"] + refusals}}
+        st[model] = {**m, "calls": {**c, "n": c["n"] + calls, "refused": c["refused"] + refusals,
+                                    **({"hung": c.get("hung", 0) + hung} if hung or c.get("hung") else {})}}
         glmquota._write(path, st)
 
 

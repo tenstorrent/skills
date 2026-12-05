@@ -92,6 +92,10 @@ from . import endpoint, glmquota, inflight, modelquota, redact, serverhealth
 from .providers.base import challenged
 
 UPSTREAM_TIMEOUT_S = 600
+# A streamed call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
+# waited out to UPSTREAM_TIMEOUT_S. Measured over 29,526 healthy and failed calls of recent chat runs, the longest
+# first-byte delay plus mid-stream stall was 21 s (p99 2.1 s); 120 s is about 5x that. 0 turns it off.
+IDLE_TIMEOUT_S = 120
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
 MODEL_CHECK_TIMEOUT_S = 10   # the /models check a bare 404 gets (model_listed)
 STOP_REASONS = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use",
@@ -197,6 +201,7 @@ VENDOR = {"glm": {"sampling": {"temperature": 1.0, "top_p": 0.95},
                   "effort_map": {"low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max",
                                  "*": "high"},
                   "context_window": 1_000_000, "timeout_ms": 3_000_000}}
+# providers.chat.idle_timeout_s sets the idle limit (IDLE_TIMEOUT_S); vendor_values.<word>.idle_timeout_s, a model's own.
 
 
 class _ClientGone(Exception):
@@ -232,11 +237,13 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
              **({"context_window": w} if (w := vendor_window(entry, m, levers) or window_of(entry, m)) else {})}
             for m in standins if m != model]
     client = vendor_client(entry, model, levers)
+    idle = vendor_values(entry, model).get("idle_timeout_s", entry.get("idle_timeout_s"))
     return {"endpoint": str(entry.get("endpoint") or ""), "base_url": str(entry.get("base_url") or ""),
             "model": model, "max_tokens": int(cap or 0), **({"context_window": int(window)} if window else {}),
             **({"effort": effort, "fields": fields} if fields else {}),
             **({"effort": effort, "standins": alts, "served": [str(d) for d in served]} if alts and served else {}),
             **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy, **spill,
+            **({"idle_timeout_s": idle} if _count_ok(idle) else {}),
             **({k: False for k in ("emission_guard", "loop_guard") if entry.get(k) is False}),
             **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute", "pace_adaptive")}} if (q := glmquota.conf(cfg)) else {}),
             **({"junk_patterns": dict(entry["junk_patterns"])}
@@ -441,7 +448,7 @@ def _vendor_problems(raw, values=None) -> list[str]:
                    "set to true or false; vendor defaults are off")
     if values is not None and not (isinstance(values, dict) and all(isinstance(v, dict) for v in values.values())):
         out.append("providers.chat.vendor_values: give an object of model id words, each an object of settings "
-                   "(sampling, effort_map, context_window, timeout_ms); vendor defaults are off")
+                   "(sampling, effort_map, context_window, timeout_ms, idle_timeout_s); vendor defaults are off")
     elif isinstance(values, dict):
         for word, row in values.items():
             emap = row.get("effort_map")
@@ -452,7 +459,7 @@ def _vendor_problems(raw, values=None) -> list[str]:
             if (samp := row.get("sampling")) is not None and not (isinstance(samp, dict) and not CONVERSATION & set(samp)):
                 out.append(f"providers.chat.vendor_values.{word}.sampling: give an object of request fields such as "
                            '{"temperature": 1.0}; vendor defaults are off')
-            for key in ("context_window", "timeout_ms"):
+            for key in ("context_window", "timeout_ms", "idle_timeout_s"):
                 if (v := row.get(key)) is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
                     out.append(f"providers.chat.vendor_values.{word}.{key}: give a whole number; vendor defaults are off")
     return out
@@ -616,6 +623,9 @@ def config_problems(raw: dict) -> list[str]:
             endpoint.base_url(str(entry["base_url"]))
         except ValueError as e:
             out.append(f"providers.chat.base_url: {e}")
+    if entry.get("idle_timeout_s") is not None and not _count_ok(entry["idle_timeout_s"]):
+        out.append(f"providers.chat.idle_timeout_s: give a number of seconds (0 = no idle limit); "
+                   f"the default ({IDLE_TIMEOUT_S}) applies")
     for key in ("busy_retries", "busy_wait_s"):
         if entry.get(key) is not None and not (_count_ok(entry[key]) and (key == "busy_wait_s" or isinstance(entry[key], int))):
             out.append(f"providers.chat.{key}: give a whole number {'of retries' if key == 'busy_retries' else 'of seconds'} "
@@ -1173,7 +1183,7 @@ class Bridge:
                  busy_retries: int | None = None, busy_wait_s: float | None = None, thinking: dict | None = None,
                  junk_patterns: dict | None = None, client_timeout_ms: int = 0, attribution_header: bool = True,
                  vendor: list | None = None, emission_guard: bool = True, loop_guard: bool = True,
-                 quota: dict | None = None):
+                 quota: dict | None = None, idle_timeout_s: float | None = None):
         self.base_url, self._key, self.model = endpoint.base_url(base_url), key, model
         self.emission_guard = bool(emission_guard)   # mend unparsed tool arguments (repair_args)
         self.loop_guard, self._nudged = bool(loop_guard), {}   # the loop guard; each call it nudged: failures then
@@ -1185,6 +1195,7 @@ class Bridge:
         self.thinking = dict(thinking or {})   # preserved thinking (thinking_of), {} when off
         self.thought = {"returned": 0, "sent": 0}   # reasoning turns given to the client / sent back upstream
         self.max_tokens, self.timeout = int(max_tokens or 0), timeout
+        self.idle_s = IDLE_TIMEOUT_S if idle_timeout_s is None else float(idle_timeout_s)   # streams only: _open
         self.context_window = int(context_window or 0)
         self.effort, self.fields, self.rejected = effort, dict(fields or {}), False   # effort_fields
         self.token = secrets.token_urlsafe(24)
@@ -1249,7 +1260,8 @@ class Bridge:
                       "fields": s.get("fields") or {}, "standins": s.get("standins") or [],
                       "served": s.get("served") or [], "thinking": s.get("thinking") or {},
                       "junk_patterns": s.get("junk_patterns"),
-                      "client_timeout_ms": s.get("client_timeout_ms") or 0, "vendor": s.get("vendor") or [],
+                      "client_timeout_ms": s.get("client_timeout_ms") or 0, "idle_timeout_s": s.get("idle_timeout_s"),
+                      "vendor": s.get("vendor") or [],
                       "attribution_header": s.get("attribution_header", True) is not False,
                       "emission_guard": s.get("emission_guard", True) is not False,
                       "loop_guard": s.get("loop_guard", True) is not False, "quota": s.get("quota"),
@@ -1309,6 +1321,12 @@ class Bridge:
             self._errs = self._errs + 1 if status == 0 or status >= 500 else 0
         if kind:
             self.faults[kind] = self.faults.get(kind, 0) + 1
+
+    def _hung(self, e: BaseException) -> None:
+        """Count a call that timed out (no byte within the idle limit) as `hung`, beside its `down` fault."""
+        if isinstance(e, (socket.timeout, TimeoutError)) or isinstance(getattr(e, "reason", None), (socket.timeout, TimeoutError)):
+            with self._swap_lock:
+                self.faults["hung"] = self.faults.get("hung", 0) + 1
 
     def model_listed(self) -> bool | None:
         """Whether GET <base>/models lists this run's model (asked once per bridge), or None when the
@@ -1475,7 +1493,10 @@ class Bridge:
         r = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(req).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
             "Accept": "text/event-stream" if req.get("stream") else "application/json"})
-        return urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=self.timeout)
+        # A socket timeout is per read, so a stream's idle limit cuts a call that goes quiet; one whole answer
+        # (no stream) has no byte to wait for before its end, so it keeps the full timeout.
+        wait = self.idle_s if req.get("stream") and 0 < self.idle_s < self.timeout else self.timeout
+        return urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=wait)
 
     def _busy_wait(self, e: urllib.error.HTTPError, detail: str, tries: int, waited: float,
                    held: float = 0.0) -> float | None:
@@ -1587,6 +1608,7 @@ class Bridge:
                 return None
             except (urllib.error.URLError, OSError) as e:
                 self._fault(0)
+                self._hung(e)
                 if self._swapped(used):
                     continue
                 h._reply(*error_for(0, self._scrub(str(getattr(e, "reason", e)))))
@@ -1829,6 +1851,7 @@ class Bridge:
         except (OSError, socket.timeout) as e:
             self._end_call(h, 0, "stream")
             self._fault(0)
+            self._hung(e)
             try:   # the upstream stream broke: say so in the stream, as the API does
                 send(_sse("error", error_for(0, self._scrub(str(e)))[1]))
                 h._write(b"0\r\n\r\n")

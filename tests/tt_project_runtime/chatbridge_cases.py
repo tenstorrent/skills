@@ -5491,3 +5491,62 @@ def test_spill_record_carries_the_arm_with_the_run_token_split_and_request_count
     assert st["spill"]["arm"] == "spill"
     assert {k: st["usage"][k] for k in ("calls", "input_tokens", "cache_read_input_tokens", "output_tokens")} == {
         "calls": 2, "input_tokens": 400, "cache_read_input_tokens": 2000, "output_tokens": 60}
+
+
+_STREAM_BODY = {"model": "m", "max_tokens": 5, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+_IDLE_CHUNK = {"choices": [{"delta": {"content": "part"}}]}
+
+
+def test_chatbridge_cuts_a_silent_stream_after_the_idle_limit_and_counts_it_hung():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(6, [_IDLE_CHUNK])   # accepts the call and sends nothing for 6 s
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+            t0 = time.time()
+            code, text = _post(b, _STREAM_BODY)
+            spent = time.time() - t0
+            st = b.stats()
+    finally:
+        up.close()
+    assert spent < 4 and code == 500 and json.loads(text)["error"]["type"] == "api_error", (spent, code, text)
+    assert st["faults"] == {"down": 1, "hung": 1}
+
+
+def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # 1.6 s in all, never silent for 0.5 s
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=1.0) as b:
+            code, text = _post(b, _STREAM_BODY)
+            st = b.stats()
+    finally:
+        up.close()
+    assert code == 200 and text.count("part") == 4 and st["faults"] == {}
+
+
+def test_chatbridge_idle_limit_leaves_a_whole_answer_its_full_timeout():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(1.2, None)   # one answer after 1.2 s: no byte to wait for earlier
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+            code, _ = _post(b, {**_STREAM_BODY, "stream": False})
+            st = b.stats()
+    finally:
+        up.close()
+    assert code == 400 and "hung" not in st["faults"]
+
+
+def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_counts(env):
+    from ttp import chatbridge, codearm, modelquota
+    chat = {"endpoint": "cloud", "base_url": "https://api.example.com/v1", "idle_timeout_s": 90,
+            "vendor_values": {"big": {"idle_timeout_s": 300}}}
+    cfg = {"providers": {"chat": chat}}
+    assert chatbridge.settings(cfg, "light", "small-model")["idle_timeout_s"] == 90
+    assert chatbridge.settings(cfg, "light", "big-model")["idle_timeout_s"] == 300
+    assert "idle_timeout_s" not in chatbridge.settings({"providers": {"chat": {**chat, "idle_timeout_s": None}}}, "light", "m")
+    assert any("idle_timeout_s" in p for p in chatbridge.config_problems({"providers": {"chat": {**chat, "idle_timeout_s": "soon"}}}))
+    b = codearm.run_summary({"usage": {"calls": 9}, "faults": {"hung": 2, "down": 2}})
+    assert b["hung"] == 2
+    modelquota.count("x-model", b["calls"], b["refusals"], hung=b["hung"])
+    modelquota.count("x-model", 1, 0, hung=1)
+    assert modelquota._state()["x-model"]["calls"]["hung"] == 3

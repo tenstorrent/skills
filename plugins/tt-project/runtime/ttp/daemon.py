@@ -6904,7 +6904,7 @@ class Daemon:
                 modelquota.tally(p.name, status, model=r["model"] or "")
         if r["provider"] == route.TO and (b := codearm.run_summary(exit_info.get("bridge"))):
             try:   # the model's calls and server refusals, account-wide (modelquota.count: the flash rule)
-                modelquota.count(swapped or r["model"] or "", b["calls"], b["refusals"])
+                modelquota.count(swapped or r["model"] or "", b["calls"], b["refusals"], hung=b["hung"])
             except Exception as e:
                 log(p, f"run {r['id']}: model quota counts not kept: {type(e).__name__}: {e}")
         if routed:
