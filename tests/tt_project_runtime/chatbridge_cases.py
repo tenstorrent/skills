@@ -261,16 +261,16 @@ def test_chatbridge_answers_a_withdrawn_model_itself_after_missing_max_upstream_
 
 
 class _SlowChat:
-    """An upstream that answers after `delay_s`: a 400 error, or SSE chunks spaced `delay_s` apart."""
+    """An upstream that answers after `first_s` (default `delay_s`): a 400 error, or SSE chunks spaced `delay_s` apart."""
 
-    def __init__(self, delay_s, chunks=None):
+    def __init__(self, delay_s, chunks=None, first_s=None):
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
-                time.sleep(delay_s)
+                time.sleep(delay_s if first_s is None else first_s)
                 if chunks is None:
                     data = json.dumps({"error": {"message": "bad request", "type": "invalid_request_error"}}).encode()
                     self.send_response(400)
@@ -5512,6 +5512,27 @@ def test_chatbridge_cuts_a_silent_stream_after_the_idle_limit_and_counts_it_hung
     assert st["faults"] == {"down": 1, "hung": 1}
 
 
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+def test_chatbridge_cuts_a_stream_that_goes_silent_mid_answer_and_counts_it_hung(path):
+    import http.client
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(31, [_IDLE_CHUNK], first_s=0)   # one chunk at once, then silent past the client's own 30 s
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+            t0 = time.time()
+            try:
+                code, text = _post(b, _STREAM_BODY, path=path)
+            except http.client.IncompleteRead:   # the relay passes a broken stream on as broken
+                code, text = None, ""
+            spent = time.time() - t0
+            st = b.stats()
+    finally:
+        up.close()
+    assert spent < 4 and st["faults"] == {"down": 1, "hung": 1}, (spent, st["faults"])
+    if path == "/v1/messages":
+        assert code == 200 and _cb_events(text)[-1]["error"]["type"] == "api_error", text
+
+
 def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit():
     from ttp.chatbridge import Bridge
     up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # 1.6 s in all, never silent for 0.5 s
@@ -5545,6 +5566,9 @@ def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_
     assert chatbridge.settings(cfg, "light", "big-model")["idle_timeout_s"] == 300
     assert "idle_timeout_s" not in chatbridge.settings({"providers": {"chat": {**chat, "idle_timeout_s": None}}}, "light", "m")
     assert any("idle_timeout_s" in p for p in chatbridge.config_problems({"providers": {"chat": {**chat, "idle_timeout_s": "soon"}}}))
+    for raw, bad in ((2.5, False), ("soon", True)):   # a model's own limit takes seconds as the top-level one does
+        probs = chatbridge.config_problems({"providers": {"chat": {**chat, "vendor_values": {"big": {"idle_timeout_s": raw}}}}})
+        assert any("big.idle_timeout_s" in p for p in probs) is bad, probs
     b = codearm.run_summary({"usage": {"calls": 9}, "faults": {"hung": 2, "down": 2}})
     assert b["hung"] == 2
     modelquota.count("x-model", b["calls"], b["refusals"], hung=b["hung"])

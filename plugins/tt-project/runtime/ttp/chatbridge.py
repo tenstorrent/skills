@@ -94,7 +94,8 @@ from .providers.base import challenged
 UPSTREAM_TIMEOUT_S = 600
 # A streamed call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
 # waited out to UPSTREAM_TIMEOUT_S. Measured over 29,526 healthy and failed calls of recent chat runs, the longest
-# first-byte delay plus mid-stream stall was 21 s (p99 2.1 s); 120 s is about 5x that. 0 turns it off.
+# first-byte delay plus mid-stream stall was 21 s (p99 2.1 s); 120 s is about 5x that. 0 turns it off;
+# providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
 MODEL_CHECK_TIMEOUT_S = 10   # the /models check a bare 404 gets (model_listed)
@@ -201,7 +202,6 @@ VENDOR = {"glm": {"sampling": {"temperature": 1.0, "top_p": 0.95},
                   "effort_map": {"low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max",
                                  "*": "high"},
                   "context_window": 1_000_000, "timeout_ms": 3_000_000}}
-# providers.chat.idle_timeout_s sets the idle limit (IDLE_TIMEOUT_S); vendor_values.<word>.idle_timeout_s, a model's own.
 
 
 class _ClientGone(Exception):
@@ -459,9 +459,11 @@ def _vendor_problems(raw, values=None) -> list[str]:
             if (samp := row.get("sampling")) is not None and not (isinstance(samp, dict) and not CONVERSATION & set(samp)):
                 out.append(f"providers.chat.vendor_values.{word}.sampling: give an object of request fields such as "
                            '{"temperature": 1.0}; vendor defaults are off')
-            for key in ("context_window", "timeout_ms", "idle_timeout_s"):
+            for key in ("context_window", "timeout_ms"):
                 if (v := row.get(key)) is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
                     out.append(f"providers.chat.vendor_values.{word}.{key}: give a whole number; vendor defaults are off")
+            if row.get("idle_timeout_s") is not None and not _count_ok(row["idle_timeout_s"]):
+                out.append(f"providers.chat.vendor_values.{word}.idle_timeout_s: give a number of seconds; vendor defaults are off")
     return out
 
 
@@ -1671,8 +1673,9 @@ class Bridge:
                         h._write(b"%x\r\n%s\r\n" % (len(data), data))
                 h._write(b"0\r\n\r\n")
                 self._ok()
-            except OSError:   # the upstream stream broke (a client hang-up is _ClientGone: handle_one_request)
+            except OSError as e:   # the upstream stream broke (a client hang-up is _ClientGone: handle_one_request)
                 self._fault(0)
+                self._hung(e)
                 status = "stream"
             finally:
                 self._count(usage)
