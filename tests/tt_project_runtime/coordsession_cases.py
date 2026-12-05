@@ -777,6 +777,8 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
     assert (third["mode"], third["why"]) == ("resume", "compact") and coordsession.COMPACT_HEAD in prompt3
     assert third["compact_ask"] is True
     assert coordsession.load_note(p, sid).strip() == os.environ["TTP_FAKE_SESSION_NOTE"]
+    assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE spec='third order'")["n"] == 1
+    assert p.db.one("SELECT COUNT(*) n FROM messages WHERE kind='reply' AND text='ack: third order'")["n"] == 1
     st = p.db.kv(coordsession.KEY)
     assert st["id"] == sid and st["restore"] is True
     assert [(c["session"], c["before"], c["how"]) for c in st["compactions"]] == [(sid, 150000, "summary")]
@@ -785,6 +787,8 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
     assert (fourth["mode"], fourth["why"], fourth["restore"]) == ("resume", "continued", True), fourth
     st = p.db.kv(coordsession.KEY)
     assert st["id"] == sid and "restore" not in st and len(st["compactions"]) == 1
+    assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE spec='third order'")["n"] == 1
+    assert p.db.one("SELECT COUNT(*) n FROM messages WHERE kind='reply' AND text='ack: third order'")["n"] == 1
     assert coordsession.RESTORE_HEAD in prompt4 and coordsession.COMPACT_HEAD not in prompt4
     assert "# NEW COORDINATOR SESSION" not in prompt4, "a full context never seeds a new session"
     pinned = prompt4.split(coordsession.RESTORE_HEAD, 1)[1]

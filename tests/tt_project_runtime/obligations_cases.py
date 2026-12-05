@@ -1348,6 +1348,69 @@ def test_must_act_lists_an_order_with_no_owner_from_10_minutes_until_an_owner_or
     assert mustact.unowned(p.db, now + 900) == []
 
 
+def test_must_act_bounds_a_slow_obligations_read_and_says_it_was_not_read(env, monkeypatch):
+    import sqlite3
+    import threading
+    from ttp import mustact
+    p = make(env)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+    real_connect = sqlite3.connect
+
+    def slow_connect(*args, **kwargs):
+        calls.append(args)
+        conn = real_connect(*args, **kwargs)
+        conn.set_progress_handler(lambda: entered.set() or release.wait(5) and 0, 1)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", slow_connect)
+    monkeypatch.setattr(mustact, "UNOWNED_READ_S", 0.02, raising=False)
+    try:
+        before = time.monotonic()
+        got = mustact.block(p.db, [])
+        assert time.monotonic() - before < 1
+        assert entered.is_set() and "Open orders not read" in got
+        again = mustact.block(p.db, [])
+        assert "Open orders not read" in again and len(calls) == 1, "a later tick reuses the one in-flight read"
+        worker = mustact._reads[p.db.path]["worker"]
+    finally:
+        release.set()
+    worker.join(1)
+    assert not worker.is_alive()
+    assert mustact.block(p.db, []) == ""   # a fresh read, not the interrupted worker's stale result
+    assert len(calls) == 2
+
+
+def test_must_act_says_unread_when_the_private_connection_cannot_open(env, monkeypatch):
+    import sqlite3
+    import threading
+    from ttp import mustact
+    p = make(env)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(args)
+        entered.set()
+        release.wait(5)
+        raise sqlite3.OperationalError("cannot open")
+
+    monkeypatch.setattr(sqlite3, "connect", refuse)
+    monkeypatch.setattr(mustact, "UNOWNED_READ_S", 0.02, raising=False)
+    try:
+        assert "Open orders not read" in mustact.block(p.db, [])
+        assert "Open orders not read" in mustact.block(p.db, []) and len(calls) == 1
+        worker = mustact._reads[p.db.path]["worker"]
+    finally:
+        release.set()
+    worker.join(1)
+    assert not worker.is_alive()
+    monkeypatch.undo()
+    assert mustact.block(p.db, []) == ""
+
+
 def _receipt_order_setup(env, monkeypatch, status="running", own_commit=True):
     """A change order owned by a code task whose own branch carries one fresh unpushed commit (the
     11-24 replay's shape: a run recording its receipt while its change is still unreviewed), in a

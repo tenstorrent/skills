@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+import threading
 import time
+from pathlib import Path
 
 from . import obligations
 from .util import as_int
@@ -66,10 +69,7 @@ def queued(db) -> bool:
 UNOWNED_S = 600   # an open order still with no owner task this long after its message gets a line
 
 
-def unowned(db, now: float | None = None) -> list[str]:
-    """One line per open order with no owner task UNOWNED_S after its message and no reply to its chat
-    since: it clears once an owner or a reply is recorded (the order_late event at its start_by stays)."""
-    now = time.time() if now is None else now
+def _unowned(db, now: float) -> list[str]:
     out = []
     for o in obligations.items(db):
         pr = o.get("promise") or {}
@@ -86,6 +86,67 @@ def unowned(db, now: float | None = None) -> list[str]:
                    f"{int((now - float(m['ts'])) // 60)} min after it: attach one (`obligation` with key {o['id']} "
                    f"and `owners`, or a task_add naming {o['id']}) or reply in its chat")
     return out
+
+
+UNOWNED_READ_S = 15   # the private read-only pass cannot hold the daemon's tick longer than this
+UNREAD = "- Open orders not read this time (slow or unreadable database): an owner may still be needed"
+_reads = {}   # database path -> its one in-flight read; kept until a later call collects its result
+_reads_lock = threading.Lock()
+
+
+def _read_unowned(db, now: float, opened: list) -> list[str]:
+    """Read on a connection owned by the calling worker, never the daemon's shared connection."""
+    from .responsibilities import ReadOnly
+    conn = sqlite3.connect(Path(db.path).absolute().as_uri() + "?mode=ro", uri=True,
+                           timeout=UNOWNED_READ_S)
+    opened.append(conn)
+    try:
+        return _unowned(ReadOnly(conn), now)
+    finally:
+        conn.close()
+
+
+def unowned(db, now: float | None = None) -> list[str]:
+    """One line per open order with no owner task UNOWNED_S after its message and no reply to its chat
+    since: it clears once an owner or a reply is recorded (the order_late event at its start_by stays).
+    A slow database instead gives an explicit unread line, never a false all-clear."""
+    from . import stepclock
+    now = time.time() if now is None else now
+    left = stepclock.left()
+    budget = UNOWNED_READ_S if left is None else min(UNOWNED_READ_S, left - 0.1)
+    if budget <= 0:
+        return [UNREAD]
+    key = str(Path(db.path).absolute())
+    with _reads_lock:
+        reading = _reads.get(key)
+        if reading:
+            worker = reading["worker"]
+            if worker.is_alive():
+                return [UNREAD]
+            del _reads[key]   # finished between ticks: read afresh below, never serve its stale result
+        reading = {"got": {}, "opened": []}
+
+        def work():
+            try:
+                reading["got"]["lines"] = _read_unowned(db, now, reading["opened"])
+            except Exception:
+                reading["got"]["lines"] = [UNREAD]
+
+        worker = reading["worker"] = threading.Thread(target=work, name="must-act-orders", daemon=True)
+        _reads[key] = reading
+        worker.start()
+    worker.join(budget)
+    with _reads_lock:
+        if not worker.is_alive():
+            del _reads[key]
+            return reading["got"].get("lines", [UNREAD])
+        opened = list(reading["opened"])
+    if opened:
+        try:
+            opened[0].interrupt()   # sqlite3 interrupt is safe across threads; the worker closes it
+        except sqlite3.Error:   # it finished and closed between the liveness check and the interrupt
+            pass
+    return [UNREAD]
 
 
 def block(db, ids, now: float | None = None) -> str:
