@@ -3519,6 +3519,7 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
     and tells the task; another task and a coordinator of another project remain refused."""
     from ttp import coordfix, jobstop, locks as lk
     from ttp.project import Project
+    from ttp.prompts import worker_task
     p = make(env)
     tid = p.db.add_task("wave", "s", kind="work", tier="light", origin="user")
     other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
@@ -3571,6 +3572,10 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         assert "it is starting harmful work" in lost
         progress = (current / "progress.md").read_text()
         assert f"task #{tid}" in progress and "it is starting harmful work" in progress, progress
+        queued = p.db.task(tid)
+        assert "it is starting harmful work" in queued["spec"], queued["spec"]
+        prompt = worker_task(p, queued, str(p.root), queued["branch"])
+        assert "it is starting harmful work" in prompt, "the next attempt reads the stop note"
         (event,) = _stopped_events(p)
         data = json.loads(event["data"])
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data

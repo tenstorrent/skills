@@ -524,10 +524,12 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
     out["text"] = text
     if task and why.startswith(COORD_STOP):
         from . import timefmt, worktree
+        note = f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n"
         try:
             run_dir = worktree.last_run_dir(p, task) or rc.parent
-            noted = durable_append(run_dir / "progress.md",
-                                   f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
+            noted = durable_append(run_dir / "progress.md", note)
+            p.db.x("UPDATE tasks SET spec=RTRIM(COALESCE(spec,'')) || ? WHERE id=? AND status='queued'",
+                   (f"\n\n## Update\n{note}", task))
         except OSError:
             noted = False
         if not noted:
@@ -1539,18 +1541,28 @@ def coord_checks_stop(p: Project, rc: Path, t: dict, caller_run: str | None) -> 
             f"serves {why.get('serves') or '?'}")
 
 
+def _live_coord_intent(p: Project, caller_run: str | None) -> tuple[dict, dict] | None:
+    """The live coordinator run and its audit intent, when both authorize a coordinator stop."""
+    from . import coordfix
+    run = coord_run(p, caller_run, live=True)
+    if not run or not run["dir"]:
+        return None
+    why = coordfix.intent(run["dir"])
+    return (run, why) if why.get("why") else None
+
+
 def coord_open_task_stop(p: Project, t: dict, caller: str | None, caller_run: str | None,
                          given: str | None, caller_project: str | None, coordinator: bool) -> str | None:
     """Why the project's live coordinator may stop an open task's job: no task calls on its own behalf,
     the caller gives --why, and its run has the same audit intent coord_job_stop requires."""
-    from . import coordfix
     if caller or not str(given or "").strip() or not caller_project or not coordinator:
         return None
     if Path(caller_project).resolve() != p.base.resolve():
         return None
-    run = coord_run(p, caller_run, live=True)
-    if not run or not run["dir"] or not coordfix.intent(run["dir"]).get("why"):
+    intent = _live_coord_intent(p, caller_run)
+    if not intent:
         return None
+    run, _ = intent
     return f"{COORD_STOP} (run {run['id']}) for {t['status']} task #{t['id']}"
 
 
@@ -1568,12 +1580,12 @@ def coord_job_stop(p: Project, rc: Path, caller_run: str | None) -> str | None:
     (each wake of the persistent coordinator is a new run, so a job an earlier wake started has no task
     of its own), and TTP_RUN_ID names a live coordinator run of the same project whose folder holds a
     `ttp audit why` (coordfix.intent). A task run never qualifies, whatever TTP_RUN_ID it sets."""
-    from . import coordfix
     d = Path(rc).parent
     job = p.db.one("SELECT id FROM runs WHERE dir IN (?,?) AND role='coordinator' ORDER BY id DESC LIMIT 1", (str(d), str(d.resolve())))
-    run = coord_run(p, caller_run, live=True)
-    if not job or not run or not run["dir"] or not (why := coordfix.intent(run["dir"])).get("why"):
+    intent = _live_coord_intent(p, caller_run)
+    if not job or not intent:
         return None
+    run, why = intent
     when = "its current wake" if job["id"] == run["id"] else f"an earlier wake, run {job['id']}"
     return (f"stopped by coordinator run {run['id']}, a job it detached in {when}: {why['why'][:200]}; "
             f"serves {why.get('serves') or '?'}")

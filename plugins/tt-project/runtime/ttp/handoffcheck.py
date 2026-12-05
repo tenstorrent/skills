@@ -103,7 +103,7 @@ NEW_TEST = re.compile(r"^\+\s*(?:async\s+)?def (test_\w+)|^\+\s*(?:it|test)\(\s*
 # A run line: the new tests fail on the base, however it is named (main, the old code, a revert, a sha).
 _BEFORE = r"\b(?:base|main|master|old|before|parent|revert\w*|[0-9a-f]{7,40})\b"
 BASE_FAILS = re.compile(rf"(?i){_BEFORE}.*\bfail|\bfail.*{_BEFORE}")
-HEAD_SHA = re.compile(r"(?i)\bhead\W{0,3}[0-9a-f]{7,40}\b")   # a sha naming the head is no base
+HEAD_SHA = re.compile(r"(?i)\bhead(?:\W+commit)?\W{0,3}[0-9a-f]{7,40}\b")   # a sha naming the head is no base
 _NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
 # a spec that is itself one part of a stack: "part N of M", a line starting "stacked part", a "part N:" title
 STACKED = re.compile(rf"(?i)\bpart {_NUM} of {_NUM}\b|^[ \t>*-]*stacked part\b|^[ \t>*-]*part {_NUM}:", re.M)

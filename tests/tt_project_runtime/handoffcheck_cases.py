@@ -879,6 +879,7 @@ def test_the_base_failing_run_check_matches_each_whole_handoff_line():
     assert handoffcheck.new_test_gap(diff, {"self_check": long_line}) is None
     assert handoffcheck.new_test_gap(diff, {"self_check": "Head tests/test_example.py: 1 failed"})
     assert handoffcheck.new_test_gap(diff, {"self_check": "Head 204b996ad: tests/test_example.py: 1 failed"})
+    assert handoffcheck.new_test_gap(diff, {"self_check": "head commit 204b996ad: tests/test_example.py: 1 failed"})
     assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad", "summary": "1 failed"})
     assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad\n1 failed"})
     semi = "Base 204b996ad: cd repo; python -m pytest -q tests/test_example.py -> 1 failed"
