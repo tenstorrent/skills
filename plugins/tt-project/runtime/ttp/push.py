@@ -16,7 +16,7 @@ then by age (take).
 Each check runs at most four times the last measured check run, at least 4 h
 (`delivery.push_checks_timeout_s` overrides it, 0 for no limit), counting its run time, wall time less its waits for a grant
 and for a test-pool slot (checkwait, `ttp pool-wait`): one that ran past it is ended and fails the push, except one still
-making progress: running, not waiting for a pool slot, with a new output line in the last CHECK_PROGRESS_S, it runs
+making progress: running, not waiting for a pool slot, with a new output line in the last load-scaled CHECK_PROGRESS_S, it runs
 on (a loaded host slows every test) until its output stops that long or its run time reaches CHECK_STRETCH times the
 limit, the runaway bound. One still waiting for a
 test-pool slot once its wall time less grant waits reaches the limit is ended and exits 75, busy, not failed: the pool's wait, not
@@ -50,7 +50,7 @@ from typing import Any, Callable
 from urllib.parse import quote, unquote
 
 from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
-               settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workerloss, worktree)
+               service, settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
 from .db import continues_id, dependency_ids, load_result
@@ -4915,19 +4915,25 @@ def _kill_check(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+def _progress_limit_s() -> float:
+    """Quiet seconds allowed at this host's load per core (at most 8x), so slow output is not a hang."""
+    return CHECK_PROGRESS_S * min(8.0, max(1.0, service.load_per_core()))
+
+
 def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
                 collect: workerloss.Collector | None, stretched: bool, now: float, started: float, run_s: float,
                 pool_s: float, granted: float, pooling: bool) -> tuple[int | None, bool]:
     """Check `proc`, run past check_limit_s (_timed_wait): (None, stretched) while it progresses below the
     CHECK_STRETCH ceiling (said once), else ended: (124, stretched), timed out."""
     ceiling = check_limit_s * CHECK_STRETCH
+    progress_s = _progress_limit_s()
     quiet = now - collect.at if collect is not None and collect.at else None
-    if not pooling and quiet is not None and quiet < CHECK_PROGRESS_S and run_s < ceiling:
+    if not pooling and quiet is not None and quiet < progress_s and run_s < ceiling:
         if not stretched:
             stretched = True
             say(f"check past its limit of {check_limit_s:.0f} s but still making progress (its last "
                 f"output line {quiet:.0f} s ago): it runs on while its output keeps coming, ended "
-                f"after {CHECK_PROGRESS_S:.0f} s without a line or at {ceiling:.0f} s counted: "
+                f"after {progress_s:.0f} s without a line or at {ceiling:.0f} s counted: "
                 f"{cmd}{where(cmd)}")
     else:
         _kill_check(proc)
@@ -4964,7 +4970,8 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     each kept once seen (checkwait.Seen: a waiter that died open still waited). Run past the limit, it is ended
     within a poll (CHECK_POLL_S): 124, timed out, with its elapsed time. Except while it progresses: running, not
     waiting for a pool slot, its output (`collect`, the lines it streams) gained a line in the last
-    CHECK_PROGRESS_S; then it runs on until its output stops that long or its run time reaches CHECK_STRETCH
+    CHECK_PROGRESS_S (scaled by host load); then it runs on until its output stops that long or its run time reaches
+    CHECK_STRETCH
     times the limit. Printing no line for its silence limit (silent_s, checkwall.SILENT_S by default, 0: off;
     a wait for a grant or a pool slot is not silence) it is ended too: 124. Still waiting for a pool slot once its
     wall time less its grant waits reached the limit, it is ended: POOL_BUSY, busy, never a failure (a pool that

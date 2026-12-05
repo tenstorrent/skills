@@ -37789,12 +37789,25 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
              "test_ttp_devq_submit_refuses_a_job_whose_script_is_missing_on_the_host_unless_no_lint",
              "test_setup_installs_the_plain_tt_project_shortcut_for_claude_code",
              "test_after_push_and_git_hooks_receive_no_managed_scratch")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q",
-                             *(f"{__file__}::{name}" for name in names)],
-                            cwd=pathlib.Path(__file__).resolve().parents[1],
-                            env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
-                                 "TTP_TEST_JOBS": "1"}, capture_output=True, text=True, timeout=max(1200, _load_scaled(300)))
+    try:
+        result = _run_to_end([sys.executable, "-m", "pytest", "-q",
+                              *(f"{__file__}::{name}" for name in names)],
+                             cwd=pathlib.Path(__file__).resolve().parents[1],
+                             env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
+                                  "TTP_TEST_JOBS": "1"}, text=True, timeout=24)
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"nested path-sensitive pytest timed out ({e.timeout:g} s idle or {10 * e.timeout:g} s running)")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch):
+    def slow(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    monkeypatch.setattr(sys.modules[__name__], "_run_to_end", slow)
+    with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
+        test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
 
 
 def test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id(tmp_path, monkeypatch):

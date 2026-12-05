@@ -18647,10 +18647,12 @@ def test_a_push_check_time_limit_counts_run_time_not_its_wait_for_a_test_pool_sl
     assert rc == 0 and "test-pool slot" not in said, said
 
 
-def _progress_timed_wait(monkeypatch, tmp_path, lines_until, ends_at, limit_s=900.0, every=60, collect=True):
+def _progress_timed_wait(monkeypatch, tmp_path, lines_until, ends_at, limit_s=900.0, every=60, collect=True,
+                       load=1.0):
     """push._timed_wait on a fake clock from 1000 for a running check that prints an output line every `every`
     seconds until `lines_until` seconds in, and exits 0 at `ends_at`. (exit code, what the push said, seconds)."""
-    from ttp import push, workerloss
+    from ttp import push, service, workerloss
+    monkeypatch.setattr(service, "load_per_core", lambda: load)
     clock = [1000.0]
     monkeypatch.setattr(push.time, "time", lambda: clock[0])
     monkeypatch.setattr(push, "check_limit_s", limit_s)
@@ -18669,7 +18671,7 @@ def _progress_timed_wait(monkeypatch, tmp_path, lines_until, ends_at, limit_s=90
 
 def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_stretch(monkeypatch, tmp_path):
     """On a loaded host a check's tests keep finishing past the time limit: while its output keeps coming
-    (a line within CHECK_PROGRESS_S) and it waits for no pool slot, it runs on, saying so once, up to
+    (a line within the load-scaled CHECK_PROGRESS_S) and it waits for no pool slot, it runs on, saying so once, up to
     CHECK_STRETCH times the limit. A check with no output that recent ends at the limit, as before."""
     from ttp import push
     assert push.CHECK_PROGRESS_S == 180 and push.CHECK_STRETCH == 3
@@ -18691,6 +18693,13 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     # Output nobody watches (no collector): the limit as before.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "e", 10 ** 5, 5000, collect=False)
     assert rc == 124 and 900 <= t < 905, (t, said)
+    # Three runnable processes per core make a 400 s output interval slow, not hung.
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "f", 1600, 1600, every=400, load=3.0)
+    assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "g", 400, 5000, every=400, load=3.0)
+    assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "h", 0, 5000, every=400, load=3.0)
+    assert rc == 124 and t == 600 and "no output line" in said and "still making progress" not in said, (t, said)
 
 
 def test_a_push_check_waiting_for_a_pool_slot_past_its_limit_is_no_progress(monkeypatch, tmp_path):
