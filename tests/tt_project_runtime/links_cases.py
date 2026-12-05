@@ -64,6 +64,10 @@ def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
     # a list is checked number by number, in either order, as linkify picks each repo
     assert links.problems("PRs 7 and 8", bare) == ["PRs 7 and 8: name its repo (owner/repo PR N)"]
     assert links.problems("PRs 8 and 7", bare) == ["PRs 8 and 7: name its repo (owner/repo PR N)"]
+    assert links.linkify("see PR 7, issue 7", cfg) == (
+        "see [PR 7](https://github.com/example-org/other/pull/7), "
+        "[issue 7](https://github.com/example-org/project/issues/7)")
+    assert links.problems("see PR 7", bare) == []
     both = {"single_repo": "", "pr_repos": {"7": "example-org/other", "8": "example-org/third"}}
     assert links.problems("PRs 8, #07 and 7", both) == []
 

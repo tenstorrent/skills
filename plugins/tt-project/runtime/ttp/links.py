@@ -152,6 +152,9 @@ def _pr_repos(value, root=None) -> dict[str, str]:
     return out
 
 
+PR_NUMBER = re.compile(r"#?\d+")
+
+
 def _is_sha(tok: str) -> bool:
     """Whether hex token `tok` reads as a commit: digits and letters both, so a number or a word is not one."""
     return bool(re.search(r"\d", tok) and re.search(r"[a-f]", tok))
@@ -184,12 +187,13 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
     own = _own_repo(qn, repos, single)
     if own:
         return own
-    mapped = "" if qn else (pr_repos or {}).get(_pr_num(num or m.group("pnum")), "")
+    pr = not m.group("pword").lower().startswith("issue") and not _repo_like(qn)   # a map of PRs, for a bare one
+    mapped = (pr_repos or {}).get(_pr_num(num or m.group("pnum")), "") if pr else ""
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
     others = {str(r).lower() for r in (*earlier, *repos.values()) if r} - {single.lower()}
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
         # another one: its short name, else unresolved; with only the own repo it reads as plain text
-        return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
+        return next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
     return mapped or (earlier[-1] if earlier else "") or single
 
 
@@ -246,7 +250,7 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
                 lead = ""
             head = m.group(0)[len(lead):m.end("pnum") - m.start()]
             return (lead + one_pr(head, g["pword"], g["pnum"], repo_of(g["pnum"]))   # then each number of its list
-                    + re.sub(r"#?\d+", lambda x: one_pr(
+                    + PR_NUMBER.sub(lambda x: one_pr(
                         x.group(0), g["pword"], x.group(0), repo_of(x.group(0))), g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
@@ -314,7 +318,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
         cut = min((a for a, _ in taken if m.start("pnum") < a < m.end()), default=0)   # linkify reads a list only up to a link
         bare = bool(cut) and _is_count(re.compile(PR_PHRASE).match(text[:cut], m.start()))   # so 'PRs 46 and' keeps 46 bare
         listed = text[m.start("plist"):cut or m.end("plist")] if m.group("plist") else ""   # linkify's reach
-        unresolved = [n for n in (m.group("pnum"), *re.findall(r"#?\d+", listed))
+        unresolved = [n for n in (m.group("pnum"), *PR_NUMBER.findall(listed))
                       if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos, n)]
         if bare or unresolved:
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
