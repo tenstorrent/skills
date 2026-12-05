@@ -298,6 +298,8 @@ def test_a_neutral_mark_makes_a_run_ours_and_only_the_coordinator_or_user_sets_i
     refused_run = handoff(refused, "needs_opus", needs_opus="the guard refused a command")
     own = _dm_task(p, "m-a", bad=True)   # the model's own failed hand-off stays bad
     handoff(own, "failed")
+    helped = _ttp_run(p, "model", "neutral", "--help")
+    assert helped.returncode == 0 and "last chat run decides" in helped.stdout
     before = modeldemote.samples(p, p.config(), 0, time.time() + 1)
     assert before[cut]["bad"] and before[refused]["bad"] and before[own]["bad"]
     coord = {**_DM_USER, "TTP_RUN_ID": "77"}

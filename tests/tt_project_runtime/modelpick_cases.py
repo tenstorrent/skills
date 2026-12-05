@@ -428,22 +428,33 @@ def test_model_trip_counts_each_kind_of_bad_outcome(env):
 
 def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     from ttp import modeldemote, modeltrip
+    from ttp.prguard import CHECKS_FILE
     p = make(env)
     _mp_config(p)
     now = time.time()
     marked = _trip_task(p, "routed", bad=True, checks=False)
     unmarked = _trip_task(p, "routed", bad=True, checks=False)
     earlier = _trip_task(p, "routed", checks=False)
-    first = p.db.one("SELECT id, note FROM runs WHERE task=?", (earlier,))
-    p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
-           (earlier, now - 1700, first["note"]))
-    for tid in (marked, earlier):
+    mixed = _trip_task(p, "routed", bad=True, checks=False)
+
+    def later_run(tid, checks=None):
+        first = p.db.one("SELECT id, note FROM runs WHERE task=?", (tid,))
+        rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
+                     (tid, now - 1700, first["note"]))
+        if checks is not None:
+            (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
+            (p.runs / str(rid) / CHECKS_FILE).write_text(json.dumps({"passed": checks}))
+
+    later_run(earlier)
+    later_run(mixed, checks=False)
+    for tid in (marked, earlier, mixed):
         rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
         p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
     got = modeltrip.samples(p, p.config(), now - 86400, now)
     assert marked not in got, "a neutral last run removes the task from the trip judge"
     assert got[unmarked]["bad"], "an unmarked failed run still counts"
     assert earlier in got and not got[earlier]["bad"], "an earlier neutral run clears only its own failed checks"
+    assert got[mixed]["bad"], "a later unmarked failure still decides the task"
 
 
 def test_model_trip_counts_only_tasks_open_to_routing(env):

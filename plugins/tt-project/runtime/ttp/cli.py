@@ -8876,8 +8876,7 @@ def cmd_model_trip(a) -> None:
 def cmd_model(a) -> None:
     """`ttp model demote|promote|park|unpark <model> [--class c]`: set a chat model's demotion or park by
     hand (modeldemote.py), recorded with its setter (configwho.from_env); `ttp model neutral <run> --why
-    <cause>` makes the judge read one run's end as ours; an earlier neutral run clears its own fault,
-    but the task's last chat run decides its verdict; `ttp model` lists the records."""
+    <cause>` makes the judge read one run's end as ours; `ttp model` lists the records."""
     from . import configwho, modeldemote, modelrank
     p = need(a.project, sys.argv[1:]) if a.project else here()
     if p is None:
@@ -17794,7 +17793,10 @@ def ttp_parser():
 
     s = sub.add_parser("model", help="chat model demotions and parks (modeldemote.py): demote, promote, park or "
                                      "unpark one by hand, or mark a run neutral, recorded with its setter; no "
-                                     "action lists them")
+                                     "action lists them",
+                       description="Chat model demotions and parks. A neutral run's end reads as ours: an earlier "
+                                   "neutral run clears only its own fault, but the task's last chat run decides "
+                                   "its verdict, matching the model-demotion judge.")
     s.add_argument("action", nargs="?", choices=("demote", "promote", "park", "unpark", "neutral"),
                    help="what to do with the model, or neutral: read one run's end as ours")
     s.add_argument("model", nargs="?", help="the chat model id (the run id for neutral)")
