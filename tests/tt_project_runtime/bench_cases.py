@@ -2807,12 +2807,13 @@ def test_harbor_trial_slots_keep_the_floor_grow_only_past_the_host_gate_and_coun
         f.close()
 
 
-def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_it(env, monkeypatch):
+def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idle(env, monkeypatch):
     from ttp import harborslice
     monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
     home, st = env["tmp"] / "fair-slots", {"concurrency": 1}
     holder = harborslice.slot(home, st)
-    monkeypatch.setattr(harborslice.time, "time", lambda: 1_700_000_000.0)
+    times = {"MainThread": 3000, "waiter": 2000, "retaker": 1000}
+    monkeypatch.setattr(harborslice.time, "time", lambda: times[threading.current_thread().name])
     b_waiting, a_waiting, b_got, release_b, stop = [threading.Event() for _ in range(5)]
     errors = []
 
@@ -2837,11 +2838,11 @@ def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_
         except BaseException as e:
             errors.append(e)
 
-    b = threading.Thread(target=waiter, daemon=True)
+    b = threading.Thread(target=waiter, name="waiter", daemon=True)
     b.start()
     assert b_waiting.wait(2)
     holder.close()
-    a = threading.Thread(target=retaker, daemon=True)
+    a = threading.Thread(target=retaker, name="retaker", daemon=True)
     a.start()
     try:
         assert b_got.wait(2), "the waiter must get the next release, before the previous holder re-takes it"
@@ -2852,6 +2853,39 @@ def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_
         b.join(5)
     assert not a.is_alive() and not b.is_alive()
     assert not errors
+
+    home, st = env["tmp"] / "parallel-slots", {"concurrency": 2}
+    queued = harborslice.locks.queued
+    both = threading.Barrier(2)
+    sleeps, locks_held, errors = [], [], []
+
+    def synchronized_queue(*args):
+        q = queued(*args)
+        if len(q) == 2:
+            both.wait(5)
+        return q
+
+    monkeypatch.setattr(harborslice.locks, "queued", synchronized_queue)
+
+    def caller():
+        try:
+            lock = harborslice.slot(home, st, sleeps.append)
+            locks_held.append(lock)
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=caller) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    try:
+        assert not errors and len(locks_held) == 2
+        assert not sleeps, "two free slots admit both waiters without a poll delay"
+    finally:
+        for lock in locks_held:
+            lock.close()
+    assert not any(t.is_alive() for t in threads)
 
 
 def test_model_bench_hold_reads_on_off_and_an_end_and_keeps_both_schedules_off_until_it_ends(env):
