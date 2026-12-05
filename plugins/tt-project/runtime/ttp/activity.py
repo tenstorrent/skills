@@ -73,6 +73,12 @@ def base(name: str, **kw) -> dict:
             "run": os.environ.get("TTP_RUN_ID") or None, "host": project.hostname(), **kw}
 
 
+def job(state: Path, project_name: str, name: str, cmd, aid: str | None = None, **fields) -> None:
+    """Record a detached job's start, reusing the id its wrapper will end when one exists."""
+    append(state, base(project_name, ev="job", id=aid or new_id(), job=name, cmd=head(cmd),
+                       start=time.time(), **fields))
+
+
 def entries(state: Path) -> list[dict]:
     """The project's log entries, oldest first; unreadable lines are skipped."""
     out = []

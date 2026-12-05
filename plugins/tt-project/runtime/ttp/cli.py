@@ -11092,8 +11092,7 @@ def cmd_detach(a) -> None:
         if not remote["boot"]:
             print(f"ttp detach: {rhost} did not answer; its boot id is recorded at the first answer", file=sys.stderr)
     if state is not None:
-        activity.append(state, activity.base(Project(state.parent).name, ev="job", id=aid, job=a.name,
-                                             rcfile=str(rc), cmd=activity.head(asked), start=time.time()))
+        activity.job(state, Project(state.parent).name, a.name, asked, aid=aid, rcfile=str(rc))
     with detach.registry(rd) as jobs:
         jobs.append({"name": a.name, "rc": str(rc), "log": str(logf), "pid": pid, **detach.owner(state=state),
                  **({"pid_start": lk.start_time(pid)} if pid else {}), "started": time.time(),
@@ -11811,8 +11810,7 @@ def _detach_remote(a, ttp: str) -> None:
     if p := here():   # its end is known only on that host: the log keeps the start
         dev = {k: v for k, v in (("step", getattr(a, "step", None)), ("devices", getattr(a, "devices", None)),
                                  ("disruptive", getattr(a, "disruptive", None) or None)) if v}
-        activity.append(p.state, activity.base(p.name, ev="job", id=activity.new_id(), job=a.name,
-                                               machine=a.remote, cmd=activity.head(cmd), start=time.time(), **dev))
+        activity.job(p.state, p.name, a.name, cmd, machine=a.remote, **dev)
     print(f"detached {a.name} on {a.remote} (pid {pid})\nlog: {prefix}.log\nrc:  {prefix}.rc\n"
           f"hand off: status waiting, survives_reboot true, retry_when "
           f"\"{ttp} detach --check --host {shlex.quote(a.remote)}{mirror} {shlex.quote(prefix)}\"")

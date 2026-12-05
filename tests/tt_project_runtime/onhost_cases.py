@@ -749,7 +749,6 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
         assert onhost.line(p, p.db.task(open_)) == ""
 
 
-
 def test_the_digests_stop_section_never_lists_run_folders_without_a_job_record(env, monkeypatch):
     from ttp import onhost
     p = make(env)
@@ -780,6 +779,27 @@ def test_the_digests_stop_section_reads_a_recorded_live_detached_job_only(env, m
     monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
     got = onhost.stop_lines(p)
     assert listed == [d]
+    assert len(got) == 2 and f"- #{tid} cancelled: stop requested; 1 job still running on box1-device" in got[1]
+
+
+def test_the_digests_stop_section_reads_a_live_secret_env_job(env, monkeypatch):
+    from ttp import detach, jobstop, onhost, secretroute
+    p = make(env)
+    tid = _oh_task(p, status="cancelled")
+    d = p.runs / "stopped-secret-env"
+    d.mkdir()
+    p.db.x("INSERT INTO runs(task, role, started, status, dir) VALUES(?, 'worker', ?, 'running', ?)",
+           (tid, time.time() - 120, str(d)))
+    for key in ("TTP_TASK", "TTP_TASK_ID"):
+        monkeypatch.setenv(key, str(tid))
+    monkeypatch.setenv("TTP_RUN_DIR", str(d))
+    monkeypatch.setattr(secretroute, "_wait", lambda *args: 0)
+    assert secretroute.run(None, [], ["true"]) == 0
+    jobs = json.loads((d / detach.REGISTRY).read_text())
+    assert len(jobs) == 1 and jobs[0]["status"] == "queued"
+    monkeypatch.setattr(jobstop, "running", lambda r: str(r) == jobs[0]["rc"])
+    monkeypatch.setattr(jobstop, "job_resources", lambda p, r: {"box1-device"})
+    got = onhost.stop_lines(p)
     assert len(got) == 2 and f"- #{tid} cancelled: stop requested; 1 job still running on box1-device" in got[1]
 
 

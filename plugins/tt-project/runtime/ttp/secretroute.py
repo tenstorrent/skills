@@ -21,8 +21,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import detach
-from .project import durable_append
+from . import activity, detach
+from .project import Project, durable_append
 
 SERVED_ENV = "TTP_ROUTED_RUN"   # set in the served copy: it runs the command itself, never queues again
 # (a name detach._kept_env keeps: it drops every variable named like a secret)
@@ -135,6 +135,7 @@ def run(alias: str | None, specs: list[str], argv: list[str], out=None) -> int:
                              "started": time.time(),
                              "queued": True, "status": "queued",
                              "command": " ".join(_shown(alias, specs, argv))[:300]})
+            activity.job(state, Project(state.parent).name, name, _shown(alias, specs, argv), rcfile=str(rc))
         print(f"ttp secret env: the sandbox cannot read the secrets store; the daemon runs the command "
               f"(log {log})", file=sys.stderr)
         return _wait(rc, log, out, time.time() + START_WAIT_S)
