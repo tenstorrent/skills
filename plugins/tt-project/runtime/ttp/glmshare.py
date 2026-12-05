@@ -795,7 +795,7 @@ def bounce_lines(p, now: float, days: int = BAD_DAYS) -> list[str]:
     for day in shown:
         on = [(n, b) for n, b in rows if b["day"] == day]
         per = Counter(n for n, _ in on)
-        lines.append(f"{day}: {len(on)} guard bounces"
+        lines.append(f"{day}: {len(on)} guard bounce{'' if len(on) == 1 else 's'}"
                      + (" (" + ", ".join(f"{n} {c}" for n, c in per.most_common()) + ")" if on else "")
                      + f", {sum(b['claude_h'] for _, b in on):.1f} model-h moved to Claude")
     by = Counter(b["rule"] for _, b in rows)
@@ -808,8 +808,9 @@ def bounce_lines(p, now: float, days: int = BAD_DAYS) -> list[str]:
 
 
 def _top_why(rows, rule: str) -> str:
-    """The rule's commonest refusal reason, the path it named left out so one reason groups across paths."""
-    why, n = Counter(re.sub(r":? /\S.*$", "", b["why"]) for _, b in rows if b["rule"] == rule).most_common(1)[0]
+    """The rule's commonest refusal reason, up to its first ': ' (the path or command it named), so one reason groups
+    across the commands it refused."""
+    why, n = Counter(b["why"].split(": ")[0] for _, b in rows if b["rule"] == rule).most_common(1)[0]
     return f"{why[:BOUNCE_WHY_CHARS]}{'...' if len(why) > BOUNCE_WHY_CHARS else ''} x{n}"
 
 

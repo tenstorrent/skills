@@ -1232,8 +1232,35 @@ def test_guard_bounce_lines_give_each_day_per_project_and_the_worst_rule_first(e
     from ttp import timefmt
     day = lambda ts: datetime.datetime.fromtimestamp(ts, timefmt.zone(p)).strftime("%Y-%m-%d")   # noqa: E731
     by_day = {ln.split(":")[0]: ln for ln in days}
-    assert by_day[day(old)] == f"{day(old)}: 1 guard bounces ({p.name} 1), 1.5 model-h moved to Claude"
+    assert by_day[day(old)] == f"{day(old)}: 1 guard bounce ({p.name} 1), 1.5 model-h moved to Claude"
     assert by_day[day(new)] == f"{day(new)}: 4 guard bounces ({other.name} 3, {p.name} 1), 0.0 model-h moved to Claude"
     assert sum(ln.endswith(": 0 guard bounces, 0.0 model-h moved to Claude") for ln in days) == glmshare.BAD_DAYS - 2
     assert lines[-1] == ("by rule, worst first (its commonest reason): credentials 3 (may not edit the run's identity "
                          "x3); records 2 (it writes outside its worktree x2)")
+
+
+def test_guard_bounce_lines_name_the_top_rules_and_the_projects_they_could_not_read(env, monkeypatch, tmp_path, capsys):
+    """Past the rules the line names, the rest are counted; a project whose records cannot be read is named and
+    left out, never hiding the others; `ttp stats --guard-bounces` prints the same lines, or says there are none."""
+    from ttp import cli, glmshare, rollout
+    p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["stats", "demo", "--guard-bounces"])
+    assert capsys.readouterr().out.strip() == "no guard bounces"
+
+    class Broken:
+        name = "broken"
+        db = None
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p, "broken": Broken()})
+    now = time.time()
+    for i in range(glmshare.BOUNCE_RULES + 2):
+        for _ in range(glmshare.BOUNCE_RULES + 2 - i):
+            _gs_bounce(p, _gs_task(p), now - 3600, 0.1, [{"rule": f"rule{i}", "why": f"reason {i}: cmd", "back": True}])
+    lines = glmshare.bounce_lines(p, now)
+    assert lines[-1] == "1 project(s) unreadable and left out: broken"
+    assert lines[-2].startswith(f"by rule, worst first (its commonest reason): rule0 {glmshare.BOUNCE_RULES + 2} "
+                                f"(reason 0 x{glmshare.BOUNCE_RULES + 2}); rule1 "), lines[-2]
+    assert lines[-2].endswith("; 2 more rule(s)") and "rule6" not in lines[-2], lines[-2]
+    cli.main(["stats", "demo", "--guard-bounces"])
+    assert capsys.readouterr().out.strip().splitlines() == lines
