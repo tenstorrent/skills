@@ -324,6 +324,34 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
 
 
+def test_model_quota_a_planned_check_run_does_not_claim_the_check_model_when_another_alternate_is_taken(env, monkeypatch):
+    from ttp import budget as bud
+    from ttp import coordinator as coord
+    from ttp import modelquota, route
+    p, d = _mq_setup(env, monkeypatch, alternates=("vendor/check-model", "vendor/other"),
+                     served=("vendor/check-model", "vendor/other"))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": "check-model"})
+    d._load_config()
+    modelquota.mark(_RT_MODEL)
+    modelquota.mark("vendor/check-model")
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda role, prompt, provider, tier, cwd, **k: started.append((provider, k.get("note") or {})) or 0)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.root), None))
+    for prov in (d.cfg.get("core_provider", "claude"), "chat"):
+        d.gates[prov] = bud.Gate(prov, regime="windows", max_parallel=6)
+    assert coord.apply(p, [{"type": "task_add", "title": "watch", "spec": "Goal: watch the job.",
+                            "tier": "light", "kind": "work", "priority": 5}]) == []
+    task = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+    p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
+                                                                "wake_reason": "plan_check"}), task["id"]))
+    d.dispatch()
+    assert started, "the planned check started"
+    prov, note = started[-1]
+    assert prov == "chat" and note[route.KEY]["model"] == "vendor/other", started
+    assert note["check_model"]["model"] == "check-model" and note["check_model"]["took"] is False, note["check_model"]
+
+
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
     """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
     from ttp import modelquota, route

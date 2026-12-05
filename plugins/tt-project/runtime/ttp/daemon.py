@@ -815,6 +815,13 @@ MODEL_REPRICE_KEY = "model_alias_reprice"   # Daemon.reprice_alias_runs ran (onc
 PRICE_REPRICE_KEY = "price_table_reprice"   # Daemon.reprice_table_runs: the price table it last re-priced at
 CALLS_NOTE = "cost_calls"   # a Claude run's note: booked at its calls' list price (how many calls)
 CHECK_MODEL_KEY = "check_model"   # a planned check's run note and run.json: {model, took, why} (the check model it tried)
+
+
+def _check_model_matches(check: str, model: str) -> bool:
+    """Whether `model` is the planned-check model `check`, by full id or by its name after the vendor prefix."""
+    return check in (model, model.rpartition("/")[2])
+
+
 LOGGED_NOTE = "cost_logged"   # ... and how many of them at the final usage its session logs gave (CallsCost.logged)
 NO_CALL_KEY = "no_call_streak:"   # + provider: its runs that ended failed in a row with no model call
 NO_CALL_STREAK = 3   # this many in a row open the provider's breaker until a model-free check passes
@@ -14214,12 +14221,14 @@ class Daemon:
                     note[route.KEY] = routed
                 elif held.get("why") and not arm:   # the arm's own why is in its entry (codearm.KEY)
                     note[route.CORE_WHY] = held["why"]
-                if wake and waketier.reason(load_result(task["result"])) == "plan_check" and waketier.plan_settings(self.cfg)["model"]:
-                    # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
-                    note[CHECK_MODEL_KEY] = {"model": waketier.plan_settings(self.cfg)["model"], "took": bool(
-                        (routed or {}).get(modelquota.KEY, {}).get("to")),
-                        "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
-                        or (f"route {routed.get('fallback')}" if routed else "no route")}
+                if wake and note["wake"]["reason"] == "plan_check":
+                    check = waketier.plan_settings(self.cfg)["model"]
+                    if check:
+                        # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
+                        to = (routed or {}).get(modelquota.KEY, {}).get("to") or ""
+                        note[CHECK_MODEL_KEY] = {"model": check, "took": bool(to) and _check_model_matches(check, to),
+                            "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
+                            or (f"route {routed.get('fallback')}" if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
                 # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
@@ -15020,7 +15029,7 @@ class Daemon:
             if check == model or not self._alt_allowed(task):
                 return None
             got = next(((n, m) for n, m in modelquota.rooms(self.p.db, self.cfg, self.p.state, "", now, None, self.p.name,
-                                                            tier, str(task.get("kind") or "")) if check in (m, m.rpartition("/")[2])), None)
+                                                            tier, str(task.get("kind") or "")) if _check_model_matches(check, m)), None)
             return got and {"from": model, "until": 0.0, "to": got[1], "n": got[0], "why": f"a planned check runs on {got[1]} while it has room"}
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: check model not checked: {type(e).__name__}: {e}")
