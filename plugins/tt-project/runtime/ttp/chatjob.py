@@ -14,6 +14,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -37,11 +38,25 @@ def _sum_counts(dst: dict, src: dict) -> None:
             dst.setdefault(key, copy.deepcopy(value))
 
 
+def stats_files(run_dir: Path) -> list[Path]:
+    return sorted(Path(run_dir).glob(f"{_STATS_PREFIX}*.json"))
+
+
+def run_stats(run_dir: Path) -> dict | None:
+    """A run's latest bridge stats, or None when its exit record cannot be read."""
+    try:
+        got = json.loads((Path(run_dir) / "exit.json").read_text())
+    except (OSError, ValueError):
+        return None
+    own = got.get("bridge") if isinstance(got, dict) else None
+    return merged_stats(run_dir, own if isinstance(own, dict) else {})
+
+
 def merged_stats(run_dir: Path, own: dict | None) -> dict:
     """The run bridge's raw stats plus each detached job's latest stats, freshly merged on every read."""
     out = copy.deepcopy(own) if isinstance(own, dict) else {"last_fault": "", "faults": {}}
     jobs = []
-    for path in sorted(Path(run_dir).glob(f"{_STATS_PREFIX}*.json")):
+    for path in stats_files(run_dir):
         try:
             got = json.loads(path.read_text())
         except (OSError, ValueError) as e:
@@ -61,7 +76,10 @@ def merged_stats(run_dir: Path, own: dict | None) -> dict:
             out["mid_run"] = [*(out.get("mid_run") or []), *copy.deepcopy(job["mid_run"])]
         if job.get("model"):
             out["model"] = job["model"]
-        out["quota_until"] = max(float(out.get("quota_until") or 0), float(job.get("quota_until") or 0))
+        if float(job.get("quota_until") or 0) >= float(out.get("quota_until") or 0):
+            out["quota_until"] = float(job.get("quota_until") or 0)
+            if isinstance(job.get("quota"), dict):
+                out["quota"] = copy.deepcopy(job["quota"])
     sources = [{"server": own.get("server"), "inflight": own.get("inflight")} if isinstance(own, dict)
                else {}, *jobs]
     if sum(isinstance(s.get("inflight"), dict) for s in sources) > 1:
@@ -136,6 +154,8 @@ def main(args: list[str]) -> int:
     spec = _chat_spec(run_dir)
     bridge, env = None, dict(os.environ)
     stats_path = run_dir / f"{_STATS_PREFIX}{os.getpid()}-{time.time_ns()}.json"
+    stats_lock = threading.Lock()
+    record_stats = None
     previous = signal.signal(signal.SIGTERM, _terminated)
     try:
         if spec is None:
@@ -144,8 +164,12 @@ def main(args: list[str]) -> int:
             from .chatbridge import Bridge, BridgeError
             try:
                 bridge = Bridge.from_settings(spec["bridge"]).start()
-                bridge.on_stats = lambda stats: _save_stats(stats_path, stats)
-                _save_stats(stats_path, bridge.stats())
+                bridge.server.daemon_threads = False   # stop() joins active handlers before the final snapshot
+                def record_stats():
+                    with stats_lock:
+                        _save_stats(stats_path, bridge.stats())
+                bridge.on_stats = record_stats
+                record_stats()
                 env.update(agent_env(bridge, spec, run_dir))
             except (BridgeError, ValueError, OSError) as e:   # a job that never calls the model still runs
                 print(f"detached chat job: no model bridge: {e}", file=sys.stderr)
@@ -153,6 +177,6 @@ def main(args: list[str]) -> int:
         return SIGNALLED_RC - rc if rc < 0 else rc
     finally:
         if bridge is not None:
-            _save_stats(stats_path, bridge.stats())
             bridge.stop()
+            record_stats()
         signal.signal(signal.SIGTERM, previous)

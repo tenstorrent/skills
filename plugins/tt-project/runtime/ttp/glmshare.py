@@ -660,13 +660,8 @@ def report(p, since: float, now: float) -> dict:
 def _bridge_of(p, r) -> dict | None:
     """A run's exit-record bridge stats ({} when it had none), None when it has no exit record yet."""
     d = Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])
-    try:
-        got = json.loads((d / "exit.json").read_text())
-    except (OSError, ValueError):
-        return None
-    b = got.get("bridge") if isinstance(got, dict) else None
     from . import chatjob
-    return chatjob.merged_stats(d, b if isinstance(b, dict) else {})
+    return chatjob.run_stats(d)
 
 
 def guard_fires(d: Path) -> dict:

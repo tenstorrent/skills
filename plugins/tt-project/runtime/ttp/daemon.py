@@ -6665,7 +6665,7 @@ class Daemon:
     def finish_run(self, r: dict, exit_info: dict) -> None:
         db, p = self.p.db, self.p
         if "bridge" in exit_info:
-            # Read-side only: exit.json keeps the runner's raw stats for glmshare's own merge.
+            # Read-side only: exit.json keeps the runner's raw stats for the other read-side merges.
             from . import chatjob
             exit_info["bridge"] = chatjob.merged_stats(self._run_dir(r), exit_info.get("bridge"))
         held = ""

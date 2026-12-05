@@ -148,6 +148,32 @@ def test_a_glm_guarded_run_that_fell_back_to_core_and_asks_for_opus_bounces_once
     assert got["run"] == "opus" and runclass.code_route(cfg, t, None, codearm.code_state({}, got)) == (None, "needs_opus")
     assert handback.offroute_bounce(p.db, cfg, run, routed, tmp_path, res) == ""   # once: its hand-off then stands
 
+def test_code_arm_day_table_includes_detached_chat_job_stats(env, tmp_path):
+    from ttp import codearm
+    p = make(env)
+    cfg = {**_ca_cfg(), "pricing": {"chat": {_CA_GLM["model"]: [1.0, 0.1, 4.0]}}}
+    now = time.time()
+    t = _ca_task(p)
+    p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": "glm", "why": "coin", "seed": "", "ts": now})
+    p.db.x("UPDATE tasks SET status=? WHERE id=?", ("failed", t["id"]))
+    run_dir = tmp_path / "finished-worker"
+    run_dir.mkdir()
+    usage = {"calls": 1, "input_tokens": 1_000_000, "output_tokens": 1_000_000,
+             "cache_read_input_tokens": 1_000_000}
+    (run_dir / "exit.json").write_text(json.dumps({"bridge": {"last_fault": "", "faults": {}, "usage": usage,
+                                                              "busy": {"waits": 1, "waited_s": 1}}}))
+    (run_dir / "chatjob-1.json").write_text(json.dumps({"usage": usage, "busy": {"waits": 2, "waited_s": 2}}))
+    old = {"calls": 1, "in": 1_000_000, "cached": 1_000_000, "out": 1_000_000,
+           "waits": 1, "refusals": 0, "hung": 0, "wait_s": 1}
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note,dir) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?)",
+           (t["id"], "worker", "chat", _CA_GLM["model"], now - 60, now - 30, "ok", 5.1,
+            json.dumps({codearm.KEY: {"arm": "glm", "bridge": old}}), str(run_dir)))
+    got = codearm.day_table(p.db, cfg, now - 60, now + 1)["arms"]["glm"]
+    assert (got["in"], got["cached"], got["out"]) == (2_000_000, 2_000_000, 2_000_000)
+    assert got["waits"] == 3 and got["wait_s"] == 3 and got["usd"] == 10.2
+
+
 def test_code_arm_day_table_guard_and_review_lines(env):
     from ttp import codearm
     p = make(env)

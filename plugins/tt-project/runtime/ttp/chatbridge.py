@@ -1584,7 +1584,7 @@ class Bridge:
             inflight.record("ok" if status == "ok" else "error", model=slot.model if slot else None)
         if self.on_stats:
             try:
-                self.on_stats(self.stats())
+                self.on_stats()
             except Exception:   # recording a detached job's counts never breaks its model call
                 pass
 

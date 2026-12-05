@@ -5995,13 +5995,37 @@ def test_detached_chat_job_stats_merge_all_counters(tmp_path):
                 "per_call": [{"st": "ok", "wait_s": wait, "out": 1, "tps": 1, "dur_s": 1}]}
     own = {"usage": {"calls": 1}, "quota_waited_s": 1.5, "missing_local": 2,
            "inflight": {"calls": 1, "waits": 1, "waited_s": 1, "p90_s": 1},
-           "server": server(2), "effort": "high"}
+           "server": server(2), "effort": "high", "quota_until": 10,
+           "quota": {"resource": "parent", "window_s": 60}}
     job = {"usage": {"calls": 2}, "quota_waited_s": 2.5, "missing_local": 3,
            "inflight": {"calls": 2, "waits": 2, "waited_s": 4, "p90_s": 3},
-           "server": server(5), "effort": "high"}
+           "server": server(5), "effort": "high", "quota_until": 20,
+           "quota": {"resource": "job", "window_s": 60}}
     (tmp_path / "chatjob-1.json").write_text(json.dumps(job))
     got = chatjob.merged_stats(tmp_path, own)
     assert got["usage"]["calls"] == 3 and got["quota_waited_s"] == 4
     assert got["missing_local"] == 5 and got["inflight"] == {"calls": 3, "waits": 3, "waited_s": 5}
     assert got["server"]["calls"] == 2 and got["server"]["wait_s"] == 7
     assert len(got["server"]["per_call"]) == 2 and got["effort"] == "high"
+    assert got["quota_until"] == 20 and got["quota"] == {"resource": "job", "window_s": 60}
+
+
+
+def test_detached_chat_job_saves_calls_still_active_when_the_command_exits(tmp_path):
+    from ttp import detach
+    up = _SlowChat(0.8, chunks=[{"choices": [{"delta": {"content": "pong"}}]}])
+    run_dir, seen, run_env = _chat_run(tmp_path, up)
+    child = tmp_path / "active.py"
+    child.write_text("""import json, os, threading, time, urllib.request
+req = urllib.request.Request(os.environ['ANTHROPIC_BASE_URL'] + '/v1/messages',
+    data=json.dumps({'model': 'm', 'max_tokens': 10, 'messages': []}).encode(),
+    headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + os.environ['ANTHROPIC_AUTH_TOKEN']})
+threading.Thread(target=lambda: urllib.request.urlopen(req).read(), daemon=True).start()
+time.sleep(0.2)
+""")
+    _detach_from_ended_parent(run_dir, run_env, child, seen)
+    rc = run_dir / "job.rc"
+    assert _wait_for(rc.exists, _load_scaled(60)) and rc.read_text().strip() == "0", \
+        (run_dir / "job.log").read_text()
+    recorded = list(run_dir.glob("chatjob-*.json"))
+    assert len(recorded) == 1 and json.loads(recorded[0].read_text())["usage"]["calls"] == 1

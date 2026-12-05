@@ -545,17 +545,24 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         for i in ids:
             if i in reverts and reverts[i] - base <= REVERT_S:
                 out[_served_arm(db, i, arm)]["reverts"] += 1
-        for run in db.q(f"SELECT cost_usd, note FROM runs WHERE role='worker' AND task IN "
+        for run in db.q(f"SELECT cost_usd, note, provider, model, dir FROM runs WHERE role='worker' AND task IN "
                         f"({','.join('?' * len(ids))})", tuple(ids)):
             n = _note(run["note"])
             rt = n.get("route") if isinstance(n.get("route"), dict) else {}
             a["bounces"] += rt.get("fallback") == BOUNCE
             g = n.get(KEY) if isinstance(n.get(KEY), dict) else {}
             s = g.get("bridge") if isinstance(g.get("bridge"), dict) else {}
+            detached = False
+            if run["dir"]:
+                from . import chatjob
+                if (latest := chatjob.run_stats(Path(run["dir"]))) is not None:
+                    s = run_summary(latest) or {}
+                    detached = bool(chatjob.stats_files(Path(run["dir"])))
             for k in ("waits", "refusals", "hung", "in", "cached", "out"):
                 a[k] += int(s.get(k) or 0)
             a["wait_s"] = round(a["wait_s"] + float(s.get("wait_s") or 0), 1)
-            a["usd"] = round(a["usd"] + float(run["cost_usd"] or 0), 4)
+            usd = cost(cfg, run["provider"], run["model"], s) if detached else None
+            a["usd"] = round(a["usd"] + (float(run["cost_usd"] or 0) if usd is None else usd), 4)
     for a in out.values():
         ls = sorted(a.pop("land_s"))
         a["land_h_median"] = round(ls[len(ls) // 2] / 3600, 2) if ls else None
