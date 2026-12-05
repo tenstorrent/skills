@@ -23,7 +23,7 @@ def _ram_disk(tmp_path, monkeypatch, *, fstype="tmpfs", free=100 * _GIB, size=12
 
 
 def test_detached_checks_put_scratch_and_clean_checkout_on_the_ram_disk_and_leave_nothing(env, tmp_path,
-                                                                                         monkeypatch, tmp_processes_in):
+                                                                                         monkeypatch):
     """Concurrent suites on a disk filesystem waited on its locks (about 3x slower than on tmpfs): a
     detached check's TMPDIR and its clean checkout go on the RAM disk when it has room; other short dirs
     (a worker's, a detached job's) stay under /tmp; nothing is left behind after the run. The detached
@@ -38,7 +38,6 @@ def test_detached_checks_put_scratch_and_clean_checkout_on_the_ram_disk_and_leav
     seen = tmp_path / "seen"
     cli.main(["checks", "--detach", "--fresh", "--", f"sh -c 'echo $TMPDIR; pwd' > {seen}"])
     assert _wait_precheck(run) == "0", (run / cli.CHECKS_OUT).read_text()
-    assert _wait_for(lambda: not tmp_processes_in(tmp_path)), tmp_processes_in(tmp_path)
     tmpdir, cwd = seen.read_text().split()
     assert pathlib.Path(tmpdir).parent == ram and shorttmp.owned(tmpdir)
     assert pathlib.Path(cwd).is_relative_to(tmpdir) and pathlib.Path(cwd).name == "tree"

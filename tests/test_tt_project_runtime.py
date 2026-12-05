@@ -31410,13 +31410,15 @@ def test_with_the_push_queue_on_the_daemon_starts_the_checks_as_it_queues_the_re
 def _wait_precheck(out: Path, timeout: float = 180.0) -> str:
     """The exit code the detached checks in `out` wrote. They start as their own processes, which a
     busy host can take well over 30 s to get through: this waits while they run, up to `timeout`, and
-    fails at once, with their log, when they ended without writing it."""
+    fails at once, with their log, when they ended without writing it. They write it a little before
+    their process exits, so this also waits for the exit: a test returning on the file alone left them
+    running in its tmp_path for the teardown to stop and report."""
     from ttp import cli
     rc = out / cli.CHECKS_RC
 
     def ended():
         info = cli._read_checks_pid(out)
-        return rc.exists() or (bool(info) and not cli._checks_alive(info))
+        return not (info and cli._checks_alive(info)) and (rc.exists() or bool(info))
     _wait_for(ended, timeout)
     if not rc.exists():
         log = next((f.read_text() for f in (out / "checks.log", out / cli.CHECKS_OUT) if f.exists()), "")
