@@ -99,6 +99,17 @@ def _kind(word: str) -> str:
     return KIND.get(w) or KIND.get(w[:-1], "") if w else ""
 
 
+def task_ids(text: str) -> set[int]:
+    """The task ids `text` names with the word 'task' ('task #N', 'tasks #N, #M and #K', 'task 1234'),
+    linked or not, read by the linkifier's own grammar; a bare '#N' or a review's id names no task here."""
+    out: set[int] = set()
+    for m in ID_REF_RE.finditer(text or ""):
+        if (m.group("ikind") or m.group("kkind") or "").lower() in ("task", "tasks"):
+            out.add(int(m.group("inum") or m.group("knum")))
+            out.update(int(n) for n in re.findall(r"#(\d+)", m.group("ilist") or ""))
+    return out
+
+
 # A path-like token: at least one '/', then an optional :line or :line-line suffix kept in the text.
 PATH = r"(?<![\w`~/.-])(?P<p>(?:~|\.{1,2})?/?(?:[\w.+@-]+/)+[\w.+@-]+)(?P<line>:\d+(?:-\d+)?)?"
 

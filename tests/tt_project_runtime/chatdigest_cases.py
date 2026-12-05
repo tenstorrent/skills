@@ -520,25 +520,48 @@ def test_a_reply_delivering_one_task_leaves_the_other_s_fallback_armed(env, monk
     assert p.db.kv(chatdigest.FALLBACK_KV) == []
 
 
-def test_a_reply_linking_each_finished_task_disarms_all_their_fallbacks(env, monkeypatch):
-    """One coordinator reply can report several tasks: its `delivers` entry and each structured task
-    link count as that task's report, so none of their fallback outcome lines repeats it."""
-    from ttp import chatdigest, coordinator as coord, pushq
+def _cd_three_reported(env, monkeypatch, web_base, reply_first, age_s=0.0):
+    """Three finished reply_chat tasks in chat c1 and one coordinator reply that delivers the first and
+    names all three as 'task #N', sent before or after their fallbacks arm (a landing arms one after
+    the reply that reported it), `age_s` seconds before arming. The project and the tasks."""
+    from ttp import coordinator as coord, pushq
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
-    p.set_config("links.web_base", "https://example.com/app")
+    if web_base:
+        p.set_config("links.web_base", web_base)
     tasks = [_cd_task(p, f"finished task {n}", chat="c1") for n in range(3)]
+    reply = [{"type": "reply", "chat": "c1", "text": "All three landed: "
+              + ", ".join(f"task #{t['id']}" for t in tasks) + ".", "delivers": [f"#{tasks[0]['id']}"]}]
+    if reply_first:
+        coord.apply(p, reply, turn=2)
+        p.db.x("UPDATE messages SET ts=ts-? WHERE direction='out' AND kind='reply'", (age_s,))
     for task in tasks:
         pushq._reply(p.db, task, "done", f"{task['title']} done.")
-    refs = ", ".join(f"task #{t['id']}" for t in tasks)
-    coord.apply(p, [{"type": "reply", "chat": "c1", "text": f"All three are done: {refs}.",
-                     "delivers": [f"#{tasks[0]['id']}"]}], turn=2)
-    reply = p.db.one("SELECT text FROM messages WHERE direction='out' AND kind='reply'")
-    assert reply["text"].count("#task=") == 3   # the coordinator path stored structured task links
-    now = time.time()
-    assert chatdigest.fallbacks(p, now + chatdigest.DEFAULT_FALLBACK_S + 60) == []
+    if not reply_first:
+        coord.apply(p, reply, turn=2)
+    return p, tasks
+
+
+@pytest.mark.parametrize("web_base", ["", "https://example.com/app"])
+@pytest.mark.parametrize("reply_first", [True, False])
+def test_a_reply_naming_each_finished_task_disarms_all_their_fallbacks(env, monkeypatch, web_base, reply_first):
+    """One coordinator reply can report several tasks: its `delivers` entry and each 'task #N' it names,
+    stored plain or linked, count as that task's report, also when its fallback arms after the reply."""
+    from ttp import chatdigest
+    p, _tasks = _cd_three_reported(env, monkeypatch, web_base, reply_first)
+    assert chatdigest.fallbacks(p, time.time() + chatdigest.DEFAULT_FALLBACK_S + 60) == []
     assert p.db.q("SELECT id FROM messages WHERE ref=?", (chatdigest.FALLBACK_REF,)) == []
     assert p.db.kv(chatdigest.FALLBACK_KV) == []
+
+
+def test_a_reply_older_than_one_window_before_arming_leaves_the_fallbacks_armed(env, monkeypatch):
+    """A reply naming the tasks more than one reply window before their fallbacks arm is not their
+    report: each outcome line still posts."""
+    from ttp import chatdigest
+    p, tasks = _cd_three_reported(env, monkeypatch, "", True, age_s=chatdigest.DEFAULT_FALLBACK_S + 120)
+    assert len(chatdigest.fallbacks(p, time.time() + chatdigest.DEFAULT_FALLBACK_S + 60)) == 3
+    lines = [m["text"] for m in p.db.q("SELECT text FROM messages WHERE ref=? ORDER BY id", (chatdigest.FALLBACK_REF,))]
+    assert [l.split(" ", 1)[0] for l in lines] == [f"#{t['id']}" for t in tasks]
 
 
 def test_a_reply_delivering_one_obligation_free_task_leaves_the_other_s_fallback_armed(env, monkeypatch):
