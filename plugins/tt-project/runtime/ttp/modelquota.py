@@ -216,7 +216,7 @@ def count(model: str, calls: int, refusals: int, now: float | None = None, hung:
         c = m.get("calls") if now - float((m.get("calls") or {}).get("since") or 0) < COUNT_S else None
         c = c or {"since": now, "n": 0, "refused": 0}
         st[model] = {**m, "calls": {**c, "n": c["n"] + calls, "refused": c["refused"] + refusals,
-                                    **({"hung": c.get("hung", 0) + hung} if hung or c.get("hung") else {})}}
+                                    **({"hung": c.get("hung", 0) + hung} if hung else {})}}
         glmquota._write(path, st)
 
 

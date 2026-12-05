@@ -5538,7 +5538,7 @@ def test_chatbridge_cuts_a_stream_that_goes_silent_mid_answer_and_counts_it_hung
 @pytest.mark.parametrize("idle", [1.0, 0])   # 0: no idle limit
 def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit(idle):
     from ttp.chatbridge import Bridge
-    up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # 1.6 s in all, never silent for 0.5 s
+    up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # about 2 s in all, never silent for the 1 s limit
     try:
         with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=idle) as b:
             code, text = _post(b, _STREAM_BODY)

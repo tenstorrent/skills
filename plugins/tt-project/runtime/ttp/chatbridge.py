@@ -93,8 +93,8 @@ from .providers.base import challenged
 
 UPSTREAM_TIMEOUT_S = 600
 # A streamed call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
-# waited out to UPSTREAM_TIMEOUT_S. Healthy streamed calls of recent chat runs never went quiet longer than 21 s
-# (before the first byte or between chunks); 120 s is about 5x that. 0 turns it off;
+# waited out to UPSTREAM_TIMEOUT_S. Healthy streamed calls of recent chat runs went quiet at most 21 s (p99 4.9 s)
+# before the first byte or between chunks; 120 s is about 5x the max. 0 turns it off;
 # providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
