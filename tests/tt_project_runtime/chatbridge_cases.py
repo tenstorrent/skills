@@ -2422,7 +2422,7 @@ def test_a_down_model_with_no_ranked_alternative_raises_one_alert_per_episode(en
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     assert [(a[0], a[2]) for a in alerts] == [("model-rank-none:" + _RT_MODEL, "normal")] and "model_ranking" in alerts[0][1]
-    # The alert is once per episode: the model served again ends it, so a later outage alerts again.
+    # The alert is once per episode: the model served again ends it, so the next time it is down alerts again.
     route.write_served(p.state, "chat", True, "HTTP 200", [_RT_MODEL], now)
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     route.write_served(p.state, "chat", True, "HTTP 200", ["other"], now)
