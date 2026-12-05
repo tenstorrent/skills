@@ -106,6 +106,7 @@ UPSTREAM_TIMEOUT_S = 600
 # providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
+CHARS_PER_TOKEN = 4   # the rough size of a token in characters, for estimates when the upstream reports none
 MODEL_CHECK_TIMEOUT_S = 10   # the /models check a bare 404 gets (model_listed)
 STOP_REASONS = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use",
                 "function_call": "tool_use", "content_filter": "end_turn"}
@@ -1185,7 +1186,7 @@ def upstream_of(status: int, body, key: str = "") -> dict:
 
 def estimate_tokens(body: dict) -> int:
     """count_tokens: about 4 characters a token over the whole request (the endpoint has no counter)."""
-    return max(1, len(json.dumps({k: body.get(k) for k in ("system", "messages", "tools")})) // 4)
+    return max(1, len(json.dumps({k: body.get(k) for k in ("system", "messages", "tools")})) // CHARS_PER_TOKEN)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -1823,11 +1824,11 @@ class Bridge:
 
     def _count_whole(self, data: dict, req: dict) -> dict:
         """Count a whole answer's usage; an upstream that ignored include_usage gave none, so it is counted as an
-        estimate (about 4 characters a token, `usage.estimated` calls), never dropped. Returns what was counted."""
+        estimate (`CHARS_PER_TOKEN` characters a token, `usage.estimated` calls), never dropped. Returns what was counted."""
         u = data.get("usage")
         if not isinstance(u, dict):
             u = {"prompt_tokens": estimate_tokens(req),
-                 "completion_tokens": max(sum(len(t) for _, t in output_parts(data)) // 4, 1)}
+                 "completion_tokens": max(sum(len(t) for _, t in output_parts(data)) // CHARS_PER_TOKEN, 1)}
             with self._swap_lock:
                 self.usage["estimated"] = self.usage.get("estimated", 0) + 1
         self._count(u)
