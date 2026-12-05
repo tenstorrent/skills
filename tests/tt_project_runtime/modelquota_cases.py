@@ -240,7 +240,7 @@ def test_model_quota_a_code_task_with_a_conclusion_line_takes_an_alternate_but_a
 def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room_and_never_waits_for_glm(env, monkeypatch):
     """check-model: `waiting.check_plan.model` sends a planned check (even of a conclusion task, which only checks) to
     that listed alternate with room, else the usual route; other wakes, device checks and an unset setting change nothing."""
-    from ttp import glmwait, modelquota, route
+    from ttp import glmwait, glmwork, modelquota, route
     p, d = _mq_paced(env, monkeypatch)
     now = time.time()
 
@@ -262,12 +262,22 @@ def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room
     device = routed(spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
     assert (device or {}).get("model") != "alt-a", "a device check stays on its model or core"
     modelquota.mark("alt-a")   # no room on it: the usual route (here the host's pace) takes the check to core
-    got = routed()
-    assert got["model"] != "alt-a" and got["fallback"] == "paced", got
+    assert routed() is None, "a conclusion task's check with no room on it stays on core"
+    assert routed(spec="Goal: watch the job.")["model"] == "alt-b", "the usual route's split takes another alternate with room"
     go("alt-b")
     assert routed()["model"] == "alt-b", "any listed alternate"
     go("unlisted")
     assert (routed() or {}).get("model") != "unlisted", "a model that is no listed alternate with room is not used"
+    # A covered project: the check on the alternate keeps the GLM work key; with no room the GLM route decides (holdout, keep-core).
+    p2, d2 = _mq_paced(env, monkeypatch)
+    p2.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p2.set_config("waiting.check_plan", {"model": "alt-b"})
+    d2._load_config()
+    t = {"id": 0, "kind": "work", "priority": 5, "spec": "Goal: watch the job.", "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+    got = d2._route(t, "light", None, now, cls="worker_wake")
+    assert got["model"] == "alt-b" and got["fallback"] == "none" and glmwork.KEY in got, got   # fallback none: glmwait never holds it
+    modelquota.mark("alt-b")
+    assert (d2._route(t, "light", None, now, cls="worker_wake") or {}).get("model") != "alt-b"
 
 
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
@@ -286,6 +296,8 @@ def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_b
         assert got["fallback"] == "none" and got["model"] == "alt-a" and modelquota.KEY in got, (how, got)
         got = d._route_entry(device, "light", route.TO, _RT_MODEL, now, cls="worker")
         assert got["model"] != "alt-a" and not (got.get(modelquota.KEY) or {}).get("to"), (how, got)
+        if how == "empty":
+            assert got[modelquota.KEY]["why"].endswith(": this run takes no alternate, fallback to the core provider"), got
     assert d._quota_alt(device, _RT_MODEL, "worker", now, "light").get("to") is None, "its hold stays, with no alternate"
     assert d._quota_alt(plain, _RT_MODEL, "worker", now, "light")["to"] == "alt-a"
     assert d._paced_alt(device, _RT_MODEL, "worker", now, "light") is None
@@ -1303,6 +1315,8 @@ def test_model_quota_a_spec_talking_about_device_runs_is_no_device_work_but_an_o
     talk = {"kind": "code", "spec": "Goal: fix routing.\nRecorded rule: device runs never take an alternate.\n"
                                     "Acceptance: a test shows a device run refused and a device test skipped."}
     assert (d._quota_alt(talk, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a"
+    for step in ("rerun the device tests on the board", "Run the full device tests", "run both device tests", "run the N300 device tests"):
+        assert d._quota_alt({"kind": "code", "spec": f"Goal: x.\nThen {step}."}, _RT_MODEL, "worker", now, "standard") is None, step
     for step in ("run the device tests on the box", "Start a device job", "tt-smi -r 0", "power cycle it",
                  "reset the device", "soak overnight", "launch every device run"):
         task = {"kind": "code", "spec": f"Goal: x.\nThen {step}."}

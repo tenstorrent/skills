@@ -63,8 +63,8 @@ VERDICT = re.compile(r"(?i)\b(?:verdicts?|pass/fail|k/n(?:\s+table)?|cell\s+resu
 # A device job, run or test counts only when the spec orders it (a verb before it): "device runs never take an
 # alternate" talks about device work, it does not start any.
 DEVICE_SPEC = re.compile(r"(?i)\b(?:glx_reset|tt-smi|power[- ]cycl\w*|soak(?:s|ed|ing)?|"
-                         r"(?:run(?:s|ning)?|start(?:s|ing)?|queue[sd]?|submit(?:s|ted)?|launch(?:es|ed|ing)?|execut\w+)"
-                         r"\s+(?:the\s+|an?\s+|all\s+|each\s+|every\s+|any\s+)?device\s+(?:jobs?|runs?|tests?)|"
+                         r"(?:(?:re-?)?run(?:s|ning)?|start(?:s|ing)?|queue[sd]?|submit(?:s|ted)?|launch(?:es|ed|ing)?|execut\w+)"
+                         r"\s+(?:\w+\s+){0,2}device\s+(?:jobs?|runs?|tests?)|"
                          r"reboot(?:s|ed|ing)?|reset(?:s|ting)?\s+(?:the\s+|a\s+|each\s+|every\s+)?"
                          r"(?:device|chip|board|card|galaxy|tray|host|node|machine|box)e?s?)\b")
 REPORT = re.compile(r"(?i)\b(review|summar(?:y|ies|ise|ize)|digest|reports?|brief(?:ing)?)\b")
