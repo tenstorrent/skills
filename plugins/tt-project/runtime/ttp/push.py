@@ -4915,9 +4915,13 @@ def _kill_check(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def _progress_limit_s() -> float:
-    """Quiet seconds allowed at this host's load per core (at most 8x), so slow output is not a hang."""
-    return CHECK_PROGRESS_S * min(8.0, max(1.0, service.load_per_core()))
+def _progress_limit_s(cmd: Any = None) -> float:
+    """Quiet seconds allowed at the check host's load per core (at most 8x), so slow output is not a hang."""
+    load = service.load_per_core()
+    if host := remote_host(cmd):
+        got = remoteload.reading(host)
+        load = got[0] / got[1] if got else 1.0
+    return CHECK_PROGRESS_S * min(8.0, max(1.0, load))
 
 
 def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
@@ -4926,7 +4930,7 @@ def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
     """Check `proc`, run past check_limit_s (_timed_wait): (None, stretched) while it progresses below the
     CHECK_STRETCH ceiling (said once), else ended: (124, stretched), timed out."""
     ceiling = check_limit_s * CHECK_STRETCH
-    progress_s = _progress_limit_s()
+    progress_s = _progress_limit_s(cmd)
     quiet = now - collect.at if collect is not None and collect.at else None
     if not pooling and quiet is not None and quiet < progress_s and run_s < ceiling:
         if not stretched:
@@ -4954,7 +4958,10 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
     """End check `proc` (said) when it has printed no line for its silence limit (checkwall.silent_limit) since
     `quiet_from`, the end of its last wait for a grant or a pool slot; True when ended (_timed_wait)."""
     limit = checkwall.silent_limit(cmd)
-    if collect is None or limit <= 0 or now - max(collect.grew, quiet_from) < limit:
+    if collect is None or limit <= 0:
+        return False
+    limit = max(limit, _progress_limit_s(cmd))
+    if now - max(collect.grew, quiet_from) < limit:
         return False
     _kill_check(proc)
     say(f"check printed no output line for {limit:g} s (its silence limit, silent_s) and was ended: a hang, "

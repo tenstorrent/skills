@@ -18693,6 +18693,9 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     # Output nobody watches (no collector): the limit as before.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "e", 10 ** 5, 5000, collect=False)
     assert rc == 124 and 900 <= t < 905, (t, said)
+    # At 8x load the output interval crosses the ordinary silence limit too.
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "loaded", 1400, 1400, every=700, load=8.0)
+    assert rc == 0 and t == 1400 and "1440 s without a line" in said, (t, said)
     # Three runnable processes per core make a 400 s output interval slow, not hung.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "f", 1600, 1600, every=400, load=3.0)
     assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
@@ -18713,6 +18716,14 @@ def test_check_progress_window_reads_host_load_and_falls_back_to_its_base(monkey
     monkeypatch.setattr(push.service.os, "getloadavg",
                         lambda: (_ for _ in ()).throw(OSError("no load average")))
     assert push._progress_limit_s() == push.CHECK_PROGRESS_S
+
+    class Remote:
+        host = "box"
+
+    monkeypatch.setattr(push.remoteload, "reading", lambda host: (96.0, 32))
+    assert push._progress_limit_s(Remote()) == 540
+    monkeypatch.setattr(push.remoteload, "reading", lambda host: None)
+    assert push._progress_limit_s(Remote()) == push.CHECK_PROGRESS_S
 
 
 def test_a_push_check_waiting_for_a_pool_slot_past_its_limit_is_no_progress(monkeypatch, tmp_path):

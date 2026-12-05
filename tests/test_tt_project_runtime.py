@@ -3711,8 +3711,9 @@ def _run_to_end(argv, timeout=30, cap_timeout=None, **kw):
                     out, err = proc.communicate(timeout=timeout)   # still bounded: something it left may hold its pipes
                     break
                 spent = min(time.monotonic() - last, 1.5)
-                cap -= spent
-                if not _proc_tree_runnable(proc.pid):
+                if _proc_tree_runnable(proc.pid):
+                    cap -= spent
+                else:
                     left -= spent
                 if left <= 0 or cap <= 0:
                     try:
@@ -37780,7 +37781,7 @@ def test_devq_task_ids_ignore_only_the_temporary_ancestor(tmp_path, monkeypatch,
     assert ("1436" if scratch_name == "t1436" else "1544") in warnings[0], warnings
 
 
-PATH_NESTED_IDLE_S = 1200.0
+PATH_NESTED_IDLE_S = 240.0
 PATH_NESTED_CAP_S = 270.0
 
 
@@ -37799,17 +37800,20 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
                              cwd=pathlib.Path(__file__).resolve().parents[1],
                              env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
                                   "TTP_TEST_JOBS": "1"}, text=True,
-                             timeout=max(PATH_NESTED_IDLE_S, _load_scaled(300)), cap_timeout=PATH_NESTED_CAP_S)
+                             timeout=min(PATH_NESTED_CAP_S, max(PATH_NESTED_IDLE_S, _load_scaled(300))),
+                             cap_timeout=PATH_NESTED_CAP_S)
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"nested path-sensitive pytest timed out ({e.timeout:g} s idle or "
                     f"{PATH_NESTED_CAP_S:g} s running)")
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch):
-    assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (1200.0, 270.0)
-    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 0.2)
+@pytest.mark.parametrize("busy", [False, True])
+def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch, busy):
+    assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (240.0, 270.0)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 0.4)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 0.2)
+    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 0.4)
     real_executable = sys.executable
     child_pid = tmp_path / "child.pid"
     slow = tmp_path / "slow-python"
@@ -37817,7 +37821,7 @@ def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monke
 import pathlib, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
 pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
-time.sleep(300)
+{"while True: pass" if busy else "time.sleep(300)"}
 """)
     slow.chmod(0o755)
 
@@ -37826,8 +37830,10 @@ time.sleep(300)
 
     monkeypatch.setattr(subprocess, "run", expired)   # the unbounded integration must not run this test for 20 min
     monkeypatch.setattr(sys, "executable", str(slow))
+    started = time.monotonic()
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
+    assert busy or time.monotonic() - started >= 0.3, "the running cap ended a sleeping nested pytest"
     assert _wait_for(lambda: _pid_gone(int(child_pid.read_text())), _load_scaled(10)), \
         "the nested process tree outlived the timeout"
 
