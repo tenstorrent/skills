@@ -374,9 +374,9 @@ def check_setting(dotted: str, v) -> str:
 
 
 def eligible(task: dict, cls: str | None) -> bool:
-    """Whether a run may take an alternate: never a coordinator, plan, question, review, conclusion or chat reply."""
+    """Whether a run may take an alternate: never a coordinator, plan, question, review, non-code conclusion or chat reply."""
     return cls != "coordinator" and str(task.get("kind") or "") not in glmquota.SHORT_KINDS \
-        and not task.get("reply_chat") and not glmquota.CONCLUSION.search(str(task.get("spec") or ""))
+        and not task.get("reply_chat") and not glmquota.conclusion_run(task)
 
 
 def _flash_ok(m: dict) -> bool:

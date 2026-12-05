@@ -213,6 +213,27 @@ def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_a
         assert modelquota.KEY not in got and got["model"] == _RT_MODEL and got["fallback"] == "paced", (task, cls, got)
 
 
+def test_model_quota_a_code_task_with_a_conclusion_line_takes_an_alternate_but_a_work_task_does_not(env, monkeypatch):
+    """conclusion-code: the paced path and the empty-bucket path give a code task's `conclusion:` line no weight
+    (codearm.py), a work task's still keeps it on core, and a worker wake of the code task is routed the same."""
+    from ttp import modelquota, route
+    p, d = _mq_paced(env, monkeypatch)
+    now = time.time()
+    spec = "Goal: fix the parser.\nconclusion: the table of causes"
+    code, work = {"id": 0, "kind": "code", "spec": spec, "priority": 5}, {"id": 0, "kind": "work", "spec": spec, "priority": 5}
+    for cls in ("worker", "worker_wake"):
+        got = d._route_entry(code, "light", route.TO, _RT_MODEL, now, cls=cls)
+        assert got["model"] == "alt-a" and got["fallback"] == "none", (cls, got)
+        got = d._route_entry(work, "light", route.TO, _RT_MODEL, now, cls=cls)
+        assert modelquota.KEY not in got and got["model"] == _RT_MODEL and got["fallback"] == "paced", (cls, got)
+    assert modelquota.eligible(code, "worker") and not modelquota.eligible(work, "worker")
+    assert not modelquota.eligible(dict(code, reply_chat="c1"), "worker") and not modelquota.eligible(dict(code, kind="review"), "worker")
+    # Alternates with no room: the code task starts on core, marked paced.
+    p2, d2 = _mq_paced(env, monkeypatch, served=())
+    got = d2._route_entry(code, "light", route.TO, _RT_MODEL, now, cls="worker_wake")
+    assert modelquota.KEY not in got and got["fallback"] == "paced", got
+
+
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
     """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
     from ttp import modelquota, route

@@ -57,8 +57,11 @@ def test_glm_quota_short_keeps_judgement_and_conclusion_runs_off_glm_and_spent_m
     assert glmquota.paced(_GQ_CFG, plain, "worker", now) == "", "priority 1 stays while the quota is only short"
     for task, cls in (({"kind": "review", "priority": 1}, "worker"), ({"kind": "question", "priority": 1}, "worker"),
                       ({"kind": "plan", "priority": 1}, "worker"), ({"kind": "work", "priority": 1}, "coordinator"),
-                      ({"kind": "code", "priority": 1, "spec": "Goal: x\nconclusion: the table of causes"}, "worker")):
+                      ({"kind": "work", "priority": 1, "spec": "Goal: x\nconclusion: the table of causes"}, "worker")):
         assert glmquota.paced(_GQ_CFG, task, cls, now) == "paced", task
+    # A code task's `conclusion:` line alone keeps nothing (codearm.py): it is shed by priority like any other.
+    code = {"kind": "code", "priority": 1, "spec": "Goal: x\nconclusion: the table of causes"}
+    assert glmquota.paced(_GQ_CFG, code, "worker", now) == "", "priority 1 stays while the quota is only short"
     glmquota.add("cloud", 52_000_000, now=now)
     v = glmquota.view(_GQ_CFG, now)
     assert v["exhausted"] and glmquota.paced(_GQ_CFG, plain, "worker", now) == "paced"

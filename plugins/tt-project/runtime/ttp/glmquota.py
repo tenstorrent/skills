@@ -574,6 +574,12 @@ def view(cfg: dict | None, now: float | None = None) -> dict:
     return out
 
 
+def conclusion_run(task: dict) -> bool:
+    """A non-code run whose spec has a `conclusion:` line: the user reads its result, so it stays off GLM and its
+    alternates. A code task with one is not (codearm.py: the coordinator reads its hand-off and Opus reviews it)."""
+    return task.get("kind") != "code" and bool(CONCLUSION.search(str(task.get("spec") or "")))
+
+
 def shed(task: dict, cls: str | None, v: dict) -> str:
     """Why a run starts on core while the quota is short (view `v`), else ''."""
     if not v.get("short"):
@@ -583,7 +589,7 @@ def shed(task: dict, cls: str | None, v: dict) -> str:
     kind = str(task.get("kind") or "")
     if cls == "coordinator" or kind in SHORT_KINDS:
         return f"a {cls if cls == 'coordinator' else kind} run stays off GLM while its quota is short"
-    if CONCLUSION.search(str(task.get("spec") or "")):
+    if conclusion_run(task):
         return "a conclusion run stays off GLM while its quota is short"
     try:
         p = min(max(int(task.get("priority") or 3), 1), 5)
