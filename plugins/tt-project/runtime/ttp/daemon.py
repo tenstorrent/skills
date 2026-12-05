@@ -14971,10 +14971,11 @@ class Daemon:
         to a listed alternate with room, ahead of the keep-core checks (a check only reads status; the bar judged
         it); else None and the usual route decides (quota split, host pace, core). A covered project's entry keeps
         the GLM work key (guard, bounce contract) and, as an alternate start, never waits for the GLM window.
-        None too for an unset setting, an escalated, pinned, outside-text or device task."""
+        None too for an unset setting, an escalated, pinned, outside-text, device, chat-reply, question, plan or review task."""
         from . import untrusted
         check = waketier.plan_settings(self.cfg)["model"]
-        if not check or not task.get("result") or task.get("provider") or task.get("model") or untrusted.labelled(task):
+        if not check or not task.get("result") or task.get("provider") or task.get("model") or untrusted.labelled(task) \
+                or task.get("reply_chat") or str(task.get("kind") or "") in glmquota.SHORT_KINDS:   # a person reads these
             return None
         prev = load_result(task["result"])
         s = glmwork.settings(self.cfg) or codearm.settings(self.cfg)

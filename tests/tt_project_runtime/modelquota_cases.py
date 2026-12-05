@@ -261,6 +261,8 @@ def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room
     assert (routed(wake="plan_check", provider="claude") or {}).get("model") != "alt-a", "a pinned task keeps its provider"
     device = routed(spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
     assert (device or {}).get("model") != "alt-a", "a device check stays on its model or core"
+    for kw in ({"reply_chat": "c1"}, {"kind": "question"}, {"kind": "plan"}, {"kind": "review"}):
+        assert (routed(**kw) or {}).get("model") != "alt-a", f"a person reads {kw}: no share"
     modelquota.mark("alt-a")   # no room on it: the usual route (here the host's pace) takes the check to core
     assert routed() is None, "a conclusion task's check with no room on it stays on core"
     assert routed(spec="Goal: watch the job.")["model"] == "alt-b", "the usual route's split takes another alternate with room"
@@ -1315,6 +1317,8 @@ def test_model_quota_a_spec_talking_about_device_runs_is_no_device_work_but_an_o
     talk = {"kind": "code", "spec": "Goal: fix routing.\nRecorded rule: device runs never take an alternate.\n"
                                     "Acceptance: a test shows a device run refused and a device test skipped."}
     assert (d._quota_alt(talk, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a"
+    for prose in ("Paced runs and device runs differ.", "quota runs or device runs never take an alternate.", "It runs as device runs do."):
+        assert (d._quota_alt({"kind": "code", "spec": f"Goal: x.\n{prose}"}, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a", prose
     for step in ("rerun the device tests on the board", "Run the full device tests", "run both device tests", "run the N300 device tests"):
         assert d._quota_alt({"kind": "code", "spec": f"Goal: x.\nThen {step}."}, _RT_MODEL, "worker", now, "standard") is None, step
     for step in ("run the device tests on the box", "Start a device job", "tt-smi -r 0", "power cycle it",

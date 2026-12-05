@@ -64,7 +64,7 @@ VERDICT = re.compile(r"(?i)\b(?:verdicts?|pass/fail|k/n(?:\s+table)?|cell\s+resu
 # alternate" talks about device work, it does not start any.
 DEVICE_SPEC = re.compile(r"(?i)\b(?:glx_reset|tt-smi|power[- ]cycl\w*|soak(?:s|ed|ing)?|"
                          r"(?:(?:re-?)?run(?:s|ning)?|start(?:s|ing)?|queue[sd]?|submit(?:s|ted)?|launch(?:es|ed|ing)?|execut\w+)"
-                         r"\s+(?:\w+\s+){0,2}device\s+(?:jobs?|runs?|tests?)|"
+                         r"\s+(?:(?:the|an?|all|each|every|any|both|full|these|those|\d+|[a-z]{1,2}\d{2,}\w*)\s+){0,2}device\s+(?:jobs?|runs?|tests?)|"
                          r"reboot(?:s|ed|ing)?|reset(?:s|ting)?\s+(?:the\s+|a\s+|each\s+|every\s+)?"
                          r"(?:device|chip|board|card|galaxy|tray|host|node|machine|box)e?s?)\b")
 REPORT = re.compile(r"(?i)\b(review|summar(?:y|ies|ise|ize)|digest|reports?|brief(?:ing)?)\b")
