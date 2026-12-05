@@ -169,18 +169,20 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         if r["task"] not in out:   # the first run decides the task's model and class
             out[r["task"]] = {"model": modelrank.ran(r["model"], r["note"])[0], "cls": "review" if r["kind"] == "review"
                               else str(ent.get("tier") or "standard"), "at": float(r["started"]),
-                              "wall": ent.get("wall_s"), "bad": False, "fault": False, "neutral": False,
+                              "wall": ent.get("wall_s"), "bad": False, "fault": False, "neutral": False, "own": False,
                               "failed": r["task_status"] == "failed"} if on else None
-        if (s := out[r["task"]]) is None or not on:
-            continue
+        if (s := out[r["task"]]) is None or not on or modelrank.ran(r["model"], r["note"])[0] != s["model"]:
+            continue   # another model's run (a quota alternate, a stand-in) is not this model's outcome
         fell = str(ent.get("fallback") or "")
         end = _run_end(p, r, fell)
         s["fault"] |= fell in FAULTS
         s["bad"] |= end == "bad"
+        s["own"] |= end != "ours"
         s["neutral"] = end == "ours"   # the task's last chat run decides whether its end is the model's
     marked = modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
-    for s in marked.values():   # the model's own fault (a run, a failed review, rework) outweighs an inconclusive end
-        s["neutral"] &= not s["bad"]
+    for s in marked.values():   # the model's own fault outweighs an inconclusive end: a bad run, or a failed review
+        own = s.pop("own")      # or rework of work it handed off itself (not of core's redo after it)
+        s["neutral"] &= not (s["bad"] and own)
         s["bad"] |= s.pop("failed") and not s["neutral"]
     return marked
 
