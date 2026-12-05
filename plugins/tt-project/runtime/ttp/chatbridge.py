@@ -14,8 +14,9 @@ environment. The agent gets a per-run bridge token instead, which the bridge che
 local process can spend the key through the port.
 
 Mapping: system text, user and assistant text, tool definitions and choice, tool_use and
-tool_result blocks (parallel calls matched by id), stop reasons and usage. Reasoning is dropped
-both ways unless preserved thinking is on (below). The client's own max_tokens is dropped too: only a cap
+tool_result blocks (parallel calls matched by id), stop reasons and usage. Upstream reasoning reaches
+Claude Code as signed thinking blocks; preserved thinking controls only whether later requests send it
+back. The client's own max_tokens is dropped too: only a cap
 the user set (providers.chat max_tokens, or a tier's) is sent, else none; calls are bounded by time.
 Upstream errors come back as Messages errors the runner already classifies: 401/403 as an
 authentication error (the auth gate), 402 as a funds limit, 429 as a rate limit, 503/529 as
@@ -35,8 +36,9 @@ Preserved thinking (`providers.chat.preserve_thinking`, default off; TTP_CHAT_PR
 in the environment of the process that calls settings() turns it on or off for that run alone, such as
 one bench or A/B run): a model whose chat template keeps past reasoning (GLM-5.x renders a turn sent
 without it as an empty <think></think>) gets its own reasoning back. The upstream's reasoning
-(`reasoning_content`, else `reasoning`) reaches Claude Code as a thinking block with a signature, which
-Claude Code sends back with the turn; each assistant turn's thinking goes upstream again unchanged and
+(`reasoning_content`, else `reasoning`) reaches Claude Code as a thinking block with a signature whether
+or not this setting is on. When on, Claude Code sends that block back with the turn and each assistant
+turn's thinking goes upstream again unchanged and
 in order, in one field (`field`, default reasoning: an endpoint may refuse a turn carrying both), with
 chat_template_kwargs clear_thinking=false so the template keeps it whatever its default. On the /v1
 relay an assistant turn's reasoning, in either field, is moved to that field. Guards: no
@@ -977,13 +979,13 @@ def _msg_id() -> str:
     return "msg_" + uuid.uuid4().hex[:24]
 
 
-def from_chat(resp: dict, model: str, thinking: bool = False, repair: bool = False) -> dict:
-    """The Messages response for a non-streamed Chat Completions response: its reasoning a thinking
-    block first when `thinking` (preserved thinking), else dropped."""
+def from_chat(resp: dict, model: str, repair: bool = False) -> dict:
+    """The Messages response for a non-streamed Chat Completions response: reasoning first, as a signed
+    thinking block."""
     choice = (resp.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
     content: list[dict] = []
-    if thinking and (thought := reasoning_of(msg)):
+    if thought := reasoning_of(msg):
         content.append({"type": "thinking", "thinking": thought, "signature": _signature(thought)})
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
@@ -1005,10 +1007,10 @@ class Stream:
     tool calls are gathered by their index (ids matched, arguments joined, interleaved calls kept
     apart) and sent whole, in index order, when the upstream stream ends."""
 
-    def __init__(self, model: str, thinking: bool = False):
+    def __init__(self, model: str):
         self.repair = False   # the emission guard (Bridge.emission_guard)
         self.model, self.index, self.text_open, self.started = model, 0, False, False
-        self.thinking, self.thought, self.thoughts = thinking, None, 0   # preserved thinking: open block's text, blocks
+        self.thought, self.thoughts = None, 0   # open thinking block's text, closed blocks
         self.calls: dict[int, dict] = {}
         self.finish, self.usage = "", {}
 
@@ -1024,7 +1026,7 @@ class Stream:
             self.usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
-            thought = reasoning_of(delta) if self.thinking else ""
+            thought = reasoning_of(delta)
             if thought:
                 if self.thought is None:
                     out += self._close_text()
@@ -1942,7 +1944,6 @@ class Bridge:
             return
         resp, req = got
         self._sent_back(req)
-        think = not skips_thinking(self.thinking, req.get("model") or self.model)   # inbound: same guard
         with resp:
             if not body.get("stream"):
                 data = self._whole(h, resp)
@@ -1955,10 +1956,10 @@ class Bridge:
                 got = self._count_whole(data, req)   # a translated call is counted too (cached apart: usage_of)
                 self._end_call(h, usage_of(got)["output_tokens"])
                 self._scan(output_parts(data))
-                out = from_chat(data, body.get("model") or self.model, think, self.emission_guard)
+                out = from_chat(data, body.get("model") or self.model, self.emission_guard)
                 self._returned(sum(1 for b in out["content"] if b.get("type") == "thinking"))
                 return h._reply(200, out)
-            st = Stream(body.get("model") or self.model, think)
+            st = Stream(body.get("model") or self.model)
             st.repair = self.emission_guard
             try:
                 self._stream(h, resp, st)

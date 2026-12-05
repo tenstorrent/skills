@@ -141,7 +141,7 @@ def test_chatbridge_tool_input_takes_the_first_object_of_concatenated_arguments(
     assert tool_input("") == {} and tool_input("not json") == {} and tool_input("[1]") == {}
 
 
-def test_chatbridge_streams_text_and_interleaved_parallel_tool_calls(mock_chat):
+def test_chatbridge_streams_reasoning_text_and_interleaved_parallel_tool_calls(mock_chat):
     from ttp.chatbridge import Bridge
     up = mock_chat((200, [
         {"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "hidden thoughts"}}]},
@@ -167,7 +167,10 @@ def test_chatbridge_streams_text_and_interleaved_parallel_tool_calls(mock_chat):
     ev = _cb_events(text)
     assert ev[0]["type"] == "message_start" and ev[-1]["type"] == "message_stop"
     deltas = [e["delta"]["text"] for e in ev if e["type"] == "content_block_delta" and e["delta"]["type"] == "text_delta"]
-    assert "".join(deltas) == "Checking both." and "hidden thoughts" not in text
+    assert "".join(deltas) == "Checking both."
+    thoughts = [e["delta"]["thinking"] for e in ev
+                if e["type"] == "content_block_delta" and e["delta"]["type"] == "thinking_delta"]
+    assert "".join(thoughts) == "hidden thoughts"
     tools = [e["content_block"] for e in ev if e["type"] == "content_block_start" and e["content_block"]["type"] == "tool_use"]
     args = [json.loads(e["delta"]["partial_json"]) for e in ev
             if e["type"] == "content_block_delta" and e["delta"]["type"] == "input_json_delta"]
@@ -175,7 +178,7 @@ def test_chatbridge_streams_text_and_interleaved_parallel_tool_calls(mock_chat):
     assert args == [{"command": "ls"}, {"file_path": "a.py"}, {"command": "pwd"}]
     starts = [e["index"] for e in ev if e["type"] == "content_block_start"]
     stops = [e["index"] for e in ev if e["type"] == "content_block_stop"]
-    assert starts == stops == [0, 1, 2, 3]
+    assert starts == stops == [0, 1, 2, 3, 4]
     final = next(e for e in ev if e["type"] == "message_delta")
     assert final["delta"]["stop_reason"] == "tool_use"
     assert final["usage"] == {"input_tokens": 100, "output_tokens": 42, "cache_read_input_tokens": 900,
@@ -185,7 +188,7 @@ def test_chatbridge_streams_text_and_interleaved_parallel_tool_calls(mock_chat):
     assert sent["body"]["model"] == "up-model" and sent["body"]["max_tokens"] == 2048
 
 
-def test_chatbridge_non_streamed_reply_drops_reasoning_and_maps_stop_and_usage(mock_chat):
+def test_chatbridge_non_streamed_reply_keeps_reasoning_and_maps_stop_and_usage(mock_chat):
     from ttp.chatbridge import Bridge
     up = mock_chat((200, {"choices": [{"message": {"role": "assistant", "content": "done",
                                                    "reasoning_content": "private chain"},
@@ -199,7 +202,8 @@ def test_chatbridge_non_streamed_reply_drops_reasoning_and_maps_stop_and_usage(m
         _, first = _post(b, {"max_tokens": 50, "messages": [{"role": "user", "content": "hi"}]})
         _, second = _post(b, {"max_tokens": 50, "messages": [{"role": "user", "content": "hi"}]})
     first, second = json.loads(first), json.loads(second)
-    assert first["content"] == [{"type": "text", "text": "done"}] and "private chain" not in json.dumps(first)
+    assert first["content"][0]["type"] == "thinking" and first["content"][0]["thinking"] == "private chain"
+    assert first["content"][0]["signature"] and first["content"][1] == {"type": "text", "text": "done"}
     assert first["stop_reason"] == "max_tokens" and first["usage"]["input_tokens"] == 10
     assert first["usage"]["output_tokens"] == 5
     assert second["stop_reason"] == "tool_use"
@@ -4866,14 +4870,16 @@ def test_chatbridge_preserved_thinking_alternate_field_max_turns_and_off(mock_ch
     assert not any(k in m for m in plain["messages"] for k in ("reasoning", "reasoning_content", "_reasoning"))
     up = mock_chat((200, {"choices": [{"message": {"content": "done", "reasoning_content": "my plan"},
                                        "finish_reason": "stop"}]}))
-    with Bridge(up.url, _CB_KEY, "glm-x") as b:   # off: reasoning dropped both ways, as before
+    with Bridge(up.url, _CB_KEY, "glm-x") as b:   # off: return reasoning, but do not send history back
         _, got = _post(b, _think_history(1))
         assert "thinking" not in b.stats()
-    assert json.loads(got)["content"] == [{"type": "text", "text": "done"}]
+    blocks = json.loads(got)["content"]
+    assert blocks[0]["type"] == "thinking" and blocks[0]["thinking"] == "my plan"
+    assert blocks[1] == {"type": "text", "text": "done"}
     assert "reasoning_content" not in json.dumps(up.seen[0]["body"])
 
 
-def test_chatbridge_preserved_thinking_never_reaches_a_flash_model(mock_chat):
+def test_chatbridge_preserved_thinking_only_skips_sending_for_a_flash_model(mock_chat):
     from ttp.chatbridge import Bridge, to_chat
     req = to_chat(_think_history(2), "GLM-4.7-Flash", think=_THINK)
     assert not any(k in m for m in req["messages"] for k in ("reasoning_content", "reasoning", "_reasoning"))
@@ -4886,8 +4892,8 @@ def test_chatbridge_preserved_thinking_never_reaches_a_flash_model(mock_chat):
         relay = {"model": "m", "messages": [{"role": "user", "content": "hi"},
                                             {"role": "assistant", "content": "a", "reasoning_content": "r"}]}
         assert _post(b, relay, path="/v1/chat/completions")[0] == 200
-        assert b.stats()["thinking"] == {"field": "reasoning", "returned": 0, "sent": 0}
-    assert json.loads(got)["content"] == [{"type": "text", "text": "done"}], "no thinking block from a skipped model"
+        assert b.stats()["thinking"] == {"field": "reasoning", "returned": 1, "sent": 0}
+    assert json.loads(got)["content"][0]["thinking"] == "x", "a skipped model still gets its own answer's reasoning"
     assert up.seen[1]["body"]["messages"][1] == {"role": "assistant", "content": "a"}, "relay strips it too"
 
 
@@ -4914,7 +4920,7 @@ def test_chatbridge_preserved_thinking_streams_a_signed_thinking_block_before_te
     stops = [e["index"] for e in ev if e["type"] == "content_block_stop"]
     assert stops == [0, 1, 2], "each block ends before the next starts"
     assert [e["content_block"]["type"] for e in _cb_events(off) if e["type"] == "content_block_start"] == [
-        "text", "tool_use"], "off: no thinking block"
+        "thinking", "text", "tool_use"], "off still returns reasoning; only sending it back is off"
 
 
 def test_chatbridge_relay_moves_reasoning_to_one_field_in_order(mock_chat):
@@ -5812,6 +5818,8 @@ def test_chatbridge_keep_reasoning_follows_the_models_allowlist():
     req = to_chat(_think_history(2), _KIMI, think=think)
     assert [m["reasoning_content"] for m in req["messages"] if m["role"] == "assistant"] == ["why 0", "why 1"]
     assert not any("reasoning_content" in m for m in to_chat(_think_history(2), "made-up-model-g", think=think)["messages"])
+    assert not any("reasoning_content" in m for m in to_chat(_think_history(2), _KIMI)["messages"]), \
+        "off: the next request is unchanged"
 
 
 def test_chatbridge_profile_config_problems_and_invalid_entries_send_nothing():

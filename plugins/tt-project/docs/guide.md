@@ -2097,8 +2097,9 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
 6. Preserved thinking, off by default: `"preserve_thinking": true` under `providers.chat` gives a
    model its own earlier reasoning back. Use it for models whose chat template keeps past reasoning
    (GLM-5.x renders an assistant turn sent without it as an empty think block). The endpoint's
-   reasoning reaches Claude Code as a signed thinking block, Claude Code sends it back with the
-   turn, and the bridge sends each assistant turn's reasoning upstream again unchanged and in order
+   reasoning reaches Claude Code as a signed thinking block whether or not this setting is on. With
+   it on, Claude Code sends that block back with the turn, and the bridge sends each assistant turn's
+   reasoning upstream again unchanged and in order
    in one field, with `chat_template_kwargs` `clear_thinking: false` so the template keeps it. On
    the `/v1/chat/completions` relay, a turn's reasoning in either field is moved to that field. An
    object sets the details: `{"field": "reasoning"}` (the default, which vLLM 0.20 and later reads;
