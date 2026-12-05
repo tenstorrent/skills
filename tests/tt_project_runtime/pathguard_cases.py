@@ -714,4 +714,3 @@ def test_inline_code_is_not_reread_as_a_command_line_and_its_writes_still_are(cr
     assert pathguard_why(_pg_bash("""python3 -c "open('%s/hosts.yml','w').write('x')\"""" % gh, cred_home.work))
     ran = "cp x " + str(cred_home.home / ".ssh" / "config")
     assert pathguard_why(_pg_bash("""python3 -c "import os;os.system('%s')\"""" % ran, cred_home.work))
-

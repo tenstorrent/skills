@@ -838,21 +838,25 @@ def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_writte
 
 
 def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(tmp_path, scratch_home, monkeypatch):
-    """Recorded output folders and the run folder are not outside effects; an unlisted folder still is."""
-    from ttp import glmguard, sidefx
-    wt, rd, out = tmp_path / "wt", tmp_path / "run", tmp_path / "output"
-    wt.mkdir(), rd.mkdir(), out.mkdir()
-    glmguard.mark_run(rd, False, cwd=str(wt), dirs=[str(out)])
+    """The run folder and the folders the task's spec names are not outside effects, on any model; an
+    unnamed folder still is, and so is a credential folder the spec names."""
+    from ttp import sidefx
+    wt, rd, out, key = tmp_path / "wt", tmp_path / "run", tmp_path / "output", scratch_home / ".ssh"
+    for d in (wt, rd, out, key):
+        d.mkdir()
+    spec = f"Write the table to {out}/result.txt and leave {key}/config as it is."
     calls = (("Write", {"file_path": str(rd / "notes.md"), "content": "notes"}),
              ("Bash", {"command": f"echo done > {out}/result.txt"}))
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
     result = {"status": "done", "summary": "No side effects outside the worktree."}
     monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
-    assert sidefx.scan(rd, str(wt), home=str(scratch_home)) == []
-    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", home=str(scratch_home)) == ([], [])
+    assert sidefx.spec_roots(spec, str(scratch_home)) == [os.path.realpath(out)]
+    assert sidefx.scan(rd, str(wt), str(scratch_home), spec) == []
+    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec) == ([], [])
+    assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home))] == [f"{out}/result.txt"]
     outside = tmp_path / "elsewhere" / "result.txt"
-    calls += (("Bash", {"command": f"echo done > {outside}"}),)
+    calls += (("Bash", {"command": f"echo done > {outside}"}), ("Bash", {"command": f"echo x > {key}/config"}))
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
-    assert [f["path"] for f in sidefx.scan(rd, str(wt), home=str(scratch_home))] == [str(outside)]
-    effects, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", home=str(scratch_home))
+    assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [str(outside), f"{key}/config"]
+    effects, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec)
     assert effects == [] and len(false) == 1 and str(outside) in false[0][1]

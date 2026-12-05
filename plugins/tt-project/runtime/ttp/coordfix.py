@@ -244,10 +244,35 @@ def _ipmi_words(args: list[str]) -> list[str]:
     return out
 
 
+_PUNCT = "();<>|&"
+_ESCAPED = {c: chr(0xE000 + i) for i, c in enumerate(_PUNCT)}   # an escaped operator: a plain character
+_UNESCAPE = str.maketrans({v: k for k, v in _ESCAPED.items()})
+
+
+def _unquoted(cmd: str) -> tuple[str, str]:
+    """`cmd` with what the shell takes literally blanked (single-quoted text, escaped characters), for the
+    substitution check, and `cmd` with each unquoted escaped operator (find's `\\(`) made a plain character."""
+    bare, lexed, quote, i = [], [], "", 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and quote != "'" and i + 1 < len(cmd):
+            bare.append("  ")
+            lexed.append(_ESCAPED[cmd[i + 1]] if not quote and cmd[i + 1] in _ESCAPED else cmd[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"" and quote in ("", c):
+            quote = "" if quote else c
+        bare.append(" " if quote == "'" and c != "'" else c)
+        lexed.append(c)
+        i += 1
+    return "".join(bare), "".join(lexed)
+
+
 def _simple(cmd: str) -> list[list[str]] | None:
     """`cmd`'s simple commands as their words, or None when it may write or run what this cannot read: a
     substitution, a heredoc, a background job, or a redirect into anything but a device or another fd."""
-    if "`" in cmd or "$(" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd:
+    bare, cmd = _unquoted(cmd)
+    if "`" in bare or "$(" in bare or "<(" in bare or ">(" in bare or "<<" in bare:
         return None
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
@@ -272,7 +297,7 @@ def _simple(cmd: str) -> list[list[str]] | None:
                 return None
             redirect = None
         else:
-            words.append(t)
+            words.append(t.translate(_UNESCAPE))
     if redirect:
         return None
     return out + ([words] if words else [])

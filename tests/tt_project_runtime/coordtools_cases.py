@@ -1812,12 +1812,16 @@ def test_the_audit_line_keeps_a_long_command_whole_marks_a_cut_one_and_masks_sec
 
 
 def test_a_read_loop_asks_no_why_but_the_same_loop_with_a_write_does(tmp_path, monkeypatch):
-    """Shell input redirection into `read` is not a file write; a redirect in its body still is."""
+    """A file list piped into `read`, find's escaped parens and a backtick inside single quotes are reads;
+    a redirect into a file, an escaped `;` before a write and a real command substitution still change."""
     from ttp import coordtools
     read = "find state/runs -name output.jsonl | head -n 4 | while read -r f; do grep -h -o 'kind[^,]*' \"$f\"; done"
-    write = read + " > \"$f.copy\""
-    for cmd, change in ((read, False), (write, True)):
-        _, _, run = _full_env(tmp_path / ("write" if change else "read"), monkeypatch)
+    found = (r"find 1 2 -maxdepth 3 \( -name '*.rc' -o -name 'result.json' \) 2>/dev/null | head -12; "
+             "grep -h -o 'ttp detach --check [^ `]*' 1/output.jsonl | sort -u | head -4")
+    cases = ((read, False), (read + " > \"$f.copy\"", True), (found, False), ("echo x \\; rm -f y", True),
+             ("grep -c x \"`rm -f y`\"", True))
+    for n, (cmd, change) in enumerate(cases):
+        _, _, run = _full_env(tmp_path / str(n), monkeypatch)
         out = coordtools.post_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}})
         assert _is_why_ask(out) == change, cmd
         rows = [json.loads(line) for line in (run / coordtools.AUDIT).read_text().splitlines()]

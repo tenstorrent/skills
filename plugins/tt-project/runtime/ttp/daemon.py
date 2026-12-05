@@ -6623,7 +6623,8 @@ class Daemon:
         try:
             cwd = str((_read_result(run_dir / "run.json") or {}).get("cwd") or "")
             result = _read_result(run_dir / RESULT_FILE)
-            effects, false = sidefx.claim_check(run_dir, result or {}, cwd, self.p.base, self.p.name)
+            spec = str((db.task(r["task"]) or {}).get("spec") or "")
+            effects, false = sidefx.claim_check(run_dir, result or {}, cwd, self.p.base, self.p.name, spec=spec)
             if false and isinstance(result, dict):
                 result[claimcheck.FALSE_KEY] = [f"{c[:160]} ({why[:400]})" for c, why in false]
                 durable_write(run_dir / RESULT_FILE, json.dumps(result, indent=1))
@@ -6646,11 +6647,11 @@ class Daemon:
         db = self.p.db
         try:
             cwd = str((json.loads((run_dir / "run.json").read_text()) or {}).get("cwd") or "")
-            rec = sidefx.record(run_dir, r["id"], cwd)
+            task = db.task(r["task"]) or {"id": r["task"], "title": ""}
+            rec = sidefx.record(run_dir, r["id"], cwd, spec=str(task.get("spec") or ""))
             fp = f"{sidefx.KIND}:{r['id']}"
             if not rec or db.one("SELECT 1 FROM events WHERE fingerprint=?", (fp,)):
                 return
-            task = db.task(r["task"]) or {"id": r["task"], "title": ""}
             db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
                  (time.time(), "daemon", sidefx.KIND, fp, "high" if rec["high"] else "normal",
                   sidefx.event_text(task, rec), json.dumps({"run": r["id"], "paths": [f["path"] for f in rec["found"]],

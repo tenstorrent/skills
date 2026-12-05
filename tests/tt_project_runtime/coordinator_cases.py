@@ -24843,7 +24843,8 @@ def test_a_waiting_task_s_open_row_leads_with_what_it_waits_for_and_cuts_at_a_wo
 
 
 def test_a_scoped_exception_ignores_general_words_only_inside_the_owners_quote(env):
-    """Quoted context does not widen an exception; the same general wording outside quotes still does."""
+    """A quote of the user's own words does not widen an exception; the same general wording outside
+    quotes still does, and so does a quoted phrase the user never said."""
     from ttp import coordinator as coord
     p = make(env)
     text = 'Workers may power cycle host-a with `cycle_test.sh`; the owner said "all hosts need this test".'
@@ -24856,4 +24857,9 @@ def test_a_scoped_exception_ignores_general_words_only_inside_the_owners_quote(e
     broad = text.replace('the owner said "all hosts need this test"', "all hosts need this test")
     mids, source = _turn_said(p, broad)
     errors = coord.apply(p, [{**act, "text": broad, "source": source}], turn=2, user_turn=True, messages=mids)
+    assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors
+    p.charter_path.write_text(_SCOPED_BANS)
+    mids, source = _turn_said(p, "Workers may power cycle host-a with `cycle_test.sh`.")
+    hidden = text.replace('the owner said "all hosts need this test"', '"all hosts" may run it too')
+    errors = coord.apply(p, [{**act, "text": hidden, "source": source}], turn=3, user_turn=True, messages=mids)
     assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors

@@ -867,8 +867,29 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
     return {p: cls.get(p) or ("mentioned", "named") for p in named if writes or sensitive(p, home)}
 
 
-def scan(run_dir: Path, cwd: str, home: str | None = None) -> list[dict]:
-    """The run's calls that touched paths outside `cwd`, `run_dir` and its recorded spec directories: [{"tool", "path", "class", "why",
+SPEC_DIR = re.compile(r"(?<![\w.~/$-])(?:~|/)[\w.@+-]+(?:/[\w.@+-]+)+")
+
+
+def spec_roots(spec: str, home: str) -> list[str]:
+    """The existing folders a task's spec names (`write ~/out/bench/a.json`: ~/out/bench), its own output
+    folders: never a top-level folder, the home folder or one holding it, a folder in or holding a
+    protected path, or a project's tt-project folder."""
+    from . import glmguard, pathguard
+    rts, out = pathguard.roots(), []
+    for m in dict.fromkeys(SPEC_DIR.findall(spec or "")):
+        q = Path(os.path.expanduser(m))
+        d = os.path.realpath(q if q.is_dir() else q.parent)
+        if (".." in m.split("/") or d in out or len(Path(d).parts) < 3 or not os.path.isdir(d)
+                or _inside(home, [d]) or pathguard._holds(d, rts)
+                or glmguard.holds_project(Path(d), Path(home).resolve())):
+            continue
+        out.append(d)
+    return out[:10]
+
+
+def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> list[dict]:
+    """The run's calls that touched paths outside `cwd`, `run_dir`, its recorded spec directories and the
+    folders its task's `spec` names (spec_roots): [{"tool", "path", "class", "why",
     "status", "exit", "guard"}], each path once, in call order, from its strongest call that a guard did
     not refuse (class and why: classify_paths(); status, exit and guard: items(); a call no guard refused
     names SEEN_BY as its guard)."""
@@ -876,7 +897,7 @@ def scan(run_dir: Path, cwd: str, home: str | None = None) -> list[dict]:
     rd = str(run_dir)
     from . import glmguard
     run = glmguard.glm_run({"TTP_RUN_DIR": rd}) or {}
-    own = (cwd, rd, *run.get("dirs", []))
+    own = (cwd, rd, *run.get("dirs", []), *spec_roots(spec, home))
     roots = [os.path.realpath(x) for x in own if x] + [os.path.normpath(x) for x in own if x]
     found: dict[str, dict] = {}
     for it in items(Path(run_dir)):
@@ -927,7 +948,7 @@ def _names(found: list[dict]) -> str:
     return text + (f", and {len(found) - MAX_PATHS} more" if len(found) > MAX_PATHS else "")
 
 
-def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None) -> dict | None:
+def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None, spec: str = "") -> dict | None:
     """Scan a run that ended without a valid hand-off and write its outside.json; the record, or None
     when it touched nothing outside its folders. High for a sensitive path in a call a guard did not
     refuse before it ran: whatever its class on a credential store (credguard.read_refusal), else on a
@@ -935,7 +956,7 @@ def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None) -> dic
     startup file or a ~/.local program is no harm, nor is an `ls` or `stat` of a folder that holds a credential."""
     from . import credguard
     home = os.path.normpath(home or os.path.expanduser("~"))
-    found = scan(run_dir, cwd, home)
+    found = scan(run_dir, cwd, home, spec)
     if not found:
         return None
 
@@ -1111,10 +1132,11 @@ def peer_effects(run_dir: Path, own_base, own_name: str) -> list[str]:
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
-                home: str | None = None) -> tuple[list[str], list[str]]:
+                home: str | None = None, spec: str = "") -> tuple[list[str], list[str]]:
     """(the run's effects on other projects, its hand-off's false 'no side effects' claims). A claim in its
     summary or message ('no side effects', 'nothing outside X touched') is false when the run's own records
-    show an effect on another project or a write outside its working folder, run dir and the X it names."""
+    show an effect on another project or a write outside its working folder, run dir, the folders its task's
+    `spec` names and the X it names."""
     effects = peer_effects(run_dir, own_base, own_name)
     res = result if isinstance(result, dict) else {}
     text = "\n".join(str(res.get(k) or "") for k in ("summary", "message", "conclusion"))
@@ -1122,7 +1144,7 @@ def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
     for m in NO_EFFECTS_RE.finditer(text):
         claim = text[max(0, text.rfind("\n", 0, m.start()) + 1):][:240].split("\n", 1)[0]
         extra = [x.group(1) for x in OUTSIDE_RE.finditer(claim)]
-        writes = [f["path"] for f in scan(Path(run_dir), cwd, home)
+        writes = [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
                   if f["class"] == "write" and f["status"] != "refused"
                   and not _inside(f["path"], [os.path.normpath(os.path.expanduser(x)) for x in extra])]
         why = effects + ([f"wrote outside its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")]

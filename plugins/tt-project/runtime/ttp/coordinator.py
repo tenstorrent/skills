@@ -7626,7 +7626,9 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     if not _overlaps(item, text):
         raise ValueError(head + f"{named}: the text is not about what that clause bans")
     names = _scope_names(text) - _scope_names(item)
-    unquoted = untrusted.QUOTED.sub(" ", restriction_source.bare(text))
+    heard = " ".join(said.lower().split())   # a quote of the user's own words is context, never scope
+    unquoted = untrusted.QUOTED.sub(lambda q: " " if heard and " ".join(q[0][1:-1].lower().split()) in heard
+                                    else q[0], restriction_source.bare(text))
     general = _GENERAL_RE.search(unquoted)
     if general and not (said and names and _near_scope(general[0], names, said)
                         and _near_scope(general[0], names, unquoted)) \
