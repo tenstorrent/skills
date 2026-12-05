@@ -49,7 +49,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import procowner
+from . import brokerloop, procowner
 
 PROC = Path("/proc")
 KV = "selfwatch"
@@ -67,7 +67,7 @@ LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
             "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": 5.0,
-            "broker_window_s": 600.0, "broker_fast_s": 5.0, "broker_logs": "/var/log/tt-device-broker"}
+            "broker_window_s": 600.0, "broker_fast_s": 5.0, "broker_logs": brokerloop.LOGS}
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 

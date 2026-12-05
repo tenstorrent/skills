@@ -16,9 +16,11 @@ import os
 import re
 from pathlib import Path
 
-KV = "selfwatch_brokerloop"   # run folder -> highest job id already stopped for
+KV = "selfwatch_brokerloop"   # run folder -> [highest job id said, when, jobs stopped]
 LOGS = "/var/log/tt-device-broker"
+MAX_LOGS = 3000              # the newest job logs read per scan
 MAX_BYTES = 65536             # a job that failed within seconds wrote a short log
+_NAME = re.compile(r"\d{4}-\d{2}-\d{2}_\d{6}_\d+\.log")   # a job log; the folder holds stats and rotated server logs too
 _FIELD = re.compile(r"^(WORKSPACE|STATUS|RUNTIME):\s*(\S.*?)\s*$", re.M)
 
 
@@ -42,17 +44,17 @@ def _job(path: Path, runs: Path, fast_s: float) -> tuple[str, int] | None:
 def fast_failures(logs: Path, runs: Path, now: float, window_s: float, fast_s: float) -> dict[str, list[int]]:
     """Run folder name -> ids of its broker jobs that failed within fast_s and were logged in the last window_s."""
     try:
-        names = sorted(os.listdir(logs), reverse=True)   # names start with the job's time: newest first
+        names = sorted(filter(_NAME.fullmatch, os.listdir(logs)), reverse=True)[:MAX_LOGS]   # newest queued first
     except OSError:
         return {}
     out: dict[str, list[int]] = {}
     for name in names:
         try:
-            if (logs / name).stat().st_mtime < now - window_s:
-                break
+            if (logs / name).stat().st_mtime < now - window_s:   # a job queued long ago may still end now: skip, not stop
+                continue
         except OSError:
             continue
-        job = _job(logs / name, runs, fast_s) if name.endswith(".log") else None
+        job = _job(logs / name, runs, fast_s)
         if job:
             out.setdefault(job[0], []).append(job[1])
     return out

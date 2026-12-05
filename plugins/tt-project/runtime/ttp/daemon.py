@@ -11291,8 +11291,10 @@ class Daemon:
         """A run of this project whose broker jobs keep failing within seconds (brokerloop): once it has
         selfwatch.broker_fast_n of them in selfwatch.broker_window_s, its task's live detached jobs are stopped
         (jobstop.end) and one event on the task names the run and the job ids; the work is not restarted.
-        Said once per burst (jobs up to the highest id stopped for are not counted again). Only jobs whose workspace is one of this project's
-        run folders count: another project's are never read."""
+        Said once per burst: jobs up to the highest id stopped for are not counted again until that window
+        has passed (the broker's ids restart), and a burst with no detached job to stop (the submitter is
+        not one) is said once per window. Only jobs whose workspace is one of this project's run folders are
+        counted or stopped; other jobs' logs are read only to see their workspace."""
         from . import brokerloop, jobstop
         if not s["broker_fast_n"] or not s["broker_window_s"]:
             return
@@ -11300,27 +11302,32 @@ class Daemon:
         bad = brokerloop.fast_failures(Path(s["broker_logs"]), runs, now, s["broker_window_s"], s["broker_fast_s"])
         db, seen = self.p.db, dict(self.p.db.kv(brokerloop.KV) or {})
         for name, ids in bad.items():
-            ids = sorted(i for i in ids if i > int(seen.get(name, 0)))   # new since the last stop
+            last, at, n = seen.get(name) or [0, 0, 1]   # highest job id, when, how many jobs were stopped
+            fresh = now - at < s["broker_window_s"]
+            ids = sorted(i for i in ids if i > last or not fresh)
             row = db.one("SELECT task FROM runs WHERE id=? AND task IS NOT NULL", (int(name),)) if name.isdigit() else None
-            if len(ids) < s["broker_fast_n"] or not row:
+            if len(ids) < s["broker_fast_n"] or not row or (fresh and not n):
                 continue
             task = int(row["task"])
             why = (f"selfwatch: {len(ids)} broker jobs of run {name} failed within {s['broker_fast_s']:g} s in "
                    f"{s['broker_window_s'] / 60:g} min")
             if not s["act"]:
-                log(self.p, f"self-watch: {why}; selfwatch.act is off: not stopped")
+                if ids[-1] > getattr(self, "_broker_noact", {}).get(name, 0):
+                    self.__dict__.setdefault("_broker_noact", {})[name] = ids[-1]
+                    log(self.p, f"self-watch: {why}; selfwatch.act is off: not stopped")
                 continue
             stopped = [r for rc in jobstop.task_live_jobs(self.p, task, now)
                        if (r := jobstop.end(self.p, rc, why, task, reason="selfwatch.broker_loop"))]
             text = (f"Self-watch: task #{task} keeps submitting broker jobs that fail within {s['broker_fast_s']:g} s: "
                     f"{len(ids)} in the last {s['broker_window_s'] / 60:g} min from run {name} (job ids "
-                    f"{', '.join(map(str, ids[-10:]))}). {len(stopped)} of its live detached job(s) stopped; "
-                    "the work is not restarted.")
+                    f"{', '.join(map(str, ids[-10:]))}). "
+                    + (f"{len(stopped)} of its live detached job(s) stopped; the work is not restarted." if stopped else
+                       "It has no live detached job to stop, so the submitter still runs: stop it."))
             log(self.p, text)
             db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
-                 (now, "daemon", "selfwatch_brokerloop", "normal", text, "new", task))
+                 (now, "daemon", "selfwatch_brokerloop", "normal" if stopped else "high", text, "new", task))
             self.alert(f"selfwatch:brokerloop:{name}:{ids[-1]}", text, severity="normal", every_s=0)
-            seen[name] = ids[-1]
+            seen[name] = [ids[-1], now, len(stopped)]
             db.set_kv(brokerloop.KV, seen)
 
     def _self_leaks(self, w, s: dict, now: float, dirs: list) -> dict:

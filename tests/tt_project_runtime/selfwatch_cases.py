@@ -620,6 +620,9 @@ def _broker_world(env, monkeypatch, tmp_path):
     p = make(env)
     logs = tmp_path / "broker"
     logs.mkdir()
+    for other in ("stats", "server.log.9.gz"):   # the real folder holds these, which sort before the dated job logs
+        (logs / other).write_text("x")
+        os.utime(logs / other, (_time.time() - 9 * 86400,) * 2)
     monkeypatch.setenv("TTP_SELFWATCH_EVERY_S", "30")
     monkeypatch.setenv("TTP_SELFWATCH_BROKER_LOGS", str(logs))
     p.db.x("INSERT INTO tasks(id,title,spec,kind,status,priority,created,updated) VALUES(42,'t','s','code','running',3,0,0)")
@@ -664,6 +667,28 @@ def test_the_daemon_stops_a_task_whose_broker_jobs_keep_failing_in_seconds_with_
     d._selfwatch_at = 0.0
     d.check_self_watch()
     assert len(stops) == 2 and len(p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")) == 2
+
+
+def test_a_broker_loop_with_no_live_detached_job_is_a_high_event_said_once_a_window_and_counts_again_after_it(env, monkeypatch, tmp_path):
+    from ttp import brokerloop, jobstop
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [])
+    for job in range(900, 906):
+        log(job)
+    d.check_self_watch()
+    ev = p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+    assert stops == [] and len(ev) == 1 and ev[0]["severity"] == "high" and "no live detached job" in ev[0]["text"], ev
+    for job in range(910, 920):   # more failures inside the window: not said again
+        log(job)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")) == 1
+    seen = p.db.kv(brokerloop.KV)
+    seen["7"][1] -= 700   # the window has passed (the broker's ids may have restarted)
+    p.db.set_kv(brokerloop.KV, seen)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")) == 2
 
 
 def test_the_daemon_leaves_few_failures_a_healthy_long_job_and_another_projects_jobs_alone(env, monkeypatch, tmp_path):
