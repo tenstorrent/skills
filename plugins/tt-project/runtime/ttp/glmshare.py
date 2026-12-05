@@ -528,7 +528,7 @@ def held(p, since: float, now: float) -> dict:
     tasks, dev, groups = _tasks(db, (r["task"] for r in rows)), {}, {}
     total, waits = 0.0, _expired_waits(p, since)
     for r in rows:
-        h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
+        h = _run_h(r, now)
         total += h
         if row_on_glm(r):
             continue
@@ -565,7 +565,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
     dev: dict = {}
     for r in rows:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
-        h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
+        h = _run_h(r, now)
         g = row_on_glm(r)
         tt = r.get("provider") == route.TO   # any chat-provider model: GLM and the quota alternates
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
@@ -747,6 +747,11 @@ def daily_lines(p, now: float) -> list[str]:
                                                          modelquota.empty_why(now - modelquota.DAY_S, now))
 
 
+def _run_h(r, now: float) -> float:
+    """A run's hours up to now: an unfinished one counts until now."""
+    return max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
+
+
 def guard_bounces(p, since: float, now: float, tz=None) -> list[dict]:
     """The project's runs on a TT model (route.TO: GLM or an alternate) started in [since, now) that a guard refusal
     sent back to Opus (a glmguard.REFUSALS record with `back`), oldest first: day (home zone of `tz`, else the
@@ -763,8 +768,7 @@ def guard_bounces(p, since: float, now: float, tz=None) -> list[dict]:
             continue
         nxt = p.db.one("SELECT provider, started, ended FROM runs WHERE task=? AND id>? ORDER BY id LIMIT 1",
                        (r["task"], r["id"])) if r["task"] else None
-        claude_h = (max(0.0, min(float(nxt["ended"] or now), now) - float(nxt["started"] or now)) / 3600
-                    if nxt and nxt["provider"] == "claude" else 0.0)
+        claude_h = _run_h(nxt, now) if nxt and nxt["provider"] == "claude" else 0.0
         out.append({"day": datetime.datetime.fromtimestamp(float(r["started"] or 0), tz).strftime("%Y-%m-%d"),
                     "run": r["id"], "task": r["task"], "rule": str(back[-1].get("rule") or "-"),
                     "why": str(back[-1].get("why") or "-"), "claude_h": claude_h})
