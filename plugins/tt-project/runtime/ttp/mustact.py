@@ -89,6 +89,7 @@ def _unowned(db, now: float) -> list[str]:
 
 
 UNOWNED_READ_S = 15   # the private read-only pass cannot hold the daemon's tick longer than this
+INTERRUPT_RESERVE_S = 0.1   # time left to interrupt and close that read before the tick step ends
 UNREAD = "- Open orders not read this time (slow or unreadable database): an owner may still be needed"
 _reads = {}   # database path -> its one in-flight read; kept until a later call collects its result
 _reads_lock = threading.Lock()
@@ -97,8 +98,8 @@ _reads_lock = threading.Lock()
 def _read_unowned(db, now: float, opened: list) -> list[str]:
     """Read on a connection owned by the calling worker, never the daemon's shared connection."""
     from .responsibilities import ReadOnly
-    conn = sqlite3.connect(Path(db.path).absolute().as_uri() + "?mode=ro", uri=True,
-                           timeout=UNOWNED_READ_S)
+    from .userwords import open_ro
+    conn = open_ro(Path(db.path).absolute())
     opened.append(conn)
     try:
         return _unowned(ReadOnly(conn), now)
@@ -113,7 +114,7 @@ def unowned(db, now: float | None = None) -> list[str]:
     from . import stepclock
     now = time.time() if now is None else now
     left = stepclock.left()
-    budget = UNOWNED_READ_S if left is None else min(UNOWNED_READ_S, left - 0.1)
+    budget = UNOWNED_READ_S if left is None else min(UNOWNED_READ_S, left - INTERRUPT_RESERVE_S)
     if budget <= 0:
         return [UNREAD]
     key = str(Path(db.path).absolute())

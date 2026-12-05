@@ -1411,6 +1411,49 @@ def test_must_act_says_unread_when_the_private_connection_cannot_open(env, monke
     assert mustact.block(p.db, []) == ""
 
 
+def test_must_act_respects_the_tick_step_budget_for_obligations_reads(env, monkeypatch):
+    import sqlite3
+    import threading
+    from ttp import mustact, stepclock
+    p = make(env)
+    calls = []
+    real_connect = sqlite3.connect
+
+    def no_connection(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("an exhausted step must not start a database read")
+
+    monkeypatch.setattr(sqlite3, "connect", no_connection)
+    stepclock.begin("must_act", 0.01, 0.04)
+    try:
+        assert "Open orders not read" in mustact.block(p.db, [])
+    finally:
+        stepclock.end()
+    assert calls == []
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_connect(*args, **kwargs):
+        calls.append(args)
+        conn = real_connect(*args, **kwargs)
+        conn.set_progress_handler(lambda: entered.set() or release.wait(5) and 0, 1)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", slow_connect)
+    stepclock.begin("must_act", 0.01, 0.11)
+    try:
+        before = time.monotonic()
+        assert "Open orders not read" in mustact.block(p.db, [])
+        assert time.monotonic() - before < 1 and entered.is_set()
+        worker = mustact._reads[p.db.path]["worker"]
+    finally:
+        stepclock.end()
+        release.set()
+    worker.join(1)
+    assert not worker.is_alive()
+
+
 def _receipt_order_setup(env, monkeypatch, status="running", own_commit=True):
     """A change order owned by a code task whose own branch carries one fresh unpushed commit (the
     11-24 replay's shape: a run recording its receipt while its change is still unreviewed), in a
