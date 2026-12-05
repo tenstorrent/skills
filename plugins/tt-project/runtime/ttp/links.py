@@ -127,8 +127,13 @@ def _repos(cfg: dict) -> dict:
 
 
 def _pr_num(tok: str) -> str:
-    """Normalize a PR number for links.pr_repos lookup."""
+    """Return a PR token's map key without its optional leading '#' and leading zeroes."""
     return tok.lstrip("#").lstrip("0")
+
+
+def _own_pr_max(value) -> int:
+    """The non-negative integer PR bound, or 0 (off) for any other value."""
+    return value if type(value) is int and value >= 0 else 0
 
 
 def _pr_repos(value, root=None) -> dict[str, str]:
@@ -325,7 +330,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
         listed = text[m.start("plist"):cut or m.end("plist")] if m.group("plist") else ""   # linkify's reach
         unresolved = [n for n in (m.group("pnum"), *PR_NUMBER.findall(listed))
                       if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos, n,
-                                          int(cfg.get("own_pr_max") or 0))]
+                                          _own_pr_max(cfg.get("own_pr_max")))]
         if bare or unresolved:
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
@@ -400,7 +405,7 @@ def config(p, db=None, base=UNSET) -> dict:
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
             "pr_repos": _pr_repos(links.get("pr_repos"), p.root),
-            "own_pr_max": links.get("own_pr_max") or 0,
+            "own_pr_max": _own_pr_max(links.get("own_pr_max")),
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
             "commit_ok": commit_ok}

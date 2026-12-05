@@ -82,6 +82,7 @@ def test_own_pr_max_reports_only_an_unmapped_pr_above_it():
     assert links.problems("PR 100", unmapped) == []
     assert links.problems("PR 101", cfg) == []
     assert links.problems("PR 101", {**unmapped, "own_pr_max": 0}) == []
+    assert links.problems("PR 101", {**unmapped, "own_pr_max": "invalid"}) == []
     assert links.linkify("PR 101", unmapped) == "[PR 101](https://github.com/example-org/project/pull/101)"
 
 
@@ -91,6 +92,9 @@ def test_own_pr_max_is_an_integer_project_setting(env):
     assert links.config(p)["own_pr_max"] == 0
     p.set_config("links.own_pr_max", 100)
     assert links.config(p)["own_pr_max"] == 100
+    for value in (-1, 100.5, "100", True):
+        with pytest.raises(ValueError, match="links.own_pr_max needs a non-negative integer"):
+            p.set_config("links.own_pr_max", value)
 
 
 def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):

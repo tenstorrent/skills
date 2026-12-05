@@ -1135,6 +1135,8 @@ def key_type_problem(dotted: str, value: Any) -> str | None:
     into a string, other than a plain form its reader takes (KEY_EXTRA_FORMS). Sections are
     section_value_problem's. None when fine or the key has no such type. Project.set_config applies it,
     so `ttp config`, the coordinator's config_set and the web app refuse alike."""
+    if dotted == "links.own_pr_max" and (type(value) is not int or value < 0):
+        return "links.own_pr_max needs a non-negative integer; nothing was written"
     parts = dotted.split(".")
     if _is_section(parts):
         return None
