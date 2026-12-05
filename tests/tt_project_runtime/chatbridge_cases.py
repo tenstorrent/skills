@@ -2430,6 +2430,40 @@ def test_a_down_model_with_no_ranked_alternative_raises_one_alert_per_episode(en
     assert len(alerts) == 2
 
 
+def test_the_no_alternative_alert_is_one_chat_post_per_episode_across_projects_of_one_machine(env, monkeypatch):
+    import subprocess
+    from ttp import alerts, modelrank, route
+    from ttp import daemon as dmod
+    from ttp.cli import bootstrap
+    p = make(env)
+    repo2 = env["tmp"] / "repo2"
+    subprocess.run(["git", "clone", "-q", str(env["repo"]), str(repo2)], check=True)
+    q = bootstrap(repo2, "second", "Another project.", "fake")
+    monkeypatch.setattr(alerts, "owner_alive", lambda owner: True)   # no daemon runs in the test
+    ds = []
+    for x in (p, q):
+        x.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)", (time.time(), "t", time.time()))
+        d = dmod.Daemon(x.base)
+        _ranked(x, d, monkeypatch, [])
+        monkeypatch.delattr(d, "alert")   # _ranked stubs it: the real one runs here, with the real claim
+        ds.append((x, d))
+
+    def posts():
+        return [m for x, _ in ds for m in x.db.unread_for_chat("c1", 0) if "model_ranking" in m["text"]]
+
+    def down(served):
+        for x, d in ds:
+            route.write_served(x.state, "chat", True, "HTTP 200", served, time.time())
+            assert d._rank_pick("tier light", "light", _RT_MODEL, time.time()) is None
+    down(["other"])
+    down(["other"])
+    assert len(posts()) == 1, "two projects of one machine each posted the same outage"
+    down([_RT_MODEL])   # served again: the episode ends in both projects
+    assert all(x.db.kv(modelrank.NONE + _RT_MODEL) is None for x, _ in ds)
+    down(["other"])
+    assert len(posts()) == 2, "the next outage is a new episode and posts once"
+
+
 def test_a_down_model_with_a_ranked_alternative_raises_no_none_alert(env, monkeypatch):
     from ttp import daemon as dmod
     p = make(env)
@@ -3711,6 +3745,36 @@ def test_the_published_ranking_keeps_every_served_model_after_the_scored_ones(en
     # rank_exclude still holds.
     project.set_account_setting("providers.chat.rank_exclude", ["m-d"])
     assert "m-d" not in modelscore.publish(served, 4.0)["new"]
+
+
+def test_the_published_ranking_never_adds_an_unscored_flash_id_but_keeps_one_already_ranked(env, monkeypatch):
+    from ttp import modelscore, project, rankfresh
+    home = _rank_home(env, monkeypatch)
+    d = home / "model-bench"
+    d.mkdir(parents=True)
+    (d / "tb.jsonl").write_text(_tb_row("m-top", 0.9, 40, 1.0))
+    project.set_account_setting(rankfresh.KEY, ["m-top", "m-old-flash"])
+    project.set_account_setting(rankfresh.CLASS_KEY, {})
+    served = ["m-top", "m-new-Flash", "m-plain", "m-old-flash"]   # rank_exclude is empty
+    got = modelscore.publish(served, 1.0)["new"]
+    assert "m-new-Flash" not in got and got == ["m-top", "m-old-flash", "m-plain"]
+
+
+def test_the_published_ranking_keeps_the_previous_orders_served_ids_the_scoreboard_does_not_score(env, monkeypatch):
+    from ttp import modelscore, project, rankfresh
+    home = _rank_home(env, monkeypatch)
+    d = home / "model-bench"
+    d.mkdir(parents=True)
+    (d / "tb.jsonl").write_text(_tb_row("m-1", 0.9, 40, 1.0))
+    previous = ["m-9", "m-1", "m-7", "m-3", "m-5", "m-gone"]
+    project.set_account_setting(rankfresh.KEY, previous)
+    project.set_account_setting(rankfresh.CLASS_KEY, {})
+    served = ["m-5", "m-3", "m-7", "m-9", "m-1"]
+    # The scored id leads; every other served id stays, in the previous order; one no longer served drops.
+    assert modelscore.publish(served, 1.0)["new"] == ["m-1", "m-9", "m-7", "m-3", "m-5"]
+    # A stored Intelligence Index score orders its model ahead of the unscored ones.
+    rankfresh._write_state({**rankfresh.read_state(), "scores": {"m-3": 60.0}})
+    assert modelscore.publish(served, 2.0)["new"] == ["m-1", "m-3", "m-9", "m-7", "m-5"]
 
 
 def test_only_models_with_a_fair_score_are_ranked_best_first_so_a_weak_tb_rate_never_leads(env, monkeypatch):

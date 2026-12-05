@@ -307,11 +307,12 @@ def keep_served(new: list[str], old: list[str], served: list[str] | None) -> lis
     """`new` (the scoreboard's scored ids) then every other id the last /models check serves, else (no check)
     the previous ranking's: by the stored Intelligence Index score, then the previous order. A ranking never
     loses a served model, so a model that goes down always has an alternative to fall back to."""
-    from . import rankfresh
+    from . import modelquota, rankfresh
     from .modelrank import excluded
     prior = rankfresh.read_state().get("scores") or {}
     off = excluded()
-    rest = [m for m in dict.fromkeys(old if served is None else served) if m not in new and m not in off]
+    rest = [m for m in dict.fromkeys(old if served is None else served)
+            if m not in new and m not in off and (m in old or modelquota.flash_ok(m))]   # a new Flash id stays out
     rest.sort(key=lambda m: (-float(prior[m]) if isinstance(prior.get(m), (int, float)) else 0.0,
                              old.index(m) if m in old else len(old)))
     return new + rest

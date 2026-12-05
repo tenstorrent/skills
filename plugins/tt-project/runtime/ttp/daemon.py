@@ -14987,10 +14987,14 @@ class Daemon:
             got = modelrank.pick(self.p.db, self.cfg, self.p.state, model, now, cls)
             if not got:   # up again ends its switch; still down with none ranked served keeps it
                 if why := modelrank.down(self.p.db, self.cfg, self.p.state, model, now, cls):
-                    if modelrank.switch(self.p.db, modelrank.NONE + model, model, "", now):   # one per model and episode, machine-wide
+                    # one per model and episode in this project; the first project of the machine to see it posts it
+                    if modelrank.switch(self.p.db, modelrank.NONE + model, model, "", now) and alerts.claim(
+                            f"{hostname()}|model-rank-none:{model}", f"model-rank-none:{model}", str(self.p.base), now,
+                            float(self.p.db.kv(modelrank.NONE_OVER + model) or 0)):
                         self.alert(f"model-rank-none:{model}", modelrank.none_text(where, model, why), severity="normal", every_s=0)
                 else:
-                    modelrank.back(self.p.db, modelrank.NONE + model)
+                    if modelrank.back(self.p.db, modelrank.NONE + model):
+                        self.p.db.set_kv(modelrank.NONE_OVER + model, now)   # a later outage is a new episode
                     if last := modelrank.back(self.p.db, key):
                         log(self.p, f"model ranking: {where} back on {last.get('from')} (was {last.get('to')})")
                 return None
@@ -23784,7 +23788,7 @@ class Daemon:
         """The per-user claim key of a condition every project on this machine sees alike: a
         logged-out CLI, a lost VPN or network sign-in (netwait), linger off (downtime), or a low disk on the filesystem the
         guard found short. None otherwise."""
-        if key.startswith(("auth:", "account-mismatch:", "bridge-agent:", "model-rank-none:")) or key in (netwait.KEY, downtime.LINGER_KEY, "notifier", "gh-auth",
+        if key.startswith(("auth:", "account-mismatch:", "bridge-agent:")) or key in (netwait.KEY, downtime.LINGER_KEY, "notifier", "gh-auth",
                                                                      "model-ranking-key"):
             return f"{hostname()}|{key}"
         if key == "disk":

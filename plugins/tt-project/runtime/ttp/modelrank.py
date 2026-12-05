@@ -50,6 +50,7 @@ TO = route.TO                         # the one provider with a served list
 KEY = "model_rank"                    # the route entry's or run note's {"from", "why"} of a swapped run
 SWITCH = "model_rank_switch:"         # kv per tier, "<tier>:rule<i>", "<tier>:pick:<model>" or "pin:<model>": {"from", "to", "since"} while swapped
 NONE = "none:"                        # a SWITCH key prefix: `model` is down and the ranking lists no other served model
+NONE_OVER = "model_rank_none_over:"   # kv per model: when its no-alternative episode last ended in this project
 REFUSED = "model_rank_refused:"       # kv per ranked model a swapped run was refused: {"at", "run"}
 TRIED = "model_rank_tried:"           # kv per better() model: {"ok", "bad": its runs' ends, "since", "run"}
 PARKED = "model_rank_parked:"         # kv per parked model: {"at", "run", "why"}
