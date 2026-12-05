@@ -211,6 +211,22 @@ class Claude(Provider):
             return {}
         return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(min(max(int(tokens), 100_000), 1_000_000))}
 
+    def model_window(self, model: str) -> int:
+        # The CLI takes the smaller of CLAUDE_CODE_AUTO_COMPACT_WINDOW and the model's own window, and gives
+        # a model id its table lacks (a newer one than the installed CLI knows) 200k, which no setting
+        # raises; a "[1m]" id gets 1M. `/autocompact` prints that cap without an API call (checked live on
+        # 2.1.296: "capped to 200k by model"); with the window set to the 1M ceiling, no cap line means 1M.
+        env = {**os.environ, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000", "ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}
+        try:
+            out = subprocess.run([self.binary() or "claude", "--model", model, "-p", "/autocompact"],
+                                 capture_output=True, text=True, timeout=30, env=env, cwd="/").stdout
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        if "Auto-compact window for" not in out:
+            return 0
+        m = re.search(r"capped to (\d+(?:\.\d+)?)([kM]) by model", out)
+        return int(float(m.group(1)) * (1000 if m.group(2) == "k" else 1_000_000)) if m else 1_000_000
+
     def cap_output(self, argv: list[str], chars: int) -> list[str]:
         # `bashOutputMaxChars` (CLI 2.1.285): longer output of a successful command is saved to a file
         # and the model gets a short preview plus the path. The CLI clamps it to 4000-128000.

@@ -3988,7 +3988,18 @@ class Daemon:
                     str(secrets_path().resolve()), *credential_files()]
         # A web search no hook sees (Codex) would skip the project's tool_refusal guards: the run goes without.
         web = not (prov.web_unhooked and localguard.asks_tools(self.cfg, self.p.base / "harness"))
-        argv, env = prov.build(role=role, model=model, effort=effort, cwd=cwd, budget_usd=budget_usd,
+        cli_model = model   # the id the agent runs: a long-context form when the window asked for needs it
+        if role == "coordinator" and model:
+            try:
+                first = model not in coordsession.CLI_WINDOWS
+                have = coordsession.probe_window(prov, model)
+                cli_model = coordsession.cli_model(self.cfg, model)
+                if first and have:
+                    log(self.p, f"coordinator model {model}: the agent gives it a {have} token window"
+                                + (f", under context_window_tokens: it runs as {cli_model}" if cli_model != model else ""))
+            except Exception as e:   # the wake runs on the id as configured
+                log(self.p, f"coordinator model window probe failed: {type(e).__name__}: {e}"[:300])
+        argv, env = prov.build(role=role, model=cli_model, effort=effort, cwd=cwd, budget_usd=budget_usd,
                                read_only=read_only, schema=schema, restrictions=restrictions,
                                disallowed_tools=denied, denied_reads=no_reads,
                                web=web)   # every kind, reviews too; no_internet still wins

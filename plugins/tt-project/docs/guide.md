@@ -639,8 +639,12 @@ coordinator with that evidence.
   before the next (a compaction that grows the session or leaves more is logged as a fault, and the
   restore block after it spends at most a tenth of the target, the chat tail and older wakes first);
   at most the model's
-  context window (`context_window_tokens`; 0 reads it from a `[1m]` model id, else no cap) less
-  `compact_margin_tokens` (40000), which always forces one.
+  context window (`context_window_tokens`; 0 reads it from a `[1m]` model id, else the window Claude Code
+  reports for the model, asked once per model without an API call, else no cap) less
+  `compact_margin_tokens` (40000), which always forces one. Claude Code gives a model id its own table
+  lacks (a newer model than the installed CLI knows) a 200k window, and its compaction switch cannot
+  raise that; so when `context_window_tokens` is above the reported window, the session runs the `[1m]`
+  form of the id, and a model reported at 200k keeps its point under that window.
   While most of the last 5 resumed wakes were cold (their gap outlived the prompt cache, so each one
   rewrote the whole context), the default point is also kept under the context whose cold rewrite costs
   `waste.wake_usd` at the project's own measured rate, never under what a compaction frees.

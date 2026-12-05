@@ -632,6 +632,11 @@ class Provider:
         such switch or `tokens` is 0."""
         return {}
 
+    def model_window(self, model: str) -> int:
+        """The context window the agent itself gives `model`, which caps any compaction setting above
+        it; 0 when it does not say (or has no such cap)."""
+        return 0
+
     def compact_args(self, tokens: int) -> list[str]:
         """Arguments that make the agent compact its context near `tokens`, for agents whose switch
         is a flag or config override rather than an environment variable; [] if none or 0."""

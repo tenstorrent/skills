@@ -324,7 +324,8 @@ def test_coordsession_the_retired_mode_key_is_refused_and_absent_from_the_defaul
     p = make(env)
     assert p.config()["coordinator"]["session"] == {"compact_tokens": 0, "compact_growth_tokens": 225000,
                                                    "context_window_tokens": 0, "compact_margin_tokens": 40000,
-                                                   "compact_min_free": 0.3, "row_delta": True,
+                                                   "compact_min_free": 0.3, "compact_target_frac": 0.5,
+                                                   "row_delta": True,
                                                    "worker_context": "fork", "worker_fork_max_tokens": 0,
                                                    "worker_fork_max_age_h": 12,
                                                    "worker_fork_other_model_tokens": 8000, "worker_chat_chars": 8000,
@@ -3916,3 +3917,29 @@ def test_chat_keeps_no_coordinator_session_so_no_wake_of_it_is_compacted():
     st = _cs_state(context_tokens=10**6)
     assert coordsession.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0,
                                no_session=coordsession.gap(chat), after_answer=chat.after_answer)[0] == "stateless"
+
+
+def test_coordsession_window_follows_what_the_agent_gives_the_model_and_the_long_form_runs_when_asked(tmp_path, monkeypatch):
+    # An id the agent's table lacks gets a 200k window whatever its compaction switch says, so the trigger
+    # sits under that window; a configured larger window runs the "[1m]" form, which the agent gives 1M.
+    from ttp import coordsession
+    from ttp.providers import get_provider
+    from ttp.providers.claude import Claude
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", {})
+    st = _cs_state(compact_floor=100000, base_tokens=50000)
+    assert coordsession.limit(_cs_cfg(), st, "m-new") == 200000   # unknown window: floor + growth, as before
+    coordsession.CLI_WINDOWS["m-new"] = 200000
+    assert coordsession.limit(_cs_cfg(), st, "m-new") == 160000 == coordsession.window_of(_cs_cfg(), "m-new") - 40000
+    assert coordsession.cli_model(_cs_cfg(), "m-new") == "m-new"   # no window asked for: the id is kept
+    big = _cs_cfg(context_window_tokens=400000)
+    assert coordsession.cli_model(big, "m-new") == "m-new[1m]" and coordsession.window_of(big, "m-new") == 400000
+    assert coordsession.cli_model(big, "m-new[1m]") == "m-new[1m]" and coordsession.cli_model(big, "other") == "other"
+    assert get_provider("codex").model_window("m-new") == 0 and not coordsession.probe_window(get_provider("codex"), "x")
+    # the Claude probe reads the cap line `/autocompact` prints, and 1M when there is none
+    for out, want in (("Auto-compact window for m: 1000k tokens (from X) · capped to 200k by model\n", 200000),
+                      ("Auto-compact window for m: 1000k tokens (from X)\n", 1000000), ("boom\n", 0)):
+        script = tmp_path / "claude"
+        script.write_text(f"#!/bin/sh\ncat <<'EOF'\n{out}EOF\n")
+        script.chmod(0o755)
+        monkeypatch.setattr(Claude, "binary", lambda self, s=str(script): s)
+        assert Claude().model_window("m") == want

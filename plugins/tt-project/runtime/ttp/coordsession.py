@@ -106,6 +106,7 @@ LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compac
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
+CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it (probe_window); 0: it did not say
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
@@ -344,12 +345,34 @@ def shrink_due(state) -> bool:
     return bool(st.get("shrink")) and size >= max(floor + SHRINK_MIN_TOKENS, SHRINK_MIN_CONTEXT)
 
 
+def window_of(cfg: dict, model: str) -> int:
+    """The context window the session runs in: context_window_tokens, else LONG_WINDOW for a "[1m]" id,
+    else what the agent was probed to give the model (probe_window), else 0 (unknown)."""
+    return int(as_float(settings(cfg).get("context_window_tokens"), 0)
+               or (LONG_WINDOW if str(model or "").endswith("[1m]") else 0) or CLI_WINDOWS.get(str(model or ""), 0))
+
+
+def probe_window(prov, model: str) -> int:
+    """The window the agent gives `model`, asked once per model (Provider.model_window)."""
+    if model and model not in CLI_WINDOWS:
+        CLI_WINDOWS[model] = int(prov.model_window(model) or 0)
+    return CLI_WINDOWS.get(model, 0)
+
+
+def cli_model(cfg: dict, model: str) -> str:
+    """The id the agent runs the session as. The agent caps its compaction switch at the model's own
+    window, and an id its table lacks gets 200k: so when context_window_tokens is above the probed
+    window, the "[1m]" form (1M) runs, since no setting raises a window the model does not have."""
+    have, want = CLI_WINDOWS.get(model, 0), as_float(settings(cfg).get("context_window_tokens"), 0)
+    return model + "[1m]" if model and have and want > have and not model.endswith("[1m]") else model
+
+
 def limit(cfg: dict, state, model: str = "") -> float:
     """The context size at which the session compacts in place: compact_tokens when above 0, else the
     session's first prompt (base_tokens) or its size after its last compaction (compact_floor), the
     larger, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
     (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least compact_floor / (1 - compact_min_free), at most the
-    context window (context_window_tokens; 0: LONG_WINDOW for a "[1m]" model, else unknown) less
+    context window (window_of) less
     compact_margin_tokens."""
     st = state if isinstance(state, dict) else {}
     if shrink_due(st):   # the agent's own switch fires at once (wakecost.py)
@@ -387,8 +410,7 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     answer: a safety ceiling near the window, at least COMPACT_HEADROOM_TOKENS over limit(), so the
     digest of the wake after a compaction never trips it."""
     st = state if isinstance(state, dict) else {}
-    window = as_float(settings(cfg).get("context_window_tokens"), 0) \
-        or (LONG_WINDOW if str(model or "").endswith("[1m]") else DEFAULT_WINDOW)
+    window = window_of(cfg, model) or DEFAULT_WINDOW
     near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
     return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
 
@@ -435,7 +457,7 @@ def _limit(cfg: dict, st: dict, model: str) -> float:
     # compact_target_frac of this size (the window cap below still forces one).
     if 0 < (frac := as_float(s.get("compact_target_frac"), DEFAULTS["compact_target_frac"])) < 1:
         out = max(out, int(floor / frac))
-    window = as_float(s.get("context_window_tokens"), 0) or (LONG_WINDOW if str(model or "").endswith("[1m]") else 0)
+    window = window_of(cfg, model)
     if window > 0:
         out = min(out, window - as_float(s.get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"]))
     return out
