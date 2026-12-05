@@ -234,21 +234,16 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
             if _is_count(m):
                 return m.group(0)
             fallback = _phrase_repo(m, text, off[0], repos, single)
-
-            def mapped_repo(n: str) -> str:
-                mapped = "" if g.get("qname") else pr_repos.get(n.lstrip("#").lstrip("0"), "")
-                return mapped or fallback
-
-            repo = mapped_repo(g["pnum"])
+            mapping = {} if g.get("qname") else pr_repos
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
             if not g.get("qname") or _own_repo(g["qname"], repos, single):
                 lead = ""
             head = m.group(0)[len(lead):m.end("pnum") - m.start()]
-            def listed_pr(x: re.Match) -> str:
-                n = x.group(0)
-                return one_pr(n, g["pword"], n, mapped_repo(n))
+            repo = mapping.get(g["pnum"].lstrip("#").lstrip("0"), fallback)
             return (lead + one_pr(head, g["pword"], g["pnum"], repo)   # then each number of its list
-                    + re.sub(r"#?\d+", listed_pr, g["plist"]))
+                    + re.sub(r"#?\d+", lambda x: one_pr(
+                        x.group(0), g["pword"], x.group(0),
+                        mapping.get(x.group(0).lstrip("#").lstrip("0"), fallback)), g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
             if not (single and commit_ok and _is_sha(sha) and commit_ok(sha)):
