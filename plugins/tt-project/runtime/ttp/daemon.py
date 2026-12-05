@@ -6942,7 +6942,8 @@ class Daemon:
                 model = r["model"] or routed["model"]
                 if route.hold(db, routed["tier"], model, r["id"], time.time()):
                     log(self.p, f"route: {routed['to']} does not serve {model}; tier {routed['tier']} held (run {r['id']})")
-                    if not modelrank.pick(db, self.cfg, self.p.state, model, time.time()):   # else its switch alerts
+                    if not modelrank.pick(db, self.cfg, self.p.state, model, time.time()) or self._rank_exempt(
+                            db.task(r["task"]) if r["task"] else None):   # else its switch alerts
                         self.alert(f"route-model-missing:{routed['to']}|{model}",   # one per provider model
                                    route.missing_notice(self.cfg, routed["to"], routed["tier"], model),
                                    severity="normal", every_s=0)   # route.hold says when
