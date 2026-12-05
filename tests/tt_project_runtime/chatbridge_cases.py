@@ -5848,3 +5848,89 @@ def test_chatbridge_stable_start_moves_the_environment_section_last_only_for_a_m
     with Bridge(up.url, _CB_KEY, _KIMI, stable_start=on["stable_start"]) as b:
         _post(b, body)
     assert up.seen[0]["body"]["messages"][0]["content"].endswith("# Environment\n - Working directory: /x\n - Date: d")
+
+
+_DETACH_PARENT = r'''
+import json, os, sys
+from pathlib import Path
+from ttp import detach, locks
+from ttp.chatbridge import Bridge
+run = Path(sys.argv[1])
+spec = json.loads((run / "run.json").read_text())
+bridge = Bridge.from_settings(spec["bridge"]).start()
+rc = run / "job.rc"
+lock = locks.try_take([locks.job_lock(rc)], "detached job job", "chat child")
+try:
+    detach.start(rc, run / "job.log", [sys.executable, sys.argv[2], sys.argv[3]], str(run.parent),
+                 {**os.environ, **bridge.env()}, lock)
+finally:
+    lock.close()
+(run / "parent-url").write_text(bridge.url)
+bridge.stop()
+'''
+
+
+def _detach_from_ended_parent(run_dir, run_env, script, seen, slow=0):
+    subprocess.run([sys.executable, "-c", _DETACH_PARENT, str(run_dir), str(script), str(seen)],
+                   cwd=str(RUNTIME), env={**run_env, "CB_AGENT_SLOW": str(slow)}, check=True,
+                   timeout=_load_scaled(60))
+
+
+def test_detached_chat_job_answers_after_its_parent_and_non_chat_is_unchanged(tmp_path, mock_chat, monkeypatch):
+    from ttp import detach, locks
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "run.json").write_text(json.dumps({"provider": "claude"}))
+    rc = plain / "job.rc"
+    command = ["sh", "-c", "printf '%s' \"$MARKER\" > plain.out"]
+    popen = detach.subprocess.Popen
+    called = {}
+    def capture(argv, *args, **kwargs):
+        called["argv"] = argv
+        return popen(argv, *args, **kwargs)
+    monkeypatch.setattr(detach.subprocess, "Popen", capture)
+    lock = locks.try_take([locks.job_lock(rc)], "detached job job", "plain child")
+    try:
+        detach.start(rc, plain / "job.log", command, str(plain), {**os.environ, "MARKER": "kept"}, lock)
+    finally:
+        lock.close()
+    assert _wait_for(rc.exists) and rc.read_text().strip() == "0"
+    assert (plain / "plain.out").read_text() == "kept" and called["argv"][-len(command):] == command
+
+    up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
+    run_dir, seen, run_env = _chat_run(tmp_path, up)
+    _detach_from_ended_parent(run_dir, run_env, tmp_path / "agent.py", seen, slow=2)
+    rc = run_dir / "job.rc"
+    assert _wait_for(rc.exists, _load_scaled(60)) and rc.read_text().strip() == "0", \
+        (run_dir / "job.log").read_text()
+    got = json.loads(seen.read_text())
+    assert got["reply"]["content"] == [{"type": "text", "text": "pong"}]
+    assert got["url"] != (run_dir / "parent-url").read_text(), "the job did not inherit the parent's dead port"
+    assert _port_closed(got["url"]), "the job's bridge ends with the job"
+    assert up.seen[0]["body"]["model"] == "up-model" and up.seen[0]["body"]["max_tokens"] == 64
+    assert _CB_KEY not in json.dumps(got["env"]) and _CB_KEY not in json.dumps(got["argv"])
+    for f in run_dir.rglob("*"):
+        if f.is_file():
+            assert _CB_KEY.encode() not in f.read_bytes(), f
+
+
+def test_detached_chat_jobs_bridge_stops_with_the_job(tmp_path, mock_chat):
+    from ttp import detach
+    up = mock_chat()
+    run_dir, seen, run_env = _chat_run(tmp_path, up)
+    watcher = tmp_path / "watcher.py"
+    watcher.write_text("import json, os, sys, time\n"
+                       "with open(sys.argv[1], 'w') as f:\n"
+                       "    json.dump({'url': os.environ['ANTHROPIC_BASE_URL']}, f)\n"
+                       "time.sleep(60)\n")
+    _detach_from_ended_parent(run_dir, run_env, watcher, seen)
+    assert _wait_for(seen.exists), (run_dir / "job.log").read_text()
+    url = json.loads(seen.read_text())["url"]
+    rc = run_dir / "job.rc"
+    pid = int(detach.started(rc).read_text().split()[0])
+    try:
+        assert not _port_closed(url), "the parent's ended bridge must be replaced while the job runs"
+    finally:
+        detach.stop(rc, pid, "test stop")
+    assert _wait_for(lambda: _port_closed(url)), "stopping the job also stops its bridge"
+    assert "test stop" in detach.lost(rc).read_text()

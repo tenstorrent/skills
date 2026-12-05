@@ -513,6 +513,8 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
         cmd = ["sh", "-c", 'echo "ttp detach: its directory $0 is gone: started in its work dir $PWD" >&2; exec "$@"',
                cwd, *cmd]
         cwd = str(work)
+    from . import chatjob
+    cmd = chatjob.argv(rc.parent, cmd)
     proc = subprocess.Popen(["/bin/sh", "-c", WRAPPER, "sh", str(log), str(rc), str(started(rc)), str(tmp),
                              str(record), sys.executable or "", _CLEAN_PY, str(lock.fileno()),
                              str(locks.job_lock(rc)), *cmd],
