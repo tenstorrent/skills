@@ -358,9 +358,12 @@ def stop_lines(p, now: float | None = None, limit: int = 20) -> list[str]:
     marks = ",".join("?" * len(ENDED))
     rows = p.db.q(f"SELECT * FROM tasks WHERE status IN ({marks}) AND updated>? ORDER BY updated DESC LIMIT ?",
                   (*ENDED, now - SWEEP_DAYS * 86400, 200))
-    recorded = {str(r["task"]) for r in activity.entries(p.state)
-                if r.get("ev") == "job" and r.get("task") is not None}
-    rows = [t for t in rows if str(t["id"]) in recorded]
+    logged = activity.entries(p.state)
+    recorded = {str(r["task"]) for r in logged if r.get("ev") == "job" and r.get("task") is not None}
+    # The log rotates: a task created before its oldest kept entry may have had a job it no longer shows.
+    since = min((r.get("at") or r.get("start") or r.get("end") or now for r in logged), default=now) \
+        if (p.state / activity.OLD).exists() else 0
+    rows = [t for t in rows if str(t["id"]) in recorded or (t["created"] or 0) < since]
     out = []
     unread = 0
     for i, t in enumerate(rows):

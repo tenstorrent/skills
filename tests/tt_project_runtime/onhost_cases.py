@@ -781,3 +781,26 @@ def test_the_digests_stop_section_reads_a_recorded_live_detached_job_only(env, m
     got = onhost.stop_lines(p)
     assert listed == [d]
     assert len(got) == 2 and f"- #{tid} cancelled: stop requested; 1 job still running on box1-device" in got[1]
+
+
+def test_the_digests_stop_section_reads_tasks_older_than_the_rotated_job_log(env, monkeypatch):
+    from ttp import activity, detach, jobstop, onhost
+    p = make(env)
+    old = _oh_task(p, status="cancelled")
+    d = _oh_run(p, old, env, name="before-the-log")
+    rc = d / "driver.rc"
+    (d / detach.REGISTRY).write_text(json.dumps([{"name": "driver", "rc": str(rc), "status": "running"}]))
+    monkeypatch.setattr(jobstop, "running", lambda r: r == rc)
+    monkeypatch.setattr(jobstop, "job_resources", lambda p, r: {"box1-device"})
+    p.db.x("UPDATE tasks SET created=? WHERE id=?", (time.time() - 3600, old))
+    # Its job entry rotated out: the kept log starts after the task was created.
+    (p.state / activity.OLD).write_text(json.dumps({"id": "x", "ev": "take", "at": time.time() - 60}) + "\n")
+    got = onhost.stop_lines(p)
+    assert len(got) == 2 and f"- #{old} cancelled: stop requested" in got[1]
+    newer = _oh_task(p, status="cancelled")
+    _oh_run(p, newer, env, name="after-the-log")
+    listed = []
+    real = onhost.remote_jobs
+    monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
+    onhost.stop_lines(p)
+    assert listed == [d]
