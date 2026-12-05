@@ -138,6 +138,13 @@ def neutral_run(db, run_id: int) -> bool:
     return bool(db.kv(f"{NEUTRAL_RUN}{run_id}"))
 
 
+def neutral_outcome(s: dict) -> None:
+    """Reconcile one task's model faults, our last run, its task end and any review or rework."""
+    own = s.pop("own")      # or rework of work it handed off itself (not of core's redo after it)
+    s["neutral"] &= not (s["bad"] and own)
+    s["bad"] |= s.pop("failed") and not s["neutral"]
+
+
 def set_neutral(db, run_id: int, setter: dict, now: float, why: str) -> str:
     """Record that run `run_id` ended on our side, not the model's; '' once done, else why it was refused."""
     if _rank(setter) < RANK["coordinator"]:
@@ -204,9 +211,7 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         s["neutral"] = end == "ours"   # the task's last chat run decides whether its end is the model's
     marked = modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
     for s in marked.values():   # the model's own fault outweighs an inconclusive end: a bad run, or a failed review
-        own = s.pop("own")      # or rework of work it handed off itself (not of core's redo after it)
-        s["neutral"] &= not (s["bad"] and own)
-        s["bad"] |= s.pop("failed") and not s["neutral"]
+        neutral_outcome(s)
     return marked
 
 

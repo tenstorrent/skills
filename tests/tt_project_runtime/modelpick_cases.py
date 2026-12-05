@@ -436,25 +436,38 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     unmarked = _trip_task(p, "routed", bad=True, checks=False)
     earlier = _trip_task(p, "routed", checks=False)
     mixed = _trip_task(p, "routed", bad=True, checks=False)
+    dispatch_off = _trip_task(p, "routed")
+    bad_then_neutral = _trip_task(p, "routed", bad=True, checks=False)
+    reviewed = _trip_task(p, "routed")
 
-    def later_run(tid, checks=None):
-        first = p.db.one("SELECT id, note FROM runs WHERE task=?", (tid,))
+    def later_run(tid, checks=None, dispatch=True):
+        first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
+        note = first["note"] if dispatch else ""
         rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
-                     (tid, now - 1700, first["note"]))
+                     (tid, now - 1700, note))
         if checks is not None:
             (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
             (p.runs / str(rid) / CHECKS_FILE).write_text(json.dumps({"passed": checks}))
 
     later_run(earlier)
     later_run(mixed, checks=False)
-    for tid in (marked, earlier, mixed):
+    later_run(dispatch_off, checks=False, dispatch=False)
+    later_run(bad_then_neutral)
+    for tid in (marked, earlier, mixed, dispatch_off, reviewed):
         rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
         p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
+    rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id DESC", (bad_then_neutral,))["id"]
+    p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
+    rv = p.db.add_task(f"Review #{reviewed}", "s", kind="review", origin="daemon", labels=[f"auto_review:{reviewed}"])
+    p.db.x("INSERT INTO review_stats(task,ts,outcome) VALUES(?,?,?)", (rv, now - 300, "changes_needed"))
     got = modeltrip.samples(p, p.config(), now - 86400, now)
     assert marked not in got, "a neutral last run removes the task from the trip judge"
     assert got[unmarked]["bad"], "an unmarked failed run still counts"
     assert earlier in got and not got[earlier]["bad"], "an earlier neutral run clears only its own failed checks"
     assert got[mixed]["bad"], "a later unmarked failure still decides the task"
+    assert got[dispatch_off]["bad"], "a retry without a dispatch note is still the last run"
+    assert got[bad_then_neutral]["bad"], "an earlier model fault outweighs a later neutral end"
+    assert reviewed not in got, "a failed review of work that ended on our side stays neutral"
 
 
 def test_model_trip_counts_only_tasks_open_to_routing(env):

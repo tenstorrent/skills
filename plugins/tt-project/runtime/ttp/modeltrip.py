@@ -67,31 +67,36 @@ def tripped(db: DB, task: dict, tier: str) -> str | None:
 
 def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     """{task id: {side, strata, at, bad}} for the picked tasks that ended, first run started in the window."""
-    from .modeldemote import neutral_run
+    from .modeldemote import neutral_outcome, neutral_run
     from .route import TO
     db, opts = p.db, modelpick.options(cfg)
     out: dict[int, dict | None] = {}   # None: the task's first pick was forced to core by the rules
     for r in db.q("SELECT r.id, r.task, r.started, r.note, t.kind, t.labels, t.status FROM runs r JOIN tasks t "
-                  "ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? AND r.note LIKE ? "
-                  "AND t.status IN ('done','failed') ORDER BY r.id", (since, until, f'%"{modelpick.KEY}"%')):
+                  "ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
+                  "AND t.status IN ('done','failed') ORDER BY r.id", (since, until)):
         try:
             dp = json.loads(r["note"] or "{}").get(modelpick.KEY)
         except (TypeError, ValueError, AttributeError):
             dp = None
-        if not isinstance(dp, dict):
-            continue
         if r["task"] not in out:   # the first run's pick decides; a later retry start's rules pick does not
+            if not isinstance(dp, dict):
+                continue
             if dp.get("by") == "jev" or (dp.get("by") == "rules" and dp.get("why") in OPEN_WHY):
                 side = "routed" if (opts.get(str(dp.get("pick") or "")) or {}).get("provider") == TO else "core"
                 out[r["task"]] = {"side": side, "strata": strata(dict(r), str(dp.get("tier") or "standard")),
-                                  "at": float(r["started"]), "bad": r["status"] == "failed"}
+                                  "at": float(r["started"]), "bad": False, "failed": r["status"] == "failed",
+                                  "neutral": False, "own": False}
             else:
                 out[r["task"]] = None
         if (s := out[r["task"]]) is None:
             continue
         s["neutral"] = neutral_run(db, r["id"])
+        s["own"] |= not s["neutral"]
         s["bad"] |= not s["neutral"] and checks_failed(p, r["id"])
-    return mark_reworked(db, {i: s for i, s in out.items() if s and not s.pop("neutral")}, since)
+    marked = mark_reworked(db, {i: s for i, s in out.items() if s}, since)
+    for s in marked.values():
+        neutral_outcome(s)
+    return {i: s for i, s in marked.items() if not s.pop("neutral")}
 
 
 def checks_failed(p, run_id: int) -> bool:
