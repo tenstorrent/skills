@@ -3574,15 +3574,21 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         data = json.loads(event["data"])
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
 
+        p.db.x("UPDATE runs SET ended=?, status='done' WHERE task=? AND ended IS NULL", (time.time(), tid))
         queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="queued")
+        p.db.x("UPDATE runs SET ended=?, status='done' WHERE task=? AND ended IS NULL", (time.time(), tid))
         try:
             monkeypatch.setenv("TTP_ROLE", "coordinator")
-            monkeypatch.setattr(jobstop, "durable_append", lambda *a: False)
+            noted = []
+            monkeypatch.setattr(jobstop, "durable_append", lambda path, text: noted.append((Path(path), text)) or False)
             jobstop.request(p, queued_rc, "", str(coord_run), "queued coordinator stop")
             (queued_out,) = jobstop.serve_requests(p)
             assert queued_out["caller_run"] == coord_run and queued_out["task"] == tid, queued_out
             assert "progress note was not written" in queued_out["text"], queued_out
             assert "queued coordinator stop" in queued_rc.with_suffix(".lost").read_text()
+            latest = Path(p.db.one("SELECT dir FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))["dir"])
+            (path, text), = noted
+            assert path == latest / "progress.md" and "queued coordinator stop" in text, noted
         finally:
             _end_group(queued_pgid)
     finally:

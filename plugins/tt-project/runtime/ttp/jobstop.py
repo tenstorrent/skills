@@ -525,8 +525,8 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
     if task and why.startswith(COORD_STOP):
         from . import timefmt
         try:
-            current = p.db.one("SELECT dir FROM runs WHERE task=? AND ended IS NULL AND dir IS NOT NULL "
-                               "ORDER BY id DESC LIMIT 1", (task,))
+            current = p.db.one("SELECT dir FROM runs WHERE task=? AND dir IS NOT NULL "
+                               "ORDER BY ended IS NULL DESC, id DESC LIMIT 1", (task,))
             run_dir = Path(current["dir"]) if current else rc.parent
             noted = durable_append(run_dir / "progress.md",
                                    f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")

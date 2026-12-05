@@ -197,9 +197,8 @@ def _new_tests(diff_text: str) -> list[tuple[str, str]]:
 
 
 def _base_fails(line: str) -> bool:
-    """One clause shows a base failure; a head-only clause does not become one merely by naming a sha."""
-    return any(BASE_FAILS.search(clause) and not (HEAD_MARK.search(clause) and not BASE_MARK.search(clause))
-               for clause in line.split(";"))
+    """One line shows a base failure; a head-only line does not become one merely by naming a sha."""
+    return bool(BASE_FAILS.search(line)) and not (HEAD_MARK.search(line) and not BASE_MARK.search(line))
 
 
 def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str | None:
