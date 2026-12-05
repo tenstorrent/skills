@@ -1026,6 +1026,62 @@ def test_listen_on_a_half_updated_runtime_prints_the_reply_once_plain_and_re_exe
     assert cli.LISTEN_FROM_ENV not in os.environ and cli.LISTEN_DEADLINE_ENV not in os.environ
 
 
+@pytest.mark.parametrize("ack", [True, False])
+@pytest.mark.parametrize("lead", ["reply", "alert"])
+def test_listen_re_exec_keeps_every_message_posted_before_during_and_after_it_exactly_once(
+        env, monkeypatch, capsys, ack, lead):
+    """A listener that re-executes on a runtime update goes on after what it read: messages posted before
+    the exec (a printed reply, or an alert still waiting for its batch), in the window between its last
+    read and the exec, after the exec and while the resumed listener runs are each printed exactly once,
+    with and without --ack."""
+    from ttp import checkcap, cli
+    p = make(env)
+    _relay_chat(p)
+    monkeypatch.setattr(cli, "here", lambda: None)
+    for k in (cli.LISTEN_FROM_ENV, cli.LISTEN_REEXEC_ENV, cli.LISTEN_DEADLINE_ENV, checkcap.REEXEC_ENV):
+        monkeypatch.setenv(k, "")
+    argv = ["/x/bin/ttp", "listen", "demo", "--chat", "c1", "--timeout", "600", "--batch", "600",
+            "--holder", "h/a"] + (["--ack", "0"] if ack else [])
+    monkeypatch.setattr(sys, "argv", argv)
+    posted = {}
+
+    def post(name, kind):
+        posted[name] = p.db.post("out", f"msg {name}", kind=kind, chat="c1" if kind == "reply" else None)
+
+    post("before", lead)
+    execs = []
+
+    class Exec(Exception):
+        pass
+
+    def upgraded():   # runs after the pass read up to the newest message: what is posted now is the exec window
+        if execs or "during" in posted:
+            return ""
+        post("during", "reply")
+        post("during-alert", "alert")
+        return "9.9.9"
+
+    def execv(exe, args):
+        execs.append(args)
+        raise Exec
+    monkeypatch.setattr(checkcap, "upgraded", upgraded)
+    monkeypatch.setattr(cli.os, "execv", execv)
+    monkeypatch.setattr(cli.os.path, "isfile", lambda path: path == argv[0])
+    _fake_clock(cli, monkeypatch)
+    capsys.readouterr()
+    with pytest.raises(Exec):
+        cli.main(argv[1:])
+    first = capsys.readouterr().out
+    assert len(execs) == 1
+    post("after", "reply")   # posted while the new process image starts
+    _, naps = _fake_clock(cli, monkeypatch, on_nap=lambda n: post("resumed", "reply") if n == 1 else None)
+    monkeypatch.setenv(cli.LISTEN_DEADLINE_ENV, repr(time.time() + 10))
+    cli.main(argv[1:])
+    out = first + capsys.readouterr().out
+    for name, mid in posted.items():
+        assert out.count(f"[#{mid} ") == 1, (name, mid, out)
+
+
 def test_remote_listen_and_connect_retry_without_holder_on_an_older_runtime_but_stop_on_a_lease_refusal(
         env, monkeypatch, capsys):
     """An older runtime there rejects --holder (exit 2, 'unrecognized arguments'): listen and connect

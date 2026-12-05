@@ -329,11 +329,14 @@ def test_a_relative_rc_never_leaves_a_lost_marker_in_the_callers_checkout(env, t
 
 
 @pytest.mark.needs_forked_runner
-def test_lost_markers_go_only_into_state_and_run_folders(env, tmp_path, monkeypatch):
+def test_lost_markers_go_only_into_state_and_run_folders(env, tmp_path, monkeypatch, request):
     from ttp import detach
     p = make(env)
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
+    # Outside means outside: not under any state folder or the calling run's folder, which a pytest temp
+    # dir can be (a worker's TMPDIR lives in its run folder).
+    monkeypatch.delenv("TTP_RUN_DIR", raising=False)
+    outside = Path(tempfile.mkdtemp(prefix="ttp-outside-", dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(outside, ignore_errors=True))
     monkeypatch.setattr(detach.os, "killpg", lambda pid, sig: None)
     detach._mark_lost(outside / "a.rc", "why")
     detach.stop(outside / "b.rc", 4242, "why")
