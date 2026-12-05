@@ -15474,7 +15474,6 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
     print("harness up to date with the installed template; restarting the daemon")
     from . import service
     upjournal.step(p, "restarting")
-    print(service.restart_waits_line(p, service.UPGRADE_RESTART_BUDGET_S))
     res = service.restart_running(p, service.UPGRADE_RESTART_BUDGET_S)    # a stopped daemon stays stopped: it starts on the new files
     if not auto:
         _exit_for_restart(res)

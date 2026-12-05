@@ -12326,7 +12326,7 @@ def test_upgrade_apply_while_busy_exits_75_and_a_deferred_restart_exits_76(env, 
     monkeypatch.setenv("TTP_TASK", str(tid))
     restarts = []
     monkeypatch.setattr(service, "restart",
-                        lambda p: restarts.append(1) or service._said("restart deferred", "deferred"))
+                        lambda p, **kw: restarts.append(1) or service._said("restart deferred", "deferred"))
     capsys.readouterr()
     held = locks.try_take([release.upgrade_lock(p)], "daemon (pid 1): landing harness worktrees", "x")
     try:

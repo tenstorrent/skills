@@ -951,32 +951,32 @@ def test_a_units_daemon_waits_for_its_outside_daemon_instead_of_restart_looping(
     assert service._end_outside_daemon(p, wait_s=0) is None and not killed
 
 
-def test_an_upgrades_restart_waits_fit_its_budget_and_are_printed_first(env, monkeypatch, capsys):
-    """`ttp upgrade` must not wait silently past its caller's limit: the first-tick wait is cut to what is left
-    of the budget after the old daemon's stop (never under MIN_TICK_WAIT_S), restart() uses that cut, and the
-    wait is printed before it starts."""
+def test_an_upgrades_restart_stops_waiting_at_its_budget_and_leaves_the_rest_pending(env, monkeypatch):
+    """`ttp upgrade` must not wait silently past its caller's limit: past budget_s the restart is left pending
+    for the watchdog (outcome `deferred`, nothing rolled back), whether the old daemon is still stopping or the
+    new one is not yet confirmed, and the waits it makes are stated first."""
     from ttp import service
-    from ttp.daemon import HEARTBEAT_STALE_S
-    margin = service.STOP_MARGIN_S
-    assert service.tick_wait_within(120, None) is None and service.tick_wait_within(120, None, 77) == 77
-    assert service.tick_wait_within(0, 10_000) == HEARTBEAT_STALE_S
-    assert service.tick_wait_within(120, 420) == min(HEARTBEAT_STALE_S, 420 - 120 - margin)
-    assert service.tick_wait_within(400, 420) == service.MIN_TICK_WAIT_S
-    assert service.tick_wait_within(0, 100, 50) == 50
     p = make(env)
     monkeypatch.setattr(service, "_manager_view", lambda q: (120.0, None))
     line = service.restart_waits_line(p, 420)
-    assert f"up to {120 + margin:.0f}s" in line and f"{service.tick_wait_within(120, 420):.0f}s for its first tick" in line
-    seen = []
+    assert f"up to {120 + service.STOP_MARGIN_S:.0f}s" in line and "stops waiting after 420s" in line
+    seen, deferred = [], []
     monkeypatch.setattr(service, "foreign_refusal", lambda q, what: None)
     monkeypatch.setattr(service, "occupied", lambda q: None)
     monkeypatch.setattr(service, "_running_daemons", lambda q, m: set())
-    monkeypatch.setattr(service, "wait_for_start", lambda q, t0, w, tick=None, **kw: seen.append(tick) or "started")
-    service.restart(p, wait_s=1, restart_fn=lambda q: "restarted", budget_s=420)
-    assert seen and seen[0] == service.tick_wait_within(120, 420), seen
+    monkeypatch.setattr(service, "_defer", lambda *a, **kw: deferred.append(a))
+    monkeypatch.setattr(service, "_roll_back", lambda *a, **kw: pytest.fail("a slow upgrade is not a broken daemon"))
+    monkeypatch.setattr(service, "_judge_start", lambda q, t0, old, stop_s, wait_s, tick, until=None:
+                        seen.append(until) or ("unconfirmed", 0.0, set()))
+    t0 = time.time()
+    res = service.restart(p, wait_s=1, restart_fn=lambda q: "restarted", budget_s=420)
+    assert res.outcome == "deferred" and "420s limit" in res and deferred
+    assert abs(seen[0] - (t0 + 420 - service.JUDGE_MARGIN_S)) < 5
     seen.clear()
-    service.restart(p, wait_s=1, restart_fn=lambda q: "restarted")
-    assert seen == [None], "no budget keeps the default first-tick wait"
+    monkeypatch.setattr(service, "_judge_start", lambda q, t0, old, stop_s, wait_s, tick, until=None:
+                        seen.append(until) or ("running", 0.0, set()))
+    assert service.restart(p, wait_s=1, restart_fn=lambda q: "restarted").outcome == "running"
+    assert seen == [None], "no budget keeps the unbounded waits"
 
 
 def test_restart_running_passes_the_upgrade_budget_to_restart(env, monkeypatch):
@@ -986,6 +986,7 @@ def test_restart_running_passes_the_upgrade_budget_to_restart(env, monkeypatch):
     monkeypatch.setattr(service, "daemon_stopped", lambda q: False)
     monkeypatch.setattr(service, "foreign_run", lambda q: None)
     monkeypatch.setattr(service, "restart", lambda q, **kw: got.append(kw) or service._said("restarted", "running"))
+    monkeypatch.setattr(service, "restart_waits_line", lambda q, b: "waits")
     service.restart_running(p, 420)
     service.restart_running(p)
     assert got == [{"budget_s": 420}, {"budget_s": None}]

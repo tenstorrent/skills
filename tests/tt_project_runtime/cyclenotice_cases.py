@@ -25,7 +25,7 @@ def _upgradable(env, monkeypatch):
     from ttp import service
     p = make(env)
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda q: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda q, **kw: restarts.append(1) or "restarted")
     worker = (RUNTIME.parent / "template" / "prompts" / "worker.md").read_text()
     _install_template(env, {"worker.md": worker + "\nupstream line\n"})
     return p, restarts
