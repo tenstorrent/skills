@@ -238,48 +238,43 @@ def test_model_quota_a_code_task_with_a_conclusion_line_takes_an_alternate_but_a
 
 
 def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room_and_never_waits_for_glm(env, monkeypatch):
-    """check-model: `waiting.check_plan.model` sends a planned check (even of a conclusion task, which only checks) to
-    that listed alternate with room, else the usual route; other wakes, device checks and an unset setting change nothing."""
-    from ttp import glmwait, glmwork, modelquota, route
+    """check-model: `waiting.check_plan.model` sends a planned check of a covered project's run (a conclusion task's
+    included, which the quota alternates skip) to that listed alternate with room, inside the GLM route that decides it
+    (a holdout or keep-core run keeps its route); other wakes, device checks and an unset setting change nothing."""
+    from ttp import glmwork, modelquota, untrusted
     p, d = _mq_paced(env, monkeypatch)
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
     now = time.time()
+    concl = "Goal: watch the job.\nconclusion: the table"
 
     def go(model="alt-a"):
-        p.set_config("waiting.check_plan", {"model": model})
+        p.set_config("waiting.check_plan", {"model": model} if model else {})
         d._load_config()
 
-    def routed(wake="plan_check", **task):
-        t = {"id": 0, "kind": "work", "priority": 5, "spec": "Goal: watch the job.\nconclusion: the table", **task,
-             "result": json.dumps({"status": "waiting", **({"wake_reason": wake} if wake else {})})}
+    def routed(wake="plan_check", result=None, **task):
+        t = {"id": 7, "kind": "work", "priority": 5, "spec": concl, **task,
+             "result": json.dumps({"status": "waiting", **({"wake_reason": wake} if wake else {}), **(result or {})})}
         return d._route(t, "light", None, now, cls="worker_wake")
-    got = routed()
-    assert got is None or got["model"] != "alt-a", "setting unset: today's route (a conclusion task stays on core)"
+    go("")
+    assert (routed() or {}).get("model") != "alt-a", "setting unset: a conclusion task's check takes no alternate"
     go()
     got = routed()
-    assert got["model"] == "alt-a" and got["fallback"] == "none" and not glmwait.picked(got), got
+    assert got["model"] == "alt-a" and got["fallback"] == "none" and glmwork.KEY in got, got   # fallback none: glmwait never holds it
     assert (routed(wake="timer") or {}).get("model") != "alt-a", "only a planned check takes it"
-    assert (routed(wake="plan_check", provider="claude") or {}).get("model") != "alt-a", "a pinned task keeps its provider"
+    assert (routed(provider="claude") or {}).get("model") != "alt-a", "a pinned task keeps its provider"
+    assert (routed(result={"escalated_wake": True}) or {}).get("model") != "alt-a", "an escalated wake keeps the usual route"
+    assert (routed(labels=json.dumps([untrusted.LABEL])) or {}).get("model") != "alt-a", "outside text: no share"
     device = routed(spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
     assert (device or {}).get("model") != "alt-a", "a device check stays on its model or core"
     for kw in ({"reply_chat": "c1"}, {"kind": "question"}, {"kind": "plan"}, {"kind": "review"}):
         assert (routed(**kw) or {}).get("model") != "alt-a", f"a person reads {kw}: no share"
-    modelquota.mark("alt-a")   # no room on it: the usual route (here the host's pace) takes the check to core
-    assert routed() is None, "a conclusion task's check with no room on it stays on core"
-    assert routed(spec="Goal: watch the job.")["model"] == "alt-b", "the usual route's split takes another alternate with room"
-    go("alt-b")
-    assert routed()["model"] == "alt-b", "any listed alternate"
+    p.db.set_kv(f"{glmwork.ARM_KV}8", {"arm": "holdout", "why": "coin", "share": 0.1, "ts": 0})
+    assert (routed(id=8) or {}).get("model") != "alt-a", "the Claude holdout is decided first: no check model"
     go("unlisted")
     assert (routed() or {}).get("model") != "unlisted", "a model that is no listed alternate with room is not used"
-    # A covered project: the check on the alternate keeps the GLM work key; with no room the GLM route decides (holdout, keep-core).
-    p2, d2 = _mq_paced(env, monkeypatch)
-    p2.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
-    p2.set_config("waiting.check_plan", {"model": "alt-b"})
-    d2._load_config()
-    t = {"id": 0, "kind": "work", "priority": 5, "spec": "Goal: watch the job.", "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
-    got = d2._route(t, "light", None, now, cls="worker_wake")
-    assert got["model"] == "alt-b" and got["fallback"] == "none" and glmwork.KEY in got, got   # fallback none: glmwait never holds it
-    modelquota.mark("alt-b")
-    assert (d2._route(t, "light", None, now, cls="worker_wake") or {}).get("model") != "alt-b"
+    go()
+    modelquota.mark("alt-a")   # no room on it: the usual route decides (a conclusion task: GLM with its minute, never core for it)
+    assert (routed() or {}).get("model") != "alt-a"
 
 
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):

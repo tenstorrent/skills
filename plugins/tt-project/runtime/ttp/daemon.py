@@ -14778,16 +14778,15 @@ class Daemon:
         On None, `held["why"]` names the rule that kept the run on core (route.CORE_WHY)."""
         held = {} if held is None else held
         arm = arm if arm is not None else self._code_arm(task, tier, picked, peek=True)
-        if chk := self._check_route(task, tier, now, cls):   # a planned check: the check model while it has room (waiting.check_plan.model)
-            return chk
+        check = self._check_model(task)   # a planned check tries this model first, inside whichever route decides (waiting.check_plan.model)
         if arm and arm["run"] == "glm" and (s := codearm.settings(self.cfg)):
-            e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True, glm=s["glm_work"])
+            e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True, glm=s["glm_work"], check=check)
             return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
                     **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
-            return self._glm_route(task, tier, picked, now, cls, peek, held)   # the GLM work route decides every run (device_only: device runs)
+            return self._glm_route(task, tier, picked, now, cls, peek, held, check)   # the GLM work route decides every run (device_only: device runs)
         dp = self._model_pick(task, tier, peek=peek)
         if dp is not None:   # the model pick (modelpick.py) decides this tier's route
             got = modelpick.target(self.cfg, dp)
@@ -14817,10 +14816,10 @@ class Daemon:
         if dp is not None:
             return {**self._route_entry(task, tier, name, model, now, pick=True), "model_pick": True,
                     **({"pick_effort": got["effort"]} if got["effort"] else {})}
-        return self._route_entry(task, tier, name, model, now, to["rule"], cls)
+        return self._route_entry(task, tier, name, model, now, to["rule"], cls, check=check)
 
     def _glm_route(self, task: dict, tier: str, picked: dict | None, now: float, cls: str | None,
-                   peek: bool = False, held: dict | None = None) -> dict | None:
+                   peek: bool = False, held: dict | None = None, check: str = "") -> dict | None:
         """A covered project's route (glmwork.py) for a run that is not a code arm's: the work model at its
         effort, or None (core) for a run the keep-core checks hold or the task's Claude holdout. The floor keeps
         the run's tier and effort; only the runs keeps_core names stay on core for it. On None, `held["why"]`
@@ -14838,7 +14837,7 @@ class Daemon:
         if not a or a["arm"] != "glm":
             held["why"] = f"holdout: {(a or {}).get('why') or 'no arm'}"
             return None
-        e = self._route_entry(task, tier, s["provider"], s["model"], now, glmwork.KEY, cls, glm=True)
+        e = self._route_entry(task, tier, s["provider"], s["model"], now, glmwork.KEY, cls, glm=True, check=check)
         return {**e, glmwork.KEY: "glm", **({"pick_effort": s["effort"]} if s["effort"] else {})} if e else None
 
     def _model_pick(self, task: dict, tier: str, peek: bool = False) -> dict | None:
@@ -14966,27 +14965,18 @@ class Daemon:
             log(self.p, f"task {task.get('id')}: check model not checked: {type(e).__name__}: {e}")
             return None
 
-    def _check_route(self, task: dict, tier: str, now: float, cls: str | None) -> dict | None:
-        """The route entry of a planned check (waketier PLAN wake, not escalated) that waiting.check_plan.model sends
-        to a listed alternate with room, ahead of the keep-core checks (a check only reads status; the bar judged
-        it); else None and the usual route decides (quota split, host pace, core). A covered project's entry keeps
-        the GLM work key (guard, bounce contract) and, as an alternate start, never waits for the GLM window.
-        None too for an unset setting, an escalated, pinned, outside-text, device, chat-reply, question, plan or review task."""
+    def _check_model(self, task: dict) -> str:
+        """The model a planned check (waketier PLAN wake, not escalated) tries first, waiting.check_plan.model, inside
+        the route that decides the run (its arm, holdout and keep-core checks first; a start on it never waits for the
+        GLM window). "" for an unset setting, an escalated, pinned, outside-text or device task, and a chat-reply,
+        question, plan or review task, which a person reads."""
         from . import untrusted
         check = waketier.plan_settings(self.cfg)["model"]
         if not check or not task.get("result") or task.get("provider") or task.get("model") or untrusted.labelled(task) \
-                or task.get("reply_chat") or str(task.get("kind") or "") in glmquota.SHORT_KINDS:   # a person reads these
-            return None
+                or task.get("reply_chat") or str(task.get("kind") or "") in glmquota.SHORT_KINDS:
+            return ""
         prev = load_result(task["result"])
-        s = glmwork.settings(self.cfg) or codearm.settings(self.cfg)
-        base = (s["provider"], s["model"]) if s else route.target(self.cfg, tier)
-        if not base or waketier.reason(prev) != "plan_check" or prev.get("escalated_wake") or self._rank_exempt(task):
-            return None
-        e = self._route_entry(task, tier, base[0], base[1], now, None, cls, check=check)
-        if not e or (e.get(modelquota.KEY) or {}).get("to") != check:
-            return None
-        return {**e, **({glmwork.KEY: "glm"} if glmwork.settings(self.cfg) else {}),
-                **({"pick_effort": s["effort"]} if s and s.get("effort") else {})}
+        return "" if waketier.reason(prev) != "plan_check" or prev.get("escalated_wake") or self._rank_exempt(task) else check
 
     def _alt_allowed(self, task: dict) -> bool:
         """Whether a run may take a quota alternate on any path (empty bucket, split, host pace): the glm_quota_alt
