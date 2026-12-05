@@ -2851,7 +2851,7 @@ def test_chatbridge_records_endpoint_fault_kinds_without_their_text(mock_chat):
         _post(b, hi)
         assert b.stats()["last_fault"] == "rate_limit"
         _post(b, hi)
-        st = {k: v for k, v in b.stats().items() if k != "server"}
+        st = {k: v for k, v in b.stats().items() if k not in ("server", "usage")}
     assert st == {"last_fault": "", "faults": {"error": 1, "rate_limit": 1}}
     assert _CB_KEY not in json.dumps(st)
     with socket.socket() as s:
@@ -2954,7 +2954,7 @@ def test_chatbridge_without_effort_fields_sends_the_request_unchanged(mock_chat)
     up = mock_chat(_EF_OK)
     with Bridge(up.url, _CB_KEY, "made-up-model-a", effort="high") as b:
         _post(b, _EF_HI)
-        st = {k: v for k, v in b.stats().items() if k != "server"}
+        st = {k: v for k, v in b.stats().items() if k not in ("server", "usage")}
     assert {k: v for k, v in up.seen[0]["body"].items() if not k.startswith("stream")} == to_chat(_EF_HI, "made-up-model-a")
     assert st == {"last_fault": "", "faults": {}}, "no effort record without fields"
 
