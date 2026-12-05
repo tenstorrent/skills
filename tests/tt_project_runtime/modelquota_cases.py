@@ -153,7 +153,7 @@ def test_model_quota_never_puts_judgement_or_person_facing_runs_on_an_alternate(
     assert not modelquota.eligible({"kind": "work"}, "coordinator") and modelquota.eligible({"kind": "work"}, "worker")
 
 
-def _mq_paced(env, monkeypatch, tmp_path, **kw):
+def _mq_paced(env, monkeypatch, **kw):
     """_mq_setup with a short GLM quota on the endpoint: every GLM-eligible run is shed for the host's pace."""
     from ttp import glmquota
     p, d = _mq_setup(env, monkeypatch, **kw)
@@ -163,9 +163,9 @@ def _mq_paced(env, monkeypatch, tmp_path, **kw):
     return p, d
 
 
-def test_model_quota_a_paced_run_starts_on_an_alternate_with_room_before_core(env, monkeypatch, tmp_path):
+def test_model_quota_a_paced_run_starts_on_an_alternate_with_room_before_core(env, monkeypatch):
     from ttp import modelpick, modelquota, route
-    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    p, d = _mq_paced(env, monkeypatch)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced")
     q = note[route.KEY][modelquota.KEY]
     assert prov == "chat" and note[route.KEY]["fallback"] == "none" and note[route.KEY]["model"] == "alt-a", note
@@ -173,13 +173,13 @@ def test_model_quota_a_paced_run_starts_on_an_alternate_with_room_before_core(en
     assert modelpick.run_model(note, "chat", _RT_MODEL, "") == ("alt-a", "")
 
 
-def test_model_quota_a_paced_run_with_no_alternate_room_still_starts_on_core(env, monkeypatch, tmp_path):
+def test_model_quota_a_paced_run_with_no_alternate_room_still_starts_on_core(env, monkeypatch):
     from ttp import modelquota, route
-    p, d = _mq_paced(env, monkeypatch, tmp_path, served=())   # neither alternate is served
+    p, d = _mq_paced(env, monkeypatch, served=())   # neither alternate is served
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, none served")
     assert prov != "chat" and note[route.KEY]["fallback"] == "paced" and modelquota.KEY not in note[route.KEY], note
     assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time()) is None
-    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    p, d = _mq_paced(env, monkeypatch)
     for m in ("alt-a", "alt-b"):
         modelquota.mark(m)   # both buckets empty
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, buckets empty")
@@ -187,18 +187,18 @@ def test_model_quota_a_paced_run_with_no_alternate_room_still_starts_on_core(env
     assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time()) is None
 
 
-def test_model_quota_a_paced_alternate_flag_off_leaves_the_run_on_core(env, monkeypatch, tmp_path):
+def test_model_quota_a_paced_alternate_flag_off_leaves_the_run_on_core(env, monkeypatch):
     from ttp import modelquota, route
-    p, d = _mq_paced(env, monkeypatch, tmp_path, on=False)
+    p, d = _mq_paced(env, monkeypatch, on=False)
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, flag off")
     assert prov != "chat" and note[route.KEY]["fallback"] == "paced" and modelquota.KEY not in note[route.KEY], note
     # The flag is the daemon's gate: the alternate has room all the while.
     assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time())["to"] == "alt-a"
 
 
-def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_an_alternate(env, monkeypatch, tmp_path):
+def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_an_alternate(env, monkeypatch):
     from ttp import modelquota, route
-    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    p, d = _mq_paced(env, monkeypatch)
     now = time.time()
     plain = {"id": 0, "kind": "work", "spec": "Goal: fix the parser."}
     got = d._route_entry(plain, "light", route.TO, _RT_MODEL, now, cls="worker")
@@ -211,6 +211,48 @@ def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_a
                                            resources=["board-device"]), "worker"))):
         got = d._route_entry(task, "light", route.TO, _RT_MODEL, now, cls=cls)
         assert modelquota.KEY not in got and got["model"] == _RT_MODEL and got["fallback"] == "paced", (task, cls, got)
+
+
+def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
+    """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
+    from ttp import modelquota, route
+    p, d = _mq_paced(env, monkeypatch)
+    now = time.time()
+    plain = {"id": 0, "kind": "work", "spec": "Goal: fix the parser."}
+    device = dict(plain, spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
+    assert d._rank_exempt(device) and not d._rank_exempt(plain)
+    for how in ("paced", "empty"):
+        if how == "empty":   # the endpoint's pace is fine, the model's own bucket is empty
+            p, d = _mq_setup(env, monkeypatch)
+            modelquota.mark(_RT_MODEL)
+        got = d._route_entry(plain, "light", route.TO, _RT_MODEL, now, cls="worker")
+        assert got["fallback"] == "none" and got["model"] == "alt-a" and modelquota.KEY in got, (how, got)
+        got = d._route_entry(device, "light", route.TO, _RT_MODEL, now, cls="worker")
+        assert got["model"] != "alt-a" and not (got.get(modelquota.KEY) or {}).get("to"), (how, got)
+    assert d._quota_alt(device, _RT_MODEL, "worker", now, "light").get("to") is None, "its hold stays, with no alternate"
+    assert d._quota_alt(plain, _RT_MODEL, "worker", now, "light")["to"] == "alt-a"
+    assert d._paced_alt(device, _RT_MODEL, "worker", now, "light") is None
+    assert d._paced_alt(plain, _RT_MODEL, "worker", now, "light")["to"] == "alt-a"
+
+
+def test_model_quota_a_paced_run_sheds_by_priority_ahead_of_an_even_spread_and_takes_the_alternate(env, monkeypatch):
+    from ttp import glmquota, modelquota, route
+    p, d = _mq_paced(env, monkeypatch)
+    now = time.time()
+    glmquota._file("placeholder").unlink(missing_ok=True)   # _mq_paced spent it: start the window over
+    glmquota.add("placeholder", 1, now=now)
+    v = glmquota.view(d.cfg, now)
+    budget = v["size"] * (1 - float(glmquota.conf(d.cfg)["reserve"] or 0))
+    gone = (now - (v["reset"] - 3600)) / 3600
+    glmquota.add("placeholder", int(budget * (gone + 0.04)), now=now)   # about 4% ahead of an even spread: only priority 5 sheds
+    v = glmquota.view(d.cfg, now)
+    assert v["short"] and not v["exhausted"] and 0.02 < v["ahead"] < 0.05, v
+    task = {"id": 0, "kind": "work", "spec": "Goal: fix the parser."}
+    got = d._route_entry(dict(task, priority=5), "light", route.TO, _RT_MODEL, now, cls="worker")
+    assert got["fallback"] == "none" and got["model"] == "alt-a", got
+    assert got[modelquota.KEY]["cause"] == glmquota.REASON
+    got = d._route_entry(dict(task, priority=3), "light", route.TO, _RT_MODEL, now, cls="worker")
+    assert got["model"] == _RT_MODEL and modelquota.KEY not in got, "a priority that is not shed stays on GLM"
 
 
 def test_model_quota_takes_a_flash_alternate_only_under_five_percent_refusals(env, monkeypatch):

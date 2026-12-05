@@ -14870,7 +14870,7 @@ class Daemon:
             why = "flash"   # a flash model is used only while its refusal rule passes: the next route, as for a down model
         if not why and name == route.TO and not alt:   # the endpoint's quota is short: this run starts on core (glmquota.py)
             why = glmquota.paced(self.cfg, task, cls, now)
-            if why and self._quota_on() and (alt := self._paced_alt(task, model, cls, now, tier)):
+            if why and (alt := self._paced_alt(task, model, cls, now, tier)):
                 model, why = alt["to"], ""   # the host's pace sheds it from GLM: a listed alternate with room, before core
         where, key = (f"tier {tier}", tier) if rule_i is None else (f"tier {tier} rule {rule_i}", f"{tier}:rule{rule_i}")
         if pick:   # a model pick routes one tier to several models (modelpick.py): one switch per model
@@ -14912,11 +14912,12 @@ class Daemon:
     def _quota_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
         """The route entry's modelquota record while `model`'s bucket is empty or the run does not fit its remaining
         tokens, or when `model` has room and a split alternate has more (modelquota.split_route); an alternate is
-        offered only with the glm_quota_alt flag on."""
+        offered only where _alt_allowed says so; an exempt run keeps the hold (core, or the minute cap's wait on its model)."""
         try:
+            alt_ok = self._alt_allowed(task)
             got = modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
-                                   lambda t: timefmt.long(t, self.p), self.p.name, tier, self._quota_on())
-            if got is None and self._quota_on() and not self._rank_exempt(task):   # room: share it with the split alternates
+                                   lambda t: timefmt.long(t, self.p), self.p.name, tier, alt_ok)
+            if got is None and alt_ok:   # room: share it with the split alternates
                 return modelquota.split_route(self.p.db, self.cfg, self.p.state, model, task, cls, now, self.p.name, tier)
             if got and not modelquota.until(model, now) and task.get("id") and task["id"] not in self._quota_held:
                 # held by the fit check (not an empty bucket): once per task
@@ -14927,11 +14928,15 @@ class Daemon:
             log(self.p, f"task {task.get('id')}: model quota not checked: {type(e).__name__}: {e}")
             return None
 
+    def _alt_allowed(self, task: dict) -> bool:
+        """Whether a run may take a quota alternate on any path (empty bucket, split, host pace): the glm_quota_alt
+        flag is on and the run is not exempt from ranked swaps (_rank_exempt: device work stays on its model or core)."""
+        return self._quota_on() and not self._rank_exempt(task)
+
     def _paced_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
-        """The modelquota record of the alternate a run shed for the host's pace starts on, else None; device work
-        takes none (_rank_exempt)."""
+        """The modelquota record of the alternate a run shed for the host's pace starts on, else None (_alt_allowed)."""
         try:
-            if self._rank_exempt(task):
+            if not self._alt_allowed(task):
                 return None
             return modelquota.paced_route(self.p.db, self.cfg, self.p.state, model, task, cls, now, self.p.name, tier)
         except Exception as e:   # quota routing must never hold a task back
