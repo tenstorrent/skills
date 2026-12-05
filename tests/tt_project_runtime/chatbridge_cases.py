@@ -2296,7 +2296,7 @@ def test_a_model_left_out_of_the_served_list_is_ranked_and_an_empty_ranking_chan
         prov, _, note = _route_dispatch(p, d, monkeypatch, title=f"held {n} {empty!r}", force=True)
         assert prov != "chat" and note[route.KEY]["fallback"] == "model_missing" and modelrank.KEY not in note[route.KEY]
         p.db.x("DELETE FROM kv WHERE key=?", (route.MISSING + "light|" + _RT_MODEL,))   # per tier and model (bd168325e)
-    assert [a[0] for a in alerts] == ["model-rank:light", "model-rank-none:" + _RT_MODEL]   # the swap, then the one no-alternative alert
+    assert [a[0] for a in alerts] == ["model-rank:light", "model-rank-none:" + _RT_MODEL]
     # The setting is checked: a malformed ranking is named and ranks nothing.
     assert modelrank.ranking_of("a, b,a") == ["a", "b"]
     for bad in (3, {"a": 1}, ["a", 2]):
@@ -2422,7 +2422,7 @@ def test_a_down_model_with_no_ranked_alternative_raises_one_alert_per_episode(en
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     assert [(a[0], a[2]) for a in alerts] == [("model-rank-none:" + _RT_MODEL, "normal")] and "model_ranking" in alerts[0][1]
-    # Served again: the episode ends, and the next outage alerts once more.
+    # The alert is once per episode: the model served again ends it, so a later outage alerts again.
     route.write_served(p.state, "chat", True, "HTTP 200", [_RT_MODEL], now)
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     route.write_served(p.state, "chat", True, "HTTP 200", ["other"], now)
