@@ -277,6 +277,29 @@ def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room
     assert (routed() or {}).get("model") != "alt-a"
 
 
+def test_model_quota_a_planned_check_names_its_model_short_and_user_ordered_tasks_take_it_too(env, monkeypatch):
+    """check-model: the setting may give the model's short name while the alternates list holds its vendor id, and a task
+    the user ordered or that answers a chat takes it as any other (a device check and a chat reply keep the core)."""
+    from ttp import modelquota
+    p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    d._load_config()
+    now = time.time()
+
+    def routed(**task):
+        t = {"id": 7, "kind": "work", "priority": 5, "spec": "Goal: watch the job.\nconclusion: the table", **task,
+             "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+        return d._route(t, "light", None, now, cls="worker_wake")
+    for kw in ({}, {"origin": "user"}, {"origin": "user", "reply_chat": "c1"}):
+        got = routed(**kw)
+        assert got["model"] == "vendor/alt-a" and got["fallback"] == "none", (kw, got)
+        assert got[modelquota.KEY]["to"] == "vendor/alt-a", got
+    assert (routed(spec="Goal: reset the device with tt-smi and run the test", resources=["board-device"]) or {}).get("model") != "vendor/alt-a"
+    modelquota.mark("vendor/alt-a")
+    assert (routed(origin="user") or {}).get("model") != "vendor/alt-a", "no room: the usual route decides"
+
+
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
     """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
     from ttp import modelquota, route

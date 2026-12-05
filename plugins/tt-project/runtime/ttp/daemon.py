@@ -814,6 +814,7 @@ FORK_RENET_KEY = "fork_run_renet"   # Daemon.renet_fork_runs ran (once per proje
 MODEL_REPRICE_KEY = "model_alias_reprice"   # Daemon.reprice_alias_runs ran (once per project)
 PRICE_REPRICE_KEY = "price_table_reprice"   # Daemon.reprice_table_runs: the price table it last re-priced at
 CALLS_NOTE = "cost_calls"   # a Claude run's note: booked at its calls' list price (how many calls)
+CHECK_MODEL_KEY = "check_model"   # a planned check's run note and run.json: {model, took, why} (the check model it tried)
 LOGGED_NOTE = "cost_logged"   # ... and how many of them at the final usage its session logs gave (CallsCost.logged)
 NO_CALL_KEY = "no_call_streak:"   # + provider: its runs that ended failed in a row with no model call
 NO_CALL_STREAK = 3   # this many in a row open the provider's breaker until a model-free check passes
@@ -4558,6 +4559,7 @@ class Daemon:
                                       "state": str(self.p.state), "timeout_s": pregrant.timeout_s(self.cfg)}}
                        if task and _exclusive(task) and pregrant.command(self.cfg) else {}),
                     "holds": str(self.p.state / "holds"),   # where a hold kept for detached jobs is registered
+                    **({CHECK_MODEL_KEY: note[CHECK_MODEL_KEY]} if note.get(CHECK_MODEL_KEY) else {}),
                     "private_files": private, "tmp_dir": tmp_env.get("TMPDIR"),
                     **({"env_files": env_files} if env_files else {}),   # the runner adds them to env
                     # Workers and reviewers run niced, and all they start with them; the coordinator not.
@@ -14212,6 +14214,12 @@ class Daemon:
                     note[route.KEY] = routed
                 elif held.get("why") and not arm:   # the arm's own why is in its entry (codearm.KEY)
                     note[route.CORE_WHY] = held["why"]
+                if wake and waketier.reason(load_result(task["result"])) == "plan_check" and waketier.plan_settings(self.cfg)["model"]:
+                    # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
+                    note[CHECK_MODEL_KEY] = {"model": waketier.plan_settings(self.cfg)["model"], "took": bool(
+                        (routed or {}).get(modelquota.KEY, {}).get("to")),
+                        "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
+                        or (f"route {routed.get('fallback')}" if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
                 # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
@@ -15005,14 +15013,15 @@ class Daemon:
             return None
 
     def _check_alt(self, task: dict, model: str, check: str, now: float, tier: str | None) -> dict | None:
-        """The modelquota record that sends a planned check to `check` (waiting.check_plan.model) while it is a listed
-        alternate with room (modelquota.rooms) and the run may take one (_alt_allowed); else None: the usual route decides."""
+        """The modelquota record that sends a planned check to `check` (waiting.check_plan.model, a listed alternate's id
+        or its name after the vendor prefix) while it has room (modelquota.rooms) and the run may take one (_alt_allowed);
+        else None: the usual route decides."""
         try:
             if check == model or not self._alt_allowed(task):
                 return None
             got = next(((n, m) for n, m in modelquota.rooms(self.p.db, self.cfg, self.p.state, "", now, None, self.p.name,
-                                                            tier, str(task.get("kind") or "")) if m == check), None)
-            return got and {"from": model, "until": 0.0, "to": check, "n": got[0], "why": f"a planned check runs on {check} while it has room"}
+                                                            tier, str(task.get("kind") or "")) if check in (m, m.rpartition("/")[2])), None)
+            return got and {"from": model, "until": 0.0, "to": got[1], "n": got[0], "why": f"a planned check runs on {got[1]} while it has room"}
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: check model not checked: {type(e).__name__}: {e}")
             return None
