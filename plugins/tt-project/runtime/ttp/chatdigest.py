@@ -437,7 +437,7 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
           "queued", tid, json.dumps({"chat": chat, "task": tid, "facts": f})))
     with db.tx():   # the read-modify-write is one pass: a concurrent arm or sweep never loses one
         st = db.kv(FALLBACK_KV) or []
-        ended = (db.one("SELECT MAX(ended) e FROM runs WHERE task=?", (tid,)) or {}).get("e")
+        ended = (db.one("SELECT MAX(ended) e FROM runs WHERE task=? AND role='worker'", (tid,)) or {}).get("e")
         st.append({"chat": chat, "task": tid, "title": str(task.get("title") or ""),
                    "at": now, "ended": min(now, float(ended or now)),
                    "due": now + fallback_s(cfg or _cfg(db)), "facts": f})
@@ -477,7 +477,7 @@ def fallbacks(p, now: float | None = None) -> list[int]:
 def _replied(db, item: dict) -> bool:
     """Whether the coordinator answered this task in the chat its hand-off named: a reply naming it
     (its `delivers` record names the task or its obligation, or its text names 'task #N') since the
-    task's last run ended, as a landing arms it after the reply that reported the task; else any reply
+    task's last worker run ended (its review runs, stored under it, end later), as a landing arms it after the reply that reported the task; else any reply
     to that chat since arming that delivered nothing. Another task's fallback line
     never counts, and neither does a reply that delivers only another task."""
     from . import links, obligations

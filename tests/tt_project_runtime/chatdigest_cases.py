@@ -521,10 +521,11 @@ def test_a_reply_delivering_one_task_leaves_the_other_s_fallback_armed(env, monk
 
 
 def _cd_three_reported(env, monkeypatch, web_base, reply_after_end_s=None, new="done"):
-    """Three reply_chat tasks in chat c1 whose last runs ended ten minutes ago, then end as `new`, and one
-    coordinator reply that delivers the first and names all three as 'task #N': sent after they end, or,
-    with `reply_after_end_s`, before their fallbacks arm (as a landing arms one after the reply that
-    reported it), that many seconds after their runs ended (negative: before). The project and the tasks."""
+    """Three reply_chat tasks in chat c1 whose worker runs ended ten minutes ago (their reviews five minutes
+    later), then end as `new`, and one coordinator reply that delivers the first and names all three as
+    'task #N': sent after they end, or, with `reply_after_end_s`, before their fallbacks arm (as a landing
+    arms one after the reply that reported it), that many seconds after their worker runs ended (negative:
+    before). The project and the tasks."""
     from ttp import coordinator as coord, pushq
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
     p = make(env)
@@ -533,8 +534,9 @@ def _cd_three_reported(env, monkeypatch, web_base, reply_after_end_s=None, new="
     ended = time.time() - 600
     tasks = [_cd_task(p, f"finished task {n}", chat="c1") for n in range(3)]
     for task in tasks:
-        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)",
-               (task["id"], "worker", ended - 60, ended, "ok"))
+        for role, end in (("worker", ended), ("reviewer", ended + 300)):   # its review ends later
+            p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)",
+                   (task["id"], role, end - 60, end, "ok"))
     reply = [{"type": "reply", "chat": "c1", "text": "All three landed: "
               + ", ".join(f"task #{t['id']}" for t in tasks) + ".", "delivers": [f"#{tasks[0]['id']}"]}]
     if reply_after_end_s is not None:
