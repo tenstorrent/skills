@@ -212,10 +212,10 @@ def review(db: DB, cfg: dict, now: float | None = None) -> list[tuple[str, dict]
 
 def watcher_stats(db: DB, cfg: dict, now: float | None = None) -> dict[str, dict]:
     """Per use over the window, the chat watcher's own decisions: calls, how many changed the rules'
-    decision (a skip, a lower tier), their estimated saving (a wrong call's avoided cost counted against it,
-    at the gate's per-skip saving) and cost."""
+    decision (a skip, a lower tier) and how many of those were wrong, their estimated saving (a wrong call's
+    avoided cost counted against it, at the gate's per-skip saving) and cost."""
     now = time.time() if now is None else now
-    rows = db.q("SELECT use, COUNT(*) n, SUM(cost_usd) cost, SUM(changed=1) n_changed, SUM(outcome='wrong') n_wrong, "
+    rows = db.q("SELECT use, COUNT(*) n, SUM(cost_usd) cost, SUM(changed=1) n_changed, SUM(changed=1 AND outcome='wrong') n_wrong, "
                 "SUM(CASE WHEN outcome='wrong' THEN -ABS(avoided_usd) WHEN outcome=? THEN MIN(avoided_usd, 0) "
                 f"ELSE avoided_usd END) saved FROM jev_calls WHERE ts>=? AND {WATCHER} GROUP BY use ORDER BY use",
                 (NO_CHANGE, now - window_s(cfg)))
@@ -280,7 +280,7 @@ def lines(db: DB, cfg: dict, now: float | None = None) -> list[str]:
     woff = db.kv(WATCHER_OFF_KEY, {}) or {}
     for use, s in watcher_stats(db, cfg, now).items():
         out.append(f"chat watcher, {LABELS.get(use, use)} [{use}]: {s['calls']} decisions (not Jev's), "
-                   f"{s['changed']} changed the rules' decision, {s['wrong']} wrong, est. saved {_usd(s['saved'])}, "
+                   f"{s['changed']} changed the rules' decision, {s['wrong']} of them wrong, est. saved {_usd(s['saved'])}, "
                    f"cost {_usd(s['cost'])}; "
                    + (f"switched off ({woff[use]['why']})" if use in woff and not watcher_allowed(db, cfg, use) else "on"))
     return out

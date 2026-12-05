@@ -1594,6 +1594,21 @@ def test_a_watcher_use_that_decides_wrongly_is_switched_off_in_the_daily_review(
         assert jevuse.watcher_allowed(p.db, {**cfg, "jev": {"uses": {waitgate.USE: "on"}}}, waitgate.USE)
 
 
+def test_a_wrong_wake_does_not_count_among_a_watchers_changed_decisions(env):
+    """Wrong wakes (which change no decision) beside right skips: 0 of 4 changed decisions were wrong."""
+    p = make(env)
+    from ttp import jevuse, waitgate
+    now = time.time()
+    _watcher_calls(p, waitgate.USE, ["right"] * 4, now)
+    for i in range(3):
+        cid = jevuse.record(p.db, waitgate.USE, {"task": i, "by": "babysit", "model": "m", "verb": "wake"}, 0.0,
+                            avoided_usd=0.0, ref=f"task:w{i}", changed=False, now=now)
+        jevuse.resolve(p.db, cid, False, now=now)
+    s = jevuse.watcher_stats(p.db, p.config(), now)[waitgate.USE]
+    assert (s["changed"], s["wrong"]) == (4, 0)
+    assert not jevuse.review_watchers(p.db, p.config(), now)
+
+
 def test_a_watcher_use_switched_off_is_not_asked(env):
     p = make(env)
     from ttp import jevuse, waitgate
