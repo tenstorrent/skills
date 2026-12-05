@@ -1249,8 +1249,7 @@ def test_bridge_box_link_is_touched_only_on_change_and_fails_closed(tmp_path):
     from ttp import bridge
     home = tmp_path / "box-home"
     home.mkdir()
-    agent = socket.socket(socket.AF_UNIX)
-    agent.bind(str(tmp_path / "a.sock"))
+    agent = _bind_unix(tmp_path, "a.sock")
     remote = bridge.remote_command(_bridge_cfg(), "auto")
     assert remote.split("while [")[0].count("ln -sfn") == 1 and 'readlink "$HOME/.ssh/tt-agent/auto.sock"' in remote
     link_part = remote.split("while [")[0] + "true"   # without the stay-up loop
@@ -1566,18 +1565,26 @@ echo "256 SHA256:stub test (ED25519)"
 """
 
 
+def _bind_unix(folder, name):
+    """A listening Unix socket `folder/name`, bound by a relative name so a deep temp root passes the AF_UNIX path limit."""
+    here = os.getcwd()
+    os.chdir(folder)
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(name)
+        s.listen(1)
+        return s
+    finally:
+        os.chdir(here)
+
+
 def _bridge_stub_agents(tmp_path, *names):
     """A stub ssh-add first on PATH, and a listening Unix socket per agent name."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / "ssh-add").write_text(_BRIDGE_STUB_SSH_ADD)
     (bin_dir / "ssh-add").chmod(0o755)
-    socks = []
-    for n in names:
-        s = socket.socket(socket.AF_UNIX)
-        s.bind(str(tmp_path / f"{n}.sock"))
-        s.listen(1)
-        socks.append(s)
+    socks = [_bind_unix(tmp_path, f"{n}.sock") for n in names]
     return f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}", socks
 
 
