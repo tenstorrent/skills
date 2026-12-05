@@ -134,6 +134,7 @@ CHAT_EXCHANGES = 20       # the chat exchanges a new or compacted session's firs
 RESTORE_SHARE = 0.1       # of the compaction target (compact_target()), in tokens: the most the restore block spends; the
                           # chat tail and the older wakes go first, never the memory, ledger or note
 RESTORE_WAKES = 3         # the wakes it keeps when it is over
+CHAT_TAIL_MIN_CHARS = 2000   # the chat tail never shrinks below this, whatever room the restore block has
 CHAT_CHARS = 20000        # their cap: the oldest whole exchanges go first, the newest always stays (each re-sent after every compaction)
 NOTE_DIR = "coord-session"
 HANDOFF_SUFFIX = ".handoff.md"
@@ -1187,7 +1188,7 @@ def _pinned(p, st: dict, head: list[str], note_of: str, note_head: str, cached: 
                 if rows else "")
 
     def chats() -> str:
-        got = chat_lines(p.db, timefmt.home(p), cap=min(CHAT_CHARS, max(room - sum(len(x) + 2 for x in out), 2000))
+        got = chat_lines(p.db, timefmt.home(p), cap=min(CHAT_CHARS, max(room - sum(len(x) + 2 for x in out), CHAT_TAIL_MIN_CHARS))
                          if room else CHAT_CHARS)
         return "\n".join(got) if got else "## Last chat exchanges\n(none yet)"
 

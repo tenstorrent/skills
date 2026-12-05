@@ -76,6 +76,8 @@ CONNECTORS_OFF = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 CONNECT_TIMEOUT_MS = 20000
 DEAD_BASE_URL = "http://127.0.0.1:9"   # nothing listens: a probe that must not reach the API
 WINDOW_PROBE_TIMEOUT_S = 30
+MIN_COMPACT_WINDOW = 100_000   # the CLI clamps its compaction window to MIN_COMPACT_WINDOW..LONG_WINDOW
+TOKENS_PER_K = 1000
 CONNECTORS_WAIT = {"MCP_CONNECTION_NONBLOCKING": "false", "MCP_CONNECT_TIMEOUT_MS": str(CONNECT_TIMEOUT_MS)}
 CONNECTOR_PREFIXES = ("claude.ai", "claude_ai_", "mcp__claude_ai_")   # server name, its tools' prefix
 WORKER_TOOLS = ("Bash", "Read", "Edit", "Write", "Skill", "ToolSearch")
@@ -212,7 +214,7 @@ class Claude(Provider):
         # run's recorded environment shows the window that applies.
         if not tokens or tokens <= 0:
             return {}
-        return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(min(max(int(tokens), 100_000), LONG_WINDOW))}
+        return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(min(max(int(tokens), MIN_COMPACT_WINDOW), LONG_WINDOW))}
 
     def _autocompact(self, model: str) -> str:
         # `/autocompact` prints the window setting and the model's cap without an API call.
@@ -232,7 +234,7 @@ class Claude(Provider):
         if "Auto-compact window for" not in out:
             return 0
         m = re.search(r"capped to (\d+(?:\.\d+)?)([kM]) by model", out)
-        return int(float(m.group(1)) * (1000 if m.group(2) == "k" else LONG_WINDOW)) if m else LONG_WINDOW
+        return int(float(m.group(1)) * (TOKENS_PER_K if m.group(2) == "k" else LONG_WINDOW)) if m else LONG_WINDOW
 
     def model_window(self, model: str) -> int:
         return self._window_of(self._autocompact(model))
