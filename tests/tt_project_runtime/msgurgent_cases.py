@@ -291,7 +291,7 @@ def test_reach_a_hooked_running_turn_gets_the_urgent_update_and_is_cut_only_when
     rec["reached"] = "steer"
     assert msgurgent.reach(p, rec, c, now + 2 + c["read_s"] - 1) == "steer", "cut before read_s"
     assert not (run / "STOP").exists()
-    # The hook reads it: the turn has it and is watched for its first finding until answer_s.
+    # The hook reads it (a tool call): the turn keeps the update and is never cut for it.
     text, off = hook.unread_update(run)
     hook.mark_seen(run, off)
     assert msgurgent.reach(p, rec, c, now + 2 + c["read_s"] + 60) == "steer"
@@ -306,7 +306,7 @@ def test_reach_a_hooked_running_turn_gets_the_urgent_update_and_is_cut_only_when
     assert (run2 / "STOP").exists() and "preempt" in (run2 / "STOP").read_text()
 
 
-def test_reach_an_unhooked_provider_turn_is_cut_after_cut_after_s_and_a_marker_makes_it_a_steer(env):
+def test_reach_an_unhooked_provider_turn_is_cut_only_after_read_s_and_a_marker_makes_it_a_steer(env):
     from ttp import msgurgent
     p = _urgent_project(env)
     now = time.time()
@@ -317,9 +317,9 @@ def test_reach_an_unhooked_provider_turn_is_cut_after_cut_after_s_and_a_marker_m
     rec = _urg_rec(p, mid, now)
     assert msgurgent.reach(p, rec, c, now) is None, "a young turn that cannot read updates is retried, not cut"
     assert not (young / "STOP").exists() and not (young / "steer.md").exists()
-    assert msgurgent.reach(p, rec, c, now + c["cut_after_s"] + 1) == "cut"
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) == "cut"
     assert "preempt" in (young / "STOP").read_text()
-    assert msgurgent.reach(p, rec, c, now + c["cut_after_s"] + 2) == "next", "already ending: the next turn reads it"
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 2) == "next", "already ending: the next turn reads it"
     p.db.x("UPDATE runs SET status='ok'")
     marked = _urg_turn(p, env["tmp"], provider="cursor", started=now - 300, hooked=True)
     assert msgurgent.reach(p, rec, c, now + 5) == "steer" and f"URGENT message #{mid}" in (marked / "steer.md").read_text()
@@ -340,7 +340,7 @@ def test_reach_a_chat_mini_swe_agent_turn_has_no_hook_so_it_is_cut_not_steered(e
     rec = _urg_rec(p, mid, now)
     assert msgurgent.reach(p, rec, c, now) is None, "a young turn without a hook is retried, not steered"
     assert not (run / "steer.md").exists(), "the chat class's inherited steer_hook must not steer a mini run"
-    assert msgurgent.reach(p, rec, c, now + c["cut_after_s"] + 1) == "cut"
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) == "cut"
     assert "preempt" in (run / "STOP").read_text() and not (run / "steer.md").exists()
 
 
@@ -378,33 +378,131 @@ def test_tick_records_where_the_urgent_message_reached_and_logs_it_once(env):
     assert not any(o.startswith("reach") for o in msgurgent.tick(p, p.config(), now=now + 200))
 
 
-def test_urgent_an_unread_update_cuts_the_turn_after_20s_and_a_read_one_with_no_first_finding_after_answer_s(env):
-    """Seen in a project: a turn deep in a compaction never read the update and was cut only after 90 s; a turn
-    that read it but spent minutes before `ttp urgent-reply` was never cut. Now: unread past 20 s, or read
-    with no first finding past answer_s, the turn is cut and the next one has it first."""
-    from ttp import hook, msgurgent
+def _urg_hung(p, tmp, now, mid, **kw):
+    """A hooked coordinator turn that was steered at `now` and has read nothing since."""
+    from ttp import msgurgent
+    run = _urg_turn(p, tmp, provider="claude", started=now - 600, hooked=True, **kw)
+    rec = _urg_rec(p, mid, now, reached=None)
+    assert msgurgent.reach(p, rec, msgurgent.config(p.config()), now) == "steer"
+    rec["reached"] = "steer"
+    return run, rec
+
+
+def test_urgent_a_hung_turn_that_never_reads_the_update_is_still_cut_after_read_s(env):
+    from ttp import msgurgent
     p = _urgent_project(env)
     c = msgurgent.config(p.config())
-    assert c["read_s"] == 20 and c["cut_after_s"] == 20 and c["answer_s"] <= 120
+    assert c["read_s"] == 300 and c["cut_window_s"] == 1800 and "cut_after_s" not in c and "answer_s" not in c
     now = time.time()
     mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
     msgurgent.tick(p, p.config(), now=now + 1)
-    run = _urg_turn(p, env["tmp"], provider="claude", started=now - 600)
-    rec = _urg_rec(p, mid, now)
-    assert msgurgent.reach(p, rec, c, now + 2) == "steer"
-    rec["reached"] = "steer"
-    assert msgurgent.reach(p, rec, c, now + 2 + 21) == "cut", "unread for 21 s: cut"
+    run, rec = _urg_hung(p, env["tmp"], now, mid)
+    assert msgurgent.reach(p, rec, c, now + 22) == "steer", "a 22 s wait is not a hung turn"
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] - 1) == "steer" and not (run / "STOP").exists()
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) == "cut"
+    assert "preempt" in (run / "STOP").read_text()
+
+
+def test_urgent_a_turn_compacting_in_place_is_never_cut(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    run, rec = _urg_hung(p, env["tmp"], now, mid)
+    status = lambda v: json.dumps({"type": "system", "subtype": "status", "status": v})
+    (run / "output.jsonl").write_text("\n".join([json.dumps({"type": "assistant"}), status("compacting"),
+                                                 status("compacting")]) + "\n")
+    assert msgurgent.reach(p, rec, c, now + 3 * c["read_s"]) == "steer"
+    assert not (run / "STOP").exists(), "cut mid-compaction"
+    with open(run / "output.jsonl", "a") as f:   # the compaction ended, the turn went on without a tool call
+        f.write(status(None) + "\n" + json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+        f.write(json.dumps({"type": "assistant"}) + "\n")
+    assert msgurgent.reach(p, rec, c, now + 3 * c["read_s"]) == "cut"
+
+
+def test_urgent_a_turn_that_made_a_tool_call_since_the_steer_or_holds_an_urgent_message_is_never_cut(env):
+    from ttp import hook, msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    other = _urg_inbound(p, "urgent: the checkout is down too", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    run, rec = _urg_hung(p, env["tmp"], now, mid)
+    _, off = hook.unread_update(run)
+    hook.mark_seen(run, off)   # a tool call carried the update
+    assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (run / "STOP").exists()
     p.db.x("UPDATE runs SET status='ok'")
-    run2 = _urg_turn(p, env["tmp"], provider="claude", started=now - 600)
-    rec2 = _urg_rec(p, mid, now, reached=None)
-    assert msgurgent.reach(p, rec2, c, now + 30) == "steer"
-    rec2["reached"] = "steer"
-    _, off = hook.unread_update(run2)
-    hook.mark_seen(run2, off)
-    assert msgurgent.reach(p, rec2, c, now + 30 + c["answer_s"] - 1) == "steer"
-    assert not (run2 / "STOP").exists()
-    assert msgurgent.reach(p, rec2, c, now + 30 + c["answer_s"] + 1) == "cut", "read, no first finding: cut"
-    assert "preempt" in (run2 / "STOP").read_text()
+    started, rec = _urg_hung(p, env["tmp"], now, mid, messages=[other])   # a turn started for another urgent one
+    assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (started / "STOP").exists()
+
+
+def test_urgent_at_most_one_cut_per_window(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    first, rec = _urg_hung(p, env["tmp"], now, mid)
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) == "cut"
+    p.db.x("UPDATE runs SET status='ok'")
+    second, rec = _urg_hung(p, env["tmp"], now + 400, mid)
+    assert msgurgent.reach(p, rec, c, now + 400 + c["read_s"] + 1) == "steer", "a second cut inside the window"
+    assert not (second / "STOP").exists()
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1 + c["cut_window_s"] + 1) == "cut"
+
+
+def test_urgent_a_burst_of_messages_13_min_apart_with_10_min_turns_is_all_answered_with_at_most_one_cut(env):
+    """A turn starts 5 min after its message and works 10 min with a tool call every 30 s (which also reads a
+    steered update), so the second and fourth messages arrive while a turn works: that turn answers them."""
+    from ttp import hook, msgurgent
+    p = _urgent_project(env)
+    t0, step, turn_s = time.time() - 20000, 10, 600
+    arrivals = [t0 + i * 780 for i in range(4)]
+    mids, run, cuts = [], None, 0
+    for t in (t0 + k * step for k in range(int(5 * 780 / step))):
+        if arrivals and t >= arrivals[0]:
+            arrivals.pop(0)
+            mids.append(_urg_inbound(p, "urgent: the live stream is down", ts=t))
+        msgurgent.tick(p, p.config(), now=t, steer=lambda x, k: msgurgent.deliver_running(p, x, k))
+        if run and (run[0] / "STOP").exists():
+            cuts += 1
+            p.db.x("UPDATE runs SET status='ok' WHERE dir=?", (str(run[0]),))
+            run = None
+        elif run and t >= run[1] + turn_s:   # the turn ends having answered every message it was told of
+            p.db.x("UPDATE runs SET status='ok' WHERE dir=?", (str(run[0]),))
+            p.db.post("out", "first finding", chat="c1", kind="reply")
+            run = None
+        elif run and int(t - run[1]) % 30 == 0:   # a tool call
+            hook.mark_seen(run[0], hook.unread_update(run[0])[1])
+        if run is None and msgurgent.next_turn_due(p.db, p.config()):
+            open_ = [m for m in mids if not msgurgent.records(p.db)[str(m)].get("closed")]
+            if t < t0 + (mids.index(open_[0])) * 780 + 300:   # a turn starts 5 min after its message
+                continue
+            p.db.x("UPDATE messages SET handled=1 WHERE id IN (%s)" % ",".join(map(str, open_)))
+            run = (_urg_turn(p, env["tmp"], started=t, messages=open_, hooked=True), t)
+    recs = msgurgent.records(p.db)
+    assert len(mids) == 4 and all(recs[str(m)].get("closed") for m in mids), "an urgent message went unanswered"
+    assert cuts <= 1, cuts
+
+
+def test_urgent_the_escalated_alert_says_what_happened_to_the_turn_not_that_it_was_woken(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    run = _urg_turn(p, env["tmp"], provider="claude", started=now - 600, hooked=True)
+    msgurgent.tick(p, p.config(), now=now + 2)
+    msgurgent.tick(p, p.config(), now=now + c["read_s"] + 5)
+    assert (run / "STOP").exists()
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    text = _urg_outs(p, "alert")[0]["text"]
+    assert "woken" not in text and "was cut" in text, text
 
 
 def test_urgent_a_cut_or_failed_turn_is_followed_by_the_next_turn_in_the_same_daemon_pass(env, monkeypatch):

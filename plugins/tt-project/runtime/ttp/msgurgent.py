@@ -27,12 +27,14 @@ receipt gets a steer update saying so, which its hook hands over at its next too
 A classifier false positive costs one ack and, if no reply follows, a holding note: nothing else changes.
 The coordinator's turn takes an urgent message ahead of the relay window, debounce and queue (`first`),
 and a turn already running gets it mid-run (`reach`): as a steer update where the provider's hook hands
-updates over (read within `read_s`, 20 s, else the turn is cut; read but with no first finding posted
-(`ttp urgent-reply`) within `answer_s`, 120 s, it is cut too), else the turn is cut after `cut_after_s`
-(20 s) and the next one, which starts past the batching holds, reads the urgent message first. With no
-turn running (a cut turn ended, a failed one, none yet) the daemon starts that next turn in the same
-pass, past the coordinator's failure backoff (`next_turn_due`), not at the end of a full daemon pass.
-Every provider ends with the message in a turn within seconds."""
+updates over. A working turn is never cut: one that holds an urgent message in its prompt, is compacting
+in place or has read the update (a tool call since) keeps the steered message and the next turn, started
+the moment it ends, answers what is still open. Only a turn that has not read the update within `read_s`
+(5 min) and is none of those is cut, and at most once per `cut_window_s` (30 min), so a burst of urgent
+messages cannot livelock the coordinator. A cut turn's successor starts past the batching holds and reads
+the urgent message first. With no turn running (a cut turn ended, a failed one, none yet) the daemon starts
+that next turn in the same pass, past the coordinator's failure backoff (`next_turn_due`), not at the end
+of a full daemon pass."""
 from __future__ import annotations
 
 import json
@@ -46,9 +48,10 @@ KV = "urgent_msgs"             # {message id: record}: the deadlines, kept on di
 CURSOR = "urgent_msg_cursor"   # the last inbound message id looked at
 ACK_KIND, LATE_KIND = "urgent_ack", "urgent_late"
 EVENT_KIND = "urgent_msg_late"
+CUT_KV = "urgent_last_cut"   # when the reach ladder last cut a coordinator turn
 REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
 DEFAULTS = {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24,
-            "stale_s": 900, "cut_after_s": 20, "read_s": 20, "answer_s": 120, "nudge_s": 150, "hold_s": 270}
+            "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270}
 DONE_STATES = ("done", "failed", "cancelled")
 
 _MARK_RE = re.compile(r"^\s*(?:\[urgent\]|urgent\s*[:!\-]|\*\*urgent\*\*)", re.I)
@@ -235,12 +238,23 @@ def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]
             changed = True
             out.append(f"escalated {key}")
             db.post("out", f"Urgent message #{rec['mid']} in chat {rec['chat'] or 'all'} still has no reply after "
-                      f"{int((now - rec['ts']) // 60)} min (received {timefmt.short(rec['ts'], p, now)}). The "
-                      f"coordinator was woken for it at {timefmt.short(rec['late'], p, now)}.",
+                      f"{int((now - rec['ts']) // 60)} min (received {timefmt.short(rec['ts'], p, now)}). "
+                      f"{_reached_text(rec, p, now)}",
                   chat=None, kind="alert", severity="high")
     if changed:
         db.set_kv(KV, recs)
     return out
+
+
+def _reached_text(rec: dict, p, now: float) -> str:
+    """What the reach ladder did with the message, for the escalated alert."""
+    at = timefmt.short(rec["late"], p, now)
+    return {"steer": f"It was steered into the running coordinator turn, which has not answered by {at}.",
+            "in_turn": f"A coordinator turn has it in its prompt and has not answered by {at}.",
+            "cut": f"A coordinator turn that had read nothing was cut for it, and the next turn has not "
+                   f"answered by {at}.",
+            "next": f"No coordinator turn was running; the next one has not answered by {at}."
+            }.get(rec.get("reached"), f"The coordinator has not answered by {at}.")
 
 
 def _late(p, db, rec: dict, now: float, steer) -> None:
@@ -356,10 +370,12 @@ def _in_turn(run, mid: int) -> bool:
 def reach(p, rec: dict, c: dict, now: float) -> str | None:
     """Get the urgent message to the coordinator now. Returns where it stands, kept in the record:
     "next" (no turn runs: the next one starts past the holds), "in_turn" (the running turn already has it
-    in its prompt), "steer" (an update is in the running turn's steer.md, read or not, and no first finding
-    yet: watched until `answer_s`), "cut" (the
-    turn was stopped to restart with it first: its messages and events stay queued; the session resumes),
-    None (a turn that cannot read updates is younger than `cut_after_s`: tried again next pass)."""
+    in its prompt), "steer" (an update is in the running turn's steer.md: kept while the turn works, the
+    next turn answers what is still open when it ends), "cut" (a turn that read nothing within `read_s`
+    was stopped to restart with it first: its messages and events stay queued; the session resumes),
+    None (a turn that cannot read updates is younger than `read_s`: tried again next pass). A working
+    turn is never cut: it holds an urgent message in its prompt, is compacting in place, or has read the
+    update. At most one cut per `cut_window_s`, so a burst of messages cannot livelock the coordinator."""
     db = p.db
     run = _running(db)
     if not run or not run["dir"]:
@@ -370,29 +386,48 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     run_dir = Path(run["dir"])
     if (run_dir / "STOP").exists():
         return "next"   # already ending: the next turn reads it
-    from .hook import steer_hooked
-    if steer_hooked(run_dir, run["provider"]):
-        if rec.get("reached") != "steer":
-            m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["mid"],))
-            from .coordinator import _append_update
-            _append_update(run_dir / "steer.md", (
-                f"URGENT message #{rec['mid']} in chat {rec['chat'] or 'all'} arrived while you work ({rec['why']}): "
-                f"{(m['text'] if m else '')[:600]}\nPost the first finding in that chat now, with times "
-                f"(`ttp urgent-reply`), before anything else."), f"urgent-{rec['mid']}")
-            rec["steered"] = now
-            return "steer"
-        from .hook import unread_update
-        waited = now - float(rec.get("steered") or now)
-        if unread_update(run_dir)[0]:   # no tool call to carry the update (a long reasoning step or a
-            # compaction): restart with it first
-            return "steer" if waited < float(c["read_s"]) else _cut(run_dir)
-        # Read: the record stays "steer" so each pass checks that the first finding follows; tick closes
-        # it at the reply. Read with none posted within answer_s: the turn is cut and the next one,
-        # started at once, has it first.
-        return "steer" if waited < float(c.get("answer_s", DEFAULTS["answer_s"])) else _cut(run_dir)
-    if now - float(run["started"] or now) < float(c["cut_after_s"]):
-        return None
+    from .hook import steer_hooked, unread_update
+    hooked = steer_hooked(run_dir, run["provider"])
+    if hooked and rec.get("reached") != "steer":
+        m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["mid"],))
+        from .coordinator import _append_update
+        _append_update(run_dir / "steer.md", (
+            f"URGENT message #{rec['mid']} in chat {rec['chat'] or 'all'} arrived while you work ({rec['why']}): "
+            f"{(m['text'] if m else '')[:600]}\nPost the first finding in that chat now, with times "
+            f"(`ttp urgent-reply`), before anything else."), f"urgent-{rec['mid']}")
+        rec["steered"] = now
+        return "steer"
+    if hooked and not unread_update(run_dir)[0]:   # a tool call since: it read the update
+        return "steer"
+    if any(_in_turn(run, r["mid"]) for r in pending(db) if r["mid"] != rec["mid"]):
+        return "steer" if hooked else None   # the turn works an urgent message: its tail answers this one
+    waited = now - float(rec.get("steered") or run["started"] or now)
+    if waited < float(c["read_s"]) or _compacting(run_dir) or now - float(db.kv(CUT_KV, 0) or 0) < float(c["cut_window_s"]):
+        return "steer" if hooked else None
+    db.set_kv(CUT_KV, now)
     return _cut(run_dir)
+
+
+def _compacting(run_dir: Path) -> bool:
+    """A Claude turn compacting in place: its latest system status is "compacting" and no assistant, user
+    or result event follows. It makes no tool call meanwhile, so it cannot read an update."""
+    try:
+        with open(run_dir / "output.jsonl", "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") in ("assistant", "user", "result"):
+            return False
+        if ev.get("type") == "system" and ev.get("subtype") in ("status", "compact_boundary", "init"):
+            return ev.get("status") == "compacting"
+    return False
 
 
 def _cut(run_dir: Path) -> str:

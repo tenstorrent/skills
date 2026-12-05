@@ -2481,14 +2481,16 @@ For each urgent message the daemon, with no model call:
 Urgent also jumps the queue (part 2). An urgent message skips the debounce and the relay window, is read
 first in the coordinator's digest and tagged `[URGENT: ...]`, and, when a turn is already running, reaches
 it at once: an update in the run's steer file that the turn's hook hands over after its next tool call (the
-same path task updates take). A turn that cannot read updates, or has not read it within
-`urgent_msg.read_s` (20 s), or has read it but posted no first finding within `urgent_msg.answer_s`
-(120 s), is cut at a safe point with a resumable stop: its messages and events stay queued, nothing is
-marked failed, and the next turn resumes the same session with the urgent message first. A turn whose prompt already holds the urgent message starts with an "Urgent: post
+same path task updates take). A working turn is never cut for it: a turn that holds an urgent message in its
+prompt, is compacting in place or has read the update keeps it, and the next turn, started the moment it ends,
+answers every message still open. Only a turn that has not read the update within `urgent_msg.read_s` (5 min)
+and is none of those, or one on a provider with no update hook that old, is cut at a safe point with a
+resumable stop (its messages and events stay queued, nothing is marked failed, the next turn resumes the same
+session with the urgent message first), and at most once per `urgent_msg.cut_window_s` (30 min), so a burst
+of urgent messages cannot livelock the coordinator. A turn whose prompt already holds the urgent message starts with an "Urgent: post
 first" section above everything else, naming the exact `ttp urgent-reply <chat> "<text>"` to run before it
 reads anything; if it has still posted nothing `urgent_msg.nudge_s` (2.5 min) after receipt, it gets one
-update telling it to post what it knows now. A turn that posts early sees neither. A turn on a
-provider with no update hook is cut after `urgent_msg.cut_after_s` (20 s). Once no turn runs (a cut or
+update telling it to post what it knows now. A turn that posts early sees neither. Once no turn runs (a cut or
 failed turn ended) the daemon starts the next one in the same pass, and a turn that failed holding an
 urgent message is retried at once for two failures in a row before the failure backoff applies. The
 queue's other safety holds (spend gates, a stopped provider) still apply. Every provider behaves the same.

@@ -683,7 +683,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # update at nudge_s, the chat a holding note at hold_s; a miss wakes the coordinator, a second one
     # (second_s later) notifies the user at high. markers: extra words that count as urgent; enabled
     # false: off. Such a message also skips the relay window and debounce.
-    "urgent_msg": {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24, "stale_s": 900, "cut_after_s": 20, "read_s": 20, "answer_s": 120, "nudge_s": 150, "hold_s": 270},
+    "urgent_msg": {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24, "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270},
     # Paths no run writes (pathguard): added to its built-in credential folders, never replacing them;
     # also an account setting (ttp config --account), which every project on the host adds.
     # user_site: "auto" refuses installs into the shared ~/.local while `ttp list` shows several projects
