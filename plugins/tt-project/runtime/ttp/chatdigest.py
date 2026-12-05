@@ -33,9 +33,9 @@ REPLY_DUE event per finished reply_chat task, naming its chat and its landing fa
 enclosed as data, and the coordinator replies to the chat in plain words; the task's promises still record
 in its chat (obligations.record_promises, by_task this task). A fallback outcome line (outcome_line) posts
 model-free, from records only, when no reply delivers that task to that chat within
-coordinator.reply_fallback_s; a reply naming that task (`delivers` or a 'task #N' reference) up to one such
-window before the fallback was armed counts too. A reply that delivers only another task, or another task's
-fallback line, never disarms it.
+coordinator.reply_fallback_s; a reply naming that task (`delivers` or a 'task #N' reference) sent after its
+last run ended, before the fallback was armed, counts too. A reply that delivers only another task, or another
+task's fallback line, never disarms it.
 Every daemon path that posts kind info or reply to a chat goes through status_wait, hold or checked (a guard
 test reads the posting code paths)."""
 from __future__ import annotations
@@ -368,7 +368,7 @@ def flush(p, cfg: dict | None, now: float | None = None) -> list[int]:
 
 
 REPLY_DUE = "reply_due"          # the event a finished reply_chat task raises for the coordinator
-FALLBACK_KV = "reply_fallback"   # kv: the armed fallbacks [{chat, task, title, at, due, facts}]
+FALLBACK_KV = "reply_fallback"   # kv: the armed fallbacks [{chat, task, title, at, ended, due, facts}]
 FALLBACK_REF = FALLBACK_KV      # ref on a posted fallback line: it is never a coordinator reply
 DEFAULT_FALLBACK_S = 1200       # coordinator.reply_fallback_s: how long the coordinator has to reply
 LINE_MAX = 300                  # a fallback outcome line stays under this
@@ -437,8 +437,10 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
           "queued", tid, json.dumps({"chat": chat, "task": tid, "facts": f})))
     with db.tx():   # the read-modify-write is one pass: a concurrent arm or sweep never loses one
         st = db.kv(FALLBACK_KV) or []
+        ended = (db.one("SELECT MAX(ended) e FROM runs WHERE task=?", (tid,)) or {}).get("e")
         st.append({"chat": chat, "task": tid, "title": str(task.get("title") or ""),
-                   "at": now, "due": now + fallback_s(cfg or _cfg(db)), "facts": f})
+                   "at": now, "ended": min(now, float(ended or now)),
+                   "due": now + fallback_s(cfg or _cfg(db)), "facts": f})
         db.set_kv(FALLBACK_KV, st)
     if p is not None and new == "done":
         from . import obligations
@@ -474,15 +476,15 @@ def fallbacks(p, now: float | None = None) -> list[int]:
 
 def _replied(db, item: dict) -> bool:
     """Whether the coordinator answered this task in the chat its hand-off named: a reply naming it
-    (its `delivers` record names the task or its obligation, or its text names 'task #N') since one
-    reply window before the fallback was armed, as a landing arms it after the reply that reported the
-    task; else any reply to that chat since arming that delivered nothing. Another task's fallback line
+    (its `delivers` record names the task or its obligation, or its text names 'task #N') since the
+    task's last run ended, as a landing arms it after the reply that reported the task; else any reply
+    to that chat since arming that delivered nothing. Another task's fallback line
     never counts, and neither does a reply that delivers only another task."""
     from . import links, obligations
     chat = item.get("chat")
     tid = int(item.get("task") or 0)
     at = float(item.get("at") or 0)
-    since = at - max(0.0, float(item.get("due") or at) - at)
+    since = min(at, float(item.get("ended") or at))
     mine = [d for d in obligations.delivered_since(db, since)
             if d.get("chat") == chat or (d.get("chat") is None and chat == "all")]
     if tid in [t for d in mine for t in d["tasks"]]:
