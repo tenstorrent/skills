@@ -5934,3 +5934,70 @@ def test_detached_chat_jobs_bridge_stops_with_the_job(tmp_path, mock_chat):
         detach.stop(rc, pid, "test stop")
     assert _wait_for(lambda: _port_closed(url)), "stopping the job also stops its bridge"
     assert "test stop" in detach.lost(rc).read_text()
+
+
+class _FakeJobBridge:
+    url = "http://127.0.0.1:10001"
+    token = "job-token"
+    last = None
+
+    def __init__(self):
+        self.spill = None
+        self.stopped = False
+
+    @classmethod
+    def from_settings(cls, settings):
+        cls.last = cls()
+        return cls.last
+
+    def start(self):
+        return self
+
+    def env(self):
+        return {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_AUTH_TOKEN": self.token}
+
+    def openai_env(self):
+        return {"OPENAI_BASE_URL": self.url + "/v1"}
+
+    def stop(self):
+        self.stopped = True
+
+
+def _detached_component_run(tmp_path, monkeypatch, extra):
+    from ttp import chatbridge, chatjob
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text(json.dumps({"bridge": {"endpoint": "cloud", "model": "up-model"}, **extra}))
+    monkeypatch.setattr(chatbridge, "Bridge", _FakeJobBridge)
+    called = {}
+    monkeypatch.setattr(chatjob.subprocess, "call", lambda cmd, env: called.update(cmd=cmd, env=env) or 0)
+    return chatjob, run_dir, called
+
+
+def test_detached_chat_job_owns_its_codex_proxy(tmp_path, monkeypatch):
+    chatjob, run_dir, called = _detached_component_run(
+        tmp_path, monkeypatch, {"model": "up-model", "codex_proxy": {"bin": "proxy"}})
+    from ttp import codexproxy
+    proc, events = object(), []
+    monkeypatch.setattr(codexproxy, "start", lambda *args: events.append(("start", args)) or (proc, 10002))
+    monkeypatch.setattr(codexproxy, "stop", lambda got: events.append(("stop", got)))
+    assert chatjob.main([str(run_dir), "--", "agent"]) == 0
+    start = events[0][1]
+    assert start == (run_dir, {"bin": "proxy"}, "up-model", "http://127.0.0.1:10001/v1", "job-token")
+    assert called["cmd"] == ["agent"]
+    assert called["env"]["OPENAI_BASE_URL"] == called["env"]["OPENAI_API_BASE"] == "http://127.0.0.1:10002/v1"
+    assert called["env"]["TTP_RUN_PROXY_PORT"] == "10002"
+    assert events[1:] == [("stop", proc)] and _FakeJobBridge.last.stopped
+
+
+def test_detached_chat_job_forwards_its_cell_socket_to_the_new_bridge(tmp_path, monkeypatch):
+    sock = tmp_path / "bridge.sock"
+    chatjob, run_dir, called = _detached_component_run(tmp_path, monkeypatch, {"cell_net": {"bridge_sock": str(sock)}})
+    from ttp import cellnet
+    events = []
+    forwarder = types.SimpleNamespace(stop=lambda: events.append("forward stopped"))
+    monkeypatch.setattr(cellnet, "forward", lambda *args: events.append(args) or forwarder)
+    assert chatjob.main([str(run_dir), "--", "agent"]) == 0
+    assert events[0] == (str(sock), "127.0.0.1", 10001)
+    assert called["env"]["TTP_RUN_PROXY_PORT"] == "10001"
+    assert _FakeJobBridge.last.stopped and events[1:] == ["forward stopped"]

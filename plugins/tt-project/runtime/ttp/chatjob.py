@@ -45,18 +45,32 @@ def main(args: list[str]) -> int:
     if spec is None:
         return 2
     from .chatbridge import Bridge, BridgeError, Spill
+    bridge, cproc, netfwd = None, None, None
     try:
         bridge = Bridge.from_settings(spec["bridge"])
         bridge.spill = Spill.for_run(spec["bridge"], run_dir)
         bridge.start()
-    except (BridgeError, ValueError, OSError) as e:
-        print(f"chat bridge: {e}", file=sys.stderr)
-        return 1
-    env = {**os.environ, **bridge.env(), "TTP_RUN_PROXY_PORT": bridge.url.rsplit(":", 1)[-1]}
-    if spec.get("openai_env"):
-        env.update(bridge.openai_env())
-    try:
+        env = {**os.environ, **bridge.env(), "TTP_RUN_PROXY_PORT": bridge.url.rsplit(":", 1)[-1]}
+        if spec.get("openai_env"):
+            env.update(bridge.openai_env())
+        if spec.get("codex_proxy"):
+            from . import codexproxy
+            cproc, cport = codexproxy.start(run_dir, spec["codex_proxy"], spec["model"], bridge.url + "/v1",
+                                            bridge.token)
+            env["OPENAI_BASE_URL"] = env["OPENAI_API_BASE"] = f"http://127.0.0.1:{cport}/v1"
+            env["TTP_RUN_PROXY_PORT"] = str(cport)
+        if spec.get("cell_net"):
+            from .cellnet import forward
+            netfwd = forward(spec["cell_net"]["bridge_sock"], "127.0.0.1", int(env["TTP_RUN_PROXY_PORT"]))
         rc = subprocess.call(args[2:], env=env)
         return 128 - rc if rc < 0 else rc   # the shell wrapper's usual status for a signalled child
+    except (BridgeError, ValueError, OSError) as e:
+        print(f"detached chat job: {e}", file=sys.stderr)
+        return 1
     finally:
-        bridge.stop()
+        if cproc is not None:
+            codexproxy.stop(cproc)
+        if bridge is not None:
+            bridge.stop()
+        if netfwd is not None:
+            netfwd.stop()
