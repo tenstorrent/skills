@@ -20,7 +20,8 @@ from pathlib import Path
 USAGE_RC = 2   # a malformed supervisor call, as argparse exits
 SIGNALLED_RC = 128   # a shell reports a child killed by signal N as 128 + N
 _STATS_PREFIX = "chatjob-"
-_COUNTED = ("usage", "faults", "busy", "bad_output", "spill", "thinking", "loop")
+_METADATA = {"server", "last_fault", "upstream", "quota_until", "quota", "mid_run", "model",
+             "effort", "fields", "rejected", "vendor"}
 
 
 def _sum_counts(dst: dict, src: dict) -> None:
@@ -37,7 +38,7 @@ def _sum_counts(dst: dict, src: dict) -> None:
 
 
 def merged_stats(run_dir: Path, own: dict | None) -> dict:
-    """The run bridge's stats plus each ended detached job's, freshly merged on every read."""
+    """The run bridge's raw stats plus each detached job's latest stats, freshly merged on every read."""
     out = copy.deepcopy(own) if isinstance(own, dict) else {"last_fault": "", "faults": {}}
     jobs = []
     for path in sorted(Path(run_dir).glob(f"{_STATS_PREFIX}*.json")):
@@ -51,25 +52,21 @@ def merged_stats(run_dir: Path, own: dict | None) -> dict:
     if not jobs:
         return out
     for job in jobs:
-        for key in _COUNTED:
-            if isinstance(job.get(key), dict):
-                _sum_counts(out.setdefault(key, {}), job[key])
+        _sum_counts(out, {key: value for key, value in job.items() if key not in _METADATA})
         if job.get("last_fault"):
             for key in ("last_fault", "upstream"):
                 if key in job:
                     out[key] = copy.deepcopy(job[key])
-        if isinstance(job.get("inflight"), dict):
-            dst = out.setdefault("inflight", {})
-            for key in ("calls", "waits", "waited_s", "timeouts", "refusals"):
-                dst[key] = dst.get(key, 0) + float(job["inflight"].get(key) or 0)
-            dst["p90_s"] = max(float(dst.get("p90_s") or 0), float(job["inflight"].get("p90_s") or 0))
         if isinstance(job.get("mid_run"), list):
             out["mid_run"] = [*(out.get("mid_run") or []), *copy.deepcopy(job["mid_run"])]
         if job.get("model"):
             out["model"] = job["model"]
         out["quota_until"] = max(float(out.get("quota_until") or 0), float(job.get("quota_until") or 0))
-    servers = [s["server"] for s in [{"server": out.get("server")}, *jobs]
-               if isinstance(s.get("server"), dict)]
+    sources = [{"server": own.get("server"), "inflight": own.get("inflight")} if isinstance(own, dict)
+               else {}, *jobs]
+    if sum(isinstance(s.get("inflight"), dict) for s in sources) > 1:
+        out.get("inflight", {}).pop("p90_s", None)   # the combined waits' samples were not retained
+    servers = [s["server"] for s in sources if isinstance(s.get("server"), dict)]
     if servers:
         from .serverhealth import summarize
         rows = [row for s in servers for row in s.get("per_call") or [] if isinstance(row, dict)]

@@ -5985,3 +5985,23 @@ def test_detached_chat_job_runs_when_its_run_spec_cannot_be_read(tmp_path, capsy
         assert chatjob.main([str(tmp_path), "--", *command]) == 0
         assert (tmp_path / "ran").exists()
         assert "no model bridge" in capsys.readouterr().err
+
+
+def test_detached_chat_job_stats_merge_all_counters(tmp_path):
+    from ttp import chatjob
+
+    def server(wait):
+        return {"calls": 1, "wait_s": wait,
+                "per_call": [{"st": "ok", "wait_s": wait, "out": 1, "tps": 1, "dur_s": 1}]}
+    own = {"usage": {"calls": 1}, "quota_waited_s": 1.5, "missing_local": 2,
+           "inflight": {"calls": 1, "waits": 1, "waited_s": 1, "p90_s": 1},
+           "server": server(2), "effort": "high"}
+    job = {"usage": {"calls": 2}, "quota_waited_s": 2.5, "missing_local": 3,
+           "inflight": {"calls": 2, "waits": 2, "waited_s": 4, "p90_s": 3},
+           "server": server(5), "effort": "high"}
+    (tmp_path / "chatjob-1.json").write_text(json.dumps(job))
+    got = chatjob.merged_stats(tmp_path, own)
+    assert got["usage"]["calls"] == 3 and got["quota_waited_s"] == 4
+    assert got["missing_local"] == 5 and got["inflight"] == {"calls": 3, "waits": 3, "waited_s": 5}
+    assert got["server"]["calls"] == 2 and got["server"]["wait_s"] == 7
+    assert len(got["server"]["per_call"]) == 2 and got["effort"] == "high"
