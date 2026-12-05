@@ -6034,13 +6034,11 @@ time.sleep(0.2)
 def test_detached_chat_job_serializes_concurrent_stats_writes(tmp_path, monkeypatch):
     import threading
     from ttp import chatbridge, chatjob
-
     active, peak, guard = 0, 0, threading.Lock()
     def entered():
         nonlocal active, peak
         with guard:
-            active += 1
-            peak = max(peak, active)
+            active, peak = active + 1, max(peak, active + 1)
         time.sleep(0.02)
     def left():
         nonlocal active
@@ -6048,9 +6046,7 @@ def test_detached_chat_job_serializes_concurrent_stats_writes(tmp_path, monkeypa
             active -= 1
 
     class FakeBridge:
-        def __init__(self):
-            self.calls = 0
-            self.server = None
+        calls = 0
         def start(self):
             self.server = type("Server", (), {"daemon_threads": True})()
             return self
