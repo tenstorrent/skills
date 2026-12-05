@@ -571,13 +571,13 @@ def _revert_base(arms: dict, min_tasks: int) -> str:
     return next((n for n in ("sonnet", "claude") if arms[n]["decided"] >= min_tasks), "")
 
 
-def _reverts_worse(g: dict, b: dict, pts: float) -> bool:
+def _reverts_worse(g: dict, b: dict, pts: float, worse_p: float) -> bool:
     """GLM's reverts per decided task past the baseline's by more than `pts` points and significantly so: the
-    rollout judge's rule (a margin and glmshare.WORSE_P, one-sided two-proportion test)."""
+    rollout judge's rule (a margin and `worse_p`, one-sided two-proportion test)."""
     from . import glmshare
     p = glmshare._worse_p(g, b, (("reverts",), "decided"))
     return (round((g["reverts"] / g["decided"] - b["reverts"] / b["decided"]) * 100, 1) > pts
-            and p is not None and p <= glmshare.WORSE_P)
+            and p is not None and p <= worse_p)
 
 
 def _one_round_p(g: dict, b: dict) -> float:
@@ -614,7 +614,7 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
     if enough and gap > s["pts"] and p <= worse_p:
         why = (f"GLM landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
                f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g}), p = {p:.3f}")
-    elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"]):
+    elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"], worse_p):
         b = tab["arms"][vs]
         why = (f"GLM had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
                f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")

@@ -4194,6 +4194,8 @@ def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_ra
     row = codearm.guard_check(p.db, cfg, now + 1)
     assert row["tripped"] and row["why"] == ("GLM had 5 reverts in 18 decided tasks within 3 days against "
                                              "Claude's 0 in 15"), row
+    strict = dict(cfg, route=dict(cfg["route"], glm_work={"worse_p": 0.01}))   # p = 0.042 is past a stricter level
+    assert not codearm.guard_check(p.db, strict, now + 1)["tripped"], "the configured worse_p sets the revert level too"
 
 
 @_pytest.mark.parametrize("cmd", [
