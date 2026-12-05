@@ -468,8 +468,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # look-alikes such as model names or hashes never link); repos: short repo name -> "owner/repo",
     # so 'name#N' links and bare 'PR #N' links when the project's one repo; repo: this project's
     # own GitHub "owner/repo" when its git remote is not GitHub itself; pr_repos: PR number (string)
-    # -> owner/repo, or a path to number<TAB>owner/repo rows, for a bare PR of another repo.
-    "links": {"jira_base": "", "jira_keys": [], "repos": {}, "repo": "", "pr_repos": {}},
+    # -> owner/repo, or a path to number<TAB>owner/repo rows, for a bare PR of another repo;
+    # own_pr_max: highest known PR number of the project repo, 0 for no upper-bound check.
+    "links": {"jira_base": "", "jira_keys": [], "repos": {}, "repo": "", "pr_repos": {}, "own_pr_max": 0},
     "delivery": {"draft_prs": True, "review_before_pr": True, "auto_merge_repos": [],
                  "push_allowed": True, "code_tasks_may_push": "approved", "drafts_during_freeze": True},
     # Review tasks run light when the diff under review touches no risky_paths glob and no code file
@@ -1106,6 +1107,7 @@ KEY_EXTRA_FORMS: dict[str, tuple[str, ...]] = {
     "coordinator.provider_failover_to": ("string",),   # failover.targets: one provider name
     "ack_wait.probe_commands": ("string",),        # ackwait.probe_commands: one command
     "links.pr_repos": ("string",),                 # links.pr_repos: a TSV path
+    "links.own_pr_max": ("number",),               # one non-negative integer, 0 off
 }
 FORM_NAMES = {"number": "a non-negative number", "false": "false (off)",
               "names": "a comma-separated string", "string": "a string",

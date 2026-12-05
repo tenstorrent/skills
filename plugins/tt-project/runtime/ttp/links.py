@@ -127,7 +127,7 @@ def _repos(cfg: dict) -> dict:
 
 
 def _pr_num(tok: str) -> str:
-    """The links.pr_repos key of a PR number as written ('#07' -> '7')."""
+    """Normalize a PR number for links.pr_repos lookup."""
     return tok.lstrip("#").lstrip("0")
 
 
@@ -180,9 +180,10 @@ def _own_repo(qn: str, repos: dict, single: str) -> str:
 
 
 def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
-                 pr_repos: dict[str, str] | None = None, num: str = "") -> str:
+                 pr_repos: dict[str, str] | None = None, num: str = "", own_pr_max: int = 0) -> str:
     """The phrase's named repo, else the mapped repo of its bare PR `num` (default: its first number),
-    the last repo named earlier, or the project's."""
+    the last repo named earlier, or the project's. An unmapped project-repo PR above `own_pr_max`
+    is unresolved."""
     qn = m.groupdict().get("qname") or ""
     own = _own_repo(qn, repos, single)
     if own:
@@ -194,7 +195,11 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
         # another one: its short name, else unresolved; with only the own repo it reads as plain text
         return next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
-    return mapped or (earlier[-1] if earlier else "") or single
+    fallback = mapped or (earlier[-1] if earlier else "") or single
+    if (own_pr_max and fallback == single and not mapped and pr
+            and int(_pr_num(num or m.group("pnum")) or 0) > own_pr_max):
+        return ""
+    return fallback
 
 
 def _github_named(cfg: dict, repos: dict):
@@ -319,7 +324,8 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
         bare = bool(cut) and _is_count(re.compile(PR_PHRASE).match(text[:cut], m.start()))   # so 'PRs 46 and' keeps 46 bare
         listed = text[m.start("plist"):cut or m.end("plist")] if m.group("plist") else ""   # linkify's reach
         unresolved = [n for n in (m.group("pnum"), *PR_NUMBER.findall(listed))
-                      if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos, n)]
+                      if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos, n,
+                                          int(cfg.get("own_pr_max") or 0))]
         if bare or unresolved:
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
@@ -394,6 +400,7 @@ def config(p, db=None, base=UNSET) -> dict:
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
             "pr_repos": _pr_repos(links.get("pr_repos"), p.root),
+            "own_pr_max": links.get("own_pr_max") or 0,
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
             "commit_ok": commit_ok}

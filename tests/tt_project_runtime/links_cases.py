@@ -72,6 +72,27 @@ def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
     assert links.problems("PRs 8, #07 and 7", both) == []
 
 
+def test_own_pr_max_reports_only_an_unmapped_pr_above_it():
+    from ttp import links
+    cfg = {"single_repo": "example-org/project", "own_pr_max": 100,
+           "pr_repos": {"101": "example-org/other"}}
+    unmapped = {**cfg, "pr_repos": {}}
+    problem = ["PR 101: name its repo (owner/repo PR N)"]
+    assert links.problems("PR 101", unmapped) == problem
+    assert links.problems("PR 100", unmapped) == []
+    assert links.problems("PR 101", cfg) == []
+    assert links.problems("PR 101", {**unmapped, "own_pr_max": 0}) == []
+    assert links.linkify("PR 101", unmapped) == "[PR 101](https://github.com/example-org/project/pull/101)"
+
+
+def test_own_pr_max_is_an_integer_project_setting(env):
+    from ttp import links
+    p = make(env)
+    assert links.config(p)["own_pr_max"] == 0
+    p.set_config("links.own_pr_max", 100)
+    assert links.config(p)["own_pr_max"] == 100
+
+
 def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):
     from ttp import links
     p = make(env)

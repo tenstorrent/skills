@@ -4287,7 +4287,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   is the project's own GitHub `owner/repo` when its git remote is not GitHub itself. `pr_repos`
   (default empty) maps a PR number, as a string key, to `owner/repo`, or names a TSV file whose rows
   are `<number><TAB><owner/repo>` (a relative path is the project root's); a bare `PR N` links to its mapped repo before the usual fallback, each number of a list on its own.
-  Malformed map entries, TSV rows and unreadable paths are ignored. Ticket linking stays off until
+  Malformed map entries, TSV rows and unreadable paths are ignored. `own_pr_max` (a non-negative
+  integer, default `0`) is the project repo's highest known PR number; above it, an unmapped bare
+  `PR N` is reported as needing its repo, while its link rendering is unchanged. `0` disables that
+  report. Ticket linking stays off until
   `jira_base` is set, and only configured keys link, so look-alikes
   (hashes, model names) never do. A repo file at the pushed commit links to the GitHub blob, a
   file on the project host to the web app's read-only file view (`/api/file`, the project tree and
