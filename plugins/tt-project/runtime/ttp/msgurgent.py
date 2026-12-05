@@ -249,10 +249,11 @@ def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]
 def _reached_text(rec: dict, p, now: float) -> str:
     """What the reach ladder did with the message, for the escalated alert."""
     at = timefmt.short(rec["late"], p, now)
+    if rec.get("cut"):
+        return (f"A coordinator turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}; "
+                f"the next turn has not answered by {at}.")
     return {"steer": f"It was steered into the running coordinator turn, which has not answered by {at}.",
             "in_turn": f"A coordinator turn has it in its prompt and has not answered by {at}.",
-            "cut": f"A coordinator turn that had read nothing was cut for it, and the next turn has not "
-                   f"answered by {at}.",
             "next": f"No coordinator turn was running; the next one has not answered by {at}."
             }.get(rec.get("reached"), f"The coordinator has not answered by {at}.")
 
@@ -386,7 +387,7 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     run_dir = Path(run["dir"])
     if (run_dir / "STOP").exists():
         return "next"   # already ending: the next turn reads it
-    from .hook import steer_hooked, unread_update
+    from .hook import OFFSET_FILE, steer_hooked
     hooked = steer_hooked(run_dir, run["provider"])
     if hooked and rec.get("reached") != "steer":
         m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["mid"],))
@@ -396,16 +397,31 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
             f"{(m['text'] if m else '')[:600]}\nPost the first finding in that chat now, with times "
             f"(`ttp urgent-reply`), before anything else."), f"urgent-{rec['mid']}")
         rec["steered"] = now
+        rec["steer_end"] = (run_dir / "steer.md").stat().st_size
         return "steer"
-    if hooked and not unread_update(run_dir)[0]:   # a tool call since: it read the update
+    try:
+        read = hooked and int((run_dir / OFFSET_FILE).read_text()) >= int(rec.get("steer_end") or 0)
+    except (OSError, ValueError):
+        read = False
+    if read:   # a tool call since the steer: the turn has it, whatever lands in steer.md later
         return "steer"
-    if any(_in_turn(run, r["mid"]) for r in pending(db) if r["mid"] != rec["mid"]):
+    if any(_in_turn(run, r["mid"]) for r in records(db).values() if r["mid"] != rec["mid"]):
         return "steer" if hooked else None   # the turn works an urgent message: its tail answers this one
-    waited = now - float(rec.get("steered") or run["started"] or now)
-    if waited < float(c["read_s"]) or _compacting(run_dir) or now - float(db.kv(CUT_KV, 0) or 0) < float(c["cut_window_s"]):
+    waited = now - float(rec.get("steered") or rec["ts"])
+    if (waited < float(c["read_s"]) or _compacting(run_dir) or (not hooked and _active(run_dir, now, c))
+            or now - float(db.kv(CUT_KV, 0) or 0) < float(c["cut_window_s"])):
         return "steer" if hooked else None
     db.set_kv(CUT_KV, now)
+    rec["cut"] = now
     return _cut(run_dir)
+
+
+def _active(run_dir: Path, now: float, c: dict) -> bool:
+    """A turn that cannot read updates (no hook) and wrote output within `read_s`: it is working."""
+    try:
+        return now - (run_dir / "output.jsonl").stat().st_mtime < float(c["read_s"])
+    except OSError:
+        return False
 
 
 def _compacting(run_dir: Path) -> bool:

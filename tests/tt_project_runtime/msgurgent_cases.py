@@ -317,9 +317,13 @@ def test_reach_an_unhooked_provider_turn_is_cut_only_after_read_s_and_a_marker_m
     rec = _urg_rec(p, mid, now)
     assert msgurgent.reach(p, rec, c, now) is None, "a young turn that cannot read updates is retried, not cut"
     assert not (young / "STOP").exists() and not (young / "steer.md").exists()
-    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) == "cut"
+    import os
+    (young / "output.jsonl").write_text("{}\n")   # a turn that wrote output within read_s is working: not cut
+    os.utime(young / "output.jsonl", (now + c["read_s"], now + c["read_s"]))
+    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 1) is None and not (young / "STOP").exists()
+    assert msgurgent.reach(p, rec, c, now + 2 * c["read_s"] + 2) == "cut"
     assert "preempt" in (young / "STOP").read_text()
-    assert msgurgent.reach(p, rec, c, now + c["read_s"] + 2) == "next", "already ending: the next turn reads it"
+    assert msgurgent.reach(p, rec, c, now + 2 * c["read_s"] + 3) == "next", "already ending: the next turn reads it"
     p.db.x("UPDATE runs SET status='ok'")
     marked = _urg_turn(p, env["tmp"], provider="cursor", started=now - 300, hooked=True)
     assert msgurgent.reach(p, rec, c, now + 5) == "steer" and f"URGENT message #{mid}" in (marked / "steer.md").read_text()
@@ -434,8 +438,15 @@ def test_urgent_a_turn_that_made_a_tool_call_since_the_steer_or_holds_an_urgent_
     _, off = hook.unread_update(run)
     hook.mark_seen(run, off)   # a tool call carried the update
     assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (run / "STOP").exists()
+    with open(run / "steer.md", "a") as f:   # a later update the turn has not read yet changes nothing
+        f.write("\n(turn later-update)\nlook at the checkout too\n")
+    assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (run / "STOP").exists()
     p.db.x("UPDATE runs SET status='ok'")
     started, rec = _urg_hung(p, env["tmp"], now, mid, messages=[other])   # a turn started for another urgent one
+    assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (started / "STOP").exists()
+    recs = msgurgent.records(p.db)
+    recs[str(other)]["closed"] = now   # answered meanwhile: the turn still works that message's turn
+    p.db.set_kv(msgurgent.KV, recs)
     assert msgurgent.reach(p, rec, c, now + 10 * c["read_s"]) == "steer" and not (started / "STOP").exists()
 
 
@@ -499,6 +510,7 @@ def test_urgent_the_escalated_alert_says_what_happened_to_the_turn_not_that_it_w
     msgurgent.tick(p, p.config(), now=now + 2)
     msgurgent.tick(p, p.config(), now=now + c["read_s"] + 5)
     assert (run / "STOP").exists()
+    p.db.x("UPDATE runs SET status='ok'")   # the cut turn ended
     msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
     msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
     text = _urg_outs(p, "alert")[0]["text"]
