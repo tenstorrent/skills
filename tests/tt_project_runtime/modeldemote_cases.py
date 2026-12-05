@@ -281,6 +281,45 @@ def test_ttp_model_records_the_setter_and_the_user_word_stands(env, monkeypatch)
     assert "m-a|light: promoted by user" in out
 
 
+def test_a_neutral_mark_makes_a_run_ours_and_only_the_coordinator_or_user_sets_it(env, monkeypatch):
+    from ttp import configwho, modeldemote
+    p = _dm_project(env, monkeypatch)
+
+    def handoff(tid, status, **extra):
+        rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+        run_dir = p.runs / str(rid)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({"status": status, "summary": "s", **extra}))
+        return rid
+
+    cut = _dm_task(p, "m-a", bad=True)   # a failed hand-off after a bridge we cut: its records show no cause
+    cut_run = handoff(cut, "failed")
+    refused = _dm_task(p, "m-a", fallback="needs_opus")   # a bounce after a guard refused an allowed step
+    refused_run = handoff(refused, "needs_opus", needs_opus="the guard refused a command")
+    own = _dm_task(p, "m-a", bad=True)   # the model's own failed hand-off stays bad
+    handoff(own, "failed")
+    before = modeldemote.samples(p, p.config(), 0, time.time() + 1)
+    assert before[cut]["bad"] and before[refused]["bad"] and before[own]["bad"]
+    coord = {**_DM_USER, "TTP_RUN_ID": "77"}
+    worker = {**coord, "TTP_TASK_ID": "5"}
+    r = _ttp_run(p, "model", "neutral", str(cut_run), "--why", "its bridge was cut at the wall cap", env=coord)
+    assert r.returncode == 0, r.stderr
+    assert _ttp_run(p, "model", "neutral", str(refused_run), "--why", "the guard refused an allowed step",
+                    env=_DM_USER).returncode == 0
+    assert "only the coordinator or the user" in _ttp_run(p, "model", "neutral", str(own), "--why", "x", env=worker).stderr
+    assert "--why" in _ttp_run(p, "model", "neutral", str(own), env=coord).stderr
+    assert _ttp_run(p, "model", "neutral", "m-a", "--why", "x", env=coord).returncode != 0
+    after = modeldemote.samples(p, p.config(), 0, time.time() + 1)
+    for tid in (cut, refused):
+        assert after[tid]["neutral"] and not after[tid]["bad"], (tid, after[tid])
+    assert after[own]["bad"] and not after[own]["neutral"]
+    rec = p.db.kv(f"{modeldemote.NEUTRAL_RUN}{cut_run}")
+    assert configwho.role(rec["by"]) == "coordinator" and rec["why"] == "its bridge was cut at the wall cap"
+    out = _ttp_run(p, "model", env=_DM_USER).stdout
+    assert f"run {cut_run}: neutral by coordinator (its bridge was cut at the wall cap)" in out
+    assert f"run {refused_run}: neutral by user" in out
+
+
 def test_a_parked_model_is_out_of_the_daily_bench_canary(env, monkeypatch):
     from ttp import configwho, modelbench, modeldemote, modelrank
     p = _dm_project(env, monkeypatch)

@@ -8871,11 +8871,20 @@ def cmd_model_trip(a) -> None:
 
 def cmd_model(a) -> None:
     """`ttp model demote|promote|park|unpark <model> [--class c]`: set a chat model's demotion or park by
-    hand (modeldemote.py), recorded with its setter (configwho.from_env); `ttp model` lists the records."""
+    hand (modeldemote.py), recorded with its setter (configwho.from_env); `ttp model neutral <run> --why
+    <cause>` makes the judge read one run's end as ours; `ttp model` lists the records."""
     from . import configwho, modeldemote, modelrank
     p = need(a.project, sys.argv[1:]) if a.project else here()
     if p is None:
         die("ttp model: no project here (run it in a project or its run, or --project NAME)")
+    if a.action == "neutral":
+        if not str(a.model).isdigit():
+            die("ttp model neutral: name the run id")
+        why = modeldemote.set_neutral(p.db, int(a.model), configwho.from_env(), time.time(), a.why or "")
+        if why:
+            die(f"ttp model neutral: refused: {why}")
+        print(f"ttp model: run {a.model} is neutral")
+        return
     if a.action:
         if not a.model:
             die(f"ttp model {a.action}: name the model")
@@ -8893,7 +8902,11 @@ def cmd_model(a) -> None:
     for k, rec in rows:
         what = rec.get("state") or "parked"
         print(f"{k.split(':', 1)[1]}: {what} by {configwho.role(rec.get('by'))} ({rec.get('why') or '?'})")
-    if not rows:
+    marks = [(r["key"], p.db.kv(r["key"]) or {}) for r in p.db.q(
+        "SELECT key FROM kv WHERE key LIKE ? ORDER BY key", (modeldemote.NEUTRAL_RUN + "%",))]
+    for k, rec in marks:
+        print(f"run {k.split(':', 1)[1]}: neutral by {configwho.role(rec.get('by'))} ({rec.get('why') or '?'})")
+    if not rows and not marks:
         print("ttp model: no model demoted, promoted or parked")
 
 
@@ -17762,10 +17775,11 @@ def ttp_parser():
     s.set_defaults(fn=cmd_model_trip)
 
     s = sub.add_parser("model", help="chat model demotions and parks (modeldemote.py): demote, promote, park or "
-                                     "unpark one by hand, recorded with its setter; no action lists them")
-    s.add_argument("action", nargs="?", choices=("demote", "promote", "park", "unpark"),
-                   help="what to do with the model")
-    s.add_argument("model", nargs="?", help="the chat model id")
+                                     "unpark one by hand, or mark a run neutral, recorded with its setter; no "
+                                     "action lists them")
+    s.add_argument("action", nargs="?", choices=("demote", "promote", "park", "unpark", "neutral"),
+                   help="what to do with the model, or neutral: read one run's end as ours")
+    s.add_argument("model", nargs="?", help="the chat model id (the run id for neutral)")
     s.add_argument("--class", dest="cls", help="the task class (babysit, light, standard, review); default every class")
     s.add_argument("--why", help="the reason kept with the record")
     s.add_argument("--project", help="project (default: the one here)")

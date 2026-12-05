@@ -27,7 +27,9 @@ down for that class: routed starts run the next ranked model instead, and better
 a newer passing bench score (modelbench.verdict) ends the detector's demotion. `ttp model
 demote|promote|park|unpark` records the setter (configwho); a lower setter (harness < coordinator <
 user) never overrides a higher one's record, so the user's word stands until the user changes it, and
-a user's promote also holds the detector off. Settings: providers.chat.demote (DEFAULTS).
+a user's promote also holds the detector off. Where a run's records cannot show that its end was ours (a run
+that lost a bridge we cut, a guard refusing a step the model was asked to take), `ttp model neutral <run>
+--why <cause>` records the cause (NEUTRAL_RUN) and _run_end reads that run as ours. Settings: providers.chat.demote (DEFAULTS).
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from .util import read_dict
 
 DEMOTED = "model_demoted:"    # kv per "<model>|<class>": {"state": "demoted"|"promoted", "at", "by", "why", ...}
 UNPARKED = "model_unparked:"  # kv per model: {"at", "by"} of the last unpark (holds lower setters' parks off)
+NEUTRAL_RUN = "model_neutral:"  # kv per run id: {"at", "by", "why"}, a coordinator's or user's override (set_neutral)
 ANY = "*"
 LOG_KEY = "model_demote_log"  # kv: the last actions [{at, model, class, action, why}] (digest_lines)
 DEFAULTS = {"min_samples": 8, "margin_pts": 15.0, "days": 7, "slow_x": 2.0, "floor": 0.5, "fault_share": 0.2,
@@ -130,11 +133,24 @@ def set_state(db, model: str, cls: str, action: str, setter: dict, now: float, w
     return ""
 
 
+def set_neutral(db, run_id: int, setter: dict, now: float, why: str) -> str:
+    """Record that run `run_id` ended on our side, not the model's; '' once done, else why it was refused."""
+    if _rank(setter) < RANK["coordinator"]:
+        return "only the coordinator or the user marks a run neutral"
+    if not why.strip():
+        return "say the cause with --why"
+    db.set_kv(f"{NEUTRAL_RUN}{run_id}", {"at": now, "by": setter, "why": why.strip()})
+    return ""
+
+
 def _run_end(p, r, fell: str) -> str:
     """How a chat run `r` of a judged task ended: "bad" on the model's own fault (malformed output, no hand-off,
     failed checks, a failed hand-off, a hand-back of work it could do), "ours" outside the model (an endpoint,
     transport, refusal, quota or timeout end, a hand-back of a task that talks to a person or on an advisor's
-    transport error), else "" (its hand-off: the task's end judges it)."""
+    transport error), else "" (its hand-off: the task's end judges it). A run marked neutral (set_neutral) is
+    "ours" whatever its records say."""
+    if p.db.kv(f"{NEUTRAL_RUN}{r['id']}"):
+        return "ours"
     if fell in FAULTS or modeltrip.checks_failed(p, r["id"]):
         return "bad"
     if fell in NEUTRAL:
