@@ -8,9 +8,10 @@ A sample is a task that ended done or failed in the last `days` whose first work
 provider: its model and class ("review" for a review, else the run's tier) are that run's; a run a mid-run
 swap (chatbridge.py) finished on a stand-in is the stand-in's sample (modelrank.ran), never the asked-for model's. It is bad by
 modeltrip's rules (failed, a run's checks failed, a review of it failed, rework) or when a run of it fell
-back on the model's own malformed output or missing hand-off. A task with an infrastructure, transport,
-refusal or routing-bounce ending is inconclusive, not a success or a failure; independent model evidence in another run
-still counts. Per class, the models are ordered by the class's
+back on the model's own malformed output or missing hand-off, handed off failed or handed back work it could do
+(_run_end). A task whose last chat run ended outside the model (an endpoint, transport, refusal, quota or timeout end,
+or a hand-back of a task that talks to a person, glmwork.talks_to_person) is inconclusive, neither a success nor a
+failure, unless a run of it shows the model's own fault. Per class, the models are ordered by the class's
 ranking (providers.chat.class_ranking.<class> where set, else modelrank.ranking). A model's peer is the
 next model below it with `min_samples` samples that is not demoted or parked (else the nearest above).
 check demotes a model for a class once both have `min_samples` samples and its bad rate exceeds the
@@ -30,7 +31,6 @@ a user's promote also holds the detector off. Settings: providers.chat.demote (D
 """
 from __future__ import annotations
 
-import re
 import statistics
 import time
 from pathlib import Path
@@ -38,6 +38,7 @@ from fractions import Fraction
 
 from . import codearm, credits, glmwork, inflight, modelrank, modeltrip, route
 from .hook import HANDOFF_STATES
+from .util import read_dict
 
 DEMOTED = "model_demoted:"    # kv per "<model>|<class>": {"state": "demoted"|"promoted", "at", "by", "why", ...}
 UNPARKED = "model_unparked:"  # kv per model: {"at", "by"} of the last unpark (holds lower setters' parks off)
@@ -47,7 +48,6 @@ DEFAULTS = {"min_samples": 8, "margin_pts": 15.0, "days": 7, "slow_x": 2.0, "flo
             "fast_classes": ["babysit"]}
 FAULTS = ("malformed", "no_handoff")   # a fallback that is the model's own malformed output or missing hand-off
 NEUTRAL = tuple(x for x in (*route.FAULTS, *glmwork.INFRA_CAUSES) if x not in FAULTS)
-ROUTING_BOUNCE = re.compile(r"\b(?:chat|person|post|comment|notify)\b", re.I)
 RANK = {"user": 3, "coordinator": 2}   # setters above the detector ("harness", 1); anyone else is 0
 KEEP = 50
 
@@ -130,12 +130,35 @@ def set_state(db, model: str, cls: str, action: str, setter: dict, now: float, w
     return ""
 
 
+def _run_end(p, r, fell: str) -> str:
+    """How a chat run `r` of a judged task ended: "bad" on the model's own fault (malformed output, no hand-off,
+    failed checks, a failed hand-off, a hand-back of work it could do), "ours" outside the model (an endpoint,
+    transport, refusal, quota or timeout end, a hand-back of a task that talks to a person or on an advisor's
+    transport error), else "" (its hand-off: the task's end judges it)."""
+    if fell in FAULTS or modeltrip.checks_failed(p, r["id"]):
+        return "bad"
+    if fell in NEUTRAL:
+        return "ours"
+    run_dir = Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])
+    result = read_dict(run_dir / "result.json")
+    bounce = codearm.bounce_reason(result)
+    if fell == route.BOUNCE or bounce:
+        return "ours" if glmwork.talks_to_person(dict(r)) or credits.transport_error(bounce) else "bad"
+    if result.get("status") == "failed":
+        ended = read_dict(run_dir / "exit.json")
+        bridge = ended["bridge"] if isinstance(ended.get("bridge"), dict) else {}
+        upstream = bridge["upstream"] if isinstance(bridge.get("upstream"), dict) else {}
+        return "ours" if ended.get("stopped") == "timeout" or str(bridge.get("last_fault") or "") not in ("", *FAULTS) \
+            or upstream.get("status") in inflight.REFUSALS else "bad"
+    return "ours" if result.get("status") not in HANDOFF_STATES and r["status"] in glmwork.INFRA_ENDS else ""
+
+
 def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     """{task id: {model, cls, at, wall, bad, fault, neutral}} for tasks whose first worker run ran on chat."""
     import json
     out: dict[int, dict | None] = {}
     for r in p.db.q("SELECT r.id, r.task, r.provider, r.model, r.status, r.started, r.note, r.dir, "
-                    "t.kind, t.status AS task_status, t.reply_chat FROM runs r "
+                    "t.kind, t.status AS task_status, t.title, t.spec, t.reply_chat FROM runs r "
                     "JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
                     "AND t.status IN ('done','failed') ORDER BY r.id", (since, until)):
         try:
@@ -146,57 +169,21 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         if r["task"] not in out:   # the first run decides the task's model and class
             out[r["task"]] = {"model": modelrank.ran(r["model"], r["note"])[0], "cls": "review" if r["kind"] == "review"
                               else str(ent.get("tier") or "standard"), "at": float(r["started"]),
-                              "wall": ent.get("wall_s"), "bad": r["task_status"] == "failed", "fault": False,
-                              "neutral": False, "_bad": False} if on else None
+                              "wall": ent.get("wall_s"), "bad": False, "fault": False, "neutral": False,
+                              "failed": r["task_status"] == "failed"} if on else None
         if (s := out[r["task"]]) is None or not on:
             continue
         fell = str(ent.get("fallback") or "")
-        checks = modeltrip.checks_failed(p, r["id"])
-        s["neutral"] |= fell in NEUTRAL
+        end = _run_end(p, r, fell)
         s["fault"] |= fell in FAULTS
-        s["bad"] |= fell in modelrank.FAULTS_PARK or checks
-        s["_bad"] |= fell in FAULTS or checks
-        run_dir = Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])
-        try:
-            result = json.loads((run_dir / "result.json").read_text())
-        except (OSError, ValueError, TypeError):
-            result = {}
-        if not isinstance(result, dict):
-            result = {}
-        bounce = codearm.bounce_reason(result)
-        if fell == route.BOUNCE or bounce:
-            if (r["reply_chat"] and bounce) or ROUTING_BOUNCE.search(bounce) or credits.transport_error(bounce):
-                s["neutral"] = True
-            else:
-                s["bad"] = s["_bad"] = True
-        elif result.get("status") in HANDOFF_STATES:
-            if result["status"] == "failed":
-                try:
-                    ended = json.loads((run_dir / "exit.json").read_text())
-                except (OSError, ValueError, TypeError):
-                    ended = {}
-                if not isinstance(ended, dict):
-                    ended = {}
-                bridge = ended.get("bridge") or {}
-                if not isinstance(bridge, dict):
-                    bridge = {}
-                upstream = bridge.get("upstream") or {}
-                if not isinstance(upstream, dict):
-                    upstream = {}
-                transport = ended.get("stopped") == "timeout" \
-                    or str(bridge.get("last_fault") or "") not in ("", *FAULTS) \
-                    or upstream.get("status") in inflight.REFUSALS
-                s["neutral"] |= transport
-        elif r["status"] in glmwork.INFRA_ENDS:
-            s["neutral"] = True
+        s["bad"] |= end == "bad"
+        s["neutral"] = end == "ours"   # the task's last chat run decides whether its end is the model's
     marked = modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
-    for s in marked.values():
-        s["_bad"] |= bool(s.get("review_failed") or s.get("rework"))
-        if s["neutral"]:
-            s["bad"] = s["_bad"]
-            s["neutral"] = not s["_bad"]
-        del s["_bad"]
+    for s in marked.values():   # the model's own fault (a run, a failed review, rework) outweighs an inconclusive end
+        s["neutral"] &= not s["bad"]
+        s["bad"] |= s.pop("failed") and not s["neutral"]
     return marked
+
 
 def _excluded(db, model: str, cls: str, now: float) -> bool:
     return demoted(db, model, cls, now) or modelrank.parked(db, model, now)

@@ -5,11 +5,11 @@ from __future__ import annotations
 _DM_USER = {"TTP_RUN_ID": "", "TTP_RUN_DIR": "", "TTP_NOTE_RUN_DIR": "", "TTP_TASK_ID": "", "TTP_TASK": ""}
 
 
-def _dm_task(p, model, bad=False, tier="light", wall=60, fallback="none", at=None):
+def _dm_task(p, model, bad=False, tier="light", wall=60, fallback="none", at=None, spec="Rename helpers."):
     """One ended task whose first worker run ran on the chat provider with `model`."""
     from ttp import route
     at = time.time() - 3600 if at is None else at
-    tid = p.db.add_task(f"{model} task", "Rename helpers.", kind="code", tier=tier, priority=3)
+    tid = p.db.add_task(f"{model} task", spec, kind="code", tier=tier, priority=3)
     p.db.update_task(tid, status="failed" if bad else "done")
     note = {route.KEY: {"tier": tier, "to": "chat", "model": model, "fallback": fallback, "wall_s": wall}}
     p.db.x("INSERT INTO runs(task,role,provider,model,status,started,note) VALUES(?,'worker','chat',?,'ok',?,?)",
@@ -107,8 +107,13 @@ def test_model_demote_excludes_inconclusive_runs_and_keeps_a_substantive_review_
     refused = _dm_task(p, "m-a", bad=True)
     handoff(refused, "no answer", upstream=529)
     model_bounce = _dm_task(p, "m-a", fallback="needs_opus")
-    routing_bounce = _dm_task(p, "m-a", fallback="needs_opus")
-    bounce(routing_bounce, "the task must post to chat")
+    routing_bounce = _dm_task(p, "m-a", fallback="needs_opus", spec="Fix the parser. Post the result to the Slack channel.")
+    bounce(routing_bounce, "must send a Slack message")
+    chat_bounce = _dm_task(p, "m-a", fallback="needs_opus")
+    p.db.update_task(chat_bounce, reply_chat="c1")
+    bounce(chat_bounce, "needs a person")
+    comment_bounce = _dm_task(p, "m-a", fallback="needs_opus")
+    bounce(comment_bounce, "the comment parser needs a redesign; post-processing is broken")
     advisor_bounce = _dm_task(p, "m-a", fallback="needs_opus")
     bounce(advisor_bounce, "both advisor calls timed out")
     substantive = _dm_task(p, "m-a", bad=True)
@@ -122,12 +127,48 @@ def test_model_demote_excludes_inconclusive_runs_and_keeps_a_substantive_review_
     assert got[bridge]["neutral"], "a bridge connection failure is not a model outcome"
     assert got[refused]["neutral"], "an in-flight 529 is not a model outcome"
     assert got[model_bounce]["bad"] and not got[model_bounce]["neutral"]
-    assert got[routing_bounce]["neutral"] and not got[routing_bounce]["bad"]
+    for tid in (routing_bounce, chat_bounce):   # the task talks to a person: routing sent it to the wrong model
+        assert got[tid]["neutral"] and not got[tid]["bad"], (tid, got[tid])
+    assert got[comment_bounce]["bad"] and not got[comment_bounce]["neutral"], "the reason's words are no routing"
     assert got[advisor_bounce]["neutral"] and not got[advisor_bounce]["bad"]
     assert got[substantive]["bad"] and not got[substantive]["neutral"]
     assert got[no_handoff]["bad"] and not got[no_handoff]["neutral"]
     assert got[reviewed]["bad"] and not got[reviewed]["neutral"]
     assert got[transport_then_review]["bad"] and not got[transport_then_review]["neutral"]
+
+
+def test_model_demote_judges_a_task_by_its_models_own_last_run(env, monkeypatch):
+    from ttp import modeldemote
+    p = _dm_project(env, monkeypatch)
+
+    def run(tid, status, handoff=None, provider="chat", first=False):
+        if first:
+            rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+            p.db.x("UPDATE runs SET status=? WHERE id=?", (status, rid))
+        else:
+            rid = p.db.x("INSERT INTO runs(task,role,provider,model,status,started) VALUES(?,'worker',?,'m-a',?,?)",
+                         (tid, provider, status, time.time() - 1800))
+        if handoff:
+            (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
+            (p.runs / str(rid) / "result.json").write_text(json.dumps({"status": handoff, "summary": "s"}))
+
+    lost_then_failed = _dm_task(p, "m-a", bad=True)
+    run(lost_then_failed, "lost", first=True)
+    run(lost_then_failed, "failed", "failed")
+    lost_then_done = _dm_task(p, "m-a")
+    run(lost_then_done, "lost", first=True)
+    run(lost_then_done, "ok", "done")
+    waiting_then_lost = _dm_task(p, "m-a", bad=True)
+    run(waiting_then_lost, "ok", "waiting", first=True)
+    run(waiting_then_lost, "lost")
+    lost_then_core = _dm_task(p, "m-a")
+    run(lost_then_core, "lost", first=True)
+    run(lost_then_core, "ok", "done", provider="claude")
+    got = modeldemote.samples(p, p.config(), 0, time.time() + 1)
+    assert got[lost_then_failed]["bad"] and not got[lost_then_failed]["neutral"], "a later failed hand-off counts"
+    assert not got[lost_then_done]["bad"] and not got[lost_then_done]["neutral"], "a later done counts"
+    for tid in (waiting_then_lost, lost_then_core):   # the model's last run ended outside it
+        assert got[tid]["neutral"] and not got[tid]["bad"], (tid, got[tid])
 
 
 def test_model_demote_terminal_process_and_handoff_states(env, monkeypatch):

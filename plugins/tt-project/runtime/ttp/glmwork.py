@@ -510,6 +510,11 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     return ""
 
 
+def talks_to_person(task: dict) -> bool:
+    """`task` answers a chat (`reply_chat`) or its title or spec tells it to post to a person (PERSON)."""
+    return bool(task.get("reply_chat") or PERSON.search(f"{task.get('title') or ''}\n{task.get('spec') or ''}"))
+
+
 def fallback(cfg: dict, why: str, db=None, after: int | None = None, task: dict | None = None) -> dict | None:
     """The model a glm_work run that cannot start on the endpoint (`why`, the route entry's fallback) takes on
     core: {"provider", "model", "effort"}, or None when `why` is no endpoint refusal (it starts on core as is).
@@ -517,7 +522,7 @@ def fallback(cfg: dict, why: str, db=None, after: int | None = None, task: dict 
     answers a chat or is told to post to a person (PERSON) keeps its tier's model: the fallback run's own text
     would reach the person."""
     s, task = settings(cfg), task or {}
-    if not s or task.get("reply_chat") or PERSON.search(f"{task.get('title') or ''}\n{task.get('spec') or ''}"):
+    if not s or talks_to_person(task):
         return None
     if why == "rerun" and db is not None and after:
         from . import route
