@@ -2144,8 +2144,10 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    Calls take a priority class from `TTP_CHAT_PRIORITY` in their environment: `low` (`ttp bench`,
    `ttp model-bench` and the probe set it, and their children inherit it), `mid`, or normal (unset
    or anything else). A call takes no free slot while a call of a higher class (normal, then mid,
-   then low) is waiting for one. Every finished call's outcome (ok, refusal for 429, 503 or 529, or
-   error) is kept for 2 hours in the host's record beside the slots, with its class and project;
+   then low) is waiting for one. A low call yields for up to 30 seconds, then reserves the next
+   matching slot; other callers honor that reservation, so fresh arrivals cannot starve it. Every
+   finished call's outcome (ok, refusal for 429,
+   503 or 529, or error) is kept for 2 hours in the host's record beside the slots, with its class and project;
    `ttp chat-load [--minutes 60] [--json]` prints the trailing window's calls, refusals, errors and
    refusal rate in total, by class and by project, so a project's own watcher can act on the rate.
    A bench runner that calls the endpoint itself records its calls with

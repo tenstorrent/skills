@@ -23,7 +23,8 @@ children inherit it). A call takes no free slot while a call of a higher class i
 on the global slots (any model) or on its own model's level. A normal or mid call that waits marks
 itself with a `wait.*` or `wait-mid.*` file it holds an flock on (gone with the process, like a slot),
 keyed by model when only that model's level holds it back; a lower call only orders itself behind
-those, never ahead.
+those, never ahead. After its yielding window, a low call's mark reserves the next matching slot;
+other callers honor that reservation until it acquires a slot or stops waiting.
 
 Call outcomes: every finished call may be appended to calls.jsonl beside the slots (record(), one
 O_APPEND line each: time, outcome ok, refusal (REFUSALS) or error, class, model, and the project
@@ -44,11 +45,12 @@ from pathlib import Path
 KEY = "chat.max_inflight"   # account setting: the cap (a whole number; unset or 0: no cap)
 DIR = "chat-inflight"   # under the account home's locks/
 RESTORE_S = 60.0   # one more call allowed per this many quiet seconds after a refusal
+LOW_YIELD_S = 30.0   # the longest a low call yields before reserving its next matching slot
 POLL_S = (0.2, 1.0)   # a waiting call's next try, a random wait in this range
 REFUSALS = (429, 503, 529)   # answers that lower the level
 PRIORITY_ENV = "TTP_CHAT_PRIORITY"   # "low" or "mid": wait while a higher class waits (benches, probes, A/B runs)
 CLASSES = ("low", "mid", "normal")   # lowest first
-MARKS = {"normal": "wait.", "mid": "wait-mid."}   # a waiting call's mark file prefix, by class
+MARKS = {"normal": "wait.", "mid": "wait-mid.", "low": "wait-low."}   # low marks only after yielding
 CALLS, CALLS_LOCK, PRUNED = "calls.jsonl", "calls.lock", "calls.pruned"
 KEEP_S, PRUNE_EVERY_S = 2 * 3600.0, 600.0   # outcomes kept this long; pruned at most this often
 OUTCOMES = ("ok", "refusal", "error")
@@ -192,8 +194,8 @@ def _lease(d: Path, model: str | None, n: int, limit: int) -> tuple[int, int, in
     return got[0], got[1], own[0]
 
 
-def _live(f: Path) -> bool:
-    """True while some process holds `f`'s flock; a file no one holds is removed (its waiter died)."""
+def _live(f: Path, remove: bool = True) -> bool:
+    """True while some process holds `f`'s flock; remove a dead caller's file unless it is stable."""
     try:
         fd = os.open(f, os.O_RDWR)
     except OSError:
@@ -203,37 +205,41 @@ def _live(f: Path) -> bool:
     except OSError:
         return True
     else:
-        try:
-            f.unlink()
-        except OSError:
-            pass
+        if remove:
+            try:
+                f.unlink()
+            except OSError:
+                pass
         return False
     finally:
         os.close(fd)
 
 
 def _mark_prefix(cls: str, model: str | None = None) -> str:
-    """A model's mark (a call held back by its own level) carries its key; a model-less mark (held
-    back by the global slots, or from a caller naming no model) starts with the pid."""
+    """A model's mark carries its key; a global or model-less mark has no model key."""
     key = _model_key(model)
     return MARKS[cls] + (f"m{key}." if key else "")
 
 
-def waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
-    """Whether a call of `cls` (normal or mid) is waiting for a slot now: one waiting on the global
-    slots, or on `model`'s own level."""
+def waiting(cls: str, d: Path | None = None, model: str | None = None, ignore: Path | None = None) -> bool:
+    """Whether a call of `cls`, apart from the caller's own mark, waits on these slots."""
     d = folder() if d is None else d
     pats = [MARKS[cls] + "[0-9]*"] + ([_mark_prefix(cls, model) + "*"] if model else [])
-    return any(_live(f) for pat in pats for f in d.glob(pat)) if d.is_dir() else False
+    return any(f != ignore and _live(f, cls != "low") for pat in pats for f in d.glob(pat)) \
+        if d.is_dir() else False
 
 
 def higher_waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
-    """Whether a call of a class above `cls` is waiting for the global slots or for the same model."""
-    return any(waiting(c, d, model) for c in CLASSES[CLASSES.index(cls) + 1:])
+    """Whether a higher class or an aged low call reserved the global slots or this model's level."""
+    return waiting("low", d, model) or any(waiting(c, d, model) for c in CLASSES[CLASSES.index(cls) + 1:])
 
 
 def _mark_waiting(d: Path, cls: str = "normal", model: str | None = None) -> tuple[int, Path] | None:
-    f = d / f"{_mark_prefix(cls, model)}{os.getpid()}.{random.getrandbits(32):08x}"
+    prefix = _mark_prefix(cls, model)
+    if cls == "low":
+        got = _try(d, 1, prefix)   # one reservation per scope: contenders never block one another
+        return (got[0], d / f"{prefix}0") if got else None
+    f = d / f"{prefix}{os.getpid()}.{random.getrandbits(32):08x}"
     try:
         fd = os.open(f, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -244,11 +250,12 @@ def _mark_waiting(d: Path, cls: str = "normal", model: str | None = None) -> tup
 
 def _unmark(mark: tuple[int, Path] | None) -> None:
     if mark:
-        try:
-            mark[1].unlink()
-        except OSError:
-            pass
-        os.close(mark[0])
+        if not mark[1].name.startswith(MARKS["low"]):
+            try:
+                mark[1].unlink()
+            except OSError:
+                pass
+        os.close(mark[0])   # a low reservation keeps one inode, so contenders cannot lock different files
 
 
 def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool | None = None,
@@ -259,7 +266,7 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
     while a call of a higher class waits for the same model."""
     if cls not in CLASSES:
         cls = priority() if low is None else "low" if low else "normal"
-    start, mark, marked = clock(), None, None
+    start, mark, marked, promoted = clock(), None, None, False
     try:
         while True:
             limit = cap()
@@ -271,14 +278,24 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
                 d.mkdir(parents=True, exist_ok=True)
             except OSError:
                 return Slot(model=model)   # the account home cannot be written: no cap can hold, never stop the call
-            got = ("own" if model else "global") if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
+            own = mark[1] if mark else None
+            blocked = waiting("low", d, model, own) if promoted else higher_waiting(cls, d, model)
+            got = ("own" if model else "global") if blocked else _lease(d, model, n, limit)
             if not isinstance(got, str):
                 return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
-            if clock() - start >= timeout_s:
+            waited = clock() - start
+            promote = cls == "low" and not promoted and timeout_s > 0 and waited >= min(LOW_YIELD_S, timeout_s / 2)
+            if promote:
+                promoted = True
+            elif waited >= timeout_s:
                 return None
-            if cls in MARKS and marked != got:   # a lower class yields to the kind of wait this call is in
+            marked_cls = cls in MARKS and (cls != "low" or promoted)
+            if marked_cls and marked != got:   # a lower class yields to the kind of wait this call is in
                 _unmark(mark)
-                mark, marked = _mark_waiting(d, cls, model if got == "own" else None), got
+                mark = _mark_waiting(d, cls, model if got == "own" else None)
+                marked = got if mark else None
+            if promote:
+                continue
             sleep(random.uniform(*POLL_S))
     finally:
         _unmark(mark)

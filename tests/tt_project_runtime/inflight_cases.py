@@ -140,6 +140,71 @@ def test_inflight_normal_call_on_the_global_slots_outranks_a_low_call_of_another
         glm.release()
 
 
+@pytest.mark.parametrize("model", [None, "example/model"], ids=["global", "per-model"])
+@pytest.mark.parametrize("timeout_s", [10.0, 30.0])
+def test_inflight_low_waiter_reserves_a_slot_after_its_yielding_window(env, monkeypatch, model, timeout_s):
+    from ttp import inflight
+    _cap(2)
+    held = [inflight.acquire(0.0, cls="normal", model=model) for _ in range(2)]
+    waiter = inflight._mark_waiting(inflight.folder(), "normal", model=model)
+    assert all(held) and waiter is not None
+    now, arrivals, got, reservation = 0.0, 0, None, None
+    bound = min(30.0, timeout_s / 2)
+    competitors, aged_lows, other_models = [], [], []
+    real_lease = inflight._lease
+
+    def clock():
+        return now
+
+    def sleep(_):
+        nonlocal now, arrivals, waiter
+        arrivals += 1
+        now += 5.0
+        if now > bound:
+            held[0].release()
+        inflight._unmark(waiter)
+        waiter = inflight._mark_waiting(inflight.folder(), "normal", model=model)
+        assert waiter is not None, "a fresh normal waiter arrives on every poll"
+
+    def contended_lease(d, lease_model, n, limit):
+        if now > bound and not competitors:
+            competitors.append(inflight.acquire(0.0, cls="normal", model=model))
+            ticks = iter([0.0, 5.0, 5.0, 5.0])
+            aged_lows.append(inflight.acquire(5.0, cls="low", model=model, sleep=lambda _: None,
+                                              clock=lambda: next(ticks)))
+            other = inflight.acquire(0.0, cls="normal", model="other/model")
+            other_models.append(other)
+            if other is not None:
+                other.release()
+        return real_lease(d, lease_model, n, limit)
+
+    monkeypatch.setattr(inflight, "_lease", contended_lease)
+    try:
+        got = inflight.acquire(timeout_s, cls="low", model=model, sleep=sleep, clock=clock)
+        assert got is not None and got.waited_s == bound + 5.0
+        assert arrivals == (bound + 5.0) // 5, "normal waiters go first throughout the yielding window"
+        assert competitors == [None], "a normal arrival cannot take the aged low call's reservation"
+        assert aged_lows == [None], "another aged low call honors the reservation's owner"
+        assert len(other_models) == 1
+        assert (other_models[0] is None) == (model is None), "a model-level reservation leaves other models alone"
+        got.release()
+        reservation = inflight._mark_waiting(inflight.folder(), "low", model=model)
+        assert reservation is not None
+        assert inflight._mark_waiting(inflight.folder(), "low", model=model) is None, \
+            "one reservation owns each matching slot"
+        inflight._unmark(reservation)
+        reservation = None
+        ticks = iter([0.0, 5.0, 5.0, 5.0])
+        got = inflight.acquire(5.0, cls="low", model=model, sleep=lambda _: None, clock=lambda: next(ticks))
+        assert got is not None, "the next low waiter acquires after the reservation owner releases"
+    finally:
+        inflight._unmark(waiter)
+        inflight._unmark(reservation)
+        for slot in held + competitors + aged_lows + other_models + [got]:
+            if slot is not None:
+                slot.release()
+
+
 def test_inflight_call_held_back_by_its_own_level_never_holds_back_another_model(env):
     from ttp import inflight
     _cap(2)
