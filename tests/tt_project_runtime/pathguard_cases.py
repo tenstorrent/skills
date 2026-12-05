@@ -697,3 +697,21 @@ def test_pathguard_a_regex_match_operator_is_no_home_reference(cred_home):
     assert pathguard_why(_pg_bash("bash home.sh", w), cfg)
     (w / "set.sh").write_text(body + 'T=~\npython3 w.py "$T/tray/a"\n')
     assert pathguard_why(_pg_bash("bash set.sh", w), cfg)
+
+
+def test_inline_code_is_not_reread_as_a_command_line_and_its_writes_still_are(cred_home):
+    """A python3 -c read of a relative file is checked as code, not parsed as a shell line whose words
+    are scripts that run (that read the JSON as code and refused it for the folder it names); a
+    protected write in the -c code, or in a command it runs, is still refused."""
+    gh = cred_home.home / ".config" / "gh"
+    record = cred_home.work / "state" / "runs" / "7" / "run.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"note": "write(open(x, 'w'))", "env": {"GH_CONFIG_DIR": str(gh)}}))
+    read = """python3 -c "import json;d=json.load(open('state/runs/7/run.json'));print(d.get('model'))\""""
+    assert pathguard_why(_pg_bash(read, cred_home.work)) is None
+    loop = "for r in 7; do " + read.replace("/7/", "/$r/") + "; done"
+    assert pathguard_why(_pg_bash(loop, cred_home.work)) is None
+    assert pathguard_why(_pg_bash("""python3 -c "open('%s/hosts.yml','w').write('x')\"""" % gh, cred_home.work))
+    ran = "cp x " + str(cred_home.home / ".ssh" / "config")
+    assert pathguard_why(_pg_bash("""python3 -c "import os;os.system('%s')\"""" % ran, cred_home.work))
+

@@ -316,12 +316,14 @@ def _argv_refusal(argv: list[str], ctx, cmd_env=None) -> str | None:
     return None
 
 
-def _code_refusal(code: str, ctx, depth: int = 0, outside: str = "", py: bool = False) -> str | None:
+def _code_refusal(code: str, ctx, depth: int = 0, outside: str = "", py: bool = False,
+                  inline: tuple[str, ...] = ()) -> str | None:
     """Interpreter code that writes a protected path: Python's write calls by their target (_py_refusal);
     other code (or Python it cannot read) a write call or mode with one named in the code (anywhere: a
     variable may carry it), a redirect or open mode with one as its target, or a command the code runs
     (os.system, subprocess, exec, backticks) that writes one. Code that reads its input (argv, stdin,
-    the environment) gets the command line `outside` it too. Reads pass, and so do mentions in data."""
+    the environment) gets the command line `outside` it too. Reads pass, and so do mentions in data.
+    `inline`: the interpreters' -c/-e code on the line, checked as code on its own, never as a command line."""
     chd = bool(CHDIR_RE.search(code))
     fed = outside if outside and (chd or INPUT_RE.search(code)) else ""
     got = _py_refusal(code, ctx, _names(fed, ctx) if fed else None) if py and not chd else False
@@ -352,7 +354,7 @@ def _code_refusal(code: str, ctx, depth: int = 0, outside: str = "", py: bool = 
         reads = "ssh-keygen" in names and _keygen_reads(lits[i + 1:] if item else words)
         if names & STORE_TOOLS and built and not reads and (h := _names(code, ctx)):
             return h
-        if " " in lit and depth < 2 and (h := shell_refusal(lit, *ctx, depth + 1)):   # a command line
+        if " " in lit and lit not in inline and depth < 2 and (h := shell_refusal(lit, *ctx, depth + 1)):
             return h
         # A redirect whose target the code builds: 'echo x >' + p, f'echo x > {p}', 'cat > %s' % p (2>&1: none)
         joined = re.match(r"\s*[^\s,\])\n;]", bare[m.end():])   # code goes on right after it: + p, % p
@@ -623,9 +625,9 @@ def shell_refusal(cmd: str, env, cwd: str, rts: list[str], depth: int = 0, scrip
     if any(INTERPRETER_RE.match(n) for n in names):
         # The default credential folders keep the whole-line word check (no read relief for keys), and
         # so does every folder when the line changes directory first (cd, pushd, env -C)
-        inline = [a[i + 1] for a in segments if INTERPRETER_RE.match(os.path.basename(a[0]))
-                  for i in range(1, len(a) - 1) if a[i] in ("-c", "-e", "-E", "--eval", "-p", "--print")]
-        if h := next((h for c in [_blank_messages(scan), *inline] if (h := _code_refusal(c, ctx if cd else dctx, depth))), None):
+        inline = tuple(a[i + 1] for a in segments if INTERPRETER_RE.match(os.path.basename(a[0]))
+                  for i in range(1, len(a) - 1) if a[i] in ("-c", "-e", "-E", "--eval", "-p", "--print"))
+        if h := next((h for c in [_blank_messages(scan), *inline] if (h := _code_refusal(c, ctx if cd else dctx, depth, inline=inline))), None):
             return h
         # Each -c/-e code as the interpreter gets it (its string literals unquoted), and the heredocs it
         # reads on stdin; the line's other words are data unless the code reads its input. An interpreter
@@ -648,7 +650,7 @@ def shell_refusal(cmd: str, env, cwd: str, rts: list[str], depth: int = 0, scrip
             else:
                 chunks.append((scan, False))
         if not cd and xctx[2] and (
-                h := next((h for c, py in chunks if (h := _code_refusal(c, xctx, depth, scan, py))), None)):
+                h := next((h for c, py in chunks if (h := _code_refusal(c, xctx, depth, scan, py, inline))), None)):
             return h
     if depth < 3 and "ssh" in cmd and (h := _remote_refusal(cmd, env, cwd, depth, copied or {})):
         return h
