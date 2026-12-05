@@ -2296,7 +2296,7 @@ def test_a_model_left_out_of_the_served_list_is_ranked_and_an_empty_ranking_chan
         prov, _, note = _route_dispatch(p, d, monkeypatch, title=f"held {n} {empty!r}", force=True)
         assert prov != "chat" and note[route.KEY]["fallback"] == "model_missing" and modelrank.KEY not in note[route.KEY]
         p.db.x("DELETE FROM kv WHERE key=?", (route.MISSING + "light|" + _RT_MODEL,))   # per tier and model (bd168325e)
-    assert len(alerts) == 1
+    assert [a[0] for a in alerts] == ["model-rank:light", "model-rank-none:light"]   # the swap, then the one no-alternative alert
     # The setting is checked: a malformed ranking is named and ranks nothing.
     assert modelrank.ranking_of("a, b,a") == ["a", "b"]
     for bad in (3, {"a": 1}, ["a", 2]):
@@ -2409,6 +2409,34 @@ def test_a_model_down_with_no_ranked_model_served_keeps_its_switch(env, monkeypa
     modelrank.refused(p.db, "rank-a", None, now)   # the stand-in refused too: none served
     assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
     assert p.db.kv(modelrank.SWITCH + "light") and "back on" not in (p.logs / "daemon.log").read_text()
+
+
+def test_a_down_model_with_no_ranked_alternative_raises_one_alert_per_episode(env, monkeypatch):
+    from ttp import daemon as dmod
+    from ttp import modelrank, route
+    p = make(env)
+    d = dmod.Daemon(p.base)
+    alerts = _ranked(p, d, monkeypatch, [])   # nothing ranked is served, and the tier's model is not listed
+    now = time.time()
+    route.write_served(p.state, "chat", True, "HTTP 200", ["other"], now)
+    assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
+    assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
+    assert [(a[0], a[2]) for a in alerts] == [("model-rank-none:light", "normal")] and "model_ranking" in alerts[0][1]
+    # Served again: the episode ends, and the next outage alerts once more.
+    route.write_served(p.state, "chat", True, "HTTP 200", [_RT_MODEL], now)
+    assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
+    route.write_served(p.state, "chat", True, "HTTP 200", ["other"], now)
+    assert d._rank_pick("tier light", "light", _RT_MODEL, now) is None
+    assert len(alerts) == 2
+
+
+def test_a_down_model_with_a_ranked_alternative_raises_no_none_alert(env, monkeypatch):
+    from ttp import daemon as dmod
+    p = make(env)
+    d = dmod.Daemon(p.base)
+    alerts = _ranked(p, d, monkeypatch, ["rank-a"])
+    assert d._rank_pick("tier light", "light", _RT_MODEL, time.time())[0] == "rank-a"
+    assert [a[0] for a in alerts] == ["model-rank:light"]
 
 
 def test_a_routed_run_with_a_refused_key_goes_through_the_auth_gate_then_falls_back(env, monkeypatch):
@@ -3644,13 +3672,14 @@ def test_a_new_higher_scoring_model_tops_the_rankings_and_model_ranking_stays_th
         "m-off": {"score": 1.0, "inconclusive": True}}}))
     (d / "tb.jsonl").write_text(_tb_row("m-old", 0.5, 20, 1.0) + _tb_row("m-two", 0.6, 20, 1.0) + _tb_row("m-few", 1.0, 3, 1.0))
     res = modelscore.publish(["m-old", "m-two", "m-few"], 1000.0)
-    assert res["changed"] and res["new"] == ["m-two", "m-old"] and modelrank.ranking({}) == ["m-two", "m-old"]
+    assert res["changed"] and res["new"] == ["m-two", "m-old", "m-few"]
+    assert modelrank.ranking({}) == ["m-two", "m-old", "m-few"], "a served model with too few trials trails, never dropped"
     cls = project.account_value(modelscore.KEY)
-    assert set(cls) == set(modelscore.CLASSES) and cls["standard"] == ["m-two", "m-old"], "too few trials: left out"
+    assert set(cls) == set(modelscore.CLASSES) and cls["standard"] == ["m-two", "m-old"], "too few trials: left out of the class"
     # A newly served model with a better fair score becomes every class's first.
     (d / "extra.jsonl").write_text(_tb_row("m-new", 0.95, 40, 2.0))
     res = modelscore.publish(["m-old", "m-two", "m-new"], 2000.0)
-    assert res["new"][0] == "m-new" and modelrank.ranking({})[0] == "m-new"
+    assert res["new"] == ["m-new", "m-two", "m-old"] and modelrank.ranking({})[0] == "m-new"
     assert all(v[0] == "m-new" for v in project.account_value(modelscore.KEY).values())
     log = [json.loads(x) for x in (home / rankfresh.LOG).read_text().splitlines()]
     assert [r["new"][0] for r in log] == ["m-two", "m-new"]
@@ -3659,6 +3688,29 @@ def test_a_new_higher_scoring_model_tops_the_rankings_and_model_ranking_stays_th
     rankfresh.refresh(["m-old"], "weekly", 1e8, "k", lambda u, k: _fake_index(("m-old", 99)))
     assert modelrank.ranking({})[0] == "m-new" and rankfresh.read_state()["scores"] == {"m-old": 99}
     assert modelscore._read()["orders"]["light"]["fast"][0] == "m-new"
+
+
+def test_the_published_ranking_keeps_every_served_model_after_the_scored_ones(env, monkeypatch):
+    from ttp import modelrank, modelscore, project, rankfresh
+    home = _rank_home(env, monkeypatch)
+    d = home / "model-bench"
+    d.mkdir(parents=True)
+    (d / "tb.jsonl").write_text(_tb_row("m-top", 0.9, 40, 1.0))
+    project.set_account_setting(rankfresh.KEY, ["m-top", "m-b", "m-gone", "m-c"])
+    project.set_account_setting(rankfresh.CLASS_KEY, {})
+    served = ["m-c", "m-b", "m-d", "m-top", "m-e"]
+    # No stored scores: the rest follows the previous order, then the unranked in served order.
+    assert modelscore.publish(served, 1.0)["new"] == ["m-top", "m-b", "m-c", "m-d", "m-e"]
+    # Stored index scores order the rest first; a scored model outranks an unscored one.
+    st = rankfresh.read_state()
+    rankfresh._write_state({**st, "scores": {"m-e": 80.0, "m-d": 70.0}})
+    assert modelscore.publish(served, 2.0)["new"] == ["m-top", "m-e", "m-d", "m-b", "m-c"]
+    # A failed /models check keeps the previous ranking whole; a smaller served list never shrinks it below its served ids.
+    assert not modelscore.publish(None, 3.0)["changed"]
+    assert modelrank.ranking({}) == ["m-top", "m-e", "m-d", "m-b", "m-c"]
+    # rank_exclude still holds.
+    project.set_account_setting("providers.chat.rank_exclude", ["m-d"])
+    assert "m-d" not in modelscore.publish(served, 4.0)["new"]
 
 
 def test_only_models_with_a_fair_score_are_ranked_best_first_so_a_weak_tb_rate_never_leads(env, monkeypatch):

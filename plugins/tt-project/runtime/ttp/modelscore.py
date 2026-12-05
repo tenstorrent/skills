@@ -303,6 +303,20 @@ def build(served: list[str] | None = None, raw_prefs: dict | None = None) -> dic
     return {"board": bd, "orders": orders, "ranking": ranking, "barred": bar}
 
 
+def keep_served(new: list[str], old: list[str], served: list[str] | None) -> list[str]:
+    """`new` (the scoreboard's scored ids) then every other id the last /models check serves, else (no check)
+    the previous ranking's: by the stored Intelligence Index score, then the previous order. A ranking never
+    loses a served model, so a model that goes down always has an alternative to fall back to."""
+    from . import rankfresh
+    from .modelrank import excluded
+    prior = rankfresh.read_state().get("scores") or {}
+    off = excluded()
+    rest = [m for m in dict.fromkeys(old if served is None else served) if m not in new and m not in off]
+    rest.sort(key=lambda m: (-float(prior[m]) if isinstance(prior.get(m), (int, float)) else 0.0,
+                             old.index(m) if m in old else len(old)))
+    return new + rest
+
+
 def publish(served: list[str] | None, now: float) -> dict:
     """Write the class rankings (KEY) and model_ranking (= standard) as account values when they changed, and
     the orders into FILE. {"changed", "old", "new"}: old and new are the standard class."""
@@ -321,6 +335,7 @@ def publish(served: list[str] | None, now: float) -> dict:
         except ValueError:
             old = []
         new = got["ranking"]["standard"]
+        new = keep_served(new, old, served) if new else new
         if new and new != old:
             set_account_setting(rankfresh.KEY, new)
             rankfresh.log_change(old, new, "scores", now, by="model scoreboard")

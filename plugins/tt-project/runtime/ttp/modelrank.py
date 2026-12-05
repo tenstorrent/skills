@@ -49,6 +49,7 @@ from . import served as watch
 TO = route.TO                         # the one provider with a served list
 KEY = "model_rank"                    # the route entry's or run note's {"from", "why"} of a swapped run
 SWITCH = "model_rank_switch:"         # kv per tier, "<tier>:rule<i>", "<tier>:pick:<model>" or "pin:<model>": {"from", "to", "since"} while swapped
+NONE = "none:"                        # a SWITCH key prefix: `model` is down and the ranking lists no other served model
 REFUSED = "model_rank_refused:"       # kv per ranked model a swapped run was refused: {"at", "run"}
 TRIED = "model_rank_tried:"           # kv per better() model: {"ok", "bad": its runs' ends, "since", "run"}
 PARKED = "model_rank_parked:"         # kv per parked model: {"at", "run", "why"}
@@ -248,3 +249,10 @@ def text(where: str, frm: str, to: str, why: str) -> str:
     """The switch's low alert."""
     return (f"Model {frm} is down on the {route.TO} provider ({why}); {where} now runs {to}, the highest-ranked "
             f"model it serves (providers.{route.TO}.model_ranking). It goes back to {frm} once that is served again.")
+
+
+def none_text(where: str, model: str, why: str) -> str:
+    """The alert for a down model whose ranking lists no other served, unparked model (pick finds none)."""
+    return (f"Model {model} is down on the {route.TO} provider ({why}) and providers.{route.TO}.model_ranking lists no "
+            f"other served model, so {where} falls back to the core provider. Set providers.{route.TO}.model_ranking "
+            f"(`ttp config --account providers.{route.TO}.model_ranking <ids, smartest first>`) to the served models.")

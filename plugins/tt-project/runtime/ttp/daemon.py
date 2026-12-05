@@ -14986,9 +14986,13 @@ class Daemon:
         try:
             got = modelrank.pick(self.p.db, self.cfg, self.p.state, model, now, cls)
             if not got:   # up again ends its switch; still down with none ranked served keeps it
-                if not modelrank.down(self.p.db, self.cfg, self.p.state, model, now, cls) and (
-                        last := modelrank.back(self.p.db, key)):
-                    log(self.p, f"model ranking: {where} back on {last.get('from')} (was {last.get('to')})")
+                if why := modelrank.down(self.p.db, self.cfg, self.p.state, model, now, cls):
+                    if modelrank.switch(self.p.db, modelrank.NONE + key, model, "", now):   # one alert per episode
+                        self.alert(f"model-rank-none:{key}", modelrank.none_text(where, model, why), severity="normal", every_s=0)
+                else:
+                    modelrank.back(self.p.db, modelrank.NONE + key)
+                    if last := modelrank.back(self.p.db, key):
+                        log(self.p, f"model ranking: {where} back on {last.get('from')} (was {last.get('to')})")
                 return None
             if modelrank.switch(self.p.db, key, model, got[0], now):
                 log(self.p, f"model ranking: {where} moves from {model} ({got[1]}) to {got[0]}")
