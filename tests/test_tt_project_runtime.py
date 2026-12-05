@@ -37794,16 +37794,16 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
              "test_ttp_devq_submit_refuses_a_job_whose_script_is_missing_on_the_host_unless_no_lint",
              "test_setup_installs_the_plain_tt_project_shortcut_for_claude_code",
              "test_after_push_and_git_hooks_receive_no_managed_scratch")
+    idle_s = min(PATH_NESTED_CAP_S, max(PATH_NESTED_IDLE_S, _load_scaled(300)))
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
                               *(f"{__file__}::{name}" for name in names)],
                              cwd=pathlib.Path(__file__).resolve().parents[1],
                              env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
                                   "TTP_TEST_JOBS": "1"}, text=True,
-                             timeout=min(PATH_NESTED_CAP_S, max(PATH_NESTED_IDLE_S, _load_scaled(300))),
-                             cap_timeout=PATH_NESTED_CAP_S)
-    except subprocess.TimeoutExpired as e:
-        pytest.fail(f"nested path-sensitive pytest timed out ({e.timeout:g} s idle or "
+                             timeout=idle_s, cap_timeout=PATH_NESTED_CAP_S)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"nested path-sensitive pytest timed out ({idle_s:g} s idle or "
                     f"{PATH_NESTED_CAP_S:g} s running)")
     assert result.returncode == 0, result.stdout + result.stderr
 
