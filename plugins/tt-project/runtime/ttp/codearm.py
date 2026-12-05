@@ -484,6 +484,26 @@ def _served_arm(db, tid: int, arm: str) -> str:
     return "glm" if glmshare.row_on_glm(run) else "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
 
 
+def _account_run(a: dict, run, cfg: dict) -> None:
+    """Add one worker run's latest chat bridge counts and cost to its arm."""
+    n = _note(run["note"])
+    rt = n.get("route") if isinstance(n.get("route"), dict) else {}
+    a["bounces"] += rt.get("fallback") == BOUNCE
+    g = n.get(KEY) if isinstance(n.get(KEY), dict) else {}
+    s = g.get("bridge") if isinstance(g.get("bridge"), dict) else {}
+    detached = False
+    if run["dir"]:
+        from . import chatjob
+        if (latest := chatjob.run_stats(Path(run["dir"]))) is not None:
+            s = run_summary(latest) or {}
+            detached = bool(chatjob.stats_files(Path(run["dir"])))
+    for k in ("waits", "refusals", "hung", "in", "cached", "out"):
+        a[k] += int(s.get(k) or 0)
+    a["wait_s"] = round(a["wait_s"] + float(s.get("wait_s") or 0), 1)
+    usd = cost(cfg, run["provider"], run["model"], s) if detached else None
+    a["usd"] = round(a["usd"] + (float(run["cost_usd"] or 0) if usd is None else usd), 4)
+
+
 def day_table(db, cfg: dict, since: float, until: float) -> dict:
     """Per arm, over new code tasks given an arm in [since, until): tasks, first-try review fails, rounds to land,
     time to land, bounces, reverts within 3 days, server waits and refusals, tokens (uncached in, cached in, out),
@@ -547,22 +567,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
                 out[_served_arm(db, i, arm)]["reverts"] += 1
         for run in db.q(f"SELECT cost_usd, note, provider, model, dir FROM runs WHERE role='worker' AND task IN "
                         f"({','.join('?' * len(ids))})", tuple(ids)):
-            n = _note(run["note"])
-            rt = n.get("route") if isinstance(n.get("route"), dict) else {}
-            a["bounces"] += rt.get("fallback") == BOUNCE
-            g = n.get(KEY) if isinstance(n.get(KEY), dict) else {}
-            s = g.get("bridge") if isinstance(g.get("bridge"), dict) else {}
-            detached = False
-            if run["dir"]:
-                from . import chatjob
-                if (latest := chatjob.run_stats(Path(run["dir"]))) is not None:
-                    s = run_summary(latest) or {}
-                    detached = bool(chatjob.stats_files(Path(run["dir"])))
-            for k in ("waits", "refusals", "hung", "in", "cached", "out"):
-                a[k] += int(s.get(k) or 0)
-            a["wait_s"] = round(a["wait_s"] + float(s.get("wait_s") or 0), 1)
-            usd = cost(cfg, run["provider"], run["model"], s) if detached else None
-            a["usd"] = round(a["usd"] + (float(run["cost_usd"] or 0) if usd is None else usd), 4)
+            _account_run(a, run, cfg)
     for a in out.values():
         ls = sorted(a.pop("land_s"))
         a["land_h_median"] = round(ls[len(ls) // 2] / 3600, 2) if ls else None
