@@ -37798,12 +37798,13 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
     names = (name,)
     idle_s = max(PATH_NESTED_IDLE_S, _load_scaled(300))
     running_s = max(PATH_NESTED_CAP_S, idle_s)
+    # An outer marker expression selects this wrapper, not the independently named child test.
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    env.update({k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")}, TTP_TEST_JOBS="1")
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
                               *(f"{__file__}::{name}" for name in names)],
-                             cwd=pathlib.Path(__file__).resolve().parents[1],
-                             env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
-                                  "TTP_TEST_JOBS": "1"}, text=True,
+                             cwd=pathlib.Path(__file__).resolve().parents[1], env=env, text=True,
                              timeout=idle_s, cap_timeout=running_s)
     except subprocess.TimeoutExpired:
         pytest.fail(f"nested path-sensitive pytest timed out ({idle_s:g} s idle or {running_s:g} s running)")
@@ -37816,6 +37817,7 @@ def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monke
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 4.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 5.0)
     monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 8.0)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-m tt_smoke")
     real_run_to_end = _run_to_end
     seen = {}
     def run(argv, **kwargs):
@@ -37841,6 +37843,7 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436", PATH_NESTED_NAMES[0])
     assert (seen["timeout"], seen["cap_timeout"]) == (8.0, 8.0)
+    assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
 
