@@ -465,10 +465,12 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
     rec = {"from": model, "until": t or fit, "why": (f"{model} per-minute cap reached until {fmt(t)}" if minute else
            f"{model} quota bucket empty until {fmt(t)}") if t else
            f"{model} remaining tokens do not cover this {kind} run until {fmt(fit)}", **({"minute": True} if minute else {})}
-    if alternate and eligible(task, cls) and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
+    ok = eligible(task, cls)
+    if alternate and ok and (got := room(db, cfg, state, model, now, st, project, tier, kind)):
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
-    return {**rec, "why": f"{rec['why']}: no alternate for its tier has room, fallback to the core provider"}
+    return {**rec, "why": f"{rec['why']}: " + ("no alternate for its tier has room" if ok else
+                                                "this run takes no alternate (eligible)") + ", fallback to the core provider"}
 
 
 def paced_route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, project: str = "",

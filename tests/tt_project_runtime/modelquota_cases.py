@@ -140,6 +140,9 @@ def test_model_quota_empty_bucket_takes_the_first_served_alternate_with_room(env
     prov, _, note = _route_dispatch(p, d, monkeypatch, title="none left")
     assert prov != "chat" and note[route.KEY]["fallback"] == "quota" and "quota" in route.REASONS
     assert note[route.KEY][modelquota.KEY]["why"].endswith(": no alternate for its tier has room, fallback to the core provider")
+    # An ineligible run's record says so, not that no alternate had room (the cause stays readable in the run note).
+    why = modelquota.route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work", "spec": "conclusion: x"}, "worker", time.time())["why"]
+    assert "takes no alternate" in why and "has room" not in why, why
 
 
 def test_model_quota_never_puts_judgement_or_person_facing_runs_on_an_alternate(env, monkeypatch):
