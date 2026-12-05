@@ -4095,7 +4095,7 @@ class Daemon:
                         lead = (coordsession.seed(self.p, state, why, session_prompt.get("cached") or "", agent=agent)
                                 if session_mode == "new" else
                                 coordsession.restore(self.p, state, session_prompt.get("cached") or "", agent=agent,
-                                                     room=int(coordsession.target(self.cfg, state, model)
+                                                     room=int(coordsession.compact_target(self.cfg, state, model)
                                                               * coordsession.RESTORE_SHARE * CHARS_PER_TOKEN)))
                         prompt = lead + "\n\n" + prompt
                         pending = {k: v[0] for k, v in coordsession.memory_view(self.p).items()}
@@ -7506,7 +7506,7 @@ class Daemon:
                 c = state["compactions"][-1]
                 log(self.p, f"coordinator run {r['id']}: session {c['session'][:8]} compacted in place "
                             f"({c['how']}): {c['before']} -> {c['after']} tokens")
-                if bad := coordsession.compaction_fault(c, coordsession.target(self.cfg, state, session.get("model") or "")):
+                if bad := coordsession.compaction_fault(c, coordsession.compact_target(self.cfg, state, session.get("model") or "")):
                     log(self.p, f"coordinator run {r['id']}: compaction fault: {bad}")
             db.set_kv(coordsession.KEY, state)
             if ok and session.get("mode") in ("new", "resume") and compactturn.due(

@@ -73,6 +73,9 @@ CONNECTORS_OFF = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 # the connectors' wait (its changelog), MCP_TIMEOUT for the other servers. providers.<p>.connect_timeout_ms
 # sets the wait (the default below).
 CONNECT_TIMEOUT_MS = 20000
+LONG_WINDOW = 1_000_000   # the window of a "[1m]" id, and the ceiling of the compaction switch
+DEAD_BASE_URL = "http://127.0.0.1:9"   # nothing listens: a probe that must not reach the API
+WINDOW_PROBE_TIMEOUT_S = 30
 CONNECTORS_WAIT = {"MCP_CONNECTION_NONBLOCKING": "false", "MCP_CONNECT_TIMEOUT_MS": str(CONNECT_TIMEOUT_MS)}
 CONNECTOR_PREFIXES = ("claude.ai", "claude_ai_", "mcp__claude_ai_")   # server name, its tools' prefix
 WORKER_TOOLS = ("Bash", "Read", "Edit", "Write", "Skill", "ToolSearch")
@@ -216,16 +219,16 @@ class Claude(Provider):
         # a model id its table lacks (a newer one than the installed CLI knows) 200k, which no setting
         # raises; a "[1m]" id gets 1M. `/autocompact` prints that cap without an API call (checked live on
         # 2.1.296: "capped to 200k by model"); with the window set to the 1M ceiling, no cap line means 1M.
-        env = {**os.environ, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000", "ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}
+        env = {**os.environ, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(LONG_WINDOW), "ANTHROPIC_BASE_URL": DEAD_BASE_URL}
         try:
             out = subprocess.run([self.binary() or "claude", "--model", model, "-p", "/autocompact"],
-                                 capture_output=True, text=True, timeout=30, env=env, cwd="/").stdout
+                                 capture_output=True, text=True, timeout=WINDOW_PROBE_TIMEOUT_S, env=env, cwd="/").stdout
         except (OSError, subprocess.SubprocessError):
             return 0
         if "Auto-compact window for" not in out:
             return 0
         m = re.search(r"capped to (\d+(?:\.\d+)?)([kM]) by model", out)
-        return int(float(m.group(1)) * (1000 if m.group(2) == "k" else 1_000_000)) if m else 1_000_000
+        return int(float(m.group(1)) * (1000 if m.group(2) == "k" else LONG_WINDOW)) if m else LONG_WINDOW
 
     def cap_output(self, argv: list[str], chars: int) -> list[str]:
         # `bashOutputMaxChars` (CLI 2.1.285): longer output of a successful command is saved to a file

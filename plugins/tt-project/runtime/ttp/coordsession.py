@@ -127,7 +127,7 @@ MEMORY_HEAD = ("## Memory changed since this session last saw it (a changed entr
 STANDING = "# STANDING"   # memory_view's key of the STANDING block (no memory entry's name starts with #)
 NOTE_CHARS = 16000        # a session_note's cap, about 4,000 tokens
 CHAT_EXCHANGES = 20       # the chat exchanges a new or compacted session's first message carries verbatim
-RESTORE_SHARE = 0.1       # of the compaction target (target()), in tokens: the most the restore block spends; the
+RESTORE_SHARE = 0.1       # of the compaction target (compact_target()), in tokens: the most the restore block spends; the
                           # chat tail and the older wakes go first, never the memory, ledger or note
 RESTORE_WAKES = 3         # the wakes it keeps when it is over
 CHAT_CHARS = 20000        # their cap: the oldest whole exchanges go first, the newest always stays (each re-sent after every compaction)
@@ -345,7 +345,7 @@ def shrink_due(state) -> bool:
     return bool(st.get("shrink")) and size >= max(floor + SHRINK_MIN_TOKENS, SHRINK_MIN_CONTEXT)
 
 
-def window_of(cfg: dict, model: str) -> int:
+def session_window(cfg: dict, model: str) -> int:
     """The context window the session runs in: context_window_tokens, else LONG_WINDOW for a "[1m]" id,
     else what the agent was probed to give the model (probe_window), else 0 (unknown)."""
     return int(as_float(settings(cfg).get("context_window_tokens"), 0)
@@ -372,7 +372,7 @@ def limit(cfg: dict, state, model: str = "") -> float:
     session's first prompt (base_tokens) or its size after its last compaction (compact_floor), the
     larger, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
     (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least compact_floor / (1 - compact_min_free), at most the
-    context window (window_of) less
+    context window (session_window) less
     compact_margin_tokens."""
     st = state if isinstance(state, dict) else {}
     if shrink_due(st):   # the agent's own switch fires at once (wakecost.py)
@@ -380,7 +380,7 @@ def limit(cfg: dict, state, model: str = "") -> float:
     return _limit(cfg, st, model)
 
 
-def target(cfg: dict, state, model: str = "") -> int:
+def compact_target(cfg: dict, state, model: str = "") -> int:
     """The size a compaction should leave: compact_target_frac of limit() (0: no target)."""
     frac = as_float(settings(cfg).get("compact_target_frac"), DEFAULTS["compact_target_frac"])
     return int(_limit(cfg, state if isinstance(state, dict) else {}, model) * frac) if 0 < frac < 1 else 0
@@ -388,7 +388,7 @@ def target(cfg: dict, state, model: str = "") -> int:
 
 def compaction_fault(row: dict, want: int) -> str:
     """Why a compaction row (record()) left the session no better off, else "": it grew, or it left
-    more than `want` (target()), so the next wakes compact again."""
+    more than `want` (compact_target()), so the next wakes compact again."""
     before, after = int(as_float(row.get("before"), 0)), int(as_float(row.get("after"), 0))
     if before and after >= before:
         return f"the session grew ({before} -> {after} tokens)"
@@ -410,7 +410,7 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     answer: a safety ceiling near the window, at least COMPACT_HEADROOM_TOKENS over limit(), so the
     digest of the wake after a compaction never trips it."""
     st = state if isinstance(state, dict) else {}
-    window = window_of(cfg, model) or DEFAULT_WINDOW
+    window = session_window(cfg, model) or DEFAULT_WINDOW
     near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
     return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
 
@@ -457,7 +457,7 @@ def _limit(cfg: dict, st: dict, model: str) -> float:
     # compact_target_frac of this size (the window cap below still forces one).
     if 0 < (frac := as_float(s.get("compact_target_frac"), DEFAULTS["compact_target_frac"])) < 1:
         out = max(out, int(floor / frac))
-    window = window_of(cfg, model)
+    window = session_window(cfg, model)
     if window > 0:
         out = min(out, window - as_float(s.get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"]))
     return out

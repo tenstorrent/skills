@@ -1116,15 +1116,15 @@ def test_coordsession_a_compaction_leaves_headroom_and_a_growing_one_is_a_fault(
     from ttp import coordsession as cs
     cfg = {"coordinator": {"session": {"compact_growth_tokens": 100000}}}
     st = _cs_state(base_tokens=36000, compact_floor=210160)
-    assert cs.limit(cfg, st, "m") == 2 * 210160 and cs.target(cfg, st, "m") == 210160
-    assert cs.limit(_cs_cfg(), st, "m") == 310160 and cs.target(_cs_cfg(), st, "m") == 0, "frac 0: growth only"
+    assert cs.limit(cfg, st, "m") == 2 * 210160 and cs.compact_target(cfg, st, "m") == 210160
+    assert cs.limit(_cs_cfg(), st, "m") == 310160 and cs.compact_target(_cs_cfg(), st, "m") == 0, "frac 0: growth only"
     capped = {"coordinator": {"session": {"compact_growth_tokens": 100000, "context_window_tokens": 400000}}}
-    assert cs.limit(capped, st, "m") == 360000 and cs.target(capped, st, "m") == 180000
+    assert cs.limit(capped, st, "m") == 360000 and cs.compact_target(capped, st, "m") == 180000
     rows = [(188832, 211144), (250967, 203965), (242803, 211728), (260461, 210160)]
-    got = [cs.compaction_fault({"before": b, "after": a}, cs.target(cfg, _cs_state(compact_floor=a), "m"))
+    got = [cs.compaction_fault({"before": b, "after": a}, cs.compact_target(cfg, _cs_state(compact_floor=a), "m"))
            for b, a in rows]
     assert "grew" in got[0] and got[1:] == ["", "", ""]
-    over = cs.compaction_fault({"before": 260461, "after": 210160}, cs.target(capped, _cs_state(compact_floor=210160), "m"))
+    over = cs.compaction_fault({"before": 260461, "after": 210160}, cs.compact_target(capped, _cs_state(compact_floor=210160), "m"))
     assert "over the 180000 target" in over
 
 
@@ -3929,10 +3929,10 @@ def test_coordsession_window_follows_what_the_agent_gives_the_model_and_the_long
     st = _cs_state(compact_floor=100000, base_tokens=50000)
     assert coordsession.limit(_cs_cfg(), st, "m-new") == 200000   # unknown window: floor + growth, as before
     coordsession.CLI_WINDOWS["m-new"] = 200000
-    assert coordsession.limit(_cs_cfg(), st, "m-new") == 160000 == coordsession.window_of(_cs_cfg(), "m-new") - 40000
+    assert coordsession.limit(_cs_cfg(), st, "m-new") == 160000 == coordsession.session_window(_cs_cfg(), "m-new") - 40000
     assert coordsession.cli_model(_cs_cfg(), "m-new") == "m-new"   # no window asked for: the id is kept
     big = _cs_cfg(context_window_tokens=400000)
-    assert coordsession.cli_model(big, "m-new") == "m-new[1m]" and coordsession.window_of(big, "m-new") == 400000
+    assert coordsession.cli_model(big, "m-new") == "m-new[1m]" and coordsession.session_window(big, "m-new") == 400000
     assert coordsession.cli_model(big, "m-new[1m]") == "m-new[1m]" and coordsession.cli_model(big, "other") == "other"
     assert get_provider("codex").model_window("m-new") == 0 and not coordsession.probe_window(get_provider("codex"), "x")
     # the Claude probe reads the cap line `/autocompact` prints, and 1M when there is none
