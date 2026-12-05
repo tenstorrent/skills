@@ -4745,7 +4745,12 @@ def test_chatbridge_relays_openai_calls_with_their_own_tools_and_counts_usage(mo
         assert message["reasoning_content"] == "whole thought"
         status, text = _post(b, {"model": "whatever", "stream": True, "messages": [{"role": "user", "content": "x"}]},
                              path="/v1/chat/completions")
-        assert status == 200 and '"done"' in text and "stream thought" in text and "[DONE]" in text
+        assert status == 200 and '"done"' in text and "[DONE]" in text
+        events = [json.loads(line[6:]) for line in text.splitlines()
+                  if line.startswith("data: ") and line != "data: [DONE]"]
+        assert [event["choices"][0]["delta"] for event in events
+                if event.get("choices") and "reasoning_content" in event["choices"][0].get("delta", {})] == [
+                    {"reasoning_content": "stream thought"}]
         assert _post(b, {"messages": []}, token="wrong", path="/v1/chat/completions")[0] == 401
         stats = b.stats()
     first, second = up.seen[0]["body"], up.seen[1]["body"]
