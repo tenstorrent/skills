@@ -266,7 +266,7 @@ def _ask_watcher(db: DB, cfg: dict, jev, task: dict, state: str, now: float) -> 
     """The chat watcher's verb, acted on as given (babysit.Babysitter.decision); None when it did not
     answer (it logged and counted the fallback): Jev's score decides then."""
     ask = getattr(jev, "decision", None)
-    if ask is None:
+    if ask is None or not jevuse.watcher_allowed(db, cfg, USE):
         return None
     d = ask(state, QUESTION, target=str(task["id"]), purpose=USE)
     if not d:

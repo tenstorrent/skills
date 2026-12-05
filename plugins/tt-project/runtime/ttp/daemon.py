@@ -2602,7 +2602,7 @@ class Daemon:
 
     def review_jev(self, every_s: float = 600) -> None:
         """Settle screening calls (scr.settle_jev), then switch off the Jev uses that do not save money
-        (jevuse.review) and report each one once."""
+        (jevuse.review), and the watcher uses that decide wrongly (jevuse.review_watchers), and report each one once."""
         now = time.time()
         if now - getattr(self, "_jev_reviewed", 0.0) < every_s:
             return
@@ -2610,6 +2610,8 @@ class Daemon:
         scr.settle_jev(self.p.db, now)
         for use, s in jevuse.review(self.p.db, self.cfg, now):
             self.alert(f"jev-off:{use}", jevuse.off_text(use, s, self.cfg), severity="low", every_s=0)
+        for use, s in jevuse.review_watchers(self.p.db, self.cfg, now):
+            self.alert(f"watcher-off:{use}", jevuse.watcher_off_text(use, s, self.cfg), severity="low", every_s=0)
 
     def _code_state(self) -> dict:
         """runclass.CODE_STATE_KV: {code kind: "full" | "canary" | "off"}; {} (all canary) when unset or bad. A

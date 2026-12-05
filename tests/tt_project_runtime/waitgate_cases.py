@@ -1556,3 +1556,81 @@ def test_the_wake_gate_line_names_the_rule_skip_with_the_most_misses(env):
     s = waitgate.stats(p.db, p.config())
     assert s["rule_misses"] == [("its job has run N min of N", 3, 2), ("same answer as the last skip", 3, 1)]
     assert "; most rule misses: its job has run N min of N (2 of 3 skips); Jev" in waitgate.line(p.db, p.config())
+
+
+def _watcher_calls(p, use, outcomes, now, avoided=0.4):
+    """The chat watcher's changed decisions under `use`, each with its outcome ('wrong' or 'right')."""
+    from ttp import jevuse
+    for i, o in enumerate(outcomes):
+        cid = jevuse.record(p.db, use, {"task": i, "by": "babysit", "model": "m", "verb": "skip", "skip": True}, 0.0,
+                            avoided_usd=avoided, ref=f"task:{i}", changed=True, now=now)
+        jevuse.resolve(p.db, cid, o == "right", now=now)
+
+
+@pytest.mark.parametrize("outcomes,forced,off", [
+    (["wrong", "wrong", "wrong", "right"], None, True),
+    (["wrong", "right", "right", "right"], None, False),
+    (["wrong", "wrong", "right", "right"], None, False),
+    (["wrong", "wrong", "wrong"], None, False),
+    (["wrong", "wrong", "wrong", "right"], "on", False)])
+def test_a_watcher_use_that_decides_wrongly_is_switched_off_in_the_daily_review(env, outcomes, forced, off):
+    p = make(env)
+    from ttp import jevuse, waitgate
+    cfg = p.config()
+    if forced:
+        cfg = {**cfg, "jev": {"uses": {waitgate.USE: forced}}}
+    now = time.time()
+    _watcher_calls(p, waitgate.USE, outcomes, now)
+    s = jevuse.watcher_stats(p.db, cfg, now)[waitgate.USE]
+    assert s["saved"] == pytest.approx(0.4 * (outcomes.count("right") - outcomes.count("wrong")))
+    got = jevuse.review_watchers(p.db, cfg, now)
+    assert [u for u, _ in got] == ([waitgate.USE] if off else [])
+    assert jevuse.watcher_allowed(p.db, cfg, waitgate.USE) is (not off)
+    assert not jevuse.review_watchers(p.db, cfg, now + 1), "reported once"
+    if off:
+        assert "3 of its 4 changed decisions were wrong" in jevuse.watcher_off_text(*got[0], cfg)
+        assert any("switched off (3 of its 4" in line for line in jevuse.lines(p.db, cfg, now))
+        assert not jevuse.watcher_allowed(p.db, cfg, waitgate.USE), "off stays off while its setting is unchanged"
+        assert jevuse.watcher_allowed(p.db, {**cfg, "jev": {"uses": {waitgate.USE: "on"}}}, waitgate.USE)
+
+
+def test_a_watcher_use_switched_off_is_not_asked(env):
+    p = make(env)
+    from ttp import jevuse, waitgate
+
+    class Asked:
+        asked = 0
+
+        def decision(self, *a, **k):
+            self.asked += 1
+            return {"verb": "skip", "model": "m", "reason": "", "parsed": True}
+
+    jev, cfg, now = Asked(), p.config(), time.time()
+    task = {"id": 7}
+    assert waitgate._ask_watcher(p.db, cfg, jev, task, "state", now) and jev.asked == 1
+    p.db.set_kv(jevuse.WATCHER_OFF_KEY, {waitgate.USE: {"at": now, "why": "x"}})
+    assert waitgate._ask_watcher(p.db, cfg, jev, task, "state", now) is None and jev.asked == 1
+
+
+def test_a_switched_off_watcher_use_does_not_lower_a_wake_tier(env):
+    p = make(env)
+    from ttp import jevuse, waketier
+
+    class Asked:
+        asked = 0
+        jev = None
+
+        def enabled(self):
+            return True
+
+        def decision(self, *a, **k):
+            self.asked += 1
+            return {"verb": "wake", "tier": "light", "model": "m", "parsed": True}
+
+    jev, cfg, now = Asked(), p.config(), time.time()
+    task = {"id": 7, "tier": "standard", "title": "t", "spec": "s"}
+    prev = {"status": "waiting", "escalated_wake": True, waketier.KEY: "spec_change", "woke": "spec changed"}
+    got = waketier.pick(p.db, cfg, task, prev, jev=jev, now=now)
+    assert got and got["by"] == "babysit" and jev.asked == 1
+    p.db.set_kv(jevuse.WATCHER_OFF_KEY, {waketier.USE: {"at": now, "why": "x"}})
+    assert waketier.pick(p.db, cfg, task, prev, jev=jev, now=now) is None and jev.asked == 1

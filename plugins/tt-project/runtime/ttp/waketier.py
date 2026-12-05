@@ -138,7 +138,7 @@ def pick(db: DB, cfg: dict, task: dict, prev: dict, jev=None, now: float | None 
         f"next step it named: {str(prev.get('next_step') or '')[:300]}",
     ])
     try:   # the chat watcher first: its verb's tier (light, or more) decides; it costs nothing
-        if (ask := getattr(jev, "decision", None)) and (d := ask(
+        if jevuse.watcher_allowed(db, cfg, USE) and (ask := getattr(jev, "decision", None)) and (d := ask(
                 state, "A waiting task woke because its spec changed. Wake it at light when the change only adds "
                        "context or notes and a check or report is all that is left; at standard when the change "
                        "asks for new or different work or the wait's outcome needs a decision.",

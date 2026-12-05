@@ -24,7 +24,10 @@ rules' choice would have done: it saves nothing, and a negative saving still cou
 
 The chat watcher (babysit) records its free decisions under the same use as Jev, marked `by`
 'babysit' in the decision: they are counted apart (`watcher_stats`), never in a use's Jev stats or its
-review, so a watcher's free skips never keep a Jev use that loses money switched on.
+review, so a watcher's free skips never keep a Jev use that loses money switched on. The same daily
+review switches a watcher's use off (`review_watchers`) once it changed `jev.watcher_min_changed` decisions
+in the window and more than half of them were wrong: its wrong skips count against its estimated saving,
+and the rules (then Jev, where it is on) decide without it until `jev.uses.<use>` is set to "on".
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ from .coordroute import OWN_SQL   # a lane or shadow turn is no coordinator wake
 from .db import DB
 
 OFF_KEY = "jev_uses_off"           # kv: {use: {"at", "why"}}: uses the review switched off
+WATCHER_OFF_KEY = "jev_watcher_off"   # kv: the same for the chat watcher's uses (review_watchers)
+WATCHER_MIN_CHANGED = 4            # default of jev.watcher_min_changed: changed decisions before wrong ones switch it off
 WINDOW_DAYS, MIN_CALLS = 7, 30     # defaults of jev.window_days and jev.min_calls
 IDLE_CALLS = 20                    # default of jev.idle_calls: calls that changed no decision before it goes off
 NO_CHANGE = "no change"            # an outcome: the call changed nothing the rules would not have done
@@ -75,6 +80,13 @@ def idle_calls(cfg: dict) -> int:
         return IDLE_CALLS
 
 
+def watcher_min_changed(cfg: dict) -> int:
+    try:
+        return max(1, int(_jcfg(cfg).get("watcher_min_changed", WATCHER_MIN_CHANGED)))
+    except (TypeError, ValueError):
+        return WATCHER_MIN_CHANGED
+
+
 def mode(cfg: dict, use: str) -> str:
     """'on', 'off' or 'auto': the config's say on `use`."""
     v = (_jcfg(cfg).get("uses") or {}).get(use, "auto")
@@ -89,6 +101,11 @@ def allowed(db: DB, cfg: dict, use: str) -> bool:
     """Whether `use` may call Jev now (Jev's own key and funds are checked by Jev.enabled)."""
     m = mode(cfg, use)
     return m == "on" or (m == "auto" and use not in (db.kv(OFF_KEY, {}) or {}))
+
+
+def watcher_allowed(db: DB, cfg: dict, use: str) -> bool:
+    """Whether the chat watcher may decide `use` now: not once review_watchers switched it off, unless forced on."""
+    return mode(cfg, use) == "on" or use not in (db.kv(WATCHER_OFF_KEY, {}) or {})
 
 
 def record(db: DB, use: str, decision: Any, cost_usd: float, avoided_usd: float = 0.0, ref: str | None = None,
@@ -195,14 +212,41 @@ def review(db: DB, cfg: dict, now: float | None = None) -> list[tuple[str, dict]
 
 def watcher_stats(db: DB, cfg: dict, now: float | None = None) -> dict[str, dict]:
     """Per use over the window, the chat watcher's own decisions: calls, how many changed the rules'
-    decision (a skip, a lower tier), their estimated saving (a wrong call's avoided cost aside) and cost."""
+    decision (a skip, a lower tier), their estimated saving (a wrong call's avoided cost counted against it,
+    at the gate's per-skip saving) and cost."""
     now = time.time() if now is None else now
     rows = db.q("SELECT use, COUNT(*) n, SUM(cost_usd) cost, SUM(changed=1) n_changed, SUM(outcome='wrong') n_wrong, "
-                "SUM(CASE WHEN outcome IN ('wrong',?) THEN MIN(avoided_usd, 0) ELSE avoided_usd END) saved "
-                f"FROM jev_calls WHERE ts>=? AND {WATCHER} GROUP BY use ORDER BY use",
+                "SUM(CASE WHEN outcome='wrong' THEN -ABS(avoided_usd) WHEN outcome=? THEN MIN(avoided_usd, 0) "
+                f"ELSE avoided_usd END) saved FROM jev_calls WHERE ts>=? AND {WATCHER} GROUP BY use ORDER BY use",
                 (NO_CHANGE, now - window_s(cfg)))
     return {r["use"]: {"calls": int(r["n"]), "cost": float(r["cost"] or 0), "saved": float(r["saved"] or 0),
                        "changed": int(r["n_changed"] or 0), "wrong": int(r["n_wrong"] or 0)} for r in rows}
+
+
+def review_watchers(db: DB, cfg: dict, now: float | None = None) -> list[tuple[str, dict]]:
+    """Switch off each watcher use that changed at least watcher_min_changed decisions in the window with more
+    than half of them wrong. Returns the uses switched off by this call (to report once), with their
+    watcher_stats. A use forced on loses its mark."""
+    now = time.time() if now is None else now
+    out = []
+    with db.tx():
+        off = db.kv(WATCHER_OFF_KEY, {}) or {}
+        cleared = {u for u in off if mode(cfg, u) == "on"}
+        for use, s in watcher_stats(db, cfg, now).items():
+            if use in off or mode(cfg, use) == "on" or s["changed"] < watcher_min_changed(cfg) or 2 * s["wrong"] <= s["changed"]:
+                continue
+            off[use] = {"at": now, "why": f"{s['wrong']} of its {s['changed']} changed decisions were wrong"}
+            out.append((use, s))
+        if out or cleared:
+            db.set_kv(WATCHER_OFF_KEY, {u: v for u, v in off.items() if u not in cleared})
+    return out
+
+
+def watcher_off_text(use: str, s: dict, cfg: dict) -> str:
+    """The one report of a watcher use switched off."""
+    return (f"The chat watcher's {LABELS.get(use, use)} is switched off: over the last {window_s(cfg) / 86400:g} d "
+            f"{s['wrong']} of its {s['changed']} changed decisions were wrong, so its estimated saving is "
+            f"{_usd(s['saved'])}. It no longer decides this; set jev.uses.{use} to \"on\" to force it back.")
 
 
 def off_text(use: str, s: dict, cfg: dict) -> str:
@@ -233,10 +277,12 @@ def lines(db: DB, cfg: dict, now: float | None = None) -> list[str]:
                  else f"switched off ({off[use]['why']})" if use in off else "on")
         out.append(f"{LABELS.get(use, use)} [{use}]: {s['calls']} calls, cost {_usd(s['cost'])}, "
                    f"est. saved {_usd(s['saved'])}, net {_usd(s['net'])}, {err}; {state}")
+    woff = db.kv(WATCHER_OFF_KEY, {}) or {}
     for use, s in watcher_stats(db, cfg, now).items():
         out.append(f"chat watcher, {LABELS.get(use, use)} [{use}]: {s['calls']} decisions (not Jev's), "
                    f"{s['changed']} changed the rules' decision, {s['wrong']} wrong, est. saved {_usd(s['saved'])}, "
-                   f"cost {_usd(s['cost'])}")
+                   f"cost {_usd(s['cost'])}; "
+                   + (f"switched off ({woff[use]['why']})" if use in woff and not watcher_allowed(db, cfg, use) else "on"))
     return out
 
 
