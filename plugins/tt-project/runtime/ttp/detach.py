@@ -514,7 +514,7 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
                cwd, *cmd]
         cwd = str(work)
     from . import chatjob
-    cmd = chatjob.argv(rc.parent, cmd)
+    cmd = chatjob.detached_argv(rc.parent, cmd)
     proc = subprocess.Popen(["/bin/sh", "-c", WRAPPER, "sh", str(log), str(rc), str(started(rc)), str(tmp),
                              str(record), sys.executable or "", _CLEAN_PY, str(lock.fileno()),
                              str(locks.job_lock(rc)), *cmd],

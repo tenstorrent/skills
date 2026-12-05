@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 
-def _spec(run_dir: Path) -> dict | None:
+def _chat_spec(run_dir: Path) -> dict | None:
     try:
         spec = json.loads((Path(run_dir) / "run.json").read_text())
     except (OSError, ValueError):
@@ -26,9 +26,9 @@ def _spec(run_dir: Path) -> dict | None:
     return spec
 
 
-def argv(run_dir: Path, command: list) -> list:
+def detached_argv(run_dir: Path, command: list) -> list:
     """Run `command` under a job bridge when its run has a chat bridge; leave every other job alone."""
-    if _spec(run_dir) is None:
+    if _chat_spec(run_dir) is None:
         return command
     runtime = str(Path(__file__).resolve().parent.parent)
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from ttp.chatjob import main; "
@@ -41,7 +41,7 @@ def main(args: list[str]) -> int:
     if len(args) < 3 or args[1] != "--":
         return 2
     run_dir = Path(args[0])
-    spec = _spec(run_dir)
+    spec = _chat_spec(run_dir)
     if spec is None:
         return 2
     from .chatbridge import Bridge, BridgeError, Spill
