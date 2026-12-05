@@ -3518,9 +3518,10 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
     """A live coordinator run with an audit intent and --why stops a queued task's job, records both runs
     and tells the task; another task and a coordinator of another project remain refused."""
     from ttp import coordfix, jobstop, locks as lk
+    from ttp.daemon import Daemon
     from ttp.project import Project
-    from ttp.prompts import worker_task
     p = make(env)
+    d = Daemon(p.base)
     tid = p.db.add_task("wave", "s", kind="work", tier="light", origin="user")
     other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
     broker = _stub_broker(tmp_path)
@@ -3574,8 +3575,6 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         assert f"task #{tid}" in progress and "it is starting harmful work" in progress, progress
         queued = p.db.task(tid)
         assert "it is starting harmful work" in queued["spec"], queued["spec"]
-        prompt = worker_task(p, queued, str(p.root), queued["branch"])
-        assert "it is starting harmful work" in prompt, "the next attempt reads the stop note"
         (event,) = _stopped_events(p)
         data = json.loads(event["data"])
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
@@ -3590,8 +3589,7 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
             (out,) = jobstop.serve_requests(p)
             assert "progress note was not written" in out["text"], out
             queued = p.db.task(tid)
-            prompt = worker_task(p, queued, str(p.root), queued["branch"])
-            assert "the next attempt still needs this" in prompt, "a progress failure never loses the stop note"
+            assert "the next attempt still needs this" in queued["spec"], queued["spec"]
         finally:
             _end_group(unwritten_pgid)
 
@@ -3614,6 +3612,25 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
             assert path == live / "progress.md" and "queued coordinator stop" in text, noted
         finally:
             _end_group(queued_pgid)
+
+        from ttp import startcheck
+        monkeypatch.setattr(startcheck, "remade", lambda found: False)
+        _sessions(env, monkeypatch, "s1")
+        _lost_with_session(p, d, tmp_path, tid)
+        p.db.update_task(other, status="done")
+        p.db.update_task(tid, status="queued")
+        p.set_config("chains.max_task_runs", 20)
+        d.cfg = p.config()
+        assert d._resumable(p.db.task(tid), "fake")["session"] == "s1"
+        monkeypatch.setenv("TTP_FAKE_RESULT", json.dumps({"status": "done", "summary": "read the stop note"}))
+        before = p.db.one("SELECT COALESCE(MAX(id), 0) AS id FROM runs WHERE task=?", (tid,))["id"]
+        d.dispatch()
+        run = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+        assert run["id"] > before, (before, run, p.db.task(tid))
+        assert json.loads(run["note"])["resumes"]["session"] == "s1", run
+        prompt = (Path(run["dir"]) / "prompt.md").read_text()
+        assert "it is starting harmful work" in prompt and "the next attempt still needs this" in prompt, prompt
+        _finish_runs(p, d)
     finally:
         _end_group(pgid)
 
