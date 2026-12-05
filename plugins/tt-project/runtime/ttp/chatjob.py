@@ -8,14 +8,85 @@ accounting as the worker's, and ends when the job ends or its group is stopped.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 USAGE_RC = 2   # a malformed supervisor call, as argparse exits
 SIGNALLED_RC = 128   # a shell reports a child killed by signal N as 128 + N
+_STATS_PREFIX = "chatjob-"
+_COUNTED = ("usage", "faults", "busy", "bad_output", "spill", "thinking", "loop")
+
+
+def _sum_counts(dst: dict, src: dict) -> None:
+    """Add one bridge's counters; names, arm labels and other metadata stay from the run's bridge."""
+    for key, value in src.items():
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            dst[key] = dst.get(key, 0) + value
+        elif isinstance(value, dict):
+            _sum_counts(dst.setdefault(key, {}), value)
+        else:
+            dst.setdefault(key, copy.deepcopy(value))
+
+
+def merged_stats(run_dir: Path, own: dict | None) -> dict:
+    """The run bridge's stats plus each ended detached job's, freshly merged on every read."""
+    out = copy.deepcopy(own) if isinstance(own, dict) else {"last_fault": "", "faults": {}}
+    jobs = []
+    for path in sorted(Path(run_dir).glob(f"{_STATS_PREFIX}*.json")):
+        try:
+            got = json.loads(path.read_text())
+        except (OSError, ValueError) as e:
+            print(f"detached chat job: stats not read: {path.name}: {e}", file=sys.stderr)
+            continue
+        if isinstance(got, dict):
+            jobs.append(got)
+    if not jobs:
+        return out
+    for job in jobs:
+        for key in _COUNTED:
+            if isinstance(job.get(key), dict):
+                _sum_counts(out.setdefault(key, {}), job[key])
+        if job.get("last_fault"):
+            for key in ("last_fault", "upstream"):
+                if key in job:
+                    out[key] = copy.deepcopy(job[key])
+        if isinstance(job.get("inflight"), dict):
+            dst = out.setdefault("inflight", {})
+            for key in ("calls", "waits", "waited_s", "timeouts", "refusals"):
+                dst[key] = dst.get(key, 0) + float(job["inflight"].get(key) or 0)
+            dst["p90_s"] = max(float(dst.get("p90_s") or 0), float(job["inflight"].get("p90_s") or 0))
+        if isinstance(job.get("mid_run"), list):
+            out["mid_run"] = [*(out.get("mid_run") or []), *copy.deepcopy(job["mid_run"])]
+        if job.get("model"):
+            out["model"] = job["model"]
+        out["quota_until"] = max(float(out.get("quota_until") or 0), float(job.get("quota_until") or 0))
+    servers = [s["server"] for s in [{"server": out.get("server")}, *jobs]
+               if isinstance(s.get("server"), dict)]
+    if servers:
+        from .serverhealth import summarize
+        rows = [row for s in servers for row in s.get("per_call") or [] if isinstance(row, dict)]
+        out["server"] = {**summarize(rows, sum(float(s.get("wait_s") or 0) for s in servers),
+                                     sum(int(s.get("calls") or 0) - len(s.get("per_call") or []) for s in servers)),
+                         "per_call": rows}
+    if not out["quota_until"]:
+        out.pop("quota_until")
+    return out
+
+
+def _save_stats(path: Path, stats: dict) -> None:
+    try:
+        from .project import durable_write
+        durable_write(path, json.dumps(stats))
+    except OSError as e:
+        print(f"detached chat job: bridge stats not saved: {e}", file=sys.stderr)
 
 
 def agent_env(bridge, spec: dict, run_dir: Path) -> dict[str, str]:
@@ -56,24 +127,35 @@ def detached_argv(run_dir: Path, command: list) -> list:
     return [sys.executable, "-I", "-c", code, runtime, str(run_dir), "--", *command]
 
 
+def _terminated(signum, _frame) -> None:
+    raise SystemExit(SIGNALLED_RC + signum)
+
+
 def main(args: list[str]) -> int:
     """Serve the job's bridge until its command exits."""
     if len(args) < 3 or args[1] != "--":
         return USAGE_RC
     run_dir = Path(args[0])
     spec = _chat_spec(run_dir)
-    if spec is None:
-        return USAGE_RC
-    from .chatbridge import Bridge, BridgeError
     bridge, env = None, dict(os.environ)
+    stats_path = run_dir / f"{_STATS_PREFIX}{os.getpid()}-{time.time_ns()}.json"
+    previous = signal.signal(signal.SIGTERM, _terminated)
     try:
-        try:
-            bridge = Bridge.from_settings(spec["bridge"]).start()
-            env.update(agent_env(bridge, spec, run_dir))
-        except (BridgeError, ValueError, OSError) as e:   # a job that never calls the model still runs
-            print(f"detached chat job: no model bridge: {e}", file=sys.stderr)
+        if spec is None:
+            print("detached chat job: no model bridge: its run spec cannot be used", file=sys.stderr)
+        else:
+            from .chatbridge import Bridge, BridgeError
+            try:
+                bridge = Bridge.from_settings(spec["bridge"]).start()
+                bridge.on_stats = lambda stats: _save_stats(stats_path, stats)
+                _save_stats(stats_path, bridge.stats())
+                env.update(agent_env(bridge, spec, run_dir))
+            except (BridgeError, ValueError, OSError) as e:   # a job that never calls the model still runs
+                print(f"detached chat job: no model bridge: {e}", file=sys.stderr)
         rc = subprocess.call(args[2:], env=env)
         return SIGNALLED_RC - rc if rc < 0 else rc
     finally:
         if bridge is not None:
+            _save_stats(stats_path, bridge.stats())
             bridge.stop()
+        signal.signal(signal.SIGTERM, previous)

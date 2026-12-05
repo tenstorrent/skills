@@ -6664,6 +6664,9 @@ class Daemon:
 
     def finish_run(self, r: dict, exit_info: dict) -> None:
         db, p = self.p.db, self.p
+        if "bridge" in exit_info:
+            from . import chatjob
+            exit_info["bridge"] = chatjob.merged_stats(self._run_dir(r), exit_info.get("bridge"))
         held = ""
         if r["role"] != "coordinator" and r["task"]:
             # A run that changed the daemon's own runtime in the harness checkout is judged after the

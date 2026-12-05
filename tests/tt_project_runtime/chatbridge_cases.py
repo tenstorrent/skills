@@ -5861,7 +5861,7 @@ bridge = Bridge.from_settings(spec["bridge"]).start()
 rc = run / "job.rc"
 lock = locks.try_take([locks.job_lock(rc)], "detached job job", "chat child")
 try:
-    detach.start(rc, run / "job.log", [sys.executable, sys.argv[2], sys.argv[3]], str(run.parent),
+    detach.start(rc, run / "job.log", [sys.executable, sys.argv[2], sys.argv[3], *sys.argv[4:]], str(run.parent),
                  {**os.environ, **bridge.env()}, lock)
 finally:
     lock.close()
@@ -5870,8 +5870,8 @@ bridge.stop()
 '''
 
 
-def _detach_from_ended_parent(run_dir, run_env, script, seen, slow=0):
-    subprocess.run([sys.executable, "-c", _DETACH_PARENT, str(run_dir), str(script), str(seen)],
+def _detach_from_ended_parent(run_dir, run_env, script, seen, slow=0, extra=()):
+    subprocess.run([sys.executable, "-c", _DETACH_PARENT, str(run_dir), str(script), str(seen), *extra],
                    cwd=str(RUNTIME), env={**run_env, "CB_AGENT_SLOW": str(slow)}, check=True,
                    timeout=_load_scaled(60))
 
@@ -5912,18 +5912,29 @@ def test_detached_chat_job_answers_after_its_parent_and_non_chat_is_unchanged(tm
     for f in run_dir.rglob("*"):
         if f.is_file():
             assert _CB_KEY.encode() not in f.read_bytes(), f
+    recorded = list(run_dir.glob("chatjob-*.json"))
+    assert len(recorded) == 1
+    job_stats = json.loads(recorded[0].read_text())
+    assert job_stats["usage"]["calls"] == 1 and job_stats["server"]["per_call"]
+    assert up.url not in json.dumps(job_stats) and _CB_KEY not in json.dumps(job_stats)
+    parent = {"last_fault": "", "faults": {},
+              "usage": {"calls": 2, "input_tokens": 20, "output_tokens": 4, "cache_read_input_tokens": 5}}
+    (run_dir / "exit.json").write_text(json.dumps({"bridge": parent}))
+    from types import SimpleNamespace
+    from ttp import codearm, glmshare
+    p = SimpleNamespace(runs=tmp_path)
+    row = {"dir": str(run_dir)}
+    accounted = glmshare._bridge_of(p, row)
+    assert codearm.run_summary(accounted)["calls"] == 3
+    assert accounted["usage"]["input_tokens"] == 20 + job_stats["usage"]["input_tokens"]
+    assert glmshare._bridge_of(p, row) == accounted, "reading the run again counts each job once"
 
 
 def test_detached_chat_jobs_bridge_stops_with_the_job(tmp_path, mock_chat):
     from ttp import detach
-    up = mock_chat()
+    up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
     run_dir, seen, run_env = _chat_run(tmp_path, up)
-    watcher = tmp_path / "watcher.py"
-    watcher.write_text("import json, os, sys, time\n"
-                       "with open(sys.argv[1], 'w') as f:\n"
-                       "    json.dump({'url': os.environ['ANTHROPIC_BASE_URL']}, f)\n"
-                       "time.sleep(60)\n")
-    _detach_from_ended_parent(run_dir, run_env, watcher, seen)
+    _detach_from_ended_parent(run_dir, run_env, tmp_path / "agent.py", seen, extra=("60",))
     assert _wait_for(seen.exists), (run_dir / "job.log").read_text()
     url = json.loads(seen.read_text())["url"]
     rc = run_dir / "job.rc"
@@ -5933,6 +5944,9 @@ def test_detached_chat_jobs_bridge_stops_with_the_job(tmp_path, mock_chat):
     finally:
         detach.stop(rc, pid, "test stop")
     assert _wait_for(lambda: _port_closed(url)), "stopping the job also stops its bridge"
+    stopped_stats = list(run_dir.glob("chatjob-*.json"))
+    assert len(stopped_stats) == 1
+    assert json.loads(stopped_stats[0].read_text())["usage"]["calls"] == 1
 
 
 def test_detached_jobs_of_claude_cli_and_bench_harness_runs_keep_their_command(tmp_path):
@@ -5956,3 +5970,18 @@ def test_detached_chat_job_without_a_bridge_still_runs_its_command(tmp_path, mon
     mark = tmp_path / "ran"
     assert chatjob.main([str(tmp_path), "--", sys.executable, "-c", f"open({str(mark)!r}, 'w')"]) == 0
     assert mark.exists()
+
+
+
+def test_detached_chat_job_runs_when_its_run_spec_cannot_be_read(tmp_path, capsys):
+    from ttp import chatjob
+    command = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(tmp_path / "ran")]
+    for content in (None, "not json"):
+        if content is None:
+            (tmp_path / "run.json").unlink(missing_ok=True)
+        else:
+            (tmp_path / "run.json").write_text(content)
+        (tmp_path / "ran").unlink(missing_ok=True)
+        assert chatjob.main([str(tmp_path), "--", *command]) == 0
+        assert (tmp_path / "ran").exists()
+        assert "no model bridge" in capsys.readouterr().err

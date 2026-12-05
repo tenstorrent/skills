@@ -665,7 +665,8 @@ def _bridge_of(p, r) -> dict | None:
     except (OSError, ValueError):
         return None
     b = got.get("bridge") if isinstance(got, dict) else None
-    return b if isinstance(b, dict) else {}
+    from . import chatjob
+    return chatjob.merged_stats(d, b if isinstance(b, dict) else {})
 
 
 def guard_fires(d: Path) -> dict:
