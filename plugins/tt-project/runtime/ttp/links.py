@@ -205,7 +205,7 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
     when no link exists for it)."""
     ticket = _ticket_re(cfg)
     repos = _repos(cfg)
-    pr_repos = _pr_repos(cfg.get("pr_repos"))
+    pr_repos = cfg.get("pr_repos") or {}
     single = str(cfg.get("single_repo") or "")
     file_url = cfg.get("file_url")
     ref = cfg.get("ref_url")
@@ -233,15 +233,20 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
         if g.get("pword") is not None:
             if _is_count(m):
                 return m.group(0)
-            repo = _phrase_repo(m, text, off[0], repos, single, pr_repos)
+            fallback = _phrase_repo(m, text, off[0], repos, single)
+
+            def mapped_repo(n: str) -> str:
+                mapped = "" if g.get("qname") else pr_repos.get(n.lstrip("#").lstrip("0"), "")
+                return mapped or fallback
+
+            repo = mapped_repo(g["pnum"])
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
             if not g.get("qname") or _own_repo(g["qname"], repos, single):
                 lead = ""
             head = m.group(0)[len(lead):m.end("pnum") - m.start()]
             def listed_pr(x: re.Match) -> str:
                 n = x.group(0)
-                mapped = "" if g.get("qname") else pr_repos.get(n.lstrip("#").lstrip("0"), "")
-                return one_pr(n, g["pword"], n, mapped or repo)
+                return one_pr(n, g["pword"], n, mapped_repo(n))
             return (lead + one_pr(head, g["pword"], g["pnum"], repo)   # then each number of its list
                     + re.sub(r"#?\d+", listed_pr, g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
@@ -290,7 +295,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
         for m in re.finditer(r"(?<![A-Za-z0-9])(" + alts + r")-\d+\b", text):
             out.append(f"{m.group(0)}: set links.jira_base to link it")
     repos = _repos(cfg)
-    pr_repos = _pr_repos(cfg.get("pr_repos"))
+    pr_repos = cfg.get("pr_repos") or {}
     named = _github_named(cfg, repos)
     taken: list[tuple[int, int]] = [m.span() for m in PROTECTED.finditer(text)]   # never linked, never reported
 
