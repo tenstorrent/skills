@@ -910,7 +910,7 @@ def assemble_chat(chunks: list[dict]) -> dict:
                 tc = calls.setdefault((i, t.get("index", pos)), {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
                 tc["id"] = t.get("id") or tc["id"]
                 fn = t.get("function") or {}
-                tc["function"]["name"] += fn.get("name") or ""
+                tc["function"]["name"] = tc["function"]["name"] or fn.get("name") or ""
                 tc["function"]["arguments"] += fn.get("arguments") or ""
             slot["finish_reason"] = c.get("finish_reason") or slot["finish_reason"]
     for (i, _), tc in sorted(calls.items(), key=lambda kv: kv[0]):
@@ -1666,8 +1666,10 @@ class Bridge:
         try:
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
                 return json.loads(resp.read())
-            chunks, done = [], False
+            chunks, done, end = [], False, time.monotonic() + self.timeout   # the overall timeout still bounds a trickle
             for raw in resp:
+                if time.monotonic() > end:
+                    raise TimeoutError("the upstream answer took longer than the call timeout")
                 if getattr(h, "ttp_call", None) is not None:
                     h.ttp_call.byte()
                 line = raw.decode("utf-8", "replace").strip()

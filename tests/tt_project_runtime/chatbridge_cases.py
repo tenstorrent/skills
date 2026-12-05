@@ -5570,6 +5570,19 @@ def test_chatbridge_cuts_a_whole_answer_call_whose_upstream_goes_silent_at_the_i
     assert st["faults"] == {"down": 1, "hung": 1}
 
 
+def test_chatbridge_whole_answer_that_trickles_past_the_call_timeout_is_cut_and_counted_hung():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(0.2, [_IDLE_CHUNK] * 40)   # a chunk every 0.2 s: never idle for 1 s, 8 s in all
+    try:
+        with Bridge(up.url, _CB_KEY, "m", timeout=1.5, idle_timeout_s=1) as b:
+            t0 = time.time()
+            code, text = _post(b, {**_STREAM_BODY, "stream": False}, path="/v1/chat/completions")
+            spent, st = time.time() - t0, b.stats()
+    finally:
+        up.close()
+    assert spent < 4 and code == 500 and st["faults"] == {"down": 1, "hung": 1}, (spent, code, st["faults"])
+
+
 _PIECES = [
     {"id": "c1", "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think "}}]},
     {"choices": [{"index": 0, "delta": {"reasoning_content": "hard"}}]},
