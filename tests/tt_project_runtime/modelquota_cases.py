@@ -15,6 +15,17 @@ def _mq_alternates(home, models):
     assert json.loads((home / "settings.json").read_text())["providers"]["chat"]["quota_alternates"] == list(models)
 
 
+
+def test_account_config_round_trips_a_list_of_objects(env, monkeypatch, capsys):
+    from ttp import cli, modelquota
+    _mq_home(env, monkeypatch)
+    want = [{"model": "alt-a", "tiers": ["light"]}, {"model": "alt-b"}]
+    cli.main(["config", "--account", modelquota.ALT_KEY, json.dumps(want)])
+    capsys.readouterr()
+    cli.main(["config", "--account", modelquota.ALT_KEY])
+    assert json.loads(capsys.readouterr().out) == want
+
+
 def _mq_setup(env, monkeypatch, alternates=("alt-a", "alt-b"), served=("alt-a", "alt-b"), on=True):
     """A routed light tier on the chat endpoint, the flag on by the project's own key, `served` listed."""
     from ttp import route

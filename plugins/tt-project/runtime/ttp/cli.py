@@ -13800,9 +13800,9 @@ def cmd_account_config(key: str, value: str | None) -> None:
     from .project import ACCOUNT_NESTED_KEYS, account_value
     nested = key in ACCOUNT_NESTED_KEYS
     if value is None and nested:
-        from . import glmquota
-        print(json.dumps(account_value(key) if key in (rankfresh.KEY, rankfresh.KEY_FILE_KEY, *glmquota.KEYS)
-                         else rankfresh.setting(key), indent=1))
+        effective = rankfresh.setting(key) if key in (rankfresh.SOURCE_KEY, rankfresh.EVERY_KEY) \
+            else account_value(key)
+        print(json.dumps(effective, indent=1))
         return
     if value is None:
         node = deep_merge(DEFAULT_CONFIG, load_account_settings())

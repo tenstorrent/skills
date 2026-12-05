@@ -126,6 +126,29 @@ def _repos(cfg: dict) -> dict:
     return {str(k).lower(): v for k, v in (cfg.get("repos") or {}).items()}
 
 
+def _pr_repos(value) -> dict[str, str]:
+    """The valid number -> owner/repo rows of a links.pr_repos map or TSV path."""
+    if isinstance(value, dict):
+        rows = value.items()
+    elif isinstance(value, str) and value:
+        try:
+            lines = Path(value).expanduser().read_text(errors="replace").splitlines()
+        except (OSError, ValueError):
+            return {}
+        rows = (line.split("\t", 1) for line in lines if "\t" in line)
+    else:
+        return {}
+    out = {}
+    for number, repo in rows:
+        number, repo = str(number).strip(), repo.strip() if isinstance(repo, str) else ""
+        number = number.lstrip("0")
+        parts = repo.split("/")
+        if re.fullmatch(r"[1-9][0-9]*", number) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) \
+                and all(p not in ("", ".", "..") for p in parts):
+            out[number] = repo
+    return out
+
+
 def _is_sha(tok: str) -> bool:
     """Whether hex token `tok` reads as a commit: digits and letters both, so a number or a word is not one."""
     return bool(re.search(r"\d", tok) and re.search(r"[a-f]", tok))
@@ -150,16 +173,17 @@ def _own_repo(qn: str, repos: dict, single: str) -> str:
     return qn if "/" in qn else repos.get(qn.lower()) or (single if qn and qn.lower() == single.rsplit("/", 1)[-1].lower() else "")
 
 
-def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str) -> str:
-    """The 'owner/repo' a PR/issue phrase or commit names: its own repo word, else the last repo named
-    earlier in `text` (`off`: where `m`'s text starts in it), else the project's single repo."""
+def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
+                 pr_repos: dict[str, str] | None = None) -> str:
+    """The phrase's named repo, else a bare PR's mapped repo, the last repo named earlier, or the project's."""
     qn = m.groupdict().get("qname") or ""
+    mapped = "" if qn else (pr_repos or {}).get(m.group("pnum").lstrip("#").lstrip("0"), "")
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
     others = {str(r).lower() for r in (*earlier, *repos.values()) if r} - {single.lower()}
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
         # another one: its short name, else unresolved; with only the own repo it reads as plain text
         return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
-    return _own_repo(qn, repos, single) or (earlier[-1] if earlier else "") or single
+    return _own_repo(qn, repos, single) or mapped or (earlier[-1] if earlier else "") or single
 
 
 def _github_named(cfg: dict, repos: dict):
@@ -180,6 +204,7 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
     when no link exists for it)."""
     ticket = _ticket_re(cfg)
     repos = _repos(cfg)
+    pr_repos = _pr_repos(cfg.get("pr_repos"))
     single = str(cfg.get("single_repo") or "")
     file_url = cfg.get("file_url")
     ref = cfg.get("ref_url")
@@ -207,7 +232,7 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
         if g.get("pword") is not None:
             if _is_count(m):
                 return m.group(0)
-            repo = _phrase_repo(m, text, off[0], repos, single)
+            repo = _phrase_repo(m, text, off[0], repos, single, pr_repos)
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
             if not g.get("qname") or _own_repo(g["qname"], repos, single):
                 lead = ""
@@ -260,6 +285,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
         for m in re.finditer(r"(?<![A-Za-z0-9])(" + alts + r")-\d+\b", text):
             out.append(f"{m.group(0)}: set links.jira_base to link it")
     repos = _repos(cfg)
+    pr_repos = _pr_repos(cfg.get("pr_repos"))
     named = _github_named(cfg, repos)
     taken: list[tuple[int, int]] = [m.span() for m in PROTECTED.finditer(text)]   # never linked, never reported
 
@@ -278,7 +304,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             continue
         cut = min((a for a, _ in taken if m.start("pnum") < a < m.end()), default=0)   # linkify reads a list only up to a link
         bare = bool(cut) and _is_count(re.compile(PR_PHRASE).match(text[:cut], m.start()))   # so 'PRs 46 and' keeps 46 bare
-        if bare or not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or ""):
+        if bare or not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos):
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
     for m in re.finditer(COMMIT, text):
@@ -351,6 +377,7 @@ def config(p, db=None, base=UNSET) -> dict:
     return {"jira_base": str(links.get("jira_base") or "").rstrip("/"),
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
+            "pr_repos": links.get("pr_repos") or {},
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
             "commit_ok": commit_ok}

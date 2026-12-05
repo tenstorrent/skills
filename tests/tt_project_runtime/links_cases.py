@@ -43,6 +43,37 @@ def test_linkify_links_pr_words_only_with_one_repo_and_a_number_is_an_id_link():
     assert links.linkify(once, CFG) == once
 
 
+
+def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
+    from ttp import links
+    cfg = {"single_repo": "example-org/project", "pr_repos": {"7": "example-org/other"}}
+    assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example-org/other/pull/7)"
+    assert links.linkify("PR 8", cfg) == "[PR 8](https://github.com/example-org/project/pull/8)"
+    assert "example-org/project/pull/7" in links.linkify("example-org/project PR 7", cfg)
+    bare = {"single_repo": "", "pr_repos": {"7": "example-org/other"}}
+    assert links.linkify("PR 7", bare) == "[PR 7](https://github.com/example-org/other/pull/7)"
+    assert links.problems("PR 7", bare) == []
+
+
+def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):
+    from ttp import links
+    p = make(env)
+    p.set_config("links.repo", "example-org/project")
+    table = tmp_path / "prs.tsv"
+    table.write_text("7\texample-org/other\nnot-a-number\texample-org/ignored\n"
+                     "8\tnot-a-repo\n9\texample-org/extra\tcolumn\n")
+    p.set_config("links.pr_repos", str(table))
+    cfg = links.config(p)
+    assert cfg["pr_repos"] == str(table)
+    assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example-org/other/pull/7)"
+    for n in (8, 9):
+        assert links.linkify(f"PR {n}", cfg) == \
+            f"[PR {n}](https://github.com/example-org/project/pull/{n})"
+    p.set_config("links.pr_repos", str(tmp_path / "missing.tsv"))
+    assert links.linkify("PR 7", links.config(p)) == \
+        "[PR 7](https://github.com/example-org/project/pull/7)"
+
+
 def test_unresolved_refs_and_code_are_never_rewritten():
     from ttp import links
     cfg = {**CFG, "repos": {"smi": "example-org/example-smi"}, "ref_url": lambda n, kind: f"http://w/#task={n}"

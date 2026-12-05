@@ -4283,8 +4283,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   asks, `ttp status`): `jira_base` is the Jira instance's base URL and `jira_keys` the project keys
   whose `KEY-N` references link to its browse page; `repos` maps a short repo name to `owner/repo`
   (`"name#N"` then links, and a bare `PR #N` links when the project's one repo is `repo`); `repo`
-  is the project's own GitHub `owner/repo` when its git remote is not GitHub itself. Ticket
-  linking stays off until `jira_base` is set, and only configured keys link, so look-alikes
+  is the project's own GitHub `owner/repo` when its git remote is not GitHub itself. `pr_repos`
+  (default empty) maps a PR number, as a string key, to `owner/repo`, or names a TSV file whose rows
+  are `<number><TAB><owner/repo>`; a bare `PR N` links to its mapped repo before the usual fallback.
+  Malformed map entries, TSV rows and unreadable paths are ignored. Ticket linking stays off until
+  `jira_base` is set, and only configured keys link, so look-alikes
   (hashes, model names) never do. A repo file at the pushed commit links to the GitHub blob, a
   file on the project host to the web app's read-only file view (`/api/file`, the project tree and
   the tt-project home only, secrets refused). A '#N' names a project id: it links to the web app's
