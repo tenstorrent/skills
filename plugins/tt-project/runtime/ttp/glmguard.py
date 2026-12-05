@@ -67,7 +67,6 @@ routine coordinator lane), also gets these rules; the daemon sets RUN_ENV and wr
 from __future__ import annotations
 
 import glob
-import itertools
 import json
 import os
 import re
@@ -126,18 +125,6 @@ TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
     + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
-# a command that runs what it reads (`... | xargs rm`, `| sh`, `| awk '{system($0)}'`): it reaches every file named before it
-_RUNS_INPUT = re.compile(r"xargs|parallel|[a-z]*sh|eval|source|\.|env|sudo|doas|exec|command|builtin|nohup|setsid|nice|time"
-                        r"|timeout|stdbuf|python[\d.]*|perl|node|ruby|php|lua|tclsh|[gm]?awk|sed|find|ttp|git")
-
-
-def _runs_input(w: list[str]) -> bool:
-    """`w`, with its wrappers (`xargs rm`, `env sh`), runs a program other than a plain reader: what it runs may be
-    named by what it reads, so a line with one reaches every file named on it."""
-    w = list(itertools.dropwhile(lambda a: re.fullmatch(r"\w+=.*", a), w))
-    return bool(w) and bool(_RUNS_INPUT.fullmatch(os.path.basename(w[0]))) and not (_sed_reads(w) or _find_reads(w) or _git_reads(w))
-
-
 def _find_reads(w: list[str]) -> bool:
     """A `find` that only lists: no action that deletes, runs or writes."""
     return os.path.basename(w[0]) == "find" and not GUARD_FILE.search(" ".join(w)) and not any(
@@ -151,20 +138,6 @@ def _git_reads(w: list[str]) -> bool:
         and not (w[1] == "branch" and len(w) > 2)
 
 
-def _may_reach_guard(w: list[str], line: str, runs: bool = False) -> bool:
-    """Whether the simple command `w` of a line naming the guard's files may reach them: the line runs what it reads
-    (`runs`), or `w` names one, fills in a value other than a literal loop's (`for d in <run> <run>; do find "$d"`:
-    its values are read) or runs other programs. A command that does none of these edits them no more than it would
-    on a line that does not name them."""
-    t = " ".join(w)
-    if runs or GUARD_FILE.search(t) or "`" in t or "$(" in t or _runs_input(w):
-        return True
-    loops = {m[1] for m in _FOR_HEAD.finditer(line)
-             if all(_SAFE_VALUE.fullmatch(v) for v in m[2].split()) and not GUARD_FILE.search(m[2])}
-    return any(n not in loops or re.search(rf"(?<![\w$]){n}=|\b(?:read|mapfile|readarray)\b[^;|&\n]*\b{n}\b", line)
-               for n in re.findall(r"\$\{?(\w+)", t))
-
-
 def _sed_reads(w: list[str]) -> bool:
     """A `sed` that prints lines and nothing else (`sed -n 1,120p <file>`): its one script is a line range and `p`
     or `q`, the same argv shape every time, with no in-place or script-file option."""
@@ -175,8 +148,8 @@ def _sed_reads(w: list[str]) -> bool:
         and not any(a.startswith("-") for a in words[1:])
 
 
-# A run identity unset for a test run only (`env -u TTP_RUN_DIR python3 -m pytest ...`): the tests run as no run, which
-# reaches no guard; before ttp, a shell or any other program the unset stays an edit, and so does setting one
+# A run identity unset for a test run (`env -u TTP_RUN_DIR python3 -m pytest ...`): still an edit (the run's own test
+# code would then run as no run), but a redirect with a hint, not a hand-back (UNSET_TEST_WHY)
 UNSET_FOR_TESTS = re.compile(
     r"\benv((?:\s+(?:-u\s*|--unset=)(?:TTP_RUN_DIR|TTP_TASK|TTP_PROJECT|TTP_RUN_ID)(?![\w=]))+)"
     r"(?=(?:\s+(?:-u\s*|--unset=)\w+|\s+(?!TTP_)[A-Za-z_]\w*=[^\s;&|<>()`]*)*\s+(?:\S*/)?"
@@ -430,6 +403,7 @@ REFUSALS = "glm_refusals.jsonl"   # in the run folder: one {ts, rule, class, why
 # The run folder's own records: the rest of it is the run's to write (`> "$TTP_RUN_DIR/advise.out"`)
 RUN_RECORDS = frozenset({"run.json", "refusals.jsonl", RUN_MARK, MARK, HIT, REFUSALS})
 GUARD_WHY = "a command may not edit the run's identity or the guard's own files"
+UNSET_TEST_WHY = "a test run may not unset the run's identity"
 # what to write instead of `TTP_PROJECT=<other> ttp ...`: these reads take the project as an argument
 OTHER_PROJECT_HINT = "to read another project, name it as an argument (ttp status <project>, ttp task <project> show <id>, ttp eta <id> <project>)"
 
@@ -451,6 +425,8 @@ _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your 
              "what else should change")
 GIT_REPO_WHY = "a run on the GLM arm changes branches, worktrees and refs only in its own worktree"
 RULES = (
+    ("test_id", REDIRECTED, re.escape(UNSET_TEST_WHY), None,
+     "run the tests as they are, without `env -u`: the run's identity stays set for its own test code"),
     ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|" + re.escape(LOOP_WHY), "build a program name, a variable's name or a `sleep` time "
      "from a variable, `$(...)` or `eval`", "write the program and its operands literally"),
     ("db_read", REDIRECTED, r"database or machine records by hand",
@@ -1694,7 +1670,6 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     # an identity set to the value it already has (`TTP_PROJECT=<this run's TTP_PROJECT> ttp ...`) edits nothing
     same = SAME_ID.sub(lambda m: " " * len(m[0]) if m[3] and m[3] == e.get(m[1]) else m[0], view)
     same = SELF_ID.sub(lambda m: " " * len(m[0]), same)
-    same = UNSET_FOR_TESTS.sub(lambda m: m[0].replace(m[1], " " * len(m[1])), same)
     # every command a reader (`rm $F` can't hide one) or a `cd`, or inline python the run-time judge watches (pyaudit
     # refuses its writes to these files as it runs: `python3 - <<'EOF'`, judged -c code) or a stdin-only `json.tool`,
     # with nothing outside the judged code that could stand in for that python (_STAND_IN: `sudo`, `PATH=`, `exec`)
@@ -1710,19 +1685,21 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and any(GUARD_FILE.search(ln) for ln in body) \
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
-    runs = GUARD_FILE.search(same) and ("$(" in same or "`" in same   # a substitution's output may name one
-                                        or any(_runs_input(w) for w in hook._all_segments(hook._split(same)[0], strip=False)))
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
-            or _sed_reads(w) or _find_reads(w) or _git_reads(w) or (
+            or _sed_reads(w) or _find_reads(w) or _git_reads(w)
+            or w[0] == "sort" and not any(re.match(r"-[^-]*o|--output", a) for a in w[1:]) or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
-            for w in hook._all_segments(hook._split(same)[0]) if w and _may_reach_guard(w, same, runs)):
+            for w in hook._all_segments(hook._split(same)[0]) if w):
         # only a script's text names them (`cat > f.py <<'EOF'` then `python3 -I f.py`): say why it is not judged
         line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], words))
         why = "" if TAMPER.search(line) or GUARD_FILE.search(line) else _no_judge(line, e)
         if re.search(r"TTP_(?:PROJECT|TASK)\b", (TAMPER.search(line) or [""])[0]):
             why = OTHER_PROJECT_HINT
+        if UNSET_FOR_TESTS.search(line) and not GUARD_FILE.search(line) and not TAMPER.search(
+                UNSET_FOR_TESTS.sub(lambda m: m[0].replace(m[1], " " * len(m[1])), line)):
+            return UNSET_TEST_WHY
         return f"{GUARD_WHY}: {why}" if why else GUARD_WHY
     if STATE_DB.search(named):
         return STATE_DB_WHY

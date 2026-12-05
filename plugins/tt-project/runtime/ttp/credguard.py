@@ -199,7 +199,9 @@ def _stores(home: Path, environ=None) -> list[Path]:
     os.environ) put them (missing ones too)."""
     env = (os.environ if environ is None else environ).get
     config = Path(env("XDG_CONFIG_HOME") or home / ".config")
-    out = [Path(env("GH_CONFIG_DIR") or config / "gh") / "hosts.yml", home / ".git-credentials", home / ".netrc",
+    # a variable moving a store (a run's own empty GH_CONFIG_DIR) leaves the default one in place: both count
+    out = [Path(env("GH_CONFIG_DIR") or config / "gh") / "hosts.yml", config / "gh" / "hosts.yml",
+           home / ".git-credentials", home / ".netrc",
            Path(env("CLAUDE_CONFIG_DIR") or home / ".claude") / ".credentials.json",
            Path(env("CODEX_HOME") or home / ".codex") / "auth.json",
            Path(env("DOCKER_CONFIG") or home / ".docker") / "config.json", home / ".pypirc",

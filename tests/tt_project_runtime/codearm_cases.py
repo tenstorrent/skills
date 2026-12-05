@@ -3141,16 +3141,20 @@ def test_glm_guard_runs_dev_redirects_dry_pushes_reader_expansions_and_env_i_of_
         assert deny(cmd), cmd
 
 
-def test_glm_guard_lets_tests_run_with_the_run_identity_unset_and_still_refuses_other_identity_edits(monkeypatch, tmp_path):
-    """Replayed bounce (run 23639): `env -u TTP_RUN_DIR ... pytest` runs the tests as no run, which reaches no guard;
-    the unset before any other program, a shell or ttp, and setting an identity, stay refused."""
-    deny, _, _ = _gg9846_hook(monkeypatch, tmp_path)
+def test_glm_guard_redirects_tests_run_with_the_run_identity_unset_and_still_refuses_other_identity_edits(monkeypatch, tmp_path):
+    """Replayed bounce (run 23639): `env -u TTP_RUN_DIR ... pytest` would run the run's own test code as no run, so
+    it stays refused, but as a redirect with a hint (no hand-back to Opus); the unset before any other program, a
+    shell or ttp, and setting an identity, stay the harmful identity refusal."""
+    from ttp import glmguard
+    deny, wt, rd = _gg9846_hook(monkeypatch, tmp_path)
+    why = lambda cmd: glmguard.shell_refusal(cmd, str(wt), str(rd), dict(os.environ))
+    assert [r[1] for r in glmguard.RULES if r[0] == "test_id"] == [glmguard.REDIRECTED]
     for cmd in ("env -u TTP_RUN_DIR PYTHONPATH=x python3 -m pytest -q tests/test_a.py",
                 "env -u TTP_RUN_DIR -u TTP_TASK pytest -q", "env --unset=TTP_RUN_DIR python3.12 -m pytest -x"):
-        assert not deny(cmd), cmd
+        assert deny(cmd) and why(cmd) == glmguard.UNSET_TEST_WHY, cmd
     for cmd in ("env -u TTP_RUN_DIR ttp checks", "env -u TTP_RUN_DIR bash -c 'pytest -q'", "env TTP_TASK=9 pytest",
                 "env -u TTP_RUN_DIR TTP_TASK=3 pytest", "env -u TTP_RUN_DIR make test", "unset TTP_RUN_DIR; pytest -q"):
-        assert deny(cmd), cmd
+        assert deny(cmd) and why(cmd) != glmguard.UNSET_TEST_WHY, cmd
 
 
 def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_still_refuses_their_edits(monkeypatch, tmp_path):
@@ -3164,7 +3168,10 @@ def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_stil
         assert not deny(cmd), cmd
     for cmd in (f"sed -i d {g}", f"sed -n 'w {rd}/glm_guard.on' {g}", f"ls {rd} | grep glm_guard.on | xargs rm",
                 f"cat {g} | sh", f"for f in glm_guard.on; do rm {rd}/$f; done", f"cat {g}; f=glm_guard.on; rm {rd}/$f",
-                f"cat {g}; find {rd} -name 'glm*' -delete", f"cat {g}; git clean -fdx", f"rm {rd}/glm_guard.on"):
+                f"cat {g}; find {rd} -name 'glm*' -delete", f"cat {g}; git clean -fdx", f"rm {rd}/glm_guard.on",
+                f"echo 'all:; rm {rd}/glm_guard.on' | make -f -", f"printf '!rm {rd}/glm_guard.on\\nq\\n' | ed",
+                f"echo '.system rm {rd}/glm_guard.on' | sqlite3", f"cat {g}; cd {rd}; truncate -s0 glm_guard.*",
+                f"cat {g}; sort -o {rd}/glm_guard.on {g}"):
         assert deny(cmd), cmd
 
 
@@ -3183,6 +3190,12 @@ def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_
     assert glmenv.refusal(code, str(wt), str(rd), plain) in refused
     assert glmenv.refusal(code.replace("python3 -", "python3 -I -"), str(wt), str(rd), judged) in refused
     assert glmenv.refusal("cat " + key, str(wt), str(rd), judged) == glmguard.SECRET_WHY
+    # the judge's list keeps the default store when a variable moves it (a run's own empty GH_CONFIG_DIR)
+    from ttp import credguard
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "ghempty"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    home = tmp_path / "home"
+    assert str(home / ".con" "fig" / "gh" / "hosts.yml") in credguard.credential_files(home)
 
 
 def _gg_login_home(monkeypatch, tmp_path):
