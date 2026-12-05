@@ -189,6 +189,12 @@ def test_run_guard_never_raises_and_passes_what_it_cannot_judge(run_env, monkeyp
     assert runguard.refusal(HARBOR_CMD, [["harbor"]]) is None
 
 
-def test_runner_exports_the_proxy_port_for_the_guard():
+def test_runner_exports_the_proxy_port_for_the_guard(tmp_path):
+    import types
+    from ttp import chatjob
     src = (pathlib.Path(__file__).resolve().parents[1] / "plugins/tt-project/runtime/ttp/runner.py").read_text()
-    assert 'env["TTP_RUN_PROXY_PORT"] = bridge.url.rsplit(":", 1)[-1]' in src
+    assert "env.update(agent_env(bridge, spec, run_dir))" in src
+    bridge = types.SimpleNamespace(url="http://127.0.0.1:4321", env=lambda: {"ANTHROPIC_BASE_URL": "u"},
+                                   calls=types.SimpleNamespace(configure=lambda *a: None))
+    env = chatjob.agent_env(bridge, {"bridge": {"kind": "claude-cli"}}, tmp_path)
+    assert env["TTP_RUN_PROXY_PORT"] == "4321"

@@ -658,7 +658,7 @@ def supervise(run_dir: Path) -> int:
         if spec.get("bridge"):
             # The chat provider's loopback bridge: a thread of this process, so it ends with the run
             # however the run ends. The agent gets its URL and a per-run token, never the endpoint's key.
-            from .chatbridge import Bridge, BridgeError, Spill
+            from .chatbridge import Bridge, BridgeError
             if spec["bridge"].get("kind") == "claude-cli":   # a bench arm's Claude models: the logged-in CLI
                 from .claudebridge import ClaudeCliBridge as Bridge
             try:
@@ -666,12 +666,8 @@ def supervise(run_dir: Path) -> int:
             except (BridgeError, ValueError, OSError) as e:
                 launch_auth = bool(getattr(e, "auth", False))   # no usable key: the auth gate's (daemon)
                 raise OSError(f"chat bridge: {e}") from None
-            if spec["bridge"].get("kind") != "claude-cli":   # only the chat bridge's models spill long tool results
-                bridge.spill = Spill.for_run(spec["bridge"], run_dir)
-            env.update(bridge.env())
-            if spec.get("openai_env"):   # an OpenAI-compatible agent (a bench harness arm) uses the /v1 relay
-                env.update(bridge.openai_env())
-            env["TTP_RUN_PROXY_PORT"] = bridge.url.rsplit(":", 1)[-1]   # runguard.py: the run's own proxy
+            from .chatjob import agent_env
+            env.update(agent_env(bridge, spec, run_dir))
             if spec.get("codex_proxy"):   # a Codex arm: its Responses calls go through the proxy to the bridge
                 from . import codexproxy
                 try:
@@ -681,8 +677,6 @@ def supervise(run_dir: Path) -> int:
                     raise OSError(f"codex proxy: {e}") from None
                 env["OPENAI_BASE_URL"] = env["OPENAI_API_BASE"] = f"http://127.0.0.1:{cport}/v1"
                 env["TTP_RUN_PROXY_PORT"] = str(cport)
-            srv = spec.get("server") or {}   # the model's normal speed (serverhealth.History), when known
-            bridge.calls.configure(srv.get("normal_tps") or 0, srv.get("factor") or serverhealth.FACTOR)
             if spec.get("cell_net"):   # the agent's cell has a network of its own: the bridge reaches it by a socket
                 from .cellnet import forward
                 try:
