@@ -199,14 +199,18 @@ def test_model_quota_a_paced_alternate_flag_off_leaves_the_run_on_core(env, monk
 def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_an_alternate(env, monkeypatch, tmp_path):
     from ttp import modelquota, route
     p, d = _mq_paced(env, monkeypatch, tmp_path)
-    for n, task in enumerate(({"kind": "review"}, {"kind": "plan"}, {"kind": "question"}, {"reply_chat": "c1"},
-                              {"spec": "Goal: x\nconclusion: the verdict"},
-                              {"spec": "Goal: reset the device with tt-smi and run the test on the board", "resources": ["blx04-device"]})):
-        prov, _, note = _route_dispatch(p, d, monkeypatch, title=f"paced, kept on core {n}", **task)
-        assert prov != "chat" and modelquota.KEY not in (note.get(route.KEY) or {}), (task, note)
-    now = time.time()   # a coordinator wake is shed for the pace too: its class is never an alternate's
-    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "coordinator", now) is None
-    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", now)["to"] == "alt-a"
+    now = time.time()
+    plain = {"id": 0, "kind": "work", "spec": "Goal: fix the parser."}
+    got = d._route_entry(plain, "light", route.TO, _RT_MODEL, now, cls="worker")
+    assert got["fallback"] == "none" and got["model"] == "alt-a", "a plain worker run does take it"
+    for n, (task, cls) in enumerate(((dict(plain, kind="review"), "worker"), (dict(plain, kind="plan"), "worker"),
+                                     (dict(plain, kind="question"), "worker"), (dict(plain, reply_chat="c1"), "worker"),
+                                     (dict(plain, spec="Goal: x\nconclusion: the verdict"), "worker"),
+                                     (plain, "coordinator"),
+                                     (dict(plain, spec="Goal: reset the device with tt-smi and run the test on the board",
+                                           resources=["board-device"]), "worker"))):
+        got = d._route_entry(task, "light", route.TO, _RT_MODEL, now, cls=cls)
+        assert modelquota.KEY not in got and got["model"] == _RT_MODEL and got["fallback"] == "paced", (task, cls, got)
 
 
 def test_model_quota_takes_a_flash_alternate_only_under_five_percent_refusals(env, monkeypatch):

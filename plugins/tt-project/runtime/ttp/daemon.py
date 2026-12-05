@@ -14928,8 +14928,11 @@ class Daemon:
             return None
 
     def _paced_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
-        """The modelquota record of the alternate a run shed for the host's pace starts on, else None."""
+        """The modelquota record of the alternate a run shed for the host's pace starts on, else None; device work
+        takes none (_rank_exempt)."""
         try:
+            if self._rank_exempt(task):
+                return None
             return modelquota.paced_route(self.p.db, self.cfg, self.p.state, model, task, cls, now, self.p.name, tier)
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: paced alternate not checked: {type(e).__name__}: {e}")
