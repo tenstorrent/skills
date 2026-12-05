@@ -1044,7 +1044,7 @@ def tree_key(top) -> str:
     return "t" + hashlib.sha256(os.path.realpath(str(top)).encode()).hexdigest()[:12] if top else ""
 
 
-def _git_common_dir(top) -> str:
+def _common_dir(top) -> str:
     """The real path of the common git dir of the repository at `top`; "" when `top` is not in one."""
     if not top:
         return ""
@@ -1063,14 +1063,14 @@ def _git_common_dir(top) -> str:
 def repo_key(top) -> str:
     """The short id of the git repository at `top` (its common git dir, so all its worktrees share it);
     "" when `top` is not in one."""
-    common = _git_common_dir(top)
+    common = _common_dir(top)
     return hashlib.sha256(common.encode()).hexdigest()[:12] if common else ""
 
 
 def repo_name(top) -> str:
     """The directory name of the git repository at `top` (its main checkout's, or a bare repository's
     without .git, so all its worktrees share it), for its checks lane's label; "" when not in one."""
-    common = Path(_git_common_dir(top) or ".")
+    common = Path(_common_dir(top) or ".")
     return (common.parent.name if common.name == ".git" else common.name.removesuffix(".git")) if str(common) != "." else ""
 
 
