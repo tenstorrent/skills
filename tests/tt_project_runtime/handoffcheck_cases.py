@@ -883,6 +883,8 @@ def test_the_base_failing_run_check_matches_each_whole_handoff_line():
     assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad\n1 failed"})
     semi = "Base 204b996ad: cd repo; python -m pytest -q tests/test_example.py -> 1 failed"
     assert handoffcheck.new_test_gap(diff, {"self_check": semi}) is None
+    checkout = "git checkout 204b996ad -- plugins && git checkout HEAD -- tests; pytest tests/test_example.py -> 1 failed"
+    assert handoffcheck.new_test_gap(diff, {"self_check": checkout}) is None
 
 
 def test_a_glm_hand_off_is_sent_back_for_an_incident_comment_and_passes_once_it_states_the_rule(env):

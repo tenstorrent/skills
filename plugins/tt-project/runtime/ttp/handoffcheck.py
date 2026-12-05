@@ -101,11 +101,9 @@ REAL_PATH = re.compile(r"(?<!endswith\()(?<!startswith\()(?<![\w\"'])[rfbRFB]{0,
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?/|test_[^/]*\.py$|[^/]*_test\.py$)")
 NEW_TEST = re.compile(r"^\+\s*(?:async\s+)?def (test_\w+)|^\+\s*(?:it|test)\(\s*[\"'`]([^\"'`]+)")
 # A run line: the new tests fail on the base, however it is named (main, the old code, a revert, a sha).
-_BASE_WORD = r"(?:base|main|master|old|before|parent|revert\w*)"
-_BEFORE = rf"\b(?:{_BASE_WORD}|[0-9a-f]{{7,40}})\b"
+_BEFORE = r"\b(?:base|main|master|old|before|parent|revert\w*|[0-9a-f]{7,40})\b"
 BASE_FAILS = re.compile(rf"(?i){_BEFORE}.*\bfail|\bfail.*{_BEFORE}")
-BASE_MARK = re.compile(rf"(?i)\b{_BASE_WORD}\b")
-HEAD_MARK = re.compile(r"(?i)\bhead\b")
+HEAD_SHA = re.compile(r"(?i)\bhead\W{0,3}[0-9a-f]{7,40}\b")   # a sha naming the head is no base
 _NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
 # a spec that is itself one part of a stack: "part N of M", a line starting "stacked part", a "part N:" title
 STACKED = re.compile(rf"(?i)\bpart {_NUM} of {_NUM}\b|^[ \t>*-]*stacked part\b|^[ \t>*-]*part {_NUM}:", re.M)
@@ -197,8 +195,8 @@ def _new_tests(diff_text: str) -> list[tuple[str, str]]:
 
 
 def _base_fails(line: str) -> bool:
-    """One line shows a base failure; a head-only line does not become one merely by naming a sha."""
-    return bool(BASE_FAILS.search(line)) and not (HEAD_MARK.search(line) and not BASE_MARK.search(line))
+    """One line shows a base failure; a sha that names the head does not make a head-only line one."""
+    return bool(BASE_FAILS.search(HEAD_SHA.sub("", line)))
 
 
 def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str | None:
@@ -206,17 +204,9 @@ def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str |
     that cannot fail (it already passed there, or its stub records too little). `own` (from _own_tests) keeps
     only the tests the task's own commits add; None counts every one the diff adds."""
     tests = [name for path, name in _new_tests(diff_text) if own is None or (path, name) in own]
-    def lines(value):
-        if isinstance(value, str):
-            yield from value.splitlines()
-        elif isinstance(value, dict):
-            for item in value.values():
-                yield from lines(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from lines(item)
-    told = lines({k: v for k, v in handoff.items() if k != "commits"})   # its own commit ids run nothing
-    if tests and not any(_base_fails(line) for line in told):
+    from .aitag import _leaves
+    told = _leaves({k: v for k, v in handoff.items() if k != "commits"})   # its own commit ids run nothing
+    if tests and not any(_base_fails(line) for text in told for line in text.splitlines()):
         return ("New tests (" + ", ".join(tests[:5]) + ") with no line showing them fail on the base commit: "
                 "run them there and put the command and its failing result in your self_check.")
     return None

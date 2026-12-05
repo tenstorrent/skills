@@ -523,11 +523,9 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
             + (f"; {out['note']}" if out["note"] else ""))
     out["text"] = text
     if task and why.startswith(COORD_STOP):
-        from . import timefmt
+        from . import timefmt, worktree
         try:
-            current = p.db.one("SELECT dir FROM runs WHERE task=? AND dir IS NOT NULL "
-                               "ORDER BY ended IS NULL DESC, id DESC LIMIT 1", (task,))
-            run_dir = Path(current["dir"]) if current else rc.parent
+            run_dir = worktree.last_run_dir(p, task) or rc.parent
             noted = durable_append(run_dir / "progress.md",
                                    f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
         except OSError:
@@ -1427,7 +1425,8 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
     me = p.db.task(int(caller)) if caller and str(caller).isdigit() else None
     if me is None or me["status"] in OPEN_WAITER_SKIP or int(me["priority"]) != 1:
         return False, (f"refused: its task #{t['id']} is {t['status']}; only a job of an ended task, or one holding "
-                       "a resource of the calling open priority-1 task, may be stopped")
+                       "a resource of the calling open priority-1 task, or the live coordinator with --why and a "
+                       "`ttp audit why`, may stop it")
     cfg = p.config()
     mine = {locks.canonical(cfg, r) for r in task_resources(me)}
     common = sorted(mine & job_resources(p, rc))

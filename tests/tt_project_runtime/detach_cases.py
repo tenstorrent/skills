@@ -1563,7 +1563,8 @@ def test_detach_stop_still_refuses_another_task_or_a_caller_without_a_task_ident
         mine = p.db.one("SELECT id FROM runs WHERE dir=?", (str(rc.parent),))["id"]
         theirs = _add_run(p, other, "other-now")
         refused = (f"refused: its task #{tid} is running; only a job of an ended task, or one holding a resource "
-                   "of the calling open priority-1 task, may be stopped")
+                   "of the calling open priority-1 task, or the live coordinator with --why and a `ttp audit why`, may "
+                   "stop it")
         for e in (_as(other, theirs), _as("", ""), _as(tid, ""), _as(tid, theirs), _as(other, mine),
                   _as(tid, "999999"), _as(f" {tid}", mine)):
             r = _ttp_run(p, "detach", "--stop", str(rc), env=e)
@@ -3575,8 +3576,11 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
 
         p.db.x("UPDATE runs SET ended=?, status='done' WHERE task=? AND ended IS NULL", (time.time(), tid))
-        queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="queued")
-        p.db.x("UPDATE runs SET ended=?, status='done' WHERE task=? AND ended IS NULL", (time.time(), tid))
+        queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="running")
+        live = p.runs / "live-task"
+        live.mkdir()
+        p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+               (tid, "worker", "fake", time.time(), "running", str(live)))
         try:
             monkeypatch.setenv("TTP_ROLE", "coordinator")
             noted = []
@@ -3586,9 +3590,8 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
             assert queued_out["caller_run"] == coord_run and queued_out["task"] == tid, queued_out
             assert "progress note was not written" in queued_out["text"], queued_out
             assert "queued coordinator stop" in queued_rc.with_suffix(".lost").read_text()
-            latest = Path(p.db.one("SELECT dir FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))["dir"])
             (path, text), = noted
-            assert path == latest / "progress.md" and "queued coordinator stop" in text, noted
+            assert path == live / "progress.md" and "queued coordinator stop" in text, noted
         finally:
             _end_group(queued_pgid)
     finally:

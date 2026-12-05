@@ -2779,7 +2779,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   started the job and the reason), or one holding a resource of the calling open priority-1 task. The
   persistent coordinator, each of whose wakes is a new run with no task, may stop a job any of its wakes
   detached from a live coordinator run that holds a `ttp audit why`, and `ttp detach --list` there lists
-  the jobs of its wakes of the last 14 days; anyone else is refused (exit 3). A stopped job is never relaunched at boot. Such a stop (also a spend
+  the jobs of its wakes of the last 14 days. With `--why` and a `ttp audit why`, a live coordinator run may
+  also stop a job of any open task of its own project; the stop names both runs and the reason and adds a
+  note to the task's latest run's progress.md. Anyone else is refused (exit 3). A stopped job is never relaunched at boot. Such a stop (also a spend
   cap's, or the daemon's of an ended task's job) writes `<name>.rc` holding 137 (128 + SIGKILL) beside its
   `<name>.lost` unless the job wrote its own, so a reader of the .rc alone sees an ended job, not a dead
   one; `ttp detach --check` prints `stopped on purpose rc=137 (<why>)` and the closed record is `ended`
