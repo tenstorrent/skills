@@ -1287,7 +1287,7 @@ class Bridge:
         self.floors = {str(m): int(f) for m, f in (max_tokens_floors or {}).items() if f}   # vendor max_tokens_floor values
         self.context_window = int(context_window or 0)
         self.effort, self.fields, self.rejected = effort, dict(fields or {}), False   # effort_fields
-        self.no_stream = False   # the upstream refused a stream for a whole-answer call (_send): whole answers from then on
+        self.no_stream: set[str] = set()   # the models whose upstream refused a stream for a whole-answer call (_send): their whole answers go plain
         self.token = secrets.token_urlsafe(24)
         self.last_fault, self.faults = "", {}   # the last call's endpoint fault kind (fault_of), counts
         self.upstream: dict = {}   # the last failed answer's HTTP status and error code (upstream_of)
@@ -1667,8 +1667,8 @@ class Bridge:
                         detail = e.read(2000).decode("utf-8", "replace")
                     except Exception:
                         detail = ""
-                if whole and not self.no_stream and e.code in REJECT_STATUSES and re.search(r"(?<![a-z])stream", detail.lower()) and not too_long(detail):
-                    self.no_stream = True
+                if whole and used not in self.no_stream and e.code in REJECT_STATUSES and re.search(r"(?<![a-z])stream", detail.lower()) and not too_long(detail):
+                    self.no_stream.add(used)
                     continue
                 got = glmquota.parse(detail, e.headers) if e.code == 429 else {}
                 left = short_quota_wait(detail, got) if e.code == 429 else None
@@ -1714,7 +1714,7 @@ class Bridge:
 
     def _streamed(self, req: dict, body: dict) -> dict:
         """`req` as a stream asking for usage; a whole-answer client call too (_whole), unless the upstream refused one."""
-        if not body.get("stream") and self.no_stream:
+        if not body.get("stream") and req.get("model") in self.no_stream:
             return req
         return {**req, "stream": True, "stream_options": {**(req.get("stream_options") or {}), "include_usage": True}}
 
@@ -1722,10 +1722,10 @@ class Bridge:
         """The whole answer of a call the client wanted whole: the upstream's stream read under the idle limit
         and added up (assemble_chat), or its plain JSON body. None once a failure was answered to `h`: a
         stream that went quiet or broke (a hung call, counted and retryable as _stream's), or one cut short."""
+        chunks, done, end = [], False, time.monotonic() + self.timeout   # the overall timeout still bounds a trickle
         try:
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
                 return json.loads(resp.read())
-            chunks, done, end = [], False, time.monotonic() + self.timeout   # the overall timeout still bounds a trickle
             for raw in resp:
                 if time.monotonic() > end:
                     raise TimeoutError("the upstream answer took longer than the call timeout")
@@ -1751,6 +1751,8 @@ class Bridge:
             self._end_call(h, 0, "parse")
             h._reply(*self._malformed("the upstream answer is not complete JSON"))
         except OSError as e:
+            if done and any(c.get("usage") for c in chunks):   # finished and counted, then quiet before [DONE]: a whole answer
+                return assemble_chat(chunks)
             self._end_call(h, 0, "stream")
             self._fault(0)
             self._hung(e)
@@ -1781,8 +1783,8 @@ class Bridge:
                     self._end_call(h, 0, "other")
                     return h._reply(*self._fault_reply(_chunk_error(data, self._scrub), data))
                 self._ok()
-                self._count(data.get("usage"))
-                self._end_call(h, usage_of(data.get("usage"))["output_tokens"])
+                got = self._count_whole(data, req)
+                self._end_call(h, usage_of(got)["output_tokens"])
                 self._scan(output_parts(data))
                 return h._reply(200, data)
             h.send_response(200)
@@ -1818,6 +1820,18 @@ class Bridge:
                 self._count(usage)
                 self._scan(parts)
                 self._end_call(h, usage_of(usage)["output_tokens"] or seen // 120, status)
+
+    def _count_whole(self, data: dict, req: dict) -> dict:
+        """Count a whole answer's usage; an upstream that ignored include_usage gave none, so it is counted as an
+        estimate (about 4 characters a token, `usage.estimated` calls), never dropped. Returns what was counted."""
+        u = data.get("usage")
+        if not isinstance(u, dict):
+            u = {"prompt_tokens": estimate_tokens(req),
+                 "completion_tokens": max(sum(len(t) for _, t in output_parts(data)) // 4, 1)}
+            with self._swap_lock:
+                self.usage["estimated"] = self.usage.get("estimated", 0) + 1
+        self._count(u)
+        return u
 
     def _count(self, u) -> None:
         if not isinstance(u, dict):
@@ -1930,8 +1944,8 @@ class Bridge:
                     self._end_call(h, 0, "other")
                     return h._reply(*self._fault_reply(_chunk_error(data, self._scrub), data))
                 self._ok()
-                self._count(data.get("usage"))   # a translated call is counted too (cached apart: usage_of)
-                self._end_call(h, usage_of(data.get("usage"))["output_tokens"])
+                got = self._count_whole(data, req)   # a translated call is counted too (cached apart: usage_of)
+                self._end_call(h, usage_of(got)["output_tokens"])
                 self._scan(output_parts(data))
                 out = from_chat(data, body.get("model") or self.model, think, self.emission_guard)
                 self._returned(sum(1 for b in out["content"] if b.get("type") == "thinking"))

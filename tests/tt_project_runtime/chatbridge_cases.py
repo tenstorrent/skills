@@ -263,7 +263,7 @@ def test_chatbridge_answers_a_withdrawn_model_itself_after_missing_max_upstream_
 class _SlowChat:
     """An upstream that answers after `first_s` (default `delay_s`): a 400 error, or SSE chunks spaced `delay_s` apart."""
 
-    def __init__(self, delay_s, chunks=None, first_s=None):
+    def __init__(self, delay_s, chunks=None, first_s=None, hold_s=0):
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
@@ -287,6 +287,9 @@ class _SlowChat:
                         self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
                         self.wfile.flush()
                         time.sleep(delay_s)
+                    if hold_s:   # the stream ends in silence: no [DONE], the socket held open
+                        time.sleep(hold_s)
+                        return
                     self.wfile.write(b"data: [DONE]\n\n")
                 except OSError:
                     pass
@@ -5647,6 +5650,46 @@ def test_chatbridge_whole_answer_falls_back_to_a_plain_request_when_the_upstream
     sent = [x["body"] for x in up.seen if "body" in x]
     assert codes == [200, 200] and len(sent) == 3, (codes, sent)
     assert sent[0]["stream"] is True and not sent[1].get("stream") and not sent[2].get("stream")
+
+
+def test_chatbridge_a_stream_refusal_is_kept_per_model_so_a_swapped_in_model_streams_again(mock_chat):
+    from ttp.chatbridge import Bridge
+    up = mock_chat((400, {"error": {"message": "stream not supported", "type": "invalid_request_error"}}),
+                   (200, _WHOLE), (200, _WHOLE))
+    body = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+    with Bridge(up.url, _CB_KEY, "m") as b:
+        _post(b, body, path="/v1/chat/completions")
+        b.model = "other"   # what a swap to a stand-in does
+        _post(b, body, path="/v1/chat/completions")
+    sent = [x["body"] for x in up.seen if "body" in x]
+    assert [x["model"] for x in sent] == ["m", "m", "other"], sent
+    assert sent[0]["stream"] is True and not sent[1].get("stream") and sent[2]["stream"] is True
+
+
+def test_chatbridge_a_whole_answer_whose_stream_finished_and_counted_then_went_quiet_is_complete():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(0, _PIECES, hold_s=6)   # finish_reason and usage sent, then silence without [DONE]
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+            t0 = time.time()
+            code, text = _post(b, {**_STREAM_BODY, "stream": False}, path="/v1/chat/completions")
+            spent, st = time.time() - t0, b.stats()
+    finally:
+        up.close()
+    assert spent < 4 and code == 200 and json.loads(text)["choices"][0]["message"]["content"] == "Hello", (spent, code, text)
+    assert st["faults"] == {} and st["usage"]["output_tokens"] == 7
+
+
+def test_chatbridge_a_whole_answer_without_usage_is_counted_as_an_estimate():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(0, _PIECES[:-1])   # an upstream that ignores stream_options.include_usage
+    try:
+        with Bridge(up.url, _CB_KEY, "m") as b:
+            code, _ = _post(b, {**_STREAM_BODY, "stream": False}, path="/v1/chat/completions")
+            usage = b.stats()["usage"]
+    finally:
+        up.close()
+    assert code == 200 and usage["calls"] == 1 and usage["estimated"] == 1 and usage["output_tokens"] > 0, usage
 
 
 def test_a_run_finishing_with_hung_calls_in_its_bridge_stats_lands_them_in_the_model_counts(env, monkeypatch):
