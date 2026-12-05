@@ -300,6 +300,30 @@ def test_model_quota_a_planned_check_names_its_model_short_and_user_ordered_task
     assert (routed(origin="user") or {}).get("model") != "vendor/alt-a", "no room: the usual route decides"
 
 
+def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note_and_run_json(env, monkeypatch):
+    from ttp import budget as bud
+    from ttp import coordinator as coord
+    p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    d._load_config()
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda role, prompt, provider, tier, cwd, **k: started.append((provider, k.get("note") or {})) or 0)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.root), None))
+    for prov in (d.cfg.get("core_provider", "claude"), "chat"):
+        d.gates[prov] = bud.Gate(prov, regime="windows", max_parallel=6)
+    assert coord.apply(p, [{"type": "task_add", "title": "watch", "spec": "Goal: watch the job.\nconclusion: the table",
+                            "tier": "light", "kind": "work", "priority": 5}]) == []
+    task = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+    p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
+                                                                "wake_reason": "plan_check"}), task["id"]))
+    d.dispatch()
+    assert started, "the planned check started"
+    prov, note = started[-1]
+    assert prov == "chat" and note["check_model"]["took"] is True and note["check_model"]["model"] == "alt-a", started
+    assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
+
+
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
     """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
     from ttp import modelquota, route
