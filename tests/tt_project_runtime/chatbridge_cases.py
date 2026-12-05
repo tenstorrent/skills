@@ -411,7 +411,7 @@ reply = json.loads(urllib.request.urlopen(req, timeout=30).read())
 with open(out + ".tmp", "w") as f:
     json.dump({"url": url, "reply": reply, "env": dict(os.environ), "argv": sys.argv}, f)
 os.rename(out + ".tmp", out)
-print(json.dumps({"type": "result", "result": reply["content"][0]["text"]}), flush=True)
+print(json.dumps({"type": "result", "result": next(b["text"] for b in reply["content"] if b["type"] == "text")}), flush=True)
 if len(sys.argv) > 2:
     clock = os.environ.get("TTP_TEST_AWAKE_FILE")
     if clock:   # the runner's test clock: its limit counts this work, not start-up delays
@@ -451,7 +451,8 @@ def _port_closed(url: str) -> bool:
 
 
 def test_runner_runs_a_chat_agent_through_its_bridge_and_stops_it_at_the_end(env, tmp_path, mock_chat):
-    up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
+    up = mock_chat((200, {"choices": [{"message": {"content": "pong", "reasoning_content": "job thought"},
+                                       "finish_reason": "stop"}]}))
     run_dir, seen, run_env = _chat_run(tmp_path, up)
     subprocess.run([sys.executable, "-m", "ttp.runner", str(run_dir)], cwd=str(RUNTIME), env=run_env,
                    timeout=_load_scaled(120))
@@ -459,7 +460,9 @@ def test_runner_runs_a_chat_agent_through_its_bridge_and_stops_it_at_the_end(env
     assert info["rc"] == 0, (run_dir / "runner.log").read_text() if (run_dir / "runner.log").exists() else info
     assert info["bridge"]["spill"]["arm"] in ("spill", "control")   # the runner turns the spill on for a chat-bridge run
     got = json.loads(seen.read_text())
-    assert got["reply"]["content"] == [{"type": "text", "text": "pong"}]
+    blocks = got["reply"]["content"]
+    assert blocks[0]["type"] == "thinking" and blocks[0]["thinking"] == "job thought"
+    assert blocks[1] == {"type": "text", "text": "pong"}
     assert got["url"].startswith("http://127.0.0.1:") and _port_closed(got["url"])
     assert up.seen[0]["auth"] == f"Bearer {_CB_KEY}" and up.seen[0]["body"]["max_tokens"] == 64   # the user's cap, not the client's 10
     # The key is in no run file, not in the agent's environment or argv, not in run.json.
@@ -798,7 +801,8 @@ def test_chatbridge_context_window_sets_the_agents_compaction_window(env, tmp_pa
     assert len(bad) == 1 and "context_window" in bad[0]
     # The launch: the agent gets Claude Code's compaction window with it, and nothing new without it.
     for window in (32768, None):
-        up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
+        up = mock_chat((200, {"choices": [{"message": {"content": "pong", "reasoning_content": "job thought"},
+                                       "finish_reason": "stop"}]}))
         sub = tmp_path / str(window)
         sub.mkdir()
         run_dir, seen, run_env = _chat_run(sub, up, bridge={"context_window": window} if window else None)
@@ -4725,19 +4729,23 @@ def test_chatbridge_relays_openai_calls_with_their_own_tools_and_counts_usage(mo
     # effort fields, under the run token (never the key); streamed or not, its usage is counted for the run.
     from ttp.chatbridge import Bridge
     tool = {"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}
-    up = mock_chat((200, {"choices": [{"message": {"role": "assistant", "tool_calls": [
-        {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}]},
+    up = mock_chat((200, {"choices": [{"message": {"role": "assistant", "reasoning_content": "whole thought",
+        "tool_calls": [{"id": "c1", "type": "function",
+                        "function": {"name": "bash", "arguments": '{"command": "ls"}'}}]},
         "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 50, "completion_tokens": 7}}),
-        (200, [{"choices": [{"index": 0, "delta": {"content": "done"}}]},
+        (200, [{"choices": [{"index": 0, "delta": {"reasoning_content": "stream thought"}}]},
+               {"choices": [{"index": 0, "delta": {"content": "done"}}]},
                {"choices": [], "usage": {"prompt_tokens": 80, "completion_tokens": 3,
                                          "prompt_tokens_details": {"cached_tokens": 40}}}]))
     with Bridge(up.url, _CB_KEY, "up-model", effort="max", fields={"reasoning_effort": "high"}) as b:
         status, text = _post(b, {"model": "whatever", "tools": [tool], "reasoning_effort": "low",
                                  "messages": [{"role": "user", "content": "hi"}]}, path="/v1/chat/completions")
-        assert status == 200 and json.loads(text)["choices"][0]["message"]["tool_calls"][0]["id"] == "c1"
+        message = json.loads(text)["choices"][0]["message"]
+        assert status == 200 and message["tool_calls"][0]["id"] == "c1"
+        assert message["reasoning_content"] == "whole thought"
         status, text = _post(b, {"model": "whatever", "stream": True, "messages": [{"role": "user", "content": "x"}]},
                              path="/v1/chat/completions")
-        assert status == 200 and '"done"' in text and "[DONE]" in text
+        assert status == 200 and '"done"' in text and "stream thought" in text and "[DONE]" in text
         assert _post(b, {"messages": []}, token="wrong", path="/v1/chat/completions")[0] == 401
         stats = b.stats()
     first, second = up.seen[0]["body"], up.seen[1]["body"]
@@ -5905,14 +5913,17 @@ def test_detached_chat_job_answers_after_its_parent_and_non_chat_is_unchanged(tm
     assert _wait_for(rc.exists) and rc.read_text().strip() == "0"
     assert (plain / "plain.out").read_text() == "kept" and called["argv"][-len(command):] == command
 
-    up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
+    up = mock_chat((200, {"choices": [{"message": {"content": "pong", "reasoning_content": "job thought"},
+                                       "finish_reason": "stop"}]}))
     run_dir, seen, run_env = _chat_run(tmp_path, up)
     _detach_from_ended_parent(run_dir, run_env, tmp_path / "agent.py", seen, slow=2)
     rc = run_dir / "job.rc"
     assert _wait_for(rc.exists, _load_scaled(60)) and rc.read_text().strip() == "0", \
         (run_dir / "job.log").read_text()
     got = json.loads(seen.read_text())
-    assert got["reply"]["content"] == [{"type": "text", "text": "pong"}]
+    blocks = got["reply"]["content"]
+    assert blocks[0]["type"] == "thinking" and blocks[0]["thinking"] == "job thought"
+    assert blocks[1] == {"type": "text", "text": "pong"}
     assert got["url"] != (run_dir / "parent-url").read_text(), "the job did not inherit the parent's dead port"
     assert _port_closed(got["url"]), "the job's bridge ends with the job"
     assert up.seen[0]["body"]["model"] == "up-model" and up.seen[0]["body"]["max_tokens"] == 64
@@ -5940,7 +5951,8 @@ def test_detached_chat_job_answers_after_its_parent_and_non_chat_is_unchanged(tm
 
 def test_detached_chat_jobs_bridge_stops_with_the_job(tmp_path, mock_chat):
     from ttp import detach
-    up = mock_chat((200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}))
+    up = mock_chat((200, {"choices": [{"message": {"content": "pong", "reasoning_content": "job thought"},
+                                       "finish_reason": "stop"}]}))
     run_dir, seen, run_env = _chat_run(tmp_path, up)
     _detach_from_ended_parent(run_dir, run_env, tmp_path / "agent.py", seen, extra=("60",))
     assert _wait_for(seen.exists), (run_dir / "job.log").read_text()
