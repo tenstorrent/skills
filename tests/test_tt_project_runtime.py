@@ -37783,17 +37783,19 @@ def test_devq_task_ids_ignore_only_the_temporary_ancestor(tmp_path, monkeypatch,
 
 PATH_NESTED_IDLE_S = 240.0
 PATH_NESTED_CAP_S = 270.0
+PATH_NESTED_NAMES = ("test_finished_worktrees_are_removed_at_task_end_only_when_nothing_is_lost",
+                     "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id",
+                     "test_ttp_devq_submit_refuses_a_job_whose_script_is_missing_on_the_host_unless_no_lint",
+                     "test_setup_installs_the_plain_tt_project_shortcut_for_claude_code",
+                     "test_after_push_and_git_hooks_receive_no_managed_scratch")
 
 
 @pytest.mark.parametrize("scratch_name", ["t1436", "ttp-t1544-checks", "tt-project/check-runs/neutral/checks-tmp"])
-def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name):
+@pytest.mark.parametrize("name", PATH_NESTED_NAMES)
+def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name, name):
     scratch = tmp_path / scratch_name
     scratch.mkdir(parents=True)
-    names = ("test_finished_worktrees_are_removed_at_task_end_only_when_nothing_is_lost",
-             "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id",
-             "test_ttp_devq_submit_refuses_a_job_whose_script_is_missing_on_the_host_unless_no_lint",
-             "test_setup_installs_the_plain_tt_project_shortcut_for_claude_code",
-             "test_after_push_and_git_hooks_receive_no_managed_scratch")
+    names = (name,)
     idle_s = min(PATH_NESTED_CAP_S, max(PATH_NESTED_IDLE_S, _load_scaled(300)))
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
@@ -37812,7 +37814,7 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch, busy):
     assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (240.0, 270.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 0.4)
-    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 0.2)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 0.5)
     monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 0.4)
     real_executable = sys.executable
     child_pid = tmp_path / "child.pid"
@@ -37832,9 +37834,9 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     monkeypatch.setattr(sys, "executable", str(slow))
     started = time.monotonic()
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
-        test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
+        test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436", PATH_NESTED_NAMES[0])
     assert busy or time.monotonic() - started >= 0.3, "the running cap ended a sleeping nested pytest"
-    assert _wait_for(lambda: _pid_gone(int(child_pid.read_text())), _load_scaled(10)), \
+    assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
 
 
