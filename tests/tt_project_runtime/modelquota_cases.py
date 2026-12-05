@@ -1320,3 +1320,20 @@ def test_model_quota_a_spec_talking_about_device_runs_is_no_device_work_but_an_o
                  "reset the device", "soak overnight", "launch every device run"):
         task = {"kind": "code", "spec": f"Goal: x.\nThen {step}."}
         assert d._quota_alt(task, _RT_MODEL, "worker", now, "standard") is None, step
+
+
+def test_model_quota_ssh_broker_and_ledger_steps_are_device_work_for_the_shared_exempt_check(env, monkeypatch):
+    """deviceplan.device (the exempt check every ranked swap and alternate reads) covers the words keeps_core keeps on core."""
+    from ttp import deviceplan, glmwork
+    p, d = _mq_split(env, monkeypatch)
+    _mq_used(_RT_MODEL, 10, 9)
+    now = time.time()
+    for step in ("run `ssh bhost1 uptime` there", "submit a broker job for it", "run it through the broker",
+                 "`ttp machines change add bhost1 \"x\" --undo none`"):
+        task = {"kind": "code", "spec": f"Goal: x.\nThen {step}."}
+        assert deviceplan.device(task, d.cfg) and glmwork._device(task, d.cfg) and d._rank_exempt(task), step
+        assert d._quota_alt(task, _RT_MODEL, "worker", now, "standard") is None, step
+    for talk in ("never run ssh bhost1 by hand", "a read such as `ttp machines list` is fine", "the broker's code is in broker.py"):
+        task = {"kind": "code", "spec": f"Goal: x.\n{talk}."}
+        assert not deviceplan.device(task, d.cfg) and not d._rank_exempt(task), talk
+        assert (d._quota_alt(task, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a", talk

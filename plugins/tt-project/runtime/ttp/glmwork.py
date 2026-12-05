@@ -393,14 +393,17 @@ def _unnegated(rx: re.Pattern, text: str, keep=None) -> bool:
                for m in rx.finditer(text))
 
 
+def device_words(task: dict) -> bool:
+    """`task`'s title and own_spec (quoted words kept) name a broker job, an ssh or scp call or a machine-ledger
+    write: device-side work beside the resources and test words deviceplan.device reads."""
+    text = f"{task.get('title') or ''}\n{own_spec(task.get('spec'), words=True)}"
+    return bool(BROKER_JOB.search(text) or _unnegated(REMOTE_CMD, text) or _unnegated(MACHINES_CALL, text, _ledger_write))
+
+
 def _device(task: dict, cfg: dict) -> bool:
-    """keeps_core's device keeper: `task`'s resources, or its title and own_spec with quoted words kept, name a
-    device, a broker job, an ssh or scp call or a machine-ledger write."""
+    """keeps_core's device keeper: deviceplan.device over `task`'s own words, quoted words kept."""
     from . import deviceplan
-    own = {**task, "spec": own_spec(task.get("spec"), words=True)}
-    text = f"{task.get('title') or ''}\n{own['spec']}"
-    return bool(deviceplan.device(own, cfg) or BROKER_JOB.search(text) or _unnegated(REMOTE_CMD, text)
-                or _unnegated(MACHINES_CALL, text, _ledger_write))
+    return deviceplan.device({**task, "spec": own_spec(task.get("spec"), words=True)}, cfg)
 
 
 def _follows_device(db, task: dict, cfg: dict, hops: int = 3) -> bool:

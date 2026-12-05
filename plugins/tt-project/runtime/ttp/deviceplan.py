@@ -146,10 +146,11 @@ def on(cfg: dict) -> bool:
 
 
 def device(task: dict | None, cfg: dict) -> bool:
-    """Device work, as glmwork.keeps_core reads it: its resources or its spec name a device or machine."""
-    from . import glmguard, tierfloor
+    """Device work, as glmwork.keeps_core reads it: its resources or its spec name a device, a machine, a broker
+    job, an ssh call or a machine-ledger write."""
+    from . import glmguard, glmwork, tierfloor
     t = task or {}
-    return glmguard.device_task(t, cfg) or tierfloor.device_run(t, cfg) or \
+    return glmguard.device_task(t, cfg) or tierfloor.device_run(t, cfg) or glmwork.device_words(t) or \
         bool(tierfloor.DEVICE_SPEC.search(f"{t.get('title') or ''}\n{t.get('spec') or ''}"))
 
 
