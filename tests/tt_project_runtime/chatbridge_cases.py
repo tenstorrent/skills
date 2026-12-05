@@ -6029,3 +6029,60 @@ time.sleep(0.2)
         (run_dir / "job.log").read_text()
     recorded = list(run_dir.glob("chatjob-*.json"))
     assert len(recorded) == 1 and json.loads(recorded[0].read_text())["usage"]["calls"] == 1
+
+
+def test_detached_chat_job_serializes_concurrent_stats_writes(tmp_path, monkeypatch):
+    import threading
+    from ttp import chatbridge, chatjob
+
+    active, peak, guard = 0, 0, threading.Lock()
+    def entered():
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+    def left():
+        nonlocal active
+        with guard:
+            active -= 1
+
+    class FakeBridge:
+        def __init__(self):
+            self.calls = 0
+            self.server = None
+        def start(self):
+            self.server = type("Server", (), {"daemon_threads": True})()
+            return self
+        def stats(self):
+            entered()
+            got = {"usage": {"calls": self.calls}}
+            left()
+            return got
+        def stop(self):
+            pass
+    bridge = FakeBridge()
+    monkeypatch.setattr(chatbridge.Bridge, "from_settings", lambda _spec: bridge)
+    monkeypatch.setattr(chatjob, "agent_env", lambda *_args: {})
+    (tmp_path / "run.json").write_text(json.dumps({"bridge": {"endpoint": "cloud", "model": "m"}}))
+    real_save = chatjob._save_stats
+    def save(path, stats):
+        entered()
+        real_save(path, stats)
+        left()
+    monkeypatch.setattr(chatjob, "_save_stats", save)
+    def run(_argv, env):
+        def called():
+            bridge.calls += 1
+            bridge.on_stats()
+        threads = [threading.Thread(target=called) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return 0
+    monkeypatch.setattr(chatjob.subprocess, "call", run)
+    assert chatjob.main([str(tmp_path), "--", "agent"]) == 0
+    assert peak == 1
+    stats = [json.loads(f.read_text()) for f in tmp_path.glob("chatjob-*.json")]
+    assert len(stats) == 1 and stats[0]["usage"]["calls"] == 2
