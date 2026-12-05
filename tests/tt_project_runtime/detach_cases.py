@@ -3580,6 +3580,21 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         data = json.loads(event["data"])
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
 
+        unwritten_rc, unwritten_pgid = _locked_job(p, tid, broker, name="unwritten", status="queued")
+        try:
+            def fail_progress(path, text):
+                raise OSError("progress unavailable")
+            monkeypatch.setattr(jobstop, "durable_append", fail_progress)
+            monkeypatch.setenv("TTP_ROLE", "coordinator")
+            jobstop.request(p, unwritten_rc, "", str(coord_run), "the next attempt still needs this")
+            (out,) = jobstop.serve_requests(p)
+            assert "progress note was not written" in out["text"], out
+            queued = p.db.task(tid)
+            prompt = worker_task(p, queued, str(p.root), queued["branch"])
+            assert "the next attempt still needs this" in prompt, "a progress failure never loses the stop note"
+        finally:
+            _end_group(unwritten_pgid)
+
         p.db.x("UPDATE runs SET ended=?, status='done' WHERE task=? AND ended IS NULL", (time.time(), tid))
         queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="running")
         live = p.runs / "live-task"

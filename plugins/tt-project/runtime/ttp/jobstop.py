@@ -525,11 +525,11 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
     if task and why.startswith(COORD_STOP):
         from . import timefmt, worktree
         note = f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n"
+        p.db.x("UPDATE tasks SET spec=RTRIM(COALESCE(spec,'')) || ? WHERE id=? AND status='queued'",
+               (f"\n\n## Update\n{note}", task))
         try:
             run_dir = worktree.last_run_dir(p, task) or rc.parent
             noted = durable_append(run_dir / "progress.md", note)
-            p.db.x("UPDATE tasks SET spec=RTRIM(COALESCE(spec,'')) || ? WHERE id=? AND status='queued'",
-                   (f"\n\n## Update\n{note}", task))
         except OSError:
             noted = False
         if not noted:
