@@ -868,13 +868,16 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
 
 
 def scan(run_dir: Path, cwd: str, home: str | None = None) -> list[dict]:
-    """The run's calls that touched paths outside `cwd` and `run_dir`: [{"tool", "path", "class", "why",
+    """The run's calls that touched paths outside `cwd`, `run_dir` and its recorded spec directories: [{"tool", "path", "class", "why",
     "status", "exit", "guard"}], each path once, in call order, from its strongest call that a guard did
     not refuse (class and why: classify_paths(); status, exit and guard: items(); a call no guard refused
     names SEEN_BY as its guard)."""
     home = os.path.normpath(home or os.path.expanduser("~"))
     rd = str(run_dir)
-    roots = [os.path.realpath(x) for x in (cwd, rd) if x] + [os.path.normpath(x) for x in (cwd, rd) if x]
+    from . import glmguard
+    run = glmguard.glm_run({"TTP_RUN_DIR": rd}) or {}
+    own = (cwd, rd, *run.get("dirs", []))
+    roots = [os.path.realpath(x) for x in own if x] + [os.path.normpath(x) for x in own if x]
     found: dict[str, dict] = {}
     for it in items(Path(run_dir)):
         for p, (cls, why) in _classes(it, home, cwd, rd).items():

@@ -190,7 +190,7 @@ PLAIN_READS = {"cat", "head", "tail", "less", "more", "ls", "stat", "wc", "diff"
                "false", "df", "ps", "pgrep", "uptime", "free", "nproc", "basename", "dirname", "tr", "column", "nl",
                "comm", "paste", "tac", "seq", "sleep", "cd", "xxd", "od", "strings", "env", "printenv", "lsof",
                "lspci", "lsusb", "lsblk", "lscpu", "lsmod", "modinfo", "sensors", "zcat", "zgrep", "squeue", "sinfo",
-               "sacct", "sshare", "sprio", ":", "continue", "break"}
+               "sacct", "sshare", "sprio", ":", "continue", "break", "read"}
 WRAPPERS = {"timeout": 1, "nice": 0, "time": 0, "nohup": 0, "command": 0, "stdbuf": 0, "env": 0}   # words they take
 GIT_READS = {"log", "show", "status", "diff", "rev-parse", "merge-base", "ls-remote", "fetch", "ls-files", "ls-tree",
              "cat-file", "blame", "describe", "shortlog", "rev-list", "for-each-ref", "name-rev", "show-ref", "grep",

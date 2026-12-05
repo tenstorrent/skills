@@ -24840,3 +24840,20 @@ def test_a_waiting_task_s_open_row_leads_with_what_it_waits_for_and_cuts_at_a_wo
     shown = row.split("waits for:", 1)[1].split("…", 1)[0]
     assert shown.rstrip().split()[-1] in words.split(), shown[-40:]   # a whole word, not a cut one
     assert len(shown) > 200 and len(rows[other]) < len(row)
+
+
+def test_a_scoped_exception_ignores_general_words_only_inside_the_owners_quote(env):
+    """Quoted context does not widen an exception; the same general wording outside quotes still does."""
+    from ttp import coordinator as coord
+    p = make(env)
+    text = 'Workers may power cycle host-a with `cycle_test.sh`; the owner said "all hosts need this test".'
+    p.charter_path.write_text(_SCOPED_BANS)
+    mids, source = _turn_said(p, text)
+    act = {"type": "charter_update", "section": "Restrictions", "excepts": "Never power cycle a serving host.",
+           "text": text, "source": source}
+    assert coord.apply(p, [act], turn=1, user_turn=True, messages=mids) == []
+    p.charter_path.write_text(_SCOPED_BANS)
+    broad = text.replace('the owner said "all hosts need this test"', "all hosts need this test")
+    mids, source = _turn_said(p, broad)
+    errors = coord.apply(p, [{**act, "text": broad, "source": source}], turn=2, user_turn=True, messages=mids)
+    assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors

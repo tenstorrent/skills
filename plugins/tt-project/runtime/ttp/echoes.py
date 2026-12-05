@@ -498,11 +498,15 @@ def _inside(flat: str, i: int, ph: str) -> bool:
 
 
 def _hit(rec: dict, flat: str, phrases_: list[str] | None = None) -> str:
-    """The first phrase of `rec` (or `phrases_`) found as a whole in flattened text `flat` outside its
-    replacing text ('' when none)."""
+    """The first distinctive phrase of `rec` (or `phrases_`) found whole in flattened `flat`, outside its
+    replacing text ('' when none). Fewer than four plain prose words are not distinctive."""
     if rec.get("new") and len(rec["new"]) >= 6:
         flat = flat.replace(rec["new"], " ")
     for ph in rec.get("phrases") or [] if phrases_ is None else phrases_:
+        words = ph.split()
+        if len(words) < 4 and all(re.fullmatch(r"[a-z]+(?:'[a-z]+)?", w) for w in words) \
+                and not _TTP_CMD.fullmatch(ph):
+            continue   # a short run of common prose is not a distinctive echo
         i = flat.find(ph)
         while i >= 0:
             if not (_inside(flat, i, ph) or rec.get("negated") and _NEGATION.search(flat[max(0, i - 20):i])):

@@ -1340,3 +1340,18 @@ def test_a_step_a_task_update_replaced_or_withdrew_is_no_echo_and_its_live_text_
     assert coord.live_spec(p.db.task(moved)["spec"]).count("fast pool") == 2
     hits = {h["key"].split(":", 1)[1] for h in echoes.scan(p)}
     assert f"task:{kept}:spec" in hits and f"task:{moved}:spec" not in hits and f"task:{dropped}:spec" not in hits, hits
+
+
+def test_common_three_word_prose_is_no_echo_but_longer_or_distinctive_text_is(env):
+    """A short plain quotation is not distinctive; longer prose and an identifier still find retired rules."""
+    from ttp import echoes
+    p = make(env)
+    rec = echoes.record(p.db, "memory [old] superseded by [new]",
+                        'Retire "hold every release", "hold every release for review" and `legacy_gate`.',
+                        "Use the current release gate.")
+    common = p.db.add_task("common", "Please hold every release while the note is written.")
+    longer = p.db.add_task("longer", "Please hold every release for review while the note is written.")
+    distinct = p.db.add_task("distinct", "Keep legacy_gate in the release checklist.")
+    hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+    assert not [h for h in hits if h["key"].endswith(f":task:{common}:spec")], hits
+    assert {h["key"].rsplit(":", 2)[-2] for h in hits} >= {str(longer), str(distinct)}, hits

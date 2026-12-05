@@ -7626,9 +7626,10 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     if not _overlaps(item, text):
         raise ValueError(head + f"{named}: the text is not about what that clause bans")
     names = _scope_names(text) - _scope_names(item)
-    general = _GENERAL_RE.search(restriction_source.bare(text))
+    unquoted = untrusted.QUOTED.sub(" ", restriction_source.bare(text))
+    general = _GENERAL_RE.search(unquoted)
     if general and not (said and names and _near_scope(general[0], names, said)
-                        and _near_scope(general[0], names, restriction_source.bare(text))) \
+                        and _near_scope(general[0], names, unquoted)) \
             or not (names or end):
         why = (f"\"{general[0]}\" lifts it in general" if general
                else "it names no host, resource, action or time window the clause does not")

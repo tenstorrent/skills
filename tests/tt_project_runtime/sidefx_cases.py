@@ -835,3 +835,24 @@ def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_writte
     assert writes(f"python3 - <<'EOF'\n{code}EOF\n") == {"/srv/out/f"}
     assert writes("python3 -c \"open(p, 'w').write('</pre>')\"") == set()
     assert sidefx.classify_paths("cat </srv/in/x", "/srv/u", wt, "")["/srv/in/x"][0] == "read"
+
+
+def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(tmp_path, scratch_home, monkeypatch):
+    """Recorded output folders and the run folder are not outside effects; an unlisted folder still is."""
+    from ttp import glmguard, sidefx
+    wt, rd, out = tmp_path / "wt", tmp_path / "run", tmp_path / "output"
+    wt.mkdir(), rd.mkdir(), out.mkdir()
+    glmguard.mark_run(rd, False, cwd=str(wt), dirs=[str(out)])
+    calls = (("Write", {"file_path": str(rd / "notes.md"), "content": "notes"}),
+             ("Bash", {"command": f"echo done > {out}/result.txt"}))
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+    result = {"status": "done", "summary": "No side effects outside the worktree."}
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    assert sidefx.scan(rd, str(wt), home=str(scratch_home)) == []
+    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", home=str(scratch_home)) == ([], [])
+    outside = tmp_path / "elsewhere" / "result.txt"
+    calls += (("Bash", {"command": f"echo done > {outside}"}),)
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+    assert [f["path"] for f in sidefx.scan(rd, str(wt), home=str(scratch_home))] == [str(outside)]
+    effects, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", home=str(scratch_home))
+    assert effects == [] and len(false) == 1 and str(outside) in false[0][1]
