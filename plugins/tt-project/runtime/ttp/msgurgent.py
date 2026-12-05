@@ -49,6 +49,8 @@ CURSOR = "urgent_msg_cursor"   # the last inbound message id looked at
 ACK_KIND, LATE_KIND = "urgent_ack", "urgent_late"
 EVENT_KIND = "urgent_msg_late"
 CUT_KV = "urgent_last_cut"   # when the reach ladder last cut a coordinator turn
+TAIL_BYTES = 65536   # how much of a run's output.jsonl tail is read to see whether it is compacting
+ALERT_TEXT_CHARS = 600   # how much of the message an alert quotes
 REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
 DEFAULTS = {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24,
             "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270}
@@ -394,7 +396,7 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
         from .coordinator import _append_update
         _append_update(run_dir / "steer.md", (
             f"URGENT message #{rec['mid']} in chat {rec['chat'] or 'all'} arrived while you work ({rec['why']}): "
-            f"{(m['text'] if m else '')[:600]}\nPost the first finding in that chat now, with times "
+            f"{(m['text'] if m else '')[:ALERT_TEXT_CHARS]}\nPost the first finding in that chat now, with times "
             f"(`ttp urgent-reply`), before anything else."), f"urgent-{rec['mid']}")
         rec["steered"] = now
         rec["steer_end"] = (run_dir / "steer.md").stat().st_size
@@ -408,7 +410,7 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     if any(_in_turn(run, r["mid"]) for r in records(db).values() if r["mid"] != rec["mid"]):
         return "steer" if hooked else None   # the turn works an urgent message: its tail answers this one
     waited = now - float(rec.get("steered") or rec["ts"])
-    if (waited < float(c["read_s"]) or _compacting(run_dir) or (not hooked and _active(run_dir, now, c))
+    if (waited < float(c["read_s"]) or _compacting(run_dir) or (not hooked and _output_recent(run_dir, now, c))
             or now - float(db.kv(CUT_KV, 0) or 0) < float(c["cut_window_s"])):
         return "steer" if hooked else None
     db.set_kv(CUT_KV, now)
@@ -416,7 +418,7 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     return _cut(run_dir)
 
 
-def _active(run_dir: Path, now: float, c: dict) -> bool:
+def _output_recent(run_dir: Path, now: float, c: dict) -> bool:
     """A turn that cannot read updates (no hook) and wrote output within `read_s`: it is working."""
     try:
         return now - (run_dir / "output.jsonl").stat().st_mtime < float(c["read_s"])
@@ -430,7 +432,7 @@ def _compacting(run_dir: Path) -> bool:
     try:
         with open(run_dir / "output.jsonl", "rb") as f:
             f.seek(0, 2)
-            f.seek(max(0, f.tell() - 65536))
+            f.seek(max(0, f.tell() - TAIL_BYTES))
             lines = f.read().splitlines()
     except OSError:
         return False
