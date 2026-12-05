@@ -360,11 +360,10 @@ def probe_window(prov, model: str) -> int:
     """The window the agent gives `model` as it runs it (Provider.long_form), asked once per model; a probe
     that gets no answer is not kept and is asked again after PROBE_RETRY_S."""
     if probe_due(prov, model):
+        PROBE_MISSES[model] = time.time()   # kept unless the probe gets a window, an error included
         run = prov.long_form(model)
         if window := int(prov.model_window(run) or 0):
             RUN_MODELS[model], CLI_WINDOWS[model] = run, window
-        else:
-            PROBE_MISSES[model] = time.time()
     return CLI_WINDOWS.get(model, 0)
 
 

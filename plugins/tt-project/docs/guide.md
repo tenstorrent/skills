@@ -640,7 +640,7 @@ coordinator with that evidence.
   restore block after it shrinks its chat tail and older wakes toward a tenth of the target);
   at most the model's
   context window (`context_window_tokens`; 0 reads it from a `[1m]` model id, else the window Claude Code
-  reports for the model, asked once per model without an API call, else no cap) less
+  reports for the model, asked once per model without an API call, and again after 10 minutes when it gives none, else no cap) less
   `compact_margin_tokens` (40000), which always forces one. Claude Code gives a model id its own table
   lacks (a newer model than the installed CLI knows) a 200k window, and its compaction switch cannot
   raise that; so when `context_window_tokens` is above the reported window, the session runs the `[1m]`
