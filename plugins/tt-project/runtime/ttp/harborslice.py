@@ -180,8 +180,11 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
     q.mkdir(parents=True, exist_ok=True)
     with open(q / ".order.lock", "w") as order:
         fcntl.flock(order, fcntl.LOCK_EX)
-        n = int((q / ".next").read_text()) + 1 if (q / ".next").exists() else 1
-        locks.durable_write(q / ".next", str(n), sync=False)   # whole across a mid-write kill; unsynced, a power cut empties the queue
+        try:
+            n = max(1, int((q / ".next").read_text()) + 1)
+        except (OSError, ValueError):
+            n = 1
+        locks.durable_write(q / ".next", str(n), sync=False)   # whole across a mid-write kill; a bad counter restarts at 1
         ticket = locks.enqueue(d, "trial", "Terminal-Bench trial", since=n)
 
     def take(rng):
@@ -195,6 +198,9 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
         return None
     try:
         while True:
+            if locks.run_ended(ticket) or locks.dropped(ticket):
+                locks.dequeue(ticket)
+                ticket = locks.enqueue(d, "trial", "Terminal-Bench trial", since=n)
             floor = cap(st)
             paths = [d / f"{i}.lock" for i in range(floor)]
             got = take(range(floor)) if locks.turn(d, "trial", ticket, paths) else None

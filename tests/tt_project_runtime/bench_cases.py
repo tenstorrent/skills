@@ -2918,6 +2918,72 @@ def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idl
     _harbor_trial_slot_drops_a_dead_waiter(env["tmp"], harborslice)
 
 
+@pytest.mark.parametrize("run_bound", [False, True])
+def test_harbor_trial_slot_renews_a_dropped_ticket(env, monkeypatch, run_bound):
+    from ttp import harborslice
+    home = env["tmp"] / f"renewed-slot-{run_bound}"
+    run = env["tmp"] / "ended-run"
+    run.mkdir()
+    if run_bound:
+        monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    else:
+        monkeypatch.delenv("TTP_RUN_DIR", raising=False)
+    holder = harborslice.slot(home, {"concurrency": 1})
+
+    def waiter():
+        holder.close()
+        lock = harborslice.slot(home, {"concurrency": 1}, lambda _: time.sleep(0.01))
+        lock.close()
+
+    import multiprocessing
+    child = multiprocessing.get_context("fork").Process(target=waiter)
+    child.start()
+    queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
+    try:
+        for _ in range(500):
+            tickets = [p for p in queue.iterdir() if not p.name.startswith(".")]
+            if tickets:
+                break
+            time.sleep(0.01)
+        assert child.is_alive() and len(tickets) == 1
+        ticket = tickets[0]
+        if run_bound:
+            (run / "exit.json").write_text("{}")
+            remaining = harborslice.locks.queued(home / "tb-slots", "trial")
+            assert remaining in ([], [ticket])
+        else:
+            ticket.unlink()
+        for _ in range(500):
+            tickets = [p for p in queue.iterdir() if not p.name.startswith(".")]
+            if tickets:
+                break
+            time.sleep(0.01)
+        assert tickets == [ticket], "the replacement ticket keeps its place in the queue"
+        if run_bound:
+            assert harborslice.locks.queued(home / "tb-slots", "trial") == [ticket]
+        holder.close()
+        child.join(2)
+        assert not child.is_alive(), "a waiter whose ticket was dropped must still get the freed slot"
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+        holder.close()
+
+
+def test_harbor_trial_slot_tolerates_an_unreadable_ticket_counter(env):
+    from ttp import harborslice
+    for i, bad in enumerate(("", "garbled", "0", "-4")):
+        home = env["tmp"] / f"bad-counter-{i}"
+        queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
+        queue.mkdir(parents=True)
+        (queue / ".next").write_text(bad)
+        lock = harborslice.slot(home, {"concurrency": 1})
+        lock.close()
+        assert (queue / ".next").read_text() == "1"
+
+
 def test_model_bench_hold_reads_on_off_and_an_end_and_keeps_both_schedules_off_until_it_ends(env):
     import datetime as dt
     from ttp import modelbench
