@@ -45,7 +45,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
     """(action index, why) of each action coord.apply would refuse, by the checks it can make without
     a side effect; [] when it finds none. Reads the project's tasks and config only. `wakes` (a list):
     gets (free_at, review, why) of each task_add refused on a full cap, for refusal to ask the retry wake."""
-    from . import actionforms, coordinator as coord, obligations, timefmt
+    from . import actionforms, coordinator as coord, obligations, placeholders, timefmt
     from .db import TERMINAL_TASK_STATES, _first_dead, dependency_ids
     from .providers.base import normalize_action
     db, cfg, out = p.db, p.config(), []
@@ -58,6 +58,8 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
     # The statuses this batch's task_updates set: apply runs them in order, so a dependency requeued
     # or a duplicate cancelled earlier in the batch counts as such (no refusal apply would not make).
     states = {r["id"]: r["status"] for r in db.q("SELECT id, status FROM tasks")}
+    accepted: set[int] = set()   # task_add action indexes that passed this read-only precheck
+    messages: list[tuple[int, dict, str]] = []   # checked after every task_add, whichever order they were sent
 
     def dead(deps: list):
         return _first_dead(deps, states)
@@ -156,10 +158,13 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
                         raise ValueError(f"{why}: drop it from this answer; you are woken then to add it if it is "
                                          f"still needed (STATE's budget lines show the caps)")
                     left[review] -= 1
+                accepted.add(i)
             elif t == "sweep":
                 _sweep(p, db, a, home)
-            elif t in ("reply", "notify") and a.get("claims"):
-                obligations.check_claims(a["claims"], p)
+            elif t in ("reply", "notify"):
+                messages.append((i, a, t))
+                if a.get("claims"):
+                    obligations.check_claims(a["claims"], p)
             elif t == "obligation":   # the times apply parses: a new order's, a due move's (`key` + `due`)
                 from . import coordsession, relay
                 said = [a.get(f) for f in ("text", "evidence", "why", "justify")] + [
@@ -183,7 +188,12 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
                         obligations._when(a[f], f"{key or 'order'} {f}", p)
         except ValueError as e:
             out.append((i, str(e).replace(f" {coord.INFO_MARK}", "")))
-    return out
+    for i, a, t in messages:
+        try:
+            placeholders.filled(a["text"], actions, {n: None for n in accepted}, t)
+        except ValueError as e:
+            out.append((i, str(e)))
+    return sorted(out)
 
 
 def _sweep(p, db, a: dict, home: str) -> None:

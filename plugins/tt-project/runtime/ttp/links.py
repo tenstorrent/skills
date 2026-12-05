@@ -55,8 +55,9 @@ MD, TEXT = "md", "text"   # markdown [text](url) for chats, relays and the web a
 # 'word (url)' shape covers what an earlier pass of this same linkifier wrote, so a second pass links
 # nothing twice.
 COMMANDS = "gh|git|ttp|ssh|sudo|python3?|curl|bash|cd|rm|cp|mv|pytest|make"
+CODE = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 PROTECTED = re.compile(
-    r"```.*?```|~~~.*?~~~|`[^`\n]*`|\[[^\]]*\]\([^)]*\)|https?://\S+|\S+ \(https?://[^)\s]+\)"
+    CODE.pattern + r"|\[[^\]]*\]\([^)]*\)|https?://\S+|\S+ \(https?://[^)\s]+\)"
     rf"|^[ \t]*(?:(?:[-*]|\d+\.) )?(?:\$ )?(?:{COMMANDS})\b[^\n]*", re.S | re.M)
 # A '#N' is a whole ref only when no word, '-', '/', '=', '@' or '.word' touches it: otherwise it
 # is part of a longer token (a branch name, path or URL fragment).

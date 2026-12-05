@@ -44,6 +44,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     channeltag,
     chatdigest,
     handback,
+    placeholders,
     charterpromise,
     ghroute,
     chartertemplate,
@@ -3146,8 +3147,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     # config_set goes first so a cap raised in this turn counts for this turn's task_add actions, then
     # charter_update so a task added or updated in this turn reads the new charter.
     # The index stays the original one so replay keys do not change.
-    first = {"config_set": 0, "charter_update": 1}
-    order = sorted(enumerate(actions), key=lambda ia: first.get(str((ia[1] or {}).get("type")), 2))
+    # A reply or notify goes last, so its `#ACTION<n>` finds the task_add whatever the order the batch lists them.
+    first = {"config_set": 0, "charter_update": 1, "reply": 3, "notify": 3}
+    indexed = list(enumerate(actions))
+    order = sorted(indexed, key=lambda ia: first.get(str((ia[1] or {}).get("type")), 2))
     announced = charterpromise.announcing(actions)   # named in a refused charter_update's charter_retry
     turn_asks: list[tuple[int, int]] = []   # (position in order, ask id) of this turn's asks, for `waits_on ask:new`
     new_ask_holds: list[tuple[int, dict, dict]] = []   # (position, task before, update) waiting for a later ask
@@ -3180,6 +3183,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
         try:
             a = plain_fields(normalize_action(a))
             if t == "reply":
+                a["text"] = placeholders.filled(a["text"], as_sent, new_tasks, "reply")
                 if why := msgparts.too_long(a["text"], "reply"):
                     raise ValueError(why)
                 chat = a.get("chat") or default_chat
@@ -3195,10 +3199,12 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 cites = turnrules.check_cites(db, a, chat, notes)
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
-                a["text"] = _onhost_checked(p, a["text"], None if chat in (None, "all") else chat, a, order[k + 1:],
+                a["text"] = _onhost_checked(p, a["text"], None if chat in (None, "all") else chat, a, indexed[i + 1:],
                                             batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "reply")
+                # Stored asks are quoted, never filled: only refuse a placeholder the expansion brought in.
+                a["text"] = placeholders.filled(a["text"], [], {}, "reply")
                 if why := quotefull.refused(a["text"], "reply", later, asks):
                     raise ValueError(why)
                 a["text"], false = _claims_checked(p, a, notes)
@@ -4141,6 +4147,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 prguard.approve(db, str(a.get("text") or a.get("value") or ""), int(a.get("id") or 0),
                                 str(a.get("quote") or ""), slack=from_config(cfg), project=p.name)
             elif t == "notify":
+                a["text"] = placeholders.filled(a["text"], as_sent, new_tasks, "notify")
                 why = _owned_fix_question(a["text"]) or _false_login_ask(db, a["text"], cfg) \
                     or ghroute.login_ask(a["text"]) \
                     or (outagemsg.bare(a["text"]) if a.get("outage") is True else "")
@@ -4156,9 +4163,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     notes += obligations.check_claims(a["claims"], p)
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
-                a["text"] = _onhost_checked(p, a["text"], None, a, order[k + 1:], batch_tasks, notes)
+                a["text"] = _onhost_checked(p, a["text"], None, a, indexed[i + 1:], batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "notify")
+                a["text"] = placeholders.filled(a["text"], [], {}, "notify")
                 if why := quotefull.refused(a["text"], "notify", later, asks):
                     raise ValueError(why)
                 a["text"], false = _claims_checked(p, a, notes)

@@ -1,0 +1,112 @@
+# Placeholder tests (placeholders.py: `#ACTION<n>` and template tokens in a coordinator reply or notify) of
+# tests/test_tt_project_runtime.py, which runs this file in its own namespace (see _include_cases there):
+# helpers, fixtures and imports come from that file. Add new placeholder tests here.
+from __future__ import annotations
+
+
+def _ph_task(title="t"):
+    return {"type": "task_add", "title": title, "spec": "x", "kind": "work", "tier": "light", "priority": 3}
+
+
+def _ph_posted(p):
+    return [m["text"] for m in p.db.q("SELECT text FROM messages WHERE direction='out' ORDER BY id")]
+
+
+@pytest.mark.parametrize("kind", ["reply", "notify"])
+def test_action_placeholder_is_filled_with_the_batch_tasks_id(env, kind):
+    from ttp import coordinator as coord
+    p = make(env)
+    p.db.post("in", "an earlier chat message")   # its id overlaps the new task id
+    extra = {"chat": "c1"} if kind == "reply" else {}
+    probs = coord.apply(p, [_ph_task(), {"type": kind, "text": "Task #ACTION0 is queued.", **extra}])
+    tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
+    out = _ph_posted(p)
+    assert probs == [], probs
+    assert len(out) == 1 and "ACTION" not in out[0] and f"task #{tid}" in out[0], out
+
+
+def test_action_placeholder_is_filled_when_the_reply_is_listed_before_its_task_add(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Task #ACTION1 is queued."}, _ph_task()])
+    tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
+    assert probs == [], probs
+    assert f"task #{tid}" in _ph_posted(p)[0] and "ACTION" not in _ph_posted(p)[0]
+
+
+@pytest.mark.parametrize("kind", ["reply", "notify"])
+def test_action_placeholder_of_a_rejected_task_add_refuses_the_text(env, kind):
+    from ttp import coordinator as coord
+    p = make(env)
+    extra = {"chat": "c1"} if kind == "reply" else {}
+    bad = dict(_ph_task(), priority=9, kind="nonsense")
+    probs = coord.apply(p, [bad, {"type": kind, "text": "Task #ACTION0 is queued.", **extra}])
+    refused = [x for x in probs if x.startswith(kind) and "#ACTION0" in x]
+    assert refused and "not applied" in refused[0], probs
+    assert not _ph_posted(p)
+
+
+def test_action_placeholder_naming_no_task_add_refuses_the_reply(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    for n in (0, 7):   # action 0 is the reply itself; 7 is past the batch
+        probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": f"Task #ACTION{n} is queued."}])
+        assert any(f"#ACTION{n}" in x and "no task_add" in x for x in probs), probs
+    assert not _ph_posted(p)
+
+
+def test_other_unfilled_template_tokens_are_refused_but_quoted_code_is_not(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    for text in ("Task <id> is queued.", "Task %s is queued.", "Task {task} is queued."):
+        probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": text}])
+        assert probs and "unfilled template token" in probs[0], (text, probs)
+        probs = coord.apply(p, [{"type": "notify", "text": text}])
+        assert probs and "unfilled template token" in probs[0], (text, probs)
+    assert not _ph_posted(p)
+    ok = coord.apply(p, [{"type": "reply", "chat": "c1",
+                          "text": 'Run `ttp config <project> <key> <value>`; the word "#ACTION" in quotes, '
+                                  '`#ACTION0`, a set {1, 2} and a draft for <name> stay literal.'}])
+    assert ok == [] and "#ACTION0" in _ph_posted(p)[0], (ok, _ph_posted(p))
+
+
+def test_an_unmatched_fence_does_not_hide_a_placeholder_but_an_indented_code_fence_does(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    for text in ("Unmatched fence:\n```\nTask #ACTION0", "[Task #ACTION0](https://example.com)"):
+        bad = coord.apply(p, [{"type": "reply", "chat": "c1", "text": text}])
+        assert any("#ACTION0" in x for x in bad), (text, bad)
+    assert not _ph_posted(p)
+    ok = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "    ```\n    Task #ACTION0\n    ```"}])
+    assert ok == [] and "#ACTION0" in _ph_posted(p)[0], (ok, _ph_posted(p))
+
+
+
+@pytest.mark.parametrize("kind", ["reply", "notify"])
+def test_an_expanded_open_ask_cannot_reintroduce_a_placeholder(env, kind):
+    from ttp import coordinator as coord
+    p = make(env)
+    ask = p.db.post("out", "Open task #ACTION0?", chat=None, kind="ask", severity="high")
+    p.db.x("UPDATE messages SET ref='blocking:restriction' WHERE id=?", (ask,))
+    before = _ph_posted(p)
+    action = {"type": kind, "text": f"Ask {ask} is still open."}
+    if kind == "reply":
+        action["chat"] = "c1"
+    probs = coord.apply(p, [_ph_task(), action])
+    assert any("#ACTION0" in x for x in probs), probs
+    assert _ph_posted(p) == before
+
+
+def test_the_structured_output_precheck_refuses_a_placeholder_in_the_same_turn(env, tmp_path, monkeypatch):
+    from ttp import coordprecheck
+    p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    run = tmp_path / "precheck"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    reply = {"type": "reply", "chat": "c1", "text": "Task #ACTION0 is queued."}
+    good = {"tool_input": {"actions": [_ph_task(), reply]}}
+    assert coordprecheck.refusal(good) is None
+    bad = {"tool_input": {"actions": [dict(_ph_task(), kind="nonsense"), reply]}}
+    why = coordprecheck.refusal(bad)
+    assert why and "#ACTION0" in why, why
