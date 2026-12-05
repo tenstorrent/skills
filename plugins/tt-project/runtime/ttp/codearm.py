@@ -595,7 +595,7 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
     or its reverts per decided task are significantly more than the
     baseline's (_revert_base, _reverts_worse; only reverts that landed, counted for the model that served the
     change). The tasks that tripped it never count again once the setting changes (re-armed). `full` judges again the
-    window the last stored trip was judged over (a rule change), not a later one."""
+    window the last stored trip was judged over, up to now (a rule change): tasks it excluded stay out."""
     now = time.time() if now is None else now
     s = settings(cfg) or {"pts": GUARD_PTS, "min_tasks": GUARD_MIN}
     off = db.kv(OFF_KV)
@@ -606,7 +606,7 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
     g, so = tab["arms"]["glm"], tab["arms"]["sonnet"]
     enough = min(g["decided"], so["decided"]) >= s["min_tasks"]
     gap = round((so["one_round_rate"] - g["one_round_rate"]) * 100, 1) if enough else None
-    p = round(_one_round_p(g, so), 4) if enough else None
+    p = _one_round_p(g, so) if enough else None
     from . import glmshare
     worse_p = glmshare.settings(cfg)["worse_p"]
     vs = _revert_base(tab["arms"], s["min_tasks"])
@@ -618,15 +618,15 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
         b = tab["arms"][vs]
         why = (f"GLM had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
                f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")
-    return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "p": p, "pts": s["pts"], "min_tasks": s["min_tasks"],
+    return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "p": None if p is None else round(p, 4), "pts": s["pts"], "min_tasks": s["min_tasks"],
             "reverts_vs": vs, "tripped": bool(why), "why": why}
 
 
 def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
     """Daily: None when the arm is off or the guard ran under GUARD_EVERY_S ago; else the row, kept in DAYS_KV. A
     new trip records OFF_KV with the current setting and rule and comes back with "new_trip": the caller raises the
-    event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, over the window
-    that tripped it, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
+    event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, from the start of the window
+    that tripped it up to now, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
     floor; the row comes back with "released"); with the setting changed it is stamped with the rule and its
     setting is cleared."""
     now = time.time() if now is None else now
