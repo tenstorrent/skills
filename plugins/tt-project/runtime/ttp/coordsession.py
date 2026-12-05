@@ -118,8 +118,9 @@ REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing 
 REJECTED = re.compile(r"no conversation found|session (?:id )?(?:\S+ )?(?:not found|does not exist|expired)|"
                       r"(?:unknown|invalid|expired) session|no (?:saved )?(?:session|rollout) found|"
                       r"could not (?:find|load) (?:the )?session", re.I)
-# A failed wake's error that says the agent's API refused its model id (Claude Code's answer to a 404 for it).
-MODEL_GONE = re.compile(r"issue with the selected model", re.I)
+# A failed wake's error that says the agent's API refused its model id (Claude Code's answer to a 404 for it)
+# or the long context its "[1m]" form asks for.
+MODEL_GONE = re.compile(r"issue with the selected model|long context", re.I)
 # A failed wake's error that says the agent's own auto-compaction kept refilling the context to its limit:
 # the compact window sat at or under the wake's own size. The same session resumes with room (thrash).
 THRASH = re.compile(r"autocompact is thrashing|context refilled to the limit", re.I)
