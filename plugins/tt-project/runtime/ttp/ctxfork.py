@@ -647,8 +647,9 @@ def coord_model(p) -> str:
 
 
 def same_model(a: str, b: str) -> bool:
-    """Whether two --model values name one model: equal, or one is the other's bare family alias."""
-    a, b = (a or "").lower(), (b or "").lower()
+    """Whether two --model values name one model: equal (a '[1m]' window suffix ignored), or one is the
+    other's bare family alias."""
+    a, b = (re.sub(r"\[[^\]]*\]$", "", (x or "").lower()) for x in (a, b))
     if a == b:
         return True
     fam = [next((f for f in _FAMILIES if f in x), "") for x in (a, b)]

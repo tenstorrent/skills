@@ -3945,6 +3945,39 @@ def test_coordsession_window_follows_what_the_agent_gives_the_model_and_the_long
         assert Claude().model_window("m") == want
 
 
+def test_coordsession_the_coordinator_wake_runs_the_long_form_of_its_model_and_a_worker_does_not(env, monkeypatch):
+    # start_run asks the provider once for the coordinator's window and builds the wake on the id it runs as;
+    # a failed probe leaves the id as configured and is asked again; a worker's argv never gets the suffix.
+    from ttp import coordsession
+    from ttp.providers.fake import Fake
+    p, holder, sessions, turn, head, context = _cs_daemon(env, monkeypatch)
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", {})
+    monkeypatch.setattr(coordsession, "RUN_MODELS", {})
+    cfg = p.raw_config()
+    cfg.setdefault("providers", {}).setdefault("fake", {}).setdefault("tiers", {})["light"] = {"model": "fam-5-2"}
+    p.config_path.write_text(json.dumps(cfg))
+    built, asked = [], {"window": 1_000_000}
+    real = Fake.build
+    monkeypatch.setattr(Fake, "build", lambda self, **kw: (built.append((kw["role"], kw["model"])), real(self, **kw))[1])
+    monkeypatch.setattr(Fake, "long_form", lambda self, m: m + "[1m]")
+    monkeypatch.setattr(Fake, "model_window", lambda self, m: asked["window"])
+    turn("EVENTS 1")
+    d = holder["d"]
+    d.cfg = p.config()
+    d.start_run("worker", "do it", "fake", "light", str(p.base))
+    models = {role: [m for r, m in built if r == role] for role in ("coordinator", "worker")}
+    assert models["coordinator"] == ["fam-5-2[1m]"] and models["worker"] == ["fam-5-2"], models
+    assert coordsession.CLI_WINDOWS == {"fam-5-2": 1_000_000}
+    asked["window"] = 0   # a probe that gets no answer is not kept
+    coordsession.CLI_WINDOWS.clear()
+    coordsession.RUN_MODELS.clear()
+    turn("EVENTS 2")
+    assert not coordsession.CLI_WINDOWS and [m for r, m in built if r == "coordinator"][-1] == "fam-5-2"
+    monkeypatch.setattr(Fake, "model_window", lambda self, m: 1 / 0)   # a probe that raises: the wake still runs
+    turn("EVENTS 3")
+    assert [m for r, m in built if r == "coordinator"][-1] == "fam-5-2"
+
+
 def test_coordsession_an_id_the_agent_does_not_know_runs_long_when_its_family_has_the_window(tmp_path, monkeypatch):
     # The agent prints a known id by display name and an unknown one as typed, capped at 200k. An unknown
     # id whose family's previous version has the larger window runs as "[1m]" with no setting; known ids
@@ -3968,8 +4001,8 @@ esac
     monkeypatch.setattr(coordsession, "RUN_MODELS", {})
     prov = Claude()
     ids = ("fam-5-2", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]")
-    assert [prov.run_model(m) for m in ids] == ["fam-5-2[1m]", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]"]
+    assert [prov.long_form(m) for m in ids] == ["fam-5-2[1m]", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]"]
     assert coordsession.probe_window(prov, "fam-5-2") == coordsession.LONG_WINDOW
     assert coordsession.cli_model(_cs_cfg(), "fam-5-2") == "fam-5-2[1m]"
     assert coordsession.probe_window(prov, "small-4") == 200000 and coordsession.cli_model(_cs_cfg(), "small-4") == "small-4"
-    assert get_provider("codex").run_model("fam-5-2") == "fam-5-2"
+    assert get_provider("codex").long_form("fam-5-2") == "fam-5-2"

@@ -637,7 +637,7 @@ class Provider:
         it; 0 when it does not say (or has no such cap)."""
         return 0
 
-    def run_model(self, model: str) -> str:
+    def long_form(self, model: str) -> str:
         """The id the agent should run for the configured `model`: the same, unless the agent's own
         table cannot give a newer id the window its family has."""
         return model

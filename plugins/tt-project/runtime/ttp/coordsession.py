@@ -107,7 +107,7 @@ LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compac
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
 CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
-RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.run_model), once probed
+RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.long_form), once probed
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
@@ -120,7 +120,8 @@ REJECTED = re.compile(r"no conversation found|session (?:id )?(?:\S+ )?(?:not fo
 THRASH = re.compile(r"autocompact is thrashing|context refilled to the limit", re.I)
 RECENT_WAKES = 8      # the wakes' own summaries kept for the next session's seed
 RECENT_CHARS = 600    # each one's cap
-LONG_WINDOW = 1_000_000   # a model id ending "[1m]" (Claude's long-context variant)
+LONG_WINDOW = 1_000_000   # a model id ending LONG_SUFFIX (Claude's long-context variant)
+LONG_SUFFIX = "[1m]"
 COMPACT_HEAD = "## Session compaction"
 RESTORE_HEAD = "# CONTEXT COMPACTED"
 MEMORY_HEAD = ("## Memory changed since this session last saw it (a changed entry replaces its earlier line; "
@@ -350,24 +351,26 @@ def session_window(cfg: dict, model: str) -> int:
     """The context window the session runs in: context_window_tokens, else LONG_WINDOW for a "[1m]" id,
     else what the agent was probed to give the model (probe_window), else 0 (unknown)."""
     return int(as_float(settings(cfg).get("context_window_tokens"), 0)
-               or (LONG_WINDOW if str(model or "").endswith("[1m]") else 0) or CLI_WINDOWS.get(str(model or ""), 0))
+               or (LONG_WINDOW if str(model or "").endswith(LONG_SUFFIX) else 0) or CLI_WINDOWS.get(str(model or ""), 0))
 
 
 def probe_window(prov, model: str) -> int:
-    """The window the agent gives `model` as it runs it (Provider.run_model), asked once per model."""
+    """The window the agent gives `model` as it runs it (Provider.long_form), asked once per model; a probe
+    that gets no answer is not kept, so the next wake asks again."""
     if model and model not in CLI_WINDOWS:
-        RUN_MODELS[model] = prov.run_model(model)
-        CLI_WINDOWS[model] = int(prov.model_window(RUN_MODELS[model]) or 0)
+        run = prov.long_form(model)
+        if window := int(prov.model_window(run) or 0):
+            RUN_MODELS[model], CLI_WINDOWS[model] = run, window
     return CLI_WINDOWS.get(model, 0)
 
 
 def cli_model(cfg: dict, model: str) -> str:
-    """The id the agent runs the session as: Provider.run_model's, and the "[1m]" form (1M) when
+    """The id the agent runs the session as: Provider.long_form's, and the "[1m]" form (1M) when
     context_window_tokens is above the window that gives, since no setting raises a window the model
     does not have."""
     run = RUN_MODELS.get(model, model)
     have, want = CLI_WINDOWS.get(model, 0), as_float(settings(cfg).get("context_window_tokens"), 0)
-    return run + "[1m]" if run and have and want > have and not run.endswith("[1m]") else run
+    return run + LONG_SUFFIX if run and have and want > have and not run.endswith(LONG_SUFFIX) else run
 
 
 def limit(cfg: dict, state, model: str = "") -> float:

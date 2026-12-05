@@ -1094,6 +1094,8 @@ def test_a_run_on_another_claude_model_forks_the_coordinators_last_turns_else_ta
     assert got["how"] == "disk" and "not the coordinator's" in got["why"], got
     assert ctxfork.same_model("opus", "claude-opus-5-5") and not ctxfork.same_model("sonnet", "claude-opus-5-5")
     assert not ctxfork.same_model("claude-opus-4-1", "claude-opus-5-5")
+    assert ctxfork.same_model("claude-fable-5-2", "claude-fable-5-2[1m]")   # the window suffix is not another model
+    assert not ctxfork.same_model("claude-fable-5-1", "claude-fable-5-2[1m]")
 
 
 def test_a_last_turns_copy_opens_on_a_user_turn_and_its_start_moves_only_in_steps(monkeypatch, tmp_path):

@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 from . import register
 from ..budget import Window
+from ..coordsession import LONG_SUFFIX, LONG_WINDOW
 from ..util import read_dict
 from .base import (LIMIT_RE, auth_error, challenged, MAX_ARG_BYTES, MAX_CACHE_BREAKPOINTS, Provider, RunUsage, cap_cache_breakpoints,
                    cli_output, last_json_object, request_rejected, status_check, strict_schema,
@@ -73,10 +74,8 @@ CONNECTORS_OFF = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 # the connectors' wait (its changelog), MCP_TIMEOUT for the other servers. providers.<p>.connect_timeout_ms
 # sets the wait (the default below).
 CONNECT_TIMEOUT_MS = 20000
-LONG_WINDOW = 1_000_000   # the window of a "[1m]" id, and the ceiling of the compaction switch
 DEAD_BASE_URL = "http://127.0.0.1:9"   # nothing listens: a probe that must not reach the API
 WINDOW_PROBE_TIMEOUT_S = 30
-LONG_SUFFIX = "[1m]"
 CONNECTORS_WAIT = {"MCP_CONNECTION_NONBLOCKING": "false", "MCP_CONNECT_TIMEOUT_MS": str(CONNECT_TIMEOUT_MS)}
 CONNECTOR_PREFIXES = ("claude.ai", "claude_ai_", "mcp__claude_ai_")   # server name, its tools' prefix
 WORKER_TOOLS = ("Bash", "Read", "Edit", "Write", "Skill", "ToolSearch")
@@ -213,7 +212,7 @@ class Claude(Provider):
         # run's recorded environment shows the window that applies.
         if not tokens or tokens <= 0:
             return {}
-        return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(min(max(int(tokens), 100_000), 1_000_000))}
+        return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(min(max(int(tokens), 100_000), LONG_WINDOW))}
 
     def _autocompact(self, model: str) -> str:
         # `/autocompact` prints the window setting and the model's cap without an API call.
@@ -224,25 +223,30 @@ class Claude(Provider):
         except (OSError, subprocess.SubprocessError):
             return ""
 
-    def model_window(self, model: str) -> int:
+    @staticmethod
+    def _window_of(out: str) -> int:
         # The CLI takes the smaller of CLAUDE_CODE_AUTO_COMPACT_WINDOW and the model's own window, and gives
         # a model id its table lacks (a newer one than the installed CLI knows) 200k, which no setting
         # raises; a "[1m]" id gets 1M (checked live on 2.1.296: "capped to 200k by model"). With the window
         # set to the 1M ceiling, no cap line means 1M.
-        out = self._autocompact(model)
         if "Auto-compact window for" not in out:
             return 0
         m = re.search(r"capped to (\d+(?:\.\d+)?)([kM]) by model", out)
         return int(float(m.group(1)) * (1000 if m.group(2) == "k" else LONG_WINDOW)) if m else LONG_WINDOW
 
-    def run_model(self, model: str) -> str:
+    def model_window(self, model: str) -> int:
+        return self._window_of(self._autocompact(model))
+
+    def long_form(self, model: str) -> str:
         # The CLI prints a model id it knows by its display name and one its table lacks as typed. A newer
         # id than the CLI knows has at least the window of its family's previous version, which the CLI
         # does know: when that one is larger than the cap the unknown id gets, run the "[1m]" form.
-        label = re.search(r"Auto-compact window for (\S+):", self._autocompact(model))
         parent = re.sub(r"-\d+$", "", model)
-        if (not label or label.group(1) != model or model.endswith("[1m]") or parent == model
-                or self.model_window(parent) <= self.model_window(model)):
+        if model.endswith(LONG_SUFFIX) or parent == model:
+            return model
+        out = self._autocompact(model)
+        label = re.search(r"Auto-compact window for (\S+):", out)
+        if not label or label.group(1) != model or self.model_window(parent) <= self._window_of(out):
             return model
         return model + LONG_SUFFIX
 
