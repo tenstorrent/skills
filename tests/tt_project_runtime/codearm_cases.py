@@ -158,13 +158,12 @@ def test_code_arm_day_table_includes_detached_chat_job_stats(env, tmp_path):
     p.db.x("UPDATE tasks SET status=? WHERE id=?", ("failed", t["id"]))
     run_dir = tmp_path / "finished-worker"
     run_dir.mkdir()
-    usage = {"calls": 1, "input_tokens": 1_000_000, "output_tokens": 1_000_000,
-             "cache_read_input_tokens": 1_000_000}
+    usage = {"calls": 1, "input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000}
     (run_dir / "exit.json").write_text(json.dumps({"bridge": {"last_fault": "", "faults": {}, "usage": usage,
                                                               "busy": {"waits": 1, "waited_s": 1}}}))
     (run_dir / "chatjob-1.json").write_text(json.dumps({"usage": usage, "busy": {"waits": 2, "waited_s": 2}}))
-    old = {"calls": 1, "in": 1_000_000, "cached": 1_000_000, "out": 1_000_000,
-           "waits": 1, "refusals": 0, "hung": 0, "wait_s": 1}
+    old = {"calls": 1, "in": 1_000_000, "cached": 1_000_000, "out": 1_000_000, "waits": 1,
+           "refusals": 0, "hung": 0, "wait_s": 1}
     p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note,dir) "
            "VALUES(?,?,?,?,?,?,?,?,?,?)",
            (t["id"], "worker", "chat", _CA_GLM["model"], now - 60, now - 30, "ok", 5.1,
