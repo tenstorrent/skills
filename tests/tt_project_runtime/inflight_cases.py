@@ -195,7 +195,7 @@ def test_inflight_low_waiter_reserves_a_slot_after_its_yielding_window(env, monk
         inflight._unmark(reservation)
         reservation = None
         ticks = iter([0.0, 5.0, 5.0, 5.0])
-        got = inflight.acquire(5.0, cls="low", model=model, sleep=lambda _: None, clock=lambda: next(ticks))
+        got = inflight.acquire(10.0, cls="low", model=model, sleep=lambda _: None, clock=lambda: next(ticks))
         assert got is not None, "the next low waiter acquires after the reservation owner releases"
     finally:
         inflight._unmark(waiter)
@@ -204,6 +204,30 @@ def test_inflight_low_waiter_reserves_a_slot_after_its_yielding_window(env, monk
             if slot is not None:
                 slot.release()
 
+
+
+def test_inflight_low_waiter_never_promotes_past_its_timeout(env, monkeypatch):
+    from ttp import inflight
+    _cap(1)
+    held = inflight.acquire(0.0)
+    assert held is not None
+    real_lease, calls = inflight._lease, 0
+    def lease(d, model, n, limit):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            held.release()   # a slot after the deadline must not revive a timed-out waiter
+        return real_lease(d, model, n, limit)
+    monkeypatch.setattr(inflight, "_lease", lease)
+    ticks = iter([0.0, 5.0, 5.0])
+    try:
+        got = inflight.acquire(5.0, cls="low", sleep=lambda _: None, clock=lambda: next(ticks))
+        assert got is None and calls == 1
+        assert not inflight.waiting("low"), "a timed-out low call releases its reservation"
+        if got is not None:
+            got.release()
+    finally:
+        held.release()
 
 def test_inflight_call_held_back_by_its_own_level_never_holds_back_another_model(env):
     from ttp import inflight

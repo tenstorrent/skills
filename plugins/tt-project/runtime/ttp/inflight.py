@@ -285,7 +285,8 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
             if not isinstance(got, str):
                 return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
             waited = clock() - start
-            promote = cls == "low" and not promoted and timeout_s > 0 and waited >= min(LOW_YIELD_S, timeout_s * LOW_YIELD_TIMEOUT_FRACTION)
+            promote = cls == "low" and not promoted and timeout_s > 0 and waited < timeout_s \
+                and waited >= min(LOW_YIELD_S, timeout_s * LOW_YIELD_TIMEOUT_FRACTION)
             if promote:
                 promoted = True
             elif waited >= timeout_s:
