@@ -400,10 +400,11 @@ def refuse_long(cfg: dict, model: str, usage) -> bool:
     """Records `model` in LONG_REFUSED when its failed wake ran the "[1m]" form cli_model picked and the
     agent's API refused it (route.MODEL_REFUSED or MODEL_GONE in the run's error, or a request it rejected
     before any work): later wakes run the id as configured, its window probed again on that id. Read on
-    failed wakes only, since the agent warns about an id it does not know on every run. True when recorded."""
+    failed wakes only, since the agent warns about an id it does not know on every run; a limit
+    (usage.limited) passes and is no refusal. True when recorded."""
     from .route import MODEL_REFUSED
     err, ran = str(getattr(usage, "error", "") or ""), cli_model(cfg, model)
-    if not (ran != model and ran.endswith(LONG_SUFFIX)
+    if getattr(usage, "limited", False) or not (ran != model and ran.endswith(LONG_SUFFIX)
             and (MODEL_REFUSED.search(err) or MODEL_GONE.search(err) or getattr(usage, "request_error", False))):
         return False
     LONG_REFUSED.add(model)

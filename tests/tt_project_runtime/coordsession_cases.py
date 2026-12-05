@@ -4038,8 +4038,8 @@ def test_coordsession_a_refused_long_form_runs_the_id_as_configured_from_the_nex
     from ttp.providers.claude import Claude
     from ttp.providers.fake import Fake
     fams = ("fam-5-2", "fam-6-1", "fam-7-1", "fam-8-1")
-    monkeypatch.setattr(coordsession, "CLI_WINDOWS", dict.fromkeys(fams, 1_000_000))
-    monkeypatch.setattr(coordsession, "RUN_MODELS", {m: m + "[1m]" for m in fams})
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", dict.fromkeys((*fams, "fam-9-1"), 1_000_000))
+    monkeypatch.setattr(coordsession, "RUN_MODELS", {m: m + "[1m]" for m in (*fams, "fam-9-1")})
     monkeypatch.setattr(coordsession, "PROBE_MISSES", {})
     monkeypatch.setattr(coordsession, "LONG_REFUSED", set(), raising=False)
     p = make(env)
@@ -4077,4 +4077,7 @@ def test_coordsession_a_refused_long_form_runs_the_id_as_configured_from_the_nex
     assert wake(5, 'API Error: 404 {"error":{"code":"model_not_found"}}', model="fam-7-1") == "fam-7-1"
     assert wake(6, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"This '
                    'authentication style is incompatible with the long context beta header."}}', model="fam-8-1") == "fam-8-1"
+    # a rate limit that names the long context is a limit, not a refusal
+    assert wake(7, 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limit '
+                   'exceeded for long context requests."}}', model="fam-9-1") == "fam-9-1[1m]"
     assert coordsession.LONG_REFUSED == set(fams)
