@@ -1207,6 +1207,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             slot, self.ttp_slot = getattr(self, "ttp_slot", None), None
             if slot is not None:
                 slot.release()
+            if self.bridge.on_stats:
+                try:
+                    self.bridge.on_stats()
+                except Exception:   # recording a detached job's counts never breaks its model call
+                    pass
 
     def _write(self, data: bytes) -> None:
         try:
@@ -1297,7 +1302,7 @@ class Bridge:
         self.served = [str(d) for d in served or ()]   # state dirs whose served list (route.MODELS_FILE) is read
         self.mid_run: list[dict] = []   # each swap: {from, to, at, why}
         self.on_swap = None   # called with {asked, ran} after each swap (the runner's live SWAP_FILE)
-        self.on_stats = None   # a detached job persists its counts after each completed call
+        self.on_stats = None   # a detached job persists its counts after each request
         self._errs, self._left, self._swap_lock = 0, set(), threading.Lock()   # 5xx/no-answer run; models left
         self.busy_retries = BUSY_RETRIES if busy_retries is None else int(busy_retries)
         self.busy_wait_s = BUSY_WAIT_S if busy_wait_s is None else float(busy_wait_s)
@@ -1582,11 +1587,6 @@ class Bridge:
         if call is not None:
             call.end(out, status)
             inflight.record("ok" if status == "ok" else "error", model=slot.model if slot else None)
-        if self.on_stats:
-            try:
-                self.on_stats()
-            except Exception:   # recording a detached job's counts never breaks its model call
-                pass
 
     def _open(self, req: dict):
         r = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(req).encode(), headers={
