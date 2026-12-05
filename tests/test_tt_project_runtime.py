@@ -37801,13 +37801,29 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
 
 
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch):
-    def slow(argv, **kwargs):
+    real_executable = sys.executable
+    child_pid = tmp_path / "child.pid"
+    slow = tmp_path / "slow-python"
+    slow.write_text(f"""#!{real_executable}
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
+time.sleep(300)
+""")
+    slow.chmod(0o755)
+
+    def expired(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-    monkeypatch.setattr(subprocess, "run", slow)
-    monkeypatch.setattr(sys.modules[__name__], "_run_to_end", slow)
+    monkeypatch.setattr(subprocess, "run", expired)   # the unbounded integration must not run this test for 20 min
+    monkeypatch.setattr(sys, "executable", str(slow))
+    real_run_to_end = _run_to_end
+    monkeypatch.setattr(sys.modules[__name__], "_run_to_end",
+                        lambda argv, timeout, **kw: real_run_to_end(argv, timeout=0.2, **kw))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
+    assert _wait_for(lambda: _pid_gone(int(child_pid.read_text())), _load_scaled(10)), \
+        "the nested process tree outlived the timeout"
 
 
 def test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id(tmp_path, monkeypatch):
