@@ -406,6 +406,12 @@ def _adapted(adapt: dict, now: float) -> int:
     return int(adapt["to"]) + int((now - float(adapt["at"])) // PACE_RAISE_S)
 
 
+def _cap(m: dict, per: int, now: float, adaptive: bool) -> int:
+    """The calls a minute a paced model's record `m` allows: its limit, `per`, and when `adaptive` the pace a minute 429 lowered it to."""
+    cap = min(int(m["limit"]), per)
+    return min(cap, _adapted(m["adapt"], now)) if adaptive and m.get("adapt") else cap
+
+
 def pace_full(model: str, got: dict, now: float | None = None, adaptive: bool = True) -> None:
     """A per-minute quota 429 for `model`: its limit (else PACE_LIMIT) paces its calls from now on
     (pace), and this minute counts as full. `adaptive`: the first 429 of a minute in which this host
@@ -444,9 +450,7 @@ def pace(model, now: float | None = None, target=None, adaptive: bool = True) ->
             m = st.get(str(model))
             if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
                 return 0.0
-            cap, start = min(int(m["limit"]), per), now - now % 60
-            if adaptive and m.get("adapt"):
-                cap = min(cap, _adapted(m["adapt"], now))
+            cap, start = _cap(m, per, now, adaptive), now - now % 60
             mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
             for i in range(PACE_AHEAD + 1):
                 k = str(int(start + 60 * i))
@@ -458,6 +462,22 @@ def pace(model, now: float | None = None, target=None, adaptive: bool = True) ->
             return 0.0
     except Exception:
         return 0.0
+
+
+def pace_free(model: str, now: float | None = None, target=None, adaptive: bool = True) -> float:
+    """The share of this minute's pace (pace) `model` still has free, 1.0 for one no minute 429 named in the last
+    PACE_KEEP_S (no learned limit). Reads only: it books no call. Any error is 1.0."""
+    try:
+        per = DEFAULTS["pace_per_minute"] if target is None else int(target)
+        now = time.time() if now is None else now
+        m = _read(_file(PACE_KEY)).get(str(model))
+        if per <= 0 or not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
+            return 1.0
+        cap = _cap(m, per, now, adaptive)
+        used = int((m.get("min") or {}).get(str(int(now - now % 60)), 0))
+        return max(0.0, 1 - used / cap) if cap > 0 else 0.0
+    except Exception:
+        return 1.0
 
 
 def sync(key: str, got: dict, window_s: float = 3600, now: float | None = None, spent: bool = False) -> None:

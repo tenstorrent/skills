@@ -14860,7 +14860,7 @@ class Daemon:
             return None
         why = "model_missing" if route.held(self.p.db, self.cfg, tier, model) else route.cooling(self.p.db, name, now)
         alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
-        if alt and alt.get("to"):   # its model's quota bucket is empty: a listed alternate with room (modelquota.py)
+        if alt and alt.get("to"):   # its model's bucket is empty or a split alternate has more room: a listed alternate (modelquota.py)
             model = alt["to"]
         elif alt and alt.get("minute"):
             alt = None   # a minute cap alone with no alternate room: no start goes to core for it, the run rides it out on GLM
@@ -14909,10 +14909,13 @@ class Daemon:
 
     def _quota_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
         """The route entry's modelquota record while `model`'s bucket is empty or the run does not fit its remaining
-        tokens; an alternate is offered only with the glm_quota_alt flag on."""
+        tokens, or when `model` has room and a split alternate has more (modelquota.split_route); an alternate is
+        offered only with the glm_quota_alt flag on."""
         try:
             got = modelquota.route(self.p.db, self.cfg, self.p.state, model, task, cls, now,
                                    lambda t: timefmt.long(t, self.p), self.p.name, tier, self._quota_on())
+            if got is None and self._quota_on() and not self._rank_exempt(task):   # room: share it with the split alternates
+                return modelquota.split_route(self.p.db, self.cfg, self.p.state, model, task, cls, now, self.p.name, tier)
             if got and not modelquota.until(model, now) and task.get("id") and task["id"] not in self._quota_held:
                 # held by the fit check (not an empty bucket): once per task
                 self._quota_held.add(task["id"])

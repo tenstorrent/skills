@@ -560,21 +560,24 @@ def _hour_shares(p, since: float, now: float) -> dict:
     rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
     tasks = _tasks(db, (r["task"] for r in rows))
-    roles = {k: {"runs": 0, "glm_runs": 0, "hours": 0.0, "glm_hours": 0.0} for k in ROLES}
+    roles = {k: {"runs": 0, "glm_runs": 0, "hours": 0.0, "glm_hours": 0.0, "tt_hours": 0.0} for k in ROLES}
     dev: dict = {}
     for r in rows:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
         h = max(0.0, min(float(r["ended"] or now), now) - float(r["started"] or now)) / 3600
         g = row_on_glm(r)
+        tt = r.get("provider") == route.TO   # any chat-provider model: GLM and the quota alternates
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
-        adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if g and '"glm_assist"' in (r["note"] or "") else 0.0
+        adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if (g or tt) and '"glm_assist"' in (r["note"] or "") else 0.0
         v["runs"] += 1
         v["glm_runs"] += g
         v["hours"] += h
         v["glm_hours"] += (h - adv) * g
-    total = {k: sum(v[k] for v in roles.values()) for k in ("runs", "glm_runs", "hours", "glm_hours")}
+        v["tt_hours"] += (h - adv) * tt
+    total = {k: sum(v[k] for v in roles.values()) for k in ("runs", "glm_runs", "hours", "glm_hours", "tt_hours")}
     for v in (*roles.values(), total):
-        v["hours"], v["glm_hours"] = round(v["hours"], 3), round(v["glm_hours"], 3)
+        v["hours"], v["glm_hours"], v["tt_hours"] = round(v["hours"], 3), round(v["glm_hours"], 3), round(v["tt_hours"], 3)
+        v["tt_pct"] = round(100.0 * v["tt_hours"] / v["hours"], 1) if v["hours"] else None
         v["hour_pct"] = round(100.0 * v["glm_hours"] / v["hours"], 1) if v["hours"] else None
         v["run_pct"] = round(100.0 * v["glm_runs"] / v["runs"], 1) if v["runs"] else None
     return {"total": total, "roles": roles, "rows": rows}
@@ -611,6 +614,7 @@ def share_line(p, now: float, cfg: dict | None = None) -> str:
                 dropped.append(name)
     hours = sum(v["hours"] for v in shares.values())
     glm = sum(v["glm_hours"] for v in shares.values())
+    tt = sum(v["tt_hours"] for v in shares.values())
     named = str(c.get("share_exclude") or "")
     top = named if named in shares else max(shares, key=lambda n: shares[n]["hours"])
     without = [(k, v) for k, v in shares.items() if k != top]
@@ -619,7 +623,8 @@ def share_line(p, now: float, cfg: dict | None = None) -> str:
 
     return (f"{SHARE_PREFIX} of model-hours ({window_d:g} d): this project "
             f"{pct_str(mine['glm_hours'], mine['hours'])} of {mine['hours']:.1f}h; all projects "
-            f"{pct_str(glm, hours)}"
+            f"{pct_str(glm, hours)}; TT models (GLM and alternates) this project "
+            f"{pct_str(mine['tt_hours'], mine['hours'])}, all projects {pct_str(tt, hours)}"
             + (f"; without {top} {pct_str(glm_wo, hours_wo)}" if without else "")
             + (f" ({len(dropped)} project(s) unreadable and left out)" if dropped else ""))
 
@@ -760,7 +765,7 @@ def text(s: dict) -> str:
     t = s["total"]
     pct = lambda v: "-" if v is None else f"{v:g}%"   # noqa: E731
     lines = [f"{s['project']}: GLM {pct(t['hour_pct'])} of {t['hours']:.1f} model-h, {pct(t['run_pct'])} of "
-             f"{t['runs']} runs ({s['days']:g} d)"]
+             f"{t['runs']} runs ({s['days']:g} d); TT models (GLM and alternates) {pct(t.get('tt_pct'))} of the hours"]
     parts = [f"{k} {pct(v['hour_pct'])} of {v['hours']:.1f}h" for k, v in s["roles"].items() if v["runs"]]
     if parts:
         lines.append("  GLM share of hours by role: " + "; ".join(parts))

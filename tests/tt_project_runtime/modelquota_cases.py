@@ -1003,3 +1003,134 @@ def test_a_cut_run_names_the_limit_the_429_named_in_its_limit_note(env, monkeypa
         seen[name] = route.of(run["note"])["cause"]
     for name, cause in seen.items():
         assert cause.startswith(f"{name} used up until "), seen
+
+
+def _mq_split(env, monkeypatch, split=("alt-a", "alt-b"), listed=("alt-a", "alt-b"), on=True):
+    """_mq_setup with the `listed` alternates, those in `split` marked to share eligible runs."""
+    return _mq_setup(env, monkeypatch, alternates=tuple({"model": m, "split": True} if m in split else m for m in listed),
+                     served=listed, on=on)
+
+
+def _mq_used(model, limit, used, now=None):
+    """The minute-429 record glmquota.pace keeps for `model`: its learned limit and the calls this minute."""
+    from ttp import glmquota
+    now = time.time() if now is None else now
+    st = glmquota._read(glmquota._file(glmquota.PACE_KEY))
+    st[model] = {"limit": limit, "at": now, "min": {str(int(now - now % 60)): used}}
+    glmquota._write(glmquota._file(glmquota.PACE_KEY), st)
+
+
+def _mq_served_by(p, d, monkeypatch, title="split", **task):
+    from ttp import route
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title=title, **task)
+    return (note[route.KEY]["model"] if prov == "chat" else prov), note
+
+
+def test_model_quota_split_picks_the_model_with_the_most_free_room_of_its_known_limits(env, monkeypatch):
+    """split-pick: both models roomy, the run goes to whichever has the larger free share of its own minute limit."""
+    from ttp import modelquota, route
+    p, d = _mq_split(env, monkeypatch)
+    for glm_used, a_used, b_used, want in ((8, 5, 2, "alt-b"), (8, 5, 9, "alt-a"), (1, 5, 2, _RT_MODEL), (5, 5, 5, _RT_MODEL)):
+        _mq_used(_RT_MODEL, 10, glm_used)
+        _mq_used("alt-a", 10, a_used)
+        _mq_used("alt-b", 10, b_used)
+        got, note = _mq_served_by(p, d, monkeypatch, title=f"pick {glm_used} {a_used} {b_used}")
+        assert got == want, (glm_used, a_used, b_used, got)
+        q = note[route.KEY].get(modelquota.KEY)
+        assert bool(q) == (want != _RT_MODEL), q
+        if q:
+            assert (q["from"], q["to"], q["until"]) == (_RT_MODEL, want, 0.0) and q["why"].endswith("has more free room"), q
+    # A limit no 429 has taught yet counts as all free, so it takes the run while the primary's minute is partly used.
+    modelquota.glmquota._file(modelquota.glmquota.PACE_KEY).unlink()
+    _mq_used(_RT_MODEL, 10, 1)
+    assert _mq_served_by(p, d, monkeypatch, title="unlearned")[0] == "alt-a", "the first listed of two unlearned alternates"
+    modelquota.mark("alt-a")
+    assert _mq_served_by(p, d, monkeypatch, title="unlearned, one empty")[0] == "alt-b"
+
+
+def test_model_quota_split_off_keeps_todays_routing(env, monkeypatch):
+    """split-off: an alternate not marked split takes no run while the primary has room; one marked does."""
+    from ttp import modelquota, route
+    p, d = _mq_split(env, monkeypatch, split=())
+    _mq_used(_RT_MODEL, 10, 9)
+    got, note = _mq_served_by(p, d, monkeypatch, title="unmarked")
+    assert got == _RT_MODEL and modelquota.KEY not in note[route.KEY] and modelquota.split_models() == set(), note
+    p, d = _mq_split(env, monkeypatch, split=("alt-a",))   # only the marked one shares
+    assert modelquota.split_models() == {"alt-a"}
+    _mq_used("alt-b", 10, 0)
+    assert _mq_served_by(p, d, monkeypatch, title="marked only")[0] == "alt-a"
+    modelquota.mark(_RT_MODEL)   # an empty primary still takes the first alternate with room, split or not
+    assert _mq_served_by(p, d, monkeypatch, title="empty primary")[0] == "alt-a"
+
+
+def test_model_quota_split_with_the_release_flag_off_keeps_todays_routing(env, monkeypatch):
+    from ttp import modelquota, route
+    p, d = _mq_split(env, monkeypatch, on=False)
+    _mq_used(_RT_MODEL, 10, 9)
+    got, note = _mq_served_by(p, d, monkeypatch, title="flag off")
+    assert got == _RT_MODEL and modelquota.KEY not in note[route.KEY], note
+
+
+def test_model_quota_split_never_gives_an_ineligible_class_or_a_device_run_an_alternate(env, monkeypatch):
+    """split-ineligible: the classes that never take an alternate stay on the primary however full its minute is."""
+    from ttp import modelquota
+    p, d = _mq_split(env, monkeypatch)
+    _mq_used(_RT_MODEL, 10, 9)
+    assert _mq_served_by(p, d, monkeypatch, title="eligible")[0] == "alt-a", "the same state sends an eligible run over"
+    for n, task in enumerate(({"kind": "review"}, {"kind": "plan"}, {"kind": "question"}, {"reply_chat": "c1"},
+                              {"spec": "Goal: x\nconclusion: the verdict"}, {"needs_device": True})):
+        got, _ = _mq_served_by(p, d, monkeypatch, title=f"ineligible {n}", **task)
+        assert got != "alt-a" and got != "alt-b", (task, got)
+    now = time.time()
+    assert modelquota.split_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "coordinator", now) is None
+    assert modelquota.split_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", now)["to"] == "alt-a"
+    # The daemon hook itself: a device run, and each ineligible kind, gets nothing; an ordinary run gets the alternate.
+    assert d._quota_alt({"kind": "work", "labels": ["needs_device"]}, _RT_MODEL, "worker", now, "standard") is None, "device run"
+    assert (d._quota_alt({"kind": "work"}, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a"
+    for task, cls in (({"kind": "work"}, "coordinator"), ({"kind": "plan"}, "worker"), ({"kind": "question"}, "worker"),
+                      ({"kind": "review"}, "worker"), ({"kind": "work", "spec": "conclusion: x"}, "worker"),
+                      ({"kind": "work", "reply_chat": "c1"}, "worker")):
+        assert d._quota_alt(task, _RT_MODEL, cls, now, "standard") is None, (task, cls)
+
+
+def test_model_quota_split_free_room_counts_a_fresh_hour_reading_and_ignores_a_stale_or_mismatched_one(env, monkeypatch):
+    """split-hour: an alternate's tokens left this hour cap its free room; an old reading or other units do not."""
+    from ttp import glmquota, modelquota
+    p, d = _mq_split(env, monkeypatch, split=("alt-a",), listed=("alt-a",))
+    now = time.time()
+    _mq_used(_RT_MODEL, 10, 5)   # GLM: half its minute free
+    def reading(**m):
+        st = glmquota._read(glmquota._file(modelquota.FILE))
+        st["alt-a"] = m
+        glmquota._write(glmquota._file(modelquota.FILE), st)
+        return modelquota.free_room("alt-a", now, modelquota._state(), d.cfg)
+    assert reading(remaining=100, limit=1000, read_at=now) == 0.1
+    assert d._quota_alt({"kind": "work"}, _RT_MODEL, "worker", now, "standard") is None, "an hour nearly used stays on GLM"
+    assert reading(remaining=100, limit=1000, read_at=now - 7200) == 1.0, "a reading from an earlier hour says nothing"
+    assert (d._quota_alt({"kind": "work"}, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a"
+    assert reading(remaining=5000, limit=1000, read_at=now) == 1.0, "left above the size is another unit: ignored"
+    assert reading(remaining=500, limit=1000, read_at=now) == 0.5
+
+
+def test_model_quota_split_skips_an_alternate_that_is_rolled_back_not_served_or_for_other_tiers(env, monkeypatch):
+    """split-guards: the split uses rooms(), so a rolled-back, unserved, down or tier-limited alternate is never picked."""
+    from ttp import modelquota, route
+    p, d = _mq_split(env, monkeypatch, listed=("alt-a", "alt-b"))
+    _mq_used(_RT_MODEL, 10, 9)
+    route.write_served(p.state, "chat", True, "HTTP 200", [_RT_MODEL, "alt-b"], time.time())
+    assert _mq_served_by(p, d, monkeypatch, title="a not served")[0] == "alt-b"
+    monkeypatch.setattr(modelquota, "rolled_back_models", lambda project: {"alt-b"})
+    assert _mq_served_by(p, d, monkeypatch, title="b rolled back")[0] == _RT_MODEL, "none left with room: stay"
+
+
+def test_model_quota_split_marker_must_be_a_boolean(env, monkeypatch):
+    from ttp import modelquota
+    home = _mq_home(env, monkeypatch)
+    _mq_alternates(home, [{"model": "a", "split": True}, {"model": "b", "split": False}, {"model": "c", "split": "yes"},
+                          {"model": "d", "split": True, "tiers": ["light"]}])
+    assert modelquota.split_models() == {"a", "d"}
+    assert modelquota.alternates("light") == [(1, "a"), (2, "b"), (3, "d")], "an entry with a bad split is ignored"
+    got = modelquota.problems()
+    assert len(got) == 1 and f"{modelquota.ALT_KEY}[2]" in got[0] and "split" in got[0], got
+    assert modelquota.check_setting(modelquota.ALT_KEY, [{"model": "x", "split": 1}]), "the account-setting command refuses it"
+    assert modelquota.check_setting(modelquota.ALT_KEY, [{"model": "x", "split": True}]) == ""

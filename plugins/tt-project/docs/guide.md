@@ -2185,6 +2185,16 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    no pacing). A minute 429 also lowers that pace to the calls this host had sent that minute before
    the refused one (the cap is shared with other senders), and it climbs back one call a minute
    (`quota.pace_adaptive`, default true; false: the fixed pace). Any counting error lets the call through.
+   With the release flag `glm_quota_alt` on, an alternate in the account setting
+   `providers.chat.quota_alternates` written as `{"model": "<id>", "split": true}` also takes eligible runs
+   while the chat model still has room (`split` defaults to false: the list is used only once the chat model has
+   none). The run goes to the model with the most free room: the lower of this minute's pace left and the tokens
+   a reading of this hour shows left over its size; a limit not yet learned counts as all free until a 429 teaches
+   it, and a tie stays on the chat model. The same eligibility, served, down, rolled-back and fit checks apply
+   as for any alternate; coordinator, plan, question, review, conclusion, chat-reply and device runs never take a share of a split (the empty-bucket alternate path is unchanged).
+   The split moves runs between models and adds no calls: the host's chat in-flight cap (`chat.max_inflight`)
+   counts every chat call whichever model serves it. `ttp stats --glm-share` and the digest share line show the TT-model
+   share (hours on any chat-provider model) beside the GLM share.
 8. Human interaction stays on Opus. On every run on the chat model, whatever route sent it there
    (the chat provider, a code arm's GLM run, a routine coordinator lane), an outward post (`ttp
    notify`, `say`, `ask`, `ttp note --to` or `--reply`, a `gh` comment or other write, an HTTP

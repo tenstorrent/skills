@@ -1147,3 +1147,24 @@ def test_glm_share_reads_a_paced_run_back_without_the_quota_files_current_reset(
         "code_arm": {"arm": "glm", "why": "coin at holdout 0.1"}, route.KEY: {"to": "chat", "fallback": "paced"}})
     got = glmshare.held(p, now - 86400, now)["GLM capacity fallback"]["causes"]
     assert list(got) == ["other"], got
+
+
+def test_the_tt_model_share_sums_glm_and_alternate_hours_per_project_and_overall(env, monkeypatch, tmp_path):
+    """The TT-model share counts every chat-provider model's hours, so a run an alternate served adds to it
+    while the GLM share stays the GLM model's alone; the line and the text carry both."""
+    from ttp import glmshare
+    p = make(env)
+    now = 1_000_000_000.0
+    _gs_run(p, _gs_task(p), now - 4 * 3600, 2)                                                # GLM: 2 h
+    _gs_run(p, _gs_task(p), now - 4 * 3600, 1, model="example-org/Alternate-3-Pro")            # an alternate: 1 h
+    _gs_run(p, _gs_task(p), now - 4 * 3600, 1, provider="claude", model="opus")                # Claude: 1 h
+    other = make({**env, "repo": str(tmp_path / "repo2")}, name="demo2")
+    _gs_run(other, _gs_task(other), now - 4 * 3600, 4, model="example-org/Alternate-3-Pro")    # 4 alternate hours
+    from ttp import rollout as _r
+    monkeypatch.setattr(_r, "local_projects", lambda: {p.name: p, other.name: other})
+    s = glmshare.report(p, now - 86400, now)["total"]
+    assert (s["hours"], s["glm_hours"], s["tt_hours"], s["hour_pct"], s["tt_pct"]) == (4.0, 2.0, 3.0, 50.0, 75.0), s
+    line = glmshare.share_line(p, now)
+    assert "this project 50.0% of 4.0h; all projects 25.0%" in line, line
+    assert "TT models (GLM and alternates) this project 75.0%, all projects 87.5%" in line, line
+    assert "TT models (GLM and alternates) 75% of the hours" in glmshare.text(glmshare.report(p, now - 86400, now)), "the text names it"

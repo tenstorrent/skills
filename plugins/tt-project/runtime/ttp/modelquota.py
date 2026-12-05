@@ -37,6 +37,7 @@ rolled_back_models()), so room() skips it there until `ttp rollout arm glm_quota
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import re
 import time
 
@@ -332,9 +333,18 @@ def alternates(tier: str | None = None) -> list[tuple[int, str]]:
 def _entry(e) -> tuple[str, list[str]] | None:
     """(model, tiers) of one listed alternate, or None for a malformed one."""
     m, tiers = (e, []) if isinstance(e, str) else (e.get("model"), e.get("tiers", [])) \
-        if isinstance(e, dict) and set(e) <= {"model", "tiers"} else (None, None)
+        if isinstance(e, dict) and set(e) <= {"model", "tiers", "split"} and isinstance(e.get("split", False), bool) \
+        else (None, None)
     return (m, tiers) if isinstance(m, str) and m and isinstance(tiers, list) and all(isinstance(t, str) for t in tiers) \
         else None
+
+
+def split_models() -> set[str]:
+    """The listed alternates marked {"split": true}: they take their share of eligible runs beside the primary
+    while it has room (split_route), not only once it has none."""
+    from . import project
+    v = project.account_value(ALT_KEY)
+    return {e["model"] for e in (v if isinstance(v, list) else []) if isinstance(e, dict) and e.get("split") is True and _entry(e)}
 
 
 def problems(v=None) -> list[str]:
@@ -349,8 +359,8 @@ def problems(v=None) -> list[str]:
     for i, e in enumerate(v or []):
         got = _entry(e)
         if got is None:
-            out.append(f"account setting {ALT_KEY}[{i}]: give a model name or an object with a model and only a tiers list of "
-                       "names; entry ignored")
+            out.append(f"account setting {ALT_KEY}[{i}]: give a model name or an object with a model, a tiers list of "
+                       "names and a split true or false only; entry ignored")
         elif bad := [t for t in got[1] if t not in TIERS]:
             out.append(f"account setting {ALT_KEY}[{i}].tiers: unknown tier {bad[0]!r}; it serves no run")
     return out
@@ -384,19 +394,55 @@ def rolled_back_models(project: str) -> set[str]:
     return {k[len(project) + 1:] for k in rollout.rolled_back(FLAG) if k.startswith(f"{project}:")}
 
 
-def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "",
-         tier: str | None = None, kind: str = "") -> tuple[int, str] | None:
-    """(place from 1, model) of the first listed alternate other than `model` that is served, not down, not
+def rooms(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "",
+          tier: str | None = None, kind: str = "") -> Iterator[tuple[int, str]]:
+    """(place from 1, model) of each listed alternate other than `model` that is served, not down, not
     rolled back in `project`, has room (a run of `kind` fits its remaining tokens) and serves `tier` (a
-    tier-limited one needs a known tier), else None."""
+    tier-limited one needs a known tier), in list order."""
     from . import modelrank
     st = _state() if st is None else st
     ids, off = modelrank.served(state, now) or [], rolled_back_models(project) if project else set()
-    for n, m in alternates(tier):
-        if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now) \
-                and flash_ok(m, st) and (not kind or not fit_until(db, m, kind, tier or "", now, st)):
-            return n, m
-    return None
+    return ((n, m) for n, m in alternates(tier)
+            if m != model and m in ids and m not in off and not until(m, now, st) and not modelrank.down(db, cfg, state, m, now)
+            and flash_ok(m, st) and (not kind or not fit_until(db, m, kind, tier or "", now, st)))
+
+
+def room(db, cfg: dict, state, model: str, now: float, st: dict | None = None, project: str = "",
+         tier: str | None = None, kind: str = "") -> tuple[int, str] | None:
+    """The first of rooms(), else None."""
+    return next(iter(rooms(db, cfg, state, model, now, st, project, tier, kind)), None)
+
+
+def free_room(model: str, now: float, st: dict, cfg: dict) -> float:
+    """The share of `model`'s known limits still free: the lower of this minute's pace (glmquota.pace_free) and,
+    from a reading taken this hour, the tokens left over its size. A limit not yet learned counts as all free."""
+    q = glmquota.conf(cfg)
+    minute = glmquota.pace_free(model, now, q.get("pace_per_minute", 0), q.get("pace_adaptive", True))
+    m = st.get(model) or {}
+    left, size = m.get("remaining"), m.get("limit")
+    fresh = float(m.get("read_at") or 0) >= _hour_end(now) - HOUR_S
+    # a 429's limit may count requests while the reading counts tokens: only a pair that can be one unit is a share
+    hour = left / size if fresh and isinstance(left, (int, float)) and isinstance(size, (int, float)) and 0 < size and 0 <= left <= size else 1.0
+    return min(minute, hour)
+
+
+def split_route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, project: str = "",
+                tier: str | None = None) -> dict | None:
+    """The route entry's KEY record when `model`, which has room, shares this run with the alternates marked split:
+    the one with room (rooms()) and the most free room (free_room) takes it when it has more than `model`; a tie
+    stays on `model`, and an alternate tie goes to the first listed. None when it stays, none is marked or the run
+    may take no alternate (eligible)."""
+    marked = split_models()
+    if not marked or not eligible(task, cls):
+        return None
+    st = _state()
+    cands = [(n, m) for n, m in rooms(db, cfg, state, model, now, st, project, tier, str(task.get("kind") or "")) if m in marked]
+    if not cands:
+        return None
+    n, m = max(cands, key=lambda c: free_room(c[1], now, st, cfg))
+    if free_room(m, now, st, cfg) <= free_room(model, now, st, cfg):
+        return None
+    return {"from": model, "until": 0.0, "to": m, "n": n, "why": f"{model} and {m} share eligible runs: {m} has more free room"}
 
 
 def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, fmt=None,
