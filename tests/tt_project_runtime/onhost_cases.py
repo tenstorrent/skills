@@ -711,3 +711,28 @@ def test_the_digests_stop_section_stops_reading_run_folders_when_its_time_is_up(
     assert listed == [] and got[-1].startswith("- 6 older stopped tasks not read") and "not known to have stopped" in got[-1]
     monkeypatch.setattr(onhost, "STOP_LINES_BUDGET_S", 0)
     assert "6 older stopped tasks not read" in coord.digest(p, {}, [], [])
+
+
+def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, monkeypatch):
+    from ttp import onhost
+    p = make(env)
+    gone = _oh_task(p, status="cancelled")
+    for i in range(8):
+        d = _oh_run(p, gone, env, name=f"g{i}")
+        _oh_remote(d, f"bench{i}")
+        for k in range(200):
+            (d / f"log{k}.txt").write_text("x")
+    open_ = _oh_task(p, status="running")
+    for i in range(8):
+        _oh_run(p, open_, env, name=f"o{i}")
+    left = iter([True, True, True] + [False] * 100)   # time runs out after three folders
+    monkeypatch.setattr(onhost, "_time_left", lambda: next(left))
+    listed = []
+    real = onhost.remote_jobs
+    monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
+    got = onhost.stop_lines(p)
+    assert len(listed) == 3, listed   # the other five folders were never listed
+    assert got[-1].startswith("- 1 older stopped tasks not read") and not any(x.startswith("- #") for x in got), got
+    monkeypatch.undo()
+    with onhost.time_limit(0):   # an open host task's line: nothing read, nothing said
+        assert onhost.line(p, p.db.task(open_)) == ""

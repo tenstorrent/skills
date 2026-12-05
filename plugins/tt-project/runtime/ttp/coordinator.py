@@ -1441,9 +1441,16 @@ def with_cached(context: str, cached: str) -> str:
     return f"{context}\n{cached}\n" if cached else context
 
 
-def digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[int],
-                 seen: dict | None = None, corrections: dict | None = None,
-                 whole: list | None = None) -> tuple[list[tuple[str, str]], dict]:
+def digest_parts(*a, **kw) -> tuple[list[tuple[str, str]], dict]:
+    """_digest_parts with its reading of run folders (onhost) held to onhost.DIGEST_READ_S: building the
+    digest on a loaded disk must not hold the daemon's tick."""
+    with onhost.time_limit(onhost.DIGEST_READ_S):
+        return _digest_parts(*a, **kw)
+
+
+def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[int],
+                  seen: dict | None = None, corrections: dict | None = None,
+                  whole: list | None = None) -> tuple[list[tuple[str, str]], dict]:
     """The turn's digest as (section, text) pairs in order, and the hash of each COLLAPSIBLE section,
     to store as `seen` for the next turn. With `seen`, a collapsible section whose hash is unchanged
     is shown as one line. `corrections`: {message id: why} of the likely corrections among `msg_ids`

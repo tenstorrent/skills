@@ -42,8 +42,10 @@ observed, not a plan. A start or completion verb ('started', 'began', 'launched'
 appended status line is the harness's, never the coordinator's words: no promise is read from it."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -118,6 +120,33 @@ def resources(task: dict, cfg: dict | None = None) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+DIGEST_READ_S = 15   # file reading one digest spends on its tasks' run folders (time_limit)
+_local = threading.local()
+
+
+class TimeUp(Exception):
+    """The run-folder reading allowance (time_limit) ran out."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds: float):
+    """Within it, the run-folder reads of live_jobs and started raise TimeUp once `seconds` have passed (an
+    outer, shorter limit still wins). A loaded disk then costs the caller the rest of its reading, never the
+    daemon's tick."""
+    prev = getattr(_local, "until", None)
+    until = time.monotonic() + seconds
+    _local.until = until if prev is None else min(prev, until)
+    try:
+        yield
+    finally:
+        _local.until = prev
+
+
+def _time_left() -> bool:
+    until = getattr(_local, "until", None)
+    return until is None or time.monotonic() < until
+
+
 def _run_dirs(p, tid: int) -> list[tuple[dict, Path]]:
     rows = p.db.q("SELECT * FROM runs WHERE task=? AND role!='coordinator' ORDER BY id", (tid,))
     return [(r, Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])) for r in rows]
@@ -131,6 +160,8 @@ def started(p, task: dict, cfg: dict | None = None) -> tuple[float, str] | None:
     named = set(resources(task, cfg))
     best = None
     for _, d in _run_dirs(p, task["id"]):
+        if not _time_left():
+            raise TimeUp()
         try:
             got = json.loads((d / FILE).read_text())
         except (OSError, ValueError):
@@ -172,6 +203,8 @@ def live_jobs(p, task: dict) -> tuple[int, list[str], int, list[str]]:
     n, res, u, ures = 0, [], 0, []
     cfg = None
     for _, d in _run_dirs(p, task["id"]):
+        if not _time_left():
+            raise TimeUp()
         for rc in jobstop._live_jobs(d):
             n += 1
             try:
@@ -320,7 +353,7 @@ STOP_LINES_BUDGET_S = 10   # file reading the digest's stop section spends; the 
 
 def stop_lines(p, now: float | None = None, limit: int = 20, budget: float | None = None) -> list[str]:
     """The digest section of stopped tasks whose detached jobs still run (one line each). It lists run
-    folders, so it stops after `budget` seconds (a loaded disk must not hold the daemon's tick) and says how
+    folders, so it stops after `budget` seconds, checked per run folder (a loaded disk must not hold the daemon's tick) and says how
     many tasks it did not read: those are not known to have stopped."""
     from .jobstop import ENDED, SWEEP_DAYS
     now = time.time() if now is None else now
@@ -329,17 +362,17 @@ def stop_lines(p, now: float | None = None, limit: int = 20, budget: float | Non
     rows = p.db.q(f"SELECT * FROM tasks WHERE status IN ({marks}) AND updated>? ORDER BY updated DESC LIMIT ?",
                   (*ENDED, now - SWEEP_DAYS * 86400, 200))
     out = []
-    t0 = time.monotonic()
     unread = 0
-    for i, t in enumerate(rows):
-        if time.monotonic() - t0 >= budget:
-            unread = len(rows) - i
-            break
-        got = line(p, t, now)
-        if got:
-            out.append(f"- #{t['id']} {t['status']}: {got} (say 'stop requested' until this line is gone)")
-        if len(out) >= limit:
-            break
+    with time_limit(budget):
+        for i, t in enumerate(rows):
+            got = line(p, t, now)
+            if not got and not _time_left():   # its folders were not all read: not known to have stopped
+                unread = len(rows) - i
+                break
+            if got:
+                out.append(f"- #{t['id']} {t['status']}: {got} (say 'stop requested' until this line is gone)")
+            if len(out) >= limit:
+                break
     if unread:
         out.append(f"- {unread} older stopped tasks not read this time (slow disk): their jobs are not known to have stopped")
     return (["## Stops not yet confirmed (the job sweep has not seen these jobs end)"] + out) if out else []
