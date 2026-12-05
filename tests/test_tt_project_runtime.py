@@ -37830,7 +37830,7 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     def expired(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-    monkeypatch.setattr(subprocess, "run", expired)   # keep the integration test off its real nested selection
+    monkeypatch.setattr(subprocess, "run", expired)   # the base caller raises; the fixed caller uses Popen
     monkeypatch.setattr(sys, "executable", str(slow))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436", PATH_NESTED_NAMES[0])
