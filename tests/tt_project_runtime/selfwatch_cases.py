@@ -609,3 +609,99 @@ def test_the_daemon_never_ends_a_leftover_whose_run_dir_is_not_a_recorded_run_of
         env, monkeypatch, tmp_path, lambda p, t, i: {"TTP_RUN_DIR": str(t / "elsewhere")})
     snap = _sw_leak_age(d, p)
     assert sent == [] and "none of task" in snap["leaks_refused"][0]["why"], (sent, snap)
+
+
+def _broker_world(env, monkeypatch, tmp_path):
+    """A daemon, a run 7 of task 42 with one live detached job (stop calls recorded), and a fake broker log dir.
+    Returns (daemon, db handle, log writer(job id, status, runtime, workspace), recorded stops)."""
+    import time as _time
+    from ttp import jobstop, selfaudit, selfwatch
+    from ttp.daemon import Daemon
+    p = make(env)
+    logs = tmp_path / "broker"
+    logs.mkdir()
+    monkeypatch.setenv("TTP_SELFWATCH_EVERY_S", "30")
+    monkeypatch.setenv("TTP_SELFWATCH_BROKER_LOGS", str(logs))
+    p.db.x("INSERT INTO tasks(id,title,spec,kind,status,priority,created,updated) VALUES(42,'t','s','code','running',3,0,0)")
+    p.db.x("INSERT INTO runs(id,task,role,status,dir,started) VALUES(7,42,'worker','running',?,0)", (str(p.runs / "7"),))
+    stops = []
+    monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [tmp_path / "a.rc"])
+    monkeypatch.setattr(jobstop, "end", lambda pp, rc, why, task=None, reason="", fields=None:
+                        stops.append((rc.name, task, reason, why)) or {"rc": str(rc)})
+    d = Daemon(p.base)
+    root = tmp_path / "proc"
+    _sw_proc(root, 0, {100: (1, 100, 50, {"PATH": "/bin"})})
+    d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
+    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
+
+    def log(job, status="failed", runtime="0.4s", ws=None):
+        ws = ws or str(p.runs / "7" / "w")
+        (logs / f"2026-12-05_16{job % 100:02d}00_{job}.log").write_text(
+            f"JOB ID: {job}\nOWNER: someone\nWORKSPACE: {ws}\nCOMMAND: bash rowjob.sh\nQUEUED: x\n"
+            f"FINISHED: y\nSTATUS: {status}\nEXIT CODE: {1 if status == 'failed' else 0}\nRUNTIME: {runtime}\n")
+    return d, p, log, stops
+
+
+def test_the_daemon_stops_a_task_whose_broker_jobs_keep_failing_in_seconds_with_one_stop_and_one_event(env, monkeypatch, tmp_path):
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    for job in range(900, 908):   # eight failed in under a second inside the window
+        log(job)
+    d.check_self_watch()
+    assert len(stops) == 1 and stops[0][1:3] == (42, "selfwatch.broker_loop"), stops
+    ev = p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+    assert len(ev) == 1 and ev[0]["task"] == 42, ev
+    assert "run 7" in ev[0]["text"] and "8 in the last 10 min" in ev[0]["text"] and "907" in ev[0]["text"], ev[0]["text"]
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(stops) == 1 and len(p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")) == 1, "once per burst"
+    for job in range(910, 913):   # three new failures after the stop are below the threshold
+        log(job)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(stops) == 1, stops
+    for job in range(913, 916):   # five new ones since the stop: a new burst
+        log(job)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(stops) == 2 and len(p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")) == 2
+
+
+def test_the_daemon_leaves_few_failures_a_healthy_long_job_and_another_projects_jobs_alone(env, monkeypatch, tmp_path):
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    for job in (800, 801, 802):   # three fast failures
+        log(job)
+    for job in range(810, 820):   # long healthy jobs, and a failed one that ran long
+        log(job, status="success", runtime="900.0s")
+    log(820, runtime="240.0s")
+    for job in range(830, 840):   # ten fast failures in a folder that is not this project's run
+        log(job, ws=str(tmp_path / "other-project" / "runs" / "7" / "w"))
+    for job in range(840, 850):   # and in a run folder this project has no run row for
+        log(job, ws=str(p.runs / "99" / "w"))
+    d.check_self_watch()
+    assert stops == [] and not p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+
+
+def test_the_daemon_only_reports_a_broker_loop_when_selfwatch_act_is_off_and_ignores_old_logs(env, monkeypatch, tmp_path):
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    for job in range(900, 908):
+        log(job)
+    monkeypatch.setenv("TTP_SELFWATCH_ACT", "off")
+    d.check_self_watch()
+    assert stops == [] and not p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+    monkeypatch.setenv("TTP_SELFWATCH_ACT", "on")
+    for f in (tmp_path / "broker").iterdir():   # an hour old: outside the 10-minute window
+        os.utime(f, (time.time() - 3600,) * 2)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert stops == []
+    monkeypatch.setenv("TTP_SELFWATCH_BROKER_FAST_N", "0")   # off
+    for f in (tmp_path / "broker").iterdir():
+        os.utime(f)
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert stops == []
+
+
+def test_a_missing_broker_log_folder_lists_no_failures(tmp_path):
+    from ttp import brokerloop
+    assert brokerloop.fast_failures(tmp_path / "none", tmp_path, time.time(), 600, 5) == {}

@@ -11249,6 +11249,10 @@ class Daemon:
             snap.update(self._self_leaks(w, s, now, dirs))
         except Exception:
             log(self.p, "self-watch leftovers: " + traceback.format_exc().replace("\n", " | ")[:1000])
+        try:
+            self._self_broker_loops(s, now)
+        except Exception:
+            log(self.p, "self-watch broker loops: " + traceback.format_exc().replace("\n", " | ")[:1000])
         for r in snap.pop("runaway"):
             numbers = (f"{r['procs']} processes, {r['spawn_s']:g} new/s, {r['cpu']:g} cores, "
                        f"{r['rss'] / 2**30:.1f} GB; host load {snap['host'].get('load1')} on {snap['host']['cores']} cores")
@@ -11282,6 +11286,42 @@ class Daemon:
             self.alert(f"selfwatch:runaway:{r['run']}", text, severity="normal", every_s=0)
             snap["stopped"] = {"ts": now, "run": r["run"], "task": r["task"], "why": r["why"]}
         db.set_kv(selfwatch.KV, snap)
+
+    def _self_broker_loops(self, s: dict, now: float) -> None:
+        """A run of this project whose broker jobs keep failing within seconds (brokerloop): once it has
+        selfwatch.broker_fast_n of them in selfwatch.broker_window_s, its task's live detached jobs are stopped
+        (jobstop.end) and one event on the task names the run and the job ids; the work is not restarted.
+        Said once per burst (jobs up to the highest id stopped for are not counted again). Only jobs whose workspace is one of this project's
+        run folders count: another project's are never read."""
+        from . import brokerloop, jobstop
+        if not s["broker_fast_n"] or not s["broker_window_s"]:
+            return
+        runs = Path(os.path.realpath(self.p.runs))
+        bad = brokerloop.fast_failures(Path(s["broker_logs"]), runs, now, s["broker_window_s"], s["broker_fast_s"])
+        db, seen = self.p.db, dict(self.p.db.kv(brokerloop.KV) or {})
+        for name, ids in bad.items():
+            ids = sorted(i for i in ids if i > int(seen.get(name, 0)))   # new since the last stop
+            row = db.one("SELECT task FROM runs WHERE id=? AND task IS NOT NULL", (int(name),)) if name.isdigit() else None
+            if len(ids) < s["broker_fast_n"] or not row:
+                continue
+            task = int(row["task"])
+            why = (f"selfwatch: {len(ids)} broker jobs of run {name} failed within {s['broker_fast_s']:g} s in "
+                   f"{s['broker_window_s'] / 60:g} min")
+            if not s["act"]:
+                log(self.p, f"self-watch: {why}; selfwatch.act is off: not stopped")
+                continue
+            stopped = [r for rc in jobstop.task_live_jobs(self.p, task, now)
+                       if (r := jobstop.end(self.p, rc, why, task, reason="selfwatch.broker_loop"))]
+            text = (f"Self-watch: task #{task} keeps submitting broker jobs that fail within {s['broker_fast_s']:g} s: "
+                    f"{len(ids)} in the last {s['broker_window_s'] / 60:g} min from run {name} (job ids "
+                    f"{', '.join(map(str, ids[-10:]))}). {len(stopped)} of its live detached job(s) stopped; "
+                    "the work is not restarted.")
+            log(self.p, text)
+            db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+                 (now, "daemon", "selfwatch_brokerloop", "normal", text, "new", task))
+            self.alert(f"selfwatch:brokerloop:{name}:{ids[-1]}", text, severity="normal", every_s=0)
+            seen[name] = ids[-1]
+            db.set_kv(brokerloop.KV, seen)
 
     def _self_leaks(self, w, s: dict, now: float, dirs: list) -> dict:
         """Leftover processes of ended tasks (selfwatch.Leaks): this project's processes (by environment)

@@ -31,6 +31,8 @@ running run, no live detached job or checks of it, no keeper hold and no held lo
 process and not under the daemon, is ended after LEAK_GRACE_S (Leaks, end_leaks: TERM, KILL after LEAK_TERM_S, one
 pid at a time and only while its start time is unchanged). Each end is audited (pid, task, command line, CPU,
 age) in an event and the log, and alerted once. Never selected by name, never another project's.
+Broker loops (brokerloop): a run folder with broker_fast_n jobs that failed within broker_fast_s in the last
+broker_window_s has its task's live detached jobs stopped and one event raised; its other settings broker_logs.
 Settings: config `selfwatch.<key>` (every_s, window_s, spawn_s, procs, load_x, load_share, grace_s,
 leak_grace_s, leak_term_s, act), else env TTP_SELFWATCH_<KEY>; 0 turns a limit (leak_grace_s: the leftover reaper) off, act false only reports. The defaults sit
 well above a heavy build or test suite (make -j64 starts some hundreds of processes a second and keeps
@@ -64,7 +66,8 @@ LEAK_GRACE_S = 600.0    # a process of an ended task is left this long before it
 LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
-            "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S}
+            "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": 5.0,
+            "broker_window_s": 600.0, "broker_fast_s": 5.0, "broker_logs": "/var/log/tt-device-broker"}
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
@@ -77,6 +80,8 @@ def settings(cfg: dict | None) -> dict:
             continue
         if isinstance(d, bool):
             out[k] = v if isinstance(v, bool) else str(v).strip().lower() not in ("0", "false", "no", "off")
+        elif isinstance(d, str):
+            out[k] = str(v)
         else:
             try:
                 out[k] = max(0.0, float(v))
