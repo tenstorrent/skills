@@ -5516,28 +5516,31 @@ def test_chatbridge_cuts_a_silent_stream_after_the_idle_limit_and_counts_it_hung
 def test_chatbridge_cuts_a_stream_that_goes_silent_mid_answer_and_counts_it_hung(path):
     import http.client
     from ttp.chatbridge import Bridge
-    up = _SlowChat(31, [_IDLE_CHUNK], first_s=0)   # one chunk at once, then silent past the client's own 30 s
+    up = _SlowChat(6, [_IDLE_CHUNK], first_s=0)   # one chunk at once, then silent past the client's own 5 s
     try:
         with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+            c = http.client.HTTPConnection(*b.server.server_address, timeout=5)   # keep-alive, unlike urllib
             t0 = time.time()
+            c.request("POST", path, json.dumps(_STREAM_BODY), {"Content-Type": "application/json", "x-api-key": b.token})
             try:
-                code, text = _post(b, _STREAM_BODY, path=path)
+                text = c.getresponse().read().decode()
             except http.client.IncompleteRead:   # the relay passes a broken stream on as broken
-                code, text = None, ""
+                text = None
             spent = time.time() - t0
             st = b.stats()
+            c.close()
     finally:
         up.close()
     assert spent < 4 and st["faults"] == {"down": 1, "hung": 1}, (spent, st["faults"])
-    if path == "/v1/messages":
-        assert code == 200 and _cb_events(text)[-1]["error"]["type"] == "api_error", text
+    assert text is None if path == "/v1/chat/completions" else _cb_events(text)[-1]["error"]["type"] == "api_error", text
 
 
-def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit():
+@pytest.mark.parametrize("idle", [1.0, 0])   # 0: no idle limit
+def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit(idle):
     from ttp.chatbridge import Bridge
     up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # 1.6 s in all, never silent for 0.5 s
     try:
-        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=1.0) as b:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=idle) as b:
             code, text = _post(b, _STREAM_BODY)
             st = b.stats()
     finally:
@@ -5557,8 +5560,8 @@ def test_chatbridge_idle_limit_leaves_a_whole_answer_its_full_timeout():
     assert code == 400 and "hung" not in st["faults"]
 
 
-def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_counts(env):
-    from ttp import chatbridge, codearm, modelquota
+def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_counts(env, monkeypatch):
+    from ttp import chatbridge, codearm, endpoint, modelquota, project
     chat = {"endpoint": "cloud", "base_url": "https://api.example.com/v1", "idle_timeout_s": 90,
             "vendor_values": {"big": {"idle_timeout_s": 300}}}
     cfg = {"providers": {"chat": chat}}
@@ -5574,3 +5577,8 @@ def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_
     modelquota.count("x-model", b["calls"], b["refusals"], hung=b["hung"])
     modelquota.count("x-model", 1, 0, hung=1)
     assert modelquota._state()["x-model"]["calls"]["hung"] == 3
+    modelquota.count("all-hung", 0, 0, hung=2)   # no call finished: the hung ones still count
+    assert modelquota._state()["all-hung"]["calls"]["hung"] == 2
+    monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "secrets-home")
+    endpoint.save("cloud", "https://api.example.com/v1", _CB_KEY, True, "HTTP 200")
+    assert chatbridge.Bridge.from_settings(chatbridge.settings(cfg, "light", "big-model")).idle_s == 300

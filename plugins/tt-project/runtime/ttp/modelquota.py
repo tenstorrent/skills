@@ -205,9 +205,9 @@ def note(model: str, headers, now: float | None = None) -> None:
 
 
 def count(model: str, calls: int, refusals: int, now: float | None = None, hung: int = 0) -> None:
-    """Add a finished chat run's calls, server refusals and hung calls (cut after the idle limit and retried)
+    """Add a finished chat run's calls, server refusals and hung calls (timed out with no byte, then retried)
     to `model`'s counts (the flash rule reads the first two)."""
-    if not model or calls <= 0:
+    if not model or (calls <= 0 and hung <= 0):   # a run whose every call hung is counted too
         return
     now = time.time() if now is None else now
     with glmquota._locked(FILE) as path:

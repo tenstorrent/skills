@@ -93,8 +93,8 @@ from .providers.base import challenged
 
 UPSTREAM_TIMEOUT_S = 600
 # A streamed call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
-# waited out to UPSTREAM_TIMEOUT_S. Measured over 29,526 healthy and failed calls of recent chat runs, the longest
-# first-byte delay plus mid-stream stall was 21 s (p99 2.1 s); 120 s is about 5x that. 0 turns it off;
+# waited out to UPSTREAM_TIMEOUT_S. Healthy streamed calls of recent chat runs never went quiet longer than 21 s
+# (before the first byte or between chunks); 120 s is about 5x that. 0 turns it off;
 # providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
@@ -1325,7 +1325,7 @@ class Bridge:
             self.faults[kind] = self.faults.get(kind, 0) + 1
 
     def _hung(self, e: BaseException) -> None:
-        """Count a call that timed out (no byte within the idle limit) as `hung`, beside its `down` fault."""
+        """Count a call that timed out (no byte within its idle limit or timeout) as `hung`, beside its `down` fault."""
         if isinstance(e, (socket.timeout, TimeoutError)) or isinstance(getattr(e, "reason", None), (socket.timeout, TimeoutError)):
             with self._swap_lock:
                 self.faults["hung"] = self.faults.get("hung", 0) + 1
@@ -1677,6 +1677,7 @@ class Bridge:
                 self._fault(0)
                 self._hung(e)
                 status = "stream"
+                h.close_connection = True   # no end chunk: the client sees a broken stream, never a short answer
             finally:
                 self._count(usage)
                 self._scan(parts)
