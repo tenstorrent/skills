@@ -1298,6 +1298,7 @@ def test_model_quota_split_marker_must_be_a_boolean(env, monkeypatch):
 def test_model_quota_a_spec_talking_about_device_runs_is_no_device_work_but_an_ordered_step_is(env, monkeypatch):
     """A spec that describes how device runs are routed takes an alternate; one that orders a device step does not."""
     p, d = _mq_split(env, monkeypatch)
+    _mq_used(_RT_MODEL, 10, 9)   # the primary's minute is nearly spent: an eligible run shares to a roomier alternate
     now = time.time()
     talk = {"kind": "code", "spec": "Goal: fix routing.\nRecorded rule: device runs never take an alternate.\n"
                                     "Acceptance: a test shows a device run refused and a device test skipped."}
