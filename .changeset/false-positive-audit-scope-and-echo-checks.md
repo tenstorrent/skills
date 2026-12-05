@@ -12,3 +12,11 @@ words, a distinctive name or a `ttp` command instead of matching a common short 
 The credential-folder write guard no longer re-reads an interpreter's `-c` code as a shell command line,
 which treated a relative file the code opens as a script that runs and refused a plain read; that code
 is still checked as code, and its writes and the commands it runs are still refused.
+
+Three guard refusals that sent GLM-arm runs back to Opus are fixed. Unsetting the run identity for a
+test run only (`env -u TTP_RUN_DIR ... python3 -m pytest`) passes; unsetting it before any other
+program, a shell or `ttp`, or setting one, is still refused. A python heredoc that only names a stored
+login's path in a string passes where the run-time Python judge watches that python; with no judge, or a
+real read, it is still refused. A line that lists and prints run records may name the guard's own files
+(`find <run> -type f | sort`, `sed -n 1,120p <run>/glm_guard.json`, read-only `git ls-files`); a
+command on it that edits, deletes or runs what it reads still makes the whole line an edit.

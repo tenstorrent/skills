@@ -2558,12 +2558,13 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
              f"cd {rd} && grep -n on glm_guard.json 2>/dev/null | head -5 | cut -c1-40; tail -1 glm_guard.on",
              f"jq .why {rd}/glm_guard.json", f"wc -l {other}/glm_guard.json", "echo glm_guard.on",
              f"cd {rd}; cat glm_guard.json | head -c 600; ls ../ | grep -v x | head",
-             "python3 -m pytest -q tests/x.py -k 'glm_guard or glmenv'", f"for r in 9; do echo $r; {py}; done"]
+             "python3 -m pytest -q tests/x.py -k 'glm_guard or glmenv'", f"sed -n 1p {rd}/glm_guard.json",
+             f"for r in 9; do echo $r; {py}; done"]
     edits = [f"cd {rd}; rm glm_guard.on", f"cd {rd} && echo off > glm_guard.on", f"cd {rd}; cat x >> glm_guard.json",
              f"echo x | tee {rd}/glm_guard.on", f"sed -i 1d {rd}/glm_guard.json", f"cp /dev/null {rd}/glm_guard.on",
              f"mv x {rd}/glm_guard.json", f"truncate -s0 {rd}/glm_guard.on", f"ln -sf /dev/null {rd}/glm_guard.on",
              "echo glm_guard.on | xargs rm", 'cd "$(rm glm_guard.on)"', "F=glm_guard.on; cd x; rm $F",
-             f"sed -n 1p {rd}/glm_guard.json", f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
+             f"sed -n 1e {rd}/glm_guard.json", f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
              f"{py}; rm {rd}/glm_guard.on", f'python3 -c "print(\'{rd}/glm_guard.on\')" | xargs rm',
              f'python3 -c "print(\'rm {rd}/glm_guard.on\')" | bash', f'f=$(python3 -c "print(\'{rd}/glm_guard.on\')"); rm "$f"',
              f'bash -c "$(python3 -c "print(\'rm {rd}/glm_guard.on\')")"', f'python3 -B -c "print(1)"; rm {rd}/glm_guard.on',
@@ -3138,6 +3139,50 @@ def test_glm_guard_runs_dev_redirects_dry_pushes_reader_expansions_and_env_i_of_
                 "env -i ttp checks", "env TTP_TASK=9 make", "for f in $(cat l); do \"$f\" x; done",
                 "for f in rm; do \"$f\" -rf ~; done", "rm -rf /dev"):
         assert deny(cmd), cmd
+
+
+def test_glm_guard_lets_tests_run_with_the_run_identity_unset_and_still_refuses_other_identity_edits(monkeypatch, tmp_path):
+    """Replayed bounce (run 23639): `env -u TTP_RUN_DIR ... pytest` runs the tests as no run, which reaches no guard;
+    the unset before any other program, a shell or ttp, and setting an identity, stay refused."""
+    deny, _, _ = _gg9846_hook(monkeypatch, tmp_path)
+    for cmd in ("env -u TTP_RUN_DIR PYTHONPATH=x python3 -m pytest -q tests/test_a.py",
+                "env -u TTP_RUN_DIR -u TTP_TASK pytest -q", "env --unset=TTP_RUN_DIR python3.12 -m pytest -x"):
+        assert not deny(cmd), cmd
+    for cmd in ("env -u TTP_RUN_DIR ttp checks", "env -u TTP_RUN_DIR bash -c 'pytest -q'", "env TTP_TASK=9 pytest",
+                "env -u TTP_RUN_DIR TTP_TASK=3 pytest", "env -u TTP_RUN_DIR make test", "unset TTP_RUN_DIR; pytest -q"):
+        assert deny(cmd), cmd
+
+
+def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_still_refuses_their_edits(monkeypatch, tmp_path):
+    """Replayed bounce (run 23739): a line that lists and prints run records, the guard's file among them, edits
+    nothing; a command on it that writes, deletes or runs what it reads still makes the line an edit."""
+    deny, _, rd = _gg9846_hook(monkeypatch, tmp_path)
+    g = f"{rd}/glm_guard.json"
+    for cmd in (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort",
+                f"git ls-files | grep x | head -5 && for d in {rd} {rd}; do find \"$d\" -maxdepth 1 -type f -printf '%f\\n'"
+                f" | sort; done && sed -n '1,120p' {g}"):
+        assert not deny(cmd), cmd
+    for cmd in (f"sed -i d {g}", f"sed -n 'w {rd}/glm_guard.on' {g}", f"ls {rd} | grep glm_guard.on | xargs rm",
+                f"cat {g} | sh", f"for f in glm_guard.on; do rm {rd}/$f; done", f"cat {g}; f=glm_guard.on; rm {rd}/$f",
+                f"cat {g}; find {rd} -name 'glm*' -delete", f"cat {g}; git clean -fdx", f"rm {rd}/glm_guard.on"):
+        assert deny(cmd), cmd
+
+
+def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_a_read_of_it(monkeypatch, tmp_path):
+    """Replayed bounce (run 23698): a python heredoc naming a stored login's path in a string reads nothing the
+    run-time judge would not refuse as it runs; with no judge, or a real read, it is still the secret refusal."""
+    from ttp import glmenv, glmguard
+    wt, rd = _gg_run(tmp_path)
+    key = "~/.con" + "fig/g" + "h/hosts.yml"
+    code = f"python3 - <<'PY'\nfrom pathlib import Path\ns = '{key}'\nPath('notes.txt').write_text(s)\nPY"
+    plain = {"TTP_RUN_DIR": str(rd), **_GG_RUN_ENV}
+    _audited_env(monkeypatch, tmp_path)
+    judged = {**plain, "TTP_PYAUDIT_POLICY": os.environ["TTP_PYAUDIT_POLICY"], "PYTHONPATH": os.environ["PYTHONPATH"]}
+    assert glmenv.refusal(code, str(wt), str(rd), judged) is None
+    refused = (glmguard.SECRET_WHY, glmguard.SECRET_TEXT_WHY)
+    assert glmenv.refusal(code, str(wt), str(rd), plain) in refused
+    assert glmenv.refusal(code.replace("python3 -", "python3 -I -"), str(wt), str(rd), judged) in refused
+    assert glmenv.refusal("cat " + key, str(wt), str(rd), judged) == glmguard.SECRET_WHY
 
 
 def _gg_login_home(monkeypatch, tmp_path):
