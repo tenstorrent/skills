@@ -135,6 +135,9 @@ class Claude(Provider):
     steer_hook = True   # worker_settings() routes PostToolUse through ttp.hook
     stop_hook = True    # and Stop (hook_settings)
 
+    def __init__(self) -> None:
+        self._windows: dict[str, int] = {}   # /autocompact output already read for each model id
+
     def credential_files(self) -> list[str]:
         return [str(claude_config_dir() / ".credentials.json")]
 
@@ -237,7 +240,12 @@ class Claude(Provider):
         return int(float(m.group(1)) * (TOKENS_PER_K if m.group(2) == "k" else LONG_WINDOW)) if m else LONG_WINDOW
 
     def model_window(self, model: str) -> int:
-        return self._window_of(self._autocompact(model))
+        if model not in self._windows:
+            window = self._window_of(self._autocompact(model))
+            if not window:   # an unanswered probe is retried, not cached
+                return 0
+            self._windows[model] = window
+        return self._windows[model]
 
     def long_form(self, model: str) -> str:
         # The CLI prints a model id it knows by its display name and one its table lacks as typed. A newer
@@ -247,10 +255,15 @@ class Claude(Provider):
         if model.endswith(LONG_SUFFIX) or parent == model:
             return model
         out = self._autocompact(model)
+        window = self._window_of(out)
+        if window:
+            self._windows[model] = window
         label = re.search(r"Auto-compact window for (\S+):", out)
-        if not label or label.group(1) != model or self.model_window(parent) <= self._window_of(out):
+        if not label or label.group(1) != model or self.model_window(parent) <= window:
             return model
-        return model + LONG_SUFFIX
+        run = model + LONG_SUFFIX
+        self._windows[run] = LONG_WINDOW
+        return run
 
     def cap_output(self, argv: list[str], chars: int) -> list[str]:
         # `bashOutputMaxChars` (CLI 2.1.285): longer output of a successful command is saved to a file

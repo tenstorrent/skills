@@ -4005,7 +4005,9 @@ def test_coordsession_an_id_the_agent_does_not_know_runs_long_when_its_family_ha
     from ttp.providers import get_provider
     from ttp.providers.claude import Claude
     script = tmp_path / "claude"
-    script.write_text("""#!/bin/sh
+    log = tmp_path / "claude-models.log"
+    script.write_text(f"""#!/bin/sh
+printf '%s\n' "$2" >> "{log}"
 case "$2" in
   *"[1m]") echo "Auto-compact window for $2: 1000k tokens (from X)";;
   fam-5) echo "Auto-compact window for Fam 5: 1000k tokens (from X)";;
@@ -4022,9 +4024,13 @@ esac
     prov = Claude()
     ids = ("fam-5-2", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]")
     assert [prov.long_form(m) for m in ids] == ["fam-5-2[1m]", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]"]
+    log.write_text("")
+    prov = Claude()
     assert coordsession.probe_window(prov, "fam-5-2") == coordsession.LONG_WINDOW
     assert coordsession.cli_model(_cs_cfg(), "fam-5-2") == "fam-5-2[1m]"
     assert coordsession.probe_window(prov, "small-4") == 200000 and coordsession.cli_model(_cs_cfg(), "small-4") == "small-4"
+    assert coordsession.probe_window(prov, "fam-5-1") == coordsession.LONG_WINDOW
+    assert log.read_text().splitlines() == ["fam-5-2", "fam-5", "small-4", "small", "fam-5-1"]
     assert get_provider("codex").long_form("fam-5-2") == "fam-5-2"
 
 
@@ -4070,14 +4076,14 @@ def test_coordsession_a_refused_long_form_runs_the_id_as_configured_from_the_nex
     assert coordsession.probe_window(Fake(), "fam-5-2") == 200000 and asked == ["fam-5-2"]
     assert coordsession.cli_model(big, "fam-5-2") == "fam-5-2" and coordsession.session_window(big, "fam-5-2") == 200000
     assert coordsession.ceiling(big, _cs_state(), "fam-5-2") == coordsession.ceiling(_cs_cfg(), _cs_state(), "fam-5-2")
-    # a request the API rejected before any work, a refused model's error code and an error naming the long
-    # context the form asks for are refusals too
+    # An unrelated invalid request keeps the long form; a refused model's error code and an error naming
+    # the long context the form asks for are refusals.
     assert wake(4, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"no"}}',
-                model="fam-6-1") == "fam-6-1"
+                model="fam-6-1") == "fam-6-1[1m]"
     assert wake(5, 'API Error: 404 {"error":{"code":"model_not_found"}}', model="fam-7-1") == "fam-7-1"
     assert wake(6, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"This '
                    'authentication style is incompatible with the long context beta header."}}', model="fam-8-1") == "fam-8-1"
     # a rate limit that names the long context is a limit, not a refusal
     assert wake(7, 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limit '
                    'exceeded for long context requests."}}', model="fam-9-1") == "fam-9-1[1m]"
-    assert coordsession.LONG_REFUSED == set(fams)
+    assert coordsession.LONG_REFUSED == {"fam-5-2", "fam-7-1", "fam-8-1"}
