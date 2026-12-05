@@ -165,18 +165,18 @@ def test_code_arm_day_table_guard_and_review_lines(env):
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
                (t["id"], "worker", *_ca_served(arm), now - 60, now - 30, "ok", 0.0,
                 json.dumps({codearm.KEY: {"arm": arm, "bridge": bridge}})))
-    for _ in range(2):
+    for _ in range(6):
         arm_task("sonnet", True)
         arm_task("glm", False)
     tab = codearm.day_table(p.db, cfg, now - 86400, now + 1)
     g, s = tab["arms"]["glm"], tab["arms"]["sonnet"]
-    assert (g["tasks"], g["landed"], g["decided"], g["one_round_rate"]) == (2, 0, 2, 0.0)
-    assert (s["tasks"], s["landed"], s["one_round_rate"]) == (2, 2, 1.0)
-    assert (g["in"], g["cached"], g["out"], g["waits"]) == (200, 1800, 100, 2)
+    assert (g["tasks"], g["landed"], g["decided"], g["one_round_rate"]) == (6, 0, 6, 0.0)
+    assert (s["tasks"], s["landed"], s["one_round_rate"]) == (6, 6, 1.0)
+    assert (g["in"], g["cached"], g["out"], g["waits"]) == (600, 5400, 300, 6)
     lines = codearm.table_lines(tab)
-    assert any(ln.startswith("- glm: 2 tasks") and "200 uncached + 1,800 cached" in ln for ln in lines)
+    assert any(ln.startswith("- glm: 6 tasks") and "600 uncached + 5,400 cached" in ln for ln in lines)
     row = codearm.guard_run(p.db, cfg, now + 1)
-    assert row["tripped"] and row["new_trip"] and "points below" in row["why"]
+    assert row["tripped"] and row["new_trip"] and "points below" in row["why"] and row["p"] == 0.0011
     assert codearm.held(p.db, cfg)
     assert codearm.guard_run(p.db, cfg, now + 2) is None   # once a day
     t = _ca_task(p)
@@ -250,7 +250,7 @@ def test_code_arm_switch_back_never_counts_the_tasks_that_tripped_it_once_the_se
     assert codearm.guard_run(p.db, cfg, clock[0])["new_trip"], "new bad tasks after the re-arm trip it again"
 
 
-def _ca_dealt(p, now, pairs=(("sonnet", True), ("glm", False)) * 2):
+def _ca_dealt(p, now, pairs=(("sonnet", True), ("glm", False)) * 6):
     from ttp import codearm
     for arm, land in pairs:
         t = _ca_task(p)
@@ -4239,3 +4239,62 @@ def test_glm_guard_allows_the_prompts_ways_to_read_another_commit_and_refuses_th
               f"git -C {clone} update-ref --no-deref HEAD HEAD~1",
               f"cd {clone} && git commit -qm x"):
         assert decision(c) == "deny", c
+
+
+def _ca_rates(p, now, glm, sonnet):
+    """Deal `glm` and `sonnet` as (landed within one round, decided) task counts."""
+    from ttp import codearm
+    for arm, (ok, n) in (("glm", glm), ("sonnet", sonnet)):
+        _ca_dealt(p, now, [(arm, True)] * ok)
+        _ca_dealt(p, now, [(arm, False)] * (n - ok))
+
+
+def test_code_arm_the_one_round_gap_trips_only_when_glm_is_significantly_worse(env):
+    """14 of 16 against 49 of 49 is 12.5 points below but p = 0.058: noise, no trip. 8 of 16 trips, with its p."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    _ca_rates(p, now, (14, 16), (49, 49))
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert row["gap_pts"] == 12.5 and row["p"] == 0.0577 and not row["tripped"]
+    assert "p = 0.058" in codearm.guard_report_lines(row)[0]
+    assert codearm.guard_check(p.db, dict(cfg, route={"glm_work": {"worse_p": 0.06}, "code_sonnet": cfg["route"]["code_sonnet"]}),
+                               now + 1)["tripped"], "the configured worse_p sets the level"
+    p2 = make(env)
+    _ca_rates(p2, now, (8, 16), (49, 49))
+    row = codearm.guard_check(p2.db, cfg, now + 1)
+    assert row["tripped"] and row["p"] < 0.001 and "p = 0.000" in row["why"]
+
+
+def test_code_arm_a_trip_recorded_under_the_noise_rule_is_released_once_on_judging_again(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    _ca_rates(p, now - 7200, (14, 16), (49, 49))
+    p.db.set_kv(codearm.OFF_KV, {"ts": now - 3600, "setting": codearm.setting_mark(cfg), "rule": codearm.GUARD_RULE - 1,
+                                 "why": "GLM landed within one fix round 88% of 16 tasks: 12.5 points below"})
+    assert codearm.held(p.db, cfg)
+    row = codearm.guard_run(p.db, cfg, now + 120)
+    assert row["table"]["arms"]["glm"]["decided"] == 16, "the tasks before the old trip count again"
+    assert row["released"] and not row["tripped"] and not codearm.held(p.db, cfg)
+    assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE
+    assert codearm.guard_run(p.db, cfg, now + 121) is None
+
+
+def test_code_arm_judging_again_counts_only_the_window_the_trip_was_judged_over(env):
+    """Tasks from before the stored trip's window began stay out: 0 of 12 old misses would keep the noise trip held."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5)
+    now = time.time()
+    _ca_rates(p, now - 3 * 86400, (0, 12), (0, 0))
+    p.db.x("UPDATE tasks SET created=?", (now - 3 * 86400,))
+    _ca_rates(p, now - 7200, (14, 16), (49, 49))
+    p.db.set_kv(codearm.DAYS_KV, [{"ts": now - 3600, "tripped": True, "table": {"since": now - 2 * 86400}}])
+    p.db.set_kv(codearm.OFF_KV, {"ts": now - 3600, "setting": codearm.setting_mark(cfg), "rule": codearm.GUARD_RULE - 1,
+                                 "why": "GLM landed within one fix round 88% of 16 tasks: 12.5 points below"})
+    row = codearm.guard_run(p.db, cfg, now + 120)
+    assert row["table"]["arms"]["glm"]["decided"] == 16
+    assert row["released"] and not codearm.held(p.db, cfg)

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -79,7 +80,7 @@ GUARD_PTS = 10.0
 GUARD_MIN = 15
 GUARD_EVERY_S = 23 * 3600.0
 GUARD_KEEP = 90
-GUARD_RULE = 2                      # the guard's verdict rule: a trip recorded under another one is judged again
+GUARD_RULE = 3                      # the guard's verdict rule: a trip recorded under another one is judged again
 CAP = {"start": 4, "min": 1, "max": 16}   # glm_cap {"start", "min", "max"} sets them (1-64)
 CAP_EVERY_S = 3600.0
 WAIT_LOW_S = 10.0                   # mean server wait per call (chatbridge per_call wait_s) that still counts as low
@@ -579,36 +580,53 @@ def _reverts_worse(g: dict, b: dict, pts: float) -> bool:
             and p is not None and p <= glmshare.WORSE_P)
 
 
+def _one_round_p(g: dict, b: dict) -> float:
+    """The one-sided Fisher exact p that GLM's landed-within-one-round rate is the lower one (pure Python; exact
+    when a side is at 100%, where the z-test has no spread)."""
+    gn, bn, hit = g["decided"], b["decided"], g["one_round"] + b["one_round"]
+    tail = sum(math.comb(hit, k) * math.comb(gn + bn - hit, gn - k)
+               for k in range(max(0, gn - (gn + bn - hit)), g["one_round"] + 1))
+    return tail / math.comb(gn + bn, gn)
+
+
 def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> dict:
     """The switch-back row: trips when GLM's landed-within-one-fix-round rate is more than `pts` points below
-    Sonnet's (each with `min_tasks` decided tasks), or its reverts per decided task are significantly more than the
+    Sonnet's (each with `min_tasks` decided tasks) and significantly so (_one_round_p at most glmshare's worse_p),
+    or its reverts per decided task are significantly more than the
     baseline's (_revert_base, _reverts_worse; only reverts that landed, counted for the model that served the
-    change). The tasks that tripped it never count again once the setting changes (re-armed), unless `full`."""
+    change). The tasks that tripped it never count again once the setting changes (re-armed). `full` judges again the
+    window the last stored trip was judged over (a rule change), not a later one."""
     now = time.time() if now is None else now
     s = settings(cfg) or {"pts": GUARD_PTS, "min_tasks": GUARD_MIN}
     off = db.kv(OFF_KV)
-    tab = day_table(db, cfg, max(now - WINDOW_S, float(off.get("ts") or 0) if isinstance(off, dict) and not full else 0), now)
+    rows = [r for r in (db.kv(DAYS_KV) or []) if isinstance(r, dict) and r.get("tripped")] if full else []
+    floor = float(((rows[-1].get("table") or {}).get("since") or 0) if rows else 0) if full else (
+        float(off.get("ts") or 0) if isinstance(off, dict) else 0)
+    tab = day_table(db, cfg, max(now - WINDOW_S, floor), now)
     g, so = tab["arms"]["glm"], tab["arms"]["sonnet"]
     enough = min(g["decided"], so["decided"]) >= s["min_tasks"]
     gap = round((so["one_round_rate"] - g["one_round_rate"]) * 100, 1) if enough else None
+    p = round(_one_round_p(g, so), 4) if enough else None
+    from . import glmshare
+    worse_p = glmshare.settings(cfg)["worse_p"]
     vs = _revert_base(tab["arms"], s["min_tasks"])
     why = ""
-    if enough and gap > s["pts"]:
+    if enough and gap > s["pts"] and p <= worse_p:
         why = (f"GLM landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
-               f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g})")
+               f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g}), p = {p:.3f}")
     elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"]):
         b = tab["arms"][vs]
         why = (f"GLM had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
                f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")
-    return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "pts": s["pts"], "min_tasks": s["min_tasks"],
+    return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "p": p, "pts": s["pts"], "min_tasks": s["min_tasks"],
             "reverts_vs": vs, "tripped": bool(why), "why": why}
 
 
 def guard_run(db, cfg: dict, now: float | None = None) -> dict | None:
     """Daily: None when the arm is off or the guard ran under GUARD_EVERY_S ago; else the row, kept in DAYS_KV. A
     new trip records OFF_KV with the current setting and rule and comes back with "new_trip": the caller raises the
-    event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, over the full
-    window, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
+    event. A trip recorded under another GUARD_RULE is judged again at once: while its setting stands, over the window
+    that tripped it, kept with the current rule and reason if it still trips, else released (its ts stays as the window's
     floor; the row comes back with "released"); with the setting changed it is stamped with the rule and its
     setting is cleared."""
     now = time.time() if now is None else now
@@ -654,7 +672,8 @@ def guard_report_lines(row: dict) -> list[str]:
            + (f"tripped: {row['why']}" if row.get("tripped") and row.get("held", True)
               else "tripped, no longer held: the setting changed since" if row.get("tripped") else "not tripped")
            + (f" (GLM {abs(gap):g} points {'below' if gap >= 0 else 'above'} Sonnet on landing within one fix round, "
-              f"limit {row['pts']:g})" if gap is not None and not row.get("tripped") else "")]
+              f"limit {row['pts']:g}" + (f", p = {row['p']:.3f}" if row.get("p") is not None else "") + ")"
+              if gap is not None and not row.get("tripped") else "")]
     arms = (row.get("table") or {}).get("arms") or {}
     for name, a in arms.items():
         if a.get("tasks"):
