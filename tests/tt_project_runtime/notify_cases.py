@@ -1074,7 +1074,7 @@ def test_listen_re_exec_keeps_every_message_posted_before_during_and_after_it_ex
     first = capsys.readouterr().out
     assert len(execs) == 1
     post("after", "reply")   # posted while the new process image starts
-    _, naps = _fake_clock(cli, monkeypatch, on_nap=lambda n: post("resumed", "reply") if n == 1 else None)
+    _fake_clock(cli, monkeypatch, on_nap=lambda n: post("resumed", "reply") if n == 1 else None)
     monkeypatch.setenv(cli.LISTEN_DEADLINE_ENV, repr(time.time() + 10))
     cli.main(argv[1:])
     out = first + capsys.readouterr().out
