@@ -176,6 +176,7 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
     host = docker_host(env)
     d = home / (f"tb-slots-{slug(host)}" if host else "tb-slots")
     d.mkdir(parents=True, exist_ok=True)
+    locks._make_probe_gate(d / "0.lock")
     q = locks.queue_dir(d, "trial")
     q.mkdir(parents=True, exist_ok=True)
     with open(q / ".order.lock", "w") as order:

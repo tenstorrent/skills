@@ -2887,6 +2887,31 @@ def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idl
             lock.close()
     assert not any(t.is_alive() for t in threads)
 
+    home = env["tmp"] / "stale-slot"
+    holder = harborslice.slot(home, {"concurrency": 1})
+    import multiprocessing
+    child = multiprocessing.get_context("fork").Process(
+        target=lambda: harborslice.slot(home, {"concurrency": 1}))
+    child.start()
+    queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
+    try:
+        for _ in range(500):
+            if any(not p.name.startswith(".") for p in queue.iterdir()):
+                break
+            time.sleep(0.01)
+        assert child.is_alive() and any(not p.name.startswith(".") for p in queue.iterdir())
+        child.terminate()
+        child.join(5)
+        holder.close()
+        lock = harborslice.slot(home, {"concurrency": 1},
+                                lambda _: (_ for _ in ()).throw(AssertionError("a dead waiter blocked the slot")))
+        lock.close()
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+        holder.close()
+
 
 def test_model_bench_hold_reads_on_off_and_an_end_and_keeps_both_schedules_off_until_it_ends(env):
     import datetime as dt
