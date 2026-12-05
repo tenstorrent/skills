@@ -1588,6 +1588,17 @@ def _bridge_stub_agents(tmp_path, *names):
     return f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}", socks
 
 
+@pytest.mark.needs_forked_runner
+def test_bridge_stub_agents_bind_under_a_temp_root_deeper_than_the_socket_path_limit(tmp_path):
+    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    deep.mkdir(parents=True)
+    assert len(str(deep / "auto.sock")) > 108
+    cwd = os.getcwd()
+    _path, socks = _bridge_stub_agents(deep, "auto")
+    assert os.path.exists(deep / "auto.sock") and os.getcwd() == cwd
+    socks[0].close()
+
+
 def _bridge_box_loop(tmp_path, monkeypatch, own, linked):
     """The box side's stay-up loop with a link already pointing at `linked` (its first link step off)."""
     from ttp import bridge
