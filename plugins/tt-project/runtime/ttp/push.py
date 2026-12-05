@@ -77,6 +77,7 @@ CHECK_LIMIT_FACTOR = 4           # times the last measured check run
 POOL_WAIT_S = 4 * 3600          # how long a push check may wait for test-pool slots unless delivery.push_pool_wait_s says
 CHECK_POLL_S = 5.0               # how often a timed check's waits for a grant are read (checkwait)
 CHECK_PROGRESS_S = 180.0         # past its limit, a check with an output line this recent is still progressing
+CHECK_LOAD_CAP = 8.0             # largest load multiplier for the quiet window
 CHECK_STRETCH = 3                # a progressing check runs on past its limit up to this many times it
 POOL_SAY_S = 60.0                # how often the push log gives a check's live test-pool wait so far
 POOL_STATUS_SUFFIX = ".pool"     # beside a detached push's marker: its check's test-pool wait so far
@@ -4921,7 +4922,7 @@ def _progress_limit_s(cmd: Any = None) -> float:
     if host := remote_host(cmd):
         got = remoteload.reading(host)
         load = got[0] / got[1] if got else 1.0
-    return CHECK_PROGRESS_S * min(8.0, max(1.0, load))
+    return CHECK_PROGRESS_S * min(CHECK_LOAD_CAP, max(1.0, load))
 
 
 def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
