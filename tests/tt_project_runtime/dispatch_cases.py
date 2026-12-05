@@ -3430,3 +3430,35 @@ def test_schedlog_dedup_key_includes_the_held_class_and_the_entry_omits_it_when_
     assert a["held"] == b["held"] and schedlog._key(a) != schedlog._key(b)
     assert "held_class" not in schedlog.entry(0, [], {}, [], 1000.0) and "held_class" not in schedlog.entry(
         0, [], {}, [], 1000.0, classes={})
+
+
+def _repair_of(p, d, name="flaky", status="error: exit 1"):
+    """The repair task the daemon queues for a schedule's failure stint (a row as the schedule runner passes it)."""
+    s = {"name": name, "kind": "command", "every_s": 3600, "payload": '{"command": "false"}', "last_status": status}
+    before = {r["id"] for r in p.db.q("SELECT id FROM tasks")}
+    d._schedule_broken(s, status)
+    [new] = [r["id"] for r in p.db.q("SELECT id FROM tasks") if r["id"] not in before]
+    return new
+
+
+def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_first(env):
+    """A schedule that fails, mends and fails again gets a second repair with the first's title: it answers a
+    new failure, so dispatch holds it only when it shares the stint or the stint is not recorded on both."""
+    from ttp import daemon as dm, supersede
+    p = make(env)
+    d = dm.Daemon(p.base)
+    first = _repair_of(p, d)
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (first,))
+    d._schedule_mended("flaky")
+    time.sleep(1.1)   # a stint is named by the second its repair is queued
+    second = _repair_of(p, d)
+    one, two = p.db.task(first), p.db.task(second)
+    assert one["title"] == two["title"] and supersede.episode(one) and supersede.episode(one) != supersede.episode(two)
+    assert supersede.dispatch_hold(p.db, two) == ""
+    same = p.db.add_task(two["title"], "again", kind="harness", origin="daemon", labels=json.loads(two["labels"]))
+    assert f"duplicates #{second}" in supersede.dispatch_hold(p.db, p.db.task(same))
+    bare = p.db.add_task(two["title"], "no stint recorded", kind="harness", origin="daemon")
+    assert supersede.duplicate_of(p.db, p.db.task(bare))["id"] in (first, second, same)
+    other = p.db.add_task(two["title"], f"differs from #{second}: other cause", kind="harness", origin="daemon",
+                          labels=json.loads(two["labels"]))
+    assert supersede.duplicate_of(p.db, p.db.task(other))["id"] != second, "differs-from clears the task it names"

@@ -10406,9 +10406,11 @@ class Daemon:
                     f"is in harness/schedules.json (the daemon applies it), the command's own script or config, "
                     f"or what it needs. Run the command once by hand to show it now passes. If it cannot be "
                     f"fixed here, say exactly what is missing.")
+            since = time.time()   # the failure stint: a repair of the next one, after it mends, is new work
             tid = db.add_task(f"Fix schedule {name}: it failed twice in a row"[:200], spec, kind="harness",
-                              tier="standard", priority=2, origin="daemon", labels=[f"schedule_fix:{name}"])
-            db.set_kv(self.SCHEDULE_FIXES_KEY, {**fixes, name: {"task": tid, "since": time.time(), "errors": errors}})
+                              tier="standard", priority=2, origin="daemon",
+                              labels=[f"schedule_fix:{name}", f"{supersede.EPISODE_PREFIX}{name}@{since:.0f}"])
+            db.set_kv(self.SCHEDULE_FIXES_KEY, {**fixes, name: {"task": tid, "since": since, "errors": errors}})
             log(self.p, f"schedule {name} failed twice in a row: queued fix task {tid}")
             return
         t = db.task(int(fix.get("task") or 0))

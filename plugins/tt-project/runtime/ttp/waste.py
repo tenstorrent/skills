@@ -38,7 +38,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import budget, chainprio, runcap
+from . import budget, chainprio, runcap, supersede
 from .db import CHANGES_NEEDED, load_result
 from .reviewreuse import FORCED_LABEL, HEAD_LABEL, PAYLOAD_LABEL
 from .util import task_labels
@@ -107,7 +107,7 @@ def _task_sets(db, cfg: dict) -> dict:
         "continued_by": {}, "accepted_by": {}}
     kept = {r["task"] for r in db.q("SELECT task FROM task_superseded UNION "
                                     "SELECT task FROM task_class_fix WHERE fix_task IS NOT NULL OR sha != ''")}
-    seen: dict[str, float] = {}
+    seen: dict[str, tuple[float, str]] = {}
     heads: set[tuple[str, str]] = set()
     reviews: dict[int, list[str]] = {}
     for i in sorted(tasks):
@@ -119,10 +119,11 @@ def _task_sets(db, cfg: dict) -> dict:
         if prior in out["failed_task"] and t["status"] not in ("cancelled", "failed"):
             out["continued_by"].setdefault(prior, []).append(i)
         if t["origin"] != "schedule" and t["kind"] != "review" and _num(labels, "continues:") is None:
-            key, at = _norm(t["title"]), float(t["created"] or 0)
-            if key and key in seen and at - seen[key] <= DUP_WINDOW_S:
+            key, at, stint = _norm(t["title"]), float(t["created"] or 0), supersede.episode(labels)
+            before, was = seen.get(key, (0.0, ""))
+            if key and key in seen and at - before <= DUP_WINDOW_S and not (stint and was and stint != was):
                 out["duplicate"].add(i)
-            seen[key] = at
+            seen[key] = (at, stint)
         if t["kind"] == "review":
             reviews[i] = labels
             if t["status"] == "done":

@@ -12,6 +12,28 @@ def _waste_task(p, title, status="done", kind="code", labels=(), origin="coordin
     return tid
 
 
+def test_a_repair_of_a_new_failure_stint_is_not_a_duplicate_but_one_of_the_same_stint_is(env):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    title = "Fix schedule flaky: it failed twice in a row"
+    ids = [_waste_task(p, title, origin="daemon", created=now - 3 * 86400 + i, labels=[f"schedule_episode:flaky@{ep}"])
+           for i, ep in enumerate((100, 200, 200))]
+    for t in ids:
+        _waste_run(p, t, 1.0, now)
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert rep["buckets"]["duplicate"]["tasks"] == [ids[2]]
+    bare = [_waste_task(p, title + " ", origin="daemon", created=now - 60 + i) for i in range(2)]
+    for t in bare:
+        _waste_run(p, t, 1.0, now)
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert rep["buckets"]["duplicate"]["tasks"] == [ids[2], *bare]   # no stint recorded matches a repair by title
+    mixed = _waste_task(p, title, origin="daemon", created=now - 30, labels=["schedule_episode:flaky@300"])
+    _waste_run(p, mixed, 1.0, now)
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert mixed in rep["buckets"]["duplicate"]["tasks"], "a repair with a stint after one without still matches by title"
+
+
 def _waste_run(p, task, cost, now, status="done", role="worker", started=None, note=None):
     started = now - 600 if started is None else started
     p.db.x("INSERT INTO runs(task, role, provider, status, started, ended, cost_usd, note) VALUES(?,?,?,?,?,?,?,?)",

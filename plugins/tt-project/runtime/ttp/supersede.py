@@ -6,7 +6,8 @@ At dispatch (`dispatch_hold`, just before a run starts), a queued task is held (
   title and spec by task_add's own test (coordinator.looks_same). Daemon-made tasks (reviews, fixes,
   re-reviews, continues) count too. A daemon-queued deflake task compares its tests, not its title's
   module prefix: other tests are never a duplicate, the same ones are. Not a duplicate: a task of its own lineage (one it continues, at any
-  hop), one either depends on, a review of another subject, a spec saying `differs from #<id>`, a task
+  hop), one either depends on, a review of another subject, a spec saying `differs from #<id>`, a
+  schedule's repair of another failure stint (episode: each carries its schedule and the stint's start), a task
   owing other obligations (the owner note the harness appends reads alike for any two), and a
   schedule's runs (origin 'schedule': each run of a recurring schedule repeats the last by design),
   nor a template-finish task (release.UPGRADE_TASK_TITLE) repeating an ended one: `ttp upgrade` queues a
@@ -30,6 +31,7 @@ STOPPED = "superseded_stopped"
 STEPS_KEY = "user_order_superseded_steps"   # kv: [{"msg", "ts", "steps"}] of the newest orders
 STEPS_KEPT = 100
 DUP_DONE_DAYS = 14
+EPISODE_PREFIX = "schedule_episode:"   # label of a schedule's repair task: the schedule and its failure stint
 STOP_EVERY_S = 60
 CLEAR_TTL_S = 60   # a task found clear is not compared again this soon unless its row changed
 _DIFFERS = re.compile(r"differs from #(\d+)", re.I)
@@ -40,6 +42,13 @@ _clear: dict[int, tuple[float, float]] = {}   # task id -> (its `updated`, when 
 
 def _norm(s: str) -> str:
     return " ".join(re.findall(r"\w+", (s or "").lower()))
+
+
+def episode(task) -> str:
+    """The failure stint a schedule's repair task answers (its EPISODE_PREFIX label), '' for any other task.
+    Two repairs of different stints are different work whatever their titles say."""
+    from .util import task_labels
+    return next((x for x in task_labels(task) if x.startswith(EPISODE_PREFIX)), "")
 
 
 def record_steps(db, msg: int, ts: float | None, steps) -> None:
@@ -97,6 +106,8 @@ def duplicate_of(db, task: dict) -> dict | None:
             continue   # a deflake of other tests shares only the title's module prefix
         if blindreview.review_slots(task) != blindreview.review_slots(o):
             continue   # a daemon device review: its label names the slot (first or second reviewer) and subject
+        if (mine := episode(task)) and (theirs := episode(o)) and mine != theirs:
+            continue   # a repair of a later failure stint of the schedule, after it recovered
         if o["id"] in skip or task["id"] in dependency_ids(o) or task["id"] in _lineage(db, o):
             continue
         if finish and o["status"] == "done":   # it finished another merge; this one is still open
