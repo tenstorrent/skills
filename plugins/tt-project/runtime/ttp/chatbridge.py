@@ -28,8 +28,8 @@ Effort: `providers.chat.effort_fields.<model>.<effort>` (or its `*` fallback) na
 fields for the effort the daemon launched the run at (low, medium, high, xhigh, max), such as
 {"reasoning_effort": "low"} or {"enable_thinking": false}; they win over Claude Code's own and never
 replace a field that carries the conversation (CONVERSATION). Unset, a request goes out as it is. An
-endpoint that rejects one (a 400 naming it) gets the request again without them, and the rest of the
-run goes without them; stats() records it for the run's meter.
+endpoint that rejects one (a 400 naming it) gets the request again without that field, and the rest of
+the run goes without it only; the other fields stay. stats() records it for the run's meter.
 
 Preserved thinking (`providers.chat.preserve_thinking`, default off; TTP_CHAT_PRESERVE_THINKING=1 or 0
 in the environment of the process that calls settings() turns it on or off for that run alone, such as
@@ -642,12 +642,13 @@ def with_fields(req: dict, fields: dict) -> dict:
     return out
 
 
-def rejects(status: int, detail: str, fields: dict) -> bool:
-    """Whether an upstream error refuses one of the effort fields: a 400 (or 422) naming it, not a
-    prompt past the window. `user` is also an ordinary word in a message-order error, so it counts only quoted."""
+def rejects(status: int, detail: str, fields: dict) -> list[str]:
+    """The request fields an upstream error refuses: a 400 (or 422) naming them, not a prompt past the
+    window; none when it names none. `user` is also an ordinary word in a message-order error, so it counts only quoted."""
     low = detail.lower()
-    return (status in REJECT_STATUSES and bool(fields) and not too_long(detail)
-            and any(re.search("[\"'`]user[\"'`]", low) if k == "user" else k.lower() in low for k in fields))
+    if status not in REJECT_STATUSES or too_long(detail):
+        return []
+    return [k for k in fields if (re.search("[\"'`]user[\"'`]", low) if k == "user" else k.lower() in low)]
 
 
 def config_problems(raw: dict) -> list[str]:
@@ -1504,7 +1505,7 @@ class Bridge:
                 **({"quota": dict(self.quota_hit)} if self.quota_hit else {}),
                 **({"quota_waited_s": round(self.quota_waited, 1)} if self.quota_waited else {}),
                 **({"effort": self.effort, "fields": dict(self.fields), "rejected": self.rejected}
-                   if self.fields else {}),
+                   if self.fields or self.rejected else {}),
                 **({"mid_run": [dict(m) for m in self.mid_run], "model": self.model} if self.mid_run else {}),
                 **({"busy": {**self.busy, "waited_s": round(self.busy["waited_s"], 1)}} if self.busy["waits"]
                    or self.busy["gave_up"] else {}),
@@ -1631,7 +1632,7 @@ class Bridge:
         held = [0.0]   # this call's waits (pace, quota, busy, slot): no bytes reach the client meanwhile
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
-                used, fields, rejected = self.model, dict(self.fields), self.rejected
+                used, fields = self.model, dict(self.fields)
             if self._errs >= SWAP_ERRORS and self._swapped(used):   # e.g. a stream that broke 3 times
                 continue
             if self.missing_max and self.faults.get("model_missing", 0) >= self.missing_max:
@@ -1643,21 +1644,22 @@ class Bridge:
             req = make(used)
             try:
                 try:
-                    resp = self._timed_open(h, with_fields(req, {} if rejected else fields), held)
+                    resp = self._timed_open(h, with_fields(req, fields), held)
                 except urllib.error.HTTPError as e:
-                    if rejected or not fields:
+                    if not fields:
                         raise
                     try:
                         detail = e.read(2000).decode("utf-8", "replace")
                     except Exception:
                         detail = ""
-                    if not rejects(e.code, detail, fields):
+                    if not (named := rejects(e.code, detail, fields)):
                         e.ttp_detail = detail   # read once: the handler below reports it
                         raise
-                    with self._swap_lock:   # once, then the rest of the run goes without them (`used`'s only)
+                    with self._swap_lock:   # the named fields only; the rest of the run goes without them (`used`'s only)
                         if self.model == used:
+                            self.fields = {k: v for k, v in self.fields.items() if k not in named}
                             self.rejected = True
-                    resp = self._timed_open(h, req, held)
+                    continue
             except urllib.error.HTTPError as e:
                 detail = getattr(e, "ttp_detail", None)
                 if detail is None:

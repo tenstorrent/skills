@@ -2974,6 +2974,22 @@ def test_chatbridge_retries_once_without_rejected_effort_fields(mock_chat, statu
     assert st["rejected"] is True and st["last_fault"] == "" and st["faults"] == {}
 
 
+def test_chatbridge_a_refused_field_drops_only_itself_and_the_next_one_named_too(mock_chat):
+    from ttp.chatbridge import Bridge
+    fields = {"prompt_cache_key": "ttp-1", "reasoning_effort": "high", "temperature": 1.0}
+    no = lambda name: (400, {"error": {"message": f"Unrecognized request argument: {name}"}})
+    up = mock_chat(no("prompt_cache_key"), _EF_OK, no("temperature"), _EF_OK, _EF_OK)
+    with Bridge(up.url, _CB_KEY, "made-up-model-a", effort="high", fields=fields) as b:
+        _post(b, _EF_HI)
+        _post(b, _EF_HI)
+        _post(b, _EF_HI)
+        st = b.stats()
+    sent = [{k: v for k, v in s["body"].items() if k in fields} for s in up.seen]
+    assert sent == [fields, {"reasoning_effort": "high", "temperature": 1.0}, {"reasoning_effort": "high", "temperature": 1.0},
+                    {"reasoning_effort": "high"}, {"reasoning_effort": "high"}], sent
+    assert st["rejected"] is True and st["fields"] == {"reasoning_effort": "high"}
+
+
 def test_chatbridge_other_errors_with_effort_fields_are_not_retried(mock_chat):
     from ttp.chatbridge import Bridge
     fields = {"reasoning_effort": "high"}
