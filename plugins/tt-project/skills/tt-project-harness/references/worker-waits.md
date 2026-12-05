@@ -23,6 +23,7 @@ another project's reply or across a reboot follows these rules. The daemon's sid
   use `ttp note` (also `--to`), nothing else that needs a run, and never acts as the user. Make it safe to run twice. A checks pass alone: `ttp checks --result <run dir> --passed`.
 - A known sequence of waits (checks, then `landed:#<id>`): list the later ones in `then` (up to 4,
   each may add `on_pass_cmd`, `retry_after_s`); the daemon moves through them model-free.
+- The wake gate skips a not-yet (exit 1) probe whose output is unchanged, masking only clock times and durations: a probe that prints progress ('read 2 of 4') wakes a run each time it changes. Print the same line every time and keep progress in a file, or name that line in `probe_match.wait`.
 - An exit-0 probe's `probe_match` (`pass`/`fail`/`wait` substrings) and `on_pass` (`{probe_out}` ok) settle clear hits model-free.
 - A host reboot wakes a waiting task only when its `retry_when` checks local state a reboot ends (a
   local `detach --check`, `checks --result`, a pid, /tmp or run-dir files) or its detached job wrote

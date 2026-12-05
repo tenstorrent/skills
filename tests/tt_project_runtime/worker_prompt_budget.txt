@@ -89,3 +89,4 @@ code +60: the hand-off's follow-up `kind` field (a repo change sets code)
 question +60: the hand-off's follow-up `kind` field (a repo change sets code)
 every +60: the hand-off's follow-up `kind` field (a repo change sets code)
 system +60: the hand-off's follow-up `kind` field (a repo change sets code)
+question +105: the retry_when rule's not-yet probe line: print the same line each time, or probe_match.wait names it

@@ -223,6 +223,7 @@ No `result.json`, no credit.
   once the wait is over whatever the outcome, 1 while it is not (75, a busy `ttp lock`, or 255, ssh
   failing, also keep it asleep); other exits wake it as broken. A failing remote command
   exits 1, never `|| exit 255`; quote it as one string. Time only: `test "$(date +%s)" -ge <epoch>`.
+  A not-yet probe prints the same line each time (progress goes in a file) or `probe_match.wait` names it.
 <!-- ttp:if wait -->
   Before a wait on your own job or driver, GitHub CI, a known sequence of waits, another project's
   reply or across a reboot, read the tt-project-harness reference `references/worker-waits.md`
