@@ -8,7 +8,9 @@ A sample is a task that ended done or failed in the last `days` whose first work
 provider: its model and class ("review" for a review, else the run's tier) are that run's; a run a mid-run
 swap (chatbridge.py) finished on a stand-in is the stand-in's sample (modelrank.ran), never the asked-for model's. It is bad by
 modeltrip's rules (failed, a run's checks failed, a review of it failed, rework) or when a run of it fell
-back on the model's own fault (modelrank.FAULTS_PARK). Per class, the models are ordered by the class's
+back on the model's own malformed output or missing hand-off. A task with an infrastructure, transport,
+refusal or routing-bounce ending is inconclusive, not a success or a failure; independent model evidence in another run
+still counts. Per class, the models are ordered by the class's
 ranking (providers.chat.class_ranking.<class> where set, else modelrank.ranking). A model's peer is the
 next model below it with `min_samples` samples that is not demoted or parked (else the nearest above).
 check demotes a model for a class once both have `min_samples` samples and its bad rate exceeds the
@@ -28,11 +30,14 @@ a user's promote also holds the detector off. Settings: providers.chat.demote (D
 """
 from __future__ import annotations
 
+import re
 import statistics
 import time
+from pathlib import Path
 from fractions import Fraction
 
-from . import modelrank, modeltrip, route
+from . import codearm, credits, glmwork, inflight, modelrank, modeltrip, route
+from .hook import HANDOFF_STATES
 
 DEMOTED = "model_demoted:"    # kv per "<model>|<class>": {"state": "demoted"|"promoted", "at", "by", "why", ...}
 UNPARKED = "model_unparked:"  # kv per model: {"at", "by"} of the last unpark (holds lower setters' parks off)
@@ -41,6 +46,8 @@ LOG_KEY = "model_demote_log"  # kv: the last actions [{at, model, class, action,
 DEFAULTS = {"min_samples": 8, "margin_pts": 15.0, "days": 7, "slow_x": 2.0, "floor": 0.5, "fault_share": 0.2,
             "fast_classes": ["babysit"]}
 FAULTS = ("malformed", "no_handoff")   # a fallback that is the model's own malformed output or missing hand-off
+NEUTRAL = tuple(x for x in (*route.FAULTS, *glmwork.INFRA_CAUSES) if x not in FAULTS)
+ROUTING_BOUNCE = re.compile(r"\b(?:chat|person|post|comment|notify)\b", re.I)
 RANK = {"user": 3, "coordinator": 2}   # setters above the detector ("harness", 1); anyone else is 0
 KEEP = 50
 
@@ -124,10 +131,11 @@ def set_state(db, model: str, cls: str, action: str, setter: dict, now: float, w
 
 
 def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
-    """{task id: {model, cls, at, wall, bad, fault}} for tasks whose first worker run ran on chat."""
+    """{task id: {model, cls, at, wall, bad, fault, neutral}} for tasks whose first worker run ran on chat."""
     import json
     out: dict[int, dict | None] = {}
-    for r in p.db.q("SELECT r.id, r.task, r.provider, r.model, r.started, r.note, t.kind, t.status FROM runs r "
+    for r in p.db.q("SELECT r.id, r.task, r.provider, r.model, r.status, r.started, r.note, r.dir, "
+                    "t.kind, t.status AS task_status, t.reply_chat FROM runs r "
                     "JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
                     "AND t.status IN ('done','failed') ORDER BY r.id", (since, until)):
         try:
@@ -138,14 +146,57 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         if r["task"] not in out:   # the first run decides the task's model and class
             out[r["task"]] = {"model": modelrank.ran(r["model"], r["note"])[0], "cls": "review" if r["kind"] == "review"
                               else str(ent.get("tier") or "standard"), "at": float(r["started"]),
-                              "wall": ent.get("wall_s"), "bad": r["status"] == "failed", "fault": False} if on else None
+                              "wall": ent.get("wall_s"), "bad": r["task_status"] == "failed", "fault": False,
+                              "neutral": False, "_bad": False} if on else None
         if (s := out[r["task"]]) is None or not on:
             continue
         fell = str(ent.get("fallback") or "")
+        checks = modeltrip.checks_failed(p, r["id"])
+        s["neutral"] |= fell in NEUTRAL
         s["fault"] |= fell in FAULTS
-        s["bad"] |= fell in modelrank.FAULTS_PARK or modeltrip.checks_failed(p, r["id"])
-    return modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
-
+        s["bad"] |= fell in modelrank.FAULTS_PARK or checks
+        s["_bad"] |= fell in FAULTS or checks
+        run_dir = Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])
+        try:
+            result = json.loads((run_dir / "result.json").read_text())
+        except (OSError, ValueError, TypeError):
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+        bounce = codearm.bounce_reason(result)
+        if fell == route.BOUNCE or bounce:
+            if (r["reply_chat"] and bounce) or ROUTING_BOUNCE.search(bounce) or credits.transport_error(bounce):
+                s["neutral"] = True
+            else:
+                s["bad"] = s["_bad"] = True
+        elif result.get("status") in HANDOFF_STATES:
+            if result["status"] == "failed":
+                try:
+                    ended = json.loads((run_dir / "exit.json").read_text())
+                except (OSError, ValueError, TypeError):
+                    ended = {}
+                if not isinstance(ended, dict):
+                    ended = {}
+                bridge = ended.get("bridge") or {}
+                if not isinstance(bridge, dict):
+                    bridge = {}
+                upstream = bridge.get("upstream") or {}
+                if not isinstance(upstream, dict):
+                    upstream = {}
+                transport = ended.get("stopped") == "timeout" \
+                    or str(bridge.get("last_fault") or "") not in ("", *FAULTS) \
+                    or upstream.get("status") in inflight.REFUSALS
+                s["neutral"] |= transport
+        elif r["status"] in glmwork.INFRA_ENDS:
+            s["neutral"] = True
+    marked = modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
+    for s in marked.values():
+        s["_bad"] |= bool(s.get("review_failed") or s.get("rework"))
+        if s["neutral"]:
+            s["bad"] = s["_bad"]
+            s["neutral"] = not s["_bad"]
+        del s["_bad"]
+    return marked
 
 def _excluded(db, model: str, cls: str, now: float) -> bool:
     return demoted(db, model, cls, now) or modelrank.parked(db, model, now)
@@ -158,6 +209,8 @@ def check(p, cfg: dict, now: float | None = None) -> list[dict]:
     db, harness, new = p.db, configwho.by("harness", via="modeldemote"), []
     per: dict[tuple[str, str], list[dict]] = {}
     for s in samples(p, cfg, now - st["days"] * 86400, now).values():
+        if s["neutral"]:
+            continue
         per.setdefault((s["cls"], s["model"]), []).append(s)
     bench = modelbench.models()
     best = max((float(r.get("score") or 0) for r in bench.values()), default=0.0)

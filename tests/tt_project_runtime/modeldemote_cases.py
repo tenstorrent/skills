@@ -47,9 +47,13 @@ def test_model_demote_past_the_margin_demotes_alerts_once_and_routes_the_next_mo
     from ttp.daemon import Daemon
     p = _dm_project(env, monkeypatch)
     _dm_fill(p, "m-a", 4, 8)    # 50% bad
+    neutral = _dm_task(p, "m-a", fallback="timeout")   # inconclusive: neither another sample nor another failure
     _dm_fill(p, "m-b", 1, 8)    # 12.5% bad: 37.5 points better
     _dm_fill(p, "m-a", 0, 8, tier="standard")   # another class stays open
     _dm_fill(p, "m-b", 0, 8, tier="standard")
+    got = modeldemote.samples(p, p.config(), 0, time.time() + 10000)
+    assert got[neutral]["neutral"]
+    assert len([s for s in got.values() if s["cls"] == "light" and not s["neutral"]]) == 16
     d = Daemon(p.base)
     alerts = []
     monkeypatch.setattr(d, "alert", lambda key, text, **k: alerts.append((key, text, k.get("severity"))))
@@ -70,6 +74,87 @@ def test_model_demote_past_the_margin_demotes_alerts_once_and_routes_the_next_mo
     d._model_trip_checked = 0.0
     d.trip_model_routing()   # already demoted: no second alert
     assert len(alerts) == 1
+
+
+def test_model_demote_excludes_inconclusive_runs_and_keeps_a_substantive_review_failure(env, monkeypatch):
+    from ttp import modeldemote
+    p = _dm_project(env, monkeypatch)
+
+    def handoff(tid, summary, fault="", run_status="ok", upstream=None):
+        rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+        p.db.x("UPDATE runs SET status=? WHERE id=?", (run_status, rid))
+        run_dir = p.runs / str(rid)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({"status": "failed", "summary": summary}))
+        bridge = {"last_fault": fault, **({"upstream": {"status": upstream}} if upstream else {})}
+        (run_dir / "exit.json").write_text(json.dumps({"bridge": bridge}))
+
+    def bounce(tid, reason):
+        rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+        run_dir = p.runs / str(rid)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({"status": "needs_opus", "needs_opus": reason}))
+
+    def add_review(fallback="none"):
+        tid = _dm_task(p, "m-a", fallback=fallback)
+        rv = p.db.add_task(f"Review #{tid}", "s", kind="review", origin="daemon", labels=[f"auto_review:{tid}"])
+        p.db.x("INSERT INTO review_stats(task,ts,outcome) VALUES(?,?,?)", (rv, time.time(), "changes_needed"))
+        return tid
+
+    neutral = [_dm_task(p, "m-a", fallback=f) for f in ("timeout", "quota", "rate_limit", "error")]
+    bridge = _dm_task(p, "m-a", bad=True)
+    handoff(bridge, "bridge failed", "error")
+    refused = _dm_task(p, "m-a", bad=True)
+    handoff(refused, "no answer", upstream=529)
+    model_bounce = _dm_task(p, "m-a", fallback="needs_opus")
+    routing_bounce = _dm_task(p, "m-a", fallback="needs_opus")
+    bounce(routing_bounce, "the task must post to chat")
+    advisor_bounce = _dm_task(p, "m-a", fallback="needs_opus")
+    bounce(advisor_bounce, "both advisor calls timed out")
+    substantive = _dm_task(p, "m-a", bad=True)
+    handoff(substantive, "the change is wrong", run_status="failed")
+    no_handoff = _dm_task(p, "m-a", fallback="no_handoff")
+    reviewed = add_review()
+    transport_then_review = add_review("error")
+    got = modeldemote.samples(p, p.config(), 0, time.time() + 1)
+    for tid in neutral:
+        assert got[tid]["neutral"] and not got[tid]["bad"], (tid, got[tid])
+    assert got[bridge]["neutral"], "a bridge connection failure is not a model outcome"
+    assert got[refused]["neutral"], "an in-flight 529 is not a model outcome"
+    assert got[model_bounce]["bad"] and not got[model_bounce]["neutral"]
+    assert got[routing_bounce]["neutral"] and not got[routing_bounce]["bad"]
+    assert got[advisor_bounce]["neutral"] and not got[advisor_bounce]["bad"]
+    assert got[substantive]["bad"] and not got[substantive]["neutral"]
+    assert got[no_handoff]["bad"] and not got[no_handoff]["neutral"]
+    assert got[reviewed]["bad"] and not got[reviewed]["neutral"]
+    assert got[transport_then_review]["bad"] and not got[transport_then_review]["neutral"]
+
+
+def test_model_demote_terminal_process_and_handoff_states(env, monkeypatch):
+    from ttp import glmwork, modeldemote
+    from ttp.hook import HANDOFF_STATES
+    p = _dm_project(env, monkeypatch)
+    infra = []
+    for status in glmwork.INFRA_ENDS:
+        tid = _dm_task(p, "m-a")
+        rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+        p.db.x("UPDATE runs SET status=? WHERE id=?", (status, rid))
+        infra.append(tid)
+    handoffs = {}
+    for status in HANDOFF_STATES:
+        tid = _dm_task(p, "m-a", bad=status == "failed")
+        rid = p.db.one("SELECT id FROM runs WHERE task=?", (tid,))["id"]
+        p.db.x("UPDATE runs SET status='failed' WHERE id=?", (rid,))
+        run_dir = p.runs / str(rid)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({"status": status, "summary": "the change is wrong"}))
+        handoffs[status] = tid
+    got = modeldemote.samples(p, p.config(), 0, time.time() + 1)
+    for tid in infra:
+        assert got[tid]["neutral"] and not got[tid]["bad"], (tid, got[tid])
+    for status, tid in handoffs.items():
+        assert not got[tid]["neutral"], (status, got[tid])
+        assert got[tid]["bad"] == (status == "failed"), (status, got[tid])
 
 
 def test_model_demote_ends_only_at_a_newer_passing_bench(env, monkeypatch):
