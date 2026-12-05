@@ -14,6 +14,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+USAGE_RC = 2   # a malformed supervisor call, as argparse exits
+SIGNALLED_RC = 128   # a shell reports a child killed by signal N as 128 + N
+
 
 def agent_env(bridge, spec: dict, run_dir: Path) -> dict[str, str]:
     """Ready a started run bridge for its agent: the environment that reaches it, never the endpoint key."""
@@ -56,11 +59,11 @@ def detached_argv(run_dir: Path, command: list) -> list:
 def main(args: list[str]) -> int:
     """Serve the job's bridge until its command exits."""
     if len(args) < 3 or args[1] != "--":
-        return 2
+        return USAGE_RC
     run_dir = Path(args[0])
     spec = _chat_spec(run_dir)
     if spec is None:
-        return 2
+        return USAGE_RC
     from .chatbridge import Bridge, BridgeError
     bridge, env = None, dict(os.environ)
     try:
@@ -70,7 +73,7 @@ def main(args: list[str]) -> int:
         except (BridgeError, ValueError, OSError) as e:   # a job that never calls the model still runs
             print(f"detached chat job: no model bridge: {e}", file=sys.stderr)
         rc = subprocess.call(args[2:], env=env)
-        return 128 - rc if rc < 0 else rc   # the shell wrapper's usual status for a signalled child
+        return SIGNALLED_RC - rc if rc < 0 else rc
     finally:
         if bridge is not None:
             bridge.stop()
