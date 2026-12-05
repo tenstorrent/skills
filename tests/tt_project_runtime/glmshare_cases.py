@@ -1168,3 +1168,68 @@ def test_the_tt_model_share_sums_glm_and_alternate_hours_per_project_and_overall
     assert "this project 50.0% of 4.0h; all projects 25.0%" in line, line
     assert "TT models (GLM and alternates) this project 75.0%, all projects 87.5%" in line, line
     assert "TT models (GLM and alternates) 75% of the hours" in glmshare.text(glmshare.report(p, now - 86400, now)), "the text names it"
+
+
+def _gs_bounce(p, task, start, hours, refusals, provider="chat", model=_GS_GLM):
+    """A run with its guard refusal log (glmguard.REFUSALS) in its own folder."""
+    from ttp import glmguard
+    rid = _gs_run(p, task, start, hours, provider=provider, model=model)
+    d = p.runs / str(rid)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / glmguard.REFUSALS).write_text("".join(json.dumps(r) + "\n" for r in refusals))
+    return rid
+
+
+def test_guard_bounces_count_tt_runs_a_refusal_sent_back_with_the_claude_hours_that_followed(env):
+    """A run on a TT model (GLM or an alternate) whose guard refusal sent it back to Opus is a bounce, with the
+    hours of the task's next run when Claude ran it; a redirect it went on after, a Claude run's refusal and a
+    gate stop with no refusal are not."""
+    from ttp import glmguard, glmshare
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t = now - 5 * 3600
+    a = _gs_task(p)
+    _gs_bounce(p, a, t, 0.5, [{"rule": "secret_text", "why": "names a key", "back": False},
+                              {"rule": "credentials", "why": "may not read stored secrets", "back": True}],
+               model="example-org/Alt-2")
+    _gs_run(p, a, t + 3600, 2, provider="claude", model="opus")
+    _gs_bounce(p, _gs_task(p), t, 0.5, [{"rule": "records", "why": "writes outside", "back": False}])
+    _gs_bounce(p, _gs_task(p), t, 0.5, [{"rule": "records", "why": "writes outside", "back": True}],
+               provider="claude", model="opus")
+    g = _gs_run(p, _gs_task(p), t, 0.5)
+    (p.runs / str(g)).mkdir(parents=True, exist_ok=True)
+    glmguard.hit(str(p.runs / str(g)), "gate failed", glmguard.GATE)
+    got = glmshare.guard_bounces(p, now - 86400, now)
+    assert [(b["task"], b["rule"], b["why"], b["claude_h"]) for b in got] == [(a, "credentials", "may not read stored secrets", 2.0)]
+
+
+def test_guard_bounce_lines_give_each_day_per_project_and_the_worst_rule_first(env, monkeypatch, tmp_path):
+    """The daily review's guard-bounce lines cover every project on the host from its own records: one line per
+    day of the window, zero days included, with per-project counts and hours moved to Claude, then the rules by
+    count, each with its commonest reason (paths left out); [] with no bounce anywhere."""
+    from ttp import glmshare, rollout
+    p = make(env)
+    other = make({**env, "repo": str(tmp_path / "repo6")}, name="demo6")
+    monkeypatch.setattr(rollout, "local_projects", lambda: {p.name: p, other.name: other})
+    now = 1_000_000_000.0 + 30 * 86400
+    assert glmshare.bounce_lines(p, now) == []
+    old, new = now - 3 * 86400, now - 3600
+    back = lambda rule, why: [{"rule": rule, "why": why, "back": True}]   # noqa: E731
+    a = _gs_task(p)
+    _gs_bounce(p, a, old, 1, back("credentials", "may not edit the run's identity"))
+    _gs_run(p, a, old + 3600, 1.5, provider="claude", model="opus")
+    for path in ("/x/a.py", "/y/b.py"):
+        _gs_bounce(other, _gs_task(other), new, 1, back("records", f"it writes outside its worktree: {path} (cp destination)"))
+    _gs_bounce(p, _gs_task(p), new, 1, back("credentials", "may not edit the run's identity"))
+    _gs_bounce(other, _gs_task(other), new, 1, back("credentials", "may not edit the run's identity"))
+    lines = glmshare.bounce_lines(p, now)
+    days = lines[:-1]
+    assert len(days) == glmshare.BAD_DAYS, lines
+    from ttp import timefmt
+    day = lambda ts: datetime.datetime.fromtimestamp(ts, timefmt.zone(p)).strftime("%Y-%m-%d")   # noqa: E731
+    by_day = {ln.split(":")[0]: ln for ln in days}
+    assert by_day[day(old)] == f"{day(old)}: 1 guard bounces ({p.name} 1), 1.5 model-h moved to Claude"
+    assert by_day[day(new)] == f"{day(new)}: 4 guard bounces ({other.name} 3, {p.name} 1), 0.0 model-h moved to Claude"
+    assert sum(ln.endswith(": 0 guard bounces, 0.0 model-h moved to Claude") for ln in days) == glmshare.BAD_DAYS - 2
+    assert lines[-1] == ("by rule, worst first (its commonest reason): credentials 3 (may not edit the run's identity "
+                         "x3); records 2 (it writes outside its worktree x2)")

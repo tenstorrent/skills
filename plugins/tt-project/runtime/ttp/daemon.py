@@ -10812,6 +10812,14 @@ class Daemon:
             except Exception as e:   # nor must the GLM bad-output lines
                 log(self.p, f"GLM bad output lines failed: {type(e).__name__}: {e}")
             try:
+                from . import glmshare
+                if gb := glmshare.bounce_lines(self.p, time.time()):
+                    spec += (f"\n\nGuard bounces by day, every project on this host (last {glmshare.BAD_DAYS} d; "
+                             "runs on a TT model a guard refusal sent back to Opus, and the model-hours Claude then "
+                             "ran; `ttp stats --guard-bounces`):\n" + "\n".join(f"- {line}" for line in gb))
+            except Exception as e:   # nor must the guard bounce lines
+                log(self.p, f"guard bounce lines failed: {type(e).__name__}: {e}")
+            try:
                 from . import deviceplan
                 if dev := deviceplan.daily_line(db):
                     spec += f"\n\n{dev}"

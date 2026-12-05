@@ -2432,6 +2432,10 @@ def cmd_stats(a) -> None:
         c = ruleguard.counts(p, _stats_time(a.since, tz, "--since") or until - a.days * DAY_S, until)
         print(json.dumps(c, indent=1) if a.json else ruleguard.counts_text(c))
         return
+    if getattr(a, "guard_bounces", False):
+        from . import glmshare
+        print("\n".join(glmshare.bounce_lines(p, time.time(), max(1, int(a.days)))) or "no guard bounces")
+        return
     if getattr(a, "glm_share", False):
         from . import glmshare
         tz = timefmt.home(p)
@@ -17458,6 +17462,10 @@ def ttp_parser():
     s.add_argument("--guards", action="store_true",
                    help="the project's rule checks instead (ruleguard.py): refusals per rule and model (--since/--until, "
                         "else --days)")
+    s.add_argument("--guard-bounces", action="store_true",
+                   help="runs on a TT model (GLM or an alternate) a guard refusal sent back to Opus instead, for every "
+                        "project on this machine (read only): per day of the last --days with per-project counts and "
+                        "the model-hours moved to Claude, then by rule, worst first")
     s.add_argument("--glm-share", action="store_true",
                    help="the GLM work route instead (glmshare.py): per role, the share of model-hours and runs on the "
                         "chat provider's GLM model, then per arm (glm, claude) review first-pass rate, fix rounds, "

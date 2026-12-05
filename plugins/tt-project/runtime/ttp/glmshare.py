@@ -116,6 +116,7 @@ BAD_KEYS = ("tool_input_errors", "args_unparsed", "args_repaired", "empty_conten
 FIRE_KEYS = ("outward_drafts", "gate_stops", "guard_bounces", "guard_redirects")
 LOOP_KEYS = {"loop_nudges": "nudges", "loop_stops": "stops"}   # chatbridge stats loop (the loop guard)
 BAD_DAYS = 7
+BOUNCE_RULES, BOUNCE_WHY_CHARS = 6, 90   # rules the guard-bounce line names, and each one's reason cut to this
 HOURS_DP = 3   # decimal places the per-group model-hours are reported to
 
 
@@ -744,6 +745,70 @@ def daily_lines(p, now: float) -> list[str]:
                   "AND started<?", (since, now))
     return bad_lines(bad_output(p, rows)) + empty_lines(modelquota.empty_minutes(now - modelquota.DAY_S, now),
                                                          modelquota.empty_why(now - modelquota.DAY_S, now))
+
+
+def guard_bounces(p, since: float, now: float, tz=None) -> list[dict]:
+    """The project's runs on a TT model (route.TO: GLM or an alternate) started in [since, now) that a guard refusal
+    sent back to Opus (a glmguard.REFUSALS record with `back`), oldest first: day (home zone of `tz`, else the
+    project's), run, task, rule, why, and claude_h, the hours of the task's next run when Claude ran it."""
+    from . import glmguard, timefmt
+    tz = tz or timefmt.zone(p)
+    out = []
+    for r in p.db.q("SELECT id, task, provider, started, dir FROM runs WHERE started>=? AND started<? ORDER BY id",
+                    (since, now)):
+        if r["provider"] != route.TO:
+            continue
+        back = [x for x in glmguard.refusals(Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])) if x.get("back")]
+        if not back:
+            continue
+        nxt = p.db.one("SELECT provider, started, ended FROM runs WHERE task=? AND id>? ORDER BY id LIMIT 1",
+                       (r["task"], r["id"])) if r["task"] else None
+        claude_h = (max(0.0, min(float(nxt["ended"] or now), now) - float(nxt["started"] or now)) / 3600
+                    if nxt and nxt["provider"] != route.TO else 0.0)
+        out.append({"day": datetime.datetime.fromtimestamp(float(r["started"] or 0), tz).strftime("%Y-%m-%d"),
+                    "run": r["id"], "task": r["task"], "rule": str(back[-1].get("rule") or "-"),
+                    "why": str(back[-1].get("why") or "-"), "claude_h": claude_h})
+    return out
+
+
+def bounce_lines(p, now: float, days: int = BAD_DAYS) -> list[str]:
+    """Guard bounces of every project on this host (rollout.local_projects, read only, each from its own records),
+    one line per home-zone day of the last `days` (zero days too, for the trend): the total, per project and the
+    model-hours moved to Claude; then the refusals by rule and reason, worst first. [] with no bounce."""
+    from . import timefmt
+    from .rollout import local_projects
+    tz, since = timefmt.zone(p), now - days * DAY_S
+    got, dropped = {p.name: guard_bounces(p, since, now, tz)}, []
+    for name, q in local_projects().items():
+        if name != p.name:
+            try:
+                got[name] = guard_bounces(q, since, now, tz)
+            except Exception:
+                dropped.append(name)
+    rows = [(n, b) for n, bs in got.items() for b in bs]
+    if not rows:
+        return []
+    lines = []
+    for day in sorted({datetime.datetime.fromtimestamp(now - i * DAY_S, tz).strftime("%Y-%m-%d") for i in range(days)}
+                      | {b["day"] for _, b in rows}):
+        on = [(n, b) for n, b in rows if b["day"] == day]
+        per = Counter(n for n, _ in on)
+        lines.append(f"{day}: {len(on)} guard bounces"
+                     + (" (" + ", ".join(f"{n} {c}" for n, c in per.most_common()) + ")" if on else "")
+                     + f", {sum(b['claude_h'] for _, b in on):.1f} model-h moved to Claude")
+    by = Counter(b["rule"] for _, b in rows)
+    lines.append("by rule, worst first (its commonest reason): " + "; ".join(
+        f"{rule} {c} ({_top_why(rows, rule)})" for rule, c in by.most_common(BOUNCE_RULES))
+        + (f"; {len(by) - BOUNCE_RULES} more rule(s)" if len(by) > BOUNCE_RULES else ""))
+    if dropped:
+        lines.append(f"{len(dropped)} project(s) unreadable and left out: {', '.join(sorted(dropped))}")
+    return lines
+
+
+def _top_why(rows, rule: str) -> str:
+    """The rule's commonest refusal reason, the path it named left out so one reason groups across paths."""
+    why, n = Counter(re.sub(r":? /\S.*$", "", b["why"]) for _, b in rows if b["rule"] == rule).most_common(1)[0]
+    return f"{why[:BOUNCE_WHY_CHARS]}{'...' if len(why) > BOUNCE_WHY_CHARS else ''} x{n}"
 
 
 def empty_lines(got: dict, why: dict | None = None) -> list[str]:
