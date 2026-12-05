@@ -107,6 +107,7 @@ def test_a_cancelled_task_with_a_live_detached_job_reads_stop_requested(env, mon
     d = _oh_run(p, tid, env)
     rc = d / "drv.rc"
     (d / detach.REGISTRY).write_text(json.dumps([{"name": "drv", "rc": str(rc), "status": "running"}]))
+    _oh_job_record(p, tid)
     live = {str(rc)}
     monkeypatch.setattr(jobstop, "running", lambda r: str(r) in live)
     monkeypatch.setattr(jobstop, "job_resources", lambda p, r: {"box1-device"})
@@ -126,6 +127,12 @@ def test_a_cancelled_task_with_a_live_detached_job_reads_stop_requested(env, mon
 def _oh_remote(d, name, host="hostA"):
     from ttp import detach
     detach.mirror_save(d, name, host, f"~/.ttp-detach/r1/{name}")
+
+
+def _oh_job_record(p, tid):
+    """The project-level record both local and remote `ttp detach` writers leave for a task's job."""
+    from ttp import activity
+    activity.append(p.state, {"id": activity.new_id(), "ev": "job", "task": str(tid), "start": time.time()})
 
 
 def _oh_answers(monkeypatch, answers):
@@ -151,6 +158,7 @@ def test_a_cancelled_task_with_only_a_remote_detached_job_reads_stop_requested(e
     tid = _oh_task(p, status="running")
     d = _oh_run(p, tid, env)
     _oh_remote(d, "bench")
+    _oh_job_record(p, tid)
     calls = _oh_answers(monkeypatch, {"hostA": "running 4242"})
     p.db.update_task(tid, status="cancelled")
     # Before any probe the job is not known to have ended: it counts.
@@ -702,14 +710,16 @@ def test_the_digests_stop_section_stops_reading_run_folders_when_its_time_is_up(
     for i in range(6):
         tid = _oh_task(p, status="cancelled")
         _oh_remote(_oh_run(p, tid, env, name=f"r{i}"), "bench")
+        _oh_job_record(p, tid)
     listed = []
     real = onhost.remote_jobs
     monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
-    assert len([x for x in onhost.stop_lines(p, budget=60) if x.startswith("- #")]) == 6 and len(listed) == 6
+    assert len([x for x in onhost.stop_lines(p) if x.startswith("- #")]) == 6 and len(listed) == 6
     listed.clear()
-    got = onhost.stop_lines(p, budget=0)
+    with onhost.time_limit(0):
+        got = onhost.stop_lines(p)
     assert listed == [] and got[-1].startswith("- 6 older stopped tasks not read") and "not known to have stopped" in got[-1]
-    monkeypatch.setattr(onhost, "STOP_LINES_BUDGET_S", 0)
+    monkeypatch.setattr(onhost, "DIGEST_READ_S", 0)
     assert "6 older stopped tasks not read" in coord.digest(p, {}, [], [])
 
 
@@ -717,6 +727,7 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
     from ttp import onhost
     p = make(env)
     gone = _oh_task(p, status="cancelled")
+    _oh_job_record(p, gone)
     for i in range(8):
         d = _oh_run(p, gone, env, name=f"g{i}")
         _oh_remote(d, f"bench{i}")
@@ -736,3 +747,37 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
     monkeypatch.undo()
     with onhost.time_limit(0):   # an open host task's line: nothing read, nothing said
         assert onhost.line(p, p.db.task(open_)) == ""
+
+
+
+def test_the_digests_stop_section_never_lists_run_folders_without_a_job_record(env, monkeypatch):
+    from ttp import onhost
+    p = make(env)
+    for i in range(20):
+        tid = _oh_task(p, status="cancelled")
+        _oh_run(p, tid, env, name=f"no-job-{i}")
+    listed = []
+    monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or [])
+    assert onhost.stop_lines(p) == []
+    assert listed == []
+
+
+def test_the_digests_stop_section_reads_a_recorded_live_detached_job_only(env, monkeypatch):
+    from ttp import detach, jobstop, onhost
+    p = make(env)
+    tid = _oh_task(p, status="cancelled")
+    d = _oh_run(p, tid, env, name="with-job")
+    rc = d / "driver.rc"
+    (d / detach.REGISTRY).write_text(json.dumps([{"name": "driver", "rc": str(rc), "status": "running"}]))
+    _oh_job_record(p, tid)
+    monkeypatch.setattr(jobstop, "running", lambda r: r == rc)
+    monkeypatch.setattr(jobstop, "job_resources", lambda p, r: {"box1-device"})
+    for i in range(5):
+        other = _oh_task(p, status="failed")
+        _oh_run(p, other, env, name=f"without-job-{i}")
+    listed = []
+    real = onhost.remote_jobs
+    monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
+    got = onhost.stop_lines(p)
+    assert listed == [d]
+    assert len(got) == 2 and f"- #{tid} cancelled: stop requested; 1 job still running on box1-device" in got[1]

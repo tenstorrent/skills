@@ -1,0 +1,5 @@
+---
+"tt-project": patch
+---
+
+The coordinator digest's stop section reads job records only for tasks whose detach writer recorded a local or remote job. It no longer lists the run folders of stopped tasks that cannot hold one; the digest's existing outer read limit still bounds the remaining reads.

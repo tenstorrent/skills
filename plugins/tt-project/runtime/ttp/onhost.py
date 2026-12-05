@@ -348,31 +348,30 @@ def line(p, task: dict, now: float | None = None, est=None) -> str:
     return got["line"] if got else ""
 
 
-STOP_LINES_BUDGET_S = 10   # file reading the digest's stop section spends; the rest of the tasks stay unchecked
-
-
-def stop_lines(p, now: float | None = None, limit: int = 20, budget: float | None = None) -> list[str]:
-    """The digest section of stopped tasks whose detached jobs still run (one line each). It lists run
-    folders, so it stops after `budget` seconds, checked per run folder (a loaded disk must not hold the daemon's tick) and says how
-    many tasks it did not read: those are not known to have stopped."""
+def stop_lines(p, now: float | None = None, limit: int = 20) -> list[str]:
+    """The digest section of stopped tasks whose detach writer recorded a job and whose jobs still run.
+    Only those tasks' run folders can hold a job record. The digest's outer time limit bounds their reading;
+    tasks left unread are not known to have stopped."""
+    from . import activity
     from .jobstop import ENDED, SWEEP_DAYS
     now = time.time() if now is None else now
-    budget = STOP_LINES_BUDGET_S if budget is None else budget
     marks = ",".join("?" * len(ENDED))
     rows = p.db.q(f"SELECT * FROM tasks WHERE status IN ({marks}) AND updated>? ORDER BY updated DESC LIMIT ?",
                   (*ENDED, now - SWEEP_DAYS * 86400, 200))
+    recorded = {str(r["task"]) for r in activity.entries(p.state)
+                if r.get("ev") == "job" and r.get("task") is not None}
+    rows = [t for t in rows if str(t["id"]) in recorded]
     out = []
     unread = 0
-    with time_limit(budget):
-        for i, t in enumerate(rows):
-            got = line(p, t, now)
-            if not got and not _time_left():   # its folders were not all read: not known to have stopped
-                unread = len(rows) - i
-                break
-            if got:
-                out.append(f"- #{t['id']} {t['status']}: {got} (say 'stop requested' until this line is gone)")
-            if len(out) >= limit:
-                break
+    for i, t in enumerate(rows):
+        got = line(p, t, now)
+        if not got and not _time_left():   # its folders were not all read: not known to have stopped
+            unread = len(rows) - i
+            break
+        if got:
+            out.append(f"- #{t['id']} {t['status']}: {got} (say 'stop requested' until this line is gone)")
+        if len(out) >= limit:
+            break
     if unread:
         out.append(f"- {unread} older stopped tasks not read this time (slow disk): their jobs are not known to have stopped")
     return (["## Stops not yet confirmed (the job sweep has not seen these jobs end)"] + out) if out else []
