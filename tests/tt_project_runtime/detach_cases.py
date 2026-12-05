@@ -3631,6 +3631,16 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         prompt = (Path(run["dir"]) / "prompt.md").read_text()
         assert "it is starting harmful work" in prompt and "the next attempt still needs this" in prompt, prompt
         _finish_runs(p, d)
+
+        p.db.update_task(tid, status="queued")
+        before = run["id"]
+        d.dispatch()
+        run = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+        assert run["id"] > before, (before, run, p.db.task(tid))
+        assert "resumes" not in json.loads(run["note"]), run
+        prompt = (Path(run["dir"]) / "prompt.md").read_text()
+        assert "it is starting harmful work" in prompt and "the next attempt still needs this" in prompt, prompt
+        _finish_runs(p, d)
     finally:
         _end_group(pgid)
 

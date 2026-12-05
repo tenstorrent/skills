@@ -41,6 +41,7 @@ def test_an_on_pass_cmd_that_cannot_run_as_written_hands_the_run_back_to_its_ses
     assert got["verdict"] == onpassdry.CRASH and got["rc"] is None and got["session"] == "s1"
     back = d._resumable(t, "fake")
     assert back["cause"] == "dry_run" and back["session"] == "s1" and back["run"] == first["id"]
+    p.db.update_task(t["id"], spec="run the job\n\n## Update\nthe coordinator stopped its old job")
     # Its next run continues the same session and is told why its hand-off was not taken.
     d.dispatch()
     run = _last_run(p, t["id"])
@@ -49,6 +50,7 @@ def test_an_on_pass_cmd_that_cannot_run_as_written_hands_the_run_back_to_its_ses
     assert json.loads((run_dir / "run.json").read_text())["argv"][-2:] == ["--resume", "s1"]
     prompt = (run_dir / "prompt.md").read_text()
     assert "was not taken" in prompt and "no_such_script_xyz.sh" in prompt and "do not start them again" in prompt
+    assert "the coordinator stopped its old job" in prompt
     _finish_runs(p, d)
     # The handed-back run hands off the same: once per hand-off, so it stands now with a warning.
     t = p.db.task(t["id"])

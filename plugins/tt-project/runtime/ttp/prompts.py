@@ -1426,6 +1426,13 @@ def spec_digest(task: dict) -> str:
     return digest_of(spec_base(task), task["title"])
 
 
+def _resume_spec_update(p: Project, task: dict, lost: dict) -> str:
+    """The coordinator update a resumed session needs when its spec changed while it was away."""
+    if lost.get("spec_sha") and lost["spec_sha"] != spec_digest(task):
+        return f"The spec changed:\n{specfold.for_prompt(p.state, task)}"
+    return ""
+
+
 def worker_resume(p: Project, task: dict, lost: dict) -> str:
     """The prompt that continues the agent session of a run the host took away (`lost`, from the
     daemon): what happened, what is gone, what changed since, then the pointer back at the restrictions
@@ -1443,6 +1450,9 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
             text += (f"This run has a new run directory, {RUN_DIR_MARK}: write the hand-off only to "
                      f"$TTP_RUN_DIR/result.json, not under {lost['dir']}; a retry_when or on_pass_cmd that "
                      f"names files under {lost['dir']} still reads them there.\n")
+        if changed := _resume_spec_update(p, task, lost):
+            text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
+                     + changed + "\n")
         return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
     if lost.get("cause") == "handoff":   # it ended without a hand-off the daemon takes (Daemon._handoff_resume)
         text = (f"# Continue task #{task['id']}: {task['title']}\n"
@@ -1454,9 +1464,9 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         if lost.get("dir"):
             text += (f"This run has a new run directory, {RUN_DIR_MARK}: write the hand-off only there, not "
                      f"under {lost['dir']}.\n")
-        if lost.get("spec_sha") and lost["spec_sha"] != spec_digest(task):
+        if changed := _resume_spec_update(p, task, lost):
             text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
-                     f"The spec changed:\n{specfold.for_prompt(p.state, task)}\n")
+                     + changed + "\n")
         return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
     why = {"reboot": "the host rebooted", "sleep": "the host slept",
            "network": "the network went away", "crash": "its process died without a result (a crash)",
@@ -1476,8 +1486,8 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         text += (f"This run has a new run directory, {RUN_DIR_MARK}: write the hand-off only to "
                  f"$TTP_RUN_DIR/result.json, not under {old_dir} or any run dir named in earlier context.\n")
     update = []
-    if lost.get("spec_sha") and lost["spec_sha"] != spec_digest(task):
-        update.append(f"The spec changed:\n{specfold.for_prompt(p.state, task)}")
+    if changed := _resume_spec_update(p, task, lost):
+        update.append(changed.strip())
     steer = unread_update(Path(old_dir))[0] if old_dir else ""
     if steer:
         update.append(steer)
