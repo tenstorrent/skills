@@ -452,9 +452,10 @@ def review_advice(db) -> str:
 class ReadOnly:
     """The few DB calls heal and machines read through, on another project's database, read-only."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, *, strict_kv: bool = False):
         conn.row_factory = sqlite3.Row
         self.conn = conn
+        self.strict_kv = strict_kv
 
     def q(self, sql: str, args: tuple = ()) -> list[dict]:
         return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
@@ -468,9 +469,14 @@ class ReadOnly:
         if not r or r[0] is None:
             return default
         try:
-            return json.loads(r[0])
+            value = json.loads(r[0])
         except ValueError:
+            if self.strict_kv:
+                raise
             return default
+        if self.strict_kv and not isinstance(value, dict):
+            raise ValueError("read-only kv state is not an object")
+        return value
 
     def boots(self, since: float) -> list[dict]:
         rows = self.q("SELECT ts, data FROM events WHERE source='host' AND kind='boot' AND ts>? ORDER BY ts, id",

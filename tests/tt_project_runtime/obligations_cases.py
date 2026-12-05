@@ -1373,7 +1373,7 @@ def test_must_act_bounds_a_slow_obligations_read_and_says_it_was_not_read(env, m
         assert entered.is_set() and "Open orders not read" in got
         again = mustact.block(p.db, [])
         assert "Open orders not read" in again and len(calls) == 1, "a later tick reuses the one in-flight read"
-        worker = mustact._reads[p.db.path]["worker"]
+        worker = mustact._read_state.by_path[p.db.path]["worker"]
     finally:
         release.set()
     worker.join(1)
@@ -1402,7 +1402,7 @@ def test_must_act_says_unread_when_the_private_connection_cannot_open(env, monke
     try:
         assert "Open orders not read" in mustact.block(p.db, [])
         assert "Open orders not read" in mustact.block(p.db, []) and len(calls) == 1
-        worker = mustact._reads[p.db.path]["worker"]
+        worker = mustact._read_state.by_path[p.db.path]["worker"]
     finally:
         release.set()
     worker.join(1)
@@ -1435,7 +1435,7 @@ def test_must_act_says_unread_when_its_read_worker_cannot_start(env, monkeypatch
 
     monkeypatch.setattr(threading.Thread, "start", refuse)
     assert "Open orders not read" in mustact.block(p.db, [])
-    assert p.db.path not in mustact._reads
+    assert p.db.path not in mustact._read_state.by_path
     assert "Open orders not read" in mustact.block(p.db, [])
 
 
@@ -1474,7 +1474,7 @@ def test_must_act_respects_the_tick_step_budget_for_obligations_reads(env, monke
         before = time.monotonic()
         assert "Open orders not read" in mustact.block(p.db, [])
         assert time.monotonic() - before < 1 and entered.is_set()
-        worker = mustact._reads[p.db.path]["worker"]
+        worker = mustact._read_state.by_path[p.db.path]["worker"]
     finally:
         stepclock.end()
         release.set()

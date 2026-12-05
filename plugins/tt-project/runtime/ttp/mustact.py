@@ -91,29 +91,23 @@ def _unowned(db, now: float) -> list[str]:
 UNOWNED_READ_S = 15   # the private read-only pass cannot hold the daemon's tick longer than this
 INTERRUPT_RESERVE_S = 0.1   # time left to interrupt and close that read before the tick step ends
 UNREAD = "- Open orders not read this time (slow or unreadable database): an owner may still be needed"
-_reads = {}   # database path -> its one in-flight read; kept until a later call collects its result
-_reads_lock = threading.Lock()
+class _ReadState:
+    def __init__(self):
+        self.by_path = {}   # database path -> its one in-flight read, until a later call collects it
+        self.lock = threading.Lock()
+
+
+_read_state = _ReadState()
 
 
 def _read_unowned(db, now: float, opened: list) -> list[str]:
     """Read on a connection owned by the calling worker, never the daemon's shared connection."""
     from .responsibilities import ReadOnly
     from .userwords import open_ro
-
-    class StrictRead(ReadOnly):
-        def kv(self, key, default=None):
-            row = self.one("SELECT value FROM kv WHERE key=?", (key,))
-            if not row or row["value"] is None:
-                return default
-            value = json.loads(row["value"])
-            if key == obligations.KV and not isinstance(value, dict):
-                raise ValueError("obligations state is not an object")
-            return value
-
     conn = open_ro(Path(db.path).absolute())
     opened.append(conn)
     try:
-        return _unowned(StrictRead(conn), now)
+        return _unowned(ReadOnly(conn, strict_kv=True), now)
     finally:
         conn.close()
 
@@ -129,13 +123,13 @@ def unowned(db, now: float | None = None) -> list[str]:
     if budget <= 0:
         return [UNREAD]
     key = str(Path(db.path).absolute())
-    with _reads_lock:
-        reading = _reads.get(key)
+    with _read_state.lock:
+        reading = _read_state.by_path.get(key)
         if reading:
             worker = reading["worker"]
             if worker.is_alive():
                 return [UNREAD]
-            del _reads[key]   # finished between ticks: read afresh below, never serve its stale result
+            del _read_state.by_path[key]   # finished between ticks: read afresh below, never serve its stale result
         reading = {"got": {}, "opened": []}
 
         def work():
@@ -146,15 +140,15 @@ def unowned(db, now: float | None = None) -> list[str]:
 
         try:
             worker = reading["worker"] = threading.Thread(target=work, name="must-act-orders", daemon=True)
-            _reads[key] = reading
+            _read_state.by_path[key] = reading
             worker.start()
         except Exception:
-            _reads.pop(key, None)
+            _read_state.by_path.pop(key, None)
             return [UNREAD]
     worker.join(budget)
-    with _reads_lock:
+    with _read_state.lock:
         if not worker.is_alive():
-            del _reads[key]
+            del _read_state.by_path[key]
             return reading["got"].get("lines", [UNREAD])
         opened = list(reading["opened"])
     if opened:
