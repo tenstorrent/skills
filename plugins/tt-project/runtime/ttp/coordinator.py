@@ -3148,7 +3148,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     # charter_update so a task added or updated in this turn reads the new charter.
     # The index stays the original one so replay keys do not change.
     # A reply or notify goes last, so its `#ACTION<n>` finds the task_add whatever the order the batch lists them.
-    first = {"config_set": 0, "charter_update": 1, "reply": 3, "notify": 3}
+    first = {"config_set": 0, "charter_update": 1}
+    first.update(dict.fromkeys(("reply", "notify"), len(first) + 1))
     indexed = list(enumerate(actions))
     order = sorted(indexed, key=lambda ia: first.get(str((ia[1] or {}).get("type")), 2))
     announced = charterpromise.announcing(actions)   # named in a refused charter_update's charter_retry
