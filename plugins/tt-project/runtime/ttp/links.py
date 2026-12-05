@@ -99,7 +99,7 @@ def _kind(word: str) -> str:
     return KIND.get(w) or KIND.get(w[:-1], "") if w else ""
 
 
-def task_ids(text: str) -> set[int]:
+def worded_task_ids(text: str) -> set[int]:
     """The task ids `text` names with the word 'task' ('task #N', 'tasks #N, #M and #K', 'task 1234'),
     linked or not, read by the linkifier's own grammar; a bare '#N' or a review's id names no task here."""
     out: set[int] = set()

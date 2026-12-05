@@ -490,7 +490,7 @@ def _replied(db, item: dict) -> bool:
     rows = db.q("SELECT id, ts, text FROM messages WHERE direction='out' AND ts>=? AND channel='chat' "
                 "AND kind='reply' AND IFNULL(ref,'')!=? AND (chat=? OR (chat IS NULL AND ?='all'))",
                 (since, FALLBACK_REF, chat, chat))
-    if any(tid in links.task_ids(r["text"]) for r in rows):
+    if any(tid in links.worded_task_ids(r["text"]) for r in rows):
         return True
     delivering = {d["message"] for d in mine}   # a reply about another task, not this chat's answer
     return any(r["id"] not in delivering and r["ts"] >= at for r in rows)
