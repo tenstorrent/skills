@@ -17465,7 +17465,7 @@ def ttp_parser():
     s.add_argument("--guard-bounces", action="store_true",
                    help="runs on a TT model (GLM or an alternate) a guard refusal sent back to Opus instead, for every "
                         "project on this machine (read only): per day of the last --days with per-project counts and "
-                        "the model-hours moved to Claude, then by rule, worst first")
+                        "the model-hours moved to Claude, then by rule, worst first (only --days applies)")
     s.add_argument("--glm-share", action="store_true",
                    help="the GLM work route instead (glmshare.py): per role, the share of model-hours and runs on the "
                         "chat provider's GLM model, then per arm (glm, claude) review first-pass rate, fix rounds, "

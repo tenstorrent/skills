@@ -1193,6 +1193,9 @@ def test_guard_bounces_count_tt_runs_a_refusal_sent_back_with_the_claude_hours_t
                               {"rule": "credentials", "why": "may not read stored secrets", "back": True}],
                model="example-org/Alt-2")
     _gs_run(p, a, t + 3600, 2, provider="claude", model="opus")
+    c = _gs_task(p)                                                # its next run on another provider: no Claude hours
+    _gs_bounce(p, c, t, 0.5, [{"rule": "publish", "why": "lands only with the push queue", "back": True}])
+    _gs_run(p, c, t + 3600, 1, provider="codex", model="gpt")
     _gs_bounce(p, _gs_task(p), t, 0.5, [{"rule": "records", "why": "writes outside", "back": False}])
     _gs_bounce(p, _gs_task(p), t, 0.5, [{"rule": "records", "why": "writes outside", "back": True}],
                provider="claude", model="opus")
@@ -1200,7 +1203,8 @@ def test_guard_bounces_count_tt_runs_a_refusal_sent_back_with_the_claude_hours_t
     (p.runs / str(g)).mkdir(parents=True, exist_ok=True)
     glmguard.hit(str(p.runs / str(g)), "gate failed", glmguard.GATE)
     got = glmshare.guard_bounces(p, now - 86400, now)
-    assert [(b["task"], b["rule"], b["why"], b["claude_h"]) for b in got] == [(a, "credentials", "may not read stored secrets", 2.0)]
+    assert [(b["task"], b["rule"], b["why"], b["claude_h"]) for b in got] == [
+        (a, "credentials", "may not read stored secrets", 2.0), (c, "publish", "lands only with the push queue", 0.0)]
 
 
 def test_guard_bounce_lines_give_each_day_per_project_and_the_worst_rule_first(env, monkeypatch, tmp_path):

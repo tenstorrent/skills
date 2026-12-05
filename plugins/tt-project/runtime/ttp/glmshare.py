@@ -764,7 +764,7 @@ def guard_bounces(p, since: float, now: float, tz=None) -> list[dict]:
         nxt = p.db.one("SELECT provider, started, ended FROM runs WHERE task=? AND id>? ORDER BY id LIMIT 1",
                        (r["task"], r["id"])) if r["task"] else None
         claude_h = (max(0.0, min(float(nxt["ended"] or now), now) - float(nxt["started"] or now)) / 3600
-                    if nxt and nxt["provider"] != route.TO else 0.0)
+                    if nxt and nxt["provider"] == "claude" else 0.0)
         out.append({"day": datetime.datetime.fromtimestamp(float(r["started"] or 0), tz).strftime("%Y-%m-%d"),
                     "run": r["id"], "task": r["task"], "rule": str(back[-1].get("rule") or "-"),
                     "why": str(back[-1].get("why") or "-"), "claude_h": claude_h})
@@ -773,11 +773,14 @@ def guard_bounces(p, since: float, now: float, tz=None) -> list[dict]:
 
 def bounce_lines(p, now: float, days: int = BAD_DAYS) -> list[str]:
     """Guard bounces of every project on this host (rollout.local_projects, read only, each from its own records),
-    one line per home-zone day of the last `days` (zero days too, for the trend): the total, per project and the
+    one line per home-zone calendar day of the last `days`, today's included (zero days too, for the trend): the total, per project and the
     model-hours moved to Claude; then the refusals by rule and reason, worst first. [] with no bounce."""
     from . import timefmt
     from .rollout import local_projects
-    tz, since = timefmt.zone(p), now - days * DAY_S
+    tz = timefmt.zone(p)
+    today = datetime.datetime.fromtimestamp(now, tz).date()
+    shown = [(today - datetime.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
+    since = datetime.datetime.combine(today - datetime.timedelta(days=days - 1), datetime.time(), tz).timestamp()
     got, dropped = {p.name: guard_bounces(p, since, now, tz)}, []
     for name, q in local_projects().items():
         if name != p.name:
@@ -789,8 +792,7 @@ def bounce_lines(p, now: float, days: int = BAD_DAYS) -> list[str]:
     if not rows:
         return []
     lines = []
-    for day in sorted({datetime.datetime.fromtimestamp(now - i * DAY_S, tz).strftime("%Y-%m-%d") for i in range(days)}
-                      | {b["day"] for _, b in rows}):
+    for day in shown:
         on = [(n, b) for n, b in rows if b["day"] == day]
         per = Counter(n for n, _ in on)
         lines.append(f"{day}: {len(on)} guard bounces"
