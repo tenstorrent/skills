@@ -249,7 +249,7 @@ _ESCAPED = {c: chr(0xE000 + i) for i, c in enumerate(_PUNCT)}   # an escaped ope
 _UNESCAPE = str.maketrans({v: k for k, v in _ESCAPED.items()})
 
 
-def _unquoted(cmd: str) -> tuple[str, str]:
+def _shell_views(cmd: str) -> tuple[str, str]:
     """`cmd` with what the shell takes literally blanked (single-quoted text, escaped characters), for the
     substitution check, and `cmd` with each unquoted escaped operator (find's `\\(`) made a plain character."""
     bare, lexed, quote, i = [], [], "", 0
@@ -271,7 +271,7 @@ def _unquoted(cmd: str) -> tuple[str, str]:
 def _simple(cmd: str) -> list[list[str]] | None:
     """`cmd`'s simple commands as their words, or None when it may write or run what this cannot read: a
     substitution, a heredoc, a background job, or a redirect into anything but a device or another fd."""
-    bare, cmd = _unquoted(cmd)
+    bare, cmd = _shell_views(cmd)
     if "`" in bare or "$(" in bare or "<(" in bare or ">(" in bare or "<<" in bare:
         return None
     try:

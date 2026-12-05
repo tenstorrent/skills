@@ -131,13 +131,6 @@ def _find_reads(w: list[str]) -> bool:
         re.fullmatch(r"-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)", a) for a in w[1:])
 
 
-def _git_reads(w: list[str]) -> bool:
-    """A `git` subcommand that only reads (`git ls-files`, `git log`): no checkout, clean or write."""
-    return os.path.basename(w[0]) == "git" and len(w) > 1 and not GUARD_FILE.search(" ".join(w)) and w[1] in (
-        "ls-files", "log", "show", "diff", "status", "rev-parse", "grep", "blame", "cat-file", "ls-tree", "branch")\
-        and not (w[1] == "branch" and len(w) > 2)
-
-
 def _sed_reads(w: list[str]) -> bool:
     """A `sed` that prints lines and nothing else (`sed -n 1,120p <file>`): its one script is a line range and `p`
     or `q`, the same argv shape every time, with no in-place or script-file option."""
@@ -1685,9 +1678,11 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and any(GUARD_FILE.search(ln) for ln in body) \
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
+    from . import coordfix   # a `git` call that only reads (coordfix._git_reads)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
-            or _sed_reads(w) or _find_reads(w) or _git_reads(w)
+            or _sed_reads(w) or _find_reads(w)
+            or w[0] == "git" and not GUARD_FILE.search(" ".join(w)) and coordfix._git_reads(w[1:])
             or w[0] == "sort" and not any(re.match(r"-[^-]*o|--output", a) for a in w[1:]) or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
