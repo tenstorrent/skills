@@ -385,7 +385,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # never rolls over as its context grows: it compacts in place once its last call's
                     # context reaches its first prompt (or its size after the last compaction) plus
                     # compact_growth_tokens, and never so soon that it would free under compact_min_free
-                    # of it, at most context_window_tokens (0: by model) less compact_margin_tokens
+                    # of it nor that the size one leaves is over compact_target_frac of the trigger (0: off), at most context_window_tokens (0: by model) less compact_margin_tokens
                     # and, while most wakes resume cold, under a context whose cold rewrite costs
                     # waste.wake_usd (wakecost.cold_cap)
                     # (compact_tokens above 0: a fixed size instead);
@@ -399,6 +399,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # within worker_lane_idle_s (ctxfork.lane_source), at most worker_lane_max in a row.
                     "session": {"compact_tokens": 0, "compact_growth_tokens": 225000,
                                 "context_window_tokens": 0, "compact_margin_tokens": 40000, "compact_min_free": 0.3,
+                                "compact_target_frac": 0.5,
                                 "row_delta": True,
                                 "worker_context": "fork", "worker_fork_max_tokens": 0,
                                 "worker_fork_max_age_h": 12, "worker_fork_other_model_tokens": 8000,

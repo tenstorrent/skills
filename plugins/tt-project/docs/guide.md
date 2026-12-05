@@ -634,7 +634,11 @@ coordinator with that evidence.
   keeps its id. The context is the last model call's prompt and answer; the compaction point is the
   session's first prompt (or its size after its last compaction, the larger) plus
   `compact_growth_tokens` (225000), and never so soon that a compaction would free under
-  `compact_min_free` (0.3) of the context, judged by the size the last one left; at most the model's
+  `compact_min_free` (0.3) of the context, judged by the size the last one left, and so late that the size
+  one leaves is at most `compact_target_frac` (0.5; 0 turns it off) of the point, so several wakes fit
+  before the next (a compaction that grows the session or leaves more is logged as a fault, and the
+  restore block after it spends at most a tenth of the target, the chat tail and older wakes first);
+  at most the model's
   context window (`context_window_tokens`; 0 reads it from a `[1m]` model id, else no cap) less
   `compact_margin_tokens` (40000), which always forces one.
   While most of the last 5 resumed wakes were cold (their gap outlived the prompt cache, so each one

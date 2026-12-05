@@ -8,6 +8,7 @@ def _cs_cfg(**over):
     # These cases measure against a 100k growth step (the default before 0.2.1172 raised it to 225k).
     if not {"compact_growth_tokens", "rollover_growth_tokens"} & set(over):
         over = {"compact_growth_tokens": 100000, **over}
+    over = {"compact_target_frac": 0, **over}   # the older cases predate the post-compaction headroom
     return {"coordinator": {"session": over}}
 
 
@@ -1105,6 +1106,42 @@ def test_coordsession_note_and_chat_lines_keep_to_their_caps(env):
     assert "order 29 " in lines and "order 10 " in lines and "order 9 " not in lines and "still unhandled" not in lines
     small = "\n".join(coordsession.chat_lines(p.db, "", 20, 1500))
     assert "order 29 " in small and "order 10 " not in small and len(small) < 2500 and "older left out" in small
+
+
+def test_coordsession_a_compaction_leaves_headroom_and_a_growing_one_is_a_fault():
+    """Replay of a coordinator whose compactions left about 210k and whose trigger sat 100k over it: every
+    wake compacted again. The trigger now sits at twice the size one leaves (compact_target_frac), so
+    several wakes fit; a compaction that grew the session, or left more than the target, is a fault."""
+    from ttp import coordsession as cs
+    cfg = {"coordinator": {"session": {"compact_growth_tokens": 100000}}}
+    st = _cs_state(base_tokens=36000, compact_floor=210160)
+    assert cs.limit(cfg, st, "m") == 2 * 210160 and cs.target(cfg, st, "m") == 210160
+    assert cs.limit(_cs_cfg(), st, "m") == 310160 and cs.target(_cs_cfg(), st, "m") == 0, "frac 0: growth only"
+    capped = {"coordinator": {"session": {"compact_growth_tokens": 100000, "context_window_tokens": 400000}}}
+    assert cs.limit(capped, st, "m") == 360000 and cs.target(capped, st, "m") == 180000
+    rows = [(188832, 211144), (250967, 203965), (242803, 211728), (260461, 210160)]
+    got = [cs.compaction_fault({"before": b, "after": a}, cs.target(cfg, _cs_state(compact_floor=a), "m"))
+           for b, a in rows]
+    assert "grew" in got[0] and got[1:] == ["", "", ""]
+    over = cs.compaction_fault({"before": 260461, "after": 210160}, cs.target(capped, _cs_state(compact_floor=210160), "m"))
+    assert "over the 180000 target" in over
+
+
+def test_coordsession_restore_cuts_chat_and_old_wakes_to_its_room_and_keeps_orders_and_the_note(env):
+    from ttp import coordsession
+    p = make(env)
+    p.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)",
+           (time.time(), "t", time.time()))
+    for i in range(20):
+        mid = p.db.post("in", f"order {i} " + "y" * 900, chat="c1")
+        p.db.x("UPDATE messages SET handled=1 WHERE id=?", (mid,))
+    st = _cs_state(compactions=[{"before": 260000, "after": 210000}],
+                   recent=[{"at": 1.0 + i, "summary": f"wake {i} " + "z" * 300} for i in range(8)])
+    whole = coordsession.restore(p, st)
+    cut = coordsession.restore(p, st, room=300)
+    assert len(cut) < len(whole) * 0.6 and "order 19 " in cut and "order 0 " not in cut
+    assert "wake 7 " in cut and "wake 4 " not in cut and "wake 0 " in whole
+    assert "## Order ledger" in cut and "## Latest note of this session" in cut
 
 
 def _cs_parts(tasks="- #1 | queued | t", paused=True, at="10:00"):
