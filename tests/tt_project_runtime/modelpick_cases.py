@@ -300,7 +300,7 @@ def test_model_pick_dispatch_keys_are_known_and_settable_with_ttp_config(env, ca
     assert p.raw_config()["providers"]["chat"]["dispatch"] == {"enabled": True, "min_p": 0.7}
 
 
-def _trip_task(p, side, bad=False, kind="code", labels=(), at=None, checks=None, why=None):
+def _trip_task(p, side, bad=False, kind="code", labels=(), at=None, checks=None, why=None, provider="claude"):
     """One ended picked task: a routed or core sample of kind/standard; `bad` makes it fail; `why` makes
     it a rules pick of that reason."""
     from ttp import modelpick
@@ -312,8 +312,8 @@ def _trip_task(p, side, bad=False, kind="code", labels=(), at=None, checks=None,
                             "tier": "standard"}}
     if why:
         note[modelpick.KEY].update(by="rules", p=None, why=why)
-    rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
-                 (tid, at, json.dumps(note)))
+    rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker',?,'ok',?,?)",
+                 (tid, provider, at, json.dumps(note)))
     if checks is not None:
         (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
         (p.runs / str(rid) / CHECKS_FILE).write_text(json.dumps({"passed": checks}))
@@ -432,23 +432,24 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     p = make(env)
     _mp_config(p)
     now = time.time()
-    marked = _trip_task(p, "routed", bad=True, checks=False)
-    unmarked = _trip_task(p, "routed", bad=True, checks=False)
-    earlier = _trip_task(p, "routed", checks=False)
-    mixed = _trip_task(p, "routed", bad=True, checks=False)
-    dispatch_off = _trip_task(p, "routed")
-    bad_then_neutral = _trip_task(p, "routed", bad=True, checks=False)
-    reviewed = _trip_task(p, "routed")
+    marked = _trip_task(p, "routed", bad=True, checks=False, provider="chat")
+    unmarked = _trip_task(p, "routed", bad=True, checks=False, provider="chat")
+    earlier = _trip_task(p, "routed", checks=False, provider="chat")
+    mixed = _trip_task(p, "routed", bad=True, checks=False, provider="chat")
+    dispatch_off = _trip_task(p, "routed", provider="chat")
+    bad_then_neutral = _trip_task(p, "routed", bad=True, checks=False, provider="chat")
+    reviewed = _trip_task(p, "routed", provider="chat")
 
-    def later_run(tid, checks=None, dispatch=True):
+    def later_run(tid, checks=None, dispatch=True, provider="chat"):
         first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
         note = first["note"] if dispatch else ""
-        rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
-                     (tid, now - 1700, note))
+        rid = p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker',?,'ok',?,?)",
+                     (tid, provider, now - 1700, note))
         if checks is not None:
             (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
             (p.runs / str(rid) / CHECKS_FILE).write_text(json.dumps({"passed": checks}))
 
+    later_run(marked, dispatch=False, provider="claude")
     later_run(earlier)
     later_run(mixed, checks=False)
     later_run(dispatch_off, checks=False, dispatch=False)
@@ -461,7 +462,7 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     rv = p.db.add_task(f"Review #{reviewed}", "s", kind="review", origin="daemon", labels=[f"auto_review:{reviewed}"])
     p.db.x("INSERT INTO review_stats(task,ts,outcome) VALUES(?,?,?)", (rv, now - 300, "changes_needed"))
     got = modeltrip.samples(p, p.config(), now - 86400, now)
-    assert marked not in got, "a neutral last run removes the task from the trip judge"
+    assert marked not in got, "a later non-chat run does not replace the neutral last chat run"
     assert got[unmarked]["bad"], "an unmarked failed run still counts"
     assert earlier in got and not got[earlier]["bad"], "an earlier neutral run clears only its own failed checks"
     assert got[mixed]["bad"], "a later unmarked failure still decides the task"

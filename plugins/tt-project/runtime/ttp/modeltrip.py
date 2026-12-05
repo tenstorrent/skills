@@ -71,14 +71,15 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     from .route import TO
     db, opts = p.db, modelpick.options(cfg)
     out: dict[int, dict | None] = {}   # None: the task's first pick was forced to core by the rules
-    for r in db.q("SELECT r.id, r.task, r.started, r.note, t.kind, t.labels, t.status FROM runs r JOIN tasks t "
-                  "ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
-                  "AND t.status IN ('done','failed') ORDER BY r.id", (since, until)):
-        try:
-            dp = json.loads(r["note"] or "{}").get(modelpick.KEY)
-        except (TypeError, ValueError, AttributeError):
-            dp = None
+    for r in db.q("SELECT r.id, r.task, r.started, r.note, r.provider, t.kind, t.labels, t.status "
+                  "FROM runs r JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
+                  "AND (r.note LIKE ? OR r.provider=?) AND t.status IN ('done','failed') ORDER BY r.id",
+                  (since, until, f'%\"{modelpick.KEY}\"%', TO)):
         if r["task"] not in out:   # the first run's pick decides; a later retry start's rules pick does not
+            try:
+                dp = json.loads(r["note"] or "{}").get(modelpick.KEY)
+            except (TypeError, ValueError, AttributeError):
+                dp = None
             if not isinstance(dp, dict):
                 continue
             if dp.get("by") == "jev" or (dp.get("by") == "rules" and dp.get("why") in OPEN_WHY):
@@ -90,6 +91,9 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
                 out[r["task"]] = None
         if (s := out[r["task"]]) is None:
             continue
+        if s["side"] == "routed" and r["provider"] != TO:
+            s["bad"] |= checks_failed(p, r["id"])   # a core retry's checks still count against its routed pick
+            continue   # it does not replace the last chat run's neutral state
         s["neutral"] = neutral_run(db, r["id"])
         s["own"] |= not s["neutral"]
         s["bad"] |= not s["neutral"] and checks_failed(p, r["id"])
