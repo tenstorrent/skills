@@ -3929,7 +3929,7 @@ class Daemon:
             model = pin.get("model") or model
             effort = pin.get("effort") or effort
             if provider == modelrank.TO and pin.get("model") and not failover.required(self.p.db, task) and (
-                    got := self._rank_pick(f"task #{task.get('id')}'s pin", f"pin:{pin['model']}", pin["model"], time.time())):
+                    got := self._rank_pick(f"task #{task.get('id')}'s pin", f"pin:{pin['model']}", pin["model"], time.time(), task=task)):
                 model = pin["model"] = got[0]   # a preference pin on a model that is down (modelrank.py)
                 note = {**(note or {}), modelrank.KEY: got[1]}
             ab = (note or {}).get(effortab.KEY)
@@ -14871,11 +14871,11 @@ class Daemon:
         if pick:   # a model pick routes one tier to several models (modelpick.py): one switch per model
             key = f"{tier}:pick:{model}"
         mcls = "review" if task.get("kind") == "review" else tier   # its class for demotions (modeldemote.py)
-        ranked = self._rank_pick(where, key, model, now, mcls) \
+        ranked = self._rank_pick(where, key, model, now, mcls, task) \
             if name == modelrank.TO and why in ("", "model_missing") and not alt else None   # one switch record per rule
         if ranked:   # its model is down: the smartest model still served (modelrank.py)
             model, why = ranked[0], ""
-        elif name == modelrank.TO and not why and not alt and (up := self._rank_better(where, key, model, tier, now, mcls)):
+        elif name == modelrank.TO and not why and not alt and (up := self._rank_better(where, key, model, tier, now, mcls, task)):
             model, ranked = up, (up, {"from": model, "why": modelrank.BETTER})   # a smarter one is served
         if not why and self._logged_out(name) and not self._may_probe(name, now):
             why = "auth"   # the auth gate holds it; its one login check may be a routed run
@@ -14945,8 +14945,8 @@ class Daemon:
 
     def _bridge_ranked(self, task: dict | None, pin: dict, model: str) -> dict:
         """A chat run's mid-run swap settings (chatbridge.settings): its ranked stand-ins and the served
-        list's state dir; {} for a required pin (failover.required) or no ranking."""
-        if pin.get("model") and task and failover.required(self.p.db, task):
+        list's state dir; {} for a required pin (failover.required), device work or no ranking."""
+        if pin.get("model") and task and failover.required(self.p.db, task) or self._rank_exempt(task):
             return {}
         got = modelrank.standins(self.p.db, self.cfg, model, time.time())
         return {"standins": got, "served": [str(self.p.state)]} if got else {}
@@ -14970,9 +14970,18 @@ class Daemon:
                        severity="low", every_s=0)
         return final
 
-    def _rank_pick(self, where: str, key: str, model: str, now: float, cls: str = "") -> tuple[str, dict] | None:
+    def _rank_exempt(self, task: dict | None) -> bool:
+        """Device work never takes a ranked model (swap, better-model try or mid-run stand-in): it moves off a
+        model only with device evidence for the new one, so while its model is down it starts on core."""
+        return bool(task) and deviceplan.device(task, self.cfg)
+
+    def _rank_pick(self, where: str, key: str, model: str, now: float, cls: str = "",
+                   task: dict | None = None) -> tuple[str, dict] | None:
         """(the model to run, {"from", "why"}) when `model` is down and the ranking (modelrank.py) names one
-        served, with one low alert per switch of `key`; else None, and a switch kept for `key` ends."""
+        served, with one low alert per switch of `key`; else None, and a switch kept for `key` ends. Always
+        None for device work (_rank_exempt)."""
+        if self._rank_exempt(task):
+            return None
         try:
             got = modelrank.pick(self.p.db, self.cfg, self.p.state, model, now, cls)
             if not got:   # up again ends its switch; still down with none ranked served keeps it
@@ -14988,9 +14997,12 @@ class Daemon:
             log(self.p, f"model ranking not applied ({where}): {type(e).__name__}: {e}")
             return None
 
-    def _rank_better(self, where: str, key: str, model: str, tier: str, now: float, cls: str = "") -> str:
+    def _rank_better(self, where: str, key: str, model: str, tier: str, now: float, cls: str = "",
+                     task: dict | None = None) -> str:
         """A served model ranked above the up `model` to run instead (modelrank.better: light starts only
-        until it has proven itself), logged once per change of `key`; else ''."""
+        until it has proven itself), logged once per change of `key`; else ''. Always '' for device work."""
+        if self._rank_exempt(task):
+            return ""
         try:
             up = modelrank.better(self.p.db, self.cfg, self.p.state, model, now, light=tier == "light", cls=cls)
             if up and modelrank.switch(self.p.db, f"{modelrank.BETTER}:{key}", model, up, now):

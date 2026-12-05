@@ -2180,6 +2180,33 @@ def test_a_routed_tier_whose_model_is_down_runs_the_top_ranked_served_model(env,
     assert p.db.kv(modelrank.SWITCH + "light") is None and "back on " + _RT_MODEL in (p.logs / "daemon.log").read_text()
 
 
+def test_device_work_takes_no_ranked_swap_better_try_or_stand_in_and_other_work_still_does(env, monkeypatch):
+    """Device work moves off a model only with device evidence for the new one: while its model is down it
+    routes as with an empty ranking (a refusal then holds the model and it falls back to core), and it gets
+    no better-model try or mid-run stand-in."""
+    from ttp import modelrank, route
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    alerts = _ranked(p, d, monkeypatch, ["rank-a", "rank-b"])   # the tier's own model is not listed
+    dev = p.db.task(p.db.add_task("flash", "", kind="work", tier="light", priority=3, budget_usd=8.0,
+                                  labels=["needs_device"]))
+    plain = p.db.task(p.db.add_task("build", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[]))
+    assert d._route_entry(plain, "light", "chat", _RT_MODEL, time.time())["model"] == "rank-a"
+    got = d._route_entry(dev, "light", "chat", _RT_MODEL, time.time())
+    assert got["model"] == _RT_MODEL and got["fallback"] == "none" and modelrank.KEY not in got
+    assert d._bridge_ranked(plain, {}, _RT_MODEL)["standins"] == ["rank-a", "rank-b"]
+    assert d._bridge_ranked(dev, {}, _RT_MODEL) == {}
+    assert d._rank_pick("pin", "pin:x", _RT_MODEL, time.time(), task=dev) is None
+    assert len(alerts) == 1   # the plain task's switch only
+    # Up and served: the device task keeps its own model, and no smarter one is tried for it.
+    route.write_served(p.state, "chat", True, "HTTP 200", ["rank-a", _RT_MODEL], time.time())
+    monkeypatch.setattr(modelrank, "better", lambda *a, **k: "rank-a")
+    assert d._route_entry(plain, "light", "chat", _RT_MODEL, time.time())["model"] == "rank-a"
+    kept = d._route_entry(dev, "light", "chat", _RT_MODEL, time.time())
+    assert kept["model"] == _RT_MODEL and kept["fallback"] == "none" and modelrank.KEY not in kept
+
+
 def test_rule_routes_of_one_tier_keep_their_own_model_ranking_switch(env, monkeypatch):
     """Two models of one tier (its own route and a providers.chat.routes rule) both down: each start
     keeps its own switch record, so alternating starts raise one low alert per switch, not one each."""
