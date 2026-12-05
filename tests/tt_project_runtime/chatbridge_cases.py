@@ -5072,20 +5072,22 @@ def _quota_bridge(monkeypatch, tmp_path, mock_chat, *answers):
 
 
 def test_a_minute_quota_429_is_waited_out_inside_the_run_and_the_same_call_succeeds(monkeypatch, tmp_path, mock_chat):
-    from ttp import glmquota
+    from ttp import chatbridge, glmquota
     from ttp.chatbridge import QUOTA_JITTER_S
-    pace = glmquota.pace
-    reset = (time.time() // 60 + 1) * 60 + 1   # a resets_at at most ~61 s away
     t0 = time.time()
+    reset = (t0 // 60 + 1) * 60 + 1   # a resets_at at most ~61 s away
+    short_wait, pace_full, pace = chatbridge.short_quota_wait, glmquota.pace_full, glmquota.pace
+    monkeypatch.setattr(chatbridge, "short_quota_wait", lambda detail, got: short_wait(detail, got, t0))
+    monkeypatch.setattr(glmquota, "pace_full", lambda model, got, **kw: pace_full(model, got, t0, **kw))
     code, st, slept, sent = _quota_bridge(monkeypatch, tmp_path, mock_chat, (429, _minute_body(reset)), _OK)
     # The call went out again after the reset and the answer came back: no quota stop for the runner, and
     # the hourly token store keeps its own window (a minute's request cap is no token quota).
     assert code == 200 and sent == 2 and "quota_until" not in st and len(slept) == 1, st
-    assert reset - t0 + QUOTA_JITTER_S[0] - 1 <= slept[0] <= reset - t0 + QUOTA_JITTER_S[1] + 1, (slept, reset - t0)
+    assert reset - t0 + QUOTA_JITTER_S[0] <= slept[0] <= reset - t0 + QUOTA_JITTER_S[1], (slept, reset - t0)
     assert st["quota_waited_s"] == round(slept[0], 1)
     assert glmquota._read(glmquota._file("cloud")).get("window_s") != 60
     # The model's minute is marked full: the host's next call to it books the next minute.
-    assert pace("example/model") > 0
+    assert pace("example/model", t0) > 0
 
 
 @pytest.mark.parametrize("ahead,kind", [

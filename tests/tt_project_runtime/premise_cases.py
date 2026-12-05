@@ -407,8 +407,8 @@ def _cmd_daemon(env, monkeypatch, tmp_path, cmd, **kw):
 
 
 def _premise_ran(d, cid):
-    """Wait (bounded) for task `cid`'s premise command the daemon started to end."""
-    d._premise_runs[cid][0].wait(timeout=20)
+    """Wait on the command's exit; the suite's per-test deadline bounds a stuck start or command."""
+    d._premise_runs[cid][0].wait()
 
 
 def test_a_premise_command_that_exits_0_lets_the_code_task_dispatch_with_no_question(env, monkeypatch, tmp_path):
