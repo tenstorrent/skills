@@ -5944,3 +5944,15 @@ def test_detached_jobs_of_claude_cli_and_bench_harness_runs_keep_their_command(t
         assert chatjob.detached_argv(tmp_path, ["agent"]) == ["agent"], extra
     (tmp_path / "run.json").write_text(json.dumps({"bridge": bridge}))
     assert chatjob.detached_argv(tmp_path, ["agent"])[-2:] == ["--", "agent"]
+
+
+def test_detached_chat_job_without_a_bridge_still_runs_its_command(tmp_path, monkeypatch):
+    from ttp import chatbridge, chatjob
+
+    def no_key(_settings):
+        raise chatbridge.BridgeError("no key for the endpoint")
+    monkeypatch.setattr(chatbridge.Bridge, "from_settings", staticmethod(no_key))
+    (tmp_path / "run.json").write_text(json.dumps({"bridge": {"endpoint": "cloud", "model": "up-model"}}))
+    mark = tmp_path / "ran"
+    assert chatjob.main([str(tmp_path), "--", sys.executable, "-c", f"open({str(mark)!r}, 'w')"]) == 0
+    assert mark.exists()

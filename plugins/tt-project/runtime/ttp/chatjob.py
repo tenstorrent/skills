@@ -62,14 +62,15 @@ def main(args: list[str]) -> int:
     if spec is None:
         return 2
     from .chatbridge import Bridge, BridgeError
-    bridge = None
+    bridge, env = None, dict(os.environ)
     try:
-        bridge = Bridge.from_settings(spec["bridge"]).start()
-        rc = subprocess.call(args[2:], env={**os.environ, **agent_env(bridge, spec, run_dir)})
+        try:
+            bridge = Bridge.from_settings(spec["bridge"]).start()
+            env.update(agent_env(bridge, spec, run_dir))
+        except (BridgeError, ValueError, OSError) as e:   # a job that never calls the model still runs
+            print(f"detached chat job: no model bridge: {e}", file=sys.stderr)
+        rc = subprocess.call(args[2:], env=env)
         return 128 - rc if rc < 0 else rc   # the shell wrapper's usual status for a signalled child
-    except (BridgeError, ValueError, OSError) as e:
-        print(f"detached chat job: {e}", file=sys.stderr)
-        return 1
     finally:
         if bridge is not None:
             bridge.stop()
