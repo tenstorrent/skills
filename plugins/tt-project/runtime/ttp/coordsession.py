@@ -107,6 +107,8 @@ LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compac
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
 CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
+PROBE_MISSES: dict[str, float] = {}   # model id -> when a probe last got no window
+PROBE_RETRY_S = 600
 RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.long_form), once probed
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
@@ -356,12 +358,22 @@ def session_window(cfg: dict, model: str) -> int:
 
 def probe_window(prov, model: str) -> int:
     """The window the agent gives `model` as it runs it (Provider.long_form), asked once per model; a probe
-    that gets no answer is not kept, so the next wake asks again."""
-    if model and model not in CLI_WINDOWS:
+    that gets no answer is not kept and is asked again after PROBE_RETRY_S."""
+    if probe_due(prov, model):
         run = prov.long_form(model)
         if window := int(prov.model_window(run) or 0):
             RUN_MODELS[model], CLI_WINDOWS[model] = run, window
+        else:
+            PROBE_MISSES[model] = time.time()
     return CLI_WINDOWS.get(model, 0)
+
+
+def probe_due(prov, model: str) -> bool:
+    """Whether probe_window would ask the agent: the provider reports windows, `model` is not known yet
+    and its last miss is over PROBE_RETRY_S old."""
+    from .providers.base import Provider
+    return bool(model and model not in CLI_WINDOWS and type(prov).model_window is not Provider.model_window
+                and time.time() - PROBE_MISSES.get(model, 0) >= PROBE_RETRY_S)
 
 
 def cli_model(cfg: dict, model: str) -> str:
@@ -417,6 +429,8 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     digest of the wake after a compaction never trips it."""
     st = state if isinstance(state, dict) else {}
     window = session_window(cfg, model) or DEFAULT_WINDOW
+    if not (settings(cfg).get("context_window_tokens") or RUN_MODELS.get(model, model).endswith(LONG_SUFFIX)):
+        window = min(window, DEFAULT_WINDOW)   # a window the agent reports for a known model is not asked for
     near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
     return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
 

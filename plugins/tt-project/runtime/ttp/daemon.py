@@ -3991,14 +3991,14 @@ class Daemon:
         cli_model = model   # the id the agent runs: a long-context form when the window asked for needs it
         if role == "coordinator" and model:
             try:
-                first = model not in coordsession.CLI_WINDOWS
+                asked = coordsession.probe_due(prov, model)
                 have = coordsession.probe_window(prov, model)
                 cli_model = coordsession.cli_model(self.cfg, model)
-                if first:
+                if asked:
                     log(self.p, f"coordinator model {model}: "
                                 + (f"the agent gives it a {have} token window"
                                    + (f", it runs as {cli_model}" if cli_model != model else "")
-                                   if have else "the agent gave no window, it runs as configured; asked again next wake"))
+                                   if have else "the agent gave no window, it runs as configured"))
             except Exception as e:   # the wake runs on the id as configured
                 log(self.p, f"coordinator model window probe failed: {type(e).__name__}: {e}"[:300])
         argv, env = prov.build(role=role, model=cli_model, effort=effort, cwd=cwd, budget_usd=budget_usd,

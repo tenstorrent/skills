@@ -3968,14 +3968,31 @@ def test_coordsession_the_coordinator_wake_runs_the_long_form_of_its_model_and_a
     models = {role: [m for r, m in built if r == role] for role in ("coordinator", "worker")}
     assert models["coordinator"] == ["fam-5-2[1m]"] and models["worker"] == ["fam-5-2"], models
     assert coordsession.CLI_WINDOWS == {"fam-5-2": 1_000_000}
-    asked["window"] = 0   # a probe that gets no answer is not kept
+    asked["window"] = 0   # a probe that gets no answer is not kept, and is not repeated every wake
     coordsession.CLI_WINDOWS.clear()
     coordsession.RUN_MODELS.clear()
+    monkeypatch.setattr(coordsession, "PROBE_MISSES", {})
+    calls = []
+    monkeypatch.setattr(Fake, "model_window", lambda self, m: calls.append(m) or asked["window"])
     turn("EVENTS 2")
-    assert not coordsession.CLI_WINDOWS and [m for r, m in built if r == "coordinator"][-1] == "fam-5-2"
-    monkeypatch.setattr(Fake, "model_window", lambda self, m: 1 / 0)   # a probe that raises: the wake still runs
     turn("EVENTS 3")
+    assert not coordsession.CLI_WINDOWS and calls == ["fam-5-2[1m]"], calls
+    assert [m for r, m in built if r == "coordinator"][-2:] == ["fam-5-2"] * 2
+    coordsession.PROBE_MISSES.clear()
+    monkeypatch.setattr(Fake, "model_window", lambda self, m: 1 / 0)   # a probe that raises: the wake still runs
+    turn("EVENTS 4")
     assert [m for r, m in built if r == "coordinator"][-1] == "fam-5-2"
+    # a provider that reports no window is never probed; a window the agent reports for a known model (1M)
+    # does not widen the harness's safety ceiling, unless that model runs its "[1m]" form
+    from ttp.providers import get_provider
+    assert not coordsession.probe_due(get_provider("codex"), "m-x") and coordsession.probe_due(Fake(), "m-x")
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", {"m-known": 1_000_000, "m-small": 150_000})
+    monkeypatch.setattr(coordsession, "RUN_MODELS", {})
+    st = _cs_state(compact_floor=100000, base_tokens=50000)
+    assert coordsession.ceiling(_cs_cfg(), st, "m-known") == coordsession.ceiling(_cs_cfg(), st, "m-unprobed")
+    assert coordsession.ceiling(_cs_cfg(), st, "m-small") <= coordsession.ceiling(_cs_cfg(), st, "m-known")
+    coordsession.RUN_MODELS["m-known"] = "m-known[1m]"
+    assert coordsession.ceiling(_cs_cfg(), st, "m-known") > coordsession.ceiling(_cs_cfg(), st, "m-unprobed")
 
 
 def test_coordsession_an_id_the_agent_does_not_know_runs_long_when_its_family_has_the_window(tmp_path, monkeypatch):
