@@ -45,7 +45,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     coordfix,
     deviceplan,
     glmassist,
-    glmshare,
+    glmshare, chatjob,
     glmquota,
     handback,
     landgate,
@@ -4858,6 +4858,9 @@ class Daemon:
             return
         self._lean_reap = mode == "lean"
         try:
+            if "bridge" in exit_info:
+                # Read-side only: exit.json keeps the runner's raw stats for the other read-side merges.
+                exit_info["bridge"] = chatjob.merged_stats(self._run_dir(r), exit_info["bridge"])
             self.finish_run(r, exit_info)
         except StopRequested:   # rolled back at a safe point, not cut off: the next daemon reaps it in full
             self._reap_unmark(r["id"])
@@ -6664,10 +6667,6 @@ class Daemon:
 
     def finish_run(self, r: dict, exit_info: dict) -> None:
         db, p = self.p.db, self.p
-        if "bridge" in exit_info:
-            # Read-side only: exit.json keeps the runner's raw stats for the other read-side merges.
-            from . import chatjob
-            exit_info["bridge"] = chatjob.merged_stats(self._run_dir(r), exit_info.get("bridge"))
         held = ""
         if r["role"] != "coordinator" and r["task"]:
             # A run that changed the daemon's own runtime in the harness checkout is judged after the
