@@ -525,7 +525,10 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
     if task and why.startswith(COORD_STOP):
         from . import timefmt
         try:
-            durable_append(rc.parent / "progress.md",
+            current = p.db.one("SELECT dir FROM runs WHERE task=? AND ended IS NULL AND dir IS NOT NULL "
+                               "ORDER BY id DESC LIMIT 1", (task,))
+            run_dir = Path(current["dir"]) if current else rc.parent
+            durable_append(run_dir / "progress.md",
                            f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
         except OSError:
             pass
@@ -1393,10 +1396,12 @@ def job_resources(p: Project, rc: Path) -> set[str]:
 
 
 def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = None,
-             given: str | None = None, caller_project: str | None = None) -> tuple[bool, str]:
+             given: str | None = None, caller_project: str | None = None,
+             coordinator: bool = False) -> tuple[bool, str]:
     """(allowed, why) for `ttp detach --stop` of the job at rc by caller task id (TTP_TASK, may be empty)
     from its run (TTP_RUN_ID, may be empty). `given` is the caller's --why; the new coordinator rule also
-    requires the caller's own project path, so an equal run id in another project proves nothing."""
+    requires the caller's own project path and coordinator role, so an equal run id in another project or an
+    anonymous worker proves nothing."""
     from .coordinator import task_resources
     t = task_of(p, rc)
     if t is None and (coord := coord_job_stop(p, rc, caller_run)) is not None:
@@ -1415,7 +1420,7 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
         return True, own
     if (coord := coord_checks_stop(p, rc, t, caller_run)) is not None:
         return True, coord
-    if (coord := coord_open_task_stop(p, t, caller, caller_run, given, caller_project)) is not None:
+    if (coord := coord_open_task_stop(p, t, caller, caller_run, given, caller_project, coordinator)) is not None:
         return True, coord
     me = p.db.task(int(caller)) if caller and str(caller).isdigit() else None
     if me is None or me["status"] in OPEN_WAITER_SKIP or int(me["priority"]) != 1:
@@ -1534,11 +1539,11 @@ def coord_checks_stop(p: Project, rc: Path, t: dict, caller_run: str | None) -> 
 
 
 def coord_open_task_stop(p: Project, t: dict, caller: str | None, caller_run: str | None,
-                         given: str | None, caller_project: str | None) -> str | None:
+                         given: str | None, caller_project: str | None, coordinator: bool) -> str | None:
     """Why the project's live coordinator may stop an open task's job: no task calls on its own behalf,
     the caller gives --why, and its run has the same audit intent coord_job_stop requires."""
     from . import coordfix
-    if caller or not str(given or "").strip() or not caller_project:
+    if caller or not str(given or "").strip() or not caller_project or not coordinator:
         return None
     if Path(caller_project).resolve() != p.base.resolve():
         return None
@@ -1611,8 +1616,10 @@ def request(p: Project, rc: Path, caller: str | None, caller_run: str | None = N
     """Queue a stop for the daemon (a sandboxed caller cannot signal the job)."""
     q = p.state / QUEUE / f"{Path(rc).parent.name}-{Path(rc).stem}.json"
     q.parent.mkdir(parents=True, exist_ok=True)
+    from . import coordtools
     write_json(q, {"rc": str(rc), "caller": caller or "", "run": caller_run or "", "why": why or "",
-                   "project": os.environ.get("TTP_PROJECT") or "", "at": time.time()})
+                   "project": os.environ.get("TTP_PROJECT") or "", "coordinator": coordtools.coordinator_run(),
+                   "at": time.time()})
     return q
 
 
@@ -1643,7 +1650,8 @@ def serve_requests(p: Project) -> list[dict]:
                 out.append(r)
             q.unlink(missing_ok=True)
             continue
-        ok, why = may_stop(p, rc, caller, run, m.get("why"), m.get("project"))
+        ok, why = may_stop(p, rc, caller, run, m.get("why"), m.get("project"),
+                           m.get("coordinator") is True)
         if ok:
             t = task_of(p, rc)
             text = stop_why(why, m.get("why"))

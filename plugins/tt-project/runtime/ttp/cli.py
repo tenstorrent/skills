@@ -11287,7 +11287,7 @@ def _detach_stop(what: str, given: str | None = None) -> int:
     $TTP_RUN_DIR, else the newest of that name an earlier run of the calling task detached (_task_job); with
     no job recorded, a run's detached `ttp checks` (checks.rc beside a checks.pid:
     _detach_stop_checks), else a driver a project's own launcher started (_launcher_stop)."""
-    from . import detach, jobstop
+    from . import coordtools, detach, jobstop
     from .push import _boxed
     rc = Path(what).expanduser().resolve()
     run_dir = os.environ.get("TTP_RUN_DIR")
@@ -11315,7 +11315,8 @@ def _detach_stop(what: str, given: str | None = None) -> int:
         jobstop.drop_lock(rc)
         return 0
     caller, run = os.environ.get("TTP_TASK") or "", os.environ.get("TTP_RUN_ID") or ""
-    ok, why = jobstop.may_stop(p, rc, caller, run, given, os.environ.get("TTP_PROJECT"))
+    ok, why = jobstop.may_stop(p, rc, caller, run, given, os.environ.get("TTP_PROJECT"),
+                               coordtools.coordinator_run())
     if not ok:
         print(f"ttp detach --stop: {why}", file=sys.stderr)
         return 3

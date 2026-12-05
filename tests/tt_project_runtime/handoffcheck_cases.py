@@ -878,7 +878,10 @@ def test_the_base_failing_run_check_matches_each_whole_handoff_line():
                  "-> 1 failed")
     assert handoffcheck.new_test_gap(diff, {"self_check": long_line}) is None
     assert handoffcheck.new_test_gap(diff, {"self_check": "Head tests/test_example.py: 1 failed"})
+    assert handoffcheck.new_test_gap(diff, {"self_check": "Head 204b996ad: tests/test_example.py: 1 failed"})
     assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad", "summary": "1 failed"})
+    assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad\n1 failed"})
+    assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad: passed; Head 9f8e7d6c: 1 failed"})
 
 
 def test_a_glm_hand_off_is_sent_back_for_an_incident_comment_and_passes_once_it_states_the_rule(env):

@@ -101,8 +101,11 @@ REAL_PATH = re.compile(r"(?<!endswith\()(?<!startswith\()(?<![\w\"'])[rfbRFB]{0,
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?/|test_[^/]*\.py$|[^/]*_test\.py$)")
 NEW_TEST = re.compile(r"^\+\s*(?:async\s+)?def (test_\w+)|^\+\s*(?:it|test)\(\s*[\"'`]([^\"'`]+)")
 # A run line: the new tests fail on the base, however it is named (main, the old code, a revert, a sha).
-_BEFORE = r"\b(?:base|main|master|old|before|parent|revert\w*|[0-9a-f]{7,40})\b"
+_BASE_WORD = r"(?:base|main|master|old|before|parent|revert\w*)"
+_BEFORE = rf"\b(?:{_BASE_WORD}|[0-9a-f]{{7,40}})\b"
 BASE_FAILS = re.compile(rf"(?i){_BEFORE}.*\bfail|\bfail.*{_BEFORE}")
+BASE_MARK = re.compile(rf"(?i)\b{_BASE_WORD}\b")
+HEAD_MARK = re.compile(r"(?i)\bhead\b")
 _NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
 # a spec that is itself one part of a stack: "part N of M", a line starting "stacked part", a "part N:" title
 STACKED = re.compile(rf"(?i)\bpart {_NUM} of {_NUM}\b|^[ \t>*-]*stacked part\b|^[ \t>*-]*part {_NUM}:", re.M)
@@ -193,6 +196,12 @@ def _new_tests(diff_text: str) -> list[tuple[str, str]]:
             for m in [NEW_TEST.match(line)] if m]
 
 
+def _base_fails(line: str) -> bool:
+    """One clause shows a base failure; a head-only clause does not become one merely by naming a sha."""
+    return any(BASE_FAILS.search(clause) and not (HEAD_MARK.search(clause) and not BASE_MARK.search(clause))
+               for clause in line.split(";"))
+
+
 def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str | None:
     """The one line a hand-off adding tests owes: a run of them failing on the base commit, which stops a test
     that cannot fail (it already passed there, or its stub records too little). `own` (from _own_tests) keeps
@@ -208,7 +217,7 @@ def new_test_gap(diff_text: str, handoff: dict, own: set | None = None) -> str |
             for item in value:
                 yield from lines(item)
     told = lines({k: v for k, v in handoff.items() if k != "commits"})   # its own commit ids run nothing
-    if tests and not any(BASE_FAILS.search(line) for line in told):
+    if tests and not any(_base_fails(line) for line in told):
         return ("New tests (" + ", ".join(tests[:5]) + ") with no line showing them fail on the base commit: "
                 "run them there and put the command and its failing result in your self_check.")
     return None

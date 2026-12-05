@@ -3513,7 +3513,7 @@ def test_a_coordinator_wake_lists_and_stops_a_job_an_earlier_wake_detached_and_a
         _end_group(pgid)
 
 
-def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_cannot(env, tmp_path):
+def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_cannot(env, tmp_path, monkeypatch):
     """A live coordinator run with an audit intent and --why stops a queued task's job, records both runs
     and tells the task; another task and a coordinator of another project remain refused."""
     from ttp import coordfix, jobstop, locks as lk
@@ -3524,16 +3524,33 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
     broker = _stub_broker(tmp_path)
     rc, pgid = _locked_job(p, tid, broker, status="queued")
     job_run = p.db.one("SELECT id FROM runs WHERE dir=?", (str(rc.parent),))["id"]
+    current = p.runs / "current-task"
+    current.mkdir()
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "running", str(current)))
     worker = _add_run(p, other, "other-worker")
     coord_run = _coord_wake_run(p, "coord-stop")
     coord_env = {"TTP_RUN_DIR": str(p.runs / "coord-stop"), "TTP_TASK": "", "TTP_TASK_ID": "",
-                 "TTP_RUN_ID": str(coord_run), "TTP_PIDNS": "", "TTP_CGROUP": ""}
+                 "TTP_RUN_ID": str(coord_run), "TTP_ROLE": "coordinator", "TTP_PIDNS": "", "TTP_CGROUP": ""}
     coordfix.declare(p.runs / "coord-stop", "stop a harmful job", "msg1", "the affected task")
     try:
         r = _ttp_run(p, "detach", "--stop", str(rc), "--why", "worker requested", env=_as(other, worker))
         assert r.returncode == 3 and "refused" in r.stderr and not rc.with_suffix(".lost").exists(), r.stderr
+        r = _ttp_run(p, "detach", "--stop", str(rc), "--why", "anonymous impersonation",
+                     env={**coord_env, "TTP_ROLE": ""})
+        assert r.returncode == 3 and not rc.with_suffix(".lost").exists(), r.stderr
         r = _ttp_run(p, "detach", "--stop", str(rc), env=coord_env)
         assert r.returncode == 3 and not rc.with_suffix(".lost").exists(), "--why is required"
+
+        monkeypatch.setenv("TTP_PROJECT", str(p.base))
+        monkeypatch.setenv("TTP_ROLE", "coordinator")
+        jobstop.request(p, rc, "", str(coord_run), "expired coordinator")
+        p.db.x("UPDATE runs SET ended=? WHERE id=?", (time.time(), coord_run))
+        assert jobstop.serve_requests(p) == [] and not rc.with_suffix(".lost").exists()
+        p.db.x("UPDATE runs SET ended=NULL WHERE id=?", (coord_run,))
+        monkeypatch.setenv("TTP_ROLE", "worker")
+        jobstop.request(p, rc, "", str(coord_run), "worker-forged queue entry")
+        assert jobstop.serve_requests(p) == [] and not rc.with_suffix(".lost").exists()
 
         foreign_root = tmp_path / "foreign-root"
         shutil.copytree(p.base, foreign_root / "tt-project")
@@ -3543,7 +3560,7 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         foreign_rc.parent.mkdir()
         foreign.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
                      (foreign_task, "worker", "fake", time.time(), "running", str(foreign_rc.parent)))
-        assert not jobstop.may_stop(foreign, foreign_rc, "", str(coord_run), "cross-project", str(p.base))[0]
+        assert not jobstop.may_stop(foreign, foreign_rc, "", str(coord_run), "cross-project", str(p.base), True)[0]
 
         r = _ttp_run(p, "detach", "--stop", str(rc), "--why", "it is starting harmful work", env=coord_env)
         assert r.returncode == 0, r.stderr
@@ -3551,11 +3568,21 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         lost = rc.with_suffix(".lost").read_text()
         assert f"stopped by the coordinator (run {coord_run}) for queued task #{tid}" in lost, lost
         assert "it is starting harmful work" in lost
-        progress = (rc.parent / "progress.md").read_text()
+        progress = (current / "progress.md").read_text()
         assert f"task #{tid}" in progress and "it is starting harmful work" in progress, progress
         (event,) = _stopped_events(p)
         data = json.loads(event["data"])
         assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
+
+        queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="queued")
+        try:
+            monkeypatch.setenv("TTP_ROLE", "coordinator")
+            jobstop.request(p, queued_rc, "", str(coord_run), "queued coordinator stop")
+            (queued_out,) = jobstop.serve_requests(p)
+            assert queued_out["caller_run"] == coord_run and queued_out["task"] == tid, queued_out
+            assert "queued coordinator stop" in queued_rc.with_suffix(".lost").read_text()
+        finally:
+            _end_group(queued_pgid)
     finally:
         _end_group(pgid)
 
