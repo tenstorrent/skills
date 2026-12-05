@@ -88,14 +88,20 @@ def clip(text: str, n: int = OUTPUT_CHARS) -> str:
     return s if len(s) <= n else "…" + s[-(n - 1):]
 
 
+_EXPANSION_RE = re.compile(r"[$`*?\[{]")
+
+
 def gone_paths(p, probe: str) -> list[str]:
     """Paths the probe names under one of the project's run dirs or worktrees whose run dir or worktree
     no longer exists: a marker there can never appear. A missing file in a live run dir is the
-    normal wait and is not listed."""
+    normal wait and is not listed. A token holding a shell expansion (`$f`, `${x}`, `$(...)`, a backtick
+    or a glob character) is unknown until the shell expands it, so it is never listed."""
     out = []
     for root in (p.runs, p.worktrees):
         root = str(root).rstrip("/") + "/"
         for m in re.finditer(re.escape(root) + r"([^/\s'\";|&)]+)", str(probe or "")):
+            if _EXPANSION_RE.search(m.group(1)):
+                continue
             top = Path(root + m.group(1))
             if not top.exists() and str(top) not in out:
                 out.append(str(top))

@@ -50353,3 +50353,14 @@ def test_forked_runs_booked_before_the_fix_are_re_netted_once_with_their_task_sp
     ledger_after = db.spent_since(0)
     assert d.renet_fork_runs() == [], "a second pass changed rows again"
     assert db.spent_since(0) == ledger_after, "a second pass booked the correction again"
+
+
+@pytest.mark.parametrize("name,expect_gone", [
+    ("$f.rc", False), ("${f}.rc", False), ("$(echo 5).rc", False), ("`echo 5`.rc", False),
+    ("2*", False), ("9999.rc", True)])
+def test_never_passes_reads_a_run_dir_with_a_shell_expansion_as_unknown_not_missing(env, name, expect_gone):
+    from ttp import waitheal
+    p = make(env)
+    (p.runs / "5").mkdir(parents=True)
+    probe = f"for f in 5; do ttp detach --check {p.runs}/{name}; [ $? -ne 1 ] || exit 1; done"
+    assert bool(waitheal.never_passes(p, probe, rc=1)) is expect_gone
