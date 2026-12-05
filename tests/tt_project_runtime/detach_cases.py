@@ -3577,9 +3577,11 @@ def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_ca
         queued_rc, queued_pgid = _locked_job(p, tid, broker, name="queued", status="queued")
         try:
             monkeypatch.setenv("TTP_ROLE", "coordinator")
+            monkeypatch.setattr(jobstop, "durable_append", lambda *a: False)
             jobstop.request(p, queued_rc, "", str(coord_run), "queued coordinator stop")
             (queued_out,) = jobstop.serve_requests(p)
             assert queued_out["caller_run"] == coord_run and queued_out["task"] == tid, queued_out
+            assert "progress note was not written" in queued_out["text"], queued_out
             assert "queued coordinator stop" in queued_rc.with_suffix(".lost").read_text()
         finally:
             _end_group(queued_pgid)

@@ -528,10 +528,12 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
             current = p.db.one("SELECT dir FROM runs WHERE task=? AND ended IS NULL AND dir IS NOT NULL "
                                "ORDER BY id DESC LIMIT 1", (task,))
             run_dir = Path(current["dir"]) if current else rc.parent
-            durable_append(run_dir / "progress.md",
-                           f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
+            noted = durable_append(run_dir / "progress.md",
+                                   f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
         except OSError:
-            pass
+            noted = False
+        if not noted:
+            out["text"] = text = text + "; the task's progress note was not written"
     if not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "daemon", EVENT, fp, "low", text, json.dumps(out), "handled", task))
