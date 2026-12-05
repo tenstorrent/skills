@@ -9008,6 +9008,8 @@ def cmd_chat_load(a) -> None:
             print("  " + line(f"class {c}", got["by_class"][c]))
     for p_, t in got["by_project"].items():
         print("  " + line(f"project {p_ or '(none)'}", t))
+    for m, t in got["by_model"].items():
+        print("  " + line(f"model {m}", t) + f", level {t['allowed']}")
 
 
 def cmd_said(a) -> None:

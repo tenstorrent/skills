@@ -17,11 +17,13 @@ once (floor 1, refused()); it then comes back by one per quiet minute (RESTORE_S
 cap. Each level lives in its own level file beside the slots, written under level.lock. Calls already
 in flight when a level drops finish; global slots keep the total across models at or below the cap.
 
-Priority: three classes within each model, normal > mid > low, from the process's TTP_CHAT_PRIORITY (`low` or `mid`;
+Priority: three classes, normal > mid > low, from the process's TTP_CHAT_PRIORITY (`low` or `mid`;
 unset or anything else is normal; `ttp bench`, `ttp model-bench` and the tool probe set low, and
-children inherit it). A call takes no free slot while a call of a higher class is waiting for one.
-A normal or mid call that waits marks itself with a `wait.*` or `wait-mid.*` file it holds an flock
-on (gone with the process, like a slot); a lower call only orders itself behind those, never ahead.
+children inherit it). A call takes no free slot while a call of a higher class is waiting for one:
+on the global slots (any model) or on its own model's level. A normal or mid call that waits marks
+itself with a `wait.*` or `wait-mid.*` file it holds an flock on (gone with the process, like a slot),
+keyed by model when only that model's level holds it back; a lower call only orders itself behind
+those, never ahead.
 
 Call outcomes: every finished call may be appended to calls.jsonl beside the slots (record(), one
 O_APPEND line each: time, outcome ok, refusal (REFUSALS) or error, class, model, and the project
@@ -174,15 +176,18 @@ def _try(d: Path, n: int, prefix: str = "slot.") -> tuple[int, int] | None:
     return None
 
 
-def _lease(d: Path, model: str | None, n: int, limit: int) -> tuple[int, int, int | None] | None:
-    """Take one global slot and one of the model's own slots, or neither."""
+def _lease(d: Path, model: str | None, n: int, limit: int) -> tuple[int, int, int | None] | str:
+    """Take one global slot and one of the model's own slots, or neither: then which was full,
+    "global" or "own" (the model's level)."""
     got = _try(d, limit if model else n)
-    if got is None or not model:
-        return (*got, None) if got else None
+    if got is None:
+        return "global"
+    if not model:
+        return (*got, None)
     own = _try(d, n, f"model-{_model_key(model)}.slot.")
     if own is None:
         os.close(got[0])
-        return None
+        return "own"
     return got[0], got[1], own[0]
 
 
@@ -207,18 +212,22 @@ def _live(f: Path) -> bool:
 
 
 def _mark_prefix(cls: str, model: str | None = None) -> str:
+    """A model's mark (a call held back by its own level) carries its key; a model-less mark (held
+    back by the global slots, or from a caller naming no model) starts with the pid."""
     key = _model_key(model)
-    return MARKS[cls] + (key + "." if key else "")
+    return MARKS[cls] + (f"m{key}." if key else "")
 
 
 def waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
-    """Whether a call of `cls` (normal or mid) and `model` is waiting for a slot now."""
+    """Whether a call of `cls` (normal or mid) is waiting for a slot now: one waiting on the global
+    slots, or on `model`'s own level."""
     d = folder() if d is None else d
-    return any(_live(f) for f in d.glob(_mark_prefix(cls, model) + "*")) if d.is_dir() else False
+    pats = [MARKS[cls] + "[0-9]*"] + ([_mark_prefix(cls, model) + "*"] if model else [])
+    return any(_live(f) for pat in pats for f in d.glob(pat)) if d.is_dir() else False
 
 
 def higher_waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
-    """Whether a call of a class above `cls` is waiting for the same model."""
+    """Whether a call of a class above `cls` is waiting for the global slots or for the same model."""
     return any(waiting(c, d, model) for c in CLASSES[CLASSES.index(cls) + 1:])
 
 
@@ -249,7 +258,7 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
     while a call of a higher class waits for the same model."""
     if cls not in CLASSES:
         cls = priority() if low is None else "low" if low else "normal"
-    start, mark = clock(), None
+    start, mark, marked = clock(), None, None
     try:
         while True:
             limit = cap()
@@ -261,13 +270,14 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
                 d.mkdir(parents=True, exist_ok=True)
             except OSError:
                 return Slot(model=model)   # the account home cannot be written: no cap can hold, never stop the call
-            got = None if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
-            if got:
+            got = "global" if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
+            if not isinstance(got, str):
                 return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
             if clock() - start >= timeout_s:
                 return None
-            if cls in MARKS and mark is None:
-                mark = _mark_waiting(d, cls, model)
+            if cls in MARKS and marked != got:   # a lower class yields to the kind of wait this call is in
+                _unmark(mark)
+                mark, marked = _mark_waiting(d, cls, model if got == "own" else None), got
             sleep(random.uniform(*POLL_S))
     finally:
         _unmark(mark)
@@ -416,13 +426,15 @@ def _tally(rows: list[dict]) -> dict:
 
 def load(minutes: float = 60.0, now: float | None = None) -> dict:
     """The trailing `minutes`' finished calls on this host: calls, refusals, errors and refusal_pct in
-    total, `by_class`, `by_project` (calls with no project under "") and `by_model`."""
+    total, `by_class`, `by_project` (calls with no project under "") and `by_model` (with each model's
+    allowed level now; 0 with no cap)."""
     now = time.time() if now is None else now
     rows = [r for r in _rows(folder()) if 0.0 <= now - r["ts"] <= minutes * 60.0]
     by_class = {c: _tally([r for r in rows if r.get("class") == c]) for c in CLASSES}
     projects = sorted({str(r.get("project") or "") for r in rows})
     by_project = {p: _tally([r for r in rows if str(r.get("project") or "") == p]) for p in projects}
     models = sorted({str(r.get("model")) for r in rows if r.get("model")})
-    by_model = {m: _tally([r for r in rows if r.get("model") == m]) for m in models}
+    by_model = {m: {**_tally([r for r in rows if r.get("model") == m]), "allowed": allowed(now, model=m)}
+                for m in models}
     return {"minutes": minutes, "since": round(now - minutes * 60.0, 3), **_tally(rows),
             "by_class": by_class, "by_project": by_project, "by_model": by_model}

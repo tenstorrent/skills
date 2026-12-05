@@ -84,7 +84,7 @@ def test_inflight_refusal_backoff_is_per_model_and_the_cap_stays_global(env):
     from ttp import inflight
     _cap(4)
     glm, kimi = "glm-5.3", "kimi-k3.1-pro"
-    t = time.time()
+    t = float(int(time.time()))   # refused() stores milliseconds: whole seconds keep the recovery exact
     assert inflight.refused(t, model=glm) == 2
     assert inflight.refused(t + 1, model=glm) == 1
     assert inflight.refused(t + 2, model=glm) == 1
@@ -109,6 +109,35 @@ def test_inflight_refusal_backoff_is_per_model_and_the_cap_stays_global(env):
             if slot is not None:
                 slot.release()
     assert inflight.held() == 0
+
+
+def test_inflight_normal_call_on_the_global_slots_outranks_a_low_call_of_another_model(env):
+    from ttp import inflight
+    _cap(2)
+    low = [inflight.acquire(0.0, cls="low", model="kimi") for _ in range(2)]
+    assert all(low), "a low model fills every global slot"
+    seen = []
+    def sleep(s):
+        seen.append(inflight.higher_waiting("low", model="kimi"))
+        low.pop().release()   # a global slot frees while the normal call waits
+        got = inflight.acquire(0.0, cls="low", model="kimi")
+        seen.append(got is not None)
+        if got:
+            got.release()
+    normal = inflight.acquire(1, cls="normal", model="glm", sleep=sleep)
+    assert normal is not None and seen == [True, False], "the low call is held back behind it"
+    normal.release()
+    for s in low:
+        s.release()
+    glm = inflight.acquire(0.0, cls="normal", model="glm")
+    inflight.refused(model="glm")
+    waiter = inflight._mark_waiting(inflight.folder(), "normal", model="glm")   # held back by GLM's own level
+    try:
+        assert not inflight.higher_waiting("low", model="kimi"), "a model's own level never holds back another model"
+        assert inflight.higher_waiting("low", model="glm")
+    finally:
+        inflight._unmark(waiter)
+        glm.release()
 
 
 def test_inflight_waits_export_for_the_exit_record():
@@ -172,6 +201,7 @@ def test_chatbridge_holds_a_slot_per_call_and_backs_off_on_a_refusal(env, mock_c
     assert inflight.allowed(model="example/model") == 2 and inflight.held() == 0
     assert inflight.allowed(model="another/model") == 4, "one model's refusal leaves another model untouched"
     assert inflight.load(5)["by_model"]["example/model"]["calls"] == 3
+    assert inflight.load(5)["by_model"]["example/model"]["allowed"] == 2
 
 
 def test_chatbridge_answers_overloaded_when_the_cap_stays_full(env, mock_chat):
