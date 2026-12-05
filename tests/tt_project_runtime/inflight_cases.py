@@ -80,6 +80,37 @@ def test_inflight_refusal_halves_the_level_then_it_recovers_by_one_per_quiet_min
     a.release()
 
 
+def test_inflight_refusal_backoff_is_per_model_and_the_cap_stays_global(env):
+    from ttp import inflight
+    _cap(4)
+    glm, kimi = "glm-5.3", "kimi-k3.1-pro"
+    t = time.time()
+    assert inflight.refused(t, model=glm) == 2
+    assert inflight.refused(t + 1, model=glm) == 1
+    assert inflight.refused(t + 2, model=glm) == 1
+    assert inflight.allowed(t + 2, model=glm) == 1
+    assert inflight.allowed(t + 2, model=kimi) == 4
+    assert inflight.allowed(t + 62, model=glm) == 2
+
+    slots = [inflight.acquire(0.0, cls="low", model=kimi)]
+    assert slots[0] is not None and slots[0].index == 0
+    glm_slot = inflight.acquire(0.0, cls="normal", model=glm)
+    assert glm_slot is not None, "another model holding global slot zero does not consume GLM's level"
+    assert inflight.acquire(0.0, cls="normal", model=glm) is None, "GLM's own level is one"
+    waiter = inflight._mark_waiting(inflight.folder(), "normal", model=glm)
+    try:
+        slots.extend(inflight.acquire(0.0, cls="low", model=kimi) for _ in range(3))
+        assert [s is not None for s in slots] == [True, True, True, False]
+        assert inflight.held() == 4, "the four calls fill, and never exceed, the global cap"
+    finally:
+        inflight._unmark(waiter)
+        glm_slot.release()
+        for slot in slots:
+            if slot is not None:
+                slot.release()
+    assert inflight.held() == 0
+
+
 def test_inflight_waits_export_for_the_exit_record():
     from ttp import inflight
     w = inflight.Waits()
@@ -138,7 +169,9 @@ def test_chatbridge_holds_a_slot_per_call_and_backs_off_on_a_refusal(env, mock_c
         assert _post(b, hi)[0] == 200   # one refusal, waited out, then sent again
         st = b.stats()
     assert st["inflight"]["calls"] == 3 and st["inflight"]["refusals"] == 1
-    assert inflight.allowed() == 2 and inflight.held() == 0
+    assert inflight.allowed(model="example/model") == 2 and inflight.held() == 0
+    assert inflight.allowed(model="another/model") == 4, "one model's refusal leaves another model untouched"
+    assert inflight.load(5)["by_model"]["example/model"]["calls"] == 3
 
 
 def test_chatbridge_answers_overloaded_when_the_cap_stays_full(env, mock_chat):
@@ -326,7 +359,7 @@ def test_toolprobe_validates_counts_refusals_and_junk_one_call_at_a_time(env):
     assert (out["valid"], out["invalid"], out["no_tool_call"], out["refused"]) == (1, 3, 1, 0)
     assert out["wrong_tool"] == 2, "set_status asked for edit_file, edit_file for read_file"
     assert out["junk_responses"] == 1 and out["junk_hits"] == {"AMEAME": 1}
-    assert out["inflight"]["refusals"] == 1 and slept and inflight.allowed() == 1
+    assert out["inflight"]["refusals"] == 1 and slept and inflight.allowed(model="example/model") == 1
     assert inflight.held() == 0
 
 
@@ -413,7 +446,7 @@ def test_babysit_and_modelbench_calls_take_a_slot_and_back_off(env, monkeypatch)
     monkeypatch.setattr(babysit.urllib.request, "build_opener", lambda *a: _Opener(529))
     with pytest.raises(babysit.Unavailable):
         babysit._post({"alias": "e", "base_url": "", "model": "m"}, [], 5)
-    assert seen == [1, 1] and inflight.held() == 0 and inflight.allowed() == 1
+    assert seen == [1, 1] and inflight.held() == 0 and inflight.allowed(model="m") == 1
     hold = inflight.acquire(0.0)
     try:
         monkeypatch.setattr(inflight, "acquire", lambda t, **k: None)

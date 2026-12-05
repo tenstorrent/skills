@@ -9,28 +9,30 @@ is read. Unset or 0 (the shipped default): no cap, and acquire() returns at once
 
 Slots are files `slot.<i>` under the account's locks/chat-inflight folder, each held by an flock on
 its own open file, so a process that dies frees its slot with it (the kernel drops the lock); a
-call that finds no free slot waits, polling with jitter, and its wait is counted (Waits).
+call that finds no free slot waits, polling with jitter, and its wait is counted (Waits). A model
+also holds a model-<digest>.slot.<i> lease, up to its own current level.
 
-Refusals: a capacity or rate-limit answer (HTTP 429, 503, 529) halves the host's allowed level at
+Refusals: a capacity or rate-limit answer (HTTP 429, 503, 529) halves that model's allowed level at
 once (floor 1, refused()); it then comes back by one per quiet minute (RESTORE_S), never above the
-cap. The level lives in level.json beside the slots, written under level.lock. Calls already in
-flight when the level drops finish; new ones take only slots below the level.
+cap. Each level lives in its own level file beside the slots, written under level.lock. Calls already
+in flight when a level drops finish; global slots keep the total across models at or below the cap.
 
-Priority: three classes, normal > mid > low, from the process's TTP_CHAT_PRIORITY (`low` or `mid`;
+Priority: three classes within each model, normal > mid > low, from the process's TTP_CHAT_PRIORITY (`low` or `mid`;
 unset or anything else is normal; `ttp bench`, `ttp model-bench` and the tool probe set low, and
 children inherit it). A call takes no free slot while a call of a higher class is waiting for one.
 A normal or mid call that waits marks itself with a `wait.*` or `wait-mid.*` file it holds an flock
 on (gone with the process, like a slot); a lower call only orders itself behind those, never ahead.
 
 Call outcomes: every finished call may be appended to calls.jsonl beside the slots (record(), one
-O_APPEND line each: time, outcome ok, refusal (REFUSALS) or error, class, and the project when
-known), under a shared flock on calls.lock that pruning takes exclusively, so no append is lost
+O_APPEND line each: time, outcome ok, refusal (REFUSALS) or error, class, model, and the project
+when known), under a shared flock on calls.lock that pruning takes exclusively, so no append is lost
 to a prune. Lines older than KEEP_S go at most once per PRUNE_EVERY_S. load() counts the trailing
 minutes' calls and refusals in total, by class and by project (`ttp chat-load`).
 """
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import random
@@ -75,21 +77,31 @@ def folder() -> Path:
     return HOME_DIR / "locks" / DIR
 
 
-def _read_level() -> dict:
+def _model_key(model: str | None) -> str:
+    """A stable, path-safe key for one model's leases and level."""
+    return hashlib.sha256(str(model).encode()).hexdigest() if model else ""
+
+
+def _level_path(model: str | None = None) -> Path:
+    key = _model_key(model)
+    return folder() / (f"level-{key}.json" if key else "level.json")
+
+
+def _read_level(model: str | None = None) -> dict:
     try:
-        got = json.loads((folder() / "level.json").read_text())
+        got = json.loads(_level_path(model).read_text())
     except (OSError, ValueError):
         return {}
     return got if isinstance(got, dict) else {}
 
 
-def allowed(now: float | None = None, limit: int | None = None) -> int:
-    """How many calls may be in flight now: the cap, or the level a refusal lowered it to plus one per
+def allowed(now: float | None = None, limit: int | None = None, model: str | None = None) -> int:
+    """How many calls of `model` may be in flight now: the cap, or its refusal level plus one per
     quiet RESTORE_S since; 0 when there is no cap."""
     c = cap() if limit is None else limit
     if c <= 0:
         return 0
-    lv = _read_level()
+    lv = _read_level(model)
     try:
         level, at = int(lv["level"]), float(lv["at"])
     except (KeyError, TypeError, ValueError):
@@ -98,8 +110,8 @@ def allowed(now: float | None = None, limit: int | None = None) -> int:
     return max(1, min(c, level + int(max(0.0, now - at) // RESTORE_S)))
 
 
-def refused(now: float | None = None) -> int:
-    """Record a refusal: halve the allowed level at once (floor 1). Returns the new level (0: no cap)."""
+def refused(now: float | None = None, model: str | None = None) -> int:
+    """Record `model`'s refusal: halve its level at once (floor 1). Returns its new level (0: no cap)."""
     c = cap()
     if c <= 0:
         return 0
@@ -112,10 +124,10 @@ def refused(now: float | None = None) -> int:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         now = time.time() if now is None else now
-        level = max(1, allowed(now, c) // 2)
+        level = max(1, allowed(now, c, model) // 2)
         from .project import durable_write
         # A lost level after a power cut only restarts the backoff at the full cap: no sync needed.
-        durable_write(d / "level.json", json.dumps({"level": level, "at": round(now, 3)}), sync=False)
+        durable_write(_level_path(model), json.dumps({"level": level, "at": round(now, 3)}), sync=False)
         return level
     except OSError:
         return 0
@@ -124,18 +136,22 @@ def refused(now: float | None = None) -> int:
 
 
 class Slot:
-    """One held slot (index -1, fd None: no cap); release() frees it, at most once."""
+    """One held global slot and, for a model, one per-model lease; release() frees both, at most once."""
 
-    def __init__(self, fd: int | None = None, index: int = -1, waited_s: float = 0.0):
+    def __init__(self, fd: int | None = None, index: int = -1, waited_s: float = 0.0,
+                 model_fd: int | None = None, model: str | None = None):
         self.fd, self.index, self.waited_s = fd, index, waited_s
+        self.model_fd, self.model = model_fd, model
 
     def release(self) -> None:
         fd, self.fd = self.fd, None
-        if fd is not None:
-            try:
-                os.close(fd)   # closing the file drops its flock
-            except OSError:
-                pass
+        model_fd, self.model_fd = self.model_fd, None
+        for held_fd in (fd, model_fd):
+            if held_fd is not None:
+                try:
+                    os.close(held_fd)   # closing the file drops its flock
+                except OSError:
+                    pass
 
     def __enter__(self) -> "Slot":
         return self
@@ -144,10 +160,10 @@ class Slot:
         self.release()
 
 
-def _try(d: Path, n: int) -> tuple[int, int] | None:
+def _try(d: Path, n: int, prefix: str = "slot.") -> tuple[int, int] | None:
     for i in range(n):
         try:
-            fd = os.open(d / f"slot.{i}", os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(d / f"{prefix}{i}", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
             return None
         try:
@@ -156,6 +172,18 @@ def _try(d: Path, n: int) -> tuple[int, int] | None:
         except OSError:
             os.close(fd)
     return None
+
+
+def _lease(d: Path, model: str | None, n: int, limit: int) -> tuple[int, int, int | None] | None:
+    """Take one global slot and one of the model's own slots, or neither."""
+    got = _try(d, limit if model else n)
+    if got is None or not model:
+        return (*got, None) if got else None
+    own = _try(d, n, f"model-{_model_key(model)}.slot.")
+    if own is None:
+        os.close(got[0])
+        return None
+    return got[0], got[1], own[0]
 
 
 def _live(f: Path) -> bool:
@@ -178,19 +206,24 @@ def _live(f: Path) -> bool:
         os.close(fd)
 
 
-def waiting(cls: str, d: Path | None = None) -> bool:
-    """Whether a call of class `cls` (normal or mid) is waiting for a slot now."""
+def _mark_prefix(cls: str, model: str | None = None) -> str:
+    key = _model_key(model)
+    return MARKS[cls] + (key + "." if key else "")
+
+
+def waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
+    """Whether a call of `cls` (normal or mid) and `model` is waiting for a slot now."""
     d = folder() if d is None else d
-    return any(_live(f) for f in d.glob(MARKS[cls] + "*")) if d.is_dir() else False
+    return any(_live(f) for f in d.glob(_mark_prefix(cls, model) + "*")) if d.is_dir() else False
 
 
-def higher_waiting(cls: str, d: Path | None = None) -> bool:
-    """Whether a call of a class above `cls` is waiting for a slot now."""
-    return any(waiting(c, d) for c in CLASSES[CLASSES.index(cls) + 1:])
+def higher_waiting(cls: str, d: Path | None = None, model: str | None = None) -> bool:
+    """Whether a call of a class above `cls` is waiting for the same model."""
+    return any(waiting(c, d, model) for c in CLASSES[CLASSES.index(cls) + 1:])
 
 
-def _mark_waiting(d: Path, cls: str = "normal") -> tuple[int, Path] | None:
-    f = d / f"{MARKS[cls]}{os.getpid()}.{random.getrandbits(32):08x}"
+def _mark_waiting(d: Path, cls: str = "normal", model: str | None = None) -> tuple[int, Path] | None:
+    f = d / f"{_mark_prefix(cls, model)}{os.getpid()}.{random.getrandbits(32):08x}"
     try:
         fd = os.open(f, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -209,31 +242,32 @@ def _unmark(mark: tuple[int, Path] | None) -> None:
 
 
 def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool | None = None,
-            cls: str | None = None) -> Slot | None:
-    """A slot for one call, waiting up to `timeout_s`; None when none came free in time. No cap: a
-    Slot that holds nothing, at once. The cap and level are read again on every try. `cls` (default:
-    TTP_CHAT_PRIORITY; `low` True or False is "low" or "normal") takes no slot while a call of a
-    higher class waits."""
+            cls: str | None = None, model: str | None = None) -> Slot | None:
+    """A slot for one call of `model`, waiting up to `timeout_s`; None when none came free in time.
+    No cap: a Slot that holds nothing, at once. The cap and the model's level are read again on every
+    try. `cls` (default: TTP_CHAT_PRIORITY; `low` True or False is "low" or "normal") takes no slot
+    while a call of a higher class waits for the same model."""
     if cls not in CLASSES:
         cls = priority() if low is None else "low" if low else "normal"
     start, mark = clock(), None
     try:
         while True:
-            n = allowed()
+            limit = cap()
+            n = allowed(limit=limit, model=model)
             if n <= 0:
-                return Slot()
+                return Slot(model=model)
             d = folder()
             try:
                 d.mkdir(parents=True, exist_ok=True)
             except OSError:
-                return Slot()   # the account home cannot be written: no cap can hold, never stop the call
-            got = None if higher_waiting(cls, d) else _try(d, n)
+                return Slot(model=model)   # the account home cannot be written: no cap can hold, never stop the call
+            got = None if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
             if got:
-                return Slot(got[0], got[1], round(clock() - start, 3))
+                return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
             if clock() - start >= timeout_s:
                 return None
             if cls in MARKS and mark is None:
-                mark = _mark_waiting(d, cls)
+                mark = _mark_waiting(d, cls, model)
             sleep(random.uniform(*POLL_S))
     finally:
         _unmark(mark)
@@ -287,7 +321,8 @@ def outcome(status: int | None) -> str:
     return "error" if status is not None and (status == 0 or status >= 400) else "ok"
 
 
-def record(result: str, cls: str | None = None, project: str | None = None, now: float | None = None) -> bool:
+def record(result: str, cls: str | None = None, project: str | None = None, now: float | None = None,
+           model: str | None = None) -> bool:
     """Append one finished call's outcome (ok, refusal or error) to the host's record; False when it
     could not be written (never raises). Callers that reach the endpoint themselves (bench runners)
     record theirs with record_call()."""
@@ -298,6 +333,8 @@ def record(result: str, cls: str | None = None, project: str | None = None, now:
     project = project if project is not None else os.environ.get("TTP_PROJECT")
     if project:
         row["project"] = str(project)
+    if model:
+        row["model"] = str(model)
     d = folder()
     try:
         d.mkdir(parents=True, exist_ok=True)
@@ -325,9 +362,9 @@ def record(result: str, cls: str | None = None, project: str | None = None, now:
 
 
 def record_call(status: int | None, project: str | None = None, cls: str | None = None,
-                now: float | None = None) -> bool:
+                now: float | None = None, model: str | None = None) -> bool:
     """record() from a call's HTTP status (None or 2xx: ok)."""
-    return record(outcome(status), cls, project, now)
+    return record(outcome(status), cls, project, now, model)
 
 
 def prune(now: float | None = None, wait: bool = True) -> int:
@@ -379,11 +416,13 @@ def _tally(rows: list[dict]) -> dict:
 
 def load(minutes: float = 60.0, now: float | None = None) -> dict:
     """The trailing `minutes`' finished calls on this host: calls, refusals, errors and refusal_pct in
-    total, `by_class` and `by_project` (calls with no project under "")."""
+    total, `by_class`, `by_project` (calls with no project under "") and `by_model`."""
     now = time.time() if now is None else now
     rows = [r for r in _rows(folder()) if 0.0 <= now - r["ts"] <= minutes * 60.0]
     by_class = {c: _tally([r for r in rows if r.get("class") == c]) for c in CLASSES}
     projects = sorted({str(r.get("project") or "") for r in rows})
     by_project = {p: _tally([r for r in rows if str(r.get("project") or "") == p]) for p in projects}
+    models = sorted({str(r.get("model")) for r in rows if r.get("model")})
+    by_model = {m: _tally([r for r in rows if r.get("model") == m]) for m in models}
     return {"minutes": minutes, "since": round(now - minutes * 60.0, 3), **_tally(rows),
-            "by_class": by_class, "by_project": by_project}
+            "by_class": by_class, "by_project": by_project, "by_model": by_model}

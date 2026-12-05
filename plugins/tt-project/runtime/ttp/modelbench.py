@@ -444,7 +444,7 @@ def _post(url: str, key: str, model: str, prompt: str, *, opener=None, sleep=tim
     opener = opener or urllib.request.build_opener(endpoint._NoRedirect)
     from . import glmquota, inflight
     for n in range(1, RETRIES + 2):
-        slot = inflight.acquire(TIMEOUT_S, sleep=sleep)   # the host's chat in-flight cap (chat.max_inflight)
+        slot = inflight.acquire(TIMEOUT_S, sleep=sleep, model=model)   # the host's chat in-flight cap
         if slot is None:
             raise urllib.error.URLError("no free chat in-flight slot (chat.max_inflight)")
         try:
@@ -454,7 +454,7 @@ def _post(url: str, key: str, model: str, prompt: str, *, opener=None, sleep=tim
                 return str(data["choices"][0]["message"]["content"] or "")
         except urllib.error.HTTPError as e:
             if e.code in inflight.REFUSALS:
-                inflight.refused()
+                inflight.refused(model=model)
             if e.code not in BUSY or n > RETRIES:
                 raise
             wait = _retry_wait(e, n)

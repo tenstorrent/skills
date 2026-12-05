@@ -5,7 +5,7 @@
 Each probe asks the model (the project's providers.chat endpoint and tier model, or --endpoint and
 --model) for one tool call on a fixed set of strict tools (every property required, no extra ones),
 naming the tool in the prompt with tool_choice auto, one call in flight at a time and under the host's in-flight cap
-(inflight.py). A refusal (429, 503, 529) lowers the host's level at once and is waited out with
+(inflight.py). A refusal (429, 503, 529) lowers the model's level at once and is waited out with
 exponential backoff and jitter, never sent again at once; past RETRIES it counts as refused.
 
 Each call's arguments are validated against its tool's schema: with jsonschema from a virtual
@@ -158,7 +158,7 @@ def probe(n: int, post, model: str, junk: dict | None = None, sleep=time.sleep, 
         (prompt, tool), data, failed = PROMPTS[i % len(PROMPTS)], None, "errors"
         for k in range(1, RETRIES + 2):
             wait = 0.0
-            slot = inflight.acquire(TIMEOUT_S, sleep=sleep)
+            slot = inflight.acquire(TIMEOUT_S, sleep=sleep, model=model)
             if slot is None:
                 waits.timeouts += 1
                 out["problems"].append("no free in-flight slot (chat.max_inflight)")
@@ -175,7 +175,7 @@ def probe(n: int, post, model: str, junk: dict | None = None, sleep=time.sleep, 
                 if e.code not in inflight.REFUSALS:
                     out["problems"].append(f"HTTP {e.code}")
                     break
-                inflight.refused()
+                inflight.refused(model=model)
                 waits.refusals += 1
                 if k > RETRIES:
                     failed = "refused"

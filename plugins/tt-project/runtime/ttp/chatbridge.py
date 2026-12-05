@@ -1529,7 +1529,8 @@ class Bridge:
         """_open, timed as one call of `h` (its first byte is marked when the stream's first line is read),
         holding one of the host's in-flight slots (inflight.py) until the call ends (_end_call)."""
         self._end_call(h, 0, "other")   # an earlier attempt of the same request that failed
-        pace = glmquota.pace(req.get("model"), target=(self.quota or {}).get("pace_per_minute", 0),
+        model = str(req.get("model") or self.model)
+        pace = glmquota.pace(model, target=(self.quota or {}).get("pace_per_minute", 0),
                              adaptive=(self.quota or {}).get("pace_adaptive", True))
         if pace:   # the model's per-minute request cap: wait for room, holding no in-flight slot
             if held is not None:
@@ -1537,7 +1538,7 @@ class Bridge:
             self.calls.sleep_wait(pace)
             self._sleep(pace)
         room = self.timeout if held is None else min(self.timeout, max(CALL_HOLD_MAX_S - held[0], 0.0))
-        slot = inflight.acquire(room)   # no more than what is left of this call's hold
+        slot = inflight.acquire(room, model=model)   # no more than what is left of this call's hold
         with self._swap_lock:
             if slot is None:
                 self.inflight.timeouts += 1
@@ -1563,10 +1564,10 @@ class Bridge:
         except BaseException as e:   # a 429 or 503 (the codes busy_wait waits out) is the server at capacity
             slot.release()
             code = getattr(e, "code", 0)
-            if code in inflight.REFUSALS and inflight.refused():   # the host backs off at once
+            if code in inflight.REFUSALS and inflight.refused(model=model):   # this model backs off at once
                 with self._swap_lock:
                     self.inflight.refusals += 1
-            inflight.record_call(code if isinstance(code, int) else 0)
+            inflight.record_call(code if isinstance(code, int) else 0, model=model)
             call.end(0, "capacity" if code in (429, 503) else "other")
             raise
         h.ttp_call, h.ttp_slot = call, slot
@@ -1579,7 +1580,7 @@ class Bridge:
             slot.release()
         if call is not None:
             call.end(out, status)
-            inflight.record("ok" if status == "ok" else "error")
+            inflight.record("ok" if status == "ok" else "error", model=slot.model if slot else None)
 
     def _open(self, req: dict):
         r = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(req).encode(), headers={

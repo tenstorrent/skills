@@ -180,7 +180,7 @@ def _post(s: dict, messages: list, timeout: float) -> dict:
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     opener = urllib.request.build_opener(endpoint._NoRedirect)
-    slot = inflight.acquire(timeout)   # the host's chat in-flight cap (chat.max_inflight)
+    slot = inflight.acquire(timeout, model=s["model"])   # the host's chat in-flight cap
     if slot is None:
         raise Unavailable("no free chat in-flight slot (chat.max_inflight)")
     try:
@@ -191,7 +191,7 @@ def _post(s: dict, messages: list, timeout: float) -> dict:
             return data
     except urllib.error.HTTPError as e:
         if e.code in inflight.REFUSALS:
-            inflight.refused()
+            inflight.refused(model=s["model"])
         if e.code == 429 and (t := _quota_429(s["model"], e)):
             raise QuotaWait("HTTP 429", t) from None
         raise Unavailable(f"HTTP {e.code}") from None
