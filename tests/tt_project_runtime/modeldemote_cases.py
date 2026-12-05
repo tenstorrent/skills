@@ -309,6 +309,8 @@ def test_a_neutral_mark_makes_a_run_ours_and_only_the_coordinator_or_user_sets_i
     assert "only the coordinator or the user" in _ttp_run(p, "model", "neutral", str(own), "--why", "x", env=worker).stderr
     assert "--why" in _ttp_run(p, "model", "neutral", str(own), env=coord).stderr
     assert _ttp_run(p, "model", "neutral", "m-a", "--why", "x", env=coord).returncode != 0
+    assert "has no run 999999" in _ttp_run(p, "model", "neutral", "999999", "--why", "x", env=coord).stderr
+    assert not p.db.kv(f"{modeldemote.NEUTRAL_RUN}999999")
     after = modeldemote.samples(p, p.config(), 0, time.time() + 1)
     for tid in (cut, refused):
         assert after[tid]["neutral"] and not after[tid]["bad"], (tid, after[tid])

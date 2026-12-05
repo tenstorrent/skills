@@ -139,6 +139,8 @@ def set_neutral(db, run_id: int, setter: dict, now: float, why: str) -> str:
         return "only the coordinator or the user marks a run neutral"
     if not why.strip():
         return "say the cause with --why"
+    if not db.one("SELECT 1 FROM runs WHERE id=?", (run_id,)):
+        return f"this project has no run {run_id}"
     db.set_kv(f"{NEUTRAL_RUN}{run_id}", {"at": now, "by": setter, "why": why.strip()})
     return ""
 
