@@ -99,10 +99,21 @@ def _read_unowned(db, now: float, opened: list) -> list[str]:
     """Read on a connection owned by the calling worker, never the daemon's shared connection."""
     from .responsibilities import ReadOnly
     from .userwords import open_ro
+
+    class StrictRead(ReadOnly):
+        def kv(self, key, default=None):
+            row = self.one("SELECT value FROM kv WHERE key=?", (key,))
+            if not row or row["value"] is None:
+                return default
+            value = json.loads(row["value"])
+            if key == obligations.KV and not isinstance(value, dict):
+                raise ValueError("obligations state is not an object")
+            return value
+
     conn = open_ro(Path(db.path).absolute())
     opened.append(conn)
     try:
-        return _unowned(ReadOnly(conn), now)
+        return _unowned(StrictRead(conn), now)
     finally:
         conn.close()
 
@@ -133,9 +144,13 @@ def unowned(db, now: float | None = None) -> list[str]:
             except Exception:
                 reading["got"]["lines"] = [UNREAD]
 
-        worker = reading["worker"] = threading.Thread(target=work, name="must-act-orders", daemon=True)
-        _reads[key] = reading
-        worker.start()
+        try:
+            worker = reading["worker"] = threading.Thread(target=work, name="must-act-orders", daemon=True)
+            _reads[key] = reading
+            worker.start()
+        except Exception:
+            _reads.pop(key, None)
+            return [UNREAD]
     worker.join(budget)
     with _reads_lock:
         if not worker.is_alive():

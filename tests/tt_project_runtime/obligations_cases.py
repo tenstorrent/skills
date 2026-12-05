@@ -1411,6 +1411,34 @@ def test_must_act_says_unread_when_the_private_connection_cannot_open(env, monke
     assert mustact.block(p.db, []) == ""
 
 
+def test_must_act_says_unread_for_corrupt_obligations_state(env):
+    from ttp import mustact, obligations
+    p = make(env)
+    p.db.set_kv(obligations.KV, {})
+    p.db.x("UPDATE kv SET value='not json' WHERE key=?", (obligations.KV,))
+    assert "Open orders not read" in mustact.block(p.db, [])
+
+    p.db.set_kv(obligations.KV, False)
+    assert "Open orders not read" in mustact.block(p.db, [])
+
+    p.db.set_kv(obligations.KV, {})
+    assert mustact.block(p.db, []) == ""
+
+
+def test_must_act_says_unread_when_its_read_worker_cannot_start(env, monkeypatch):
+    import threading
+    from ttp import mustact
+    p = make(env)
+
+    def refuse(self):
+        raise RuntimeError("no thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    assert "Open orders not read" in mustact.block(p.db, [])
+    assert p.db.path not in mustact._reads
+    assert "Open orders not read" in mustact.block(p.db, [])
+
+
 def test_must_act_respects_the_tick_step_budget_for_obligations_reads(env, monkeypatch):
     import sqlite3
     import threading
