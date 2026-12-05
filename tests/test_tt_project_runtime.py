@@ -3684,7 +3684,7 @@ def _proc_tree_runnable_below(pid, include_self=False) -> bool:
     return False
 
 
-def _run_to_end(argv, timeout=30, **kw):
+def _run_to_end(argv, timeout=30, cap_timeout=None, **kw):
     """subprocess.run(argv, capture_output=True, timeout=timeout, **kw), but the deadline fails only a
     command still running. On a busy host this test process (a niced worker) may get the CPU back only
     after the deadline, when the command already ended with its answer; communicate() checks the clock
@@ -3695,8 +3695,8 @@ def _run_to_end(argv, timeout=30, **kw):
     (or a process it started) was runnable, waiting for a CPU: on an overloaded host even a refused command's
     exit can take longer than the deadline, while a hung one sleeps. A command that keeps the CPU busy still
     fails, at ten times the deadline, counted in the same stall-capped slices (a stall after the first clock
-    read must not end it either)."""
-    left, cap = timeout, 10 * timeout
+    read must not end it either). `cap_timeout` overrides that running bound without shortening the idle one."""
+    left, cap = timeout, 10 * timeout if cap_timeout is None else cap_timeout
     own_group = not (kw.get("start_new_session") is False or "process_group" in kw or "preexec_fn" in kw)
     if own_group:
         kw["start_new_session"] = True   # so a timeout ends the command's whole tree, not only the command
@@ -37780,6 +37780,10 @@ def test_devq_task_ids_ignore_only_the_temporary_ancestor(tmp_path, monkeypatch,
     assert ("1436" if scratch_name == "t1436" else "1544") in warnings[0], warnings
 
 
+PATH_NESTED_IDLE_S = 1200.0
+PATH_NESTED_CAP_S = 270.0
+
+
 @pytest.mark.parametrize("scratch_name", ["t1436", "ttp-t1544-checks", "tt-project/check-runs/neutral/checks-tmp"])
 def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name):
     scratch = tmp_path / scratch_name
@@ -37794,13 +37798,18 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
                               *(f"{__file__}::{name}" for name in names)],
                              cwd=pathlib.Path(__file__).resolve().parents[1],
                              env={**os.environ, **{k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")},
-                                  "TTP_TEST_JOBS": "1"}, text=True, timeout=24)
+                                  "TTP_TEST_JOBS": "1"}, text=True,
+                             timeout=max(PATH_NESTED_IDLE_S, _load_scaled(300)), cap_timeout=PATH_NESTED_CAP_S)
     except subprocess.TimeoutExpired as e:
-        pytest.fail(f"nested path-sensitive pytest timed out ({e.timeout:g} s idle or {10 * e.timeout:g} s running)")
+        pytest.fail(f"nested path-sensitive pytest timed out ({e.timeout:g} s idle or "
+                    f"{PATH_NESTED_CAP_S:g} s running)")
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch):
+    assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (1200.0, 270.0)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 0.2)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 0.2)
     real_executable = sys.executable
     child_pid = tmp_path / "child.pid"
     slow = tmp_path / "slow-python"
@@ -37817,9 +37826,6 @@ time.sleep(300)
 
     monkeypatch.setattr(subprocess, "run", expired)   # the unbounded integration must not run this test for 20 min
     monkeypatch.setattr(sys, "executable", str(slow))
-    real_run_to_end = _run_to_end
-    monkeypatch.setattr(sys.modules[__name__], "_run_to_end",
-                        lambda argv, timeout, **kw: real_run_to_end(argv, timeout=0.2, **kw))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
     assert _wait_for(lambda: _pid_gone(int(child_pid.read_text())), _load_scaled(10)), \

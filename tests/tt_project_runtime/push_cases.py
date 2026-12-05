@@ -18698,8 +18698,21 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "g", 400, 5000, every=400, load=3.0)
     assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
+    # The fake check has no process tree and uses no CPU; no output still ends it at the silence limit.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "h", 0, 5000, every=400, load=3.0)
     assert rc == 124 and t == 600 and "no output line" in said and "still making progress" not in said, (t, said)
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "i", 600, 5000, load=0.0)
+    assert rc == 124 and 900 <= t < 905 and "still making progress" not in said, (t, said)
+
+
+def test_check_progress_window_reads_host_load_and_falls_back_to_its_base(monkeypatch):
+    from ttp import push
+    monkeypatch.setattr(push.service.os, "getloadavg", lambda: (96.0, 0.0, 0.0))
+    monkeypatch.setattr(push.service.os, "cpu_count", lambda: 32)
+    assert push._progress_limit_s() == 540
+    monkeypatch.setattr(push.service.os, "getloadavg",
+                        lambda: (_ for _ in ()).throw(OSError("no load average")))
+    assert push._progress_limit_s() == push.CHECK_PROGRESS_S
 
 
 def test_a_push_check_waiting_for_a_pool_slot_past_its_limit_is_no_progress(monkeypatch, tmp_path):
