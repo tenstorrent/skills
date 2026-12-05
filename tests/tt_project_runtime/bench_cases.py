@@ -2807,6 +2807,69 @@ def test_harbor_trial_slots_keep_the_floor_grow_only_past_the_host_gate_and_coun
         f.close()
 
 
+def _harbor_trial_slots_fill_free_capacity(home, harborslice, monkeypatch):
+    home, st = home / "parallel-slots", {"concurrency": 2}
+    queued = harborslice.locks.queued
+    both = threading.Barrier(2)
+    sleeps, locks_held, errors = [], [], []
+
+    def synchronized_queue(*args):
+        q = queued(*args)
+        if len(q) == 2:
+            both.wait(5)
+        return q
+
+    monkeypatch.setattr(harborslice.locks, "queued", synchronized_queue)
+
+    def caller():
+        try:
+            lock = harborslice.slot(home, st, sleeps.append)
+            locks_held.append(lock)
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=caller) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    try:
+        assert not errors and len(locks_held) == 2
+        assert not sleeps, "two free slots admit both waiters without a poll delay"
+    finally:
+        for lock in locks_held:
+            lock.close()
+    assert not any(t.is_alive() for t in threads)
+    monkeypatch.setattr(harborslice.locks, "queued", queued)
+
+
+def _harbor_trial_slot_drops_a_dead_waiter(home, harborslice):
+    home = home / "stale-slot"
+    holder = harborslice.slot(home, {"concurrency": 1})
+    import multiprocessing
+    child = multiprocessing.get_context("fork").Process(
+        target=lambda: harborslice.slot(home, {"concurrency": 1}))
+    child.start()
+    queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
+    try:
+        for _ in range(500):
+            if any(not p.name.startswith(".") for p in queue.iterdir()):
+                break
+            time.sleep(0.01)
+        assert child.is_alive() and any(not p.name.startswith(".") for p in queue.iterdir())
+        child.terminate()
+        child.join(5)
+        holder.close()
+        lock = harborslice.slot(home, {"concurrency": 1},
+                                lambda _: (_ for _ in ()).throw(AssertionError("a dead waiter blocked the slot")))
+        lock.close()
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+        holder.close()
+
+
 def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idle(env, monkeypatch):
     from ttp import harborslice
     monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
@@ -2853,64 +2916,8 @@ def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idl
         b.join(5)
     assert not a.is_alive() and not b.is_alive()
     assert not errors
-
-    home, st = env["tmp"] / "parallel-slots", {"concurrency": 2}
-    queued = harborslice.locks.queued
-    both = threading.Barrier(2)
-    sleeps, locks_held, errors = [], [], []
-
-    def synchronized_queue(*args):
-        q = queued(*args)
-        if len(q) == 2:
-            both.wait(5)
-        return q
-
-    monkeypatch.setattr(harborslice.locks, "queued", synchronized_queue)
-
-    def caller():
-        try:
-            lock = harborslice.slot(home, st, sleeps.append)
-            locks_held.append(lock)
-        except BaseException as e:
-            errors.append(e)
-
-    threads = [threading.Thread(target=caller) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(5)
-    try:
-        assert not errors and len(locks_held) == 2
-        assert not sleeps, "two free slots admit both waiters without a poll delay"
-    finally:
-        for lock in locks_held:
-            lock.close()
-    assert not any(t.is_alive() for t in threads)
-
-    home = env["tmp"] / "stale-slot"
-    holder = harborslice.slot(home, {"concurrency": 1})
-    import multiprocessing
-    child = multiprocessing.get_context("fork").Process(
-        target=lambda: harborslice.slot(home, {"concurrency": 1}))
-    child.start()
-    queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
-    try:
-        for _ in range(500):
-            if any(not p.name.startswith(".") for p in queue.iterdir()):
-                break
-            time.sleep(0.01)
-        assert child.is_alive() and any(not p.name.startswith(".") for p in queue.iterdir())
-        child.terminate()
-        child.join(5)
-        holder.close()
-        lock = harborslice.slot(home, {"concurrency": 1},
-                                lambda _: (_ for _ in ()).throw(AssertionError("a dead waiter blocked the slot")))
-        lock.close()
-    finally:
-        if child.is_alive():
-            child.terminate()
-            child.join(5)
-        holder.close()
+    _harbor_trial_slots_fill_free_capacity(env["tmp"], harborslice, monkeypatch)
+    _harbor_trial_slot_drops_a_dead_waiter(env["tmp"], harborslice)
 
 
 def test_model_bench_hold_reads_on_off_and_an_end_and_keeps_both_schedules_off_until_it_ends(env):
