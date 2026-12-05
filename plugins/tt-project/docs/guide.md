@@ -4286,7 +4286,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   (`"name#N"` then links, and a bare `PR #N` links when the project's one repo is `repo`); `repo`
   is the project's own GitHub `owner/repo` when its git remote is not GitHub itself. `pr_repos`
   (default empty) maps a PR number, as a string key, to `owner/repo`, or names a TSV file whose rows
-  are `<number><TAB><owner/repo>`; a bare `PR N` links to its mapped repo before the usual fallback.
+  are `<number><TAB><owner/repo>` (a relative path is the project root's); a bare `PR N` links to its mapped repo before the usual fallback, each number of a list on its own.
   Malformed map entries, TSV rows and unreadable paths are ignored. Ticket linking stays off until
   `jira_base` is set, and only configured keys link, so look-alikes
   (hashes, model names) never do. A repo file at the pushed commit links to the GitHub blob, a

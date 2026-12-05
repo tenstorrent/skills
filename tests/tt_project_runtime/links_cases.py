@@ -61,6 +61,11 @@ def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
     bare = {"single_repo": "", "pr_repos": {"7": "example-org/other"}}
     assert links.linkify("PR 7", bare) == "[PR 7](https://github.com/example-org/other/pull/7)"
     assert links.problems("PR 7", bare) == []
+    # a list is checked number by number, in either order, as linkify picks each repo
+    assert links.problems("PRs 7 and 8", bare) == ["PRs 7 and 8: name its repo (owner/repo PR N)"]
+    assert links.problems("PRs 8 and 7", bare) == ["PRs 8 and 7: name its repo (owner/repo PR N)"]
+    both = {"single_repo": "", "pr_repos": {"7": "example-org/other", "8": "example-org/third"}}
+    assert links.problems("PRs 8, #07 and 7", both) == []
 
 
 def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):
@@ -77,6 +82,9 @@ def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):
     for n in (8, 9):
         assert links.linkify(f"PR {n}", cfg) == \
             f"[PR {n}](https://github.com/example-org/project/pull/{n})"
+    (p.root / "rel.tsv").write_text("7\texample-org/relative\n")
+    p.set_config("links.pr_repos", "rel.tsv")   # a relative path is the project root's
+    assert links.config(p)["pr_repos"] == {"7": "example-org/relative"}
     p.set_config("links.pr_repos", str(tmp_path / "missing.tsv"))
     assert links.linkify("PR 7", links.config(p)) == \
         "[PR 7](https://github.com/example-org/project/pull/7)"

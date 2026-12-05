@@ -126,13 +126,18 @@ def _repos(cfg: dict) -> dict:
     return {str(k).lower(): v for k, v in (cfg.get("repos") or {}).items()}
 
 
-def _pr_repos(value) -> dict[str, str]:
-    """The valid number -> owner/repo rows of a links.pr_repos map or TSV path."""
+def _pr_num(tok: str) -> str:
+    """The links.pr_repos key of a PR number as written ('#07' -> '7')."""
+    return tok.lstrip("#").lstrip("0")
+
+
+def _pr_repos(value, root=None) -> dict[str, str]:
+    """The valid number -> owner/repo rows of a links.pr_repos map or TSV path (relative: to `root`)."""
     if isinstance(value, dict):
         rows = value.items()
     elif isinstance(value, str) and value:
         try:
-            lines = Path(value).expanduser().read_text(errors="replace").splitlines()
+            lines = (Path(root or ".") / Path(value).expanduser()).read_text(errors="replace").splitlines()
         except (OSError, ValueError):
             return {}
         rows = (line.split("\t", 1) for line in lines if "\t" in line)
@@ -141,7 +146,7 @@ def _pr_repos(value) -> dict[str, str]:
     out = {}
     for number, repo in rows:
         number, repo = str(number).strip(), repo.strip() if isinstance(repo, str) else ""
-        number = number.lstrip("0")
+        number = _pr_num(number)
         if re.fullmatch(r"[1-9][0-9]*", number) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
             out[number] = repo
     return out
@@ -172,13 +177,14 @@ def _own_repo(qn: str, repos: dict, single: str) -> str:
 
 
 def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
-                 pr_repos: dict[str, str] | None = None) -> str:
-    """The phrase's named repo, else a bare PR's mapped repo, the last repo named earlier, or the project's."""
+                 pr_repos: dict[str, str] | None = None, num: str = "") -> str:
+    """The phrase's named repo, else the mapped repo of its bare PR `num` (default: its first number),
+    the last repo named earlier, or the project's."""
     qn = m.groupdict().get("qname") or ""
     own = _own_repo(qn, repos, single)
     if own:
         return own
-    mapped = "" if qn else (pr_repos or {}).get(m.group("pnum").lstrip("#").lstrip("0"), "")
+    mapped = "" if qn else (pr_repos or {}).get(_pr_num(num or m.group("pnum")), "")
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
     others = {str(r).lower() for r in (*earlier, *repos.values()) if r} - {single.lower()}
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
@@ -233,17 +239,15 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
         if g.get("pword") is not None:
             if _is_count(m):
                 return m.group(0)
-            fallback = _phrase_repo(m, text, off[0], repos, single)
-            mapping = {} if g.get("qname") else pr_repos
+            def repo_of(n: str) -> str:
+                return _phrase_repo(m, text, off[0], repos, single, pr_repos, n)
             lead = m.group(0)[:m.start("pword") - m.start()]   # a word before 'PR' that names no repo stays plain
             if not g.get("qname") or _own_repo(g["qname"], repos, single):
                 lead = ""
             head = m.group(0)[len(lead):m.end("pnum") - m.start()]
-            repo = mapping.get(g["pnum"].lstrip("#").lstrip("0"), fallback)
-            return (lead + one_pr(head, g["pword"], g["pnum"], repo)   # then each number of its list
+            return (lead + one_pr(head, g["pword"], g["pnum"], repo_of(g["pnum"]))   # then each number of its list
                     + re.sub(r"#?\d+", lambda x: one_pr(
-                        x.group(0), g["pword"], x.group(0),
-                        mapping.get(x.group(0).lstrip("#").lstrip("0"), fallback)), g["plist"]))
+                        x.group(0), g["pword"], x.group(0), repo_of(x.group(0))), g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
             if not (single and commit_ok and _is_sha(sha) and commit_ok(sha)):
@@ -309,7 +313,10 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             continue
         cut = min((a for a, _ in taken if m.start("pnum") < a < m.end()), default=0)   # linkify reads a list only up to a link
         bare = bool(cut) and _is_count(re.compile(PR_PHRASE).match(text[:cut], m.start()))   # so 'PRs 46 and' keeps 46 bare
-        if bare or not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos):
+        listed = text[m.start("plist"):cut or m.end("plist")] if m.group("plist") else ""   # linkify's reach
+        unresolved = [n for n in (m.group("pnum"), *re.findall(r"#?\d+", listed))
+                      if not _phrase_repo(m, text, 0, repos, cfg.get("single_repo") or "", pr_repos, n)]
+        if bare or unresolved:
             out.append(f"{text[m.start('pword'):m.end()]}: name its repo (owner/repo PR N)")
         taken.append(m.span())
     for m in re.finditer(COMMIT, text):
@@ -382,7 +389,7 @@ def config(p, db=None, base=UNSET) -> dict:
     return {"jira_base": str(links.get("jira_base") or "").rstrip("/"),
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
-            "pr_repos": _pr_repos(links.get("pr_repos")),
+            "pr_repos": _pr_repos(links.get("pr_repos"), p.root),
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
             "commit_ok": commit_ok}
