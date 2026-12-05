@@ -427,7 +427,11 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
     now = time.time() if now is None else now
     f = {"status": new, **(facts or {})}
     tid = int(task["id"])
-    body = text[:HANDOFF_CHARS]   # its callers cut it already (msgparts.cut); only the char bound is ours
+    body = text   # its callers cut it already (msgparts.cut); only the char bound is ours, at a line or sentence end
+    if len(text) > HANDOFF_CHARS:
+        note = "\n[%d more chars; the whole hand-off: `ttp task " + getattr(p, "name", "<project>") + " show %d`]"
+        at = msgparts._cut(text, HANDOFF_CHARS - len(note % (len(text), tid)))
+        body = text[:at] + note % (len(text) - at, tid)
     db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
          (now, "task:%d" % tid, REPLY_DUE, "normal",
           "#%d %s -> %s in chat %s: %s. Reply to that chat in plain words with the outcome (what is "

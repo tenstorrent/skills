@@ -746,6 +746,7 @@ NOTES_KEY = "action_notes"   # kv: the last turn's notes on actions applied with
 RECENT_OUT = 5                       # outbound messages the digest repeats, so turns do not resend them
 # Digest row lengths. Background rows are cut; new events, asks and open-task notes carry decisions.
 NOTE_CHARS = 140
+WAIT_NOTE_CHARS = 320   # a waiting hand-off's note, led by what it waits for
 FINISHED_ROWS, FINISHED_CHARS = 10, 120
 FINISHED_DETAIL = 3                  # newest finished tasks shown with a summary; older ones by title
 TITLE_CHARS = 120
@@ -795,9 +796,11 @@ LEDGER_HEAD = "## Shared machines in your Resources"
 # all of it. The user's corrections changed 6 times in 1,000 turns, so they are read from the cache.
 CACHED_SECTIONS = ("user_corrections", "memory_recent")
 EVENT_CHARS = 1500
-# A plan's product arrives as these events; the daemon sizes them to fit, so they show whole.
+# A plan's product arrives as these events, and a reply_due hand-off is what the coordinator answers
+# from; the daemon sizes them to fit, so they show whole.
 EVENT_CHARS_BY_KIND = {"followup_proposed": 4300, "task_notes": 6000, "upstream_note": 4300,
-                       "charter_retry": 8000, budgetkind.KIND: 2000, reviewcap.REVIEW_AREA_EVENT: 2600}
+                       "charter_retry": 8000, budgetkind.KIND: 2000, reviewcap.REVIEW_AREA_EVENT: 2600,
+                       chatdigest.REPLY_DUE: chatdigest.HANDOFF_CHARS + 1000}
 # NEW EVENTS joins events of these kinds that carry `fold` data ({group, item, ctx[, opts]}: queuewait.fold,
 # checkcap.urgent_wait_fold, the daemon's wait_stale) into one line per kind and group, when a wake has
 # several: the group's newest state (ctx) once, then each item with its own key and options.
@@ -1699,7 +1702,10 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
             if ts:
                 lines.append(anchors.group_line(*grouped[t["id"]], ts, now, p))
             continue
-        note = clip(t["blocked_reason"] or load_result(t["result"]).get("summary"), NOTE_CHARS)
+        wait = "" if t["blocked_reason"] else str(waiting_handoff(t).get("waiting_for") or "")
+        summary = load_result(t["result"]).get("summary") or ""
+        note = clip(t["blocked_reason"] or (f"waits for: {wait}. {summary}" if wait else summary),
+                    WAIT_NOTE_CHARS if wait else NOTE_CHARS)
         if note:   # clipped before it is enclosed, so a cut never drops the span's end
             note = spans.wrap(note, f"{'blocked reason' if t['blocked_reason'] else 'hand-off'} of #{t['id']}", tag) \
                 + ("" if t["blocked_reason"] else claimcheck.handoff_mark(load_result(t["result"])))

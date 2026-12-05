@@ -1427,3 +1427,19 @@ def test_a_part_waiting_on_the_landing_of_its_head_is_no_split_and_is_reviewed_n
     fup = {"title": "code: part 2 of a big change", "spec": "the rest", "start_when": f"landed:#{tid}"}
     assert chaincap.post_landing(fup, tid) and not chaincap.code_hop(fup, tid)
     assert not chaincap.marked_split({"summary": "Part 1 of 2 done; part 2 is a follow-up."})
+
+
+def test_a_continue_hop_notice_names_the_new_hop_id_after_a_long_summary(env):
+    """The next digest's continue-hop notice is cut to its own cap; the daemon's line naming the new
+    hop comes before the summary, so a long summary never drops the id."""
+    from ttp import chaincap, coordinator as coord
+    p = make(env)
+    p.set_config("chains.requeue", False)   # the new-hop path
+    def before(tid, head):
+        (env["tmp"] / f"run-{tid}" / "result.json").write_text(json.dumps({
+            "status": "done", "summary": "Lexer done. " + " ".join(f"case{i} passed" for i in range(150)),
+            "followups": [{"title": "continue: tests for the lexer", "spec": "Add the tests on this branch."}]}))
+    tid, _, done, _ = _finish_code(env, p, "lexer part", {"lexer_part.py": 5}, before=before)
+    (hop,) = _hops_of(p, tid)
+    assert any(f"Continue hop #{hop['id']} queued by the daemon" in x for x in chaincap.notices(p.db))
+    assert f"Continue hop #{hop['id']} queued by the daemon" in coord.digest(p, {}, [], [])

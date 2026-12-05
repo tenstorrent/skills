@@ -9534,9 +9534,10 @@ class Daemon:
         # The summary takes what the digest's cap leaves after the header, push note and daemon lines.
         room = min(1200, coord.EVENT_CHARS - len(head) - len(push_note) - len(text))
         summary = coord.user_only_config_advice(summary, self.p.raw_config())
-        text = f"{head}{_cut(summary, max(200, room), where)}{claimcheck.handoff_mark(result)}{push_note}{text}"
-        if hop or requeued or quick or folds:
-            chaincap.add_notice(db, text)
+        said = f"{_cut(summary, max(200, room), where)}{claimcheck.handoff_mark(result)}{push_note}"
+        if hop or requeued or quick or folds:   # its daemon lines first: the notice's cut never drops a new id
+            chaincap.add_notice(db, head + "\n".join(x for x in (text.strip(), said) if x))
+        text = f"{head}{said}{text}"
         if not approval:   # an approval has its push_queued event; the batch's outcome closes the task
             # A plain needs_review hand-off: the daemon reviews it, so it raises no effort (coordinator._routine_review).
             data = {"plain": True} if outcome == "review" and plain else {}

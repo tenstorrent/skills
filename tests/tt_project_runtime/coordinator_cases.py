@@ -24818,3 +24818,25 @@ def test_a_spend_ask_goes_out_only_while_a_dollar_cap_limits_and_never_about_a_t
     p.db.set_kv("gates", {})   # nothing measured yet: the ask goes out
     problems, m = _ask(p, "Should the project keep spending on the soak today?", blocking="spend", **ask)
     assert m is not None and not problems and "keep spending" in m["text"], problems
+
+
+def test_a_waiting_task_s_open_row_leads_with_what_it_waits_for_and_cuts_at_a_word(env):
+    """A waiting hand-off's row says what it waits for before its long summary and cuts at a word end;
+    another queued task keeps the short note."""
+    from ttp import coordinator as coord
+    p = make(env)
+    words = " ".join(f"step{i} passed" for i in range(80))
+    tid = p.db.add_task("soak the build", "spec", kind="work", tier="light", priority=3)
+    p.db.update_task(tid, status="queued", result=json.dumps({
+        "status": "waiting", "summary": "Soak half done. " + words, "waiting_since": time.time() - 600,
+        "waiting_for": "the detached soak job on the build host to finish its last 40 trials",
+        "retry_when": "ttp detach --check soak"}))
+    other = p.db.add_task("plain queued", "spec", kind="work", tier="light", priority=3)
+    p.db.update_task(other, status="queued", result=json.dumps({"status": "failed", "summary": words}))
+    rows = {int(r.split(" |", 1)[0][3:]): r for r in coord.digest(p, {}, [], []).splitlines()
+            if r.startswith("- #")}
+    row = rows[tid]
+    assert "waits for: the detached soak job on the build host to finish its last 40 trials. Soak half done." in row
+    shown = row.split("waits for:", 1)[1].split("…", 1)[0]
+    assert shown.rstrip().split()[-1] in words.split(), shown[-40:]   # a whole word, not a cut one
+    assert len(shown) > 200 and len(rows[other]) < len(row)

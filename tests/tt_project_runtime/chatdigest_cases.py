@@ -831,3 +831,22 @@ def test_a_hand_back_to_opus_never_reaches_the_chat_as_a_user_step(env, monkeypa
     assert coord.apply(p, [{"type": "reply", "chat": "c1",
                             "text": f"Task #{tid} needs another run; nothing is needed from you."}]) == []
     assert p.db.q("SELECT id FROM messages WHERE direction='out'")
+
+
+def test_a_reply_due_hand_off_shows_whole_in_the_digest_and_a_longer_one_cuts_at_a_line_end(env):
+    """The hand-off is what the coordinator answers from: past the default event cap its result rows
+    still show; one past the hand-off cap ends at a line end and says where the whole text is."""
+    from ttp import chatdigest, coordinator as coord
+    p = make(env)
+    rows = "".join(f"| model {i} | {i * 7} tok/s | passed on the second try |\n" for i in range(40))
+    task = _cd_task(p, "the result table", chat="c1")
+    chatdigest.handoff(p.db, p.config(), task, "done", "The table:\n" + rows + "Last row: model 39.", p=p)
+    digest = coord.digest(p, {}, [_cd_due(p, task["id"])["id"]], [])
+    assert "| model 39 | 273 tok/s |" in digest and "Last row: model 39." in digest and "[cut]" not in digest
+    long = _cd_task(p, "the long table", chat="c1")
+    chatdigest.handoff(p.db, p.config(), long, "done", rows * 3, p=p)
+    body = _cd_due(p, long["id"])["text"].split("Hand-off:", 1)[1]
+    assert f"chars; the whole hand-off: `ttp task {p.name} show {long['id']}`]" in body
+    kept = body.split("\n[", 1)[0]
+    assert kept.rstrip().endswith("passed on the second try |"), kept[-80:]
+    assert "[cut]" not in coord.digest(p, {}, [_cd_due(p, long["id"])["id"]], []), "the event shows whole"
