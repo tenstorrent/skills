@@ -153,6 +153,62 @@ def test_model_quota_never_puts_judgement_or_person_facing_runs_on_an_alternate(
     assert not modelquota.eligible({"kind": "work"}, "coordinator") and modelquota.eligible({"kind": "work"}, "worker")
 
 
+def _mq_paced(env, monkeypatch, tmp_path, **kw):
+    """_mq_setup with a short GLM quota on the endpoint: every GLM-eligible run is shed for the host's pace."""
+    from ttp import glmquota
+    p, d = _mq_setup(env, monkeypatch, **kw)
+    _route_config(p, quota={"size": 1000})
+    d._load_config()
+    glmquota.add("placeholder", 5000)
+    return p, d
+
+
+def test_model_quota_a_paced_run_starts_on_an_alternate_with_room_before_core(env, monkeypatch, tmp_path):
+    from ttp import modelpick, modelquota, route
+    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced")
+    q = note[route.KEY][modelquota.KEY]
+    assert prov == "chat" and note[route.KEY]["fallback"] == "none" and note[route.KEY]["model"] == "alt-a", note
+    assert (q["from"], q["to"], q["n"], q["cause"]) == (_RT_MODEL, "alt-a", 1, "paced") and "host pace" in q["why"]
+    assert modelpick.run_model(note, "chat", _RT_MODEL, "") == ("alt-a", "")
+
+
+def test_model_quota_a_paced_run_with_no_alternate_room_still_starts_on_core(env, monkeypatch, tmp_path):
+    from ttp import modelquota, route
+    p, d = _mq_paced(env, monkeypatch, tmp_path, served=())   # neither alternate is served
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, none served")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "paced" and modelquota.KEY not in note[route.KEY], note
+    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time()) is None
+    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    for m in ("alt-a", "alt-b"):
+        modelquota.mark(m)   # both buckets empty
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, buckets empty")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "paced", note
+    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time()) is None
+
+
+def test_model_quota_a_paced_alternate_flag_off_leaves_the_run_on_core(env, monkeypatch, tmp_path):
+    from ttp import modelquota, route
+    p, d = _mq_paced(env, monkeypatch, tmp_path, on=False)
+    prov, _, note = _route_dispatch(p, d, monkeypatch, title="paced, flag off")
+    assert prov != "chat" and note[route.KEY]["fallback"] == "paced" and modelquota.KEY not in note[route.KEY], note
+    # The flag is the daemon's gate: the alternate has room all the while.
+    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", time.time())["to"] == "alt-a"
+
+
+def test_model_quota_a_paced_judgement_person_facing_or_device_run_never_takes_an_alternate(env, monkeypatch, tmp_path):
+    from ttp import modelquota, route
+    p, d = _mq_paced(env, monkeypatch, tmp_path)
+    for n, task in enumerate(({"kind": "review"}, {"kind": "plan"}, {"kind": "question"}, {"reply_chat": "c1"},
+                              {"spec": "Goal: x\nconclusion: the verdict"},
+                              {"spec": "Goal: reset the device with tt-smi and run the test on the board", "resources": ["blx04-device"]})):
+        prov, _, note = _route_dispatch(p, d, monkeypatch, title=f"paced, kept on core {n}", **task)
+        assert prov != "chat" and modelquota.KEY not in (note.get(route.KEY) or {}), (task, note)
+    now = time.time()   # a coordinator wake is shed for the pace too: its class is never an alternate's
+    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "coordinator", now) is None
+    assert modelquota.paced_route(p.db, d.cfg, p.state, _RT_MODEL, {"kind": "work"}, "worker", now)["to"] == "alt-a"
+
+
 def test_model_quota_takes_a_flash_alternate_only_under_five_percent_refusals(env, monkeypatch):
     from ttp import modelquota, route
     p, d = _mq_setup(env, monkeypatch, alternates=("x-flash",), served=("x-flash",))

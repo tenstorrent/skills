@@ -14870,6 +14870,8 @@ class Daemon:
             why = "flash"   # a flash model is used only while its refusal rule passes: the next route, as for a down model
         if not why and name == route.TO and not alt:   # the endpoint's quota is short: this run starts on core (glmquota.py)
             why = glmquota.paced(self.cfg, task, cls, now)
+            if why and self._quota_on() and (alt := self._paced_alt(task, model, cls, now, tier)):
+                model, why = alt["to"], ""   # the host's pace sheds it from GLM: a listed alternate with room, before core
         where, key = (f"tier {tier}", tier) if rule_i is None else (f"tier {tier} rule {rule_i}", f"{tier}:rule{rule_i}")
         if pick:   # a model pick routes one tier to several models (modelpick.py): one switch per model
             key = f"{tier}:pick:{model}"
@@ -14923,6 +14925,14 @@ class Daemon:
             return got
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: model quota not checked: {type(e).__name__}: {e}")
+            return None
+
+    def _paced_alt(self, task: dict, model: str, cls: str | None, now: float, tier: str | None) -> dict | None:
+        """The modelquota record of the alternate a run shed for the host's pace starts on, else None."""
+        try:
+            return modelquota.paced_route(self.p.db, self.cfg, self.p.state, model, task, cls, now, self.p.name, tier)
+        except Exception as e:   # quota routing must never hold a task back
+            log(self.p, f"task {task.get('id')}: paced alternate not checked: {type(e).__name__}: {e}")
             return None
 
     def _required_model_down(self, task: dict, provider: str, now: float) -> str:

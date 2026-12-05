@@ -467,3 +467,14 @@ def route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: fl
         n, m = got
         return {**rec, "to": m, "n": n, "why": f"{rec['why']}: alternate {n}, {m}"}
     return {**rec, "why": f"{rec['why']}: no alternate for its tier has room, fallback to the core provider"}
+
+
+def paced_route(db, cfg: dict, state, model: str, task: dict, cls: str | None, now: float, project: str = "",
+                tier: str | None = None) -> dict | None:
+    """The route entry's KEY record for a run `model`'s host pace (glmquota.paced) sheds: the first alternate with room
+    (as route() picks one), recorded with `cause` the pace's reason; None when the run may not take one or none has room."""
+    if not eligible(task, cls) or not (got := room(db, cfg, state, model, now, None, project, tier, str(task.get("kind") or ""))):
+        return None
+    n, m = got
+    return {"from": model, "until": 0.0, "cause": glmquota.REASON, "to": m, "n": n,
+            "why": f"{model} is held to its host pace: alternate {n}, {m}"}
