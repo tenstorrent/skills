@@ -576,10 +576,10 @@ def _hour_shares(p, since: float, now: float) -> dict:
         v["tt_hours"] += (h - adv) * tt
     total = {k: sum(v[k] for v in roles.values()) for k in ("runs", "glm_runs", "hours", "glm_hours", "tt_hours")}
     for v in (*roles.values(), total):
-        v["hours"], v["glm_hours"], v["tt_hours"] = round(v["hours"], 3), round(v["glm_hours"], 3), round(v["tt_hours"], 3)
-        v["tt_pct"] = round(100.0 * v["tt_hours"] / v["hours"], 1) if v["hours"] else None
-        v["hour_pct"] = round(100.0 * v["glm_hours"] / v["hours"], 1) if v["hours"] else None
-        v["run_pct"] = round(100.0 * v["glm_runs"] / v["runs"], 1) if v["runs"] else None
+        for k in ("hours", "glm_hours", "tt_hours"):
+            v[k] = round(v[k], 3)
+        for out, num, den in (("tt_pct", "tt_hours", "hours"), ("hour_pct", "glm_hours", "hours"), ("run_pct", "glm_runs", "runs")):
+            v[out] = round(100.0 * v[num] / v[den], 1) if v[den] else None
     return {"total": total, "roles": roles, "rows": rows}
 
 

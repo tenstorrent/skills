@@ -406,7 +406,7 @@ def _adapted(adapt: dict, now: float) -> int:
     return int(adapt["to"]) + int((now - float(adapt["at"])) // PACE_RAISE_S)
 
 
-def _cap(m: dict, per: int, now: float, adaptive: bool) -> int:
+def _pace_cap(m: dict, per: int, now: float, adaptive: bool) -> int:
     """The calls a minute a paced model's record `m` allows: its limit, `per`, and when `adaptive` the pace a minute 429 lowered it to."""
     cap = min(int(m["limit"]), per)
     return min(cap, _adapted(m["adapt"], now)) if adaptive and m.get("adapt") else cap
@@ -450,7 +450,7 @@ def pace(model, now: float | None = None, target=None, adaptive: bool = True) ->
             m = st.get(str(model))
             if not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
                 return 0.0
-            cap, start = _cap(m, per, now, adaptive), now - now % 60
+            cap, start = _pace_cap(m, per, now, adaptive), now - now % 60
             mins = {k: int(v) for k, v in (m.get("min") or {}).items() if float(k) >= start}
             for i in range(PACE_AHEAD + 1):
                 k = str(int(start + 60 * i))
@@ -473,7 +473,7 @@ def pace_free(model: str, now: float | None = None, target=None, adaptive: bool 
         m = _read(_file(PACE_KEY)).get(str(model))
         if per <= 0 or not isinstance(m, dict) or now - float(m.get("at") or 0) > PACE_KEEP_S:
             return 1.0
-        cap = _cap(m, per, now, adaptive)
+        cap = _pace_cap(m, per, now, adaptive)
         used = int((m.get("min") or {}).get(str(int(now - now % 60)), 0))
         return max(0.0, 1 - used / cap) if cap > 0 else 0.0
     except Exception:
