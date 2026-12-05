@@ -51,6 +51,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
+from . import locks
+
 TASKS, PACKAGE = "harbor-tasks.txt", "harbor"   # TASKS under modelbench.home()
 DATASET, AGENT, LIMIT_S, FLOOR_SHARE = "terminal-bench@2.0", "terminus-2", 900, 0.5
 COMMAND = ("harbor run -y -q --dataset {dataset} -a {agent} -m openai/{model} -o {jobs} --job-name {name} -n 1 "
@@ -174,6 +176,7 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
     host = docker_host(env)
     d = home / (f"tb-slots-{slug(host)}" if host else "tb-slots")
     d.mkdir(parents=True, exist_ok=True)
+    ticket = locks.enqueue(d, "trial", "Terminal-Bench trial")
 
     def take(rng):
         for i in rng:
@@ -184,14 +187,19 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
             except OSError:
                 f.close()
         return None
-    while True:
-        floor = cap(st)
-        got = take(range(floor))
-        if got is None and st.get("concurrency"):
-            got = take(range(floor, max(floor, gate(st, host, runner))))
-        if got is not None:
-            return got
-        sleep(30)
+    try:
+        while True:
+            q = locks.queued(d, "trial")
+            if q and q[0] == ticket:
+                floor = cap(st)
+                got = take(range(floor))
+                if got is None and st.get("concurrency"):
+                    got = take(range(floor, max(floor, gate(st, host, runner))))
+                if got is not None:
+                    return got
+            sleep(30)
+    finally:
+        locks.dequeue(ticket)
 
 
 # A remote engine through the docker CLI's own ssh://: one ssh process per docker API call, each a new login

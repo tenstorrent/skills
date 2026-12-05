@@ -2794,7 +2794,7 @@ def test_harbor_trial_slots_keep_the_floor_grow_only_past_the_host_gate_and_coun
     assert harborslice.gate(st, "", runner) == 0, "idle under 20%: nothing past the floor"
     home, naps = env["tmp"] / "slots", []
     held = [harborslice.slot(home, st, naps.append, {}, runner) for _ in range(2)]
-    assert sorted(p.name for p in (home / "tb-slots").iterdir()) == ["0.lock", "1.lock"], "the floor of 2 runs"
+    assert sorted(p.name for p in (home / "tb-slots").glob("*.lock")) == ["0.lock", "1.lock"], "the floor of 2 runs"
 
     def sleep(s):
         naps.append(s)
@@ -2805,6 +2805,51 @@ def test_harbor_trial_slots_keep_the_floor_grow_only_past_the_host_gate_and_coun
     assert (home / "tb-slots-box" / "0.lock").exists(), "a remote engine's slots are its own"
     for f in held + [remote]:
         f.close()
+
+
+def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_it(env, monkeypatch):
+    from ttp import harborslice
+    monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
+    home, st = env["tmp"] / "fair-slots", {"concurrency": 1}
+    holder = harborslice.slot(home, st)
+    b_waiting, a_waiting, b_got, release_b, stop = [threading.Event() for _ in range(5)]
+    errors = []
+
+    def b_sleep(_):
+        b_waiting.set()
+        a_waiting.wait(5)
+
+    def waiter():
+        try:
+            lock = harborslice.slot(home, st, b_sleep)
+            b_got.set()
+            release_b.wait(5)
+            lock.close()
+        except BaseException as e:
+            errors.append(e)
+
+    def retaker():
+        try:
+            while not stop.is_set():
+                lock = harborslice.slot(home, st, lambda _: a_waiting.set())
+                lock.close()
+        except BaseException as e:
+            errors.append(e)
+
+    b = threading.Thread(target=waiter, daemon=True)
+    b.start()
+    assert b_waiting.wait(2)
+    holder.close()
+    a = threading.Thread(target=retaker, daemon=True)
+    a.start()
+    try:
+        assert b_got.wait(2), "the waiter must get the next release, before the previous holder re-takes it"
+    finally:
+        stop.set()
+        release_b.set()
+        a.join(5)
+        b.join(5)
+    assert not errors
 
 
 def test_model_bench_hold_reads_on_off_and_an_end_and_keeps_both_schedules_off_until_it_ends(env):
