@@ -2875,8 +2875,6 @@ def test_harbor_trial_slots_serve_waiters_in_turn_without_leaving_free_slots_idl
     monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
     home, st = env["tmp"] / "fair-slots", {"concurrency": 1}
     holder = harborslice.slot(home, st)
-    times = {"MainThread": 3000, "waiter": 2000, "retaker": 1000}
-    monkeypatch.setattr(harborslice.time, "time", lambda: times[threading.current_thread().name])
     b_waiting, a_waiting, b_got, release_b, stop = [threading.Event() for _ in range(5)]
     errors = []
 

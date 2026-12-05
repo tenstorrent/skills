@@ -176,13 +176,12 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
     host = docker_host(env)
     d = home / (f"tb-slots-{slug(host)}" if host else "tb-slots")
     d.mkdir(parents=True, exist_ok=True)
-    locks._make_probe_gate(d / "0.lock")
     q = locks.queue_dir(d, "trial")
     q.mkdir(parents=True, exist_ok=True)
     with open(q / ".order.lock", "w") as order:
         fcntl.flock(order, fcntl.LOCK_EX)
         n = int((q / ".next").read_text()) + 1 if (q / ".next").exists() else 1
-        (q / ".next").write_text(str(n))
+        locks.durable_write(q / ".next", str(n), sync=False)   # whole across a mid-write kill; unsynced, a power cut empties the queue
         ticket = locks.enqueue(d, "trial", "Terminal-Bench trial", since=n)
 
     def take(rng):
