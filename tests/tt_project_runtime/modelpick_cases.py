@@ -425,6 +425,27 @@ def test_model_trip_counts_each_kind_of_bad_outcome(env):
     assert got[good]["side"] == "routed" and got[fixed]["side"] == "core"
 
 
+
+def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
+    from ttp import modeldemote, modeltrip
+    p = make(env)
+    _mp_config(p)
+    now = time.time()
+    marked = _trip_task(p, "routed", bad=True, checks=False)
+    unmarked = _trip_task(p, "routed", bad=True, checks=False)
+    earlier = _trip_task(p, "routed", checks=False)
+    first = p.db.one("SELECT id, note FROM runs WHERE task=?", (earlier,))
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','claude','ok',?,?)",
+           (earlier, now - 1700, first["note"]))
+    for tid in (marked, earlier):
+        rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
+        p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
+    got = modeltrip.samples(p, p.config(), now - 86400, now)
+    assert marked not in got, "a neutral last run removes the task from the trip judge"
+    assert got[unmarked]["bad"], "an unmarked failed run still counts"
+    assert earlier in got and not got[earlier]["bad"], "an earlier neutral run clears only its own failed checks"
+
+
 def test_model_trip_counts_only_tasks_open_to_routing(env):
     """Starts the rules force to core (hard, device, urgent, ...) are riskier by design: they count on
     neither side, so they cannot hide a worse routed rate behind an inflated core one."""

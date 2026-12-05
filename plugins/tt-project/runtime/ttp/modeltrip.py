@@ -67,6 +67,7 @@ def tripped(db: DB, task: dict, tier: str) -> str | None:
 
 def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     """{task id: {side, strata, at, bad}} for the picked tasks that ended, first run started in the window."""
+    from .modeldemote import neutral_run
     from .route import TO
     db, opts = p.db, modelpick.options(cfg)
     out: dict[int, dict | None] = {}   # None: the task's first pick was forced to core by the rules
@@ -88,8 +89,9 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
                 out[r["task"]] = None
         if (s := out[r["task"]]) is None:
             continue
-        s["bad"] |= checks_failed(p, r["id"])
-    return mark_reworked(db, {i: s for i, s in out.items() if s}, since)
+        s["neutral"] = neutral_run(db, r["id"])
+        s["bad"] |= not s["neutral"] and checks_failed(p, r["id"])
+    return mark_reworked(db, {i: s for i, s in out.items() if s and not s.pop("neutral")}, since)
 
 
 def checks_failed(p, run_id: int) -> bool:

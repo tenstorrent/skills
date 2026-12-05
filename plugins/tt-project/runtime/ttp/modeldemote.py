@@ -133,6 +133,11 @@ def set_state(db, model: str, cls: str, action: str, setter: dict, now: float, w
     return ""
 
 
+def neutral_run(db, run_id: int) -> bool:
+    """Whether a coordinator or the user marked this run's end as ours, not the model's."""
+    return bool(db.kv(f"{NEUTRAL_RUN}{run_id}"))
+
+
 def set_neutral(db, run_id: int, setter: dict, now: float, why: str) -> str:
     """Record that run `run_id` ended on our side, not the model's; '' once done, else why it was refused."""
     if _rank(setter) < RANK["coordinator"]:
@@ -151,7 +156,7 @@ def _run_end(p, r, fell: str) -> str:
     transport, refusal, quota or timeout end, a hand-back of a task that talks to a person or on an advisor's
     transport error), else "" (its hand-off: the task's end judges it). A run marked neutral (set_neutral) is
     "ours" whatever its records say."""
-    if p.db.kv(f"{NEUTRAL_RUN}{r['id']}"):
+    if neutral_run(p.db, r["id"]):
         return "ours"
     if fell in FAULTS or modeltrip.checks_failed(p, r["id"]):
         return "bad"

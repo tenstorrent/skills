@@ -2255,8 +2255,9 @@ limit emptied the bucket, since when, and its own reset. A model-free check rais
 day when a bucket was empty more than `coordinator.quota_empty_alert_h` hours (default 4) of the last 24.
 
 The key stays in the per-user secrets store and the bridge's upstream requests: the agent gets
-only the bridge's address and a per-run token. Reasoning text from the endpoint is dropped
-unless preserved thinking is on (item 6), tool calls are matched by id, and upstream errors come back as the errors Claude Code already
+only the bridge's address and a per-run token. Reasoning text from the endpoint reaches Claude Code as a signed
+thinking block; preserved thinking (item 6) controls only whether later requests send it back upstream. Tool calls
+are matched by id, and upstream errors come back as the errors Claude Code already
 reports: a refused key holds the provider as logged out until the key is saved again, 402 and
 429 count as limits, and 5xx answers are retried. Measure a model on a few recorded tasks before
 moving real work to it.
