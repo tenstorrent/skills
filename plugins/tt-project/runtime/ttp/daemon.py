@@ -14994,7 +14994,7 @@ class Daemon:
                         self.alert(f"model-rank-none:{model}", modelrank.none_text(where, model, why), severity="normal", every_s=0)
                 else:
                     if modelrank.back(self.p.db, modelrank.NONE + model):
-                        self.p.db.set_kv(modelrank.NONE_OVER + model, now)   # a later outage is a new episode
+                        self.p.db.set_kv(modelrank.NONE_OVER + model, now)   # a later downtime is a new episode
                     if last := modelrank.back(self.p.db, key):
                         log(self.p, f"model ranking: {where} back on {last.get('from')} (was {last.get('to')})")
                 return None

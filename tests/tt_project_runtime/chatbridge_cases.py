@@ -2457,11 +2457,11 @@ def test_the_no_alternative_alert_is_one_chat_post_per_episode_across_projects_o
             assert d._rank_pick("tier light", "light", _RT_MODEL, time.time()) is None
     down(["other"])
     down(["other"])
-    assert len(posts()) == 1, "two projects of one machine each posted the same outage"
+    assert len(posts()) == 1, "two projects of one machine each posted the same alert"
     down([_RT_MODEL])   # served again: the episode ends in both projects
     assert all(x.db.kv(modelrank.NONE + _RT_MODEL) is None for x, _ in ds)
     down(["other"])
-    assert len(posts()) == 2, "the next outage is a new episode and posts once"
+    assert len(posts()) == 2, "the next episode posts once"
 
 
 def test_a_down_model_with_a_ranked_alternative_raises_no_none_alert(env, monkeypatch):
