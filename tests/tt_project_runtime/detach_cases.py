@@ -3513,6 +3513,53 @@ def test_a_coordinator_wake_lists_and_stops_a_job_an_earlier_wake_detached_and_a
         _end_group(pgid)
 
 
+def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_cannot(env, tmp_path):
+    """A live coordinator run with an audit intent and --why stops a queued task's job, records both runs
+    and tells the task; another task and a coordinator of another project remain refused."""
+    from ttp import coordfix, jobstop, locks as lk
+    from ttp.project import Project
+    p = make(env)
+    tid = p.db.add_task("wave", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    broker = _stub_broker(tmp_path)
+    rc, pgid = _locked_job(p, tid, broker, status="queued")
+    job_run = p.db.one("SELECT id FROM runs WHERE dir=?", (str(rc.parent),))["id"]
+    worker = _add_run(p, other, "other-worker")
+    coord_run = _coord_wake_run(p, "coord-stop")
+    coord_env = {"TTP_RUN_DIR": str(p.runs / "coord-stop"), "TTP_TASK": "", "TTP_TASK_ID": "",
+                 "TTP_RUN_ID": str(coord_run), "TTP_PIDNS": "", "TTP_CGROUP": ""}
+    coordfix.declare(p.runs / "coord-stop", "stop a harmful job", "msg1", "the affected task")
+    try:
+        r = _ttp_run(p, "detach", "--stop", str(rc), "--why", "worker requested", env=_as(other, worker))
+        assert r.returncode == 3 and "refused" in r.stderr and not rc.with_suffix(".lost").exists(), r.stderr
+        r = _ttp_run(p, "detach", "--stop", str(rc), env=coord_env)
+        assert r.returncode == 3 and not rc.with_suffix(".lost").exists(), "--why is required"
+
+        foreign_root = tmp_path / "foreign-root"
+        shutil.copytree(p.base, foreign_root / "tt-project")
+        foreign = Project(foreign_root)
+        foreign_task = foreign.db.add_task("foreign wave", "s", kind="work", tier="light", origin="user")
+        foreign_rc = foreign.runs / "foreign-job" / "wave.rc"
+        foreign_rc.parent.mkdir()
+        foreign.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+                     (foreign_task, "worker", "fake", time.time(), "running", str(foreign_rc.parent)))
+        assert not jobstop.may_stop(foreign, foreign_rc, "", str(coord_run), "cross-project", str(p.base))[0]
+
+        r = _ttp_run(p, "detach", "--stop", str(rc), "--why", "it is starting harmful work", env=coord_env)
+        assert r.returncode == 0, r.stderr
+        assert lk.any_free([lk.job_lock(rc)])
+        lost = rc.with_suffix(".lost").read_text()
+        assert f"stopped by the coordinator (run {coord_run}) for queued task #{tid}" in lost, lost
+        assert "it is starting harmful work" in lost
+        progress = (rc.parent / "progress.md").read_text()
+        assert f"task #{tid}" in progress and "it is starting harmful work" in progress, progress
+        (event,) = _stopped_events(p)
+        data = json.loads(event["data"])
+        assert event["task"] == tid and data["job_run"] == job_run and data["caller_run"] == coord_run, data
+    finally:
+        _end_group(pgid)
+
+
 def _job_entry(run_dir, name, **extra):
     """A detached.json entry as `ttp detach` writes one, for a job whose process is long gone."""
     dead = subprocess.Popen(["true"])

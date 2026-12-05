@@ -865,6 +865,22 @@ def test_the_stop_hook_refuses_a_code_hand_off_adding_a_test_with_no_base_failin
                                            "self_check": "pytest tests/test_gw9886.py at base 1111111: 1 failed"}) is None
 
 
+def test_the_base_failing_run_check_matches_each_whole_handoff_line():
+    from ttp import handoffcheck
+    diff = """--- /dev/null
++++ b/tests/test_example.py
+@@ -0,0 +1,2 @@
++def test_example():
++    assert False
+"""
+    long_line = ("Base 204b996ad with head's tests/test_example.py: python -m pytest -q "
+                 "tests/test_example.py -k 'a_long_test_name_that_makes_the_command_exceed_the_old_window' "
+                 "-> 1 failed")
+    assert handoffcheck.new_test_gap(diff, {"self_check": long_line}) is None
+    assert handoffcheck.new_test_gap(diff, {"self_check": "Head tests/test_example.py: 1 failed"})
+    assert handoffcheck.new_test_gap(diff, {"self_check": "Base 204b996ad", "summary": "1 failed"})
+
+
 def test_a_glm_hand_off_is_sent_back_for_an_incident_comment_and_passes_once_it_states_the_rule(env):
     from ttp import handoffcheck, route
     p = make(env)

@@ -47,9 +47,10 @@ logs nothing new.
 `ttp detach --stop <rc>` is the manual form: allowed for a job whose task has ended (cancelled, failed,
 exhausted or done), for the job's own task (TTP_TASK, with a TTP_RUN_ID the project records as a run of
 that task: one of its runs, this or an earlier one, started the job), or for an open priority-1 caller
-task whose resources include one the job's held slots hold. Anyone else is refused while the job's task
-is open. A stop by the owner records who stopped it, the run that started the job, the caller's run and
-why (`--why`, else a default) in <name>.lost and the stop event. A sandboxed caller, which cannot signal
+task whose resources include one the job's held slots hold, or for the project's live coordinator run
+with an audit intent and --why. Anyone else is refused while the job's task is open. A stop records who
+stopped it, the run that started the job, the caller's run and why (`--why`, else a default where allowed)
+in <name>.lost and the stop event. A sandboxed caller, which cannot signal
 the job, queues the request (QUEUE) and the daemon carries it out on its next tick, checking it again.
 A stopped job is never relaunched at boot: its resume record is marked stopped (detach.mark_stopped).
 
@@ -78,7 +79,7 @@ from pathlib import Path
 
 from . import detach, locks, procinfo, procowner, testslots
 from .db import load_result
-from .project import Project, durable_write, write_json
+from .project import Project, durable_append, durable_write, write_json
 from .util import read_dict
 
 ENDED = ("cancelled", "failed", "exhausted")   # task states whose jobs the daemon stops
@@ -521,6 +522,13 @@ def end(p: Project, rc: Path, why: str, task: int | None = None, reason: str = "
             + (f"; requeued groups stopped: {', '.join(map(str, extra))}" if extra else "")
             + (f"; {out['note']}" if out["note"] else ""))
     out["text"] = text
+    if task and why.startswith(COORD_STOP):
+        from . import timefmt
+        try:
+            durable_append(rc.parent / "progress.md",
+                           f"{timefmt.clock()} coordinator: stopped detached job {rc.stem} of task #{task}: {why}\n")
+        except OSError:
+            pass
     if not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "daemon", EVENT, fp, "low", text, json.dumps(out), "handled", task))
@@ -1384,9 +1392,11 @@ def job_resources(p: Project, rc: Path) -> set[str]:
     return {locks.canonical(cfg, _resource(s)) for s in job_slots(p, rc)}
 
 
-def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = None) -> tuple[bool, str]:
+def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = None,
+             given: str | None = None, caller_project: str | None = None) -> tuple[bool, str]:
     """(allowed, why) for `ttp detach --stop` of the job at rc by caller task id (TTP_TASK, may be empty)
-    from its run (TTP_RUN_ID, may be empty)."""
+    from its run (TTP_RUN_ID, may be empty). `given` is the caller's --why; the new coordinator rule also
+    requires the caller's own project path, so an equal run id in another project proves nothing."""
     from .coordinator import task_resources
     t = task_of(p, rc)
     if t is None and (coord := coord_job_stop(p, rc, caller_run)) is not None:
@@ -1404,6 +1414,8 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
     if (own := _own_stop(p, rc, t, caller, caller_run)) is not None:
         return True, own
     if (coord := coord_checks_stop(p, rc, t, caller_run)) is not None:
+        return True, coord
+    if (coord := coord_open_task_stop(p, t, caller, caller_run, given, caller_project)) is not None:
         return True, coord
     me = p.db.task(int(caller)) if caller and str(caller).isdigit() else None
     if me is None or me["status"] in OPEN_WAITER_SKIP or int(me["priority"]) != 1:
@@ -1521,6 +1533,21 @@ def coord_checks_stop(p: Project, rc: Path, t: dict, caller_run: str | None) -> 
             f"serves {why.get('serves') or '?'}")
 
 
+def coord_open_task_stop(p: Project, t: dict, caller: str | None, caller_run: str | None,
+                         given: str | None, caller_project: str | None) -> str | None:
+    """Why the project's live coordinator may stop an open task's job: no task calls on its own behalf,
+    the caller gives --why, and its run has the same audit intent coord_job_stop requires."""
+    from . import coordfix
+    if caller or not str(given or "").strip() or not caller_project:
+        return None
+    if Path(caller_project).resolve() != p.base.resolve():
+        return None
+    run = coord_run(p, caller_run, live=True)
+    if not run or not run["dir"] or not coordfix.intent(run["dir"]).get("why"):
+        return None
+    return f"{COORD_STOP} (run {run['id']}) for {t['status']} task #{t['id']}"
+
+
 def coord_run(p: Project, run: str | int | None, live: bool = False) -> dict | None:
     """The coordinator run of this project with this id ({id, dir}), else None; `live`: only one that
     has not ended (the caller's own wake)."""
@@ -1585,7 +1612,7 @@ def request(p: Project, rc: Path, caller: str | None, caller_run: str | None = N
     q = p.state / QUEUE / f"{Path(rc).parent.name}-{Path(rc).stem}.json"
     q.parent.mkdir(parents=True, exist_ok=True)
     write_json(q, {"rc": str(rc), "caller": caller or "", "run": caller_run or "", "why": why or "",
-                   "at": time.time()})
+                   "project": os.environ.get("TTP_PROJECT") or "", "at": time.time()})
     return q
 
 
@@ -1616,7 +1643,7 @@ def serve_requests(p: Project) -> list[dict]:
                 out.append(r)
             q.unlink(missing_ok=True)
             continue
-        ok, why = may_stop(p, rc, caller, run)
+        ok, why = may_stop(p, rc, caller, run, m.get("why"), m.get("project"))
         if ok:
             t = task_of(p, rc)
             text = stop_why(why, m.get("why"))

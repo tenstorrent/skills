@@ -11315,7 +11315,7 @@ def _detach_stop(what: str, given: str | None = None) -> int:
         jobstop.drop_lock(rc)
         return 0
     caller, run = os.environ.get("TTP_TASK") or "", os.environ.get("TTP_RUN_ID") or ""
-    ok, why = jobstop.may_stop(p, rc, caller, run)
+    ok, why = jobstop.may_stop(p, rc, caller, run, given, os.environ.get("TTP_PROJECT"))
     if not ok:
         print(f"ttp detach --stop: {why}", file=sys.stderr)
         return 3
@@ -18207,8 +18207,9 @@ def ttp_parser():
     s.add_argument("--stop", metavar="RC|NAME",
                    help="stop a running job (its group, its matching broker jobs, its lock slots), logged; allowed "
                    "when its task has ended, for the job's own task (from any of its runs; it records who stopped "
-                   "it, both runs and --why), or for an open priority-1 task whose resources its locks hold; "
-                   "refused (exit 3) otherwise; idempotent; never relaunched at boot afterwards. A run's checks.rc (or `checks`) "
+                   "it, both runs and --why), for an open priority-1 task whose resources its locks hold, or for "
+                   "the project's live coordinator with --why to stop any open task's job; refused (exit 3) "
+                   "otherwise; idempotent; never relaunched at boot afterwards. A run's checks.rc (or `checks`) "
                    "with a checks.pid beside it stops that run's detached `ttp checks` by the same rule. With no job recorded, a driver a launcher of the "
                    "project's own started: NAME.pid in the path's folder, $TTP_RUN_DIR or the task's t<id> folder "
                    "gets a STOP file beside it, then SIGTERM and SIGKILL if it does not exit (exit 2: none found)")
