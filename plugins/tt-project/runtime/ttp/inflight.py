@@ -46,6 +46,7 @@ KEY = "chat.max_inflight"   # account setting: the cap (a whole number; unset or
 DIR = "chat-inflight"   # under the account home's locks/
 RESTORE_S = 60.0   # one more call allowed per this many quiet seconds after a refusal
 LOW_YIELD_S = 30.0   # the longest a low call yields before reserving its next matching slot
+LOW_YIELD_TIMEOUT_FRACTION = 0.5   # shorter timeouts reserve after this fraction has elapsed
 POLL_S = (0.2, 1.0)   # a waiting call's next try, a random wait in this range
 REFUSALS = (429, 503, 529)   # answers that lower the level
 PRIORITY_ENV = "TTP_CHAT_PRIORITY"   # "low" or "mid": wait while a higher class waits (benches, probes, A/B runs)
@@ -284,7 +285,7 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
             if not isinstance(got, str):
                 return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
             waited = clock() - start
-            promote = cls == "low" and not promoted and timeout_s > 0 and waited >= min(LOW_YIELD_S, timeout_s / 2)
+            promote = cls == "low" and not promoted and timeout_s > 0 and waited >= min(LOW_YIELD_S, timeout_s * LOW_YIELD_TIMEOUT_FRACTION)
             if promote:
                 promoted = True
             elif waited >= timeout_s:
