@@ -33,8 +33,8 @@ REPLY_DUE event per finished reply_chat task, naming its chat and its landing fa
 enclosed as data, and the coordinator replies to the chat in plain words; the task's promises still record
 in its chat (obligations.record_promises, by_task this task). A fallback outcome line (outcome_line) posts
 model-free, from records only, when no reply delivers that task to that chat within
-coordinator.reply_fallback_s; a reply that delivers another task, or another task's fallback
-line, never disarms it.
+coordinator.reply_fallback_s. A reply that names another task in `delivers` or a link does not
+disarm it unless it also names this task; another task's fallback line never does.
 Every daemon path that posts kind info or reply to a chat goes through status_wait, hold or checked (a guard
 test reads the posting code paths)."""
 from __future__ import annotations
@@ -55,6 +55,9 @@ _MATTERS = re.compile(
     r"\?|\b(?:done|finished|completed?|landed|pushed|merged|passed|fail(?:ed|s|ure)?|broken|fixed|results?|"
     r"outage|down|unreachable|offline|decid(?:e|ed|ing)|decision|chose|picked|override|blocked|approve|"
     r"need (?:you|your)|your (?:yes|word|answer|call|go)|ask \d+|ready)\b", re.I)
+# A stored coordinator reply's markdown link target identifies a task independently of its prose.
+_TASK_LINK = re.compile(r"\]\([^)\n]*[#&]task=(\d+)(?=[&#)\s])")
+
 _ACK = re.compile(r"^\W*(?:got it|on it|noted|ok(?:ay)?|will do|understood|acknowledged|thanks|thank you|"
                   r"sure|roger|yes|right)\b", re.I)
 _PROGRESS = re.compile(
@@ -473,19 +476,24 @@ def fallbacks(p, now: float | None = None) -> list[int]:
 
 def _replied(db, item: dict) -> bool:
     """Whether the coordinator answered this task in the chat its hand-off named since the fallback
-    was armed: a reply delivering it (its `delivers` record names the task or its obligation), else
-    any reply to that chat that delivered nothing. Another task's fallback line never counts, and
-    neither does a reply about another task: one task's outcome never silences another's."""
+    was armed: a reply delivering it (its `delivers` record names the task or its obligation) or
+    linking its task page, else any reply to that chat that delivered nothing. Another task's
+    fallback line never counts, and neither does a reply about another task that lacks this task's
+    `delivers` entry and task link: one task's outcome never silences another's."""
     from . import obligations
     chat = item.get("chat")
+    tid = int(item.get("task") or 0)
     mine = [d for d in obligations.delivered_since(db, float(item.get("at") or 0))
             if d.get("chat") == chat or (d.get("chat") is None and chat == "all")]
-    if int(item.get("task") or 0) in [t for d in mine for t in d["tasks"]]:
+    if tid in [t for d in mine for t in d["tasks"]]:
         return True
     delivering = {d["message"] for d in mine}   # a reply about another task, not this chat's answer
-    rows = db.q("SELECT id FROM messages WHERE direction='out' AND ts>=? AND channel='chat' "
+    rows = db.q("SELECT id, text FROM messages WHERE direction='out' AND ts>=? AND channel='chat' "
                 "AND kind='reply' AND IFNULL(ref,'')!=? AND (chat=? OR (chat IS NULL AND ?='all'))",
                 (float(item.get("at") or 0), FALLBACK_REF, chat, chat))
+    linked = {int(n) for row in rows for n in _TASK_LINK.findall(row["text"] or "")}
+    if tid in linked:
+        return True
     return any(r["id"] not in delivering for r in rows)
 
 

@@ -520,6 +520,27 @@ def test_a_reply_delivering_one_task_leaves_the_other_s_fallback_armed(env, monk
     assert p.db.kv(chatdigest.FALLBACK_KV) == []
 
 
+def test_a_reply_linking_each_finished_task_disarms_all_their_fallbacks(env, monkeypatch):
+    """One coordinator reply can report several tasks: its `delivers` entry and each structured task
+    link count as that task's report, so none of their fallback outcome lines repeats it."""
+    from ttp import chatdigest, coordinator as coord, pushq
+    monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
+    p = make(env)
+    p.set_config("links.web_base", "https://example.com/app")
+    tasks = [_cd_task(p, f"finished task {n}", chat="c1") for n in range(3)]
+    for task in tasks:
+        pushq._reply(p.db, task, "done", f"{task['title']} done.")
+    refs = ", ".join(f"task #{t['id']}" for t in tasks)
+    coord.apply(p, [{"type": "reply", "chat": "c1", "text": f"All three are done: {refs}.",
+                     "delivers": [f"#{tasks[0]['id']}"]}], turn=2)
+    reply = p.db.one("SELECT text FROM messages WHERE direction='out' AND kind='reply'")
+    assert reply["text"].count("#task=") == 3   # the coordinator path stored structured task links
+    now = time.time()
+    assert chatdigest.fallbacks(p, now + chatdigest.DEFAULT_FALLBACK_S + 60) == []
+    assert p.db.q("SELECT id FROM messages WHERE ref=?", (chatdigest.FALLBACK_REF,)) == []
+    assert p.db.kv(chatdigest.FALLBACK_KV) == []
+
+
 def test_a_reply_delivering_one_obligation_free_task_leaves_the_other_s_fallback_armed(env, monkeypatch):
     """Two plain reply_chat tasks (no obligation between them) in one chat: a reply whose `delivers`
     names only A is about A, never the chat's answer for B, so B's outcome line still posts."""
