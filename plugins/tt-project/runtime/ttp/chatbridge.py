@@ -71,6 +71,7 @@ from __future__ import annotations
 import email.utils
 import hashlib
 import hmac
+import http.client
 import http.server
 import io
 import json
@@ -92,8 +93,9 @@ from . import endpoint, glmquota, inflight, modelquota, redact, serverhealth
 from .providers.base import challenged
 
 UPSTREAM_TIMEOUT_S = 600
-# A streamed call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
-# waited out to UPSTREAM_TIMEOUT_S. Healthy streamed calls of recent chat runs went quiet at most 21 s (p99 4.9 s)
+# A call that sends no byte for this long is cut and answered as a retryable error (a hung call), not
+# waited out to UPSTREAM_TIMEOUT_S. A whole-answer client call is sent upstream as a stream and assembled
+# (Bridge._whole), so it is cut the same way. Healthy streamed calls of recent chat runs went quiet at most 21 s (p99 4.9 s)
 # before the first byte or between chunks; 120 s is about 5x the max. 0 turns it off;
 # providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
@@ -888,6 +890,34 @@ def usage_of(u: dict | None) -> dict:
             "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0}
 
 
+def assemble_chat(chunks: list[dict]) -> dict:
+    """The Chat Completions answer a stream's chunks add up to: each choice's content and reasoning
+    joined, tool calls gathered by index (id and name kept, arguments joined), its finish_reason, and the
+    last usage and ids the stream gave."""
+    out: dict = {"object": "chat.completion"}
+    choices: dict[int, dict] = {}
+    calls: dict[tuple, dict] = {}
+    for ch in chunks:
+        out.update({k: ch[k] for k in ("id", "model", "created", "system_fingerprint", "usage") if ch.get(k) is not None})
+        for c in ch.get("choices") or ():
+            i = c.get("index") or 0
+            slot = choices.setdefault(i, {"index": i, "message": {"role": "assistant", "content": None}, "finish_reason": None})
+            d = c.get("delta") or {}
+            for f in ("content",) + REASONING_FIELDS:
+                if isinstance(d.get(f), str):
+                    slot["message"][f] = (slot["message"].get(f) or "") + d[f]
+            for pos, t in enumerate(d.get("tool_calls") or ()):
+                tc = calls.setdefault((i, t.get("index", pos)), {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+                tc["id"] = t.get("id") or tc["id"]
+                fn = t.get("function") or {}
+                tc["function"]["name"] += fn.get("name") or ""
+                tc["function"]["arguments"] += fn.get("arguments") or ""
+            slot["finish_reason"] = c.get("finish_reason") or slot["finish_reason"]
+    for (i, _), tc in sorted(calls.items(), key=lambda kv: kv[0]):
+        choices[i]["message"].setdefault("tool_calls", []).append(tc)
+    return {**out, "choices": [choices[i] for i in sorted(choices)]}
+
+
 def _msg_id() -> str:
     return "msg_" + uuid.uuid4().hex[:24]
 
@@ -1197,9 +1227,10 @@ class Bridge:
         self.thinking = dict(thinking or {})   # preserved thinking (thinking_of), {} when off
         self.thought = {"returned": 0, "sent": 0}   # reasoning turns given to the client / sent back upstream
         self.max_tokens, self.timeout = int(max_tokens or 0), timeout
-        self.idle_s = IDLE_TIMEOUT_S if idle_timeout_s is None else float(idle_timeout_s)   # streams only: _open
+        self.idle_s = IDLE_TIMEOUT_S if idle_timeout_s is None else float(idle_timeout_s)   # _open: every call is read as a stream
         self.context_window = int(context_window or 0)
         self.effort, self.fields, self.rejected = effort, dict(fields or {}), False   # effort_fields
+        self.no_stream = False   # the upstream refused a stream for a whole-answer call (_send): whole answers from then on
         self.token = secrets.token_urlsafe(24)
         self.last_fault, self.faults = "", {}   # the last call's endpoint fault kind (fault_of), counts
         self.upstream: dict = {}   # the last failed answer's HTTP status and error code (upstream_of)
@@ -1495,8 +1526,8 @@ class Bridge:
         r = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(req).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
             "Accept": "text/event-stream" if req.get("stream") else "application/json"})
-        # A socket timeout is per read, so a stream's idle limit cuts a call that goes quiet; one whole answer
-        # (no stream) has no byte to wait for before its end, so it keeps the full timeout.
+        # A socket timeout is per read, so a stream's idle limit cuts a call that goes quiet; a plain whole
+        # answer (an upstream that refused a stream) has no byte to wait for before its end: the full timeout.
         wait = self.idle_s if req.get("stream") and 0 < self.idle_s < self.timeout else self.timeout
         return urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=wait)
 
@@ -1534,9 +1565,11 @@ class Bridge:
             glmquota.pace_full(model, got, adaptive=self.quota.get("pace_adaptive", True))
         return wait
 
-    def _send(self, h: _Handler, make) -> tuple | None:
+    def _send(self, h: _Handler, make, whole: bool = False) -> tuple | None:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
-        field's retry and swaps: (response, request sent), or None once an error was answered to `h`."""
+        field's retry and swaps: (response, request sent), or None once an error was answered to `h`.
+        `whole`: the client wants one whole answer, which `make` asks the upstream to stream (_streamed);
+        a 400 naming the stream sends it again without."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
         held = [0.0]   # this call's waits (pace, quota, busy, slot): no bytes reach the client meanwhile
         while True:
@@ -1575,6 +1608,9 @@ class Bridge:
                         detail = e.read(2000).decode("utf-8", "replace")
                     except Exception:
                         detail = ""
+                if whole and not self.no_stream and e.code in REJECT_STATUSES and re.search(r"(?<![a-z])stream", detail.lower()) and not too_long(detail):
+                    self.no_stream = True
+                    continue
                 got = glmquota.parse(detail, e.headers) if e.code == 429 else {}
                 left = short_quota_wait(detail, got) if e.code == 429 else None
                 if left is not None and (wait := self._quota_wait(used, got, left, held[0])) is not None:
@@ -1617,6 +1653,49 @@ class Bridge:
                 return None
             return resp, req
 
+    def _streamed(self, req: dict, body: dict) -> dict:
+        """`req` as a stream asking for usage; a whole-answer client call too (_whole), unless the upstream refused one."""
+        if not body.get("stream") and self.no_stream:
+            return req
+        return {**req, "stream": True, "stream_options": {**(req.get("stream_options") or {}), "include_usage": True}}
+
+    def _whole(self, h: _Handler, resp) -> dict | None:
+        """The whole answer of a call the client wanted whole: the upstream's stream read under the idle limit
+        and added up (assemble_chat), or its plain JSON body. None once a failure was answered to `h`: a
+        stream that went quiet or broke (a hung call, counted and retryable as _stream's), or one cut short."""
+        try:
+            if "event-stream" not in (resp.headers.get("Content-Type") or ""):
+                return json.loads(resp.read())
+            chunks, done = [], False
+            for raw in resp:
+                if getattr(h, "ttp_call", None) is not None:
+                    h.ttp_call.byte()
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:") or not line[5:].strip():
+                    continue
+                if line[5:].strip() == "[DONE]":
+                    done = True
+                    break
+                chunk = json.loads(line[5:])
+                if not isinstance(chunk, dict):
+                    raise ValueError("not an object")
+                if chunk.get("error"):
+                    return chunk
+                chunks.append(chunk)
+                done = done or any(c.get("finish_reason") for c in chunk.get("choices") or ())
+            if not done:
+                raise ValueError("cut short")
+            return assemble_chat(chunks)
+        except (ValueError, http.client.IncompleteRead):
+            self._end_call(h, 0, "parse")
+            h._reply(*self._malformed("the upstream answer is not complete JSON"))
+        except OSError as e:
+            self._end_call(h, 0, "stream")
+            self._fault(0)
+            self._hung(e)
+            h._reply(*error_for(0, self._scrub(str(e))))
+        return None
+
     def relay(self, h: _Handler, body: dict) -> None:
         """An OpenAI chat-completions call passed through as asked (its own tools and messages), on the
         run's model and effort fields, with the same waits, swaps and fault records as forward; its usage
@@ -1626,21 +1705,17 @@ class Bridge:
             if self.thinking and isinstance(body.get("messages"), list):
                 req = keep_template_thinking(self.thinking, used, {
                     **req, "messages": relay_reasoning(self.thinking, used, body["messages"])})
-            if req.get("stream"):
-                req["stream_options"] = {**(req.get("stream_options") or {}), "include_usage": True}
-            return req
-        got = self._send(h, make)
+            return self._streamed(req, body)
+        got = self._send(h, make, not body.get("stream"))
         if got is None:
             return
         resp, req = got
         self._sent_back(req)
         with resp:
-            if not req.get("stream"):
-                try:
-                    data = json.loads(resp.read())
-                except ValueError:
-                    self._end_call(h, 0, "parse")
-                    return h._reply(*self._malformed("the upstream answer is not JSON"))
+            if not body.get("stream"):
+                data = self._whole(h, resp)
+                if data is None:
+                    return
                 if data.get("error"):
                     self._end_call(h, 0, "other")
                     return h._reply(*self._fault_reply(_chunk_error(data, self._scrub), data))
@@ -1772,19 +1847,18 @@ class Bridge:
         self._rejected(body)
         if self._looped(h, body):
             return
-        got = self._send(h, lambda used: to_chat(body, used, self.max_tokens, self.thinking, self.spill))
+        got = self._send(h, lambda used: self._streamed(to_chat(body, used, self.max_tokens, self.thinking, self.spill), body),
+                         not body.get("stream"))
         if got is None:
             return
         resp, req = got
         self._sent_back(req)
         think = not skips_thinking(self.thinking, req.get("model") or self.model)   # inbound: same guard
         with resp:
-            if not req.get("stream"):
-                try:
-                    data = json.loads(resp.read())
-                except ValueError:
-                    self._end_call(h, 0, "parse")
-                    return h._reply(*self._malformed("the upstream answer is not JSON"))
+            if not body.get("stream"):
+                data = self._whole(h, resp)
+                if data is None:
+                    return
                 if data.get("error"):
                     self._end_call(h, 0, "other")
                     return h._reply(*self._fault_reply(_chunk_error(data, self._scrub), data))

@@ -204,7 +204,7 @@ def test_chatbridge_non_streamed_reply_drops_reasoning_and_maps_stop_and_usage(m
     assert first["usage"]["output_tokens"] == 5
     assert second["stop_reason"] == "tool_use"
     assert [(c["id"], c["input"]) for c in second["content"]] == [("call_x", {"command": "ls"}), ("call_y", {"command": "id"})]
-    assert "stream" not in up.seen[0]["body"]
+    assert up.seen[0]["body"]["stream"] is True   # a whole answer is read as the upstream's stream (Bridge._whole)
 
 
 @pytest.mark.parametrize("status,code,kind,cls", [
@@ -2952,7 +2952,7 @@ def test_chatbridge_without_effort_fields_sends_the_request_unchanged(mock_chat)
     with Bridge(up.url, _CB_KEY, "made-up-model-a", effort="high") as b:
         _post(b, _EF_HI)
         st = {k: v for k, v in b.stats().items() if k != "server"}
-    assert up.seen[0]["body"] == to_chat(_EF_HI, "made-up-model-a")
+    assert {k: v for k, v in up.seen[0]["body"].items() if not k.startswith("stream")} == to_chat(_EF_HI, "made-up-model-a")
     assert st == {"last_fault": "", "faults": {}}, "no effort record without fields"
 
 
@@ -5548,16 +5548,88 @@ def test_chatbridge_lets_a_slow_but_steady_stream_finish_past_the_idle_limit(idl
     assert code == 200 and text.count("part") == 4 and st["faults"] == {}
 
 
-def test_chatbridge_idle_limit_leaves_a_whole_answer_its_full_timeout():
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+def test_chatbridge_cuts_a_whole_answer_call_whose_upstream_goes_silent_at_the_idle_limit_and_counts_it_hung(path):
+    import http.client
     from ttp.chatbridge import Bridge
-    up = _SlowChat(1.2, None)   # one answer after 1.2 s: no byte to wait for earlier
+    up = _SlowChat(6, [_IDLE_CHUNK], first_s=0)   # one chunk at once, then silent past the client's own 5 s
     try:
         with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
-            code, _ = _post(b, {**_STREAM_BODY, "stream": False})
+            c = http.client.HTTPConnection(*b.server.server_address, timeout=5)
+            t0 = time.time()
+            c.request("POST", path, json.dumps({**_STREAM_BODY, "stream": False}),
+                      {"Content-Type": "application/json", "x-api-key": b.token})
+            resp = c.getresponse()
+            code, text = resp.status, resp.read().decode()
+            spent = time.time() - t0
             st = b.stats()
+            c.close()
     finally:
         up.close()
-    assert code == 400 and "hung" not in st["faults"]
+    assert spent < 4 and code == 500 and json.loads(text)["error"]["type"] == "api_error", (spent, code, text)
+    assert st["faults"] == {"down": 1, "hung": 1}
+
+
+_PIECES = [
+    {"id": "c1", "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think "}}]},
+    {"choices": [{"index": 0, "delta": {"reasoning_content": "hard"}}]},
+    {"choices": [{"index": 0, "delta": {"content": "Hel"}}]},
+    {"choices": [{"index": 0, "delta": {"content": "lo"}}]},
+    {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                        "function": {"name": "run", "arguments": '{"cmd": '}}]}}]},
+    {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"ls"}'}}]}}]},
+    {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+    {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27,
+                              "prompt_tokens_details": {"cached_tokens": 12}}},
+]
+_WHOLE = {"id": "c1", "object": "chat.completion", "model": "m", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+    "role": "assistant", "content": "Hello", "reasoning_content": "think hard",
+    "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "run", "arguments": '{"cmd": "ls"}'}}]}}],
+    "usage": {"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27, "prompt_tokens_details": {"cached_tokens": 12}}}
+
+
+def test_chatbridge_whole_answer_built_from_the_upstream_stream_equals_the_upstream_whole_answer(mock_chat):
+    from ttp.chatbridge import Bridge
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": False}
+    whole, built = mock_chat((200, _WHOLE), (200, _WHOLE)), _SlowChat(0, _PIECES)
+    try:
+        got = {}
+        for name, url in (("whole", whole.url), ("built", built.url)):
+            with Bridge(url, _CB_KEY, "m") as b:
+                got[name] = (json.loads(_post(b, body, path="/v1/chat/completions")[1]),
+                             json.loads(_post(b, {**body, "max_tokens": 5}, path="/v1/messages")[1]))
+    finally:
+        built.close()
+    msg = lambda r: r["choices"][0]["message"]
+    for k in ("content", "reasoning_content", "tool_calls"):
+        assert msg(got["built"][0])[k] == msg(got["whole"][0])[k], k
+    assert got["built"][0]["choices"][0]["finish_reason"] == "tool_calls" and got["built"][0]["usage"] == _WHOLE["usage"]
+    anth = lambda r: {k: v for k, v in r.items() if k != "id"}
+    assert anth(got["built"][1]) == anth(got["whole"][1]) and got["built"][1]["usage"]["cache_read_input_tokens"] == 12
+
+
+def test_chatbridge_whole_answer_falls_back_to_a_plain_request_when_the_upstream_refuses_a_stream(mock_chat):
+    from ttp.chatbridge import Bridge
+    up = mock_chat((400, {"error": {"message": "stream not supported", "type": "invalid_request_error"}}),
+                   (200, _WHOLE), (200, _WHOLE))
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": False}
+    with Bridge(up.url, _CB_KEY, "m") as b:
+        codes = [_post(b, body, path="/v1/chat/completions")[0] for _ in range(2)]
+    sent = [x["body"] for x in up.seen if "body" in x]
+    assert codes == [200, 200] and len(sent) == 3, (codes, sent)
+    assert sent[0]["stream"] is True and not sent[1].get("stream") and not sent[2].get("stream")
+
+
+def test_a_run_finishing_with_hung_calls_in_its_bridge_stats_lands_them_in_the_model_counts(env, monkeypatch):
+    from ttp import modelquota
+    from ttp.daemon import Daemon
+    p = make(env)
+    _route_config(p)
+    d = Daemon(p.base)
+    monkeypatch.setattr(d, "observe", lambda *a, **k: None)
+    tid = p.db.add_task("build", "", kind="work", tier="light", priority=3, budget_usd=8.0, labels=[])
+    _route_finish(p, d, tid, {"rc": 0, "bridge": {"last_fault": "", "faults": {"hung": 2}, "usage": {"calls": 5}}})
+    assert modelquota._state()[_RT_MODEL]["calls"]["hung"] == 2
 
 
 def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_counts(env, monkeypatch):

@@ -2138,12 +2138,13 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    without a config change, set `TTP_CHAT_VENDOR_DEFAULTS=1` (all levers), `0` (none) or lever names
    separated by commas in the environment of the process that starts it. The run's exit record lists
    the levers that were on under `bridge.vendor`.
-   The bridge cuts a streamed call that sends no byte for `providers.chat.idle_timeout_s` seconds
+   The bridge cuts a call whose upstream sends no byte for `providers.chat.idle_timeout_s` seconds
    (default 120; 0 turns it off), before the first byte or between chunks, and answers it as a
    retryable error counted as hung (`faults.hung`, and `calls.hung` in `quota/_models.json`).
    `"vendor_values": {"<word>": {"idle_timeout_s": 300}}` sets one model family's limit, with or
-   without vendor defaults. A whole (non-streamed) answer sends nothing before its end, so it keeps
-   the full timeout.
+   without vendor defaults. A whole (non-streamed) answer is asked of the upstream as a stream and
+   assembled from it (content, reasoning, tool calls, finish reason, usage), so it gets the same
+   limit; an upstream that refuses a stream gets the plain request, which keeps the full timeout.
 9. Emission and loop guards, on by default (`"emission_guard": false` or `"loop_guard": false`
    under `providers.chat` turns one off). The emission guard mends tool arguments that do not
    parse, once and without a model call: a code fence around them, a trailing comma, or closing

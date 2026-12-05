@@ -161,7 +161,7 @@ def test_code_arm_day_table_guard_and_review_lines(env):
         if land:
             p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
                    "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
-        bridge = {"calls": 4, "in": 100, "cached": 900, "out": 50, "waits": 1, "refusals": 0, "wait_s": 2.0}
+        bridge = {"calls": 4, "in": 100, "cached": 900, "out": 50, "waits": 1, "refusals": 0, "hung": 1, "wait_s": 2.0}
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
                (t["id"], "worker", *_ca_served(arm), now - 60, now - 30, "ok", 0.0,
                 json.dumps({codearm.KEY: {"arm": arm, "bridge": bridge}})))
@@ -172,9 +172,9 @@ def test_code_arm_day_table_guard_and_review_lines(env):
     g, s = tab["arms"]["glm"], tab["arms"]["sonnet"]
     assert (g["tasks"], g["landed"], g["decided"], g["one_round_rate"]) == (6, 0, 6, 0.0)
     assert (s["tasks"], s["landed"], s["one_round_rate"]) == (6, 6, 1.0)
-    assert (g["in"], g["cached"], g["out"], g["waits"]) == (600, 5400, 300, 6)
+    assert (g["in"], g["cached"], g["out"], g["waits"], g["hung"]) == (600, 5400, 300, 6, 6)
     lines = codearm.table_lines(tab)
-    assert any(ln.startswith("- glm: 6 tasks") and "600 uncached + 5,400 cached" in ln for ln in lines)
+    assert any(ln.startswith("- glm: 6 tasks") and "hung 6," in ln and "600 uncached + 5,400 cached" in ln for ln in lines)
     row = codearm.guard_run(p.db, cfg, now + 1)
     assert row["tripped"] and row["new_trip"] and "points below" in row["why"] and row["p"] == 0.0011
     assert codearm.held(p.db, cfg)
@@ -336,17 +336,17 @@ def test_code_arm_the_report_gives_one_verdict_never_a_trip_beside_reverts_not_c
     assert any("reverts not compared" in ln for ln in codearm.guard_report_lines({**legacy, "reverts_vs": ""}))
 
 
-def test_code_arm_cap_moves_with_refusals_and_waits(env):
+def test_code_arm_cap_moves_with_refusals_hung_calls_and_waits(env):
     from ttp import codearm
     p = make(env)
     cfg = _ca_cfg()
     assert codearm.cap(p.db, cfg) == 4 and codearm.cap(p.db, {}) == 0
     now = time.time()
 
-    def run(refusals, wait_s):
+    def run(refusals, wait_s, hung=0, calls=10):
         p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
                (None, "worker", "chat", "m", now - 120, now - 60, "ok", 0.0, json.dumps(
-                   {codearm.KEY: {"bridge": {"calls": 10, "refusals": refusals, "wait_s": wait_s}}})))
+                   {codearm.KEY: {"bridge": {"calls": calls, "refusals": refusals, "hung": hung, "wait_s": wait_s}}})))
     run(0, 5.0)   # no refusals, 0.5 s a call: up one
     got = codearm.cap_tick(p.db, cfg, now)
     assert (got["cap"], got["was"]) == (5, 4) and "no refusals" in got["why"]
@@ -357,6 +357,14 @@ def test_code_arm_cap_moves_with_refusals_and_waits(env):
     got = codearm.cap_tick(p.db, cfg, now + 3700)   # refusals: down one
     assert (got["cap"], got["was"]) == (4, 5) and "2 refusals" in got["why"]
     assert codearm.cap(p.db, cfg) == 4
+    run(0, 5.0, hung=1)   # 1 hung call in 11: past HUNG_MAX, so down one as a refusal is
+    p.db.x("UPDATE runs SET ended=? WHERE id=(SELECT MAX(id) FROM runs)", (now + 7000,))
+    got = codearm.cap_tick(p.db, cfg, now + 7300)
+    assert (got["cap"], got["was"]) == (3, 4) and "1 hung" in got["why"], got
+    run(0, 5.0, hung=1, calls=99)   # 1 in 100 hung: under HUNG_MAX, up one
+    p.db.x("UPDATE runs SET ended=? WHERE id=(SELECT MAX(id) FROM runs)", (now + 10900,))
+    got = codearm.cap_tick(p.db, cfg, now + 11000)
+    assert (got["cap"], got["was"]) == (4, 3), got
     assert not codearm.full(p.db, cfg)
 
 

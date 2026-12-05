@@ -40,7 +40,8 @@ Daily: a per-arm table (day_table) for the daily review and a model-free switch-
 lands within one fix round more than `glm_guard_pts` points less often than Sonnet (each with `glm_guard_min`
 decided tasks), or has significantly more landed reverts per decided task within 3 days, the arm's share is held at 0 until the setting changes, the
 reason is recorded and one normal event goes out. The cap (cap_tick) starts at `glm_cap.start` concurrent runs;
-an hour with no refusals and low server waits raises it by one, an hour with refusals lowers it by one.
+an hour with no refusals and low server waits raises it by one, an hour with refusals (or hung calls past
+HUNG_MAX of its calls) lowers it by one.
 """
 from __future__ import annotations
 
@@ -83,6 +84,7 @@ GUARD_KEEP = 90
 GUARD_RULE = 3                      # the guard's verdict rule: a trip recorded under another one is judged again
 CAP = {"start": 4, "min": 1, "max": 16}   # glm_cap {"start", "min", "max"} sets them (1-64)
 CAP_EVERY_S = 3600.0
+HUNG_MAX = 0.05                    # hung calls (cut at the idle limit) over all calls that lower the cap, as refusals do
 WAIT_LOW_S = 10.0                   # mean server wait per call (chatbridge per_call wait_s) that still counts as low
 
 
@@ -489,7 +491,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
     for the model that served the change (_served_arm), the rest for the arm the task was given."""
     from . import chaincap, landed
     out = {a: {"tasks": 0, "reviewed": 0, "review_fails": 0, "landed": 0, "rounds": 0, "land_s": [], "bounces": 0,
-               "reverts": 0, "decided": 0, "one_round": 0, "waits": 0, "refusals": 0, "wait_s": 0.0, "in": 0,
+               "reverts": 0, "decided": 0, "one_round": 0, "waits": 0, "refusals": 0, "hung": 0, "wait_s": 0.0, "in": 0,
                "cached": 0, "out": 0, "usd": 0.0} for a in ARMS}
     reverts: dict[int, float] = {}
     for r in db.q("SELECT id, title, created FROM tasks WHERE title LIKE 'Revert #%' AND created>=? ORDER BY id", (since,)):
@@ -550,7 +552,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             a["bounces"] += rt.get("fallback") == BOUNCE
             g = n.get(KEY) if isinstance(n.get(KEY), dict) else {}
             s = g.get("bridge") if isinstance(g.get("bridge"), dict) else {}
-            for k in ("waits", "refusals", "in", "cached", "out"):
+            for k in ("waits", "refusals", "hung", "in", "cached", "out"):
                 a[k] += int(s.get(k) or 0)
             a["wait_s"] = round(a["wait_s"] + float(s.get("wait_s") or 0), 1)
             a["usd"] = round(a["usd"] + float(run["cost_usd"] or 0), 4)
@@ -700,7 +702,7 @@ def table_lines(tab: dict, held_why: str = "", held_ts: float = 0.0) -> list[str
         rounds = f"{a['rounds_per_landed']:g}" if a.get("rounds_per_landed") is not None else "n/a"
         out.append(f"- {name}: {a['tasks']} tasks, first-try review fails {fr}, landed {a['landed']} "
                    f"({rounds} fix rounds, median {land} to land), bounces {a['bounces']}, reverts {a['reverts']}, "
-                   f"server waits {a['waits']} ({a['wait_s']:g} s), refusals {a['refusals']}, tokens in "
+                   f"server waits {a['waits']} ({a['wait_s']:g} s), refusals {a['refusals']}, hung {a['hung']}, tokens in "
                    f"{a['in']:,} uncached + {a['cached']:,} cached, out {a['out']:,}, ${a['usd']:.2f}")
     if held_why:
         since = time.strftime(" since %m-%d %H:%M", time.localtime(held_ts)) if held_ts else ""
@@ -753,7 +755,7 @@ def cap_tick(db, cfg: dict, now: float | None = None) -> dict | None:
     got = got if isinstance(got, dict) else {}
     if now - float(got.get("ts") or 0) < CAP_EVERY_S:
         return None
-    runs = calls = refusals = 0
+    runs = calls = refusals = hung = 0
     wait_s = 0.0
     for r in db.q("SELECT note FROM runs WHERE role='worker' AND ended>=? AND note LIKE ?",
                   (now - CAP_EVERY_S, f'%"{KEY}"%')):
@@ -764,11 +766,12 @@ def cap_tick(db, cfg: dict, now: float | None = None) -> dict | None:
         runs += 1
         calls += int(b.get("calls") or 0)
         refusals += int(b.get("refusals") or 0)
+        hung += int(b.get("hung") or 0)
         wait_s += float(b.get("wait_s") or 0)
     old = cap(db, cfg)
     new, why = old, "no change"
-    if refusals:
-        new, why = max(s["cap"]["min"], old - 1), f"{refusals} refusals in the last hour"
+    if refusals or (hung and hung >= HUNG_MAX * (calls + hung)):
+        new, why = max(s["cap"]["min"], old - 1), f"{refusals} refusals, {hung} hung calls in the last hour"
     elif runs and wait_s / max(calls, 1) < WAIT_LOW_S:
         new, why = min(s["cap"]["max"], old + 1), f"{runs} runs, no refusals, mean server wait {wait_s / max(calls, 1):.1f} s"
     elif not runs:
