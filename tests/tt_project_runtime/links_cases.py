@@ -50,6 +50,10 @@ def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
     assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example-org/other/pull/7)"
     assert links.linkify("PR 8", cfg) == "[PR 8](https://github.com/example-org/project/pull/8)"
     assert "example-org/project/pull/7" in links.linkify("example-org/project PR 7", cfg)
+    listed = {**cfg, "pr_repos": {"7": "example-org/other", "8": "example.org/third"}}
+    assert links.linkify("PRs 7 and 8", listed) == (
+        "[PRs 7](https://github.com/example-org/other/pull/7) and "
+        "[8](https://github.com/example.org/third/pull/8)")
     bare = {"single_repo": "", "pr_repos": {"7": "example-org/other"}}
     assert links.linkify("PR 7", bare) == "[PR 7](https://github.com/example-org/other/pull/7)"
     assert links.problems("PR 7", bare) == []
@@ -60,12 +64,12 @@ def test_pr_repos_tsv_path_and_malformed_entries(env, tmp_path):
     p = make(env)
     p.set_config("links.repo", "example-org/project")
     table = tmp_path / "prs.tsv"
-    table.write_text("7\texample-org/other\nnot-a-number\texample-org/ignored\n"
+    table.write_text("7\texample.org/other.repo\nnot-a-number\texample-org/ignored\n"
                      "8\tnot-a-repo\n9\texample-org/extra\tcolumn\n")
     p.set_config("links.pr_repos", str(table))
     cfg = links.config(p)
-    assert cfg["pr_repos"] == str(table)
-    assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example-org/other/pull/7)"
+    assert cfg["pr_repos"] == {"7": "example.org/other.repo"}
+    assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example.org/other.repo/pull/7)"
     for n in (8, 9):
         assert links.linkify(f"PR {n}", cfg) == \
             f"[PR {n}](https://github.com/example-org/project/pull/{n})"

@@ -142,9 +142,7 @@ def _pr_repos(value) -> dict[str, str]:
     for number, repo in rows:
         number, repo = str(number).strip(), repo.strip() if isinstance(repo, str) else ""
         number = number.lstrip("0")
-        parts = repo.split("/")
-        if re.fullmatch(r"[1-9][0-9]*", number) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) \
-                and all(p not in ("", ".", "..") for p in parts):
+        if re.fullmatch(r"[1-9][0-9]*", number) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
             out[number] = repo
     return out
 
@@ -237,8 +235,12 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
             if not g.get("qname") or _own_repo(g["qname"], repos, single):
                 lead = ""
             head = m.group(0)[len(lead):m.end("pnum") - m.start()]
+            def listed_pr(x: re.Match) -> str:
+                n = x.group(0)
+                mapped = "" if g.get("qname") else pr_repos.get(n.lstrip("#").lstrip("0"), "")
+                return one_pr(n, g["pword"], n, mapped or repo)
             return (lead + one_pr(head, g["pword"], g["pnum"], repo)   # then each number of its list
-                    + re.sub(r"#?\d+", lambda x: one_pr(x.group(0), g["pword"], x.group(0), repo), g["plist"]))
+                    + re.sub(r"#?\d+", listed_pr, g["plist"]))
         if g.get("sha") is not None:   # a commit of the project's own repo: git must know it there
             sha = g["sha"]
             if not (single and commit_ok and _is_sha(sha) and commit_ok(sha)):
@@ -377,7 +379,7 @@ def config(p, db=None, base=UNSET) -> dict:
     return {"jira_base": str(links.get("jira_base") or "").rstrip("/"),
             "jira_keys": [str(k) for k in (links.get("jira_keys") or [])],
             "repos": links.get("repos") or {},
-            "pr_repos": links.get("pr_repos") or {},
+            "pr_repos": _pr_repos(links.get("pr_repos")),
             "single_repo": (repo or {}).get("single") or str(links.get("repo") or ""),
             "file_url": file_url, "is_file": is_file, "ref_ok": exists, "ref_url": _ref_url(web, exists),
             "commit_ok": commit_ok}

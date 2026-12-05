@@ -16,14 +16,34 @@ def _mq_alternates(home, models):
 
 
 
-def test_account_config_round_trips_a_list_of_objects(env, monkeypatch, capsys):
-    from ttp import cli, modelquota
+def test_account_config_round_trips_nested_values_and_keeps_ranking_defaults(env, monkeypatch, capsys, tmp_path):
+    from ttp import cli, modelquota, project, rankfresh
     _mq_home(env, monkeypatch)
-    want = [{"model": "alt-a", "tiers": ["light"]}, {"model": "alt-b"}]
-    cli.main(["config", "--account", modelquota.ALT_KEY, json.dumps(want)])
-    capsys.readouterr()
-    cli.main(["config", "--account", modelquota.ALT_KEY])
-    assert json.loads(capsys.readouterr().out) == want
+    cases = [
+        (modelquota.ALT_KEY, [{"model": "alt-a", "tiers": ["light"]}, {"model": "alt-b"}]),
+        (rankfresh.KEY, ["example-org/model-a"]),
+        ("providers.chat.rank_exclude", ["example-org/model-b"]),
+        ("providers.chat.class_ranking", {"standard": ["example-org/model-a"]}),
+        ("providers.chat.class_prefs", {"standard": {"prefer": "smart"}}),
+        (rankfresh.SOURCE_KEY, "https://example.invalid/ranking.json"),
+        (rankfresh.EVERY_KEY, 7200),
+        (rankfresh.KEY_FILE_KEY, str(tmp_path / "ranking-key")),
+        ("providers.chat.served_every_s", 12),
+        ("providers.chat.served_idle_s", 34),
+        ("providers.chat.quota_hourly_cap", 1000),
+        ("providers.chat.quota_cap_lift", "auto"),
+    ]
+    assert {key for key, _ in cases} == set(project.ACCOUNT_NESTED_KEYS)
+    for key, want in cases:
+        cli.main(["config", "--account", key, json.dumps(want)])
+        capsys.readouterr()
+        cli.main(["config", "--account", key])
+        assert json.loads(capsys.readouterr().out) == want, key
+    for key, want in ((rankfresh.SOURCE_KEY, rankfresh.SOURCE), (rankfresh.EVERY_KEY, rankfresh.EVERY_S)):
+        cli.main(["config", "--account", key, ""])
+        capsys.readouterr()
+        cli.main(["config", "--account", key])
+        assert json.loads(capsys.readouterr().out) == want, key
 
 
 def _mq_setup(env, monkeypatch, alternates=("alt-a", "alt-b"), served=("alt-a", "alt-b"), on=True):

@@ -283,7 +283,8 @@ coordinator with that evidence.
   plugin retired, such as `coordinator.unblock_effort`, by itself), and a key whose default is a list or an object
   refuses a value of another type without writing it, except the plain forms its reader takes
   (`budget.compact_window_tokens`: one non-negative number for every tier;
-  `budget.resume_lost` and `waiting.wake_gate`: `false`, off; `coordinator.conclusion_floor`: a string such
+  `links.pr_repos`: a TSV path; `budget.resume_lost` and `waiting.wake_gate`: `false`, off;
+  `coordinator.conclusion_floor`: a string such
   as `standard/high` or `off`; `providers_allowed`: a comma-separated string; `coordinator.provider_failover_to`
   and `ack_wait.probe_commands`: one string). The coordinator's `config_set` and the web app's
   settings do the same: `''` removes the key and a mistyped list or object is refused, writing nothing.
