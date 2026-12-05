@@ -24,7 +24,7 @@ _NAME = re.compile(r"\d{4}-\d{2}-\d{2}_\d{6}_\d+\.log")   # a job log; the folde
 _FIELD = re.compile(r"^(WORKSPACE|STATUS|RUNTIME):\s*(\S.*?)\s*$", re.M)
 
 
-def _job(path: Path, runs: Path, fast_s: float) -> tuple[str, int] | None:
+def _fast_failure(path: Path, runs: Path, fast_s: float) -> tuple[str, int] | None:
     """(run folder name, job id) when this log is a job of a run folder that failed within fast_s."""
     try:
         if path.stat().st_size > MAX_BYTES:
@@ -54,7 +54,7 @@ def fast_failures(logs: Path, runs: Path, now: float, window_s: float, fast_s: f
                 continue
         except OSError:
             continue
-        job = _job(logs / name, runs, fast_s)
+        job = _fast_failure(logs / name, runs, fast_s)
         if job:
             out.setdefault(job[0], []).append(job[1])
     return out

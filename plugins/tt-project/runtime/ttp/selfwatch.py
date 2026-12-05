@@ -64,10 +64,13 @@ LOAD_SHARE = 0.5        # ... while the run uses this share of them
 GRACE_S = 5.0
 LEAK_GRACE_S = 600.0    # a process of an ended task is left this long before it is ended
 LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
+BROKER_FAST_N = 5.0     # broker jobs of one run that failed within BROKER_FAST_S ...
+BROKER_WINDOW_S = 600.0  # ... inside this window stop its task
+BROKER_FAST_S = 5.0     # a broker job that failed this quickly counts
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
-            "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": 5.0,
-            "broker_window_s": 600.0, "broker_fast_s": 5.0, "broker_logs": brokerloop.LOGS}
+            "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": BROKER_FAST_N,
+            "broker_window_s": BROKER_WINDOW_S, "broker_fast_s": BROKER_FAST_S, "broker_logs": brokerloop.LOGS}
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
