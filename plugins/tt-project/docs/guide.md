@@ -2128,8 +2128,8 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    on this host has in flight at once (workers' bridges, benches, probes and babysat decisions),
    counted together through slot files under the account's `locks/chat-inflight` folder; a process
    that dies frees its slot. Unset (the default) there is no cap. Only the user raises or removes
-   it; anyone may lower it. A capacity or rate-limit answer (429, 503, 529) halves the host's level
-   at once (floor 1), and it comes back by one per quiet minute, never above the cap; busy retries
+   it; anyone may lower it. A capacity or rate-limit answer (429, 503, 529) halves that model's level
+   at once (floor 1; the total stays at most the cap), and it comes back by one per quiet minute, never above the cap; busy retries
    wait with exponential backoff and jitter. A call that finds no slot waits; one that waits past
    the busy limit goes back to Claude Code as overloaded. The run's exit record counts its waits
    under `bridge.inflight`, and its bad output under `bridge.bad_output`: tool calls Claude Code

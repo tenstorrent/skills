@@ -140,6 +140,31 @@ def test_inflight_normal_call_on_the_global_slots_outranks_a_low_call_of_another
         glm.release()
 
 
+def test_inflight_call_held_back_by_its_own_level_never_holds_back_another_model(env):
+    from ttp import inflight
+    _cap(2)
+    inflight.refused(model="glm")   # GLM's level is one
+    glm = inflight.acquire(0.0, cls="normal", model="glm")
+    kimi = inflight.acquire(0.0, cls="low", model="kimi")
+    assert glm and kimi and inflight.held() == 2, "the global cap is full"
+    seen = []
+    def sleep(s):   # a second GLM call (normal, then mid) waits on GLM's level with the cap full
+        seen.append(inflight.higher_waiting("low", model="kimi"))
+        kimi.release()
+        got = inflight.acquire(0.0, cls="low", model="kimi")
+        seen.append(got is not None)
+        if got:
+            got.release()
+    for cls in ("normal", "mid"):
+        seen.clear()
+        assert inflight.acquire(0.5, cls=cls, model="glm", sleep=sleep, clock=iter([0, 0, 1, 1, 1]).__next__) is None
+        assert seen == [False, True], f"a {cls} GLM call waiting on its own level leaves Kimi's low calls alone"
+        kimi = inflight.acquire(0.0, cls="low", model="kimi")
+        assert kimi
+    glm.release()
+    kimi.release()
+
+
 def test_inflight_waits_export_for_the_exit_record():
     from ttp import inflight
     w = inflight.Waits()

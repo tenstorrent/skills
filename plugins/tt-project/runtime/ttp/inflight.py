@@ -177,17 +177,18 @@ def _try(d: Path, n: int, prefix: str = "slot.") -> tuple[int, int] | None:
 
 
 def _lease(d: Path, model: str | None, n: int, limit: int) -> tuple[int, int, int | None] | str:
-    """Take one global slot and one of the model's own slots, or neither: then which was full,
-    "global" or "own" (the model's level)."""
-    got = _try(d, limit if model else n)
-    if got is None:
-        return "global"
+    """Take one of the model's own slots and one global slot, or neither: then which was full,
+    "own" (the model's level) or "global"."""
     if not model:
-        return (*got, None)
+        got = _try(d, n)
+        return (*got, None) if got else "global"
     own = _try(d, n, f"model-{_model_key(model)}.slot.")
     if own is None:
-        os.close(got[0])
         return "own"
+    got = _try(d, limit)
+    if got is None:
+        os.close(own[0])
+        return "global"
     return got[0], got[1], own[0]
 
 
@@ -270,7 +271,7 @@ def acquire(timeout_s: float, sleep=time.sleep, clock=time.monotonic, low: bool 
                 d.mkdir(parents=True, exist_ok=True)
             except OSError:
                 return Slot(model=model)   # the account home cannot be written: no cap can hold, never stop the call
-            got = "global" if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
+            got = ("own" if model else "global") if higher_waiting(cls, d, model) else _lease(d, model, n, limit)
             if not isinstance(got, str):
                 return Slot(got[0], got[1], round(clock() - start, 3), got[2], model)
             if clock() - start >= timeout_s:
