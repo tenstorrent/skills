@@ -66,6 +66,7 @@ PLUGIN_DIRS = ("/usr/local/lib/docker/cli-plugins", "/usr/local/libexec/docker/c
 # Harbor needs Python 3.12+; RECIPE names this install route, so a failure marker of an older one is stale.
 MIN_PY, RECIPE, INSTALL_RETRY_S = (3, 12), "venv-py3.12+", 6 * 3600
 INSTALL_TIMEOUT_S, TASK_TIMEOUT_S, RETRY_S, CORES_PER_TRIAL, MAX_SLOTS, MAX_RATE_WAITS = 900, 3600, 60, 4, 8, 24
+_SLOT_QUEUE, _SLOT_ARRIVAL = threading.Lock(), 0.0
 # A public 20-task subset of Terminal-Bench 2.0: run first in each cycle; alone without a local dataset folder.
 DEFAULT_TASKS = ("adaptive-rejection-sampler", "code-from-image", "count-dataset-tokens", "custom-memory-heap-crash",
                  "db-wal-recovery", "dna-insert", "financial-document-processor", "gcode-to-text", "git-multibranch",
@@ -176,7 +177,10 @@ def slot(home: Path, st: dict, sleep: Callable = time.sleep, env: dict | None = 
     host = docker_host(env)
     d = home / (f"tb-slots-{slug(host)}" if host else "tb-slots")
     d.mkdir(parents=True, exist_ok=True)
-    ticket = locks.enqueue(d, "trial", "Terminal-Bench trial")
+    global _SLOT_ARRIVAL
+    with _SLOT_QUEUE:   # the shared queue names tickets by arrival and pid; same-process callers need distinct arrivals
+        _SLOT_ARRIVAL = max(time.time(), _SLOT_ARRIVAL + 0.000001)
+        ticket = locks.enqueue(d, "trial", "Terminal-Bench trial", since=_SLOT_ARRIVAL)
 
     def take(rng):
         for i in rng:

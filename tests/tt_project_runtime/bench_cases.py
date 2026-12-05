@@ -2812,6 +2812,7 @@ def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_
     monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
     home, st = env["tmp"] / "fair-slots", {"concurrency": 1}
     holder = harborslice.slot(home, st)
+    monkeypatch.setattr(harborslice.time, "time", lambda: 1_700_000_000.0)
     b_waiting, a_waiting, b_got, release_b, stop = [threading.Event() for _ in range(5)]
     errors = []
 
@@ -2849,6 +2850,7 @@ def test_harbor_trial_slot_goes_to_a_waiter_before_the_previous_holder_re_takes_
         release_b.set()
         a.join(5)
         b.join(5)
+    assert not a.is_alive() and not b.is_alive()
     assert not errors
 
 
