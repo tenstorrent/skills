@@ -122,7 +122,7 @@ def test_a_codex_apply_patch_cannot_touch_a_listed_guard_outside_a_harness_task(
 def test_an_upgrade_leaves_local_guards_and_their_setting_alone(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     (p.harness / "guards").mkdir()
     (p.harness / "guards" / "no_wipe.py").write_text(NO_WIPE)
     p.set_config("guards.local", ["guards/no_wipe.py"])
@@ -139,7 +139,7 @@ def test_an_upgrade_leaves_local_guards_and_their_setting_alone(env, monkeypatch
 def test_a_hook_py_upgrade_conflict_names_the_local_guard_setting(env, monkeypatch, capsys):
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     hook_py = p.harness / "runtime" / "ttp" / "hook.py"
     old = 'f"tt-project: {why}."'
     hook_py.write_text(hook_py.read_text().replace(old, 'f"tt-project (project): {why}."', 1))

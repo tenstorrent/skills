@@ -15192,6 +15192,14 @@ def _upgrade_holds(p: Project, a) -> None:
     _occupancy_hold(p, a, "deploy", auto_rec=p if a.auto else None)
 
 
+def _line_buffered(stream) -> None:
+    """Flush each line of stream, a pipe or file that otherwise buffers its output until exit."""
+    try:
+        stream.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
 def cmd_upgrade(a) -> None:
     """Merge the installed template into a project's harness. The harness repo keeps pristine
     template snapshots on its `upstream` branch, so this is an ordinary three-way merge. `--auto` is
@@ -15205,6 +15213,7 @@ def cmd_upgrade(a) -> None:
     runs on and restarts when it takes the request a sandboxed caller left it), exit 1 = it failed or the
     runtime was rolled back. 75 never means main moved."""
     from . import locks, release
+    _line_buffered(sys.stdout)   # a caller's time limit kills this run: its progress must already be out
     p = _upgrade_project(a)
     _log_upgrade_invoker(p, a)
     if a.hold or a.release or a.until or a.until_probe or a.why:
@@ -15465,7 +15474,8 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
     print("harness up to date with the installed template; restarting the daemon")
     from . import service
     upjournal.step(p, "restarting")
-    res = service.restart_running(p)    # a stopped daemon stays stopped: it starts on the new files
+    print(service.restart_waits_line(p, service.UPGRADE_RESTART_BUDGET_S))
+    res = service.restart_running(p, service.UPGRADE_RESTART_BUDGET_S)    # a stopped daemon stays stopped: it starts on the new files
     if not auto:
         _exit_for_restart(res)
         return

@@ -2077,7 +2077,7 @@ def test_upgrade_fails_naming_the_links_a_bridge_restart_left_down(env, tmp_path
             m.setenv("HOME", str(tmp_path))
             return real("darwin", conf, wait_s=0)
     monkeypatch.setattr(bridge, "refresh_checked", checked)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     monkeypatch.setattr(cli, "_upgrade", lambda *a, **k: None)   # the template merge is not under test
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), pytest.raises(SystemExit) as e:

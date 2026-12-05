@@ -209,7 +209,7 @@ def test_checks_child_stop_line_never_follows_a_symlink(env, tmp_path, monkeypat
 def test_upgrade_unfinished_merge_line_never_follows_a_symlinked_upgrade_log(env, tmp_path, monkeypatch, capsys):
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
     _git_out(h, "checkout", "-qb", "side")

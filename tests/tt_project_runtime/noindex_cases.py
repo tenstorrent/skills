@@ -48,7 +48,7 @@ def test_a_macos_upgrade_moves_the_folders_with_a_task_open_and_loses_nothing(en
     from ttp import cli, noindex, service
     from ttp.project import Project
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     t = p.db.add_task("Open work", "x", kind="code", tier="standard", origin="coordinator")
     run = p.runs / "41"
     run.mkdir(parents=True)

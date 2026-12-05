@@ -14223,7 +14223,7 @@ def test_upgrade_refreshes_the_digests_its_pre_merge_commit_changes(env, monkeyp
     fail on them. A plan pinned at a definition commit cannot be refreshed: the upgrade says so."""
     p = make(env)
     from ttp import checkplan, cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _fake_check_plan_ttp(env["home"], monkeypatch, env["home"] / "plan.log")
     h = p.harness
     mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"

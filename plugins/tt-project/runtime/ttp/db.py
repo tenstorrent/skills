@@ -115,12 +115,14 @@ CREATE TABLE IF NOT EXISTS runs (
   cost_basis TEXT, head TEXT);
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS runs_ended ON runs(ended);
+CREATE INDEX IF NOT EXISTS runs_task_started ON runs(task, started);
 
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, source TEXT NOT NULL,
   kind TEXT NOT NULL, fingerprint TEXT, severity TEXT NOT NULL DEFAULT 'normal',
   text TEXT NOT NULL, data TEXT, status TEXT NOT NULL DEFAULT 'new', task INTEGER);
 CREATE INDEX IF NOT EXISTS events_status ON events(status);
+CREATE INDEX IF NOT EXISTS events_task_ts ON events(task, ts);
 
 CREATE TABLE IF NOT EXISTS carry_state(
   task INTEGER PRIMARY KEY, phase TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, head TEXT, review_run INTEGER,

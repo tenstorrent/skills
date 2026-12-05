@@ -331,7 +331,7 @@ def _rolled_back_release(env, monkeypatch):
     p = make(env)
     h = p.harness
     p.db.set_kv("harness_good", {"commit": _git_out(h, "rev-parse", "HEAD")})
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env)
     lib = env["home"] / "lib" / "current" / "runtime" / "ttp"
     (lib / "SOURCE_COMMIT").write_text("bbbb2222\n")
@@ -368,7 +368,7 @@ def test_a_rollback_of_a_local_runtime_edit_is_kept_by_the_upgrade(env, monkeypa
     from ttp import cli, service
     p = make(env)
     h = p.harness
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env)
     cli.main(["upgrade", "demo"])
     p.db.set_kv("harness_good", {"commit": _git_out(h, "rev-parse", "HEAD")})

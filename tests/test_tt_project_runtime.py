@@ -10227,7 +10227,7 @@ def test_a_conflicting_upgrade_leaves_the_harness_untouched_and_queues_a_task(en
     p = make(env)
     from ttp import cli, service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     h = p.harness
     (h / "prompts" / "kind-harness.md").write_text("# Harness task, this project's way\n")
     _git_out(h, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local prompt")
@@ -10259,7 +10259,7 @@ def test_the_queued_upgrade_task_can_merge_and_commit_without_a_git_identity(env
     in a fresh worktree must not fail with 'empty ident name'."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     (h / "prompts" / "kind-harness.md").write_text("# Harness task, this project's way\n")
     _git_out(h, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local prompt")
@@ -10328,7 +10328,7 @@ def test_upgrade_adds_the_harness_pytest_ini_unless_the_project_has_its_own_pyte
     with monkeypatch.context() as m:
         m.setattr(cli, "HARNESS_ROOT_FILES", ())
         p = make(env)                   # a project from before the template shipped pytest.ini
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     assert not (p.harness / "pytest.ini").exists()
     for name, text in own.items():
         (p.harness / name).write_text(text)
@@ -10353,7 +10353,7 @@ def test_upgrade_adds_the_harness_pytest_ini_unless_the_project_has_its_own_pyte
 def test_upgrade_reports_a_new_source_commit_at_the_same_version(env, monkeypatch, capsys):
     p = make(env)
     from ttp import __version__, cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"
     _install_template(env)
     mark.write_text("aaaa1111\n")
@@ -10378,7 +10378,7 @@ def test_upgrade_leaves_a_running_harness_tasks_new_files_for_it_to_commit(env, 
     unless no harness task runs or the upgrade runs inside that very run."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"
     _install_template(env)
@@ -10427,7 +10427,7 @@ def test_pre_upgrade_commit_lists_its_files_keeps_runtime_data_out_and_tells_the
     edits get a spec update naming the commit; a running one's steer file gets it too."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"
     _install_template(env)
@@ -10498,7 +10498,7 @@ def test_pre_upgrade_commit_lists_its_files_keeps_runtime_data_out_and_tells_the
 def test_a_merged_runtime_that_does_not_import_is_not_applied(env, monkeypatch):
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env)
     lib = env["home"] / "lib" / "current" / "runtime" / "ttp" / "daemon.py"
     lib.write_text(lib.read_text() + "\ndef broken(:\n")
@@ -10520,7 +10520,7 @@ def test_upgrade_restores_runtime_files_a_crash_left_empty(env, monkeypatch, com
     "local changes" and the merge kept them: version 'unknown', `cannot import name 'poll_s' from 'ttp'`."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     synced = []
     monkeypatch.delenv("TTP_TEST_NO_SYNC")   # this test checks the flush itself
     monkeypatch.setattr(os, "sync", lambda: synced.append(1))
@@ -10557,7 +10557,7 @@ def test_upgrade_never_commits_runtime_files_a_crash_deleted_or_cut(env, monkeyp
     poll_s as "local harness changes"; the merged runtime then failed `import ttp.daemon`."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     _install_template(env)
     (env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT").write_text("abc1234\n")
@@ -10584,7 +10584,7 @@ def test_upgrade_never_commits_runtime_files_a_crash_deleted_or_cut(env, monkeyp
 def test_upgrade_refuses_when_a_lost_runtime_file_cannot_be_restored(env, monkeypatch):
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     _install_template(env)
     (env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT").write_text("abc1234\n")
@@ -10615,7 +10615,7 @@ def _upgrade_after_local_drop(env, monkeypatch, module, name):
     """A harness whose main dropped `name` from runtime/ttp/<module> on purpose, then a newer template."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     lib = env["home"] / "lib" / "current" / "runtime" / "ttp"
     extra = "\n\ndef unused_helper():\n    return 1\n"
     _install_template(env)
@@ -10669,7 +10669,7 @@ def _conflicting_upgrade(env, monkeypatch):
     p = make(env)
     from ttp import service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     (p.harness / "prompts" / "kind-harness.md").write_text("# Harness task, this project's way\n")
     _git_out(p.harness, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local prompt")
     _install_template(env, {"kind-harness.md": "# Harness task, upstream's way\n"})
@@ -10682,7 +10682,7 @@ def test_an_upgrade_settles_conflicts_that_need_no_judgment_without_a_task(env, 
     p = make(env)
     from ttp import cli, service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     h = p.harness
     worker = (h / "prompts" / "worker.md").read_text()
     review = (h / "prompts" / "kind-harness.md").read_text()
@@ -10727,7 +10727,7 @@ def _upgrade_with_local_edits(env, monkeypatch, local, upstream, prompts=None, l
     p = make(env)
     from ttp import cli, service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     lib = env["home"] / "lib" / "current" / "runtime" / "ttp"
     h = p.harness
     _install_template(env, {k: base for k, (base, _) in (local_prompt or {}).items()})
@@ -10949,7 +10949,7 @@ def _deferred_conflict(env, monkeypatch, name="demo", newer=True, source=None):
         monkeypatch.setattr(cli, "source_commit", lambda: source)
     p = make(env, name)
     from ttp import service
-    monkeypatch.setattr(service, "restart", lambda p: pytest.fail("a conflicting upgrade restarted the daemon"))
+    monkeypatch.setattr(service, "restart", lambda p, **kw: pytest.fail("a conflicting upgrade restarted the daemon"))
     (p.harness / "prompts" / "kind-harness.md").write_text("# Harness task, this project's way\n")
     _git_out(p.harness, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local prompt")
     _install_template(env, {"kind-harness.md": "# Harness task, upstream's way\n"})
@@ -11148,7 +11148,7 @@ def test_a_landed_upgrade_or_another_conflict_starts_the_stuck_clock_over(env, m
 def test_a_second_upgrade_is_refused_while_one_holds_the_harness_upgrade_lock(env, monkeypatch):
     from ttp import cli, locks, release, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env)
     (env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT").write_text("abc1234\n")
     assert release.upgrade_lock(p) == locks.slot_paths(p.state / "locks", "harness-upgrade", 1)[0], \
@@ -11195,7 +11195,7 @@ def test_an_upgrade_whose_main_moved_under_the_merge_does_not_commit(env, monkey
     from ttp import cli, service
     p = make(env)
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     h = p.harness
     worker = (RUNTIME.parent / "template" / "prompts" / "worker.md").read_text()
     _install_template(env, {"worker.md": worker + "\nupstream line\n"})
@@ -11642,7 +11642,7 @@ def test_upgrade_stops_clearly_on_an_unfinished_merge_in_the_live_harness(env, m
     p = make(env)
     from ttp import cli, service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     h = p.harness
     ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
     _git_out(h, "checkout", "-qb", "side")
@@ -11679,7 +11679,7 @@ def test_an_upgrade_during_a_daemon_harness_merge_defers_instead_of_failing(env,
     p = make(env)
     from ttp import cli, harnesstree, release, service
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     monkeypatch.setattr(cli, "HARNESS_MERGE_WAIT_S", 0.2)
     h = p.harness
     _git_out(h, "checkout", "-qb", "ttp/harness-t9")
@@ -12297,7 +12297,7 @@ def test_upgrade_apply_never_exits_0_on_a_deferred_or_failed_restart(env, monkey
     subprocess.run(["git", "-C", str(wt), *ident, "commit", "-qm", "merge upstream"], capture_output=True)
     merged = _git_out(wt, "rev-parse", "HEAD")
     monkeypatch.setenv("TTP_TASK", str(tid))
-    monkeypatch.setattr(service, "restart", lambda p: service._said(f"restart {outcome}", outcome))
+    monkeypatch.setattr(service, "restart", lambda p, **kw: service._said(f"restart {outcome}", outcome))
     if code:
         with pytest.raises(SystemExit) as e:
             cli.main(["upgrade", "demo", "--apply", merged])
@@ -25350,7 +25350,7 @@ def _release_daemon(env, monkeypatch, commit="bbbb2222", newer=True):
     p = make(env)
     from ttp import cli, release, service
     from ttp.daemon import Daemon
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env)
     mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"
     mark.write_text("aaaa1111\n")
@@ -39309,7 +39309,7 @@ def test_new_and_upgrade_give_the_harness_a_local_git_identity_but_keep_one_alre
     set only where its .git/config has none."""
     p = make(env)
     from ttp import cli, service
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     h = p.harness
     local = lambda k: _git_out(h, "config", "--local", k)
     assert (local("user.name"), local("user.email")) == ("tt-project", "tt-project@localhost")

@@ -28,7 +28,7 @@ def test_project_imports_at_the_file_end_merge_model_free_and_inside_upstreams_l
     from ttp import cli, release, service
     p = make(env)
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     f = p.harness / "runtime" / "ttp" / "progress.py"
     if where == "file end":
         f.write_text(f.read_text() + "\n\n# project-local imports\nfrom . import release as _local_release  # noqa\n")
@@ -64,7 +64,7 @@ def test_a_clean_merge_that_fails_the_runtime_check_takes_one_task_and_leaves_th
     import block uses): one model task, no restart, and the live harness exactly as it was."""
     from ttp import cli, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: pytest.fail("a failing merge restarted the daemon"))
+    monkeypatch.setattr(service, "restart", lambda p, **kw: pytest.fail("a failing merge restarted the daemon"))
     d = p.harness / "runtime" / "ttp" / "daemon.py"
     d.write_text(d.read_text() + "\n\n# project-local imports\nfrom .release import CHECK_S as _LOCAL_CHECK_S  # noqa\n")
     _git_out(p.harness, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local import")
@@ -160,7 +160,7 @@ def _push_py_upgrade(env, monkeypatch, marked):
     from ttp import cli, service
     p = make(env)
     restarts = []
-    monkeypatch.setattr(service, "restart", lambda p: restarts.append(1) or "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: restarts.append(1) or "restarted")
     lib = env["home"] / "lib" / "current" / "runtime" / "ttp" / "push.py"
     _install_template(env)
     shipped = lib.read_text()
@@ -254,7 +254,7 @@ def test_an_upgrade_snapshot_reads_the_release_resolved_once_while_setup_re_poin
     file still comes from the release the link named when the upgrade began."""
     from ttp import cli, release, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     lib, a, b = _linked_releases(env)
     real, moved = cli.replace_copy, []
 
@@ -278,7 +278,7 @@ def test_an_upgrade_snapshot_whose_release_changes_under_the_copy_commits_nothin
     import shutil
     from ttp import cli, release, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: pytest.fail("a refused snapshot restarted the daemon"))
+    monkeypatch.setattr(service, "restart", lambda p, **kw: pytest.fail("a refused snapshot restarted the daemon"))
     lib, a, b = _linked_releases(env)
     before = _git_out(p.harness, "rev-parse", "upstream").strip()
     head = _git_out(p.harness, "rev-parse", "HEAD").strip()

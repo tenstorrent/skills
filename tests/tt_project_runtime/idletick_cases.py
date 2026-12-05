@@ -427,6 +427,23 @@ def test_idle_reads_use_their_indexes(tmp_path):
     assert "runs_ended" in plan("SELECT provider FROM runs WHERE ended>=? ORDER BY ended", (0,))
 
 
+def test_per_task_history_lookups_use_an_index(tmp_path):
+    """The blocker ledger asks events and runs about one task at a time; on a long history that must not
+    scan every row each time (a digest of ~200 such lookups took minutes on a large database)."""
+    from ttp.db import DB
+    d = DB(tmp_path / "t.db")
+
+    def plan(sql, args):
+        return " ".join(r[-1] for r in d.conn.execute("EXPLAIN QUERY PLAN " + sql, args).fetchall())
+
+    ev = plan("SELECT ts FROM events WHERE task=? AND kind IN ('task_blocked','task_waiting') "
+              "AND ts>=? AND ts<=? ORDER BY ts LIMIT 1", (1, 0, 1))
+    rn = plan("SELECT started FROM runs WHERE task=? AND role!='coordinator' AND started>? "
+              "ORDER BY started LIMIT 1", (1, 0))
+    assert "SCAN" not in ev and "events_task_ts" in ev
+    assert "SCAN" not in rn and "runs_task_started" in rn
+
+
 def test_unmet_dependencies_reads_only_the_tasks_depended_on(tmp_path):
     """Done dependencies are met, open, failed and missing ones are not, the same as reading all tasks."""
     from ttp.db import DB

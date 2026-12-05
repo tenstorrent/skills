@@ -1217,7 +1217,15 @@ def occupied(p: Project) -> str:
     return f"{p.name}'s daemon was not restarted: {why}; nothing was changed" if why else ""
 
 
-def restart_running(p: Project) -> Restarted:
+def restart_waits_line(p: Project, budget_s: float) -> str:
+    """What a restart under budget_s waits on, in the words an upgrade prints before it waits."""
+    stop_s, _ = _manager_view(p)
+    tick = tick_wait_within(stop_s, budget_s)
+    return (f"restarting {p.name}'s daemon: the old one finishes its current tick step before it stops (up to "
+            f"{stop_s + STOP_MARGIN_S:.0f}s), then the new one gets {tick:.0f}s for its first tick")
+
+
+def restart_running(p: Project, budget_s: float | None = None) -> Restarted:
     """An upgrade's restart (`ttp upgrade`, and so a push's deploy): new files reach a running daemon only.
     A stopped daemon stays stopped (outcome `stopped`): it runs the files on disk at its next start, which
     is its owner's call. From a run of another project (NO_FOREIGN_START) a running daemon is asked to
@@ -1228,11 +1236,26 @@ def restart_running(p: Project) -> Restarted:
     if other := foreign_run(p):
         return request_restart(p, f"new files for {p.name} from a run of another project ({other}); its daemon "
                                   f"restarts itself on request ({NO_FOREIGN_START})")
-    return restart(p)
+    return restart(p, budget_s=budget_s)
+
+
+UPGRADE_RESTART_BUDGET_S = 420   # an upgrade's restart aims to end inside this: its caller's own limit is longer
+MIN_TICK_WAIT_S = 30
+
+
+def tick_wait_within(stop_s: float, budget_s: float | None, tick_wait_s: float | None = None) -> float | None:
+    """The wait for a new daemon's first tick (None: the default) cut so that waiting for the old daemon to
+    stop (stop_s plus STOP_MARGIN_S) and then this wait fit in budget_s, never below MIN_TICK_WAIT_S. A
+    daemon still in its first tick then is "busy", not broken: nothing is rolled back."""
+    if budget_s is None:
+        return tick_wait_s
+    from .daemon import HEARTBEAT_STALE_S
+    base = HEARTBEAT_STALE_S if tick_wait_s is None else tick_wait_s
+    return max(MIN_TICK_WAIT_S, min(base, budget_s - stop_s - STOP_MARGIN_S))
 
 
 def restart(p: Project, wait_s: float = 60, restart_fn=None, tick_wait_s: float | None = None,
-            requested: bool = False) -> Restarted:
+            requested: bool = False, budget_s: float | None = None) -> Restarted:
     """Restart the daemon and confirm it ticks. If it is broken (never started, exited, or its first
     tick keeps failing) and the harness runtime changed since the commit a daemon last ran well on,
     put runtime/ back to that commit as a new commit (history, charter, memory and prompts untouched),
@@ -1244,6 +1267,7 @@ def restart(p: Project, wait_s: float = 60, restart_fn=None, tick_wait_s: float 
     The new daemon is judged only after the old one has exited (_judge_start), so an old daemon slow to
     stop (up to its service's stop timeout) never makes a new runtime look broken.
     Refused (outcome `refused`, nothing touched) from a run of another project (NO_FOREIGN_START).
+    `budget_s` bounds the whole wait for a caller with a time limit (tick_wait_within).
     The result's `outcome` says how it went."""
     from .daemon import start_marker
     if why := foreign_refusal(p, "restart"):
@@ -1252,6 +1276,7 @@ def restart(p: Project, wait_s: float = 60, restart_fn=None, tick_wait_s: float 
         return _said(why, "refused")
     restart_fn = restart_fn or restart_service
     stop_s, main = _manager_view(p)
+    tick_wait_s = tick_wait_within(stop_s, budget_s, tick_wait_s)
     old = _running_daemons(p, main)
     (p.state / RESTART_DEFERRED).unlink(missing_ok=True)   # this restart judges the daemon itself
     t0 = time.time()

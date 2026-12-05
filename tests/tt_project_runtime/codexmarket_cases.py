@@ -315,7 +315,7 @@ def test_codex_once_runs_at_daemon_start_and_in_ttp_upgrade(env, monkeypatch):
     Daemon(p.base)._codex_cache_once()
     assert "Codex: plugin cache refreshed (stub)" in (p.logs / "daemon.log").read_text()
     assert "target=self._codex_cache_once" in inspect.getsource(Daemon.run)   # off the start path, in a thread
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         try:

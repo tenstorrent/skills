@@ -586,7 +586,7 @@ def test_a_plain_upgrade_puts_a_clean_checkout_back_on_main_and_holds_on_a_dirty
     branch it checks out main first; a dirty one stops it with nothing changed (75 for the daemon's run)."""
     from ttp import cli, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     _install_template(env, {"kind-harness.md": "# Harness task, the next release\n"})
     h = p.harness
     _hgit(h, "checkout", "-q", "-b", "ttp/harness-t3")

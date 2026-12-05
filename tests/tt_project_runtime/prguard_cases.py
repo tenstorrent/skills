@@ -295,7 +295,7 @@ def test_gh_body_file_dev_stdin_reaches_gh_intact(env, tmp_path):
 def test_upgrade_leaves_the_projects_gh_pre_hooks_alone(env, monkeypatch):
     from ttp import cli, service
     p = make(env)
-    monkeypatch.setattr(service, "restart", lambda p: "restarted")
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
     mine = _gh_hook(p, "10-mine", "#!/bin/sh\nexit 0\n")
     _git_out(p.harness, "add", "-A")
     _git_out(p.harness, "commit", "-q", "-m", "a gh pre-hook")

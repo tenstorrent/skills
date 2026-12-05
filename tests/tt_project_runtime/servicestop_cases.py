@@ -723,7 +723,7 @@ def test_an_upgrade_never_starts_a_stopped_daemon_and_asks_another_projects_runn
     assert asked and service.NO_FOREIGN_START in asked[0]
     # Its own run restarts it the usual way.
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
-    monkeypatch.setattr(service, "restart", lambda q: service._said("restarted", "running"))
+    monkeypatch.setattr(service, "restart", lambda q, **kw: service._said("restarted", "running"))
     assert service.restart_running(p) == "restarted" and len(asked) == 1
     # A journalled upgrade a later run finishes leaves a stopped daemon stopped too.
     upjournal.begin(p, "upgrade")
@@ -949,3 +949,57 @@ def test_a_units_daemon_waits_for_its_outside_daemon_instead_of_restart_looping(
     monkeypatch.setattr(service, "_manager_view", lambda q: (0.0, 555))
     monkeypatch.setattr(dm, "_is_daemon", lambda pid: False)   # a recycled pid: no daemon, never signalled
     assert service._end_outside_daemon(p, wait_s=0) is None and not killed
+
+
+def test_an_upgrades_restart_waits_fit_its_budget_and_are_printed_first(env, monkeypatch, capsys):
+    """`ttp upgrade` must not wait silently past its caller's limit: the first-tick wait is cut to what is left
+    of the budget after the old daemon's stop (never under MIN_TICK_WAIT_S), restart() uses that cut, and the
+    wait is printed before it starts."""
+    from ttp import service
+    from ttp.daemon import HEARTBEAT_STALE_S
+    margin = service.STOP_MARGIN_S
+    assert service.tick_wait_within(120, None) is None and service.tick_wait_within(120, None, 77) == 77
+    assert service.tick_wait_within(0, 10_000) == HEARTBEAT_STALE_S
+    assert service.tick_wait_within(120, 420) == min(HEARTBEAT_STALE_S, 420 - 120 - margin)
+    assert service.tick_wait_within(400, 420) == service.MIN_TICK_WAIT_S
+    assert service.tick_wait_within(0, 100, 50) == 50
+    p = make(env)
+    monkeypatch.setattr(service, "_manager_view", lambda q: (120.0, None))
+    line = service.restart_waits_line(p, 420)
+    assert f"up to {120 + margin:.0f}s" in line and f"{service.tick_wait_within(120, 420):.0f}s for its first tick" in line
+    seen = []
+    monkeypatch.setattr(service, "foreign_refusal", lambda q, what: None)
+    monkeypatch.setattr(service, "occupied", lambda q: None)
+    monkeypatch.setattr(service, "_running_daemons", lambda q, m: set())
+    monkeypatch.setattr(service, "wait_for_start", lambda q, t0, w, tick=None, **kw: seen.append(tick) or "started")
+    service.restart(p, wait_s=1, restart_fn=lambda q: "restarted", budget_s=420)
+    assert seen and seen[0] == service.tick_wait_within(120, 420), seen
+    seen.clear()
+    service.restart(p, wait_s=1, restart_fn=lambda q: "restarted")
+    assert seen == [None], "no budget keeps the default first-tick wait"
+
+
+def test_restart_running_passes_the_upgrade_budget_to_restart(env, monkeypatch):
+    from ttp import service
+    p = make(env)
+    got = []
+    monkeypatch.setattr(service, "daemon_stopped", lambda q: False)
+    monkeypatch.setattr(service, "foreign_run", lambda q: None)
+    monkeypatch.setattr(service, "restart", lambda q, **kw: got.append(kw) or service._said("restarted", "running"))
+    service.restart_running(p, 420)
+    service.restart_running(p)
+    assert got == [{"budget_s": 420}, {"budget_s": None}]
+
+
+def test_upgrade_output_is_flushed_line_by_line(tmp_path):
+    """A kill of a timed-out `ttp upgrade` (a pipe or file buffers stdout) must not drop its progress lines."""
+    import io
+    from ttp import cli
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8")
+    out.write("early")
+    assert raw.getvalue() == b""
+    cli._line_buffered(out)
+    out.write(" line\n")
+    assert raw.getvalue() == b"early line\n"
+    cli._line_buffered(object())    # a stream that cannot be reconfigured is left alone
