@@ -200,7 +200,10 @@ disk untouched, with no migration; nothing else is reclaimed by check recovery.
    takes the plain rule, and a check that no rule or Jev judged sleeps rather than taking the gate's
    always-wake fallback, since the probe's pass or failure still wakes the task on its own path.
    Its skips do not count toward `waiting.wake_gate.max_skips`. The same wait
-   handed back keeps its plan, and a planned check never counts as a stale wake. The coordinator's
+   handed back keeps its plan, and a planned check never counts as a stale wake. `waiting.check_plan.model`
+   (unset: today's routing) names a listed quota alternate that a planned check of a non-device task
+   starts on while it has room, else it follows the usual split, host pace and core; such a check
+   never sits in the GLM window wait while that alternate has room. The coordinator's
    `task_update` `check_plan` overrides a task's plan; the daily review gets `Check plans` lines to
    tune the defaults.
 8. The project folder ignores itself; nothing of a project is ever committed to the user's repo.

@@ -14778,6 +14778,8 @@ class Daemon:
         On None, `held["why"]` names the rule that kept the run on core (route.CORE_WHY)."""
         held = {} if held is None else held
         arm = arm if arm is not None else self._code_arm(task, tier, picked, peek=True)
+        if chk := self._check_route(task, tier, now, cls):   # a planned check: the check model first (waiting.check_plan.model)
+            return chk
         if arm and arm["run"] == "glm" and (s := codearm.settings(self.cfg)):
             e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True, glm=s["glm_work"])
             return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
@@ -14856,9 +14858,9 @@ class Daemon:
 
     def _route_entry(self, task: dict, tier: str, name: str, model: str, now: float, rule_i: int | str | None = None,
                      cls: str | None = None, pick: bool = False, core_only: bool = False,
-                     arm: bool = False, glm: bool = False) -> dict | None:
+                     arm: bool = False, glm: bool = False, check: str = "") -> dict | None:
         """The route entry; `core_only` returns it only when the run starts on core anyway (a rerun after
-        a fallback, or escalated), else None. `arm`: a code arm run (codearm.py), whose review and checks fixes
+        a fallback, or escalated), else None. `check`: the model a planned check takes first (_check_alt). `arm`: a code arm run (codearm.py), whose review and checks fixes
         keep their lineage's arm."""
         rule = {} if rule_i is None else {"rule": rule_i}   # the providers.chat.routes rule it matched
         # A covered run's timeout or crash too, as its feed line says (route.fallback_line); its follow-ups
@@ -14881,7 +14883,8 @@ class Daemon:
         if core_only:
             return None
         why = "model_missing" if route.held(self.p.db, self.cfg, tier, model) else route.cooling(self.p.db, name, now)
-        alt = self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None
+        alt = self._check_alt(task, model, check, now, tier) if check and not why and name == route.TO else None
+        alt = alt or (self._quota_alt(task, model, cls, now, tier) if not why and name == route.TO else None)
         if alt and alt.get("to"):   # its model's bucket is empty or a split alternate has more room: a listed alternate (modelquota.py)
             model = alt["to"]
         elif alt and alt.get("minute"):
@@ -14949,6 +14952,36 @@ class Daemon:
         except Exception as e:   # quota routing must never hold a task back
             log(self.p, f"task {task.get('id')}: model quota not checked: {type(e).__name__}: {e}")
             return None
+
+    def _check_alt(self, task: dict, model: str, check: str, now: float, tier: str | None) -> dict | None:
+        """The modelquota record that sends a planned check to `check` (waiting.check_plan.model) while it is a listed
+        alternate with room (modelquota.rooms) and the run may take one (_alt_allowed); else None: the usual route decides."""
+        try:
+            if check == model or not self._alt_allowed(task):
+                return None
+            got = next(((n, m) for n, m in modelquota.rooms(self.p.db, self.cfg, self.p.state, "", now, None, self.p.name,
+                                                            tier, str(task.get("kind") or "")) if m == check), None)
+            return got and {"from": model, "until": 0.0, "to": check, "n": got[0], "why": f"a planned check runs on {check} while it has room"}
+        except Exception as e:   # quota routing must never hold a task back
+            log(self.p, f"task {task.get('id')}: check model not checked: {type(e).__name__}: {e}")
+            return None
+
+    def _check_route(self, task: dict, tier: str, now: float, cls: str | None) -> dict | None:
+        """The route entry of a planned check (waketier PLAN wake, not escalated) that waiting.check_plan.model sends to
+        a listed alternate first: its model when it has room, else the GLM work model's (or the tier's routed) own route (quota split, host
+        pace, then core). No GLM window wait (the entry carries no GLM key). None: another route decides (setting unset,
+        no GLM model, a device, pinned or outside-text task)."""
+        from . import untrusted
+        if not task.get("result"):
+            return None
+        prev = load_result(task["result"])
+        s = glmwork.settings(self.cfg) or codearm.settings(self.cfg)
+        base = (s["provider"], s["model"]) if s else route.target(self.cfg, tier)
+        check = waketier.plan_settings(self.cfg)["model"]
+        if not check or not base or waketier.reason(prev) != "plan_check" or prev.get("escalated_wake") \
+                or task.get("provider") or task.get("model") or untrusted.labelled(task) or self._rank_exempt(task):
+            return None
+        return self._route_entry(task, tier, base[0], base[1], now, None, cls, check=check)
 
     def _alt_allowed(self, task: dict) -> bool:
         """Whether a run may take a quota alternate on any path (empty bucket, split, host pace): the glm_quota_alt

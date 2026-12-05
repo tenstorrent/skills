@@ -187,9 +187,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
                             "repeat_s": 21600},
                 # planned checks of a wait whose end is measured (waketier.PLAN_DEFAULTS, kept equal): an
                 # interim check at interim_share of it (interim_min_s..interim_max_s) and one at its end, at
-                # tier, judged by jev, plain or model; min_samples past waits before an end is measured
+                # tier, judged by jev, plain or model; min_samples past waits before an end is measured; model
+                # (unset: none) a listed quota alternate that runs a check first while it has room
                 "check_plan": {"enabled": True, "interim_share": 0.15, "interim_min_s": 120.0,
-                               "interim_max_s": 900.0, "tier": "light", "by": "jev", "min_samples": 3},
+                               "interim_max_s": 900.0, "tier": "light", "by": "jev", "min_samples": 3,
+                               "model": ""},
                 # `ttp progress report` (progress.py): stall_after refusals, stalls or failures in a row
                 # with no result, the last within window_s, are a stalled driver (one observation)
                 "progress": {"stall_after": 5, "window_s": 86400}},

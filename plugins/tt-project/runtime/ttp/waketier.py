@@ -63,7 +63,7 @@ KINDS = FIX | JUDGE | {"timer", "probe_passed", "probe_changed", "wake_now", "ch
 PLAN, PLAN_SET, PLAN_BY, PLAN_TIER = "check_plan", "check_plan_set", "plan_by", "plan_tier"
 BYS = ("jev", "plain", "model")
 PLAN_DEFAULTS = {"enabled": True, "interim_share": 0.15, "interim_min_s": 120.0, "interim_max_s": 900.0,
-                 "tier": "light", "by": "jev", "min_samples": 3}
+                 "tier": "light", "by": "jev", "min_samples": 3, "model": ""}
 END_FALLBACK_S = {"checks": 1800.0, "job": 3600.0, "push": 900.0, "probe": 3600.0}
 WAITS_KV, WAITS_KEEP = "wait_durations", 40
 DEFAULT_LIGHT_BELOW = 0.3
@@ -335,6 +335,8 @@ def plan_settings(cfg: dict) -> dict:
             out[k] = v is not False and str(v).lower() not in ("off", "false", "0", "no")
         elif k in ("tier", "by"):
             out[k] = v if v in (bud.TIER_ORDER if k == "tier" else BYS) else out[k]
+        elif k == "model":   # a listed quota alternate that takes a planned check first (daemon._check_alt)
+            out[k] = v.strip() if isinstance(v, str) else ""
         elif k in PLAN_DEFAULTS:
             try:
                 out[k] = max(0.0, float(v))

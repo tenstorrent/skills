@@ -237,6 +237,39 @@ def test_model_quota_a_code_task_with_a_conclusion_line_takes_an_alternate_but_a
     assert modelquota.KEY not in got and got["fallback"] == "paced", got
 
 
+def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room_and_never_waits_for_glm(env, monkeypatch):
+    """check-model: `waiting.check_plan.model` sends a planned check (even of a conclusion task, which only checks) to
+    that listed alternate with room, else the usual route; other wakes, device checks and an unset setting change nothing."""
+    from ttp import glmwait, modelquota, route
+    p, d = _mq_paced(env, monkeypatch)
+    now = time.time()
+
+    def go(model="alt-a"):
+        p.set_config("waiting.check_plan", {"model": model})
+        d._load_config()
+
+    def routed(wake="plan_check", **task):
+        t = {"id": 0, "kind": "work", "priority": 5, "spec": "Goal: watch the job.\nconclusion: the table", **task,
+             "result": json.dumps({"status": "waiting", **({"wake_reason": wake} if wake else {})})}
+        return d._route(t, "light", None, now, cls="worker_wake")
+    got = routed()
+    assert got is None or got["model"] != "alt-a", "setting unset: today's route (a conclusion task stays on core)"
+    go()
+    got = routed()
+    assert got["model"] == "alt-a" and got["fallback"] == "none" and not glmwait.picked(got), got
+    assert (routed(wake="timer") or {}).get("model") != "alt-a", "only a planned check takes it"
+    assert (routed(wake="plan_check", provider="claude") or {}).get("model") != "alt-a", "a pinned task keeps its provider"
+    device = routed(spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
+    assert (device or {}).get("model") != "alt-a", "a device check stays on its model or core"
+    modelquota.mark("alt-a")   # no room on it: the usual route (here the host's pace) takes the check to core
+    got = routed()
+    assert got["model"] != "alt-a" and got["fallback"] == "paced", got
+    go("alt-b")
+    assert routed()["model"] == "alt-b", "any listed alternate"
+    go("unlisted")
+    assert (routed() or {}).get("model") != "unlisted", "a model that is no listed alternate with room is not used"
+
+
 def test_model_quota_a_device_run_takes_no_alternate_on_the_paced_or_the_empty_bucket_path(env, monkeypatch):
     """One rule (daemon._alt_allowed): device work keeps its model or goes to core; an ordinary run takes the alternate."""
     from ttp import modelquota, route
@@ -1260,3 +1293,16 @@ def test_model_quota_split_marker_must_be_a_boolean(env, monkeypatch):
     assert len(got) == 1 and f"{modelquota.ALT_KEY}[2]" in got[0] and "split" in got[0], got
     assert modelquota.check_setting(modelquota.ALT_KEY, [{"model": "x", "split": 1}]), "the account-setting command refuses it"
     assert modelquota.check_setting(modelquota.ALT_KEY, [{"model": "x", "split": True}]) == ""
+
+
+def test_model_quota_a_spec_talking_about_device_runs_is_no_device_work_but_an_ordered_step_is(env, monkeypatch):
+    """A spec that describes how device runs are routed takes an alternate; one that orders a device step does not."""
+    p, d = _mq_split(env, monkeypatch)
+    now = time.time()
+    talk = {"kind": "code", "spec": "Goal: fix routing.\nRecorded rule: device runs never take an alternate.\n"
+                                    "Acceptance: a test shows a device run refused and a device test skipped."}
+    assert (d._quota_alt(talk, _RT_MODEL, "worker", now, "standard") or {}).get("to") == "alt-a"
+    for step in ("run the device tests on the box", "Start a device job", "tt-smi -r 0", "power cycle it",
+                 "reset the device", "soak overnight", "launch every device run"):
+        task = {"kind": "code", "spec": f"Goal: x.\nThen {step}."}
+        assert d._quota_alt(task, _RT_MODEL, "worker", now, "standard") is None, step
