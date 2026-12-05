@@ -15015,12 +15015,12 @@ class Daemon:
     def _check_model(self, task: dict) -> str:
         """The model a planned check (waketier PLAN wake, not escalated) tries first, waiting.check_plan.model, inside
         the route that decides the run (its arm, holdout and keep-core checks first; a start on it never waits for the
-        GLM window). "" for an unset setting, an escalated, pinned, outside-text or device task, and a chat-reply,
-        question, plan or review task, which a person reads."""
+        GLM window). "" for an unset setting, an escalated, pinned, outside-text or device task, and a question, plan or
+        review task, which a person reads."""
         from . import untrusted
         check = waketier.plan_settings(self.cfg)["model"]
         if not check or not task.get("result") or task.get("provider") or task.get("model") or untrusted.labelled(task) \
-                or task.get("reply_chat") or str(task.get("kind") or "") in glmquota.SHORT_KINDS:
+                or str(task.get("kind") or "") in glmquota.SHORT_KINDS:
             return ""
         prev = load_result(task["result"])
         return "" if waketier.reason(prev) != "plan_check" or prev.get("escalated_wake") or self._rank_exempt(task) else check

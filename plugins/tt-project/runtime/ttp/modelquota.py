@@ -11,8 +11,9 @@ an entry is a model id, or {"model": id, "tiers": ["light"]} for one that serves
 entry is ignored)
 that the endpoint serves, is not down (modelrank.down) and whose own bucket has room; with none it starts on the
 core provider as before (fallback `quota`). Coordinator, plan, question, review, conclusion and person-facing
-(`reply_chat`) runs never take an alternate. A model whose id contains `flash` is taken only once its server
-refusals (429/503 given up, rate-limit faults: count()) are under FLASH_MAX of at least FLASH_MIN_CALLS calls.
+(`reply_chat`) runs never take an alternate this way (a planned check's own model is daemon._check_model's). A model
+whose id contains `flash` is taken only once its server refusals (429/503 given up, rate-limit faults: count()) are
+under FLASH_MAX of at least FLASH_MIN_CALLS calls.
 
 The x-quota-remaining-llm_* headers give the lowest amount left across the endpoint's hourly, daily and monthly
 windows, with no reset: an empty one marks the bucket to the end of the hour. When a longer window ran out, the

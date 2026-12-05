@@ -1097,6 +1097,56 @@ def test_a_run_on_another_claude_model_forks_the_coordinators_last_turns_else_ta
     assert not ctxfork.same_model("claude-fable-5-2", "claude-fable-5-2[1m]")   # a 200k window cannot fork a 1M session
 
 
+def test_a_planned_check_uses_its_check_model_and_disk_context(env, monkeypatch, tmp_path):
+    """A chat-linked non-device check starts on its available check model; the other model takes the disk context."""
+    from ttp import chatdigest, cli, coordsession, coordtools, ctxfork, glmguard, hook, modelquota, project, route
+    from ttp.providers import get_provider
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    sid = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, sid)
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
+    coord_dir = tmp_path / "coord-run"
+    coord_dir.mkdir()
+    (coord_dir / "run.json").write_text(json.dumps({"argv": ["claude", "-p", "--model", "claude-opus-5-5"]}))
+    p.db.x("INSERT INTO runs(role,status,started,dir) VALUES('coordinator','ok',?,?)", (time.time(), str(coord_dir)))
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path / "account")
+    project.set_account_setting(modelquota.ALT_KEY, ["alt-a"])
+    p.set_config("providers.chat", {"endpoint": "placeholder", "base_url": "https://chat.invalid/v1",
+                                    "tiers": {"light": {"model": "glm-main", "route": True}}})
+    p.set_config("route.glm_work", {"on": True, "model": "glm-main", "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    d._load_config()
+    route.write_served(p.state, "chat", True, "HTTP 200", ["glm-main", "alt-a"], time.time())
+    prov = get_provider("chat")
+    available = ctxfork.prepare(p, d.cfg, prov, "chat", str(p.root), {}, model="claude-opus-5-5")
+    assert available["how"] == "fork", available
+    task = {"id": 7, "kind": "work", "priority": 1, "reply_chat": "chat-1", "spec": "Goal: watch the job.",
+            "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+    got = d._route(task, "light", None, time.time(), cls="worker_wake")
+    assert got["model"] == "alt-a" and got["fallback"] == "none", got
+    ctx = ctxfork.prepare(p, d.cfg, prov, "chat", str(p.root), {}, task=7, model=got["model"])
+    assert ctx["how"] == "disk" and ctx["lead"].startswith(ctxfork.DISK_HEAD), ctx
+    device = {**task, "priority": 3,
+              "spec": "Goal: reset the device with tt-smi and run the test on the board", "resources": ["board-device"]}
+    assert d._route(device, "light", None, time.time(), cls="worker_wake") is None
+    rd = tmp_path / "guard-run"
+    rd.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(rd))
+    guard_env = glmguard.run_env("chat", {route.KEY: got})
+    monkeypatch.setenv(glmguard.RUN_ENV, guard_env[glmguard.RUN_ENV])
+    for command in ("ttp notify 'do not send'", "ttp say 'do not send'"):
+        out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(p.root)})
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", command
+    assert len(glmguard.drafts(rd)) == 2
+    monkeypatch.delenv(coordtools.ROLE_ENV, raising=False)
+    with _pytest.raises(SystemExit):
+        cli.cmd_urgent_reply(types.SimpleNamespace(chat="chat-1", text="do not send"))
+    chatdigest.handoff(p.db, d.cfg, {**task, "title": "watch the job"}, "done", "verbatim model hand-off")
+    got = chatdigest.fallbacks(p, time.time() + 2 * chatdigest.DEFAULT_FALLBACK_S)
+    assert len(got) == 1
+    assert "verbatim model hand-off" not in p.db.one("SELECT text FROM messages WHERE id=?", (got[0],))["text"]
+
+
 def test_a_last_turns_copy_opens_on_a_user_turn_and_its_start_moves_only_in_steps(monkeypatch, tmp_path):
     """The copy a run on another model starts from holds about tail_tokens of the session's
     last turns, opens on a user turn (never a tool's result) with no parent, and keeps its start while the

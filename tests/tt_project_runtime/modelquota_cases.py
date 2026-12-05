@@ -266,7 +266,7 @@ def test_model_quota_a_planned_check_starts_on_the_check_model_while_it_has_room
     assert (routed(labels=json.dumps([untrusted.LABEL])) or {}).get("model") != "alt-a", "outside text: no share"
     device = routed(spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
     assert (device or {}).get("model") != "alt-a", "a device check stays on its model or core"
-    for kw in ({"reply_chat": "c1"}, {"kind": "question"}, {"kind": "plan"}, {"kind": "review"}):
+    for kw in ({"kind": "question"}, {"kind": "plan"}, {"kind": "review"}):
         assert (routed(**kw) or {}).get("model") != "alt-a", f"a person reads {kw}: no share"
     p.db.set_kv(f"{glmwork.ARM_KV}8", {"arm": "holdout", "why": "coin", "share": 0.1, "ts": 0})
     assert (routed(id=8) or {}).get("model") != "alt-a", "the Claude holdout is decided first: no check model"
