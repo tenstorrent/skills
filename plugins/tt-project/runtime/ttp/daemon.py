@@ -7427,6 +7427,9 @@ class Daemon:
         for the whole digest, or whose session compacted its history, leaves no digest acknowledged."""
         db, now = self.p.db, time.time()
         try:
+            if not ok and coordsession.refuse_long(self.cfg, session.get("model") or "", usage):
+                log(self.p, f"coordinator run {r['id']}: the agent refused the long form of {session.get('model')}; "
+                            f"later wakes run it as configured")
             ctx = self._session_context(r, usage) if session.get("mode") in ("new", "resume") else None
             compacted = ok and session.get("mode") in ("new", "resume") and (self._compacted(r)
                                                                              or bool((ctx or {}).get("compacted")))

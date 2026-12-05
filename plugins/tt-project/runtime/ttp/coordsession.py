@@ -110,6 +110,7 @@ CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it a
 PROBE_MISSES: dict[str, float] = {}   # model id -> when a probe last got no window
 PROBE_RETRY_S = 600
 RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.long_form), once probed
+LONG_REFUSED: set[str] = set()   # model ids whose "[1m]" form a failed wake was refused on (refuse_long)
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
@@ -117,6 +118,8 @@ REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing 
 REJECTED = re.compile(r"no conversation found|session (?:id )?(?:\S+ )?(?:not found|does not exist|expired)|"
                       r"(?:unknown|invalid|expired) session|no (?:saved )?(?:session|rollout) found|"
                       r"could not (?:find|load) (?:the )?session", re.I)
+# A failed wake's error that says the agent's API refused its model id (Claude Code's answer to a 404 for it).
+MODEL_GONE = re.compile(r"issue with the selected model", re.I)
 # A failed wake's error that says the agent's own auto-compaction kept refilling the context to its limit:
 # the compact window sat at or under the wake's own size. The same session resumes with room (thrash).
 THRASH = re.compile(r"autocompact is thrashing|context refilled to the limit", re.I)
@@ -351,18 +354,19 @@ def shrink_due(state) -> bool:
 
 
 def session_window(cfg: dict, model: str) -> int:
-    """The context window the session runs in: context_window_tokens, else LONG_WINDOW for a "[1m]" id,
+    """The context window the session runs in: context_window_tokens (asked_window), else LONG_WINDOW for a "[1m]" id,
     else what the agent was probed to give the model (probe_window), else 0 (unknown)."""
-    return int(as_float(settings(cfg).get("context_window_tokens"), 0)
+    return int(asked_window(cfg, model)
                or (LONG_WINDOW if str(model or "").endswith(LONG_SUFFIX) else 0) or CLI_WINDOWS.get(str(model or ""), 0))
 
 
 def probe_window(prov, model: str) -> int:
     """The window the agent gives `model` as it runs it (Provider.long_form), asked once per model; a probe
-    that gets no answer is not kept and is asked again after PROBE_RETRY_S."""
+    that gets no answer is not kept and is asked again after PROBE_RETRY_S; one whose long form was refused
+    (refuse_long) is asked as configured."""
     if probe_due(prov, model):
         PROBE_MISSES[model] = time.time()   # kept unless the probe gets a window, an error included
-        run = prov.long_form(model)
+        run = model if model in LONG_REFUSED else prov.long_form(model)
         if window := int(prov.model_window(run) or 0):
             RUN_MODELS[model], CLI_WINDOWS[model] = run, window
             PROBE_MISSES.pop(model, None)
@@ -382,8 +386,29 @@ def cli_model(cfg: dict, model: str) -> str:
     context_window_tokens is above the window that gives, since no setting raises a window the model
     does not have."""
     run = RUN_MODELS.get(model, model)
-    have, want = CLI_WINDOWS.get(model, 0), as_float(settings(cfg).get("context_window_tokens"), 0)
+    have, want = CLI_WINDOWS.get(model, 0), asked_window(cfg, model)
     return run + LONG_SUFFIX if run and have and want > have and not run.endswith(LONG_SUFFIX) else run
+
+
+def asked_window(cfg: dict, model: str) -> float:
+    """context_window_tokens, or 0 once the "[1m]" form it needs was refused for `model` (refuse_long)."""
+    return 0 if model in LONG_REFUSED else as_float(settings(cfg).get("context_window_tokens"), 0)
+
+
+def refuse_long(cfg: dict, model: str, usage) -> bool:
+    """Records `model` in LONG_REFUSED when its failed wake ran the "[1m]" form cli_model picked and the
+    agent's API refused it (route.MODEL_REFUSED or MODEL_GONE in the run's error, or a request it rejected
+    before any work): later wakes run the id as configured, its window probed again on that id. Read on
+    failed wakes only, since the agent warns about an id it does not know on every run. True when recorded."""
+    from .route import MODEL_REFUSED
+    err, ran = str(getattr(usage, "error", "") or ""), cli_model(cfg, model)
+    if not (ran != model and ran.endswith(LONG_SUFFIX)
+            and (MODEL_REFUSED.search(err) or MODEL_GONE.search(err) or getattr(usage, "request_error", False))):
+        return False
+    LONG_REFUSED.add(model)
+    CLI_WINDOWS.pop(model, None)
+    RUN_MODELS.pop(model, None)
+    return True
 
 
 def limit(cfg: dict, state, model: str = "") -> float:
@@ -430,7 +455,7 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     digest of the wake after a compaction never trips it."""
     st = state if isinstance(state, dict) else {}
     window = session_window(cfg, model) or DEFAULT_WINDOW
-    if not (settings(cfg).get("context_window_tokens") or RUN_MODELS.get(model, model).endswith(LONG_SUFFIX)):
+    if not (asked_window(cfg, model) or RUN_MODELS.get(model, model).endswith(LONG_SUFFIX)):
         window = min(window, DEFAULT_WINDOW)   # a window the agent reports for a known model is not asked for
     near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
     return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))

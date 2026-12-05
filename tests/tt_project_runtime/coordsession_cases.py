@@ -4026,3 +4026,50 @@ esac
     assert coordsession.cli_model(_cs_cfg(), "fam-5-2") == "fam-5-2[1m]"
     assert coordsession.probe_window(prov, "small-4") == 200000 and coordsession.cli_model(_cs_cfg(), "small-4") == "small-4"
     assert get_provider("codex").long_form("fam-5-2") == "fam-5-2"
+
+
+def test_coordsession_a_refused_long_form_runs_the_id_as_configured_from_the_next_wake(env, tmp_path, monkeypatch):
+    # A wake on the "[1m]" form whose API refused the id (the agent's own answer, parsed as the daemon parses
+    # it) makes later wakes run the id as configured, with no window setting raising it again, and its window
+    # is probed again on that id; a wake that succeeded though the agent warned it does not know the id, or
+    # that failed for another reason, keeps the long form.
+    from ttp import coordsession
+    from ttp.daemon import Daemon
+    from ttp.providers.claude import Claude
+    from ttp.providers.fake import Fake
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", {"fam-5-2": 1_000_000, "fam-6-1": 1_000_000})
+    monkeypatch.setattr(coordsession, "RUN_MODELS", {"fam-5-2": "fam-5-2[1m]", "fam-6-1": "fam-6-1[1m]"})
+    monkeypatch.setattr(coordsession, "PROBE_MISSES", {})
+    monkeypatch.setattr(coordsession, "LONG_REFUSED", set(), raising=False)
+    p = make(env)
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    monkeypatch.setattr(d, "observe", lambda *a, **k: None)
+    p.db.set_kv(coordsession.KEY, _cs_state())
+
+    def wake(n, result, model="fam-5-2", is_error=True):
+        (tmp_path / "stderr.log").write_text(f'[claude-code:unrecognized_model] {{"model":"{model}[1m]"}}\n')
+        (tmp_path / "out.jsonl").write_text(json.dumps({"type": "result", "subtype": "success", "is_error": is_error,
+                                                        "result": result, "total_cost_usd": 0, "usage": {},
+                                                        "session_id": "s1"}) + "\n")
+        use = Claude().parse(tmp_path / "out.jsonl", tmp_path / "stderr.log")
+        d._coord_session_end({"id": n, "session_id": "s1", "dir": str(tmp_path)}, use,
+                             {"mode": "resume", "model": model}, not is_error)
+        return coordsession.cli_model(d.cfg, model)
+
+    assert wake(1, "done", is_error=False) == "fam-5-2[1m]"
+    assert wake(2, "API Error: 500 Internal server error") == "fam-5-2[1m]"
+    assert wake(3, "There's an issue with the selected model (fam-5-2[1m]). It may not exist or you may not have "
+                   "access to it. Run --model to pick a different model.") == "fam-5-2"
+    big = _cs_cfg(context_window_tokens=400000)
+    assert coordsession.cli_model(big, "fam-5-2") == "fam-5-2" and coordsession.session_window(big, "fam-5-2") == 0
+    asked = []
+    monkeypatch.setattr(Fake, "long_form", lambda self, m: m + "[1m]")
+    monkeypatch.setattr(Fake, "model_window", lambda self, m: asked.append(m) or (10**6 if m.endswith("[1m]") else 200000))
+    assert coordsession.probe_window(Fake(), "fam-5-2") == 200000 and asked == ["fam-5-2"]
+    assert coordsession.cli_model(big, "fam-5-2") == "fam-5-2" and coordsession.session_window(big, "fam-5-2") == 200000
+    assert coordsession.ceiling(big, _cs_state(), "fam-5-2") == coordsession.ceiling(_cs_cfg(), _cs_state(), "fam-5-2")
+    # a request the API rejected before any work (a 400 for the long form) is a refusal too
+    assert wake(4, 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"no"}}',
+                model="fam-6-1") == "fam-6-1"
+    assert coordsession.LONG_REFUSED == {"fam-5-2", "fam-6-1"}

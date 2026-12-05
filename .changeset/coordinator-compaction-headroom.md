@@ -14,4 +14,5 @@ cannot raise, so the session compacted on every turn whatever the trigger; the h
 CLI for the model's window (no API call), keeps the trigger under it, and runs the `[1m]` form of the
 id when `coordinator.session.context_window_tokens` asks for more. An id the
 CLI does not know also runs as its `[1m]` form without any setting when the previous version of its
-family has a larger window; ids the CLI knows are never switched.
+family has a larger window; ids the CLI knows are never switched. A wake on that `[1m]` form that fails
+because the API refuses the id makes the later wakes run the id as configured.
