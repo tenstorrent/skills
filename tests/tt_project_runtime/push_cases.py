@@ -18702,11 +18702,16 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     # At 8x load the output interval crosses the ordinary silence limit too.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "loaded", 1400, 1400, every=700, load=8.0)
     assert rc == 0 and t == 1400 and "1440 s without a line" in said, (t, said)
+    # Three runnable processes per core make a 400 s output interval slow, not hung.
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "f", 1600, 1600, every=400, load=3.0)
+    assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "g", 400, 5000, every=400, load=3.0)
+    assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
     # The remote check host's load scales both the progress and ordinary silence windows.
-    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "f", 1600, 1600, every=400, load=3.0,
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "remote-f", 1600, 1600, every=400, load=3.0,
                                        remote=True)
     assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
-    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "g", 400, 5000, every=400, load=3.0,
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "remote-g", 400, 5000, every=400, load=3.0,
                                        remote=True)
     assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
     # With no output at all, a loaded check still ends at the silence limit.
