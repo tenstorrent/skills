@@ -894,7 +894,7 @@ def _lane_step(pid: int) -> bool:
 
 
 def mins(s: float) -> str:
-    return testslots._mins(s)
+    return testslots._minutes_text(s)
 
 
 def children(rec: dict) -> int | None:
@@ -1012,7 +1012,7 @@ def waiter(t: Path) -> dict:
     the waiter's environment or a parent's in its session (a worker run's TTP_TASK, TTP_RUN_DIR), else its worktree
     (worktrees/t<id>). Only a waiter none of these link to a task is taskless: its pid, command and
     folder then name it (waiter_text)."""
-    text = testslots._ticket_text(t)
+    text = testslots._ticket_label(t)
     m = re.search(r"task #(\d+)", text)
     task, run, pid = (m.group(1) if m else ""), _run_of(text), testslots.ticket_pid(t)
     if task:   # the usual case: no /proc read

@@ -1199,7 +1199,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             from . import checkcap, testslots
             env, key = testslots.TESTS.setting(testslots.TESTS.budget)
             s = testslots.sizes(cfg)
-            set_ = checkcap.non_negative_int(_cfg(cfg, f"checks.{key}", None)) or testslots._setting(env, key)
+            set_ = checkcap.non_negative_int(_cfg(cfg, f"checks.{key}", None)) or testslots._account_setting(env, key)
             budget = testslots.project_max(cfg, s) if s and set_ else 0
             fits = budget // testslots.run_min(cfg, s[1]) if budget else 0
             src = testslots.project_max_from(cfg, s) if budget else ""

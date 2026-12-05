@@ -96,6 +96,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 from . import checkcap, checkwait, hostcpu, locks, poll_s, project, repoid
@@ -112,9 +113,11 @@ RESERVED = "test-slots-push"   # check-slots/test-slots-push.<branch id>.lock: a
 SUITE = "test-suite"           # check-slots/test-suite.<project id>.lock: one project's full checks
 SLOTS_KEY = "slots"            # checks.slots: how many full checks of one project and repository run at once
 PORTS = "check-ports"          # check-slots/check-ports.<i>.lock: one running check run's port block
-# A check run's own ports (port_block): PORT_BLOCKS blocks of PORT_SPAN from PORT_FIRST, 20000-31999,
-# below Linux's ephemeral range (32768-60999), so two suites that run at once never pick the same port.
-PORT_FIRST, PORT_SPAN, PORT_BLOCKS = 20000, 100, 120
+# A check run's own ports (port_block): PORT_BLOCKS blocks of PORT_SPAN from PORT_FIRST, all below
+# Linux's ephemeral range, so two suites that run at once never pick the same port.
+PORT_FIRST = 20000
+PORT_SPAN = 100
+PORT_BLOCKS = 120
 PORT_BASE_ENV, PORT_COUNT_ENV = "TTP_PORT_BASE", "TTP_PORT_COUNT"
 POLL_S = 5.0
 HEAD_POLL_S = 1.0     # a suite waiter next in line checks this often, so a freed lane goes to it soon
@@ -123,12 +126,29 @@ NO_PRIORITY = 3      # a ticket without a priority (no task, a task without one,
 AGE_FLOOR = 2        # aging never ranks a routine waiter above p2: native p1s and urgent runs go first
 FAIR_STEPS = 4       # a waiter past this many aging steps (1 h by default) goes by arrival among its rank
 TELL_S = 300.0
-NICE = 19            # checks run at the lowest CPU priority by default: every other process goes first
+NICE_MAX = 19        # the lowest CPU priority `nice` takes
+NICE = NICE_MAX      # checks run at the lowest CPU priority by default: every other process goes first
+IONICE_LEVEL_MAX = 7   # the lowest level of ionice's best-effort class
+HALF = 2             # divisor for "half the cores" and "half the pool"
+POOL_FLOOR = 2       # the fewest slots an unset host pool gets
+BUILD_RUN_FACTOR = 2   # an unset build budget: at most this many runs' worth of build slots
+HEARTBEAT_MISSES = 10  # a lane's holder is dead once this many of its heartbeats are missed (and HEARTBEAT_DEAD_S passed)
+HOLDERS_SHOWN = 3    # holders a waiter's line names in full (holders_text); the rest go by name
+MINUTE_S = 60
+HOUR_MIN = 60
+GIT_PROBE_S = 10     # `git rev-parse` timeout
+XDIST_PROBE_S = 30   # the xdist import probe's timeout
+XDIST_MISSING_RC = 3   # XDIST_PROBE's exit code when xdist is not installed
+SHEBANG_READ_B = 512   # bytes of a script read for its interpreter line
+OPT_PAIR = 2         # an option word and its separate value; also a backslash and the character it escapes
+SUBST_OPEN = "$("    # shell command substitution opener
 PROJECT_WORKERS_MAX = 8       # checks.test_project_workers base: at most this many test workers per project ...
 CORES_PER_PROJECT_WORKER = 8  # ... and one per this many cores, at least WORKERS_FLOOR (project_workers)
 SPARE_LOAD = 0.75    # unset, a project's test-worker ceiling grows by the cores its load leaves under this x the cores
 LOAD_GUARD = 1.0     # default checks.load_guard: no suite starts while the CPU demand is above this x the cores
-PUSH_LOAD_WAIT_S, PUSH_LOAD_WAIT_KEY, PUSH_LOAD_WAIT_ENV = 300.0, "push_load_wait_s", "TTP_CHECKS_PUSH_LOAD_WAIT_S"
+PUSH_LOAD_WAIT_S = 300.0
+PUSH_LOAD_WAIT_KEY = "push_load_wait_s"
+PUSH_LOAD_WAIT_ENV = "TTP_CHECKS_PUSH_LOAD_WAIT_S"
 # (push_load_wait_s) the longest push checks wait under load_guard before their branch's reserved lane
 IONICE = ["-c3"]    # idle class: a live service's IO always goes first
 
@@ -154,7 +174,7 @@ BUILDS = Kind("build", "build-slots", "build-slots-project", BUILD_HELD_ENV, "bu
 CLIP_WAIT_S = 60.0   # `ttp clip` of a build waits this long for a build slot, then runs with one job
 
 
-def _setting(env: str, key: str) -> int | None:
+def _account_setting(env: str, key: str) -> int | None:
     for v in (os.environ.get(env), (project.load_account_settings().get("checks") or {}).get(key)):
         if v not in (None, "") and (n := checkcap.non_negative_int(v)) is not None:
             return n
@@ -166,13 +186,13 @@ def sizes(cfg: dict | None = None, cores: int | None = None, kind: Kind = TESTS)
     project's config: its checks.test_pool and checks.test_run_max only lower the host's. `kind`
     BUILDS: the build pool's, from its own build_* settings."""
     c = checkcap.cores() if cores is None else cores
-    pool = _setting(*kind.setting("pool"))
+    pool = _account_setting(*kind.setting("pool"))
     if pool == 0:
         return None
-    pool = max(2, c // 2) if pool is None else pool
-    top = _setting(*kind.setting("run_max"))
-    top = min(RUN_MAX, max(1, pool // 2)) if not top else top
-    own = _section(cfg, "checks")
+    pool = max(POOL_FLOOR, c // HALF) if pool is None else pool
+    top = _account_setting(*kind.setting("run_max"))
+    top = min(RUN_MAX, max(1, pool // HALF)) if not top else top
+    own = _cfg_section(cfg, "checks")
     if (n := checkcap.non_negative_int(own.get(kind.setting("pool")[1]))):
         pool = min(pool, n)
     if (n := checkcap.non_negative_int(own.get(kind.setting("run_max")[1]))):
@@ -187,8 +207,8 @@ def pool_now(cfg: dict | None, pool: int, held: int, cores: int | None = None, l
     counts the running ones), at most its cores, never below the default `pool`; so the half of the
     cores the pool leaves serves more checks only while nothing else keeps it busy. An unreadable load
     average, a set pool, checks.load_extra 0 (checkcap.extra_max) and the build pool keep `pool`."""
-    if kind is not TESTS or not checkcap.extra_max() or _setting(*kind.setting("pool")) is not None \
-            or checkcap.non_negative_int(_section(cfg, "checks").get(kind.setting("pool")[1])):
+    if kind is not TESTS or not checkcap.extra_max() or _account_setting(*kind.setting("pool")) is not None \
+            or checkcap.non_negative_int(_cfg_section(cfg, "checks").get(kind.setting("pool")[1])):
         return pool
     c = checkcap.cores() if cores is None else cores
     ld = checkcap._load() if load is None else load
@@ -200,8 +220,8 @@ def pool_now(cfg: dict | None, pool: int, held: int, cores: int | None = None, l
 def run_min(cfg: dict | None, run_max: int) -> int:
     """The fewest test slots a full checks run starts with: checks.test_run_min (the project's, then
     TTP_TEST_RUN_MIN or the account's), default max(WORKERS_FLOOR, run_max // 2); at most run_max."""
-    n = checkcap.non_negative_int(_section(cfg, "checks").get(RUN_MIN_KEY)) or _setting(RUN_MIN_ENV, RUN_MIN_KEY) \
-        or max(WORKERS_FLOOR, run_max // 2)
+    n = checkcap.non_negative_int(_cfg_section(cfg, "checks").get(RUN_MIN_KEY)) or _account_setting(RUN_MIN_ENV, RUN_MIN_KEY) \
+        or max(WORKERS_FLOOR, run_max // HALF)
     return max(1, min(n, run_max))
 
 
@@ -227,12 +247,12 @@ def project_workers(cfg: dict | None = None, cores: int | None = None, project_n
     can start at run_min. The load `project_name`'s own held test slots add is not counted (_own_held):
     its own suites never shrink its ceiling, others' load does, and the host's pool, live free cores
     (live_room) and load guard still bound the total."""
-    top = _setting(*TESTS.setting("project_workers"))
+    top = _account_setting(*TESTS.setting("project_workers"))
     if top is None:
         c = checkcap.cores() if cores is None else cores
         top = max(WORKERS_FLOOR, min(PROJECT_WORKERS_MAX, c // CORES_PER_PROJECT_WORKER), admitted_workers(cfg, c))
-        top = max(top, min(c // 2, top + spare_workers(c, _own_held(project_name, c) if project_name else 0)))
-    if (mine := checkcap.non_negative_int(_section(cfg, "checks").get("test_project_workers"))) and mine > 0:
+        top = max(top, min(c // HALF, top + spare_workers(c, _own_held(project_name, c) if project_name else 0)))
+    if (mine := checkcap.non_negative_int(_cfg_section(cfg, "checks").get("test_project_workers"))) and mine > 0:
         top = min(top, mine) if top else mine
     return max(0, top)
 
@@ -262,7 +282,7 @@ def spare_workers(c: int, own: int = 0) -> int:
 def _own_held(project_name: str, c: int) -> int:
     """How many test slots `project_name` holds now, its budget's and its urgent ones (one worker each)."""
     try:
-        return len(locks._slot_labels(own_paths(project_name, c) + urgent_paths(project_name, c)))
+        return len(locks._slot_labels(own_paths(project_name, c) + urgent_lane_paths(project_name, c)))
     except OSError:
         return 0
 
@@ -428,7 +448,7 @@ def push_load_wait_s(cfg: dict | None = None) -> float | None:
     start on their branch's reserved lane alone, one push check per lane at a time. None ("off" or false):
     they wait while the load stays high, as other runs do. A value that is no number of at least 0 falls
     back to the next source."""
-    for v in (_section(cfg, "checks").get(PUSH_LOAD_WAIT_KEY), os.environ.get(PUSH_LOAD_WAIT_ENV),
+    for v in (_cfg_section(cfg, "checks").get(PUSH_LOAD_WAIT_KEY), os.environ.get(PUSH_LOAD_WAIT_ENV),
               (project.load_account_settings().get("checks") or {}).get(PUSH_LOAD_WAIT_KEY)):
         if v is False or str(v).strip().lower() in ("off", "false"):
             return None
@@ -456,9 +476,9 @@ def project_max(cfg: dict | None = None, s: tuple[int, int] | None = None, kind:
     if not s[0]:
         return 0
     env, key = kind.setting(kind.budget)
-    mine = checkcap.non_negative_int(_section(cfg, "checks").get(key))
-    top = _setting(env, key) or (mine if kind is TESTS else None)
-    top = top or (min(s[0], 2 * s[1]) if kind is BUILDS else max(1, checklane.project_cap(cfg)) * s[1])
+    mine = checkcap.non_negative_int(_cfg_section(cfg, "checks").get(key))
+    top = _account_setting(env, key) or (mine if kind is TESTS else None)
+    top = top or (min(s[0], BUILD_RUN_FACTOR * s[1]) if kind is BUILDS else max(1, checklane.project_cap(cfg)) * s[1])
     if mine:
         top = min(top, mine)
     top = max(s[1], min(top, s[0]))
@@ -477,7 +497,7 @@ def project_max_from(cfg: dict | None = None, s: tuple[int, int] | None = None,
     if not s[0]:
         return ""
     env, key = TESTS.setting(TESTS.budget)
-    mine = checkcap.non_negative_int(_section(cfg, "checks").get(key))
+    mine = checkcap.non_negative_int(_cfg_section(cfg, "checks").get(key))
     upper = checkcap.non_negative_int(os.environ.get(env)) if os.environ.get(env) not in (None, "") else None
     acct = checkcap.non_negative_int((project.load_account_settings().get("checks") or {}).get(key))
     top = upper or acct or mine
@@ -502,14 +522,14 @@ def own_paths(project_name: str | None, n: int, kind: Kind = TESTS) -> list:
             if project_name else [])
 
 
-def urgent_paths(project_name: str | None, n: int, kind: Kind = TESTS) -> list:
+def urgent_lane_paths(project_name: str | None, n: int, kind: Kind = TESTS) -> list:
     """One project's urgent slots beyond its budget: one run's grant (`n`), for a priority-1 or better waiter
     (an owed priority-0 run too) whose project's budget is held only by runs less urgent than it (acquire)."""
     return (locks.slot_paths(checkcap.slot_dir(), f"{kind.own}.{locks.group_id(project_name)}-x", n)
             if project_name else [])
 
 
-def _rank(rec: dict) -> float:
+def _ticket_rank(rec: dict) -> float:
     """A slot holder's task priority from its label; NO_PRIORITY without one (no task, an older runtime)."""
     v = rec.get("priority")
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else NO_PRIORITY
@@ -564,6 +584,15 @@ def worker_env(cfg: dict | None) -> dict[str, str]:
 DIRECT_WAIT_S = 240.0   # a worker's own pytest waits this long for a host test slot, then runs on one worker
 
 
+def _numprocesses_value(words: list[str], i: int) -> str | None:
+    """The value of the pytest `-n` / `--numprocesses` option that `words[i]` starts (attached, after `=`
+    or the next word; "" when none follows); None when `words[i]` is not that option."""
+    m = re.fullmatch(r"(-n|--numprocesses)(?P<eq>=?)(?P<val>.*)", words[i])
+    if not m:
+        return None
+    return m["val"] or (words[i + 1] if not m["eq"] and i + 1 < len(words) else "")
+
+
 def asked(cmd: str, share: int) -> int | None:
     """The most test workers a pytest run in shell line `cmd` starts: its explicit -n N / --numprocesses N,
     `share` for -n auto or logical, 1 with none (or -n 0); None when `cmd` runs no pytest."""
@@ -576,9 +605,8 @@ def asked(cmd: str, share: int) -> int | None:
         for i in range(tool + 1, len(words)):
             if words[i] == "--":
                 break
-            if not (m := re.fullmatch(r"(-n|--numprocesses)(=?)(.*)", words[i])):
+            if (v := _numprocesses_value(words, i)) is None:
                 continue
-            v = m.group(3) or (words[i + 1] if not m.group(2) and i + 1 < len(words) else "")
             n = int(v) if v.isdigit() else share if v in ("auto", "logical") else n
         most = max(most or 0, n, 1)
     return most
@@ -658,7 +686,7 @@ def _grant_guard(kind: Kind):
     return g
 
 
-def _free(ps: list) -> int:
+def _lanes_free(ps: list) -> int:
     """How many of the slots `ps` are free right now."""
     return len(ps) - len(locks._slot_labels(ps))
 
@@ -685,7 +713,7 @@ def _held(paths: list) -> int:
     return n
 
 
-def _take(ps: list, own: list, top: int, holder: str, what: str = "test slots",
+def _take_lane(ps: list, own: list, top: int, holder: str, what: str = "test slots",
           extra: dict | None = None) -> tuple[int, list]:
     """(k, files): up to `top` pool slots, each paired with one of the project's (`own`, when it has a budget)."""
     k, files = 0, []
@@ -724,7 +752,7 @@ def acquire(holder: str, tell: Callable[[str], None] | None = None, wait_s: floa
     takes build slots instead; a build nested in a check uses the check's test grant. `priority` (the
     task's) orders its project's waiters, most urgent first, then arrival (suite_priority: a waiter ages
     one step per age_s(cfg), checks.priority_age_s); a priority-1 waiter whose project's budget is held
-    only by less urgent runs takes one extra run's grant beyond it (urgent_paths) from the pool's free
+    only by less urgent runs takes one extra run's grant beyond it (urgent_lane_paths) from the pool's free
     slots, so it never waits behind a long, less urgent check and stops none. `stop` as for suite_hold
     (a reason ends the wait with checkcap.Cancelled); `since`: the arrival to queue at (default now),
     kept by a run that hands over or re-executes itself (checkcap.Upgraded). `full` (a full `ttp checks`
@@ -737,193 +765,258 @@ def acquire(holder: str, tell: Callable[[str], None] | None = None, wait_s: floa
     (push_load_wait_s): past it, it starts on its branch's reserved lane alone (with checks.priority_beyond_cap
     off: on the pool's free slots, past the guard). `most`: a run's most slots below run_max (a worker's own
     pytest -n N, direct)."""
-    tell = tell or (lambda _line: None)
-    what = f"{kind.name} slots"
+    opts = dict(locals(), tell=tell or (lambda _line: None))   # the keyword arguments, before any other local
     for env in (kind.held_env, HELD_ENV):   # HELD_ENV: a build in a check builds on the check's slots
         if (held := checkcap.non_negative_int(os.environ.get(env))):
             return Grant(held, kind=kind)
-    cfg = _cfg() if cfg is None else cfg
-    name = _project_name() if project_name is None else project_name
-    start, told, ticket, mine, guard = time.time(), 0.0, None, None, None
-    arrival = start if since is None else since
-    guarded, passed = "", (_RESERVED.__dict__.pop("grant", None) if kind is TESTS else None)
-    # Push and urgent checks draw on the pool (no reserved lane beyond it) unless checks.priority_beyond_cap.
-    in_pool = bool(push_key) and kind is TESTS and not checkcap.priority_beyond_cap()
-    if passed is not None and (load := load_guard()):   # taken at its gate (reserve_load_pass)
-        tell(_pass_told(what, passed, load))
-    try:
-        while True:
-            project.ps_cycle()
-            if kind is TESTS and passed is None and (load := load_guard()) \
-                    and load_passes(priority, bool(push_key), arrival):
-                # Over the load guard one run per pass starts (load_pass_paths); its pass goes with its grant.
-                if (passed := locks.try_take(load_pass_paths(priority, bool(push_key), arrival), holder,
-                                             "load-guard pass",
-                                             extra={"priority": priority} if priority is not None else None)):
-                    tell(_pass_told(what, passed, load))
-            if kind is TESTS and passed is None and (load := load_guard()) and not (
-                    in_pool and (bound := push_load_wait_s(cfg)) is not None and time.time() - start >= bound):
-                if push_key and not in_pool and (bound := push_load_wait_s(cfg)) is not None \
-                        and time.time() - start >= bound \
-                        and (f := locks.try_take([reserved_path(push_key)], holder, "push test slots",
-                                                 extra={"priority": priority} if priority is not None else None)):
-                    # Past the bound a push check starts anyway, on its branch's reserved lane alone (one
-                    # run's grant, one push check per lane at a time), taking none of the pool's slots.
-                    s = sizes(cfg, kind=kind)
-                    k = s[1] if s else 0
-                    tell(f"{what}: started after {time.time() - start:.0f} s under the load guard "
-                         f"(checks.{PUSH_LOAD_WAIT_KEY} {bound:g} s) on its push branch's reserved lane alone"
-                         + (f": {k} granted, tests run with {XDIST_ENV}={k}" if k else "") + f"; {load}")
-                    if guarded and waits:
-                        waits(SLOT_WAITS)
-                    return Grant(k, [f], time.time() - start, kind)
-                if not guarded and waits:
-                    waits(f"{LOAD_WAITS}{load}")
-                if not guarded or time.time() - told >= TELL_S:
-                    told = time.time()
-                    tell(f"waiting to start: {load}")
-                guarded = load
-                if stop and (why := stop()):
-                    raise checkcap.Cancelled(why)
-                if wait_s is not None and time.time() - start >= wait_s:
-                    return None
-                time.sleep(poll_s(POLL_S))
-                continue
-            if guarded:
-                guarded, told = "", 0.0
-                if waits:
-                    waits(SLOT_WAITS)
-            s = sizes(cfg, kind=kind)
-            if s is None:
-                return Grant(kind=kind)
-            pool, top = s
-            top = max(1, min(top, most)) if most else top
-            guard = _grant_guard(kind)   # let go once it took its slots or found none (below)
-            # Slots in use over every pool file there may be (a pool that shrank leaves holders past its end).
-            used = len(locks._slot_labels(paths(max(pool, checkcap.cores()), kind)))
-            pool = pool_now(cfg, pool, used, kind=kind)
-            room = free = max(0, min(top, pool - used))   # never more than the pool has left
-            if kind is TESTS and room and (live := live_room(paths(max(pool, checkcap.cores()), kind))) is not None \
-                    and live < room:
-                room, sized = live, f", sized to the host's free cores (at least {WORKERS_FLOOR})"
-            else:
-                sized = ""
-            ps, own = paths(pool, kind), ([] if in_pool else
-                                          own_paths(name, project_max(cfg, (pool, s[1]), kind, name), kind))
-            own_free = _own_free(name, own, kind) if own else 0
-            if own:   # a project's test-worker ceiling (project_workers) also bounds one run's grant
-                top, room = min(top, len(own)), min(room, len(own))
-                if kind is TESTS and not push_key:   # its share while others of its project wait (run_share)
-                    room = min(room, run_share(cfg, name, len(own), top, (mine, ticket)))
-            # A full run's fewest slots, at most what the pool and its budget can ever give (no deadlock).
-            want = min(run_min(cfg, top), pool) if full and kind is TESTS and not push_key else 1
-            need = 1
-            k, files, why = 0, [], f"all {pool} are held"
-            try:
-                ahead, extra = [], ({"priority": priority} if priority is not None else None)
-                if own and not push_key:
-                    # Its place in its project's line (most urgent first, then arrival), kept while it is
-                    # out of the host's line; an earlier waiter there goes first.
-                    line_of = f"{kind.own}.{locks.group_id(name)}"
-                    if mine is None:
-                        mine = locks.enqueue(checkcap.slot_dir(), line_of, holder, arrival, priority=priority)
-                    step = age_s(cfg)
-                    line = sorted(locks.queued(checkcap.slot_dir(), line_of), key=lambda t: _order_key(t, age=step))
-                    ahead = line[:line.index(mine)] if mine in line else line
-                    if (not ahead and own_free < min(want, len(own)) and priority is not None and priority <= 1
-                            and (recs := locks.holder_records(own))
-                            and all(_rank(r) > priority for r in recs)
-                            and locks.any_free(urgent := urgent_paths(name, top, kind))):
-                        own, own_free = urgent, _free(urgent)
-                        what = f"{kind.name} slots (urgent: its project's budget is held by less urgent runs)"
-                if own:   # never more than its budget has left, holders past a budget that shrank counted
-                    room = min(room, own_free)
-                short = False   # its project's budget has fewer free than a full run's fewest slots
-                if want > 1:
-                    need = min(want, len(own)) if own else want
-                    if own:
-                        mine_free = own_free
-                        free, short = min(free, mine_free), mine_free < need
-                if own and not push_key and (short or not own_free):
-                    # At its project's budget: out of the host's line so others go first, keeping its
-                    # place in its project's line.
-                    locks.dequeue(ticket)
-                    ticket, why = None, (f"its project holds its {len(own)} (checks.{kind.setting(kind.budget)[1]}"
-                                         + (", or checks.test_project_max x one run's grant, within"
-                                            " checks.test_project_workers" if kind is TESTS else "")
-                                         + ")" + (f"; a full run starts with at least {need} free (checks.{RUN_MIN_KEY})"
-                                                  if short else ""))
-                elif ahead:
-                    # An earlier waiter of its project goes back into the host's line first.
-                    locks.dequeue(ticket)
-                    ticket, why = None, f"{len(ahead)} earlier waiter(s) of its project go first"
-                elif in_pool:
-                    # From the pool, ahead of the host's line: while none is free it holds the line's first
-                    # place (an owed run's priority), so the slots that free next are its.
-                    k, files = _take(ps, own, room, holder, what, extra)
-                    if not k and ticket is None:
-                        ticket = locks.enqueue(checkcap.slot_dir(), kind.resource, holder, arrival, group=name,
-                                               priority=checkcap.OBLIGATION_PRIORITY)
-                    why = f"all {pool} are held; first in the host's line as push or urgent checks"
-                elif push_key and kind is TESTS and others_wait(name) and \
-                        (f := locks.try_take([reserved_path(push_key)], holder, "push test slots", extra=extra)):
-                    # Others wait for the slots it would take: its branch's reserved lane alone (one run's grant).
-                    k, files, what = top, [f], f"{what} (its push branch's reserved lane alone: other runs wait for test slots)"
-                elif push_key:
-                    k, files = _take(ps, own, room, holder, what, extra)
-                    if k < top and (f := locks.try_take([reserved_path(push_key)], holder, "push test slots", extra=extra)):
-                        # Short of one run's grant (the pool or its project's budget held by task checks):
-                        # the branch's reserved lane makes up the rest, one push check per branch at a time.
-                        k, files, what = top, files + [f], f"{what} (with its push branch's reserved lane)"
-                else:
-                    if ticket is None:
-                        ticket = locks.enqueue(checkcap.slot_dir(), kind.resource, holder, arrival, group=name,
-                                               priority=priority)
-                    q = locks.urgent_order(locks.queued(checkcap.slot_dir(), kind.resource))
-                    if q and q[0] == ticket and free < need:
-                        # First in line, it keeps its place until a full run's fewest slots are free.
-                        why = (f"a full run starts with at least {need} free (checks.{RUN_MIN_KEY}); "
-                               f"{free} free now")
-                    elif q and q[0] == ticket:
-                        k, files = _take(ps, own, max(room, need), holder, what, extra)
-                        if k < need:   # another holder took some in the same instant: wait for them again
-                            for f in files:
-                                f.close()
-                            k, files, why = 0, [], f"a full run starts with at least {need} free (checks.{RUN_MIN_KEY})"
-                    elif q:
-                        why = f"{q.index(ticket) if ticket in q else len(q)} ahead in the host's line"
-            except OSError as e:
-                for f in files:
+    return _SlotWait(opts).run()
+
+
+_GO = object()   # the load gate lets this poll go on to the slots
+
+
+class _SlotWait:
+    """One acquire call: its options (acquire's keyword arguments, kept as attributes) and its place in the
+    host's and its project's lines (`ticket`, `mine`). run() polls until slots are granted or the wait ends."""
+
+    def __init__(self, opts: dict):
+        vars(self).update(opts)
+        self.what = f"{self.kind.name} slots"
+        self.cfg = _cfg() if self.cfg is None else self.cfg
+        self.name = _project_name() if self.project_name is None else self.project_name
+        self.start, self.told = time.time(), 0.0
+        self.ticket = self.mine = self.guard = None
+        self.arrival = self.start if self.since is None else self.since
+        self.guarded = ""
+        self.passed = _RESERVED.__dict__.pop("grant", None) if self.kind is TESTS else None
+        # Push and urgent checks draw on the pool (no reserved lane beyond it) unless checks.priority_beyond_cap.
+        self.in_pool = bool(self.push_key) and self.kind is TESTS and not checkcap.priority_beyond_cap()
+
+    def _extra(self) -> dict | None:
+        return {"priority": self.priority} if self.priority is not None else None
+
+    def run(self) -> Grant | None:
+        if self.passed is not None and (load := load_guard()):   # taken at its gate (reserve_load_pass)
+            self.tell(_pass_told(self.what, self.passed, load))
+        try:
+            while True:
+                project.ps_cycle()
+                got = self._load_gate()
+                if got is _GO:
+                    got = self._take_slots()
+                if got is not _AGAIN:
+                    return got
+        finally:
+            self.guard and self.guard.close()
+            self.passed and self.passed.close()
+            locks.dequeue(self.ticket)
+            locks.dequeue(self.mine)
+
+    def _load_gate(self):
+        """Over the load guard one run per pass starts (load_pass_paths; its pass goes with its grant) and
+        the rest wait: _GO once the host is not overloaded for this run, else its Grant, None or _AGAIN."""
+        tests = self.kind is TESTS
+        push = bool(self.push_key)
+        if tests and self.passed is None and (load := load_guard()) \
+                and load_passes(self.priority, push, self.arrival):
+            self.passed = locks.try_take(load_pass_paths(self.priority, push, self.arrival), self.holder,
+                                         "load-guard pass", extra=self._extra())
+            if self.passed:
+                self.tell(_pass_told(self.what, self.passed, load))
+        if tests and self.passed is None and (load := load_guard()) and not (
+                self.in_pool and (bound := push_load_wait_s(self.cfg)) is not None
+                and time.time() - self.start >= bound):
+            return self._load_wait(load)
+        if self.guarded:
+            self.guarded, self.told = "", 0.0
+            if self.waits:
+                self.waits(SLOT_WAITS)
+        return _GO
+
+    def _load_wait(self, load: str):
+        bound = push_load_wait_s(self.cfg) if self.push_key and not self.in_pool else None
+        if bound is not None and time.time() - self.start >= bound \
+                and (f := locks.try_take([reserved_path(self.push_key)], self.holder, "push test slots",
+                                         extra=self._extra())):
+            # Past the bound a push check starts anyway, on its branch's reserved lane alone (one
+            # run's grant, one push check per lane at a time), taking none of the pool's slots.
+            s = sizes(self.cfg, kind=self.kind)
+            k = s[1] if s else 0
+            self.tell(f"{self.what}: started after {time.time() - self.start:.0f} s under the load guard "
+                      f"(checks.{PUSH_LOAD_WAIT_KEY} {bound:g} s) on its push branch's reserved lane alone"
+                      + (f": {k} granted, tests run with {XDIST_ENV}={k}" if k else "") + f"; {load}")
+            if self.guarded and self.waits:
+                self.waits(SLOT_WAITS)
+            return Grant(k, [f], time.time() - self.start, self.kind)
+        if not self.guarded and self.waits:
+            self.waits(f"{LOAD_WAITS}{load}")
+        if not self.guarded or time.time() - self.told >= TELL_S:
+            self.told = time.time()
+            self.tell(f"waiting to start: {load}")
+        self.guarded = load
+        if self.stop and (why := self.stop()):
+            raise checkcap.Cancelled(why)
+        if self.wait_s is not None and time.time() - self.start >= self.wait_s:
+            return None
+        time.sleep(poll_s(POLL_S))
+        return _AGAIN
+
+    def _size(self) -> SimpleNamespace | None:
+        """What this poll may take: the pool and one run's top (`pool`, `top`), what is free and the room
+        a grant may use (`free`, `room`), the lane files of the pool and of its project's budget (`ps`,
+        `own`), and the result so far (`k` slots on `files`, or `why` it waits). None with the pool off."""
+        kind, cfg, name = self.kind, self.cfg, self.name
+        s = sizes(cfg, kind=kind)
+        if s is None:
+            return None
+        pool, top = s
+        top = max(1, min(top, self.most)) if self.most else top
+        self.guard = _grant_guard(kind)   # let go once it took its slots or found none
+        # Slots in use over every pool file there may be (a pool that shrank leaves holders past its end).
+        used = len(locks._slot_labels(paths(max(pool, checkcap.cores()), kind)))
+        pool = pool_now(cfg, pool, used, kind=kind)
+        room = free = max(0, min(top, pool - used))   # never more than the pool has left
+        sized = ""
+        if kind is TESTS and room and (live := live_room(paths(max(pool, checkcap.cores()), kind))) is not None \
+                and live < room:
+            room, sized = live, f", sized to the host's free cores (at least {WORKERS_FLOOR})"
+        ps, own = paths(pool, kind), ([] if self.in_pool else
+                                      own_paths(name, project_max(cfg, (pool, s[1]), kind, name), kind))
+        own_free = _own_free(name, own, kind) if own else 0
+        if own:   # a project's test-worker ceiling (project_workers) also bounds one run's grant
+            top, room = min(top, len(own)), min(room, len(own))
+            if kind is TESTS and not self.push_key:   # its share while others of its project wait (run_share)
+                room = min(room, run_share(cfg, name, len(own), top, (self.mine, self.ticket)))
+        # A full run's fewest slots, at most what the pool and its budget can ever give (no deadlock).
+        want = min(run_min(cfg, top), pool) if self.full and kind is TESTS and not self.push_key else 1
+        return SimpleNamespace(pool=pool, top=top, free=free, room=room, sized=sized, ps=ps, own=own,
+                               own_free=own_free, want=want, need=1, short=False, ahead=[], k=0, files=[],
+                               why=f"all {pool} are held")
+
+    def _take_slots(self):
+        """One try at the slots: their Grant, None once `wait_s` passed with none free, else _AGAIN."""
+        c = self._size()
+        if c is None:
+            return Grant(kind=self.kind)
+        try:
+            self._attempt(c)
+        except OSError as e:
+            for f in c.files:
+                f.close()
+            self.tell(f"{self.what} unavailable ({e.strerror or e}): running with 1 {self.kind.unit}")
+            return Grant(1, waited=time.time() - self.start, kind=self.kind)
+        self.guard = self.guard and self.guard.close()
+        waited = time.time() - self.start
+        if c.k:
+            if self.passed is not None:
+                c.files, self.passed = c.files + [self.passed], None
+            self.tell(f"{self.what}: {c.k} granted of a host pool of {c.pool} (at most {c.top} per run"
+                      + (f", {len(c.own)} per project" if c.own else "") + f") after {waited:.0f} s waiting; "
+                      + (f"builds run with MAKEFLAGS=-j{c.k}" if self.kind is BUILDS
+                         else f"tests run with {XDIST_ENV}={c.k}")
+                      + c.sized)
+            return Grant(c.k, c.files, waited, self.kind)
+        if self.passed is not None:   # no grant yet: the pass is free for another run until its next try
+            self.passed = self.passed.close()
+        if self.stop and (why := self.stop()):
+            raise checkcap.Cancelled(why)
+        # Told before giving up too: a caller whose wait ends on this try (a slow one, or wait_s 0)
+        # still learns why it got no slots.
+        if not self.told or time.time() - self.told >= TELL_S:
+            self.told = time.time()
+            self.tell(f"waiting for a host-wide {self.kind.name} slot: {c.why} "
+                      f"({checkcap._some(locks.held_labels(c.ps))})")
+        if self.wait_s is not None and waited >= self.wait_s:
+            return None
+        time.sleep(poll_s(POLL_S))
+        return _AGAIN
+
+    def _attempt(self, c: SimpleNamespace) -> None:
+        """Take what the lines allow into c.k and c.files, or set c.why: its project's line first, then the
+        branch the run is on (pool, reserved lane) or the host's line."""
+        push = bool(self.push_key)
+        if c.own and not push:
+            self._join_line(c)
+        if c.own:   # never more than its budget has left, holders past a budget that shrank counted
+            c.room = min(c.room, c.own_free)
+        if c.want > 1:
+            c.need = min(c.want, len(c.own)) if c.own else c.want
+            if c.own:
+                c.free, c.short = min(c.free, c.own_free), c.own_free < c.need
+        if c.own and not push and (c.short or not c.own_free):
+            # At its project's budget: out of the host's line so others go first, keeping its
+            # place in its project's line.
+            locks.dequeue(self.ticket)
+            self.ticket, c.why = None, (f"its project holds its {len(c.own)} (checks.{self.kind.setting(self.kind.budget)[1]}"
+                                        + (", or checks.test_project_max x one run's grant, within"
+                                           " checks.test_project_workers" if self.kind is TESTS else "")
+                                        + ")" + (f"; a full run starts with at least {c.need} free (checks.{RUN_MIN_KEY})"
+                                                 if c.short else ""))
+        elif c.ahead:
+            # An earlier waiter of its project goes back into the host's line first.
+            locks.dequeue(self.ticket)
+            self.ticket, c.why = None, f"{len(c.ahead)} earlier waiter(s) of its project go first"
+        elif self.in_pool:
+            # From the pool, ahead of the host's line: while none is free it holds the line's first
+            # place (an owed run's priority), so the slots that free next are its.
+            c.k, c.files = _take_lane(c.ps, c.own, c.room, self.holder, self.what, self._extra())
+            if not c.k and self.ticket is None:
+                self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
+                                            group=self.name, priority=checkcap.OBLIGATION_PRIORITY)
+            c.why = f"all {c.pool} are held; first in the host's line as push or urgent checks"
+        elif push and self.kind is TESTS and others_wait(self.name) and \
+                (f := locks.try_take([reserved_path(self.push_key)], self.holder, "push test slots",
+                                     extra=self._extra())):
+            # Others wait for the slots it would take: its branch's reserved lane alone (one run's grant).
+            c.k, c.files = c.top, [f]
+            self.what += " (its push branch's reserved lane alone: other runs wait for test slots)"
+        elif push:
+            c.k, c.files = _take_lane(c.ps, c.own, c.room, self.holder, self.what, self._extra())
+            if c.k < c.top and (f := locks.try_take([reserved_path(self.push_key)], self.holder,
+                                                    "push test slots", extra=self._extra())):
+                # Short of one run's grant (the pool or its project's budget held by task checks):
+                # the branch's reserved lane makes up the rest, one push check per branch at a time.
+                c.k, c.files = c.top, c.files + [f]
+                self.what += " (with its push branch's reserved lane)"
+        else:
+            self._host_line(c)
+
+    def _join_line(self, c: SimpleNamespace) -> None:
+        """Its place in its project's line (most urgent first, then arrival), kept while it is out of the
+        host's line; an earlier waiter there goes first (c.ahead). A priority-1 run whose project's budget
+        is held only by less urgent runs takes an urgent lane instead (c.own)."""
+        line_of = f"{self.kind.own}.{locks.group_id(self.name)}"
+        if self.mine is None:
+            self.mine = locks.enqueue(checkcap.slot_dir(), line_of, self.holder, self.arrival,
+                                      priority=self.priority)
+        step = age_s(self.cfg)
+        line = sorted(locks.queued(checkcap.slot_dir(), line_of), key=lambda t: _order_key(t, age=step))
+        c.ahead = line[:line.index(self.mine)] if self.mine in line else line
+        if (not c.ahead and c.own_free < min(c.want, len(c.own)) and self.priority is not None
+                and self.priority <= 1 and (recs := locks.holder_records(c.own))
+                and all(_ticket_rank(r) > self.priority for r in recs)
+                and locks.any_free(urgent := urgent_lane_paths(self.name, c.top, self.kind))):
+            c.own, c.own_free = urgent, _lanes_free(urgent)
+            self.what = f"{self.kind.name} slots (urgent: its project's budget is held by less urgent runs)"
+
+    def _host_line(self, c: SimpleNamespace) -> None:
+        """Queue in the host's line (most urgent first, then arrival) and take lanes once first in it."""
+        if self.ticket is None:
+            self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
+                                        group=self.name, priority=self.priority)
+        q = locks.urgent_order(locks.queued(checkcap.slot_dir(), self.kind.resource))
+        if q and q[0] == self.ticket and c.free < c.need:
+            # First in line, it keeps its place until a full run's fewest slots are free.
+            c.why = (f"a full run starts with at least {c.need} free (checks.{RUN_MIN_KEY}); "
+                     f"{c.free} free now")
+        elif q and q[0] == self.ticket:
+            c.k, c.files = _take_lane(c.ps, c.own, max(c.room, c.need), self.holder, self.what, self._extra())
+            if c.k < c.need:   # another holder took some in the same instant: wait for them again
+                for f in c.files:
                     f.close()
-                tell(f"{what} unavailable ({e.strerror or e}): running with 1 {kind.unit}")
-                return Grant(1, waited=time.time() - start, kind=kind)
-            guard = guard and guard.close()
-            waited = time.time() - start
-            if k:
-                if passed is not None:
-                    files, passed = files + [passed], None
-                tell(f"{what}: {k} granted of a host pool of {pool} (at most {top} per run"
-                     + (f", {len(own)} per project" if own else "") + f") after {waited:.0f} s waiting; "
-                     + (f"builds run with MAKEFLAGS=-j{k}" if kind is BUILDS else f"tests run with {XDIST_ENV}={k}")
-                     + sized)
-                return Grant(k, files, waited, kind)
-            if passed is not None:   # no grant yet: the pass is free for another run until its next try
-                passed = passed.close()
-            if stop and (why := stop()):
-                raise checkcap.Cancelled(why)
-            # Told before giving up too: a caller whose wait ends on this try (a slow one, or wait_s 0)
-            # still learns why it got no slots.
-            if not told or time.time() - told >= TELL_S:
-                told = time.time()
-                tell(f"waiting for a host-wide {kind.name} slot: {why} ({checkcap._some(locks.held_labels(ps))})")
-            if wait_s is not None and waited >= wait_s:
-                return None
-            time.sleep(poll_s(POLL_S))
-    finally:
-        guard and guard.close()
-        passed and passed.close()
-        locks.dequeue(ticket)
-        locks.dequeue(mine)
+                c.k, c.files, c.why = 0, [], f"a full run starts with at least {c.need} free (checks.{RUN_MIN_KEY})"
+        elif q:
+            c.why = f"{q.index(self.ticket) if self.ticket in q else len(q)} ahead in the host's line"
 
 
 def port_block(holder: str):
@@ -950,14 +1043,14 @@ def tree_key(top) -> str:
     return "t" + hashlib.sha256(os.path.realpath(str(top)).encode()).hexdigest()[:12] if top else ""
 
 
-def _common_dir(top) -> str:
+def _git_common_dir(top) -> str:
     """The real path of the common git dir of the repository at `top`; "" when `top` is not in one."""
     if not top:
         return ""
     try:
         args = ("rev-parse", "--git-common-dir")
         r = repoid.read(top, args, lambda: subprocess.run(["git", "-C", str(top), *args], capture_output=True,
-                                                          text=True, timeout=10))
+                                                          text=True, timeout=GIT_PROBE_S))
     except (OSError, subprocess.SubprocessError):
         return ""
     if r.returncode or not r.stdout.strip():
@@ -969,14 +1062,14 @@ def _common_dir(top) -> str:
 def repo_key(top) -> str:
     """The short id of the git repository at `top` (its common git dir, so all its worktrees share it);
     "" when `top` is not in one."""
-    common = _common_dir(top)
+    common = _git_common_dir(top)
     return hashlib.sha256(common.encode()).hexdigest()[:12] if common else ""
 
 
 def repo_name(top) -> str:
     """The directory name of the git repository at `top` (its main checkout's, or a bare repository's
     without .git, so all its worktrees share it), for its checks lane's label; "" when not in one."""
-    common = Path(_common_dir(top) or ".")
+    common = Path(_git_common_dir(top) or ".")
     return (common.parent.name if common.name == ".git" else common.name.removesuffix(".git")) if str(common) != "." else ""
 
 
@@ -1036,7 +1129,8 @@ def _lane_index() -> dict[str, list[str]]:
     keyed: dict[str, list] = {}
     for n in _slot_names():
         if m := _LANE_NAME.fullmatch(n):
-            keyed.setdefault(m.group(1), []).append((m.group(2) is not None, int(m.group(3)), n))
+            base, overflow, number = m.groups()
+            keyed.setdefault(base, []).append((overflow is not None, int(number), n))
     index = {b: [t[2] for t in sorted(v)] for b, v in keyed.items()}
     if held is not None:
         held["index"] = index
@@ -1092,7 +1186,7 @@ def suite_priority(ticket, now: float | None = None, age: float | None = None,
     return max(min(prio, AGE_FLOOR), prio - waited // age) if age > 0 else prio
 
 
-def holders_text(recs: list, now: float, full: int = 3) -> str:
+def holders_text(recs: list, now: float, full: int = HOLDERS_SHOWN) -> str:
     """Every holder for a waiter's line: the first `full` in full (checklane.holder_text), the rest
     by name only ("+2 more: #7, #9"), so no holder is hidden past the project's cap."""
     from . import checklane
@@ -1130,7 +1224,7 @@ _CHECK = re.compile(r"\[check ([^\]\s]+)\]")
 _PIDNS = re.compile(r"\[pidns (\S+)\]")   # a namespace reads "pid:[4026531836]"
 
 
-def _ticket_text(t) -> str:
+def _ticket_label(t) -> str:
     try:
         return t.read_text()
     except OSError:
@@ -1157,7 +1251,7 @@ def waiter_sets(q: list) -> tuple[list, dict, dict, list]:
     ns = locks._pid_ns()
     kept, dead, groups = [], [], {}
     for t in q:
-        text = _ticket_text(t)
+        text = _ticket_label(t)
         pid, tns = ticket_pid(t), _PIDNS.search(text)
         if pid and tns and ns and tns.group(1) == ns and not locks._alive(pid):
             dead.append(t)
@@ -1249,7 +1343,7 @@ def admitted_ahead(project_name: str | None, priority: int | None = None) -> boo
     mine = NO_PRIORITY if priority is None else priority
     for r in locks.holder_records(lane_paths(project_name, repo=None)):
         w = str(r.get("waits") or "")
-        if r.get("granted") is False and _rank(r) <= mine and (w == SLOT_WAITS or w.startswith(LOAD_WAITS)):
+        if r.get("granted") is False and _ticket_rank(r) <= mine and (w == SLOT_WAITS or w.startswith(LOAD_WAITS)):
             return True
     return any(min(locks.ticket_priority(t), NO_PRIORITY) <= mine
                for t in locks.queued(checkcap.slot_dir(), f"{TESTS.own}.{locks.group_id(project_name)}"))
@@ -1307,7 +1401,7 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     suite start (load_held: one run per load pass passes) and the pool and the budget have run_min() free, so a
     run whose wait is bounded (checkspill.after_s) takes no host-wide checks slot only to hand it back at
     the bound. A priority-1 run (`priority`) whose project's budget is held only by less urgent runs counts
-    its urgent slots instead (urgent_paths), as acquire takes them. A run of the project parked past
+    its urgent slots instead (urgent_lane_paths), as acquire takes them. A run of the project parked past
     checkcap.starve_s() that arrived before `since` (this run's arrival; default now) goes first
     (checkcap.starved_ahead), unless this run is more urgent and that one's turn (one per
     checkcap.aged_turns() urgent starts) has not come, or this run, of `cost`, is much cheaper than that one's;
@@ -1342,9 +1436,9 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     need = min(min(run_min(cfg, top), pool), len(own) or pool) if full else 1
     own_free = _own_free(project_name, own) if own else 0
     if (own and priority is not None and priority <= 1 and own_free < need
-            and (recs := locks.holder_records(own)) and all(_rank(r) > priority for r in recs)
-            and locks.any_free(urgent := urgent_paths(project_name, top))):
-        own_free = _free(urgent)
+            and (recs := locks.holder_records(own)) and all(_ticket_rank(r) > priority for r in recs)
+            and locks.any_free(urgent := urgent_lane_paths(project_name, top))):
+        own_free = _lanes_free(urgent)
     if own and own_free < need:
         return (f"{BUDGET_GATE}{own_free} of {len(own)} free, a run needs {need}"
                 f" (held by {checkcap._some(list(dict.fromkeys(locks.held_labels(own))))};"
@@ -1438,12 +1532,12 @@ def _untaken(tickets: list, now: float | None = None, seen: dict | None = None) 
 def _group_free(d: Path, gid: str, budget: int, run_max: int) -> int:
     """How many test slots the project of group id `gid` could still take under the account's `budget`
     (project_max): the budget less every slot of its budget held, or while only less urgent runs hold
-    them, its free urgent slots (urgent_paths, one run's grant: `run_max`)."""
+    them, its free urgent slots (urgent_lane_paths, one run's grant: `run_max`)."""
     own = locks.slot_paths(d, f"{TESTS.own}.{gid}", max(budget, checkcap.cores()))
     held = locks.holder_records(own)
     free = max(0, budget - _held(own))
-    if held and all(_rank(r) > 1 for r in held):
-        free = max(free, _free(locks.slot_paths(d, f"{TESTS.own}.{gid}-x", min(budget, run_max or budget))))
+    if held and all(_ticket_rank(r) > 1 for r in held):
+        free = max(free, _lanes_free(locks.slot_paths(d, f"{TESTS.own}.{gid}-x", min(budget, run_max or budget))))
     return free
 
 
@@ -1597,8 +1691,8 @@ def _reclaim(path, tell, state) -> bool:
         return False
     hb = h.get("hb")
     why = ("its holder's process is gone" if h.get("alive") is False else
-           f"its holder's heartbeat stopped {_mins(age)} ago"
-           if isinstance(hb, (int, float)) and hb > 0 and age > max(checklane.HEARTBEAT_DEAD_S, 10 * hb) else "")
+           f"its holder's heartbeat stopped {_minutes_text(age)} ago"
+           if isinstance(hb, (int, float)) and hb > 0 and age > max(checklane.HEARTBEAT_DEAD_S, HEARTBEAT_MISSES * hb) else "")
     if not why:
         return False
     try:
@@ -1735,170 +1829,257 @@ def suite_hold(project_name: str | None, tell: Callable[[str], None] | None = No
     urgent or priority-1 waiter (checkcap.is_urgent) takes a lane at once, past its place, the lanes' count
     and a sized cap (a fixed one: claim_running holds it to it): it never waits behind holders that only queue for a host-wide slot, and the host queue,
     where it preempts routine runs, and claim_running decide when it runs."""
-    from . import checklane
-    age = age_s() if age is None else age
+    opts = dict(locals())   # the keyword arguments, before any other local exists
     if not project_name or os.environ.get(HELD_ENV) or os.environ.get(checkcap.HELD_ENV):
         return Grant()
-    waiting = checkwait.chain(waiting, "checks lane")   # inside a push check: not its run time
-    if lock:   # one wrapper lock: its own single lane, never an overflow one
-        repo, slots, max_wait, headroom = f"w{lock}", 1, 0.0, None
-    count = slots if callable(slots) else (lambda _held, n=max(1, int(slots or 1)): n)
-    base = suite_base(project_name, repo)
-    extra_lanes = lane_paths(project_name, 1, repo, overflow=True)
-    task = str(checkcap._task_run()[0] or "")   # TTP_TASK, else the adopted one (checkcap.adopt_identity)
-    label = f"{project_name}: full checks ({who + ', ' if who else ''}pid {os.getpid()})"
-    ns = locks._pid_ns()
-    batch = "" if task.isdigit() else checkcap.batch_id()   # a push batch's run: no task, its batch id instead
-    text = ((f"task #{task} {label}" if task.isdigit() else f"push batch {batch} {label}" if batch else label)
-            + (f" [check {check}]" if check else "")
-            + (f" [pidns {ns}]" if ns else ""))   # the ticket names its task (or batch) for checklane.lane_lines
-    resource = _suite_resource(project_name, repo)
-    try:
-        ticket = locks.enqueue(checkcap.slot_dir(), resource, text, since, priority=priority)
-    except OSError:
-        return Grant()   # an unwritable slot directory: the checks slot says so
-    arrival = locks._arrival(ticket)
-    checklane.remember_name(project_name, repo, name or repo_name)
-    fields = {**({"task": task} if task.isdigit() else {}), **({"batch": batch} if batch else {}),
-              **({"priority": priority} if priority is not None else {}),
-              **({"cost": cost} if cost else {}), **({"lock": lock} if lock else {}),
-              **({"worktree": str(worktree)} if worktree else {}), **({"granted": False} if pending else {}),
-              **({"repo_name": repo_name} if repo_name else {}), **({"running": True} if running and pending and not lock else {}),
-              "hb": checklane.HEARTBEAT_S,
-              "queued": arrival}   # the holder's queue age, apart from its run time (checklane.holder_times)
-    start, told = time.time(), 0.0
-    try:
-        while True:
-            project.ps_cycle()   # pids are read once per poll cycle, never one `ps` each (ps_snapshot)
-            mine = [x for x in _lanes_of(base) if not x.name.startswith(base + "-x")]
-            held = [x for x in mine + extra_lanes if locks._slot_labels([x])]
-            for x in held:
-                _reclaim(x, tell, state)
-            # Free lanes before the queue: a lane freed after this count waits for the next turn, so the
-            # queue that decides holds every waiter that arrived before it was freed.
-            n_all = len([x for x in mine if locks._slot_labels([x])])
-            only_running = running and pending and not lock
-            n_held = len([x for x in mine if locks._slot_labels([x]) and not _pending(x)]) if only_running else n_all
-            at_once = only_running and checkcap.is_urgent(priority)
-            slots = max(1, int(count(n_held) or 1))
-            # Take only from the first `slots` files: with fewer holders, one of them is free. Holders past a
-            # shrunk count still count, here and for the cheaper and urgent checks below. Holders still
-            # waiting for their grants (`running`) take files past those, one more than are held.
-            lanes = lane_paths(project_name, max(slots, n_all + 1) if only_running else slots, repo)
-            recs = locks.holder_records(lane_paths(project_name, max(slots, len(mine)), repo) + extra_lanes)
-            free = slots - n_held
-            every = locks.queued(checkcap.slot_dir(), resource)
-            if ticket not in every:   # removed under it: queue again at its place, never past the line
-                if locks.dropped(ticket) and locks.run_ended(ticket):   # its run ended (locks.queued)
-                    raise checkcap.Cancelled("its run has ended, so its place in the checks queue was dropped")
-                locks.dequeue(ticket)
-                try:
-                    ticket = locks.enqueue(checkcap.slot_dir(), resource, text, arrival, priority=priority)
-                except OSError:
-                    return Grant()
-                every = locks.queued(checkcap.slot_dir(), resource)
-            kept, arrivals, superseded, dead = waiter_sets(every)
-            for t in dead:
-                who_ = _ticket_text(t).split(" [")[0]
-                try:
-                    t.unlink()
-                except OSError:
-                    continue
-                tell and tell(f"dropped a dead waiter from the checks queue: {who_} (pid {ticket_pid(t)} is gone)")
-            if ticket in superseded:
-                raise checkcap.Cancelled(f"superseded: {_ticket_text(superseded[ticket]).split(' [')[0]} "
-                                         f"queues the same check of the same task")
-            q = _ordered(kept, arrivals, age=age)
-            pos = q.index(ticket) if ticket in q else len(q)
-            f = None
-            cheaper = (max_wait > 0 and cost and time.time() - arrival >= max_wait and recs
-                       and all(checklane.cheaper(cost, r.get("cost") or {}) for r in recs)
-                       and (startable is None or startable()))
-            # A priority-1 waiter also weighs the holders of a full project cap: it may start past it.
-            p1 = priority is not None and priority <= 1 and headroom is not None
-            on_cap = project_held(project_name) if p1 and cap > 0 else []
-            pool = recs + (locks.holder_records(on_cap) if len(on_cap) >= cap > 0 else [])
-            urgent = (not cheaper and p1 and pool
-                      and all((r["priority"] if isinstance(r.get("priority"), (int, float)) else NO_PRIORITY) > 1 for r in pool)
-                      and not (worktree and any(r.get("worktree") == str(worktree) for r in pool)) and headroom()
-                      and (startable is None or startable()))
+    return _SuiteWait(opts).run()
+
+
+_AGAIN = object()   # a poll cycle that took no lane and goes on waiting
+
+
+class _SuiteWait:
+    """One suite_hold call: its options (suite_hold's keyword arguments, kept as attributes), its place
+    in the queue (`ticket`, `arrival`) and the lane files it competes for. run() polls until a lane is taken."""
+
+    def __init__(self, opts: dict):
+        vars(self).update(opts)
+        self.age = age_s() if self.age is None else self.age
+        self.waiting = checkwait.chain(self.waiting, "checks lane")   # inside a push check: not its run time
+        if self.lock:   # one wrapper lock: its own single lane, never an overflow one
+            self.repo, self.slots, self.max_wait, self.headroom = f"w{self.lock}", 1, 0.0, None
+        self.count = (self.slots if callable(self.slots)
+                      else (lambda _held, n=max(1, int(self.slots or 1)): n))
+        self.only_running = self.running and self.pending and not self.lock
+        self.base = suite_base(self.project_name, self.repo)
+        self.extra_lanes = lane_paths(self.project_name, 1, self.repo, overflow=True)
+        self.task = str(checkcap._task_run()[0] or "")   # TTP_TASK, else the adopted one (checkcap.adopt_identity)
+        self.batch = "" if self.task.isdigit() else checkcap.batch_id()   # a push batch's run: no task, its batch id
+        pid_ns = locks._pid_ns()
+        self.label = f"{self.project_name}: full checks ({self.who + ', ' if self.who else ''}pid {os.getpid()})"
+        self.text = ((f"task #{self.task} {self.label}" if self.task.isdigit()
+                      else f"push batch {self.batch} {self.label}" if self.batch else self.label)
+                     + (f" [check {self.check}]" if self.check else "")
+                     + (f" [pidns {pid_ns}]" if pid_ns else ""))   # the ticket names its task (or batch) for checklane.lane_lines
+        self.resource = _suite_resource(self.project_name, self.repo)
+
+    def run(self) -> Grant | None:
+        from . import checklane
+        try:
+            self.ticket = locks.enqueue(checkcap.slot_dir(), self.resource, self.text, self.since,
+                                        priority=self.priority)
+        except OSError:
+            return Grant()   # an unwritable slot directory: the checks slot says so
+        self.arrival = locks._arrival(self.ticket)
+        checklane.remember_name(self.project_name, self.repo, self.name or self.repo_name)
+        self.fields = self._fields()
+        self.start, self.told = time.time(), 0.0
+        try:
+            while True:
+                got = self._cycle()
+                if got is not _AGAIN:
+                    return got
+        finally:
+            locks.dequeue(self.ticket)
+            if self.told and self.waiting:
+                self.waiting(False)
+
+    def _fields(self) -> dict:
+        """The label fields of a lane this run holds (checklane reads them for status)."""
+        from . import checklane
+        return {**({"task": self.task} if self.task.isdigit() else {}), **({"batch": self.batch} if self.batch else {}),
+                **({"priority": self.priority} if self.priority is not None else {}),
+                **({"cost": self.cost} if self.cost else {}), **({"lock": self.lock} if self.lock else {}),
+                **({"worktree": str(self.worktree)} if self.worktree else {}),
+                **({"granted": False} if self.pending else {}),
+                **({"repo_name": self.repo_name} if self.repo_name else {}),
+                **({"running": True} if self.only_running else {}),
+                "hb": checklane.HEARTBEAT_S,
+                "queued": self.arrival}   # the holder's queue age, apart from its run time (checklane.holder_times)
+
+    def _cycle(self):
+        """One poll: a Grant once a lane is taken, None once the wait ran out, else _AGAIN."""
+        from . import checklane
+        project.ps_cycle()   # pids are read once per poll cycle, never one `ps` each (ps_snapshot)
+        c = self._count()
+        if (refused := self._queue(c)) is not None:
+            return refused
+        self._rivals(c)
+        try:
+            f = self._attempt(c)
+        except OSError:
+            return Grant()
+        if f is not None:
+            _heartbeat(f, checklane.HEARTBEAT_S)
+            return Grant(0, [f], time.time() - self.start)
+        return self._wait_step(c)
+
+    def _count(self) -> SimpleNamespace:
+        """The lanes as this poll finds them: what is held, the lane count (`slots`), the lane files this
+        run may take (`lanes`), their holders (`recs`) and how many are free."""
+        mine = [x for x in _lanes_of(self.base) if not x.name.startswith(self.base + "-x")]
+        for x in [x for x in mine + self.extra_lanes if locks._slot_labels([x])]:
+            _reclaim(x, self.tell, self.state)
+        # Free lanes before the queue: a lane freed after this count waits for the next turn, so the
+        # queue that decides holds every waiter that arrived before it was freed.
+        n_all = len([x for x in mine if locks._slot_labels([x])])
+        n_held = (len([x for x in mine if locks._slot_labels([x]) and not _pending(x)])
+                  if self.only_running else n_all)
+        slots = max(1, int(self.count(n_held) or 1))
+        # Take only from the first `slots` files: with fewer holders, one of them is free. Holders past a
+        # shrunk count still count, here and for the cheaper and urgent checks. Holders still waiting for
+        # their grants (`running`) take files past those, one more than are held.
+        return SimpleNamespace(
+            slots=slots, free=slots - n_held,
+            at_once=self.only_running and checkcap.is_urgent(self.priority),
+            lanes=lane_paths(self.project_name, max(slots, n_all + 1) if self.only_running else slots, self.repo),
+            recs=locks.holder_records(lane_paths(self.project_name, max(slots, len(mine)), self.repo)
+                                      + self.extra_lanes))
+
+    def _queue(self, c: SimpleNamespace) -> Grant | None:
+        """Settle this poll's queue: put the ticket back if it was removed, drop dead waiters, end a wait
+        another run of the same check supersedes; c.q is the waiters in order and c.pos this run's place.
+        Grant() when the slot directory cannot be written."""
+        every = locks.queued(checkcap.slot_dir(), self.resource)
+        if self.ticket not in every:   # removed under it: queue again at its place, never past the line
+            if locks.dropped(self.ticket) and locks.run_ended(self.ticket):   # its run ended (locks.queued)
+                raise checkcap.Cancelled("its run has ended, so its place in the checks queue was dropped")
+            locks.dequeue(self.ticket)
             try:
-                with _cap_guard(project_name, cap), _lane_guard(base):
-                    over = False
-                    # Recount under the guard: a run that took a lane since the count above (and left the
-                    # queue) is not free room, so a stale count never admits past the bound.
-                    free = min(free, slots - _numbered_held(base, only_running)) if free > 0 else free
-                    if free > 0 and pos < free:
-                        if cap_turn(project_name, cap, ticket, slots, age=age):
-                            f = locks.try_take(lanes, label, what, extra=fields)
-                        else:
-                            over = urgent and not cap_fixed and over_cap_room(project_name, cap)
-                    elif cheaper or urgent:
-                        if cap_turn(project_name, cap, ticket, slots, age=age):
-                            f = locks.try_take(extra_lanes, label, what,
-                                               extra={**fields, "overflow": True, **({"urgent": True} if urgent else {})})
-                        else:
-                            over = urgent and not cap_fixed and over_cap_room(project_name, cap)
-                    if over:   # one priority-1 run at a time past the project's full cap
-                        f = locks.try_take(extra_lanes, label, what,
-                                           extra={**fields, "overflow": True, "over_cap": True, "urgent": True})
-                    kind = "coordinator" if landing == "coordinator" else "mark" if landing else ""
-                    if f is None and kind and landing_room(project_name, kind):
-                        # A landing check (a push batch's, or the coordinator's task-less one) never waits behind
-                        # the project's task checks: one of each kind at a time takes its own lane past the lanes
-                        # and the cap, and a mark run never waits behind the coordinator's (landing_room).
-                        f = locks.try_take(extra_lanes, label, what,
-                                           extra={**fields, "overflow": True, "over_cap": True, "landing": kind})
-                        if f is not None and tell:
-                            tell("took the project's landing lane: a task-less or landing check never waits "
-                                 "behind its task checks (the host-wide cap still applies)")
-                    if f is None and at_once:
-                        # Only after the over-cap and landing lanes: a place that only queues it for its host
-                        # grants, never held behind holders that are only queued too; claim_running bounds running.
-                        f = locks.try_take(lanes, label, what, extra=fields)
-                    if f is not None and (cheaper or urgent) and "-x." in os.path.basename(f.name):
-                        held_by = "; ".join(checklane.holder_text(r, time.time()) for r in pool[:3])
-                        if tell and cheaper:
-                            tell(f"took an extra checks lane alongside the holders after {_mins(time.time() - arrival)}: "
-                                 f"this run is cheaper than {held_by}")
-                        elif tell:
-                            past = f" past the project cap of {cap}" if over else ""
-                            tell(f"took an extra checks lane beside less urgent runs ({held_by}){past}: this run's "
-                                 f"task is priority {priority:g} and the host has room")
+                self.ticket = locks.enqueue(checkcap.slot_dir(), self.resource, self.text, self.arrival,
+                                            priority=self.priority)
             except OSError:
                 return Grant()
-            if f is not None:
-                _heartbeat(f, checklane.HEARTBEAT_S)
-                return Grant(0, [f], time.time() - start)
-            if stop and (why := stop()):
-                raise checkcap.Cancelled(why)
-            # A wait that ran out says once what it waited for, though its first try outlasted `wait_s`.
-            expired = wait_s is not None and time.time() - start >= wait_s
-            if expired and (told or not wait_s):
-                return None
-            if not told or time.time() - told >= checklane.TELL_S:
-                if not told and waiting:
-                    waiting(True)
-                told = time.time()
-                place = pos + 1
-                rule = ("one at a time behind this wrapper lock (checks.wrap_cmd)" if lock else
-                        f"{'one' if slots == 1 else slots} at a time per project and repository, "
-                        f"{slots_from or f'checks.{SLOTS_KEY} sets it'}")
-                rule += (f"; at most {cap} of the project's checks at once (checks.test_project_max{cap_note})"
-                         if cap > 0 else "")
-                recs = recs or locks.holder_records(project_held(project_name))
-                held_by = holders_text(recs, told)
-                tell and tell(f"waiting for this project's other full checks to end ({rule}, most urgent priority "
-                              f"first; this run {rank_text(ticket, told, age)}, position {place} of "
-                              f"{max(len(q), place)}, {place - 1} waiter(s) ahead, waited {_mins(told - arrival)}), "
-                              f"held by {held_by}")
-            if expired:
-                return None
-            time.sleep(poll_s(HEAD_POLL_S if pos < slots else POLL_S))
-    finally:
-        locks.dequeue(ticket)
-        if told and waiting:
-            waiting(False)
+            every = locks.queued(checkcap.slot_dir(), self.resource)
+        kept, arrivals, superseded, dead = waiter_sets(every)
+        for t in dead:
+            who = _ticket_label(t).split(" [")[0]
+            try:
+                t.unlink()
+            except OSError:
+                continue
+            self.tell and self.tell(f"dropped a dead waiter from the checks queue: {who} (pid {ticket_pid(t)} is gone)")
+        if self.ticket in superseded:
+            raise checkcap.Cancelled(f"superseded: {_ticket_label(superseded[self.ticket]).split(' [')[0]} "
+                                     f"queues the same check of the same task")
+        c.q = _ordered(kept, arrivals, age=self.age)
+        c.pos = c.q.index(self.ticket) if self.ticket in c.q else len(c.q)
+        return None
+
+    def _rivals(self, c: SimpleNamespace) -> None:
+        """Whether this run may take an overflow lane beside the holders: c.cheaper (cheaper than every
+        holder after `max_wait`) or c.urgent (priority 1 beside less urgent runs); c.pool: the holders weighed."""
+        from . import checklane
+        c.cheaper = (self.max_wait > 0 and self.cost and time.time() - self.arrival >= self.max_wait and c.recs
+                     and all(checklane.cheaper(self.cost, r.get("cost") or {}) for r in c.recs)
+                     and (self.startable is None or self.startable()))
+        # A priority-1 waiter also weighs the holders of a full project cap: it may start past it.
+        p1 = self.priority is not None and self.priority <= 1 and self.headroom is not None
+        on_cap = project_held(self.project_name) if p1 and self.cap > 0 else []
+        c.pool = c.recs + (locks.holder_records(on_cap) if len(on_cap) >= self.cap > 0 else [])
+        c.urgent = (not c.cheaper and p1 and c.pool
+                    and all((r["priority"] if isinstance(r.get("priority"), (int, float)) else NO_PRIORITY) > 1
+                            for r in c.pool)
+                    and not (self.worktree and any(r.get("worktree") == str(self.worktree) for r in c.pool))
+                    and self.headroom() and (self.startable is None or self.startable()))
+
+    def _attempt(self, c: SimpleNamespace):
+        """The lane file taken under the guards, or None: a free numbered lane at this run's place, an
+        overflow lane (cheaper, urgent, past the cap, landing) or, for a run that only queues for host
+        grants, a numbered lane past its place."""
+        with _cap_guard(self.project_name, self.cap), _lane_guard(self.base):
+            over = False
+            # Recount under the guard: a run that took a lane since the count above (and left the
+            # queue) is not free room, so a stale count never admits past the bound.
+            free = min(c.free, c.slots - _numbered_held(self.base, self.only_running)) if c.free > 0 else c.free
+            f = None
+            if free > 0 and c.pos < free:
+                if self._cap_turn(c):
+                    f = locks.try_take(c.lanes, self.label, self.what, extra=self.fields)
+                else:
+                    over = self._over_cap(c)
+            elif c.cheaper or c.urgent:
+                if self._cap_turn(c):
+                    f = locks.try_take(self.extra_lanes, self.label, self.what,
+                                       extra={**self.fields, "overflow": True, **({"urgent": True} if c.urgent else {})})
+                else:
+                    over = self._over_cap(c)
+            if over:   # one priority-1 run at a time past the project's full cap
+                f = locks.try_take(self.extra_lanes, self.label, self.what,
+                                   extra={**self.fields, "overflow": True, "over_cap": True, "urgent": True})
+            f = f or self._landing_lane()
+            if f is None and c.at_once:
+                # Only after the over-cap and landing lanes: a place that only queues it for its host
+                # grants, never held behind holders that are only queued too; claim_running bounds running.
+                f = locks.try_take(c.lanes, self.label, self.what, extra=self.fields)
+            if f is not None and (c.cheaper or c.urgent) and "-x." in os.path.basename(f.name):
+                self._tell_extra(c, over)
+        return f
+
+    def _cap_turn(self, c: SimpleNamespace) -> bool:
+        return cap_turn(self.project_name, self.cap, self.ticket, c.slots, age=self.age)
+
+    def _over_cap(self, c: SimpleNamespace) -> bool:
+        return bool(c.urgent and not self.cap_fixed and over_cap_room(self.project_name, self.cap))
+
+    def _landing_lane(self):
+        """A landing check (a push batch's, or the coordinator's task-less one) never waits behind the
+        project's task checks: one of each kind at a time takes its own lane past the lanes and the cap,
+        and a mark run never waits behind the coordinator's (landing_room)."""
+        kind = "coordinator" if self.landing == "coordinator" else "mark" if self.landing else ""
+        if not kind or not landing_room(self.project_name, kind):
+            return None
+        f = locks.try_take(self.extra_lanes, self.label, self.what,
+                           extra={**self.fields, "overflow": True, "over_cap": True, "landing": kind})
+        if f is not None and self.tell:
+            self.tell("took the project's landing lane: a task-less or landing check never waits "
+                      "behind its task checks (the host-wide cap still applies)")
+        return f
+
+    def _tell_extra(self, c: SimpleNamespace, over: bool) -> None:
+        from . import checklane
+        held_by = "; ".join(checklane.holder_text(r, time.time()) for r in c.pool[:HOLDERS_SHOWN])
+        if self.tell and c.cheaper:
+            self.tell(f"took an extra checks lane alongside the holders after {_minutes_text(time.time() - self.arrival)}: "
+                      f"this run is cheaper than {held_by}")
+        elif self.tell:
+            past = f" past the project cap of {self.cap}" if over else ""
+            self.tell(f"took an extra checks lane beside less urgent runs ({held_by}){past}: this run's "
+                      f"task is priority {self.priority:g} and the host has room")
+
+    def _wait_step(self, c: SimpleNamespace):
+        """After a poll that took no lane: end the wait (a `stop` reason, or `wait_s` passed), say what it
+        waits for once and then every checklane.TELL_S, and sleep until the next poll."""
+        from . import checklane
+        if self.stop and (why := self.stop()):
+            raise checkcap.Cancelled(why)
+        # A wait that ran out says once what it waited for, though its first try outlasted `wait_s`.
+        expired = self.wait_s is not None and time.time() - self.start >= self.wait_s
+        if expired and (self.told or not self.wait_s):
+            return None
+        if not self.told or time.time() - self.told >= checklane.TELL_S:
+            if not self.told and self.waiting:
+                self.waiting(True)
+            self.told = time.time()
+            line = self._wait_line(c)
+            self.tell and self.tell(line)
+        if expired:
+            return None
+        time.sleep(poll_s(HEAD_POLL_S if c.pos < c.slots else POLL_S))
+        return _AGAIN
+
+    def _wait_line(self, c: SimpleNamespace) -> str:
+        place = c.pos + 1
+        rule = ("one at a time behind this wrapper lock (checks.wrap_cmd)" if self.lock else
+                f"{'one' if c.slots == 1 else c.slots} at a time per project and repository, "
+                f"{self.slots_from or f'checks.{SLOTS_KEY} sets it'}")
+        rule += (f"; at most {self.cap} of the project's checks at once (checks.test_project_max{self.cap_note})"
+                 if self.cap > 0 else "")
+        held_by = holders_text(c.recs or locks.holder_records(project_held(self.project_name)), self.told)
+        return (f"waiting for this project's other full checks to end ({rule}, most urgent priority "
+                f"first; this run {rank_text(self.ticket, self.told, self.age)}, position {place} of "
+                f"{max(len(c.q), place)}, {place - 1} waiter(s) ahead, waited {_minutes_text(self.told - self.arrival)}), "
+                f"held by {held_by}")
 
 
 def suite_running(grant, cap_s: float, log: str = "") -> None:
@@ -1909,9 +2090,9 @@ def suite_running(grant, cap_s: float, log: str = "") -> None:
             locks.relabel(f, {"run_since": time.time(), "cap_s": float(cap_s or 0), **({"log": str(log)} if log else {})})
 
 
-def _mins(s: float) -> str:
-    m = int(max(0.0, s) // 60)
-    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+def _minutes_text(s: float) -> str:
+    m = int(max(0.0, s) // MINUTE_S)
+    return f"{m // HOUR_MIN} h {m % HOUR_MIN} min" if m >= HOUR_MIN else f"{m} min"
 
 
 def use(kind: Kind = TESTS) -> str:
@@ -1960,15 +2141,16 @@ def _segments(cmd: str) -> list[list[tuple[int, int, str]]]:
         while i < n and (cmd[i] not in _STOP or (i == start and cmd.startswith("&>", i))):
             c = cmd[i]
             if cmd.startswith((">&", "<&", "&>"), i):
-                word.append(cmd[i:i + 2])
-                i += 2
+                word.append(cmd[i:i + OPT_PAIR])
+                i += OPT_PAIR
             elif c == "\\":
-                word.append(cmd[i + 1:i + 2])
-                i += 2
-            elif cmd.startswith("$(", i):
-                j = _close(cmd, i + 1)
+                word.append(cmd[i + 1:i + OPT_PAIR])
+                i += OPT_PAIR
+            elif cmd.startswith(SUBST_OPEN, i):
+                j = _paren_end(cmd, i + 1)
                 word.append(cmd[i:j + 1])
-                inner += [[(a + i + 2, b + i + 2, w) for a, b, w in sub] for sub in _segments(cmd[i + 2:j])]
+                off = i + len(SUBST_OPEN)
+                inner += [[(a + off, b + off, w) for a, b, w in sub] for sub in _segments(cmd[off:j])]
                 i = j + 1
             elif c == "'":
                 j = cmd.find("'", i + 1)
@@ -1991,7 +2173,7 @@ def _segments(cmd: str) -> list[list[tuple[int, int, str]]]:
     return [s for s in segs if s] + inner
 
 
-def _close(cmd: str, i: int) -> int:
+def _paren_end(cmd: str, i: int) -> int:
     """The index of the ')' closing the '(' at `i` (len(cmd) when none), past quoted text and nested ()."""
     depth, n = 0, len(cmd)
     while i < n:
@@ -2004,7 +2186,7 @@ def _close(cmd: str, i: int) -> int:
         elif c == '"':
             i += 1
             while i < n and cmd[i] != '"':
-                i += 2 if cmd[i] == "\\" else 1
+                i += OPT_PAIR if cmd[i] == "\\" else 1
         elif c == "(":
             depth += 1
         elif c == ")":
@@ -2026,7 +2208,7 @@ def _is_tool(words: list[str], i: int, build: bool) -> bool:
     return w in _BUILDS or (w == "cmake" and "--build" in words[i + 1:])
 
 
-def _runs(words: list[str], i: int) -> bool:
+def _runs_tool(words: list[str], i: int) -> bool:
     """Whether word `i` is the command its line runs: only assignments, options, numbers and wrappers
     (nice, env, timeout, ttp sandbox ...) before it, so `pip install ninja` runs no build."""
     return all(re.match(r"[A-Za-z_]\w*=|-|\d", w) or _base(w) in _WRAPPERS for w in words[:i])
@@ -2088,12 +2270,12 @@ def _edits(cmd: str, k: int, build: bool) -> list[tuple[int, int, str, int]]:
                     out.append((start, end, f"{prefix}{k}", n))
             elif build and not eq and name != "ninja":
                 out.append((start, end, f"{flag} {k}", 0))   # a bare make or cmake -j: unlimited
-        if build and not seen and not info and name == "ninja" and _runs(words, tool):
+        if build and not seen and not info and name == "ninja" and _runs_tool(words, tool):
             out.append((seg[tool][1], seg[tool][1], f" -j{k}", 0))   # ninja's default is every core and then some
     return out
 
 
-def _apply(cmd: str, edits) -> str:
+def _splice_edits(cmd: str, edits) -> str:
     for start, end, text, _ in sorted(edits, reverse=True):
         cmd = cmd[:start] + text + cmd[end:]
     return cmd
@@ -2112,10 +2294,7 @@ def _shell_counts(cmd: str) -> list[tuple[int, str]]:
         words = [w for _, _, w in seg]
         tool = next((i for i, w in enumerate(words) if _is_tool(words, i, False)), None)
         for i in range(tool + 1, len(seg)) if tool is not None else ():
-            if not (m := re.fullmatch(r"(-n|--numprocesses)(=?)(.*)", words[i])):
-                continue
-            value = m.group(3) or (words[i + 1] if not m.group(2) and i + 1 < len(words) else "")
-            if _shell_value(value):
+            if (value := _numprocesses_value(words, i)) is not None and _shell_value(value):
                 out.append((seg[i][0], value))
     return out
 
@@ -2130,7 +2309,7 @@ def _pools(seg: list) -> bool:
             continue
         if b != "detach":
             return True
-        opts = words[i + 2:]
+        opts = words[i + OPT_PAIR:]
         opts = opts[:opts.index("--")] if "--" in opts else opts
         return not any(o == "--remote" or o.startswith("--remote=") for o in opts)
     return False
@@ -2161,7 +2340,7 @@ def clamp(cmd: str, k: int) -> str:
     """`cmd` with each explicit pytest `-n N` / `--numprocesses N` above `k` lowered to `k`; only after
     a pytest word (by its basename: `.venv/bin/pytest`, `python3 -m pytest`) in the same command, so
     `head -n 50` or `nice -n 19 pytest` keep theirs. The rest of the text stays as it is."""
-    return _apply(cmd, _edits(cmd, k, False))
+    return _splice_edits(cmd, _edits(cmd, k, False))
 
 
 # pytest-xdist's options: without xdist pytest refuses each as an unrecognized argument.
@@ -2169,7 +2348,7 @@ XDIST_OPTS = ("-n", "--numprocesses", "--dist", "--maxprocesses")
 XDIST_PROBE = "import importlib.util as u, sys; sys.exit(0 if u.find_spec('xdist') else 3)"
 
 
-def _python_of(argv: list[str]) -> str | None:
+def _runner_python(argv: list[str]) -> str | None:
     """The interpreter a direct pytest run `argv` starts: its python word, or a pytest script's
     shebang (through `env`); None when it cannot tell."""
     name = os.path.basename(argv[0])
@@ -2178,7 +2357,7 @@ def _python_of(argv: list[str]) -> str | None:
     script = shutil.which(argv[0]) or argv[0]
     try:
         with open(script, "rb") as fh:
-            line = fh.readline(512).decode(errors="replace")
+            line = fh.readline(SHEBANG_READ_B).decode(errors="replace")
     except OSError:
         return None
     words = line[2:].split() if line.startswith("#!") else []
@@ -2191,10 +2370,10 @@ def _has_xdist(python: str) -> bool | None:
     """Whether `python` can import xdist; None when the probe cannot tell (no such interpreter, a hang)."""
     try:
         rc = subprocess.run([python, "-c", XDIST_PROBE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=30).returncode
+                            stderr=subprocess.DEVNULL, timeout=XDIST_PROBE_S).returncode
     except (OSError, subprocess.SubprocessError):
         return None
-    return True if rc == 0 else False if rc == 3 else None
+    return True if rc == 0 else False if rc == XDIST_MISSING_RC else None
 
 
 def drop_xdist(argv: list[str]) -> tuple[list[str], str]:
@@ -2213,8 +2392,8 @@ def drop_xdist(argv: list[str]) -> tuple[list[str], str]:
             keep += args[i:]
             break
         if a in XDIST_OPTS:
-            dropped += args[i:i + 2]
-            i += 2
+            dropped += args[i:i + OPT_PAIR]
+            i += OPT_PAIR
             continue
         if any(a.startswith(o + "=") for o in XDIST_OPTS) or re.fullmatch(r"-n(?:\d+|auto|logical)", a):
             dropped.append(a)
@@ -2224,7 +2403,7 @@ def drop_xdist(argv: list[str]) -> tuple[list[str], str]:
                 keep.append(args[i + 1])
                 i += 1
         i += 1
-    if not dropped or (python := _python_of(list(argv))) is None or _has_xdist(python) is not False:
+    if not dropped or (python := _runner_python(list(argv))) is None or _has_xdist(python) is not False:
         return list(argv), ""
     return keep, (f"pytest-xdist is not installed for {python}: dropped {shlex.join(dropped)}; "
                   f"the tests run in one process")
@@ -2232,13 +2411,13 @@ def drop_xdist(argv: list[str]) -> tuple[list[str], str]:
 
 def builds(cmd: str) -> bool:
     """Whether `cmd` runs a build tool: make, gmake, ninja or `cmake --build`."""
-    return any(_is_tool(words, i, True) and _runs(words, i) for seg in _segments(cmd)
+    return any(_is_tool(words, i, True) and _runs_tool(words, i) for seg in _segments(cmd)
                for words in [[w for *_, w in seg]] for i in range(len(words)))
 
 
 def clamp_build(cmd: str, k: int) -> str:
     """`cmd` with each build's job count above `k` lowered to `k` (_edits, `build`)."""
-    return _apply(cmd, _edits(cmd, k, True))
+    return _splice_edits(cmd, _edits(cmd, k, True))
 
 
 def clamped(cmd: str, k: int) -> str:
@@ -2258,7 +2437,7 @@ def clamp_for(cmd: str, env: dict | None) -> str:
     return clamped(cmd, k) if k else cmd
 
 
-def _section(cfg: dict | None, name: str) -> dict:
+def _cfg_section(cfg: dict | None, name: str) -> dict:
     v = (cfg or {}).get(name)
     return v if isinstance(v, dict) else {}
 
@@ -2268,11 +2447,11 @@ def nice_level(cfg: dict | None = None) -> int:
     else NICE (the lowest priority; a worker's runner.nice is not the checks'). A value that is no whole
     number falls back to the next source."""
     acct = project.load_account_settings().get("checks") or {}
-    for v in (_section(cfg, "checks").get("nice"), acct.get("nice")):
+    for v in (_cfg_section(cfg, "checks").get("nice"), acct.get("nice")):
         if isinstance(v, bool) or v in (None, ""):
             continue
         try:
-            return max(0, min(19, int(v)))
+            return max(0, min(NICE_MAX, int(v)))
         except (TypeError, ValueError):
             continue
     return NICE
@@ -2283,13 +2462,13 @@ def ionice_args(cfg: dict | None = None) -> list:
     'best-effort' or 'best-effort:N' (N 0-7) is -c2 -n N; an invalid value falls back to the next
     source; unset or invalid is IONICE."""
     acct = project.load_account_settings().get("checks") or {}
-    for v in (_section(cfg, "checks").get("ionice"), acct.get("ionice")):
+    for v in (_cfg_section(cfg, "checks").get("ionice"), acct.get("ionice")):
         if not isinstance(v, str):
             continue
         cls, _, lvl = v.strip().lower().partition(":")
         if cls == "idle" and not lvl:
             return ["-c3"]
-        if cls == "best-effort" and (not lvl or (lvl.isdigit() and 0 <= int(lvl) <= 7)):
+        if cls == "best-effort" and (not lvl or (lvl.isdigit() and 0 <= int(lvl) <= IONICE_LEVEL_MAX)):
             return ["-c2", "-n", lvl] if lvl else list(IONICE)
     return list(IONICE)
 
@@ -2298,7 +2477,7 @@ def priority_args(cfg: dict | None = None) -> tuple[list, list] | None:
     """(the `nice` argv words, the `ionice` argv words) a check command runs behind, or None when
     checks.nice is false (the project's or the account's): check commands then run at normal priority."""
     acct = project.load_account_settings().get("checks") or {}
-    if _section(cfg, "checks").get("nice") is False or acct.get("nice") is False:
+    if _cfg_section(cfg, "checks").get("nice") is False or acct.get("nice") is False:
         return None
     return ["nice", "-n", str(nice_level(cfg))], ["ionice", *ionice_args(cfg)]
 
@@ -2309,7 +2488,7 @@ def _ionice_name(words: list) -> str:
     if w == ["-c3"]:
         return "idle"
     if w[:1] == ["-c2"]:
-        return "best-effort" + (f" {w[2]}" if len(w) > 2 else "")
+        return "best-effort" + "".join(f" {x}" for x in w[2:3])
     return " ".join(w)
 
 
