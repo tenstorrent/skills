@@ -34,10 +34,13 @@
   unbounded wait or I/O in a db transaction. Hand off
   a `self_check` line (also in `on_pass`): what you ticked and tried.
 - Before the hand-off, run the review's ponytail lane on your own final diff: one fresh-context
-  subagent {ponytail_pin} (refused: the tool's strongest), given only your spec and `git diff <base>..HEAD`,
-  that reads skill `tt-ponytail-review` at `{ponytail_skill}` and applies it,
+  subagent {ponytail_pin} (refused: the tool's strongest), given only your spec, your commit messages
+  and `git diff <base>..HEAD`, that reads skill `tt-ponytail-review` at `{ponytail_skill}` and applies it,
   searching the repository (`git grep`) for an existing function that already decides each rule or helper
-  the diff adds. Fix every `block` finding, commit, and say in `self_check` what it found.
+  the diff adds. Its question also checks, as `block:` lines never notes: each numbered spec step (unless
+  the spec allows a split); each claim in a commit message or the changeset, through the real caller path
+  and shipped config; every state the daemon really stores for each new record or class; and, where it
+  applies, the feature run on its own diff. Fix every `block` finding, commit, and say in `self_check` what it found.
 - Size: over the non-test line cap (`review.stack_lines`), hand off the first self-contained part and the
   rest as a `continue:` follow-up; over `review.ponytail_land_lines` added lines (`git diff --numstat
   <base>..HEAD`), make it smaller. Else give the reason on its own line of the hand-off `summary`, starting `why this size:`.

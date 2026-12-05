@@ -593,3 +593,19 @@ def test_a_change_after_a_history_rewrite_is_measured_by_its_own_commits(env, mo
 
     tid, branch, _, (rev,) = _finish_code(env, p, "small", {"small.py": 5}, edit=old_history, before=rewrite)
     assert ponytail.labelled(rev) == "5", rev["labels"]
+
+
+def test_a_code_workers_own_lane_checks_spec_steps_claims_and_stored_states_as_blocks(env):
+    """The code worker's own lane step is given the commit messages and checks, as `block:` lines never
+    notes, each numbered spec step, each claim in a commit message or the changeset, every state the
+    daemon stores for a new record, and the feature run on its own diff."""
+    from ttp import prompts
+    p = make(env)
+    tid = p.db.add_task("fix", "a spec", kind="code", tier="standard", priority=3, budget_usd=8.0, labels=[])
+    text = " ".join(prompts.worker_task(p, p.db.task(tid), str(p.root), None).split())
+    for part in ("given only your spec, your commit messages and `git diff <base>..HEAD`",
+                 "also checks, as `block:` lines never notes: each numbered spec step (unless the spec allows a split)",
+                 "each claim in a commit message or the changeset, through the real caller path and shipped config",
+                 "every state the daemon really stores for each new record or class",
+                 "the feature run on its own diff"):
+        assert part in text, part
