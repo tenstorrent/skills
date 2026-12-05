@@ -197,6 +197,8 @@ def test_a_long_worker_reply_is_posted_as_parts_and_cut_only_past_the_cap_saying
     kept = replies[0].split("\n[", 1)[0]
     assert len(replies) == 1 and long.startswith(kept) and kept.rstrip().endswith("end.") and len(replies[0]) <= 3500
     assert f"`ttp task {p.name} show {task['id']}`]" in replies[0]
+    from ttp import cli
+    assert long in cli.show_task(dict(task)), "the command the cut names shows the whole message"
     huge = "y " * msgparts.MAX_CHARS
     cut = msgparts.cut(huge, "task #7's hand-off")
     assert len(cut) <= msgparts.MAX_CHARS and huge.startswith(cut[:cut.index("\n\n[")])

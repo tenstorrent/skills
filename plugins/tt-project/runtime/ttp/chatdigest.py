@@ -429,9 +429,13 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
     tid = int(task["id"])
     body = text   # its callers cut it already (msgparts.cut); only the char bound is ours, at a line or sentence end
     if len(text) > HANDOFF_CHARS:
-        note = "\n[%d more chars; the whole hand-off: `ttp task " + getattr(p, "name", "<project>") + " show %d`]"
-        at = msgparts._cut(text, HANDOFF_CHARS - len(note % (len(text), tid)))
-        body = text[:at] + note % (len(text) - at, tid)
+        from pathlib import Path
+        from .project import Project
+        name = (p or Project(Path(db.path).parent.parent)).name   # pushq passes only its db (as _cfg reads it)
+        def note(n: int) -> str:
+            return f"\n[{n} more chars; the whole hand-off: `ttp task {name} show {tid}`]"
+        at = msgparts._cut(text, HANDOFF_CHARS - len(note(len(text))))
+        body = text[:at] + note(len(text) - at)
     db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
          (now, "task:%d" % tid, REPLY_DUE, "normal",
           "#%d %s -> %s in chat %s: %s. Reply to that chat in plain words with the outcome (what is "

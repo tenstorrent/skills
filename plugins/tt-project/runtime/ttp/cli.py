@@ -12375,7 +12375,7 @@ def show_task(t: dict) -> str:
            "", "spec:", t["spec"] or "(none)"]
     for key, v in task_timing(t).items():
         out.insert(2, f"{key}: {v}")
-    for key in ("summary", "question", "followups", "notes", "findings"):
+    for key in ("summary", "message", "question", "followups", "notes", "findings"):
         v = r.get(key)
         if v:
             out += ["", f"{key}:", v if isinstance(v, str) else json.dumps(v, indent=2)]

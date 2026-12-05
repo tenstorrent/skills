@@ -844,7 +844,7 @@ def test_a_reply_due_hand_off_shows_whole_in_the_digest_and_a_longer_one_cuts_at
     digest = coord.digest(p, {}, [_cd_due(p, task["id"])["id"]], [])
     assert "| model 39 | 273 tok/s |" in digest and "Last row: model 39." in digest and "[cut]" not in digest
     long = _cd_task(p, "the long table", chat="c1")
-    chatdigest.handoff(p.db, p.config(), long, "done", rows * 3, p=p)
+    chatdigest.handoff(p.db, p.config(), long, "done", rows * 3)   # as the push queue calls it, with no project
     body = _cd_due(p, long["id"])["text"].split("Hand-off:", 1)[1]
     assert f"chars; the whole hand-off: `ttp task {p.name} show {long['id']}`]" in body
     kept = body.split("\n[", 1)[0]
