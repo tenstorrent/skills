@@ -54,7 +54,7 @@ def run_stats(run_dir: Path) -> dict | None:
 
 def merged_stats(run_dir: Path, own: dict | None) -> dict:
     """The run bridge's raw stats plus each detached job's latest stats, freshly merged on every read."""
-    out = copy.deepcopy(own) if isinstance(own, dict) else {"last_fault": "", "faults": {}}
+    out = copy.deepcopy(own) if isinstance(own, dict) else {}
     jobs = []
     for path in stats_files(run_dir):
         try:
