@@ -175,13 +175,16 @@ def _phrase_repo(m: re.Match, text: str, off: int, repos: dict, single: str,
                  pr_repos: dict[str, str] | None = None) -> str:
     """The phrase's named repo, else a bare PR's mapped repo, the last repo named earlier, or the project's."""
     qn = m.groupdict().get("qname") or ""
+    own = _own_repo(qn, repos, single)
+    if own:
+        return own
     mapped = "" if qn else (pr_repos or {}).get(m.group("pnum").lstrip("#").lstrip("0"), "")
     earlier = [a or b for a, b in REPO_NAMED.findall(text[:off + m.start()])]
     others = {str(r).lower() for r in (*earlier, *repos.values()) if r} - {single.lower()}
     if _repo_like(qn) and others:   # with other repos in view, an unknown repo word is never read as
         # another one: its short name, else unresolved; with only the own repo it reads as plain text
         return _own_repo(qn, repos, single) or next((r for r in reversed(earlier) if r.rsplit("/", 1)[-1].lower() == qn.lower()), "")
-    return _own_repo(qn, repos, single) or mapped or (earlier[-1] if earlier else "") or single
+    return mapped or (earlier[-1] if earlier else "") or single
 
 
 def _github_named(cfg: dict, repos: dict):

@@ -49,7 +49,8 @@ def test_pr_repos_maps_bare_prs_and_keeps_unmapped_fallback():
     cfg = {"single_repo": "example-org/project", "pr_repos": {"7": "example-org/other"}}
     assert links.linkify("PR 7", cfg) == "[PR 7](https://github.com/example-org/other/pull/7)"
     assert links.linkify("PR 8", cfg) == "[PR 8](https://github.com/example-org/project/pull/8)"
-    assert "example-org/project/pull/7" in links.linkify("example-org/project PR 7", cfg)
+    assert links.linkify("example-org/project PR 7", cfg) == \
+        "[example-org/project PR 7](https://github.com/example-org/project/pull/7)"
     listed = {**cfg, "pr_repos": {"7": "example-org/other", "8": "example.org/third"}}
     assert links.linkify("PRs 7 and 8", listed) == (
         "[PRs 7](https://github.com/example-org/other/pull/7) and "
