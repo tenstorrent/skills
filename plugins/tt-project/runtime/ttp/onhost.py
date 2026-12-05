@@ -315,20 +315,33 @@ def line(p, task: dict, now: float | None = None, est=None) -> str:
     return got["line"] if got else ""
 
 
-def stop_lines(p, now: float | None = None, limit: int = 20) -> list[str]:
-    """The digest section of stopped tasks whose detached jobs still run (one line each)."""
+STOP_LINES_BUDGET_S = 10   # file reading the digest's stop section spends; the rest of the tasks stay unchecked
+
+
+def stop_lines(p, now: float | None = None, limit: int = 20, budget: float | None = None) -> list[str]:
+    """The digest section of stopped tasks whose detached jobs still run (one line each). It lists run
+    folders, so it stops after `budget` seconds (a loaded disk must not hold the daemon's tick) and says how
+    many tasks it did not read: those are not known to have stopped."""
     from .jobstop import ENDED, SWEEP_DAYS
     now = time.time() if now is None else now
+    budget = STOP_LINES_BUDGET_S if budget is None else budget
     marks = ",".join("?" * len(ENDED))
     rows = p.db.q(f"SELECT * FROM tasks WHERE status IN ({marks}) AND updated>? ORDER BY updated DESC LIMIT ?",
                   (*ENDED, now - SWEEP_DAYS * 86400, 200))
     out = []
-    for t in rows:
+    t0 = time.monotonic()
+    unread = 0
+    for i, t in enumerate(rows):
+        if time.monotonic() - t0 >= budget:
+            unread = len(rows) - i
+            break
         got = line(p, t, now)
         if got:
             out.append(f"- #{t['id']} {t['status']}: {got} (say 'stop requested' until this line is gone)")
         if len(out) >= limit:
             break
+    if unread:
+        out.append(f"- {unread} older stopped tasks not read this time (slow disk): their jobs are not known to have stopped")
     return (["## Stops not yet confirmed (the job sweep has not seen these jobs end)"] + out) if out else []
 
 

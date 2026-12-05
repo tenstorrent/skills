@@ -694,3 +694,20 @@ def test_a_false_started_claim_is_marked_whatever_its_tense_or_stated_time(env):
     # A passing expect probe still clears a start claim.
     text = "Started the soak on box1."
     assert onhost.guard(p, text, tasks, proofs=[(text, "ok")], prove=lambda q: True, now=noon) == (text, [])
+
+
+def test_the_digests_stop_section_stops_reading_run_folders_when_its_time_is_up(env, monkeypatch):
+    from ttp import coordinator as coord, onhost
+    p = make(env)
+    for i in range(6):
+        tid = _oh_task(p, status="cancelled")
+        _oh_remote(_oh_run(p, tid, env, name=f"r{i}"), "bench")
+    listed = []
+    real = onhost.remote_jobs
+    monkeypatch.setattr(onhost, "remote_jobs", lambda d: listed.append(d) or real(d))
+    assert len([x for x in onhost.stop_lines(p, budget=60) if x.startswith("- #")]) == 6 and len(listed) == 6
+    listed.clear()
+    got = onhost.stop_lines(p, budget=0)
+    assert listed == [] and got[-1].startswith("- 6 older stopped tasks not read") and "not known to have stopped" in got[-1]
+    monkeypatch.setattr(onhost, "STOP_LINES_BUDGET_S", 0)
+    assert "6 older stopped tasks not read" in coord.digest(p, {}, [], [])
