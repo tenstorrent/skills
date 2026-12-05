@@ -3453,7 +3453,7 @@ def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_fir
     time.sleep(1.1)   # a stint is named by the second its repair is queued
     second = _repair_of(p, d)
     one, two = p.db.task(first), p.db.task(second)
-    assert one["title"] == two["title"] and supersede.episode(one) and supersede.episode(one) != supersede.episode(two)
+    assert one["title"] == two["title"] and supersede.stint(one) and supersede.stint(one) != supersede.stint(two)
     assert supersede.dispatch_hold(p.db, two) == ""
     same = p.db.add_task(two["title"], "again", kind="harness", origin="daemon", labels=json.loads(two["labels"]))
     assert f"duplicates #{second}" in supersede.dispatch_hold(p.db, p.db.task(same))

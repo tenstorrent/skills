@@ -44,7 +44,7 @@ def _norm(s: str) -> str:
     return " ".join(re.findall(r"\w+", (s or "").lower()))
 
 
-def episode(task) -> str:
+def stint(task) -> str:
     """The failure stint a schedule's repair task answers (its EPISODE_PREFIX label), '' for any other task.
     Two repairs of different stints are different work whatever their titles say."""
     from .util import task_labels
@@ -106,7 +106,7 @@ def duplicate_of(db, task: dict) -> dict | None:
             continue   # a deflake of other tests shares only the title's module prefix
         if blindreview.review_slots(task) != blindreview.review_slots(o):
             continue   # a daemon device review: its label names the slot (first or second reviewer) and subject
-        if (mine := episode(task)) and (theirs := episode(o)) and mine != theirs:
+        if (mine := stint(task)) and (theirs := stint(o)) and mine != theirs:
             continue   # a repair of a later failure stint of the schedule, after it recovered
         if o["id"] in skip or task["id"] in dependency_ids(o) or task["id"] in _lineage(db, o):
             continue

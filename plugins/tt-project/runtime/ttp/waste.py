@@ -119,7 +119,7 @@ def _task_sets(db, cfg: dict) -> dict:
         if prior in out["failed_task"] and t["status"] not in ("cancelled", "failed"):
             out["continued_by"].setdefault(prior, []).append(i)
         if t["origin"] != "schedule" and t["kind"] != "review" and _num(labels, "continues:") is None:
-            key, at, stint = _norm(t["title"]), float(t["created"] or 0), supersede.episode(labels)
+            key, at, stint = _norm(t["title"]), float(t["created"] or 0), supersede.stint(labels)
             before, was = seen.get(key, (0.0, ""))
             if key and key in seen and at - before <= DUP_WINDOW_S and not (stint and was and stint != was):
                 out["duplicate"].add(i)
