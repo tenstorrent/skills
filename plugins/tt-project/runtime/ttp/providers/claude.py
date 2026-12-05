@@ -241,10 +241,7 @@ class Claude(Provider):
 
     def model_window(self, model: str) -> int:
         if model not in self._windows:
-            window = self._window_of(self._autocompact(model))
-            if not window:   # an unanswered probe is retried, not cached
-                return 0
-            self._windows[model] = window
+            self._windows[model] = self._window_of(self._autocompact(model))
         return self._windows[model]
 
     def long_form(self, model: str) -> str:
@@ -255,9 +252,7 @@ class Claude(Provider):
         if model.endswith(LONG_SUFFIX) or parent == model:
             return model
         out = self._autocompact(model)
-        window = self._window_of(out)
-        if window:
-            self._windows[model] = window
+        self._windows[model] = window = self._window_of(out)
         label = re.search(r"Auto-compact window for (\S+):", out)
         if not label or label.group(1) != model or self.model_window(parent) <= window:
             return model
