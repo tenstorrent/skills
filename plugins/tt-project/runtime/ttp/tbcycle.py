@@ -532,7 +532,8 @@ def ref_runner(cfg: dict, model: str, env: dict, *, trial: Callable | None = Non
         meta["parity"] = parity(s, model, meta, via, harborslice.version(env))
         if via == CHAT_ROUTE:   # what the relay adds for the effort (providers.chat.effort_fields), never a key or URL
             from . import chatbridge
-            f = chatbridge.settings(cfg, "standard", model, meta["effort"]).get("fields") or {}
+            f = {k: v for k, v in (chatbridge.settings(cfg, "standard", model, meta["effort"]).get("fields") or {}).items()
+                 if k not in chatbridge.CACHE_KEY_FIELDS}   # the per-run cache key differs by design
             meta["parity"]["request"] = (json.dumps(f, sort_keys=True) if f else
                                          "no effort field (none in providers.chat.effort_fields): the server's default")
         durable_write(d / f"{sl}.json", json.dumps(meta))

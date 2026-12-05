@@ -5667,3 +5667,123 @@ def test_chatbridge_idle_limit_setting_per_model_and_hung_calls_reach_the_model_
     monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "secrets-home")
     endpoint.save("cloud", "https://api.example.com/v1", _CB_KEY, True, "HTTP 200")
     assert chatbridge.Bridge.from_settings(chatbridge.settings(cfg, "light", "big-model")).idle_s == 300
+
+
+# Per-model request profile (vendor levers max_tokens_floor and cache_key, preserve_thinking.models): off by default.
+
+_KIMI = "made-up-model-k"
+_PROFILE_WORD = "model-k"
+_PROFILE_ASK = [{"role": "user", "content": "hi"}]
+_PROFILE_OK = (200, {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1}})
+
+
+def _profiled(**chat):
+    return {"providers": {"chat": {"endpoint": "cloud", "tiers": {"light": {"model": _KIMI}}, **chat}}}
+
+
+_PROFILE = {_PROFILE_WORD: {"sampling": {"temperature": 1.0, "top_p": 0.95}, "max_tokens_floor": 4096, "cache_key": "prompt_cache_key"}}
+
+
+def test_chatbridge_profile_levers_reach_the_request_only_when_on(mock_chat):
+    from ttp.chatbridge import Bridge, settings
+    off = settings(_profiled(vendor_values=_PROFILE), "light", _KIMI, "high")
+    assert not {"fields", "max_tokens_floors", "attribution_header"} & set(off), "values without a lever change nothing"
+    cfg = _profiled(vendor_values=_PROFILE, vendor_defaults={"sampling": True, "max_tokens_floor": True, "cache_key": True})
+    on = settings(cfg, "light", _KIMI, "high")
+    assert {k: on["fields"][k] for k in ("temperature", "top_p")} == {"temperature": 1.0, "top_p": 0.95}
+    assert on["fields"]["prompt_cache_key"].startswith("ttp-") and on["max_tokens_floors"] == {_KIMI: 4096}
+    assert not {"fields", "max_tokens_floors"} & set(settings(cfg, "light", "made-up-model-g", "high")), "another model"
+    up = mock_chat(_PROFILE_OK)
+    with Bridge(up.url, _CB_KEY, _KIMI, max_tokens=20, fields=on["fields"], max_tokens_floors=on["max_tokens_floors"]) as b:
+        _post(b, {"max_tokens": 20, "messages": _PROFILE_ASK})
+    sent = up.seen[0]["body"]
+    assert sent["max_tokens"] == 4096 and sent["temperature"] == 1.0 and sent["top_p"] == 0.95
+    assert sent["prompt_cache_key"] == on["fields"]["prompt_cache_key"]
+
+
+def test_chatbridge_profile_one_lever_alone_sends_only_its_own_field():
+    from ttp.chatbridge import settings
+    for lever, key in (("cache_key", "prompt_cache_key"), ("sampling", "temperature")):
+        s = settings(_profiled(vendor_values=_PROFILE, vendor_defaults={lever: True}), "light", _KIMI)
+        assert key in s["fields"] and "max_tokens_floors" not in s and (lever == "sampling") == ("top_p" in s["fields"])
+    assert "prompt_cache_key" not in settings(_profiled(vendor_values=_PROFILE, vendor_defaults={"sampling": True}),
+                                              "light", _KIMI)["fields"]
+
+
+def test_chatbridge_profile_unset_request_equals_the_plain_one(mock_chat):
+    from ttp.chatbridge import Bridge, settings, to_chat
+    s = settings(_profiled(), "light", _KIMI)
+    up = mock_chat(_PROFILE_OK)
+    assert not {"fields", "max_tokens_floors"} & set(s)
+    with Bridge(up.url, _CB_KEY, _KIMI, fields=s.get("fields") or {}, max_tokens_floors=s.get("max_tokens_floors")) as b:
+        _post(b, {"max_tokens": 20, "messages": _PROFILE_ASK})
+    assert up.seen[0]["body"] == {**to_chat({"max_tokens": 20, "messages": _PROFILE_ASK}, _KIMI), "stream": True,
+                                  "stream_options": {"include_usage": True}}, "nothing added when unset"
+
+
+def test_chatbridge_profile_floor_never_lowers_a_larger_cap(mock_chat):
+    from ttp.chatbridge import Bridge
+    up = mock_chat(_PROFILE_OK, _PROFILE_OK)
+    with Bridge(up.url, _CB_KEY, _KIMI, max_tokens=9000, max_tokens_floors={_KIMI: 4096}) as b:
+        _post(b, {"max_tokens": 20, "messages": _PROFILE_ASK})
+    with Bridge(up.url, _CB_KEY, _KIMI, max_tokens_floors={_KIMI: 4096}) as b:   # no cap set: none sent
+        _post(b, {"max_tokens": 20, "messages": _PROFILE_ASK})
+    assert up.seen[0]["body"]["max_tokens"] == 9000 and "max_tokens" not in up.seen[1]["body"]
+
+
+def test_chatbridge_cache_key_is_stable_within_a_run_and_differs_across_runs(mock_chat):
+    from ttp.chatbridge import Bridge, settings
+    cfg = _profiled(vendor_values={_PROFILE_WORD: {"cache_key": "user"}}, vendor_defaults={"cache_key": True})
+    runs = [settings(cfg, "light", _KIMI) for _ in range(2)]
+    up = mock_chat(_PROFILE_OK, _PROFILE_OK, _PROFILE_OK)
+    with Bridge(up.url, _CB_KEY, _KIMI, fields=runs[0]["fields"]) as b:
+        for _ in range(2):
+            _post(b, {"max_tokens": 20, "messages": _PROFILE_ASK})
+    sent = {c["body"]["user"] for c in up.seen}
+    assert sent == {runs[0]["fields"]["user"]} and runs[0]["fields"]["user"].startswith("ttp-")
+    assert runs[0]["fields"]["user"] != runs[1]["fields"]["user"], "each run has its own key"
+
+
+def test_chatbridge_keep_reasoning_follows_the_models_allowlist():
+    from ttp.chatbridge import to_chat, skips_thinking, thinking_of
+    think = thinking_of({"preserve_thinking": {"field": "reasoning_content", "models": [_KIMI]}})
+    assert think["models"] == [_KIMI] and not skips_thinking(think, _KIMI) and skips_thinking(think, "made-up-model-g")
+    req = to_chat(_think_history(2), _KIMI, think=think)
+    assert [m["reasoning_content"] for m in req["messages"] if m["role"] == "assistant"] == ["why 0", "why 1"]
+    assert not any("reasoning_content" in m for m in to_chat(_think_history(2), "made-up-model-g", think=think)["messages"])
+
+
+def test_chatbridge_profile_config_problems_and_invalid_entries_send_nothing():
+    from ttp import chatbridge
+    for row in ({"max_tokens_floor": -1}, {"max_tokens_floor": True}, {"max_tokens_floor": "4096"}, {"cache_key": "api_key"}):
+        cfg = _profiled(vendor_values={_PROFILE_WORD: row}, vendor_defaults=True)
+        assert chatbridge.config_problems(cfg), row
+        assert not chatbridge.vendor_levers(cfg["providers"]["chat"]), "an invalid entry keeps every lever off"
+    assert chatbridge.config_problems(_profiled(vendor_values={_PROFILE_WORD: {"max_tokens_floor": 4096, "cache_key": "user"}})) == []
+
+
+def test_chatbridge_a_user_word_in_an_error_does_not_drop_the_cache_key_field():
+    from ttp.chatbridge import config_problems, rejects
+    assert not rejects(400, "expected a user or tool message", {"user": "ttp-1"})
+    assert rejects(400, "unknown field 'user'", {"user": "ttp-1"}) and rejects(400, "bad top_p", {"top_p": 0.9})
+    assert config_problems(_profiled(preserve_thinking={"models": []})), "an empty allowlist is not a setting"
+
+
+def test_chatbridge_stable_start_moves_the_environment_section_last_only_for_a_model_that_names_it(mock_chat):
+    from ttp.chatbridge import Bridge, settings, stable_start
+    system = "intro\n\n# Environment\n - Working directory: /x\n - Date: d\n\n# Tone\nbe brief"
+    body = {"system": system, "messages": _PROFILE_ASK}
+    assert stable_start(body)["system"] == "intro\n\n# Tone\nbe brief\n\n# Environment\n - Working directory: /x\n - Date: d"
+    assert stable_start({"system": "no env here", "messages": []})["system"] == "no env here"
+    last = {"system": "intro\n# Environment\n - d"}
+    assert stable_start(last) is last, "already last: unchanged"
+    values = {_PROFILE_WORD: {"stable_start": True}}
+    assert "stable_start" not in settings(_profiled(vendor_values=values), "light", _KIMI), "no lever, no change"
+    on = settings(_profiled(vendor_values=values, vendor_defaults={"stable_start": True}), "light", _KIMI)
+    assert on["stable_start"] == [_KIMI]
+    assert "stable_start" not in settings(_profiled(vendor_values={_PROFILE_WORD: {}}, vendor_defaults={"stable_start": True}),
+                                          "light", _KIMI), "the model's values must name it"
+    up = mock_chat(_PROFILE_OK)
+    with Bridge(up.url, _CB_KEY, _KIMI, stable_start=on["stable_start"]) as b:
+        _post(b, body)
+    assert up.seen[0]["body"]["messages"][0]["content"].endswith("# Environment\n - Working directory: /x\n - Date: d")

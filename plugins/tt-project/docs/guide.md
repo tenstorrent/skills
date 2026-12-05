@@ -2097,6 +2097,21 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    `TTP_CHAT_PRESERVE_THINKING=1` (or `0` to force it off) in the environment of the process that
    starts the run, such as a bench or A/B command; config keys still set the details. The run's exit
    record counts the turns returned and sent back under `bridge.thinking`.
+   `"models": ["<model id word>"]` limits it to models whose id holds one of those words (unset: every
+   model but the `skip_models` ones), so one model can keep its reasoning while the others stay as they were.
+   Per-model request profile, every setting off until set, so each is A/B-tested alone: sampling and
+   `reasoning_effort` go in `providers.chat.vendor_values.<model id word>` (`sampling`, `effort_map`) or in
+   `providers.chat.effort_fields` (each effort entry holds all its fields; `*` is the fallback for an
+   effort with none). Two more vendor levers, each on through `vendor_defaults` (or
+   `TTP_CHAT_VENDOR_DEFAULTS=<lever>` for one run) and read from `vendor_values.<word>`:
+   `max_tokens_floor` (a cap set for the run is raised to at least this, since a reasoning model that
+   spends a small cap thinking returns an empty answer; no cap set, none sent) and `cache_key`
+   (`prompt_cache_key` or `user`: one fresh `ttp-` value per run, the same on each call, so a gateway
+   routes the run's calls to the replica that holds its cached prefix). The `attribution_header` lever
+   drops the per-call attribution header. The client's prompt also names the working folder and date, so its
+   start is stable within a run, not across runs: `"stable_start": true` in a model word's `vendor_values`
+   (with the `stable_start` lever on) moves its `# Environment` section to the end of the system text. The exit record's `bridge.usage` has the run's cached and fresh prompt tokens for the
+   cached share.
 7. A shared endpoint: `ttp config --account chat.max_inflight 8` caps the chat calls every project
    on this host has in flight at once (workers' bridges, benches, probes and babysat decisions),
    counted together through slot files under the account's `locks/chat-inflight` folder; a process

@@ -54,6 +54,12 @@ bridge waits upstream as long) and `attribution_header` (CLAUDE_CODE_ATTRIBUTION
 changes each call defeats the server's prefix cache). effort_fields win over sampling and effort_map;
 stats() lists the levers on (`vendor`).
 
+Two more levers, per model word in vendor_values: `max_tokens_floor` (a cap that is set is raised to it; none set, none
+sent) and `cache_key` (`prompt_cache_key` or `user`: a per-run `ttp-` value, stable for the run, sent in `fields`).
+A third, `stable_start` (`"stable_start": true` in a model word's vendor_values), moves the client's `# Environment` section (working folder, platform, date) to the
+end of the system text, so the start every run shares is longer.
+`preserve_thinking.models` limits kept reasoning to models whose id holds a listed word.
+
 Mid-run model swap: a run whose launch named ranked stand-ins (`standins`, modelrank.standins: the
 ranking's other models, none for a required pin) keeps going when its model goes away. When the
 upstream refuses the model (model_missing: a 404 naming it or one /models leaves out; or the error
@@ -196,7 +202,8 @@ TOOL_INPUT_RE = re.compile(
     r"|could not be parsed|not valid JSON|invalid JSON|JSON\.?parse|unparseable|Unexpected token"
     r"|Unterminated string|Expected property name", re.I)
 VENDOR_ENV = "TTP_CHAT_VENDOR_DEFAULTS"   # 1, 0 or lever names: the vendor defaults on or off for one run (settings)
-VENDOR_LEVERS = ("sampling", "effort_map", "context_window", "timeout", "attribution_header")
+VENDOR_LEVERS = ("sampling", "effort_map", "context_window", "timeout", "attribution_header", "max_tokens_floor",
+                 "cache_key", "stable_start")
 # A model family's published settings, by a word its model id contains (any case); vendor_values overrides them.
 # GLM-5.x (its vendor's docs): temperature 1.0, top_p 0.95; reasoning_effort low, high or max, max when none is
 # sent; a 1,048,576-token window (measured: a 1,008,026-token prompt accepted); a 3,000,000 ms client timeout.
@@ -233,9 +240,13 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
     cap = row.get("max_tokens") or entry.get("max_tokens") or 0
     levers = vendor_levers(entry)
     window = vendor_window(entry, model, levers) or window_of(entry, model, row)
-    fields = run_fields(entry, model, effort, levers)
+    run_key = "ttp-" + secrets.token_hex(RUN_KEY_BYTES)   # the run's own cache key, never the bridge's token
+    fields = {**cache_fields(entry, model, levers, run_key), **run_fields(entry, model, effort, levers)}
     think = thinking_of(entry)
-    alts = [{"model": m, **({"fields": f} if (f := run_fields(entry, m, effort, levers)) else {}),
+    starts = [m for m in (model, *standins) if "stable_start" in levers and vendor_values(entry, m).get("stable_start") is True]
+    floors = {m: f for m in (model, *standins) if (f := vendor_floor(entry, m, levers))}
+    alts = [{"model": m, **({"fields": f} if (f := {**cache_fields(entry, m, levers, run_key),
+                                                   **run_fields(entry, m, effort, levers)}) else {}),
              **({"context_window": w} if (w := vendor_window(entry, m, levers) or window_of(entry, m)) else {})}
             for m in standins if m != model]
     client = vendor_client(entry, model, levers)
@@ -246,6 +257,7 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
             **({"effort": effort, "standins": alts, "served": [str(d) for d in served]} if alts and served else {}),
             **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy, **spill,
             **({"idle_timeout_s": idle} if _count_ok(idle) else {}),
+            **({"max_tokens_floors": floors} if floors else {}), **({"stable_start": starts} if starts else {}),
             **({k: False for k in ("emission_guard", "loop_guard") if entry.get(k) is False}),
             **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute", "pace_adaptive")}} if (q := glmquota.conf(cfg)) else {}),
             **({"junk_patterns": dict(entry["junk_patterns"])}
@@ -372,7 +384,7 @@ def window_of(entry: dict, model: str, row: dict | None = None) -> int:
 
 
 def thinking_of(entry: dict, environ=None) -> dict:
-    """The run's preserved-thinking settings ({field, max_turns, skip_models}), or {} when off:
+    """The run's preserved-thinking settings ({field, max_turns, models, skip_models}), or {} when off:
     providers.chat.preserve_thinking (true, or an object of those keys), overridden by THINKING_ENV
     ("1" on with the config's keys or the defaults, "0" off). An invalid entry is off."""
     raw = (entry or {}).get("preserve_thinking") if isinstance(entry, dict) else None
@@ -382,7 +394,8 @@ def thinking_of(entry: dict, environ=None) -> dict:
         return {}
     got = raw if isinstance(raw, dict) else {}
     return {"field": str(got.get("field") or REASONING_FIELDS[0]), "max_turns": int(got.get("max_turns") or 0),
-            "skip_models": [str(w) for w in got.get("skip_models", THINKING_SKIP)]}
+            "skip_models": [str(w) for w in got.get("skip_models", THINKING_SKIP)],
+            **({"models": [str(w) for w in got["models"]]} if got.get("models") else {})}
 
 
 def vendor_levers(entry: dict, environ=None) -> list[str]:
@@ -442,6 +455,35 @@ def run_fields(entry: dict, model: str, effort: str, levers=()) -> dict:
     return {**out, **effort_fields(entry, model, effort)}
 
 
+RUN_KEY_BYTES = 8   # random bytes in a run's cache key
+CACHE_KEY_FIELDS = ("prompt_cache_key", "user")   # the request field a per-run routing hint goes in
+
+
+ENV_SECTION_RE = re.compile(r"(?ms)^# Environment\b.*?(?=^# |\Z)")   # the client's working folder, platform and date
+
+
+def stable_start(body: dict) -> dict:
+    """The request with the client's environment section (it differs per run) moved to the end of the system text,
+    so the start every run shares is as long as it can be (the stable_start lever); no such section, the same body."""
+    text = _text(body.get("system") or "")
+    m = ENV_SECTION_RE.search(text)
+    if not m or not text[m.end():].strip():
+        return body
+    return {**body, "system": text[:m.start()] + text[m.end():].rstrip() + "\n\n" + m.group().strip()}
+
+
+def cache_fields(entry: dict, model: str, levers, run_key: str) -> dict:
+    """The request field carrying `run_key` (a per-run value naming no secret) when the cache_key lever is on and
+    vendor_values names a field for `model`."""
+    field = vendor_values(entry, model).get("cache_key") if "cache_key" in levers else None
+    return {field: run_key} if field in CACHE_KEY_FIELDS else {}
+
+
+def vendor_floor(entry: dict, model: str, levers) -> int:
+    """The least max_tokens a set cap is raised to for `model` when the max_tokens_floor lever is on, else 0."""
+    return int(vendor_values(entry, model).get("max_tokens_floor") or 0) if "max_tokens_floor" in levers else 0
+
+
 def _vendor_problems(raw, values=None) -> list[str]:
     out = []
     if raw is not None and not isinstance(raw, bool) and not (
@@ -450,7 +492,8 @@ def _vendor_problems(raw, values=None) -> list[str]:
                    "set to true or false; vendor defaults are off")
     if values is not None and not (isinstance(values, dict) and all(isinstance(v, dict) for v in values.values())):
         out.append("providers.chat.vendor_values: give an object of model id words, each an object of settings "
-                   "(sampling, effort_map, context_window, timeout_ms, idle_timeout_s); vendor defaults are off")
+                   "(sampling, effort_map, context_window, timeout_ms, idle_timeout_s, max_tokens_floor, cache_key, "
+                   "stable_start); vendor defaults are off")
     elif isinstance(values, dict):
         for word, row in values.items():
             emap = row.get("effort_map")
@@ -461,7 +504,12 @@ def _vendor_problems(raw, values=None) -> list[str]:
             if (samp := row.get("sampling")) is not None and not (isinstance(samp, dict) and not CONVERSATION & set(samp)):
                 out.append(f"providers.chat.vendor_values.{word}.sampling: give an object of request fields such as "
                            '{"temperature": 1.0}; vendor defaults are off')
-            for key in ("context_window", "timeout_ms"):
+            if (v := row.get("cache_key")) is not None and v not in CACHE_KEY_FIELDS:
+                out.append(f"providers.chat.vendor_values.{word}.cache_key: give {' or '.join(CACHE_KEY_FIELDS)}, the "
+                           "request field that carries the run's own key; vendor defaults are off")
+            if (v := row.get("stable_start")) is not None and not isinstance(v, bool):
+                out.append(f"providers.chat.vendor_values.{word}.stable_start: give true or false; vendor defaults are off")
+            for key in ("context_window", "timeout_ms", "max_tokens_floor"):
                 if (v := row.get(key)) is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
                     out.append(f"providers.chat.vendor_values.{word}.{key}: give a whole number; vendor defaults are off")
             if row.get("idle_timeout_s") is not None and not _count_ok(row["idle_timeout_s"]):
@@ -474,25 +522,30 @@ def _thinking_problems(raw) -> list[str]:
     if raw is None or isinstance(raw, bool):
         return []
     if not isinstance(raw, dict):
-        return [f"{where}: give true, false or an object of field, max_turns and skip_models; it stays off"]
+        return [f"{where}: give true, false or an object of field, max_turns, skip_models and models; it stays off"]
     out = []
-    if unknown := sorted(set(raw) - {"field", "max_turns", "skip_models"}):
-        out.append(f"{where}: unknown key {', '.join(unknown)}; give field, max_turns or skip_models; it stays off")
+    if unknown := sorted(set(raw) - {"field", "max_turns", "skip_models", "models"}):
+        out.append(f"{where}: unknown key {', '.join(unknown)}; give field, max_turns, skip_models or models; "
+                   "it stays off")
     if raw.get("field") is not None and raw["field"] not in REASONING_FIELDS:
         out.append(f"{where}.field: give {' or '.join(REASONING_FIELDS)}; it stays off")
     if raw.get("max_turns") is not None and not (isinstance(raw["max_turns"], int) and not isinstance(raw["max_turns"], bool)
                                                  and raw["max_turns"] >= 0):
         out.append(f"{where}.max_turns: give a whole number of assistant turns (0 = all); it stays off")
-    if raw.get("skip_models") is not None and not (isinstance(raw["skip_models"], list)
-                                                   and all(isinstance(w, str) and w.strip() for w in raw["skip_models"])):
-        out.append(f'{where}.skip_models: give a list of model id words, such as ["flash"]; it stays off')
+    for key in ("skip_models", "models"):
+        if raw.get(key) is not None and not (isinstance(raw[key], list) and (raw[key] or key == "skip_models")
+                                             and all(isinstance(w, str) and w.strip() for w in raw[key])):
+            out.append(f'{where}.{key}: give a list of model id words, such as ["flash"]; it stays off')
     return out
 
 
 def skips_thinking(think: dict, model: str) -> bool:
-    """Whether `model` gets no reasoning back under `think` (off, or its id holds a skip_models word)."""
+    """Whether `model` gets no reasoning back under `think` (off, its id holds a skip_models word, or `models`
+    is set and its id holds none of them)."""
     low = str(model or "").lower()
-    return not think or any(w.lower() in low for w in think.get("skip_models") or ())
+    only = think.get("models") if think else None
+    return not think or any(w.lower() in low for w in think.get("skip_models") or ()) or bool(
+        only and not any(w.lower() in low for w in only))
 
 
 def keep_reasoning(think: dict, model: str, msgs: list[dict]) -> int:
@@ -591,10 +644,10 @@ def with_fields(req: dict, fields: dict) -> dict:
 
 def rejects(status: int, detail: str, fields: dict) -> bool:
     """Whether an upstream error refuses one of the effort fields: a 400 (or 422) naming it, not a
-    prompt past the window."""
+    prompt past the window. `user` is also an ordinary word in a message-order error, so it counts only quoted."""
     low = detail.lower()
     return (status in REJECT_STATUSES and bool(fields) and not too_long(detail)
-            and any(k.lower() in low for k in fields))
+            and any(re.search("[\"'`]user[\"'`]", low) if k == "user" else k.lower() in low for k in fields))
 
 
 def config_problems(raw: dict) -> list[str]:
@@ -1215,7 +1268,8 @@ class Bridge:
                  busy_retries: int | None = None, busy_wait_s: float | None = None, thinking: dict | None = None,
                  junk_patterns: dict | None = None, client_timeout_ms: int = 0, attribution_header: bool = True,
                  vendor: list | None = None, emission_guard: bool = True, loop_guard: bool = True,
-                 quota: dict | None = None, idle_timeout_s: float | None = None):
+                 quota: dict | None = None, idle_timeout_s: float | None = None,
+                 max_tokens_floors: dict | None = None, stable_start: list | None = None):
         self.base_url, self._key, self.model = endpoint.base_url(base_url), key, model
         self.emission_guard = bool(emission_guard)   # mend unparsed tool arguments (repair_args)
         self.loop_guard, self._nudged = bool(loop_guard), {}   # the loop guard; each call it nudged: failures then
@@ -1228,6 +1282,8 @@ class Bridge:
         self.thought = {"returned": 0, "sent": 0}   # reasoning turns given to the client / sent back upstream
         self.max_tokens, self.timeout = int(max_tokens or 0), timeout
         self.idle_s = IDLE_TIMEOUT_S if idle_timeout_s is None else float(idle_timeout_s)   # _open: every call is read as a stream
+        self.stable_start = list(stable_start or [])   # models whose requests get the environment text last (stable_start)
+        self.floors = {str(m): int(f) for m, f in (max_tokens_floors or {}).items() if f}   # vendor max_tokens_floor values
         self.context_window = int(context_window or 0)
         self.effort, self.fields, self.rejected = effort, dict(fields or {}), False   # effort_fields
         self.no_stream = False   # the upstream refused a stream for a whole-answer call (_send): whole answers from then on
@@ -1292,6 +1348,7 @@ class Bridge:
                    **{"context_window": s.get("context_window") or 0, "effort": s.get("effort") or "",
                       "fields": s.get("fields") or {}, "standins": s.get("standins") or [],
                       "served": s.get("served") or [], "thinking": s.get("thinking") or {},
+                      "max_tokens_floors": s.get("max_tokens_floors") or {}, "stable_start": s.get("stable_start") or [],
                       "junk_patterns": s.get("junk_patterns"),
                       "client_timeout_ms": s.get("client_timeout_ms") or 0, "idle_timeout_s": s.get("idle_timeout_s"),
                       "vendor": s.get("vendor") or [],
@@ -1845,12 +1902,18 @@ class Bridge:
             last["content"] = [*last["content"], {"type": "text", "text": LOOP_NUDGE.format(n=n)}]
         return False
 
+    def _cap(self, model: str) -> int:
+        """The max_tokens sent for `model`: the cap raised to its profile floor (reasoning is always on, so a
+        small cap leaves no answer); no cap set, none sent."""
+        return max(self.max_tokens, self.floors.get(model, 0)) if self.max_tokens else 0
+
     def forward(self, h: _Handler, body: dict) -> None:
         self._rejected(body)
         if self._looped(h, body):
             return
-        got = self._send(h, lambda used: self._streamed(to_chat(body, used, self.max_tokens, self.thinking, self.spill), body),
-                         not body.get("stream"))
+        got = self._send(h, lambda used: self._streamed(
+            to_chat(stable_start(body) if used in self.stable_start else body, used, self._cap(used), self.thinking,
+                    self.spill), body), not body.get("stream"))
         if got is None:
             return
         resp, req = got
