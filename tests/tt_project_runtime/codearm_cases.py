@@ -164,8 +164,7 @@ def test_code_arm_day_table_includes_detached_chat_job_stats(env, tmp_path):
     (run_dir / "chatjob-1.json").write_text(json.dumps({"usage": usage, "busy": {"waits": 2, "waited_s": 2}}))
     old = {"calls": 1, "in": 1_000_000, "cached": 1_000_000, "out": 1_000_000, "waits": 1,
            "refusals": 0, "hung": 0, "wait_s": 1}
-    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note,dir) "
-           "VALUES(?,?,?,?,?,?,?,?,?,?)",
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?,?)",
            (t["id"], "worker", "chat", _CA_GLM["model"], now - 60, now - 30, "ok", 5.1,
             json.dumps({codearm.KEY: {"arm": "glm", "bridge": old}}), str(run_dir)))
     got = codearm.day_table(p.db, cfg, now - 60, now + 1)["arms"]["glm"]

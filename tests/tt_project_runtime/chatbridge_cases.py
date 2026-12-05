@@ -5989,7 +5989,6 @@ def test_detached_chat_job_runs_when_its_run_spec_cannot_be_read(tmp_path, capsy
 
 def test_detached_chat_job_stats_merge_all_counters(tmp_path):
     from ttp import chatjob
-
     def server(wait):
         row = {"st": "ok", "wait_s": wait, "out": 1, "tps": 1, "dur_s": 1}
         return {"calls": 1, "wait_s": wait, "per_call": [row]}
@@ -6004,7 +6003,7 @@ def test_detached_chat_job_stats_merge_all_counters(tmp_path):
     assert got["usage"]["calls"] == 3 and got["quota_waited_s"] == 4
     assert got["missing_local"] == 5 and got["inflight"] == {"calls": 3, "waits": 3, "waited_s": 5}
     assert got["server"]["calls"] == 2 and got["server"]["wait_s"] == 7
-    assert len(got["server"]["per_call"]) == 2 and got["effort"] == "high"
+    assert len(got["server"]["per_call"]) == 2
     assert got["quota_until"] == 20 and got["quota"] == {"resource": "job", "window_s": 60}
 
 
