@@ -1207,7 +1207,7 @@ def _pinned(p, st: dict, head: list[str], note_of: str, note_head: str, cached: 
 
     def recent() -> str:
         rows = [x for x in (st.get("recent") or []) if isinstance(x, dict) and x.get("summary")]
-        if room and sum(len(x) + 2 for x in out) > room:
+        if room and len("\n\n".join(out)) > room:
             rows = rows[-RESTORE_WAKES:]
         where = timefmt.home(p)
         return ("## The last coordinator wakes, their own summaries (oldest first; harness record)\n"
@@ -1215,7 +1215,7 @@ def _pinned(p, st: dict, head: list[str], note_of: str, note_head: str, cached: 
                 if rows else "")
 
     def chats() -> str:
-        got = chat_lines(p.db, timefmt.home(p), cap=min(CHAT_CHARS, max(room - sum(len(x) + 2 for x in out), CHAT_TAIL_MIN_CHARS))
+        got = chat_lines(p.db, timefmt.home(p), cap=min(CHAT_CHARS, max(room - len("\n\n".join(out)), CHAT_TAIL_MIN_CHARS))
                          if room else CHAT_CHARS)
         return "\n".join(got) if got else "## Last chat exchanges\n(none yet)"
 
