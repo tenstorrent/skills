@@ -3943,3 +3943,33 @@ def test_coordsession_window_follows_what_the_agent_gives_the_model_and_the_long
         script.chmod(0o755)
         monkeypatch.setattr(Claude, "binary", lambda self, s=str(script): s)
         assert Claude().model_window("m") == want
+
+
+def test_coordsession_an_id_the_agent_does_not_know_runs_long_when_its_family_has_the_window(tmp_path, monkeypatch):
+    # The agent prints a known id by display name and an unknown one as typed, capped at 200k. An unknown
+    # id whose family's previous version has the larger window runs as "[1m]" with no setting; known ids
+    # and families with no larger window keep their id.
+    from ttp import coordsession
+    from ttp.providers import get_provider
+    from ttp.providers.claude import Claude
+    script = tmp_path / "claude"
+    script.write_text("""#!/bin/sh
+case "$2" in
+  *"[1m]") echo "Auto-compact window for $2: 1000k tokens (from X)";;
+  fam-5) echo "Auto-compact window for Fam 5: 1000k tokens (from X)";;
+  fam-5-1) echo "Auto-compact window for Fam 5.1: 1000k tokens (from X)";;
+  small-3) echo "Auto-compact window for Small 3: 1000k tokens (from X) · capped to 200k by model";;
+  *) echo "Auto-compact window for $2: 1000k tokens (from X) · capped to 200k by model";;
+esac
+""")
+    script.chmod(0o755)
+    monkeypatch.setattr(Claude, "binary", lambda self: str(script))
+    monkeypatch.setattr(coordsession, "CLI_WINDOWS", {})
+    monkeypatch.setattr(coordsession, "RUN_MODELS", {})
+    prov = Claude()
+    ids = ("fam-5-2", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]")
+    assert [prov.run_model(m) for m in ids] == ["fam-5-2[1m]", "fam-5-1", "fam-5", "small-3", "small-4", "zzz-9", "fam-5-2[1m]"]
+    assert coordsession.probe_window(prov, "fam-5-2") == coordsession.LONG_WINDOW
+    assert coordsession.cli_model(_cs_cfg(), "fam-5-2") == "fam-5-2[1m]"
+    assert coordsession.probe_window(prov, "small-4") == 200000 and coordsession.cli_model(_cs_cfg(), "small-4") == "small-4"
+    assert get_provider("codex").run_model("fam-5-2") == "fam-5-2"

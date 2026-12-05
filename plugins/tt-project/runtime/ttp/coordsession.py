@@ -106,7 +106,8 @@ LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compac
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
-CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it (probe_window); 0: it did not say
+CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
+RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.run_model), once probed
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
@@ -353,18 +354,20 @@ def session_window(cfg: dict, model: str) -> int:
 
 
 def probe_window(prov, model: str) -> int:
-    """The window the agent gives `model`, asked once per model (Provider.model_window)."""
+    """The window the agent gives `model` as it runs it (Provider.run_model), asked once per model."""
     if model and model not in CLI_WINDOWS:
-        CLI_WINDOWS[model] = int(prov.model_window(model) or 0)
+        RUN_MODELS[model] = prov.run_model(model)
+        CLI_WINDOWS[model] = int(prov.model_window(RUN_MODELS[model]) or 0)
     return CLI_WINDOWS.get(model, 0)
 
 
 def cli_model(cfg: dict, model: str) -> str:
-    """The id the agent runs the session as. The agent caps its compaction switch at the model's own
-    window, and an id its table lacks gets 200k: so when context_window_tokens is above the probed
-    window, the "[1m]" form (1M) runs, since no setting raises a window the model does not have."""
+    """The id the agent runs the session as: Provider.run_model's, and the "[1m]" form (1M) when
+    context_window_tokens is above the window that gives, since no setting raises a window the model
+    does not have."""
+    run = RUN_MODELS.get(model, model)
     have, want = CLI_WINDOWS.get(model, 0), as_float(settings(cfg).get("context_window_tokens"), 0)
-    return model + "[1m]" if model and have and want > have and not model.endswith("[1m]") else model
+    return run + "[1m]" if run and have and want > have and not run.endswith("[1m]") else run
 
 
 def limit(cfg: dict, state, model: str = "") -> float:

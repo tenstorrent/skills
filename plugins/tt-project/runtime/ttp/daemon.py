@@ -3996,7 +3996,7 @@ class Daemon:
                 cli_model = coordsession.cli_model(self.cfg, model)
                 if first and have:
                     log(self.p, f"coordinator model {model}: the agent gives it a {have} token window"
-                                + (f", under context_window_tokens: it runs as {cli_model}" if cli_model != model else ""))
+                                + (f", it runs as {cli_model}" if cli_model != model else ""))
             except Exception as e:   # the wake runs on the id as configured
                 log(self.p, f"coordinator model window probe failed: {type(e).__name__}: {e}"[:300])
         argv, env = prov.build(role=role, model=cli_model, effort=effort, cwd=cwd, budget_usd=budget_usd,

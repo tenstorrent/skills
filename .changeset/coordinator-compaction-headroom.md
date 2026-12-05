@@ -12,4 +12,6 @@ kept), and a compaction that grows the session or leaves more than the target is
 A model id the installed Claude Code does not know gets a 200k window that its compaction switch
 cannot raise, so the session compacted on every turn whatever the trigger; the harness now asks the
 CLI for the model's window (no API call), keeps the trigger under it, and runs the `[1m]` form of the
-id when `coordinator.session.context_window_tokens` asks for more.
+id when `coordinator.session.context_window_tokens` asks for more. An id the
+CLI does not know also runs as its `[1m]` form without any setting when the previous version of its
+family has a larger window; ids the CLI knows are never switched.

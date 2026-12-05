@@ -637,6 +637,11 @@ class Provider:
         it; 0 when it does not say (or has no such cap)."""
         return 0
 
+    def run_model(self, model: str) -> str:
+        """The id the agent should run for the configured `model`: the same, unless the agent's own
+        table cannot give a newer id the window its family has."""
+        return model
+
     def compact_args(self, tokens: int) -> list[str]:
         """Arguments that make the agent compact its context near `tokens`, for agents whose switch
         is a flag or config override rather than an environment variable; [] if none or 0."""
