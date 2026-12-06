@@ -338,6 +338,7 @@ def _sudo_fence() -> str:
 
 _SUDO_FENCE = _sudo_fence()
 _HOSTSTATE = _host_guard()
+_HOST_STORE = os.environ.get(_HOSTSTATE.MARKER) if _HOSTSTATE else None
 os.environ.setdefault("TTP_NO_HAIKU", "1")   # no test asks Claude Haiku for a decision (cheapdecide)
 
 _CRED_SCRIPT = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom ttp import credwatch\n"
@@ -414,15 +415,21 @@ def folder_changes(before: dict, after: dict) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def _sudo_fenced():
-    """Each test starts with sudo refused and the session's sudo fence on PATH (_sudo_fence), whatever an
-    earlier test left: `ttp checks` and the daemon write their project's checks.refuse_sudo into this
-    process's environment, which a test project's default would otherwise turn off for every later test."""
+    """Each test starts with the session's host stand-ins and sudo fence, whatever an earlier test left:
+    `ttp checks` and the daemon write their project's checks.refuse_sudo into this process's environment,
+    which a test project's default would otherwise turn off for every later test."""
     os.environ["TTP_REFUSE_SUDO"] = "1"
     os.environ.pop("TTP_SUDO_LOG", None)
+    if _SUDO_FENCE:
+        os.environ[SUDO_FENCE_ENV] = _SUDO_FENCE
+    if _HOSTSTATE and _HOST_STORE:
+        os.environ.setdefault(_HOSTSTATE.MARKER, _HOST_STORE)
     path = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.basename(d) != "ttp-sudowatch"]
     if _SUDO_FENCE and _SUDO_FENCE not in path:
         path.insert(0, _SUDO_FENCE)
     os.environ["PATH"] = os.pathsep.join(path)
+    if _HOSTSTATE and _HOST_STORE:
+        os.environ.update(_HOSTSTATE.fake_env(dict(os.environ)))
     yield
 
 

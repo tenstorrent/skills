@@ -15,3 +15,23 @@ def test_the_session_starts_without_a_worker_runs_variables_but_keeps_the_checks
     assert conftest.worker_env_cleared({**worker, **harness}) == harness
     # this session too, run inside a worker or not
     assert not set(worker) & set(os.environ), sorted(set(worker) & set(os.environ))
+
+
+def test_each_test_starts_with_the_session_host_shims_and_sudo_fence(monkeypatch):
+    import conftest
+    from ttp import hoststate
+    store = os.environ[hoststate.MARKER]
+    fence = os.environ[conftest.SUDO_FENCE_ENV]
+    monkeypatch.delenv(hoststate.MARKER)
+    monkeypatch.delenv(conftest.SUDO_FENCE_ENV)
+    monkeypatch.setenv("PATH", os.defpath)
+    reset = conftest._sudo_fenced.__wrapped__()
+    next(reset)
+    try:
+        assert os.environ[hoststate.MARKER] == store
+        assert os.environ[conftest.SUDO_FENCE_ENV] == fence
+        path = os.environ["PATH"].split(os.pathsep)
+        assert path[0] == os.path.join(store, "bin") and fence in path
+    finally:
+        with pytest.raises(StopIteration):
+            next(reset)
