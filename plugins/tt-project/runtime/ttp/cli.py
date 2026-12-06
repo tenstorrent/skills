@@ -5198,6 +5198,8 @@ def _cmd_checks(a) -> None:
         if p:
             envfault.recheck(p)   # a runner back: its open fault closes
         arrived = _checks_arrived()
+        if os.environ.get(checkcap.REEXEC_ENV):
+            _CHECK_RETRY.update(arrived=arrived, slot=None)
         # This run's wait was already recorded by the run it reruns (set again only for that rerun),
         # taken out of the environment so no check command or later in-process run inherits it.
         wait_kept = os.environ.pop(_WAIT_KEPT_ENV, "")
@@ -5286,6 +5288,8 @@ def _cmd_checks(a) -> None:
             from . import gatetime
             gatetime.record_wait(p.state, time.time() - arrived)
             wait_kept = "1"
+        if os.environ.get(checkcap.REEXEC_ENV):
+            _CHECK_RETRY["slot"] = slot
         if join_rec and todo and not hit and not handover:
             checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())
         if todo and not hit and not handover:
@@ -8269,6 +8273,33 @@ def _checks_released(go: bytes, run_dir: Path) -> bool:
     return info.get("pid") == os.getpid() and bool(info.get("started")) and info.get("started") == proc_start(os.getpid())
 
 
+_CHECK_RETRY: dict = {"arrived": None, "slot": None}
+
+
+def _checks_retry_env(env, slot=None) -> dict:
+    """An environment for one in-process retry, with independent descriptors for the locks it keeps."""
+    from . import checkcap, testslots
+    env = dict(env)
+    if slot is not None:
+        env.pop(testslots.LANE_ENV, None)
+        env.pop(checkcap.KEPT_ENV, None)
+        if spec := testslots.keep_lanes(slot.suite):
+            env[testslots.LANE_ENV] = spec
+        if spec := checkcap.keep_slot(slot):
+            env[checkcap.KEPT_ENV] = spec
+    for key, single in ((testslots.LANE_ENV, False), (checkcap.KEPT_ENV, True)):
+        try:
+            rows = json.loads(env.get(key) or "null")
+            if single:
+                rows = [rows]
+            for row in rows:
+                row[0] = os.dup(row[0])
+        except (TypeError, ValueError):
+            continue
+        env[key] = json.dumps(rows[0] if single else rows)
+    return env
+
+
 def _checks_running_this_launch(run_dir: Path) -> bool:
     """Whether this process started a check after this launch was recorded, not in an earlier launch."""
     try:
@@ -8301,6 +8332,8 @@ def _checks_child(a) -> int:
 
     from . import checkcap, checkjoin
     reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
+    _CHECK_RETRY.update(arrived=None, slot=None)
+    retry_env = _checks_retry_env(os.environ) if reexecuted else {}
     _CHECK_STOP["stopped"] = None
     for sig in _CHECK_STOP_SIGNALS:
         signal.signal(sig, _checks_stop)
@@ -8336,6 +8369,14 @@ def _checks_child(a) -> int:
                         restarted = True
                         if base := os.environ.get("TTP_PROJECT"):
                             checkjoin.forget(Project(base).state)
+                        retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
+                        if _CHECK_RETRY["slot"] is not None:
+                            _CHECK_RETRY["slot"].close()   # test slots queue again; duplicated lane/slot fds stay
+                        if arrived := _CHECK_RETRY["arrived"]:
+                            retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
+                        os.environ.clear()
+                        os.environ.update(retry_env)
+                        _CHECK_RETRY["slot"] = None
                         print("ttp checks: restarting before any check ran, keeping its lane and arrival",
                               file=sys.stderr, flush=True)
                         continue
