@@ -402,11 +402,11 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
 
 def _infra_bounce(run_dir) -> bool:
     """Whether a bounce of the run in `run_dir` was the harness's own fault, which counts against no arm:
-    its guard timed out (glmguard.TIMED_OUT), or its last Opus advisor call did (glmassist.timed_out) and no
+    its guard timed out (glmguard.TIMED_OUT), or its last Opus advisor call did (glmassist.last_call_timed_out) and no
     guard refusal followed."""
     from . import glmassist, glmguard
     kind = glmguard.hit_kind(run_dir)
-    return kind == glmguard.TIMED_OUT or not kind and bool(run_dir) and glmassist.timed_out(run_dir)
+    return kind == glmguard.TIMED_OUT or not kind and bool(run_dir) and glmassist.last_call_timed_out(run_dir)
 
 
 def _requeued(db, since: float) -> set[int]:
