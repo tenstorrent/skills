@@ -629,6 +629,49 @@ def test_glmassist_ask_respects_its_caps_logs_each_call_and_books_claude_spend(e
         glmassist.ask(other, "q2", cwd=str(tmp_path), run=_ga_reply(), binary="claude")
 
 
+def test_glmassist_a_call_is_capped_under_the_tool_limit_and_a_stopped_call_still_logs_its_row(env, tmp_path):
+    import os
+    import signal
+    from ttp import glmassist
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    glmassist.arm(run_dir, glmassist.for_run({"route": {"glm_work": {"advisor": {"on": True, "max_minutes": 15}}}}))
+    seen = []
+    glmassist.ask(run_dir, "q", cwd=str(tmp_path), run=_ga_reply(seen=seen), binary="claude")
+    assert seen[0][2] == glmassist.CALL_S < 900
+
+    def killed(argv, text, timeout, cwd):   # a run's `timeout` ends the command
+        os.kill(os.getpid(), signal.SIGTERM)
+    row = glmassist.ask(run_dir, "slow", cwd=str(tmp_path), run=killed, binary="claude")
+    assert not row["ok"] and row["error"].startswith("TimeoutExpired")
+    assert glmassist.calls(run_dir)[-1]["q"] == "slow" and glmassist.last_call_timed_out(run_dir)
+    assert getattr(signal.getsignal(signal.SIGTERM), "__name__", "") != "stopped"   # the handler is put back
+
+
+def test_glmassist_a_call_cut_off_by_the_tool_limit_before_its_row_counts_as_a_timeout(env, tmp_path):
+    import json
+    from ttp import glmassist, glmshare
+
+    def tool(i, cmd, rc):
+        return [{"role": "assistant", "tool_calls": [{"id": i, "function": {"name": "bash", "arguments": json.dumps({"command": cmd})}}]},
+                {"role": "tool", "tool_call_id": i, "extra": {"returncode": rc}}]
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "ponytail-self abc1234 > out 2>&1", -1)
+                                                          + tool("b", "ls", 0)}))
+    assert glmassist.calls(run_dir) == [] and glmassist.last_call_timed_out(run_dir) and glmshare._infra_bounce(run_dir)
+    (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "x | timeout 300 ttp advise - > o", 124)}))
+    assert glmassist.last_call_timed_out(run_dir)
+    (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "ttp advise - < q", 124) + tool("b", "ttp advise - < q", 0)}))
+    assert not glmassist.last_call_timed_out(run_dir)   # a later call that returned
+    (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "ponytail-self abc1234 > o", -1)
+                                                          + tool("b", "ponytail-self abc1234 --prompt", 0)
+                                                          + tool("c", "ps | grep '[p]onytail-self|[t]tp advise'", 0)}))
+    assert glmassist.last_call_timed_out(run_dir)   # a prompt print or a mention is not a later call
+    (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "sleep 1000", -1)}))
+    assert not glmassist.last_call_timed_out(run_dir)   # not an advisor call
+
+
 def test_glmassist_plan_first_holds_the_push_until_a_plan_is_on_record(env, tmp_path):
     from ttp import glmassist
     run_dir = tmp_path / "run"

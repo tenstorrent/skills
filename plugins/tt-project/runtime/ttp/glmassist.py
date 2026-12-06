@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -23,6 +25,7 @@ KEY = "glm_assist"        # the run note's field: the switches this run was laun
 FILE = "advisor.json"     # in the run folder: the run's limits, written by the daemon
 LOG = "advisor.jsonl"     # in the run folder: one line per call
 BIN_ENV = "TTP_ADVISOR_BIN"   # a stand-in for the claude binary (tests)
+CALL_S = 600.0    # the longest one call runs: under the 15-minute limit of a run's shell tool and any `timeout` a run wraps it in, so the row is always logged
 RETRY_S = 120.0   # the least time a device plan's one fix-up call gets, past max_minutes if need be
 DEFAULTS = {"max_calls": 3, "max_minutes": 10.0, "model": "opus", "effort": "high", "max_usd": 3.0}
 SYSTEM = ("You advise an agent on another model that is doing a software task. Answer only what it asks, "
@@ -117,7 +120,31 @@ def calls(run_dir) -> list[dict]:
 def last_call_timed_out(run_dir) -> bool:
     """Whether the run's last call timed out (its LOG row's error): a hand-back after it is no fault of the run."""
     got = calls(run_dir)
-    return bool(got) and str(got[-1].get("error") or "").startswith("TimeoutExpired")
+    return bool(got) and str(got[-1].get("error") or "").startswith("TimeoutExpired") or not got and tool_timed_out(run_dir)
+
+
+_ADVISE = re.compile(r"\bttp advise\s+-|\bponytail-self\s+[0-9a-f]{7,40}\b(?!.*--prompt)", re.S)   # a call to Opus, not a mention or the prompt print
+
+
+def tool_timed_out(run_dir) -> bool:
+    """Whether the run's last advisor shell call (`ttp advise`, the ponytail lane) was cut off by its tool limit or a
+    `timeout` before it could log a row: read from the shell results in the run's trajectory (returncode -1 or 124)."""
+    try:
+        msgs = json.loads((Path(run_dir) / "trajectory.json").read_text(errors="replace")).get("messages") or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    cmds, out = {}, False
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        for c in m.get("tool_calls") or []:
+            try:
+                cmds[c.get("id")] = str(json.loads(c["function"]["arguments"]).get("command") or "")
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
+        if _ADVISE.search(cmds.get(m.get("tool_call_id"), "")):
+            out = (m.get("extra") or {}).get("returncode") in (-1, 124)
+    return out
 
 
 def hours(run_dir) -> float:
@@ -208,7 +235,7 @@ def ask(run_dir, question: str, *, cwd: str, plan: bool = False, db=None, source
         raise ValueError(why)
     lim = limits(run_dir) or {}
     used = sum(float(r.get("minutes") or 0) for r in calls(run_dir))
-    timeout = max(30.0, (float(lim.get("max_minutes") or 0) - used) * 60)
+    timeout = min(CALL_S, max(30.0, (float(lim.get("max_minutes") or 0) - used) * 60))
     exe = binary if binary is not None else _binary()
     model = str(lim.get("model") or DEFAULTS["model"])
     argv = [exe, "-p", "--model", model, "--effort", str(lim.get("effort") or DEFAULTS["effort"]),
@@ -226,6 +253,15 @@ def ask(run_dir, question: str, *, cwd: str, plan: bool = False, db=None, source
     t0 = now()
     row = {"kind": "check" if step is not None else "plan" if plan else "ask", "q": question.strip()[:500]}
     answer, usd, usage = "", 0.0, {}
+
+    def stopped(sig, frame):   # a run's `timeout` or tool limit ends the call: the row is still logged
+        raise subprocess.TimeoutExpired("advisor call", now() - t0)
+    old = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            old[sig] = signal.signal(sig, stopped)
+        except ValueError:   # not the main thread
+            break
     try:
         if not exe:
             raise RuntimeError("no claude binary on this host")
@@ -258,6 +294,9 @@ def ask(run_dir, question: str, *, cwd: str, plan: bool = False, db=None, source
             row.update(step=str(step), verdict="ok" if answer.lower().startswith("ok") else "stop")
     except Exception as e:   # a failed call still spends its minutes; a failed fix-up keeps the first plan
         row.update(ok=False, error=f"{type(e).__name__}: {e}"[:300])
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
     if device and answer:
         if why := deviceplan.store(run_dir, answer, cwd, task=str(lim.get("task") or "")):   # it hands the run back to Opus
             row.update(ok=False, error=row.get("error") or f"the plan fails a check: {why}"[:300], handed_back=True)
