@@ -40,9 +40,10 @@ def _call(real: str, args: list[str]) -> tuple[str, str] | None:
 
 
 def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, list[str], str | None] | str | None:
-    """("read" | "edit" | "issue", the gh call fetching the PR's live body, the body an edit sets), a
-    refusal, or None. "issue": an issue edit, checked only when its issue reads as a PR."""
-    from .prbody import API_ISSUE_RE, EDIT_VALUES, _graphql_bodies, _rest_bodies, _scan, _sets_body
+    """("read" | "edit", the gh call fetching the PR's live body, the body an edit sets), a refusal, or
+    None. An issue edit is checked unless the issue reads as a plain issue."""
+    from .prbody import (API_ISSUE_RE, EDIT_VALUES, ISSUE_URL_RE, _graphql_bodies, _repo_host, _repo_name,
+                         _rest_bodies, _scan, _sets_body, is_pull)
     from .prguard import REST_PR_RE, _api_target, _opts, api_host
     if args[:2] in (["pr", "view"], ["pr", "edit"], ["issue", "edit"]):
         opts, pos = _scan(args[2:], VIEW_VALUES if args[1] == "view" else EDIT_VALUES)
@@ -54,13 +55,21 @@ def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, li
             return ("read", fetch, None) if shown and not {"-w", "--web"} & set(args) else None
         if not _sets_body(opts):
             return None
+        if len(pos) > 1:
+            return "refused: edit one PR body per call in a run, so each is checked against its live body"
+        given = opts[repo[0]] if repo else os.environ.get("GH_REPO", "")
+        url = ISSUE_URL_RE.match(pos[0] if pos else "")
+        host, path, number = (url[1], f"repos/{url[2]}/{url[3]}", url[5]) if url else \
+            (_repo_host(given), f"repos/{_repo_name(given) or '{owner}/{repo}'}", (pos or [""])[0].lstrip("#"))
+        if args[0] == "issue" and is_pull(real, path, number, ["--hostname", host] if host else []) is False:
+            return None   # a plain issue, not a PR
         files = [opts[k] for k in ("--body-file", "-F") if k in opts]
         try:
             body = (stdin_text if files[-1] == "-" else Path(files[-1]).read_text()) if files else \
                 [opts[k] for k in ("--body", "-b") if k in opts][-1]
         except (OSError, UnicodeDecodeError):
             body = None
-        return "edit" if args[0] == "pr" else "issue", fetch, body
+        return "edit", fetch, body
     if args[:1] != ["api"]:
         return None
     rest = args[1:]
@@ -78,7 +87,10 @@ def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, li
         jq = _opts(rest, ("-q", "--jq", "-t", "--template"))
         return ("read", fetch, None) if pulls == endpoint and (not jq or "body" in jq[-1]) else None
     bodies = _rest_bodies(rest, stdin_text, None) if method in ("PATCH", "POST", "PUT") else []
-    return ("edit" if pulls == endpoint else "issue", fetch, bodies[-1]) if bodies else None
+    if not bodies or pulls != endpoint and is_pull(real, endpoint.split("/issues/")[0].lstrip("/"), m.group(4),
+                                                   api_host(rest)) is False:
+        return None   # no body set, or a plain issue
+    return "edit", fetch, bodies[-1]
 
 
 def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
@@ -95,7 +107,7 @@ def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
         seen = json.loads(state.read_text())
     except (OSError, ValueError):
         seen = {}
-    if live is None:   # an issue that does not read as a PR is not checked
+    if live is None:
         return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
     key, text = live
     stale = kind != "read" and seen.get(key) != _hash(text)

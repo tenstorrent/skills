@@ -29705,7 +29705,7 @@ with open(os.environ["FAKE_GH_LOG"], "a") as f:
 '''
 
 
-def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None):
+def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None, pulls=None):
     fake = tmp_path / "realbin"
     fake.mkdir(exist_ok=True)
     (fake / "gh").write_text(FAKE_GH.format(python=sys.executable, head=HEAD))
@@ -29720,6 +29720,8 @@ def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None):
         env["TTP_RUN_DIR"] = str(run_dir)
     if body:   # a file holding the PR's live body on GitHub
         env["FAKE_GH_BODY"] = str(body)
+    if pulls is not None:   # the issue numbers that are PRs ("offline": the lookup fails)
+        env["FAKE_GH_PULLS"] = pulls
 
     def gh(*args, head=None):
         r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, cwd=cwd,

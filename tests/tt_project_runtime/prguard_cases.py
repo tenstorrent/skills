@@ -809,13 +809,13 @@ def test_a_malformed_script_pin_list_skips_nothing_and_keeps_every_check(env, tm
         assert _script_verdict(tmp_path, "python3 prs.py --help"), bad
 
 
-def _body_race(env, tmp_path):
+def _body_race(env, tmp_path, pulls="7"):
     p = make(env)
     run, live = tmp_path / "run", tmp_path / "live.md"
-    run.mkdir()
+    run.mkdir(parents=True)
     live.write_text("owner's description\n")
     (tmp_path / "mine.md").write_text("the run's description\n")
-    return _gh_runner(p, tmp_path, run_dir=run, body=live), run, live
+    return _gh_runner(p, tmp_path, run_dir=run, body=live, pulls=pulls), run, live
 
 
 def test_a_pr_body_edit_on_a_stale_read_is_refused_and_the_live_body_saved(env, tmp_path):
@@ -865,3 +865,10 @@ def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_r
     query = 'query=mutation{updatePullRequest(input:{pullRequestId:"PR_kwDOabc123",body:"x"}){clientMutationId}}'
     rc, err, ran = gh("api", "graphql", "-f", query)
     assert rc == 1 and ran == [] and "gh pr edit --body-file" in err
+    assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1   # a PR, unreadable
+    assert gh("pr", "edit", "7", "8", "-R", "acme/widgets", "--body", "x")[0] == 1   # one PR per edit
+    gh = _body_race(env, tmp_path / "plain", pulls="")[0]   # issue 7 is a plain issue
+    assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 0
+    assert gh("api", "-X", "PATCH", "repos/acme/widgets/issues/7", "-f", "body=y")[0] == 0
+    gh = _body_race(env, tmp_path / "offline", pulls="offline")[0]   # cannot tell: checked, never read
+    assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1
