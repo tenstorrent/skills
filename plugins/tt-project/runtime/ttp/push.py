@@ -4916,13 +4916,13 @@ def _kill_check(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def _progress_limit_s(cmd: Any = None) -> float:
-    """Quiet seconds allowed at the check host's load per core (at most 8x), so slow output is not a hang."""
+def _progress_limit_s(cmd: Any = None, base: float = CHECK_PROGRESS_S) -> float:
+    """`base` quiet seconds at the check host's load per core (at most 8x), so slow output is not a hang."""
     load = service.load_per_core()
     if host := remote_host(cmd):
         got = remoteload.reading(host)
         load = got[0] / got[1] if got else 1.0
-    return CHECK_PROGRESS_S * min(CHECK_LOAD_CAP, max(1.0, load))
+    return base * min(CHECK_LOAD_CAP, max(1.0, load))
 
 
 def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
@@ -4961,7 +4961,7 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
     limit = checkwall.silent_limit(cmd)
     if collect is None or limit <= 0:
         return False
-    limit = max(limit, _progress_limit_s(cmd))
+    limit = _progress_limit_s(cmd, limit)
     if now - max(collect.grew, quiet_from) < limit:
         return False
     _kill_check(proc)

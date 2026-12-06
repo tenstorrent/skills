@@ -9,6 +9,7 @@ import errno
 import gettext
 import hashlib
 import importlib.machinery
+import importlib.util
 import io
 import json
 import re
@@ -37798,8 +37799,14 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
     names = (name,)
     idle_s = max(PATH_NESTED_IDLE_S, _load_scaled(300))
     running_s = max(PATH_NESTED_CAP_S, idle_s)
-    # An outer marker expression selects this wrapper, not the independently named child test.
-    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    # An outer selection names this wrapper, not the independently selected child test.
+    from ttp import pushpass
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    spec = importlib.util.spec_from_file_location(
+        pushpass.SELECT_PLUGIN, pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py")
+    select = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(select)
+    select._strip_env(env)
     env.update({k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")}, TTP_TEST_JOBS="1")
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
@@ -37846,6 +37853,18 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
+
+
+def test_path_sensitive_nested_pytest_ignores_an_outer_selector(tmp_path, monkeypatch):
+    from ttp import pushpass
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
+        [str(pushpass.PLUGIN_DIR), os.environ.get("PYTHONPATH", "")]))
+    monkeypatch.setenv("PYTEST_ADDOPTS", pushpass.select_opts(str(pushpass.PLUGIN_DIR), "-m tt_smoke"))
+    monkeypatch.setenv("PYTEST_PLUGINS", pushpass.SELECT_PLUGIN)
+    monkeypatch.setenv("TTP_PYTEST_SELECT_FILES",
+                       f"{__file__}::test_path_sensitive_runtime_tests_under_task_shaped_tmpdir")
+    test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(
+        tmp_path, "t1436", "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id")
 
 
 def test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id(tmp_path, monkeypatch):

@@ -24275,6 +24275,7 @@ def test_a_push_check_that_prints_no_line_for_its_silence_limit_is_ended_as_a_ha
     from ttp import push
     monkeypatch.setattr(push, "CHECK_POLL_S", 0.05)
     monkeypatch.setattr(push, "check_limit_s", None)
+    monkeypatch.setattr(push.service, "load_per_core", lambda: 1.0)
     quiet = push.check_list([{"run": "sh -c 'echo started; sleep 20'", "silent_s": 0.4}])[0]
     said, t0 = [], time.monotonic()
     assert push._run_one(quiet, tmp_path, dict(os.environ), said.append) == push.CHECKS_FAILED, said
