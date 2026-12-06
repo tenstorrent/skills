@@ -120,7 +120,6 @@ gets a copy of the commit only, so it never spills either; it splits off to run 
 """
 from __future__ import annotations
 
-import contextvars
 import fcntl
 import hashlib
 import json
@@ -166,9 +165,6 @@ FAILS_FILE = "checks-spill-fails.json"   # in the project state: where each head
 FAILS_KEEP_S = 2 * 86400
 FAULT_VOIDS_S = 3600   # a spill host's own fault (exit 75) voids the failures recorded there this recently (fail_void)
 PROBE_TIMEOUT_S = 30
-PROBE_TIMEOUT_TRIES = 3
-PROBE_RETRY_DELAY_S = 3.0
-PROBE_DEADLINE = contextvars.ContextVar("checks_spill_probe_deadline", default=None)
 LOAD_NEAR = 0.75   # default checks.spill_load_near (load_near): no check starts on a spill host whose 1-minute load,
 # with this machine's runs granted there and not yet in it, is this x its cores
 LOAD_LAG_S = 90.0   # default checks.spill_hold_s (hold_s): a claim this recent may not show in its host's 1-minute
@@ -888,15 +884,8 @@ def _probe_all(items: list[tuple[str, bool]]) -> dict:
     if len(items) <= 1:
         return {h: probe(h, b) for h, b in items}
     from concurrent.futures import ThreadPoolExecutor
-    deadline = PROBE_DEADLINE.get()
-    def one(hb):
-        token = PROBE_DEADLINE.set(deadline)
-        try:
-            return probe(*hb)
-        finally:
-            PROBE_DEADLINE.reset(token)
     with ThreadPoolExecutor(max_workers=min(8, len(items))) as ex:
-        got = list(ex.map(one, items))
+        got = list(ex.map(lambda hb: probe(*hb), items))
     return {h: r for (h, _), r in zip(items, got)}
 
 
@@ -1172,28 +1161,13 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
     from . import checklane, machine_ledger as ml
     if closed := ml.no_ssh([alias]):   # held or out whole: no ssh at all
         return 0, f"held, not probed ({closed[alias]})", ""
-    deadline = PROBE_DEADLINE.get()
-    for attempt in range(PROBE_TIMEOUT_TRIES):
-        left = None if deadline is None else deadline - time.monotonic()
-        if left is not None and left <= 0:
-            return 0, "its spill re-probe window ended; not probed", ""
-        try:
-            r = subprocess.run(remotecheck._ssh(alias, _probe_script()), stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True,
-                               timeout=PROBE_TIMEOUT_S if left is None else min(PROBE_TIMEOUT_S, left))
-            break
-        except subprocess.TimeoutExpired:
-            if left is not None and left < PROBE_TIMEOUT_S:
-                return 0, "its spill re-probe window ended; not probed", ""
-            if attempt + 1 == PROBE_TIMEOUT_TRIES:
-                return _failed(alias, f"ssh timed out after {PROBE_TIMEOUT_S} s "
-                                      f"on {PROBE_TIMEOUT_TRIES} probes")
-            delay = PROBE_RETRY_DELAY_S
-            if deadline is not None:
-                delay = min(delay, max(0.0, deadline - time.monotonic()))
-            time.sleep(delay)
-        except OSError as e:
-            return _failed(alias, f"cannot run ssh: {e}")
+    try:
+        r = subprocess.run(remotecheck._ssh(alias, _probe_script()), stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=PROBE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return _failed(alias, f"ssh timed out after {PROBE_TIMEOUT_S} s")
+    except OSError as e:
+        return _failed(alias, f"cannot run ssh: {e}")
     if r.returncode == 255:
         from . import sshagent
         if sshagent.locked(r.stderr or ""):
@@ -1245,7 +1219,7 @@ def _failed(alias: str, why: str) -> tuple[int, str, str]:
 
 
 _OUT_OF_REACH = ("ssh ", "cannot run ssh", "it lacks", "its probe failed", "its pre-run hook error",
-                 "held, not probed", "its spill re-probe window ended")   # probe and hook
+                 "held, not probed")   # probe and hook
 LAST_BUSY: list[str] = []   # the hosts the last pick skipped only as busy (remote_only waits for them)
 _READ: dict[str, tuple[int, float | None]] = {}   # the last probe's (cores, load) per host: pick sizes a run's workers from it
 _CHECKS_RUNNING: dict[str, int] = {}   # the last probe's running checks per host: _claim counts in-flight claims beyond them
@@ -2271,12 +2245,6 @@ def here_lines(project_name: str) -> list[str]:
     return out
 
 
-def policy_why(cfg: dict, off: str) -> str:
-    """Why spill policy keeps a run here before host eligibility or availability is considered."""
-    return ("spill first is off (delivery." + FIRST_KEY + ")" if not first(cfg) else
-            "kept off every spill host" if all_off(off) else "")
-
-
 def spill_run(p, cfg: dict, cmds: list, tell, what: str = "", off: str = "", why_here: str = "") -> tuple[Any, list]:
     """For a run that takes no `ttp checks` slot here (the push batch's suite, an after-landing suite):
     (claim, `cmds`) with each check that may spill sent to the spill host checkspill.pick claimed, sized to its
@@ -2285,7 +2253,9 @@ def spill_run(p, cfg: dict, cmds: list, tell, what: str = "", off: str = "", why
     The caller closes the claim once the run ends."""
     if not hosts(cfg):
         return None, cmds
-    why = policy_why(cfg, off) or here_why(cmds, cfg)
+    why = ("spill first is off (delivery." + FIRST_KEY + ")" if not first(cfg) else
+           "kept off every spill host" if all_off(off) else
+           here_why(cmds, cfg))
     if why:
         note_here(p.name, why, what)
         return None, cmds

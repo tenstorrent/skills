@@ -931,8 +931,6 @@ def test_post_land_retry_after_a_spill_host_fault_keeps_that_host_off(env, tmp_p
 
     def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
         offs.append(off)
-        if len(offs) == 1:
-            return None, cmds
         host = "check-host-b" if "check-host-a" in off else "check-host-a"
         c = push.check_list(["exit 75" if host == "check-host-a" else f"sh -c \"{_PL_PASS}\""])[0]
         c.spilled, c.was = True, cmds[0]
@@ -940,17 +938,10 @@ def test_post_land_retry_after_a_spill_host_fault_keeps_that_host_off(env, tmp_p
 
     monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
     p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}\"")
-    p.set_config("delivery.checks_spill_hosts", ["check-host-a", "check-host-b"])
     p.set_config("checks.judge_busy_wait_s", 0.05)
-    from ttp import checkcap
-    clock = [0.0]
-    monkeypatch.setattr(checkcap, "cores", lambda: 8)
-    monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     postland.tend(p, p.config())
     assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
-    assert offs[:2] == ["", ""] and offs[-1].startswith("check-host-a:fault."), offs
+    assert offs[0] == "" and offs[1].startswith("check-host-a:fault."), offs
     assert closed == ["check-host-a", "check-host-b"] and not local.exists()
 
 
@@ -1326,139 +1317,3 @@ def test_post_land_failure_that_fails_before_the_landing_too_is_pre_existing_nev
     postland.tend(p, p.config())
     assert postland.tend(p, p.config()) == "pre_existing"
     assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
-@pytest.mark.parametrize(("initial_load", "later_load"), [(80.0, 0.0), (0.0, 80.0)])
-def test_post_land_drive_budget_releases_slot_and_retries_spill(env, tmp_path, monkeypatch,
-                                                                initial_load, later_load):
-    from ttp import checkcap, checkspill, checkwall, cli, postland, push
-    cmd = push.check_list([_PL_PASS])[0]
-    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
-    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
-    p.set_config("checks.judge_busy_wait_s", 0.05)
-    p.set_config("checks.spill_load_near", 0)   # the spill load threshold is account-wide
-    checkwall.record_run(p.state, 50.0, True, cli._commands_hash([cmd]))
-    clock, freed, closed, load = [0.0], [], [], [initial_load]
-    granted = time.time()
-    monkeypatch.setattr(checkcap, "cores", lambda: 8)
-    monkeypatch.setattr(checkcap, "sustained_load", lambda: load[0])
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    def spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
-        if not freed:
-            return None, cmds
-        c = push.check_list([f"sh -c \"{_PL_PASS}\""])[0]
-        c.spilled, c.was = True, cmds[0]
-        return _PlClaim("check-host-a", closed), [c]
-    class Slot:
-        record = None
-        def __enter__(self): return self
-        def __exit__(self, *args): freed.append(True)
-        def env(self): return {}
-    def check_slot(*args, **kwargs):
-        checkcap.record_wait(p.state, p.name, None, granted - 0.2, granted - 0.2)
-        slot = Slot()
-        slot.record = checkcap.record_wait(p.state, p.name, None, granted, granted)
-        return slot
-    def run_one(command, repo, env, say, seen, **kwargs):
-        if kwargs.get("slot_stop") is None:
-            seen.update(rc=0, text=_PL_PASS)
-            return 0
-        load[0], clock[0] = later_load, clock[0] + 100.0
-        stop = kwargs["slot_stop"]()
-        assert ("slot budget" in stop) if later_load else not stop
-        checkcap.record_held(p.state, {"grant_id": "missing"}, 1)
-        os.replace(p.state / checkcap.WAITS_LOG, p.state / checkcap.WAITS_OLD)
-        checkcap.record_wait(p.state, p.name, None, granted - 0.1, granted - 0.1)
-        if not later_load:
-            seen.update(rc=0, text=_PL_PASS)
-            return 0
-        return checkwall.RC
-    monkeypatch.setattr(checkspill, "spill_run", spill_run)
-    monkeypatch.setattr(push, "check_slot", check_slot)
-    monkeypatch.setattr(push, "_run_one", run_one)
-    postland.tend(p, p.config())
-    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
-    assert freed == [True] and closed == (["check-host-a"] if later_load else [])
-    rows = checkcap.wait_records(p.state)
-    assert len(rows) == 3 and "held_s" not in rows[0] and "held_s" not in rows[2], rows
-    assert rows[1]["held_s"] == 100.0, rows
-def test_post_land_loaded_fallback_uses_a_claim_won_after_its_deadline(env, monkeypatch):
-    from ttp import postland, push
-    p = make(env)
-    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
-    cmd, clock, closed, got, seen = push.check_list(["true"])[0], [0.0], [], {}, {}
-    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
-    monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 1.0)
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    def late_claim(*args):
-        clock[0] = 2.0
-        cmd.spilled = True
-        return _PlClaim("check-host-a", closed), cmd
-    def run_or_here(sent, *args):
-        seen.update(sent=sent, closed=list(closed))
-        return sent, 0
-    monkeypatch.setattr(postland, "_spill", late_claim)
-    monkeypatch.setattr(push, "_run_or_here", run_or_here)
-    def no_local_slot(*args, **kwargs):
-        pytest.fail("the late claim was discarded")
-    monkeypatch.setattr(push, "check_slot", no_local_slot)
-    rc = postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda line: None, got, 1)
-    assert rc == 0 and seen["sent"] is cmd and seen["sent"].spilled
-    assert seen["closed"] == [], "the claim stays open while the remote command uses it"
-    assert closed == ["check-host-a"] and got["claim_host"] == "check-host-a"
-
-
-@pytest.mark.parametrize(("spill_first", "off", "reason"), [
-    (False, "", "spill first is off"), (True, "1", "kept off every spill host")])
-def test_post_land_loaded_fallback_honors_spill_refusals_without_waiting(env, monkeypatch, spill_first,
-                                                                         off, reason):
-    from ttp import postland
-    p = make(env)
-    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
-    p.set_config("delivery.checks_spill_first", spill_first)
-    said = []
-    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
-    monkeypatch.setattr(postland, "_spill", lambda *args: pytest.fail("a refused spill was retried"))
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: pytest.fail("a refused spill waited"))
-    claim, sent = postland._spill_while_loaded(p, "cmd", "a" * 40, said.append, off)
-    assert claim is None and sent == "cmd"
-    assert any(reason in line and "falling back locally" in line for line in said), said
-
-
-@pytest.mark.parametrize(("spec", "hosts", "budget"), [
-    ({"run": "true", "host": "local"}, ["check-host-a"], False), ("true", [], False)])
-def test_post_land_spill_eligibility_controls_reprobe_and_budget(env, monkeypatch, spec, hosts, budget):
-    from ttp import postland, push
-    p = make(env)
-    p.set_config("delivery.checks_spill_hosts", hosts)
-    cmd, said, seen = push.check_list([spec])[0], [], {}
-    monkeypatch.setattr(postland, "_spill", lambda *args: pytest.fail("a local-only check was re-probed"))
-    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
-    class Slot:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def env(self): return {}
-    def run_one(*args, **kwargs):
-        seen.update(kwargs)
-        return 0
-    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
-    monkeypatch.setattr(push, "_run_one", run_one)
-    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, said.append, {}, 1) == 0
-    assert (seen["slot_stop"] is not None) is budget
-    if not hosts:
-        assert any("no spill host is configured" in line for line in said), said
-
-
-def test_post_land_completed_local_run_records_its_real_grant_after_log_rotation(env, tmp_path, monkeypatch):
-    from ttp import checkcap, postland, push
-    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
-    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
-    run_one = push._run_one
-    def rotate_and_run(*args, **kwargs):
-        assert kwargs["slot_stop"] is None
-        os.replace(p.state / checkcap.WAITS_LOG, p.state / checkcap.WAITS_OLD)
-        return run_one(*args, **kwargs)
-    monkeypatch.setattr(push, "_run_one", rotate_and_run)
-    cmd = push.check_list([_PL_PASS])[0]
-    assert postland._here_run(p, cmd, pushed, p.root, dict(os.environ), lambda line: None, {}, 1) == 0
-    held = [row for row in checkcap.wait_records(p.state) if "held_s" in row]
-    assert len(held) == 1 and held[0]["held_s"] >= 0 and held[0]["grant_id"], held

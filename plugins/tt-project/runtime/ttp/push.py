@@ -4974,16 +4974,16 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
 
 
 def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[str], None],
-                collect: workerloss.Collector | None = None, slot_stop: Callable[[], str] | None = None) -> int:
+                collect: workerloss.Collector | None = None) -> int:
     """Wait for check `proc`; its exit code. Its time limit (check_limit_s) counts its run time: its wall time
     since it started less its waits for a grant (a `ttp lock`, a checks lane, a host-wide checks slot) and for a
     test-pool slot (`ttp pool-wait`, in the check or any of its shards) that it recorded in `waits` (checkwait),
     each kept once seen (checkwait.Seen: a waiter that died open still waited). Run past the limit, it is ended
     within a poll (CHECK_POLL_S): 124, timed out, with its elapsed time. Except while it progresses: running, not
     waiting for a pool slot, its output (`collect`, the lines it streams) gained a line in the last
-    CHECK_PROGRESS_S (scaled by host load, never shrinking while it is quiet); then it runs on until its output
-    stops that long or its run time reaches CHECK_STRETCH times the limit. `slot_stop`, when given, is polled too:
-    a reason it returns ends the check. Printing no line for its silence limit (silent_s, checkwall.SILENT_S by default, 0: off;
+    CHECK_PROGRESS_S (scaled by host load, never shrinking while it is quiet); then it runs on until its output stops that long or its run time reaches
+    CHECK_STRETCH
+    times the limit. Printing no line for its silence limit (silent_s, checkwall.SILENT_S by default, 0: off;
     a wait for a grant or a pool slot is not silence) it is ended too: 124. Still waiting for a pool slot once its
     wall time less its grant waits reached the limit, it is ended: POOL_BUSY, busy, never a failure (a pool that
     stayed full, not the change), so a push never waits on a full pool much past the limit. Still waiting for a
@@ -5015,10 +5015,6 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
             if queued or pooling:
                 quiet_from = now
             if _silent(proc, cmd, say, collect, quiet_from, now):
-                return checkwall.RC
-            if slot_stop is not None and (why := slot_stop()):
-                _kill_check(proc)
-                say(f"check stopped: {why}")
                 return checkwall.RC
             if check_limit_s is None:
                 try:
@@ -5083,8 +5079,7 @@ def pool_status_words(marker: Path) -> str:
     return f"; check waited {s:.0f} s for a test-pool slot" if s >= 1 else ""
 
 
-def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict | None = None,
-             slot_stop: Callable[[], str] | None = None) -> int:
+def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict | None = None) -> int:
     """Run one push check: 0 when it passes, CHECKS_FAILED when it fails, BUSY when it exits 75 itself (busy: a
     lock, a test pool or a tests gate's rerun gave it no slot, so it judged nothing), when its check host
     could not run it (an environment fault, recorded as runner_wait records a missing runner) or its
@@ -5096,7 +5091,7 @@ def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: 
     kept: deque = deque(maxlen=GATE_LINES)
 
     def once() -> int:
-        return _check_once(cmd, repo, env, say, collect, kept, slot_stop)
+        return _check_once(cmd, repo, env, say, collect, kept)
     reruns = setup_reruns = 0
     while True:
         rc = once()
@@ -5154,8 +5149,7 @@ def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: 
     return CHECKS_FAILED
 
 
-def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], collect: Any, kept: deque,
-                slot_stop: Callable[[], str] | None = None) -> int:
+def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], collect: Any, kept: deque) -> int:
     """One run of push check `cmd` (_run_one): its exit code, its output copied into `collect` and the last
     lines into `kept`; a change it left in the real crontab or units fails a pass (hoststate)."""
     collect.reset()
@@ -5185,7 +5179,7 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
     reader = threading.Thread(target=_copy_out, args=(proc.stdout, collect, kept), daemon=True)
     reader.start()
     try:
-        rc = _timed_wait(proc, waits, cmd, say, collect, slot_stop)
+        rc = _timed_wait(proc, waits, cmd, say, collect)
         _end_check_group(proc.pid)   # what it left running ends first: nothing writes after the compare
         changed, said = guard.end()
         for line in said:

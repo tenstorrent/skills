@@ -27559,7 +27559,6 @@ DURABLE_EXEMPT = {
     ("schedlog.py", "os.replace(f, f.with_name(OLD))"): "rotates the bounded scheduler log; a rename lost to a crash leaves the log one generation longer",
     ("machines.py", 'open(log, "a")'): "the background copy's stdout; a log cut by a crash has no done line, so its failures are not reported, never misreported",
     ("checkcap.py", 'open(d / lock, "a")'): "a flock guard file, never written",
-    ("checkcap.py", 'open(state / WAITS_LOCK, "a")'): "a flock guard file, never written",
     ("checkcap.py", 'os.fdopen(fd, "a+")'): "re-wraps a kept checks slot's flock guard file after a re-exec, never written",
     ("checkcap.py", "os.replace(log, d / old)"): "rotates a bounded checks slot log (waits, grants); a rename lost to a crash leaves the log one generation longer",
     ("checkcap.py", "tmp.write_text(json.dumps(rec))"): "a checks-yield request or answer, or a preempt's claim on the slot it frees, read only while the processes involved live; one lost to a crash leaves the asker re-asking, seeing the run gone, or the slot in the normal turn",

@@ -58,9 +58,6 @@ FIXED_WHY = "fixed forward by the commits landed since the checked one: they pas
 REASON_CHARS = 400
 # A forward revert task's title is "Revert <who>" + this tail; the release-ring health watch counts them.
 REVERT_TITLE_TAIL = ": post-landing tests fail"
-LOCAL_SPILL_WAIT_S = 120.0
-LOCAL_SPILL_POLL_S = 10.0
-LOCAL_SLOT_FACTOR = 2.0
 # Its fix task is "Fix <who>" + the same tail; its spec names the failing tests on one line after this.
 FAILING_TESTS = "Its failing tests, the only ones to rerun: "
 BISECT_S = 900   # a bisect of one entry's commits stops here; past it the entry's whole range is reverted
@@ -434,20 +431,16 @@ def drive(p: Project, job: dict, say=print) -> dict:
             sel_env = gatejudge.select_env(sel, env, str(tree.path)) if sel else {}
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
             try:
-                if claim is None and not sel:   # no spill host took it: here, in a checks slot
+                if claim is None and run.off and not sel:   # the spill hosts could not run it: here, in a checks slot
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
-                                             run.workers, run.off)
-                    ran = got.pop("ran", ran)
-                    reprobed = got.pop("claim_host", "")
+                                             run.workers)
                 else:
-                    reprobed = ""
                     run.workers = getattr(claim, "workers", 0) or run.workers
                     ran, rc = push._run_or_here(sent, tree.path, {**env, "PWD": str(tree.path), **sel_env}, say,
                                                 got, None, p)
-                if rc == gatejudge.BUSY and (host := push.remote_host(ran) or reprobed
-                                              or getattr(claim, "host", "")):
-                    run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
-                run.hosts.append(push.remote_host(ran) or reprobed or "this host")
+                    if rc == gatejudge.BUSY and (host := push.remote_host(ran) or getattr(claim, "host", "")):
+                        run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
+                run.hosts.append(push.remote_host(ran) or "this host")
             finally:
                 if claim is not None:
                     claim.close()
@@ -504,60 +497,11 @@ def _spill(p: Project, cmd, sha: str, say, off: str = "") -> tuple:
     return claim, (out[0] if claim is not None and out else cmd)
 
 
-def _local_load_why() -> str:
-    """Why the project host is too loaded to start checks, using the spill hosts' same load rule."""
-    from . import checkcap, checkspill
-    load = checkcap.sustained_load()
-    return checkspill._near(checkcap.cores(), load, load)
-def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
-    """For a bounded time, retry spill instead of starting a local check on an overloaded host."""
-    from . import checkspill
-    why = _local_load_why()
-    if not why:
-        return None, cmd
-    if not checkspill.hosts(p.config()):
-        say(f"{why}; no spill host is configured, falling back locally")
-        return None, cmd
-    if refused := checkspill.policy_why(p.config(), off):
-        say(f"{why}; {refused}, falling back locally")
-        return None, cmd
-    deadline = time.monotonic() + LOCAL_SPILL_WAIT_S
-    say(f"{why}; waiting up to {LOCAL_SPILL_WAIT_S:g} s to re-probe the spill hosts")
-    while time.monotonic() < deadline:
-        token = checkspill.PROBE_DEADLINE.set(deadline)
-        try:
-            claim, sent = _spill(p, cmd, sha, say, off)
-        finally:
-            checkspill.PROBE_DEADLINE.reset(token)
-        if claim is not None:
-            return claim, sent
-        why = _local_load_why()
-        if not why:
-            return None, cmd
-        left = deadline - time.monotonic()
-        if left <= 0:
-            break
-        time.sleep(min(LOCAL_SPILL_POLL_S, left))
-    say(f"no spill host became available; falling back locally: {why}")
-    return None, cmd
-def _slot_budget(p: Project, cmd) -> float:
-    """The local slot budget: twice this command's measured median, or the usual run behind the wall cap."""
-    from . import checklane, checkwall, cli
-    median = checklane.median_s(p.state, cli._commands_hash([cmd]))
-    return LOCAL_SLOT_FACTOR * median if median is not None else checkwall.DEFAULT_S / checkwall.FACTOR
-def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,
-              off: str = "") -> int:
-    """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it."""
+def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int) -> int:
+    """Run `cmd` (the spill hosts could not) here in a host-wide checks slot, an ordinary turn (push.check_slot),
+    on its test-worker grant, at most `workers` (the spill run's; 0: the grant's), never as one bare process:
+    its exit code, BUSY when no slot could be taken."""
     from . import checkcap, checkspill, gatejudge, push, testslots
-    spillable = checkspill.check_spills(cmd, p.config())
-    claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable else (None, cmd)
-    if claim is not None:
-        try:
-            got["ran"], rc = push._run_or_here(sent, repo, env, say, got, None, p)
-            got["claim_host"] = claim.host
-            return rc
-        finally:
-            claim.close()
     say(f"no spill host could run {cmd}: running it here in a checks slot")
     try:
         slot = push.check_slot(sha, say, proj=p, repo=repo)
@@ -565,33 +509,15 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         say(f"{e}: not run here")
         return gatejudge.BUSY
     with slot:
-        started = time.monotonic()
-        budget = _slot_budget(p, cmd) if spillable and checkspill.hosts(p.config()) else None
-        deadline = started + budget if budget is not None else None
-        stopped = []
-        def slot_stop() -> str:
-            load_reason = _local_load_why()
-            if time.monotonic() < deadline or not load_reason:
-                return ""
-            stopped.append(load_reason)
-            return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
         grant = slot.env()
         n = str(grant.get(testslots.SLOTS_ENV) or "")
         n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else min(workers, os.cpu_count() or 1)
         checkspill.note_here(p.name, "no spill host could run it", str(cmd), check=str(cmd))
         try:
-            rc = push._run_one(cmd, repo, {**env, **grant, **checkspill.workers_env(n)}, say, got,
-                               slot_stop=slot_stop if budget is not None else None)
+            return push._run_one(cmd, repo, {**env, **grant, **checkspill.workers_env(n)}, say, got)
         finally:
-            held = time.monotonic() - started
-            if (record := getattr(slot, "record", None)) is not None:
-                checkcap.record_held(p.state, record, held)
             checkspill.note_here(p.name, "", check=str(cmd))
-        if stopped:
-            say(f"local post-landing checks passed their {budget:g} s slot budget under host load; "
-                "the slot is released and the run is re-queued to spill")
-            return gatejudge.BUSY
-        return rc
+
 
 class Busy(Exception):
     """A run the test lock or the spill hosts admitted nowhere after its backoff: nothing ran, nothing is known."""
