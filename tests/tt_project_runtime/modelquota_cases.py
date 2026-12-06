@@ -321,6 +321,45 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
 
 def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_its_core_keep(env, monkeypatch):
     """A GLM code arm's mechanical check takes the check model even when its own keep-core rule holds the worker run."""
+
+@pytest.mark.parametrize("reason,check_is_base", [
+    ("person", False), ("person", True),
+    ("switched back", False), ("switched back", True),
+    ("forced_claude", False), ("bounced", False), ("device", False),
+    ("harness: the run commits in the harness tree", False),
+    ("guard: the task needs a refused step", False),
+    ("publish: pushes to an outside branch", False),
+    ("design", False), ("resources", False), ("tier", False),
+])
+def test_model_quota_a_planned_check_skips_only_the_person_core_keep(env, monkeypatch, reason, check_is_base):
+    """Code and non-code routes apply one rule to the same Claude-stay reason."""
+    from ttp import codearm, glmwork, modelquota
+    setup = _mq_setup if check_is_base else _mq_paced
+    p, d = setup(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": _RT_MODEL if check_is_base else "alt-a"})
+    d._load_config()
+    now = time.time()
+    monkeypatch.setattr(codearm, "choose", lambda db, cfg, task, *a, **k: (
+        {"arm": "glm", "run": "claude", "why": reason} if task["kind"] == "code" else None))
+    monkeypatch.setattr(glmwork, "keeps_core", lambda *a, **k: reason)
+    p.db.set_kv(f"{glmwork.ARM_KV}7", {"arm": "glm", "why": "coin", "share": 1, "ts": now})
+    for kind in ("code", "work"):
+        task = {"id": 7, "kind": kind, "priority": 5, "spec": "Goal: watch the job.",
+                "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+        held = {}
+        got = d._route(task, "light", None, now, cls="worker_wake", held=held)
+        if reason == "person":
+            want = _RT_MODEL if check_is_base else "vendor/alt-a"
+            assert got["model"] == want and got["fallback"] == "none", (kind, reason, got)
+            if not check_is_base:
+                assert got[modelquota.KEY]["to"] == want, (kind, got)
+        else:
+            assert got is None and held["why"] == reason, (kind, reason, got, held)
+
+
+def test_model_quota_a_glm_code_arms_person_kept_planned_check_takes_the_check_model(env, monkeypatch):
+    """A real chat-linked GLM-arm code task takes the check model only for its mechanical planned check."""
     from ttp import codearm, modelquota
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
     p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True, "person_writeup": False})
@@ -344,8 +383,7 @@ def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_
     assert d._route(task(wake="timer"), "light", None, now, cls="worker_wake") is None, "ordinary wakes keep the arm's route"
     monkeypatch.setattr(d, "_logged_out", lambda name: True)
     monkeypatch.setattr(d, "_may_probe", lambda name, at: False)
-    held = {}
-    got = d._route(task(), "light", None, now, cls="worker_wake", held=held)
+    got = d._route(task(), "light", None, now, cls="worker_wake")
     assert got["model"] == "vendor/alt-a" and got["fallback"] == "auth", "the usual route holds still decide"
     monkeypatch.undo()
     modelquota.mark("vendor/alt-a")
@@ -359,11 +397,6 @@ def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_
     monkeypatch.setattr(codearm, "bounced", lambda db, tid: "needs Opus")
     assert codearm.choose(p.db, d.cfg, task(9), "light")["run"] == "opus"
     assert d._route(task(9), "light", None, now, cls="worker_wake") is None, "a bounced task keeps every check on Opus"
-    record(10, "glm")
-    device = {**task(10), "spec": "Goal: reset the device with tt-smi and run the test", "resources": ["board-device"]}
-    assert d._route(device, "light", None, now, cls="worker_wake") is None, "a device check keeps device routing"
-    harness = {**task(11), "kind": "harness"}
-    assert d._route(harness, "light", None, now, cls="worker_wake") is None, "a harness task's check stays on core"
 
 
 @pytest.mark.parametrize("full", ["", "chat", "arm"])

@@ -441,6 +441,11 @@ def _goal_line(task: dict) -> str:
     return f"{task.get('title') or ''}\n{spec}"
 
 
+def plan_check_skips(reason: str) -> bool:
+    """Whether a read-only planned check may skip this Claude-stay reason; only the person keep is safe to skip."""
+    return reason == "person"
+
+
 def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, picked: dict | None = None) -> str:
     """Why a run of `task` stays on the core provider on a covered project ('' when GLM may take it). Model-free,
     in order: coordinator, plan and review runs, deep, a provider or model pin, outside text

@@ -14890,16 +14890,21 @@ class Daemon:
         held = {} if held is None else held
         arm = arm if arm is not None else self._code_arm(task, tier, picked, peek=True)
         check = self._check_model(task)   # a planned check tries this model first, inside whichever route decides (waiting.check_plan.model)
-        if arm and arm["arm"] == "glm" and arm["run"] in ("glm", "claude") and (arm["run"] == "glm" or check) \
-                and (s := codearm.settings(self.cfg)):
+        if arm and arm["arm"] == "glm" and arm["run"] == "glm" and (s := codearm.settings(self.cfg)):
             e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True,
                                   glm=s["glm_work"], check=check)
-            if arm["run"] == "claude" and _check_model_matches(check, str(e["model"])):
-                return e   # a check-model run is not a GLM-arm start: its own cap and run accounting do not apply
-            if arm["run"] == "glm":
-                return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
-                        **({"pick_effort": s["effort"]} if s["effort"] else {})}
+            return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
+                    **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
+            if arm["arm"] == "glm" and arm["run"] == "claude" and check \
+                    and glmwork.plan_check_skips(arm["why"]) and (s := codearm.settings(self.cfg)):
+                alt = self._check_alt(task, "", check, now, tier)
+                if alt or _check_model_matches(check, s["model"]):
+                    model = alt["to"] if alt else s["model"]
+                    e = self._route_entry(task, tier, s["provider"], model, now, cls=cls, arm=True,
+                                          glm=s["glm_work"], check=check)
+                    if e and _check_model_matches(check, str(e["model"])):
+                        return e   # a check-model start uses its own cap, not the GLM arm's
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
@@ -14947,7 +14952,7 @@ class Daemon:
             why = glmwork.keeps_core(self.p.db, self.cfg, task, tier, cls, picked)
         except Exception as e:   # in doubt, core
             why = f"unchecked: {type(e).__name__}"
-        if why or not s:
+        if why and not (check and glmwork.plan_check_skips(why)) or not s:
             held["why"] = why or "glm_work off"
             return None
         a = glmwork.arm(self.p.db, self.cfg, task, peek=peek)
