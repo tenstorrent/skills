@@ -388,6 +388,30 @@ def test_model_quota_a_planned_check_skips_only_the_person_core_keep(env, monkey
                 assert got and got["model"] == want and got["fallback"] == "auth", (kind, got, held)
 
 
+def test_model_quota_a_person_skipped_planned_check_records_no_glm_work_arm(env, monkeypatch):
+    """A planned check that skips the person keep is outside the GLM-work A/B, routed or held."""
+    from ttp import glmwork, modelquota
+    p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    d._load_config()
+    monkeypatch.setattr(glmwork, "keeps_core", lambda *a, **k: "person")
+    task = {"id": 9, "kind": "work", "priority": 5, "spec": "Goal: watch the job.",
+            "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+    key = f"{glmwork.ARM_KV}9"
+    assert p.db.kv(key) is None
+
+    got = d._route(task, "light", None, time.time(), cls="worker_wake")
+    assert got and got["model"] == "vendor/alt-a" and got["fallback"] == "none", got
+    assert p.db.kv(key) is None
+
+    modelquota.mark("vendor/alt-a")
+    held = {}
+    got = d._route(task, "light", None, time.time(), cls="worker_wake", held=held)
+    assert got is None and held["why"] == "person", (got, held)
+    assert p.db.kv(key) is None
+
+
 def test_model_quota_a_glm_code_arms_person_kept_planned_check_takes_the_check_model(env, monkeypatch):
     """A real chat-linked GLM-arm code task takes the check model only for its mechanical planned check."""
     from ttp import codearm, modelquota

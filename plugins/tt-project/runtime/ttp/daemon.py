@@ -14958,7 +14958,7 @@ class Daemon:
         if why and not skip or not s:
             held["why"] = why or "glm_work off"
             return None
-        a = glmwork.arm(self.p.db, self.cfg, task, peek=peek)
+        a = glmwork.arm(self.p.db, self.cfg, task, peek=peek or skip)
         if not a or a["arm"] != "glm":
             held["why"] = f"holdout: {(a or {}).get('why') or 'no arm'}"
             return None
