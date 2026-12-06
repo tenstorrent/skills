@@ -22,8 +22,9 @@ def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
     cfg = {"pr_babysit": {"no_post_prs": ["acme/widgets#7"]}}
     for endpoint in ("graphql", "/graphql", "graphql/", "GraphQL", *_GHE_GRAPHQL):
         assert prbody.is_graphql(endpoint), endpoint
-        command = f"gh api {endpoint} -X GET -f query=mutation{{x}}"
-        assert hook._gh_writes(command, command), endpoint
+        command = ["gh", "api", "-X", "GET", endpoint, "-f", "query=mutation{x}"]
+        assert hook._gh_write(command), endpoint
+        assert not hook._gh_write(["gh", "api", endpoint, "-f", "query=query{viewer{login}}"]), endpoint
         assert credguard.ref_write(endpoint, "GET", "mutation{createRef}"), endpoint
         post = 'query=mutation{addComment(input:{subjectId:"I_1",body:"hi"}){clientMutationId}}'
         assert aitag._api_problem([endpoint, "-f", post], aitag.DEFAULT, None, None), endpoint

@@ -1723,8 +1723,9 @@ def test_a_project_without_a_policy_list_cannot_run_the_arm_live_and_logs_it_onc
 
 def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(
         env, tmp_path, monkeypatch):
-    """A re-applied range's policy paths route through the daemon before the run, with one git read per repo and range."""
+    """Only a re-applied range touching a policy path routes to Claude, with one git read per repo and range."""
     import subprocess
+    from collections import OrderedDict
     from types import SimpleNamespace
     from ttp import daemon, policyfiles
 
@@ -1742,11 +1743,14 @@ def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_c
     git("commit", "-qm", "base")
     a = git("rev-parse", "HEAD")
     (repo / "rt/prguard.py").write_text("a = 2\n")
-    git("commit", "-qam", "landed")
+    git("commit", "-qam", "policy")
     b = git("rev-parse", "HEAD")
-    spec = f"Re-apply only {a[:10]}..{b[:10]} on top of the revert with its fix."
-    policy_task = _ca_task(p, spec)
-    plain_task = _ca_task(p)
+    (repo / "rt/other.py").write_text("b = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "plain")
+    c = git("rev-parse", "HEAD")
+    policy_task = _ca_task(p, f"Re-apply only {a[:10]}..{b[:10]} with its fix.")
+    plain_task = _ca_task(p, f"Re-apply only {b[:10]}..{c[:10]} with its fix.")
     me = SimpleNamespace(p=SimpleNamespace(root=repo, harness=p.harness, db=p.db), cfg=_ca_cfg())
     calls = []
     real_git = policyfiles.gitmemo.run
@@ -1754,8 +1758,9 @@ def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_c
     def counted_git(*args, **kwargs):
         calls.append(args)
         return real_git(*args, **kwargs)
+    monkeypatch.setattr(policyfiles, "_RANGE_PATHS", OrderedDict())
     monkeypatch.setattr(policyfiles.gitmemo, "run", counted_git)
-    task = {"title": "Fix a landed change", "spec": spec}
+    task = {"title": "Fix a landed change", "spec": policy_task["spec"]}
     assert policyfiles.task_reason(["rt/prguard.py"], task) == ""   # the words alone name no file
     assert policyfiles.range_paths(repo, task) == ["rt/prguard.py"]
     named = policyfiles.with_range_paths(repo, task)
@@ -1766,10 +1771,11 @@ def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_c
     assert routed["arm"] == routed["run"] == "claude" and routed["why"].startswith("policy:"), routed
     assert plain["arm"] == plain["run"] == "glm", plain
     daemon.Daemon._code_arm(me, policy_task, "standard", None, peek=True)
-    assert len(calls) == 1, calls
+    assert len(calls) == 2, calls
 
 
 def test_an_unreadable_policy_range_is_retried_then_its_successful_read_is_cached(env, tmp_path, monkeypatch):
+    from collections import OrderedDict
     from types import SimpleNamespace
     from ttp import daemon, policyfiles
     p = make(env)
@@ -1783,6 +1789,7 @@ def test_an_unreadable_policy_range_is_retried_then_its_successful_read_is_cache
     def git(*args, **kwargs):
         calls.append(args)
         return next(replies)
+    monkeypatch.setattr(policyfiles, "_RANGE_PATHS", OrderedDict())
     monkeypatch.setattr(policyfiles.gitmemo, "run", git)
     monkeypatch.setattr(daemon, "log", lambda *args: None)
     failed = daemon.Daemon._code_arm(me, task, "standard", None, peek=True)
@@ -1791,6 +1798,36 @@ def test_an_unreadable_policy_range_is_retried_then_its_successful_read_is_cache
     assert routed["arm"] == routed["run"] == "claude" and routed["why"].startswith("policy:"), routed
     daemon.Daemon._code_arm(me, task, "standard", None, peek=True)
     assert len(calls) == 2, calls
+
+
+def test_policy_range_cache_bounds_output_and_evicts_the_least_recently_used_range(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+    from ttp import policyfiles
+    monkeypatch.setattr(policyfiles, "_RANGE_PATHS", OrderedDict())
+    monkeypatch.setattr(policyfiles, "_RANGE_CACHE_MAX", 2)
+    calls = []
+
+    def git(args, **kwargs):
+        a, b = args[-1].split("..")
+        calls.append((a, b))
+        return SimpleNamespace(returncode=0, stdout="".join(f"p{i:03}\n" for i in range(201)))
+    monkeypatch.setattr(policyfiles.gitmemo, "run", git)
+    root = str(tmp_path)
+    a, b, c, d = (x * 10 for x in "abcd")
+    task = {"spec": f"Re-apply {a}..{b}."}
+    expected = [f"p{i:03}" for i in range(200)]
+    assert policyfiles.range_paths(root, task) == expected
+    assert policyfiles.range_paths(root, task) == expected   # a cached answer keeps the same output bound
+    first = (root, a, b)
+    second = (root, b, c)
+    third = (root, c, d)
+    policyfiles._commit_range_paths(root, b, c)
+    policyfiles._commit_range_paths(root, a, b)   # a hit makes the first range newest
+    policyfiles._commit_range_paths(root, c, d)
+    assert list(policyfiles._RANGE_PATHS) == [first, third]
+    assert second not in policyfiles._RANGE_PATHS
+    assert calls == [(a, b), (b, c), (c, d)]
 
 
 def test_a_diff_that_touches_a_policy_file_is_refused_with_its_tip_kept_and_the_branch_reset(tmp_path):
