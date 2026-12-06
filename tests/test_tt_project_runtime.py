@@ -37792,11 +37792,9 @@ PATH_NESTED_NAMES = ("test_finished_worktrees_are_removed_at_task_end_only_when_
 
 
 @pytest.mark.parametrize("scratch_name", ["t1436", "ttp-t1544-checks", "tt-project/check-runs/neutral/checks-tmp"])
-@pytest.mark.parametrize("name", PATH_NESTED_NAMES)
-def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name, name):
+def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name):
     scratch = tmp_path / scratch_name
     scratch.mkdir(parents=True)
-    names = (name,)
     idle_s = max(PATH_NESTED_IDLE_S, _load_scaled(300))
     running_s = max(PATH_NESTED_CAP_S, idle_s)
     # An outer selection names this wrapper, not the independently selected child test.
@@ -37810,7 +37808,7 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
     env.update({k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")}, TTP_TEST_JOBS="1")
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
-                              *(f"{__file__}::{name}" for name in names)],
+                              *(f"{__file__}::{name}" for name in PATH_NESTED_NAMES)],
                              cwd=pathlib.Path(__file__).resolve().parents[1], env=env, text=True,
                              timeout=idle_s, cap_timeout=running_s)
     except subprocess.TimeoutExpired:
@@ -37822,8 +37820,9 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch, busy):
     assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (240.0, 270.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 4.0)
-    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 16.0)
-    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 8.0)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 8.0)
+    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 4.0)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_NAMES", PATH_NESTED_NAMES[:1])
     monkeypatch.setenv("PYTEST_ADDOPTS", "-m tt_smoke")
     real_run_to_end = _run_to_end
     seen = {}
@@ -37848,8 +37847,8 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     monkeypatch.setattr(subprocess, "run", expired)   # the base caller raises; the fixed caller uses Popen
     monkeypatch.setattr(sys, "executable", str(slow))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
-        test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436", PATH_NESTED_NAMES[0])
-    assert (seen["timeout"], seen["cap_timeout"]) == (8.0, 16.0)
+        test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436")
+    assert (seen["timeout"], seen["cap_timeout"]) == (4.0, 8.0)
     assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
@@ -37864,7 +37863,10 @@ sys.path.insert(0, {str(root / 'tests')!r})
 from test_tt_project_runtime import test_path_sensitive_runtime_tests_under_task_shaped_tmpdir as selected
 
 def test_outer(tmp_path):
-    selected(tmp_path, "t1436", "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id")
+    import test_tt_project_runtime as runtime
+    runtime.PATH_NESTED_NAMES = (
+        "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id",)
+    selected(tmp_path, "t1436")
 """)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_XDIST"))}
     env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR), "PWD": str(root),
