@@ -360,7 +360,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     db = p.db
     key = (str(getattr(db, "path", "")), int(task["id"]))
     planby = prev.get("plan_by") if prev.get("plan_by") in ("jev", "plain") else None
-    probe_fp = hashlib.sha256(repr(probe).encode()).hexdigest()[:16] if probe else ""
+    probe_fp = hashlib.sha256(repr((probe, match_out)).encode()).hexdigest()[:16] if probe else ""
     seen = evidence(*probe) if probe else ""
     # The wake's reason and a planned check's probe answer are part of it: a planned check due soon after
     # an event wake on the same wait is judged by its plan and latest evidence, never that cached wake.

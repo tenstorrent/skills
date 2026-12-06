@@ -290,6 +290,26 @@ def test_a_changed_probe_answer_never_reuses_the_wake_memo(env, tmp_path, plan_b
     assert changed.wake and not changed.extra.get("repeat"), changed
 
 
+@pytest.mark.parametrize("plan_by", ["plain", "jev"])
+def test_a_changed_probe_match_output_never_reuses_the_wake_memo(env, tmp_path, plan_by):
+    p = make(env)
+    from ttp import daemon, waitgate
+    probe = str(tmp_path / "waitall.sh")
+    hand = {"status": "waiting", "waiting_for": "the job", "retry_when": probe}
+    note = {"wake_gate": {"seen": waitgate.evidence(1, "old output"), "key": waitgate.wait_key(hand)}}
+    tid = _gate_task(p, tmp_path, probe, note=note, plan_by=plan_by, woke="its planned check",
+                     wake_reason="plan_check", probe_match={"wait": "still running", "fail": "Traceback"})
+    dm = daemon.Daemon(p.base)
+    now = time.time()
+    dm._probe_rc[tid] = (1, now, probe)
+    dm._probe_out[tid] = ("still running", now, probe)
+    dm._match_out[tid] = ("Traceback", probe)
+    held, note = dm._wake_gate(p.db.task(tid))
+    assert not held and note["seen"] == waitgate.evidence(1, "still running"), note
+    dm._match_out[tid] = ("still running", probe)
+    assert dm._wake_gate(p.db.task(tid)) == (True, None), "changed match output must be re-decided"
+
+
 def test_a_planned_check_ignores_a_baseline_from_another_wait(env, tmp_path):
     from ttp import waitgate
     p = make(env)
