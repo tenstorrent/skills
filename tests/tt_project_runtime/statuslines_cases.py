@@ -129,3 +129,58 @@ def test_status_reads_a_read_only_locks_dir_without_writing_or_raising(env, monk
     writes.clear()
     assert locks.free_state(run_lock["free"]) is True and writes
     assert locks.free_state(d / "push:run-gone.0.lock") is True and not (d / "push:run-gone.0.lock").exists()
+
+
+_PAYLOAD_KEYS = ["project", "daemon", "paused", "pause", "gates", "heartbeat", "runtime", "heartbeat_stale_s",
+                 "watchdog_s", "service", "disk_low", "disk", "selfwatch", "worktrees_kept", "branches", "tasks",
+                 "task_counts", "runs", "issues", "schedules", "attention", "notify", "secrets", "feed",
+                 "offline_help", "budget", "coordinator", "health", "push_queue", "blocker_sweep", "accounts", "now"]
+
+
+def _status_json(capsys, *args):
+    from ttp import cli
+    capsys.readouterr()
+    cli.main(["status", *args])
+    return json.loads(capsys.readouterr().out)
+
+
+def test_status_json_fields_builds_only_the_asked_keys_and_skips_the_slow_builders(env, capsys, monkeypatch):
+    # cells: fields_keys, fields_skip_slow
+    from ttp import web
+    p = make(env)
+    p.db.add_task("a queued task", "spec", kind="work")
+
+    def slow(*_a, **_k):
+        raise AssertionError("a slow builder ran for --fields")
+    monkeypatch.setattr(web.bud, "history", slow)
+    monkeypatch.setattr(web.upstream, "fixes_line", slow)
+    out = _status_json(capsys, p.name, "--json", "--fields", "tasks,health")
+    assert list(out) == ["tasks", "health"]
+    assert [t["title"] for t in out["tasks"]] == ["a queued task"] and "upstream" in out["health"]
+    assert list(web.state_payload(p, p.db, fields={"gates", "runs", "runtime"})) == ["gates", "runtime", "runs"]
+
+
+def test_status_json_unknown_or_empty_fields_fail_clearly(env, capsys):
+    # cells: fields_unknown
+    from ttp import cli
+    p = make(env)
+    for args, says in ((["--json", "--fields", "tasks,bogus"], "unknown field(s): bogus; known: project, daemon"),
+                       (["--json", "--fields", ","], "unknown field(s): (none given)"),
+                       (["--fields", "tasks"], "--fields needs --json")):
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            cli.main(["status", p.name, *args])
+        assert e.value.code != 0 and says in capsys.readouterr().err, args
+
+
+def test_status_json_without_fields_keeps_every_key_in_order_and_the_full_health(env, capsys, monkeypatch):
+    # cells: plain_json_unchanged
+    from ttp import web
+    p = make(env)
+    calls = []
+    for mod, name in ((web.bud, "history"), (web.upstream, "fixes_line")):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k))
+    out = _status_json(capsys, p.name, "--json")
+    assert list(out) == _PAYLOAD_KEYS and sorted(calls) == ["fixes_line", "history"]
+    assert out["runtime"] == out["health"]["runtime"]

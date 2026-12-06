@@ -2342,14 +2342,21 @@ def cmd_project_status(a) -> None:
         p = here()
         if not p:
             die("no tt-project project here; name one: `ttp status <name>`")
+    fields = getattr(a, "fields", None)
+    if fields is not None and not a.json:
+        die("--fields needs --json")
     if getattr(a, "hourly", False):   # the table the daemon posts hourly (hourly.py); model-free
         from . import hourly
         print(redact.scrub(hourly.table(p)))
         return
     if a.json:
-        from .web import state_payload
-        print(redact.scrub(json.dumps(state_payload(p, p.db, links_show_base(p, None)), default=str,
-                                      indent=1)))
+        from .web import UnknownField, state_payload
+        try:
+            payload = state_payload(p, p.db, links_show_base(p, None),
+                                    None if fields is None else {f.strip() for f in fields.split(",") if f.strip()})
+        except UnknownField as e:
+            die(str(e))
+        print(redact.scrub(json.dumps(payload, default=str, indent=1)))
     else:
         print(redact.scrub(status_text(p, verbose=a.verbose)))   # a live run's notes are read as they are
         from .project import secrets_state
@@ -17113,6 +17120,9 @@ def ttp_parser():
             s.add_argument("--hourly", action="store_true",
                            help="the status table the daemon posts to the main chat hourly or at a milestone: fork rate, "
                                 "host load and spill use, tests per landed change, queue, landing time (model-free)")
+            s.add_argument("--fields", metavar="LIST",
+                           help="with --json: only these comma-separated top-level keys (e.g. tasks,runs,health,gates), "
+                                "built alone so a script skips the slow ones; health then leaves out unacked upstream fixes")
         if name == "prune":
             s.add_argument("--dry-run", action="store_true", help="change nothing; list what a sweep would do")
             s.add_argument("--archived", type=int, metavar="TASK",

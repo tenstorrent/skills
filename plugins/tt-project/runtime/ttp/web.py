@@ -5,6 +5,7 @@ Bound to localhost by default and guarded by a per-project token; reach it from 
 through an SSH local forward (see the `tt-project` skill's tunnels notes)."""
 from __future__ import annotations
 
+import functools
 import json
 import secrets
 import socket
@@ -321,9 +322,10 @@ def last_note(run_dir: str | None) -> str:
     return lines[-1].strip()[:200] if lines else ""
 
 
-def health(p: Project, db: DB, alive: bool = True, now: float | None = None) -> dict:
+def health(p: Project, db: DB, alive: bool = True, now: float | None = None, fixes: bool = True) -> dict:
     """Spend, coordinator health, waiting work and why nothing runs: what `ttp status` and the web
-    app's header show, so both answer "is it working, what is it costing, what is it waiting for"."""
+    app's header show, so both answer "is it working, what is it costing, what is it waiting for".
+    `fixes` False leaves the slow scan for unacked upstream fixes out of `upstream`."""
     now = now or time.time()
     cfg = p.config()
     tz = timefmt.zone(p)
@@ -568,7 +570,8 @@ def health(p: Project, db: DB, alive: bool = True, now: float | None = None) -> 
         "outages": outagetask.lines(db, now, where=cfg),
         "local_only": local_only_line(db),
         "uncommitted": uncommitted_line(db),
-        "upstream": "; ".join(x for x in (upstream.status_line(db, cfg), upstream.fixes_line(p.name, cfg, now),
+        "upstream": "; ".join(x for x in (upstream.status_line(db, cfg),
+                                          fixes and upstream.fixes_line(p.name, cfg, now),
                                           upstream.forward_line(now)) if x),
     }
 
@@ -748,27 +751,79 @@ def web_seen(db: DB, seen: int) -> None:
         pass
 
 
-def state_payload(p: Project, db: DB, base: str = "") -> dict:
+class UnknownField(ValueError):
+    """A `fields` name state_payload does not build."""
+
+
+def state_payload(p: Project, db: DB, base: str = "", fields: set[str] | None = None) -> dict:
     """`base`: what this payload's links are built on: "" (the page's own origin) for a browser,
-    the decided base for a payload read outside one (`ttp status --json`)."""
+    the decided base for a payload read outside one (`ttp status --json`). `fields`: build only these
+    top-level keys (`ttp status --json --fields`), so a script on a loaded host skips the slow ones;
+    their health leaves out the unacked upstream fixes scan, as `ttp status` does without --verbose."""
     from . import links   # the web app's rendering of what chats read: references linkified
-    lc = links.config(p, db, base=base)
     now = time.time()
     tz = timefmt.zone(p)
+    warn_s = startgate.warn_after(p.config())
+    health_now = functools.cache(lambda: health(p, db, now=now, fixes=fields is None))
+    gates = db.kv("gates", {})
+    parts = {
+        "project": lambda: {"name": p.name, "root": str(p.root), "config": p.config(),
+                            "zone": timefmt.zone_name(p.raw_config())},   # the web app shows every time in it
+        "daemon": lambda: db.kv("daemon", {}), "paused": lambda: db.kv("paused", False),
+        "pause": lambda: ({**pause, "text": projpause.describe(pause, tz, now)}
+                          if (pause := projpause.current(db, now)) else None),
+        "gates": lambda: {k: {**g, "detail": gate_detail(g, now, tz, gates)} for k, g in gates.items()},
+        "heartbeat": lambda: heartbeat(p), "runtime": lambda: health_now()["runtime"],
+        "heartbeat_stale_s": lambda: HEARTBEAT_STALE_S, "watchdog_s": lambda: int(watchdog_settings(p)["hang_s"]),
+        "service": lambda: installed(p), "disk_low": lambda: db.kv("disk_low"),
+        "disk": lambda: db.kv("disk"), "selfwatch": lambda: selfwatch.line(db.kv(selfwatch.KV)),
+        "worktrees_kept": lambda: db.kv("worktrees_kept"),
+        "branches": lambda: db.kv("branchcap"),
+        "tasks": lambda: _payload_tasks(p, db, now, tz, warn_s), "task_counts": db.status_counts,
+        "runs": lambda: _payload_runs(db),
+        "issues": lambda: db.q("SELECT id,source,title,severity,status,count,first_seen,last_seen,task FROM issues "
+                               "WHERE status IN ('open','tracking') ORDER BY last_seen DESC LIMIT 100"),
+        "schedules": lambda: sched.with_costs(db, timefmt.home(p)),
+        # the web app's rendering of the same messages the user reads in chats: links, not raw text
+        "attention": lambda: (lambda lc: [{**a, "text": links.linkify(a["text"], lc)} for a in attention(db, now, p)])(
+            links.config(p, db, base=base)),
+        "notify": lambda: notify_state(p, db),
+        "secrets": secrets_state,
+        "feed": lambda: sorted(alerts.feed(db, now) + uncommitted_feed(db) + startgate.feed(db, warn_s, now)
+                               + sweepskip.feed(db, now, tz) + slots_feed(now, p), key=lambda m: -float(m["ts"] or 0)),
+        "offline_help": lambda: offline_help(p.name),
+        "budget": lambda: bud.history(db),
+        "coordinator": lambda: db.kv("last_coordinator_summary", {}),
+        "health": health_now,
+        "push_queue": lambda: pushq.web(p, db, now),
+        "blocker_sweep": lambda: sweep.open_sweep(db),   # the open sweep's items and fingerprints; null when none is open
+        "accounts": lambda: db.q("SELECT provider, account, MAX(started) last FROM runs WHERE account IS NOT NULL "
+                                 "GROUP BY provider, account ORDER BY last DESC"),
+        "now": lambda: now,
+    }
+    if fields is not None and (not fields or fields - parts.keys()):
+        raise UnknownField(f"unknown field(s): {', '.join(sorted(fields - parts.keys())) or '(none given)'}; "
+                           f"known: {', '.join(parts)}")
+    return {k: build() for k, build in parts.items() if fields is None or k in fields}
+
+
+def _payload_tasks(p: Project, db: DB, now: float, tz, warn_s: float) -> list[dict]:
+    """The open and recent tasks with what the board shows for each (state_payload's `tasks`)."""
+    cfg = p.config()
     tasks = db.q("SELECT id,title,kind,status,priority,tier,provider,budget_usd,spent_usd,attempts,max_attempts,"
                  "origin,branch,pr_url,blocked_reason,not_before,created,updated,stuck_since,result,labels,depends_on,spec FROM tasks WHERE status NOT IN ('done','failed',"
                  "'cancelled') OR updated>? ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'blocked' THEN 1 "
                  "WHEN 'review' THEN 2 WHEN 'pushing' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, priority, id DESC LIMIT 200",
                  (now - 7 * 86400,))
     in_review = db.review_since()
-    start_gates, warn_s = db.kv(startgate.KEY, {}) or {}, startgate.warn_after(p.config())
+    start_gates = db.kv(startgate.KEY, {}) or {}
     # The dependency graph and start/retry conditions, so outside tools need not infer them.
     unmet = db.unmet_dependencies(db.q("SELECT * FROM tasks WHERE status='queued'"))
     asks = waits.open_asks(db)
     job_use = db.kv("job_use", {}) or {}
     paused = db.paused_resources()
     entered = sweep.entered_map(db, [t for t in tasks if t["status"] == "blocked"], now)
-    cfg, probed = p.config(), {}
+    probed = {}
     est = eta._Est(db, now, core=eta.core_of(cfg), delivery=eta.delivery_of(cfg))
     topped = topup.counts(db)   # budget top-ups of urgent or user-ordered tasks (topup.py)
     try:   # each open task's live landing step and how long it has been in it (landings.py)
@@ -813,43 +868,16 @@ def state_payload(p: Project, db: DB, base: str = "") -> dict:
     for t in tasks:
         if t["id"] in trends:
             t["trend"] = trends[t["id"]]
+    return tasks
+
+
+def _payload_runs(db: DB) -> list[dict]:
     runs = db.q("SELECT id,task,role,provider,model,effort,status,started,ended,cost_usd,note FROM runs "
                 "ORDER BY id DESC LIMIT 40")
     from . import modelrank
     for r in runs:   # 'B (stand-in for A)' after a mid-run swap: a stand-in's run never shows as A's
         r["model"] = modelrank.label(r["model"], r.pop("note"))
-    health_now = health(p, db, now=now)
-    gates = db.kv("gates", {})
-    return {
-        "project": {"name": p.name, "root": str(p.root), "config": p.config(),
-                    "zone": timefmt.zone_name(p.raw_config())},   # the web app shows every time in it
-        "daemon": db.kv("daemon", {}), "paused": db.kv("paused", False),
-        "pause": {**pause, "text": projpause.describe(pause, tz, now)} if (pause := projpause.current(db, now)) else None,
-        "gates": {k: {**g, "detail": gate_detail(g, now, tz, gates)} for k, g in gates.items()},
-        "heartbeat": heartbeat(p), "runtime": health_now["runtime"], "heartbeat_stale_s": HEARTBEAT_STALE_S, "watchdog_s": int(watchdog_settings(p)["hang_s"]),
-        "service": installed(p), "disk_low": db.kv("disk_low"),
-        "disk": db.kv("disk"), "selfwatch": selfwatch.line(db.kv(selfwatch.KV)), "worktrees_kept": db.kv("worktrees_kept"),
-        "branches": db.kv("branchcap"),
-        "tasks": tasks, "task_counts": db.status_counts(), "runs": runs,
-        "issues": db.q("SELECT id,source,title,severity,status,count,first_seen,last_seen,task FROM issues "
-                       "WHERE status IN ('open','tracking') ORDER BY last_seen DESC LIMIT 100"),
-        "schedules": sched.with_costs(db, timefmt.home(p)),
-        # the web app's rendering of the same messages the user reads in chats: links, not raw text
-        "attention": [{**a, "text": links.linkify(a["text"], lc)} for a in attention(db, now, p)],
-        "notify": notify_state(p, db),
-        "secrets": secrets_state(),
-        "feed": sorted(alerts.feed(db, now) + uncommitted_feed(db) + startgate.feed(db, warn_s, now)
-                       + sweepskip.feed(db, now, tz) + slots_feed(now, p), key=lambda m: -float(m["ts"] or 0)),
-        "offline_help": offline_help(p.name),
-        "budget": bud.history(db),
-        "coordinator": db.kv("last_coordinator_summary", {}),
-        "health": health_now,
-        "push_queue": pushq.web(p, db, now),
-        "blocker_sweep": sweep.open_sweep(db),   # the open sweep's items and fingerprints; null when none is open
-        "accounts": db.q("SELECT provider, account, MAX(started) last FROM runs WHERE account IS NOT NULL "
-                         "GROUP BY provider, account ORDER BY last DESC"),
-        "now": now,
-    }
+    return runs
 
 
 # What a handler raises on a malformed path, query or body (int("x"), float(None), a list body's .get).
