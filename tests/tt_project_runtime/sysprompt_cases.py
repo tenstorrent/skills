@@ -37,8 +37,14 @@ def _start_coordinator(env, monkeypatch, flags, system, context=None, ttl="", to
     run = p.runs / str(rid)
     (run / "STOP").touch()
     pid = int((run / "runner.pid").read_text().split()[0])
-    assert _wait_for(lambda: (run / "exit.json").exists() and _proc_state(pid) in (None, "Z")), \
-        "the stopped coordinator runner exits"
+    ended = lambda: (run / "exit.json").exists() and _proc_state(pid) in (None, "Z")   # noqa: E731
+    if not _wait_for(ended, _load_scaled(30)):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        _wait_for(lambda: _proc_state(pid) in (None, "Z"), 10)
+    assert ended(), f"the stopped coordinator runner {pid} exits (state {_proc_state(pid)})"
     return json.loads((run / "run.json").read_text()), run
 
 

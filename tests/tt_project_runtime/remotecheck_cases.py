@@ -880,6 +880,7 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
     at its next bound and spills, without waiting for the lane here to free. It still runs and records
     only the commit it began on, though the worktree took a new commit while it waited."""
     import subprocess
+    import threading
     from ttp import cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
     git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
@@ -906,9 +907,12 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
         return slot
 
     monkeypatch.setattr(cli, "_checks_slot_take", hosts_set_after_wait)
+    late = threading.Timer(_load_scaled(120), lane.close)   # emergency cleanup only, not the tested schedule
+    late.start()
     try:
         cli.main(["checks", "--fresh"])
     finally:
+        late.cancel()
         lane.close()
     assert moved and waits == 1, "the settings changed after the first real wait bound"
     rec = json.loads((run / "checks.json").read_text())
@@ -5808,11 +5812,15 @@ def test_a_spill_host_whose_tree_copy_timed_out_is_kept_off_at_once_and_the_reru
     monkeypatch.setenv("FAKE_SSH_STALLED", str(stalled))
     monkeypatch.setenv(remotecheck.COPY_TIMEOUT_ENV, "1")
 
-    def copy_clock():
-        # Observing the stall advances virtual time past its deadline. A healthy copy gets no wall-clock
-        # budget, however long a loaded test host takes to schedule it.
-        return 100.0 if stalled.exists() else 0.0
+    real_monotonic = time.monotonic
 
+    def copy_clock():
+        # Observing the stall jumps virtual time past its deadline; it keeps advancing for the healthy copy.
+        return real_monotonic() + (100.0 if stalled.exists() else 0.0)
+
+    real_copy_timeout = remotecheck._copy_timeout_s
+    monkeypatch.setattr(remotecheck, "_copy_timeout_s",
+                        lambda: real_copy_timeout() if not stalled.exists() else remotecheck.SETUP_TIMEOUT_S)
     monkeypatch.setattr(remotecheck, "time", types.SimpleNamespace(
         **{**vars(time), "monotonic": copy_clock}))
     p.set_config("delivery.push_checks", ["true"])
