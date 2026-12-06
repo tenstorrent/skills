@@ -26,8 +26,9 @@ A demotion (kv DEMOTED per "<model>|<class>", class "*": every class) makes mode
 down for that class: routed starts run the next ranked model instead, and better() never picks it. Only
 a newer passing bench score (modelbench.verdict) ends the detector's demotion. `ttp model
 demote|promote|park|unpark` records the setter (configwho); a lower setter (harness < coordinator <
-user) never overrides a higher one's record, so the user's word stands until the user changes it, and
-a user's promote also holds the detector off. Where a run's records cannot show that its end was ours (a run
+user) never overrides a higher one's record, except that a coordinator's promote or unpark only resets
+the evidence: the detector may act again on new samples. A user's record, and a coordinator's demote or park,
+hold the detector off. Where a run's records cannot show that its end was ours (a run
 that lost a bridge we cut, a guard refusing a step the model was asked to take), `ttp model neutral <run>
 --why <cause>` records the cause (NEUTRAL_RUN) and _run_end reads that run as ours. Settings: providers.chat.demote (DEFAULTS).
 """
@@ -43,7 +44,7 @@ from .hook import HANDOFF_STATES
 from .util import read_dict
 
 DEMOTED = "model_demoted:"    # kv per "<model>|<class>": {"state": "demoted"|"promoted", "at", "by", "why", ...}
-UNPARKED = "model_unparked:"  # kv per model: {"at", "by"} of the last unpark (holds lower setters' parks off)
+UNPARKED = "model_unparked:"  # kv per model: {"at", "by"} of the last unpark (a user's holds parks off)
 NEUTRAL_RUN = "model_neutral:"  # kv per run id: {"at", "by", "why"}, a coordinator's or user's override (set_neutral)
 ANY = "*"
 LOG_KEY = "model_demote_log"  # kv: the last actions [{at, model, class, action, why}] (digest_lines)
@@ -90,6 +91,13 @@ def _rank(setter: dict | None) -> int:
     return RANK.get(r, 1 if r == "harness" else 0)
 
 
+def _pins_harness(rec: dict, action: str) -> bool:
+    """Whether a user's record or a coordinator's negative action holds the automatic judge off."""
+    rank = _rank(rec.get("by"))
+    return rank == RANK["user"] or rank == RANK["coordinator"] and (
+        rec.get("state") == "demoted" if action == "demote" else not rec.get("unpark"))
+
+
 def record(db, model: str, cls: str) -> dict:
     return db.kv(f"{DEMOTED}{model}|{cls or ANY}") or {}
 
@@ -114,7 +122,7 @@ def set_state(db, model: str, cls: str, action: str, setter: dict, now: float, w
                   key=lambda r: float(r.get("at") or 0))
     else:
         old = db.kv(key)
-    if old and _rank(old.get("by")) > _rank(setter):
+    if old and _rank(old.get("by")) > _rank(setter) and (_rank(setter) != 1 or _pins_harness(old, action)):
         who = (old.get("by") or {}).get("by")
         state = ("unparked" if old.get("unpark") else "parked") if action in ("park", "unpark") else old.get("state")
         return f"{model} was {state} by the {who}; " \
@@ -140,7 +148,9 @@ def neutral_run(db, run_id: int) -> bool:
 
 def neutral_outcome(s: dict) -> None:
     """Reconcile one task's model faults, our last run, its task end and any review or rework."""
-    own = s.pop("own")      # or rework of work it handed off itself (not of core's redo after it)
+    # The model's own fault outweighs an inconclusive end: a bad run, a failed review, or rework of
+    # work it handed off itself (not of core's redo after it).
+    own = s.pop("own")
     s["neutral"] &= not (s["bad"] and own)
     s["bad"] |= s.pop("failed") and not s["neutral"]
 
@@ -210,7 +220,7 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         s["own"] |= end != "ours"
         s["neutral"] = end == "ours"   # the task's last chat run decides whether its end is the model's
     marked = modeltrip.mark_reworked(p.db, {i: s for i, s in out.items() if s}, since)
-    for s in marked.values():   # the model's own fault outweighs an inconclusive end: a bad run, or a failed review
+    for s in marked.values():
         neutral_outcome(s)
     return marked
 
@@ -246,7 +256,7 @@ def check(p, cfg: dict, now: float | None = None) -> list[dict]:
     for (cls, m), mine in sorted(per.items()):
         rec = record(db, m, cls)
         mine = [s for s in mine if s["at"] > float(rec.get("at") or 0)]   # an ended demotion or promote resets it
-        if len(mine) < st["min_samples"] or _excluded(db, m, cls, now) or _rank(rec.get("by")) > 1:
+        if len(mine) < st["min_samples"] or _excluded(db, m, cls, now) or _pins_harness(rec, "demote"):
             continue
         order = [*class_ranking(cfg, cls)]
         order += sorted(x for (c, x) in per if c == cls and x not in order)

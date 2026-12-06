@@ -10,6 +10,7 @@ other rule-forced core starts, such as hard, device or urgent tasks, are riskier
 neither side) and ended done or failed in the last `days` is one sample: routed when its pick is an
 option on the routed-to provider, else core. A sample is bad when the task failed, a run's last
 `ttp checks` failed, a review of it failed, or it got rework (a review fix or a continuation of it).
+Runs marked `ttp model neutral` drop out.
 
 `check` trips a stratum once both sides have `min_samples` samples and the routed bad rate exceeds
 core's by more than `margin_pts` points: `modelpick.rules` then sends its tasks to core (why

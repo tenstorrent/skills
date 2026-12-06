@@ -281,6 +281,34 @@ def test_ttp_model_records_the_setter_and_the_user_word_stands(env, monkeypatch)
     assert "m-a|light: promoted by user" in out
 
 
+def test_a_coordinator_rearm_resets_samples_without_pinning_the_detector(env, monkeypatch):
+    from ttp import configwho, modeldemote
+    p = _dm_project(env, monkeypatch)
+    coordinator = configwho.by("coordinator", via="test")
+    harness = configwho.by("harness", via="modeldemote")
+    now = time.time()
+    _dm_fill(p, "m-a", 8, 8)   # evidence before the re-arm no longer counts
+    _dm_fill(p, "m-b", 0, 8)
+    assert modeldemote.set_state(p.db, "m-a", "light", "promote", coordinator, now) == ""
+    at = now + 60
+    _dm_fill(p, "m-a", 4, 7, at=at)
+    _dm_fill(p, "m-b", 0, 8, at=at)
+    assert modeldemote.check(p, p.config(), at + 60) == [], "seven new samples: under the minimum"
+    neutral = _dm_task(p, "m-a", at=at)
+    run_id = p.db.one("SELECT id FROM runs WHERE task=?", (neutral,))["id"]
+    assert modeldemote.set_neutral(p.db, run_id, coordinator, at, "outside the model") == ""
+    assert modeldemote.check(p, p.config(), at + 60) == [], "a neutral run stays out of the sample count"
+    _dm_task(p, "m-a", bad=True, at=at)
+    got = modeldemote.check(p, p.config(), at + 60)
+    assert [(a["model"], a["class"], a["action"]) for a in got] == [("m-a", "light", "demote")]
+    rec = modeldemote.record(p.db, "m-a", "light")
+    assert rec["state"] == "demoted" and configwho.role(rec["by"]) == "harness"
+
+    assert modeldemote.set_state(p.db, "m-c", modeldemote.ANY, "unpark", coordinator, now) == ""
+    assert modeldemote.set_state(p.db, "m-c", modeldemote.ANY, "park", harness, at) == "", \
+        "a coordinator unpark resets the evidence but does not pin automatic parking"
+
+
 def test_a_neutral_mark_makes_a_run_ours_and_only_the_coordinator_or_user_sets_it(env, monkeypatch):
     from ttp import configwho, modeldemote
     p = _dm_project(env, monkeypatch)
