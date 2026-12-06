@@ -4932,14 +4932,14 @@ def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
                 collect: workerloss.Collector | None, window: float, now: float, started: float, run_s: float,
                 pool_s: float, granted: float, pooling: bool) -> tuple[int | None, float]:
     """Check `proc`, run past check_limit_s (_timed_wait): (None, window) while it progresses below the
-    CHECK_STRETCH ceiling (said once), else ended: (124, window), timed out. `window` is the largest quiet window
-    (_progress_limit_s) seen so far, 0 before it ran on: a load that falls never shrinks it under a quiet check.
-    The load is read only when the quiet time reaches that window, so a slow read never delays an ordinary poll."""
+    CHECK_STRETCH ceiling (said once), else ended: (124, window), timed out. `window` is the quiet window
+    (_progress_limit_s) last read, 0 before it ran on. It is read again only when the quiet time reaches it, so a
+    load that falls never shrinks it under a quiet check and a slow read never delays an ordinary poll."""
     ceiling = check_limit_s * CHECK_STRETCH
     quiet = now - collect.at if collect is not None and collect.at else None
     stretched = window > 0
     if not pooling and quiet is not None and run_s < ceiling and quiet >= window:
-        window = max(window, _progress_limit_s(cmd))
+        window = _progress_limit_s(cmd)
     if not pooling and quiet is not None and quiet < window and run_s < ceiling:
         if not stretched:
             say(f"check past its limit of {check_limit_s:.0f} s but still making progress (its last "
@@ -4995,7 +4995,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     `ttp push --result`; at the end the log gives the seconds it waited in all."""
     started = time.time()
     pool_s, pooling, told = 0.0, False, None
-    window = 0.0   # the largest quiet window seen once past its limit (_past_limit); 0: not yet run on
+    window = 0.0   # the quiet window last read once past its limit (_past_limit); 0: not yet run on
     quiet_from = started   # silence counts from here: a wait for a grant or a pool slot is quiet by design
     seen_grants, seen_pool = checkwait.Seen(), checkwait.Seen()   # a wait once counted stays counted
     try:

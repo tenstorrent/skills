@@ -18733,6 +18733,11 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
         rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / where_, 1600, 1600, every=400, load=3.0,
                                            remote=remote, reads=reads)
         assert rc == 0 and reads == [900.0], (where_, reads)
+    # A load that rises is read again once the quiet time reaches the window, which then grows.
+    reads = []
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "rises", 1600, 1600, every=400, reads=reads,
+                                       load=lambda s: 1.0 if s < 950 else 3.0)
+    assert rc == 0 and t == 1600 and reads == [900.0, 980.0], (t, reads, said)
     # With no output at all, a loaded check still ends at the silence limit.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "h", 0, 5000, every=400, load=3.0)
     assert rc == 124 and t == 600 and "no output line" in said and "still making progress" not in said, (t, said)
