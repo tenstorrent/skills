@@ -200,7 +200,7 @@ def _closing(text: str) -> tuple[str, ...] | None:
 STANDING_ENDS = 3   # earlier messages that must end with a sentence for it to be standing boilerplate
 
 
-def _tail(text: str) -> frozenset:
+def _closing_tail(text: str) -> frozenset:
     """The last two sentences of a message, never its first: where a sender's standing closing line sits, on its
     own line or after the body, with or without a short trailer under it."""
     got = sentences(text)
@@ -307,7 +307,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
                     recent.append((frozenset(s), s))
                 last[s] = float(rows[i]["ts"] or 0)
             closed.add(_closing(rows[i]["text"]))
-            ends.update(_tail(rows[i]["text"]))
+            ends.update(_closing_tail(rows[i]["text"]))
             for words, anc, ask, rest in clauses(rows[i]["text"], cited.get(rows[i]["chat"], ())):
                 df.update(rest)
                 for a in anc if not ask else ():
@@ -316,7 +316,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
                     del got[:-REPEAT_NEAR]
             i += 1
         recent = recent[-REPEAT_NEAR:]
-        ts, end, tail = float(m.get("ts") or now), _closing(m.get("text")), _tail(m.get("text"))
+        ts, end, tail = float(m.get("ts") or now), _closing(m.get("text")), _closing_tail(m.get("text"))
         for s in sentences(m.get("text") or ""):
             if s in tail and ends[s] >= STANDING_ENDS:   # a standing closing line many messages end with: no repeat
                 continue
