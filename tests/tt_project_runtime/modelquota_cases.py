@@ -300,20 +300,35 @@ def test_model_quota_a_planned_check_names_its_model_short_and_user_ordered_task
     assert (routed(origin="user") or {}).get("model") != "vendor/alt-a", "no room: the usual route decides"
 
 
-def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_the_arm_and_its_run_note_says_why(env, monkeypatch):
-    """check-model: the code arm (and its keep-core stays: holdout, device, bounce) owns every run of its code task, so a
-    planned check of it takes no check model; its route reason names the arm's why."""
-    from ttp import modelquota
+def test_model_quota_a_planned_check_of_a_sonnet_arm_or_user_ordered_code_task_takes_the_check_model_but_a_keep_does_not(env, monkeypatch):
+    """check-model: a Sonnet-arm or user-ordered code task's planned check tries the check model; a bounce to Opus, the
+    holdout, a device follow-up and its other runs (timer wake, escalated check) keep their model, each with its reason."""
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
     p.set_config("waiting.check_plan", {"model": "alt-a"})
     d._load_config()
-    t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.",
-         "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
-    for run, why in (("claude", "device"), ("opus", "needs Opus: design")):
+    now = time.time()
+    check = json.dumps({"status": "waiting", "wake_reason": "plan_check"})
+    t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.", "result": check}
+
+    def route(task, run, why, **k):
         held = {}
-        assert d._route(t, "light", None, time.time(), cls="worker_wake", arm={"arm": "glm", "run": run, "why": why}, held=held) is None
-        assert held["why"] == f"code arm: {why}", held
-    assert d._check_model(t) == "alt-a", "the setting itself applies: only the arm's keep decides"
+        got = d._route(task, "light", None, now, cls="worker_wake", arm={"arm": "glm", "run": run, "why": why}, held=held, **k)
+        return got, held
+
+    for run, why in (("sonnet", "coin at share 1"), ("claude", "user_ordered")):
+        got, held = route(t, run, why)
+        assert got and got["fallback"] == "none" and got["model"] == "vendor/alt-a", (run, why, got, held)
+    for run, why in (("opus", "needs Opus: design"), ("claude", "holdout: coin")):
+        got, held = route(t, run, why)
+        assert got is None and held["why"] == f"code arm: {why}", (run, why, got, held)
+    device = dict(t, spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
+    got, held = route(device, "sonnet", "coin at share 1")
+    assert got is None and held["why"].startswith("code arm"), (got, held)
+    for other in (dict(t, result=json.dumps({"status": "waiting", "wake_reason": "timer"})),
+                  dict(t, result=json.dumps({"status": "waiting", "wake_reason": "plan_check", "escalated_wake": True}))):
+        got, held = route(other, "sonnet", "coin at share 1")
+        assert got is None and held["why"].startswith("code arm"), (other["result"], got, held)
 
 
 def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note_and_run_json(env, monkeypatch):
@@ -338,6 +353,10 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     prov, note = started[-1]
     assert prov == "chat" and note["check_model"]["took"] is True and note["check_model"]["model"] == "alt-a", started
     assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
+    # an escalated check is no planned check on the check model: the note's condition is _check_model's, so it carries no record
+    planned = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check"}))
+    esc = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check", "escalated_wake": True}))
+    assert d._check_model(planned) == "alt-a" and d._check_model(esc) == ""
 
 
 def test_model_quota_a_planned_check_run_does_not_claim_the_check_model_when_another_alternate_is_taken(env, monkeypatch):

@@ -14229,14 +14229,12 @@ class Daemon:
                     note[route.KEY] = routed
                 elif held.get("why") and not arm:   # the arm's own why is in its entry (codearm.KEY)
                     note[route.CORE_WHY] = held["why"]
-                if wake and note["wake"]["reason"] == "plan_check":
-                    check = waketier.plan_settings(self.cfg)["model"]
-                    if check:
-                        # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
-                        to = (routed or {}).get(modelquota.KEY, {}).get("to") or ""
-                        note[CHECK_MODEL_KEY] = {"model": check, "took": bool(to) and _check_model_matches(check, to),
-                            "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
-                            or (f"route {routed.get('fallback')}" if routed else "no route")}
+                if wake and (check := self._check_model(task)):
+                    # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
+                    to = (routed or {}).get(modelquota.KEY, {}).get("to") or ""
+                    note[CHECK_MODEL_KEY] = {"model": check, "took": bool(to) and _check_model_matches(check, to),
+                        "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
+                        or (f"route {routed.get('fallback')}" if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
                 # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
@@ -14861,6 +14859,15 @@ class Daemon:
             return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
                     **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
+            # ... except a planned check of a Sonnet-arm or user-ordered task; a bounce, the holdout and every keep-core stay keep their model
+            if check and (arm["run"] == "sonnet" or arm["why"] == "user_ordered") and not (
+                    glmwork.settings(self.cfg) and glmwork.keeps_core(self.p.db, self.cfg, task, tier, cls, picked)):
+                alt = self._check_alt(task, "", check, now, tier)
+                e = self._route_entry(task, tier, route.TO, alt["to"], now, cls=cls, arm=True, glm=True, check=check) if alt else None
+                if e and e["fallback"] == "none":
+                    return e
+                held["why"] = f"check model: {e['fallback']}" if e else "no check model with room"
+                return None
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
