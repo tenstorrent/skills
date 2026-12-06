@@ -375,6 +375,28 @@ def hit_kind(run_dir) -> str:
     return TIMED_OUT if str(got.get("why") or "") == TIMEOUT_WHY else str(got.get("kind") or "")
 
 
+_PLAIN_READERS = frozenset({"grep", "egrep", "fgrep", "head", "tail", "wc", "cat", "ls"})
+
+
+def only_names_identity(run_dir) -> bool:
+    """Whether the run's hand-back was the identity refusal (GUARD_WHY) of a command that only reads: every command
+    of it is a plain reader (_PLAIN_READERS) with no redirect or substitution outside single quotes, so the
+    identity name was a search pattern, not an edit. The guard still refuses such a command; the judge counts its
+    bounce neutral."""
+    from . import hook
+    if not hit_reason(run_dir).startswith(GUARD_WHY):
+        return False
+    cmds = [str(r.get("command") or "") for r in glmassist.rows(Path(run_dir) / hook.REFUSALS_FILE)
+            if r.get("guard") == "credentials" and GUARD_WHY in str(r.get("reason") or "")]
+    if not cmds:
+        return False
+    cmd = cmds[-1]
+    rest = re.sub(r"'[^']*'", "", cmd)
+    segs = hook._segments(cmd, strip=False)   # an `X=y prog` prefix stays the first word
+    return bool(segs) and not re.search(r"[<>`]|\$\(|\$\{", rest) and all(
+        w and os.path.basename(w[0]) in _PLAIN_READERS for w in segs)
+
+
 def hit_reason(run_dir, marker: str = HIT) -> str:
     """The reason the guard ended the run in `run_dir` as a hand-back to Opus, '' when it did not; with `marker`
     RETRY, as a wait on a gate that could not reach its host."""
@@ -651,7 +673,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = F
     """Why a GLM-arm run may not run `ttp <cmd> [<action>]` with option words `flags` (and the call's positional
     `words` from the command on, where known), else None: the denylist's ttp kinds only. `ledger`: a device run
     under Opus's plan, which records and closes its own machine changes (`_own_ledger`)."""
-    if cmd in OUT_TTP or cmd == "note" and note_route(flags):
+    if (cmd in OUT_TTP or cmd == "note" and note_route(flags)) and not {"-h", "--help"} & set(flags):
         what = f"`ttp {cmd}" + (f" {note_route(flags)}" if cmd == "note" else "") + "`"
         return (f"{what} is not allowed to a run on the GLM arm: its notes go only to its own task log, "
                 f"and the coordinator decides what reaches a person, a chat or another project")
@@ -876,26 +898,34 @@ def _roots(cwd: str, run_dir: str, scratch: str = "", env=None) -> list[str]:
     """The folders a GLM run may write in: its shell's cwd, run folder, scratch and the folder it started in (a
     `cd` into a sibling folder moves the shell's cwd, never that start) and the folders its spec names (spec_dirs)."""
     run = (glm_run(env) if env is not None else None) or {}
-    return _root_paths((cwd, run_dir, scratch, run.get("cwd", ""), *run.get("dirs", []), _harness_tree(run_dir, env)))
+    return _root_paths((cwd, run_dir, scratch, run.get("cwd", ""), *run.get("dirs", []), *_harness_tree(run_dir, env)))
 
 
 def _own_roots(cwd: str, run_dir: str, env=None) -> list[str]:
     """The run's own folders a records write may still land in: its worktree (the folder it started in, its
     shell's cwd only while no start is recorded: a `cd` never makes a folder its own) and its run folder."""
     run = (glm_run(env) if env is not None else None) or {}
-    return _root_paths((run.get("cwd") or cwd, run_dir, _harness_tree(run_dir, env)))
+    return _root_paths((run.get("cwd") or cwd, run_dir, *_harness_tree(run_dir, env)))
 
 
-def _harness_tree(run_dir: str, env=None) -> str:
-    """The run's task's own harness worktree (harnesstree.DIR, beside the run folder's `runs`) while it exists, else ''.
-    A harness task that starts in the harness checkout may still work in the worktree an earlier run of it made."""
+def _harness_tree(run_dir: str, env=None) -> list[str]:
+    """The task's own extra worktrees beside the run folder's `runs`, while they exist: its harness worktree
+    (harnesstree.DIR) and a worktree it made itself in the project's `worktrees` folder, named for its task id
+    (`t<id>` or `harness-t<id>`, then an optional `-<slug>`). A harness task that starts in the harness checkout
+    works in these; another task's tree, a symlink and a name that only starts with the id (`t1` for task 12) are not."""
     from . import harnesstree
     task = str((os.environ if env is None else env).get("TTP_TASK") or "")
     runs = Path(run_dir).parent if run_dir else None
     if not task.isdigit() or runs is None or runs.name != "runs":
-        return ""
+        return []
     tree = runs.parent / harnesstree.DIR / f"t{task}"
-    return str(tree) if tree.is_dir() else ""
+    out = [str(tree)] if tree.is_dir() else []
+    mine = re.compile(rf"(?:harness-)?t{task}(?:-[\w.-]+)?\Z")
+    try:
+        out += [str(d) for d in sorted((runs.parent.parent / "worktrees").iterdir()) if mine.match(d.name) and d.is_dir() and not d.is_symlink()]
+    except OSError:
+        pass
+    return out
 
 
 RECORDS_DIRS = ("state", "harness")   # the folders a project's tt-project folder keeps its records and rules in
@@ -1736,8 +1766,8 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
     plain, _ = hook._split(REDIRECT.sub(" ", commands).replace("`", ";"))   # heredoc bodies no shell reads: gone
     for seg in hook._all_segments(plain) + hook._segments(plain, strip=False):
         words = _ttp_args(seg, project)
-        if words and (why := cli_refusal(words[0], (words[1:2] or [""])[0], [w for w in seg if w.startswith("-")],
-                                         words, deviceplan.marked(run_dir))):
+        flags = [w for w in seg[:seg.index("--") if "--" in seg else None] if w.startswith("-")]   # after `--` is text
+        if words and (why := cli_refusal(words[0], (words[1:2] or [""])[0], flags, words, deviceplan.marked(run_dir))):
             return why
     for seg in segs:
         if not seg:

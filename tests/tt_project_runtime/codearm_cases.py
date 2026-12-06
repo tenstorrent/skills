@@ -604,13 +604,15 @@ _GG_READS = [
     "ttp machines change list", "ttp machines change list x --all --json", "ttp machines outage", "ttp machines outage x",
     "ttp machines outage list", "ttp machines outage --json", "ttp status", "ttp status --json --verbose", "ttp occupancy",
     "ttp occupancy --list", "ttp stats", "ttp hostcheck", "ttp checks queue", "ttp task proj show 5", "ttp proj machines change list", "ttp machines change list 2>&1 | tail -5",
-    "ttp ci --branch b", "ttp ci --repo o/r --sha abc123 --workflow w", "ttp ci --run 5 --no-hang"]   # the CI probe only reads
+    "ttp ci --branch b", "ttp ci --repo o/r --sha abc123 --workflow w", "ttp ci --run 5 --no-hang",
+    "ttp upstream --help", "ttp notify -h", "ttp say --help", "ttp note --to p --help"]   # the CI probe only reads, and a help page posts nothing
 _GG_WRITES = [
     "ttp machines change add x 'what' --undo true", "ttp machines change edit 3 --what y", "ttp machines change close 3",
     "ttp machines set x --tag a", "ttp machines add x", "ttp machines remove x", "ttp machines push", "ttp machines tag-note a 'text'",
     "ttp machines outage x 'why' --expires 1d", "ttp machines outage x --clear", "ttp machines outage x why", "ttp machines outage --by p",
     "ttp machines outage --owner o x", "ttp machines outage --cl x", "ttp machines frobnicate", "ttp machines show x", "ttp machines", "ttp machines change",
-    "ttp machines change frobnicate", "ttp note --to p hi", "ttp notify hi", "ttp land 5", "ttp push --land"]
+    "ttp machines change frobnicate", "ttp note --to p hi", "ttp notify hi", "ttp land 5", "ttp push --land",
+    "ttp upstream --fixed ab12", "ttp notify -- --help", "ttp say hi -- -h"]
 
 
 @_pytest.mark.parametrize("cmd", _GG_READS)
@@ -4048,6 +4050,52 @@ def test_glm_guard_lets_a_harness_task_write_its_own_harness_worktree(monkeypatc
     assert why and glmguard.classify(why)[:2] == ("records", glmguard.HARMFUL), "another task's worktree stays refused"
     assert glmguard.tool_refusal(edit(other / "a.sh"), {**env, "TTP_TASK": "8"}) is None   # task 8's own
     assert glmguard.tool_refusal(edit(own / "a.sh"), {**env, "TTP_TASK": "8"})
+
+
+def test_glm_guard_lets_a_harness_task_write_a_worktree_it_made_for_itself(tmp_path):
+    """cells: guard_own_worktree"""
+    from ttp import glmguard
+    tt = tmp_path / "proj" / "tt-project"
+    harness, rd, trees = tt / "harness", tt / "state" / "runs" / "9", tt / "worktrees"
+    for name in ("t7-rollout-idle", "harness-t7", "t7", "t70-x", "t8-x", "t7x", "t7-"):
+        (trees / name).mkdir(parents=True)
+    (trees / "t7-link").symlink_to(trees / "t8-x")
+    rd.mkdir(parents=True)
+    glmguard.mark(rd)
+    glmguard.mark_run(rd, False, cwd=str(harness))
+    env = {"TTP_RUN_DIR": str(rd), "TTP_TASK": "7", glmguard.RUN_ENV: "1"}
+    edit = lambda path: {"tool_name": "Edit", "tool_input": {"file_path": str(path)}, "cwd": str(harness)}
+    for name in ("t7-rollout-idle", "harness-t7", "t7"):
+        assert glmguard.tool_refusal(edit(trees / name / "bin" / "a.py"), env) is None, name
+        assert glmguard.shell_refusal(f"echo x > {trees / name}/b.txt", str(harness), str(rd), env) is None, name
+    for name in ("t70-x", "t8-x", "t7x", "t7-link"):   # another task's tree, an id that only starts like it, a symlink
+        why = glmguard.tool_refusal(edit(trees / name / "a.py"), env)
+        assert why and glmguard.classify(why)[:2] == ("records", glmguard.HARMFUL), name
+    assert glmguard.tool_refusal(edit(trees / "t8-x" / "a.py"), {**env, "TTP_TASK": "8"}) is None   # task 8's own
+    assert glmguard.tool_refusal(edit(trees / "t7-rollout-idle" / "a.py"), {**env, "TTP_TASK": "8"})
+
+
+def test_the_judge_counts_a_guard_refusal_of_a_read_only_command_naming_the_identity_as_no_bounce(tmp_path):
+    """cells: judge_identity_grep"""
+    from ttp import glmguard, glmshare, hook
+    reason = f"{glmguard.GUARD_WHY}: {glmguard.OTHER_PROJECT_HINT}"
+    grep = ("grep -rn '\"TTP_PROJECT\"\\|TTP_PROJECT=' plugins/tt-project/runtime/ttp/*.py | head -30; "
+            "grep -n \"def _ttp_run\" -A15 tests/*.py | head -30")
+    ran = []
+    for i, cmd in enumerate((grep, "TTP_PROJECT=other grep x a", "grep -n x a > TTP_PROJECT=y", "sed -i 's/a/b/' f.py",
+                             "grep x $(TTP_PROJECT=o true)")):
+        rd = tmp_path / str(i)
+        rd.mkdir()
+        glmguard.hit(rd, reason)
+        (rd / hook.REFUSALS_FILE).write_text(json.dumps({"guard": "credentials", "reason": reason, "command": cmd}) + "\n")
+        ran.append(glmshare._infra_bounce(str(rd)))
+    assert ran == [True, False, False, False, False]
+    rd = tmp_path / "other"   # a read-only command refused for another reason is counted
+    rd.mkdir()
+    glmguard.hit(rd, "it writes outside its worktree: /x")
+    (rd / hook.REFUSALS_FILE).write_text(json.dumps({"guard": "records", "reason": "it writes outside its worktree: /x",
+                                                     "command": grep}) + "\n")
+    assert not glmshare._infra_bounce(str(rd))
 
 
 @_pytest.mark.away_from_tmp
