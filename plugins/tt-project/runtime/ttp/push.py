@@ -4961,7 +4961,6 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
     limit = checkwall.silent_limit(cmd)
     if collect is None or limit <= 0 or now - max(collect.grew, quiet_from) < limit:
         return False
-        return False
     _kill_check(proc)
     say(f"check printed no output line for {limit:g} s (its silence limit, silent_s) and was ended: a hang, "
         f"timed out, not a pass: {cmd}{where(cmd)}")
