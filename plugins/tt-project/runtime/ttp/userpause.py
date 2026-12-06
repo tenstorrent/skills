@@ -160,18 +160,20 @@ def _resolve_tested_path(raw: str, root: Path | str | None) -> Path | None:
     return p
 
 
-def _gate_paths(probe: object, cfg: dict | None, root: Path | str | None) -> list[Path]:
-    """The known user-marker paths `probe` requires (user_gate), relative ones from `root`."""
-    return [p for raw in user_gate(probe, cfg) if (p := _resolve_tested_path(raw, root)) is not None]
+def _gate_paths(probe: object, cfg: dict | None, root: Path | str | None) -> list[Path | None]:
+    """The user-marker paths `probe` requires (user_gate), relative ones from `root`; one that cannot
+    be resolved is None."""
+    return [_resolve_tested_path(raw, root) for raw in user_gate(probe, cfg)]
 
 
 def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None = None) -> bool:
     """Whether `probe` cannot pass until the user's word: its plain user-pause file tests fail now, or a
     required user marker (user_gate) is missing now (relative paths from `root`, where probes run).
-    A required path that still holds a variable after expansion is unknown: not gated."""
+    A marker path that cannot be resolved (a variable left after expansion, a relative path with no
+    `root`) counts as missing: the hold stays."""
     if is_probe(probe, cfg) and not user_gate(probe, cfg):
         return True   # an alternate pass path keeps the pause's established gate semantics
-    return any(not p.exists() for p in _gate_paths(probe, cfg, root))
+    return any(p is None or not p.exists() for p in _gate_paths(probe, cfg, root))
 
 
 def gate_opened(probe: object, cfg: dict | None = None, root: Path | str | None = None,
@@ -181,6 +183,8 @@ def gate_opened(probe: object, cfg: dict | None = None, root: Path | str | None 
     timed from there, so a wait held by the user is not stale the moment the marker appears."""
     at = None
     for p in _gate_paths(probe, cfg, root):
+        if p is None:
+            return None
         try:
             m = p.stat().st_mtime
         except OSError:

@@ -1139,15 +1139,16 @@ def test_a_user_gated_wait_is_live_again_once_its_marker_exists_and_unknown_path
     """While its user marker is missing, a `marker && gate` wait raises neither a probe stall nor
     wait_stale (the daemon logs 'wait_stale not raised: user hold' once); once the user's word wrote the
     marker, the gate is a live probe timed from the marker's mtime: both raise once the stall threshold
-    (or max_hold_s) has passed since then, not before. A marker path that still holds a variable is unknown:
-    not gated."""
+    (or max_hold_s) has passed since then, not before. A marker path that cannot be resolved (a variable
+    left unexpanded, a relative path with no root) stays gated; a resolvable one is gated only while missing."""
     from ttp import progress, userpause
     from ttp.daemon import Daemon
     p = make(env)
     d = Daemon(p.base)
     probe = "test -e state/user-words/user-go && test -e state/out-ready || exit 1"
-    assert not userpause.user_gated("test -e $NO_SUCH_VAR_T6615/user-go && a", None, p.root)
-    assert not userpause.user_gated(probe, None, None), "relative path, no root: unknown"
+    assert userpause.user_gated("test -e $NO_SUCH_VAR_T6615/user-go && a", None, p.root), "unexpanded variable"
+    assert userpause.user_gated(probe, None, None), "relative path, no root: unresolved, still gated"
+    assert userpause.user_gated(probe, None, p.root), "resolvable, marker missing"
     wid = _due_waiting_task(p, probe, since_ago=7 * 24 * 3600)
     now = time.time()
     for i in range(21):
@@ -1201,7 +1202,7 @@ def test_a_user_gate_opens_at_its_latest_marker_mtime_capped_at_now(env):
     b.write_text("")
     os.utime(b, (now - 200, now - 200))
     assert userpause.gate_opened(probe, None, p.root, now) == pytest.approx(now - 200)
-    assert userpause.gate_opened(probe, None, None, now) is None, "relative path, no root: unknown"
+    assert userpause.gate_opened(probe, None, None, now) is None, "relative path, no root: unresolved"
     os.utime(a, (now + 900, now + 900))
     assert userpause.gate_opened(probe, None, p.root, now) == now
     assert userpause.gate_opened("test -e state/user-words/user-a || true", None, p.root, now) is None
@@ -1596,7 +1597,7 @@ def _stalled(p, d, probe, deps=(), now=None, ago=7200):
         p.db.update_task(tid, depends_on=json.dumps(list(deps)))
     for i in range(21):
         d._start_verdict(p.db.task(tid), 1, now - ago - 3800 + i * 180)
-    progress.check(p.db, p.config(), p.state, now - ago)
+    progress.check(p.db, p.config(), p.state, now - ago, where=p)
     assert f"stall:probe:#{tid}" in progress.load(p.db)["raised"]
     return tid
 
@@ -1697,7 +1698,14 @@ def test_user_gated_probe_stalls_are_left_without_a_recheck_release_or_wake(env)
     p = make(env)
     d, now = Daemon(p.base), time.time()
     dep = _done_task(p)
+    files = [p.root / "state/user-go", p.root / "state/out-ready"]
+    for f in files:   # the stall was raised while the markers existed (older than it); the user's hold is back
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+        os.utime(f, (now - 90000, now - 90000))
     marker = _stalled(p, d, "test -e state/user-go && test -e state/out-ready || exit 1", deps=[dep], now=now)
+    for f in files:
+        f.unlink()
     secret = _stalled(p, d, "ttp secret get api-token >/dev/null || exit 1", deps=[dep], now=now)
     asked = _stalled(p, d, _LIVE_START, deps=[dep], now=now)
     p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,'out','ask',?,0)",
