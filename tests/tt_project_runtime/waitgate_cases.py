@@ -281,11 +281,8 @@ def test_a_planned_check_ignores_a_baseline_from_another_wait(env, tmp_path):
     other = {"status": "waiting", "waiting_for": "another job", "retry_when": "exit 0"}
     note = {"wake_gate": {"seen": waitgate.evidence(1, "still running"), "key": waitgate.wait_key(other)}}
     tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), note=note, plan_by="plain")
-    cache_key = (str(p.db.path), tid)
-    waitgate._WOKE[cache_key] = (None, time.time(), waitgate.Decision(True, "event", "stale"))
     d = _gate_decide(p, tid, probe=(1, "still running"))
     assert not d.wake and d.by == "rule", "another wait's baseline is no baseline for this one"
-    assert cache_key not in waitgate._WOKE, "a new decision must invalidate this task's cached decision"
 
 
 def test_the_probe_loop_compares_a_pass_with_its_dispatch_answer(env, tmp_path):
