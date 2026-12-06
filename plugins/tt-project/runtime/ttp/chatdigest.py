@@ -395,7 +395,7 @@ def outcome_line(item: dict, facts: dict) -> str:
     head = f"#{item['task']} " + " ".join(str(item.get("title") or "").split())
     line = f"{head[:200]}: {outcome_words(facts)}"
     from . import handback
-    line += handback.need_line(item["task"], facts.get("need"))
+    line += handback.need_line(item["task"], facts.get("need"), facts.get("wait"))
     return line if len(line) <= LINE_MAX else line[:LINE_MAX - 3].rstrip() + "..."
 
 

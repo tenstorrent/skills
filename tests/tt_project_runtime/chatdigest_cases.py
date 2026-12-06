@@ -850,3 +850,46 @@ def test_a_reply_due_hand_off_shows_whole_in_the_digest_and_a_longer_one_cuts_at
     kept = body.split("\n[", 1)[0]
     assert kept.rstrip().endswith("passed on the second try |"), kept[-80:]
     assert "[cut]" not in coord.digest(p, {}, [_cd_due(p, long["id"])["id"]], []), "the event shows whole"
+
+
+def _nl_gate(p, title, when):
+    tid = p.db.add_task(title, "s", origin="user")
+    p.db.x("UPDATE tasks SET labels=? WHERE id=?", (json.dumps([f"start_when:{when}"]), tid))
+    return tid
+
+
+def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
+    """The chat's need line and `ttp status` say 'needs you' only for a real ask of the user: an open ask
+    naming the task, or a gate only the user's word passes. A start_when on the task's own run files or on a
+    time, a wait on checks or a deploy, a dependency read as a plain wait, 'nothing is needed from you'."""
+    from ttp import chatdigest, handback, waits
+    from ttp.cli import status_text
+    p = make(env)
+    own = _nl_gate(p, "replay", f"d={p.root}/runs/7; test -e $d/replay-claude.rc && test -e $d/replay-tt.rc "
+                                f"|| test $(date +%s) -gt 4102444800")
+    word = _nl_gate(p, "marker", f"test -e {p.root}/state/user-go-ahead || exit 1")
+    asked = p.db.add_task("asked", "s", origin="user")
+    p.db.post("out", f"Please decide on task #{asked}.", kind="ask", severity="high")
+    out = status_text(p)
+    assert f"needs you (#{own}," not in out, out                       # (1) its own files or a time
+    assert f"needs you (#{word}, gated on your word)" in out, out       # (3) the user's marker
+    assert [t["id"] for t in waits.gated_on_ask(p.db)] == [word]
+
+    def line(tid, need):
+        w = handback.need_wait(p.db, tid, need)
+        return handback.need_line(tid, need, w), w
+    mine = "waiting on its own detached replay drivers to finish"
+    text, w = line(own, mine)
+    assert "Needs from you" not in text and "nothing is needed from you" in text and w["kind"] != "user", text   # (1)
+    for reason in ("waiting for the checks to finish", "waiting for the deploy lock", "its dependency #3 failed"):
+        text, w = line(own, reason)                                                                              # (4)
+        assert "Needs from you" not in text and "nothing is needed from you" in text, text
+    text, w = line(asked, "needs your call on the plan")
+    assert text == "\nNeeds from you: needs your call on the plan" and w["kind"] == "user"                       # (2)
+    p.db.x("UPDATE tasks SET status='blocked', labels=? WHERE id=?",   # a hold's anchor lives only on a blocked task
+           (json.dumps([f"waits:when:test -e {p.root}/state/user-go-ahead"]), word))
+    text, w = line(word, "waiting for the go-ahead")                                                             # (3)
+    assert w["kind"] == "user" and text.startswith("\nNeeds from you:"), text
+    item = {"task": own, "title": "replay"}
+    fb = chatdigest.outcome_line(item, {"need": mine, "wait": handback.need_wait(p.db, own, mine)})
+    assert "Needs from you" not in fb and "nothing is needed from you" in fb, fb

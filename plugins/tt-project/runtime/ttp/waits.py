@@ -11,7 +11,7 @@ import json
 import re
 import time
 
-from . import timefmt
+from . import timefmt, userpause
 
 KINDS = ("user", "resource", "budget", "review", "coordinator", "time")
 _WHO = {"user": "you", "resource": "a resource", "budget": "budget", "review": "a review",
@@ -111,7 +111,7 @@ def _user_paused(detail: str, paused: dict | None) -> str:
 
 
 def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where=None,
-              paused: dict | None = None, entered: float | None = None) -> dict:
+              paused: dict | None = None, entered: float | None = None, cfg: dict | None = None) -> dict:
     """What `task` waits on: {"kind": one of KINDS, "text": "waits on ...", "since": epoch or None,
     "age": "3.2h" or "unknown", "updated": epoch or None, "age_text": "waiting 3.2h, last update 0.5h ago",
     "asks": [ask ids]}. The `waits:` label wins, then open asks that name the task, then the
@@ -146,6 +146,8 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
         kind, detail = _from_reason(task.get("blocked_reason") or "")
     if kind == "resource" and (name := _user_paused(detail, paused)):
         kind, detail = "user", f"{name}, which you paused"
+    elif kind == "resource" and userpause.probe_of(task, cfg):   # only the user's word creates that marker
+        kind, detail = "user", "the marker file your word creates"
     if kind == "time" and re.fullmatch(r"[0-9]+(\.[0-9]+)?", detail):
         text = "waits until " + timefmt.long(float(detail), where)
     elif kind in ("resource", "time") and detail:
@@ -175,14 +177,15 @@ def _asked(linked: list[dict], since: float | None) -> float | None:
 
 
 def split(tasks: list[dict], open_asks: list[dict], now: float | None = None, where=None,
-          paused: dict | None = None, entered: dict | None = None) -> tuple[list[dict], list[dict]]:
+          paused: dict | None = None, entered: dict | None = None,
+          cfg: dict | None = None) -> tuple[list[dict], list[dict]]:
     """Blocked tasks as (waiting on the user, stuck with the project on it), each task with its
     `wait` (see wait_kind); `entered` is {task id: when its stuck episode began} (unknown if absent)."""
     you, stuck = [], []
     for t in tasks:
         if t.get("status") != "blocked":
             continue
-        w = wait_kind(t, open_asks, now, where, paused, (entered or {}).get(t["id"]))
+        w = wait_kind(t, open_asks, now, where, paused, (entered or {}).get(t["id"]), cfg)
         (you if w["kind"] == "user" else stuck).append({**t, "wait": w})
     return you, stuck
 
@@ -195,18 +198,39 @@ def blocked(db, now: float | None = None, where=None, ages: bool = True) -> tupl
     tasks = db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY priority, id")
     now = time.time() if now is None else now
     return split(tasks, open_asks(db), now, where, db.paused_resources(),
-                 entered_map(db, tasks, now) if ages else None)
+                 entered_map(db, tasks, now) if ages else None, _project(db)[0])
+
+
+def _project(db) -> tuple[dict, object]:
+    """(settings, root) of the project that owns `db`, for the user-marker tests: ({}, None) when unreadable."""
+    try:
+        from pathlib import Path
+        from .project import Project
+        p = Project(Path(db.path).parent.parent)
+        return p.config(), p.root
+    except Exception:   # a project that cannot be read has no user marker to test
+        return {}, None
+
+
+def need_wait(db, task_id: int, need: str) -> dict:
+    """What a hand-off that ends blocked on `need` waits on, as {"kind", "text"} (wait_kind's): the chat's
+    need line is 'Needs from you' only for kind "user"; a wait on the project's own work is a plain wait."""
+    cfg, _ = _project(db)
+    t = {**(db.task(task_id) or {"id": task_id}), "status": "blocked", "blocked_reason": need}
+    w = wait_kind(t, open_asks(db), paused=db.paused_resources(), cfg=cfg)
+    return {"kind": w["kind"], "text": w["text"]}
 
 
 def gated_on_ask(db, asks: list[dict] | None = None) -> list[dict]:
-    """Queued tasks deferred on a start gate (`start_when`) that an open ask names as #<id>: only the
-    user's answer can make the gate pass, so they wait on the user too."""
+    """Queued tasks deferred on a start gate (`start_when`) that only the user's word can pass: one an open
+    ask names as #<id>, or one that needs a user marker file (userpause) still missing. A gate on the
+    project's own jobs, a time or a check is no such task."""
     from .db import deferral
     asks = open_asks(db) if asks is None else asks
-    if not asks:
-        return []
+    cfg, root = _project(db)
     return [t for t in db.q("SELECT * FROM tasks WHERE status='queued' ORDER BY priority, id")
-            if deferral(t).get("when") and asks_for(t["id"], asks)]
+            if (when := deferral(t).get("when"))
+            and (asks_for(t["id"], asks) or userpause.user_gated(when, cfg, root))]
 
 
 def on_user(db, now: float | None = None, where=None, ages: bool = True) -> dict:

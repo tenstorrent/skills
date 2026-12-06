@@ -1943,7 +1943,8 @@ def status_text(p: Project, verbose: bool = False) -> str:
     you, stuck = wy["tasks"], wy["held"]
     for t in wy["gated"][:6]:
         on = "; ".join(pendingask.full(a) for a in waits.asks_for(t["id"], wy["asks"]))
-        lines.append(f"  needs you (#{t['id']}, gated on an open ask): {t['title']}" + (f" — {on}" if on else ""))
+        gate = "gated on an open ask" if on else "gated on your word"
+        lines.append(f"  needs you (#{t['id']}, {gate}): {t['title']}" + (f" — {on}" if on else ""))
         whole.add(lines[-1])
     for t in you[:6]:
         lines.append(f"  needs you (#{t['id']}, {t['wait']['age_text']}): {t['title']} — {t['wait']['text']}")

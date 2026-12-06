@@ -9294,6 +9294,7 @@ class Daemon:
                 log(self.p, f"review {task['id']}: earlier reviews not marked superseded: {e}")
         reply_text = None   # a code change's done reply, posted or held once its review is known
         need = db.for_user(upd.get("blocked_reason")) if new == "blocked" else None
+        need_w = handback.need_wait(db, task["id"], need) if need else None
         if task["reply_chat"] and new in ("done", "failed", "blocked"):
             if isinstance(result, dict) and result.get(replymsg.CHAT_RUN):   # a chat-provider run: Opus's write-up only
                 text = db.for_user(replymsg.text(result)) if not replymsg.guard(result) else ""
@@ -9303,7 +9304,7 @@ class Daemon:
                 text = db.for_user(replymsg.text(result) if new == "done"
                                    else f"(task #{task['id']} {outcome}) {summary}")
                 if need and need not in summary:
-                    text += handback.need_line(task["id"], need)
+                    text += handback.need_line(task["id"], need, need_w)
             # The chat never gets the hand-off: chatdigest.handoff raises the reply_due event the
             # coordinator answers in plain words. A code change's done reply waits for the review
             # decision below (_hold_reply), so its event carries the landing facts.
@@ -9313,7 +9314,7 @@ class Daemon:
             else:
                 chatdigest.handoff(db, self.cfg, task, new, msgparts.cut(
                     text, f"task #{task['id']}'s hand-off (`ttp task {self.p.name} show {task['id']}`)"),
-                    p=self.p, facts={"need": need})
+                    p=self.p, facts={"need": need, "wait": need_w})
         sev = "high" if new == "blocked" else "normal"
         fups = result.get("followups") if isinstance(result, dict) else None
         fups = [f for f in fups if isinstance(f, dict) and f.get("title")] if isinstance(fups, list) else []

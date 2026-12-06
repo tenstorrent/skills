@@ -40,13 +40,24 @@ def machine_need(need) -> bool:
     return bool(MACHINE_NEED.search(str(need or "")))
 
 
-def need_line(task_id, need) -> str:
-    """The line a task's chat hand-off ends with for its blocked reason `need`."""
+def need_wait(db, task_id, need) -> dict | None:
+    """What blocked reason `need` makes the task wait on ({"kind", "text"}, waits.wait_kind's), None for no need."""
+    from . import waits
+    need = str(need or "").strip()
+    return waits.need_wait(db, task_id, need) if need and not machine_need(need) else None
+
+
+def need_line(task_id, need, wait: dict | None = None) -> str:
+    """The line a task's chat hand-off ends with for its blocked reason `need`. `wait` is need_wait's: only
+    a wait on the user (an open ask, a hold or marker only their word lifts) reads 'Needs from you';
+    a wait on the project's own jobs, checks or time says what it waits on and that nothing is needed."""
     need = str(need or "").strip()
     if not need:
         return ""
     if machine_need(need):
         return f"\nTask #{task_id} needs another run; nothing is needed from you."
+    if wait and wait.get("kind") != "user":
+        return f"\nTask #{task_id} {wait.get('text') or 'waits on the coordinator'}; nothing is needed from you."
     return f"\nNeeds from you: {need}"
 
 

@@ -85,6 +85,8 @@ class _ReadOnly:
 
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        # where the project's db lives: waits finds its settings and root from it, to test user markers
+        self.path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
 
     def q(self, sql: str, args: tuple = ()) -> list[dict]:
         cur = self.conn.execute(sql, args)

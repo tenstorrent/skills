@@ -857,7 +857,7 @@ def _payload_tasks(p: Project, db: DB, now: float, tz, warn_s: float) -> list[di
         t["pushed"] = [{k: x.get(k) for k in ("branch", "sha", "version", "status")} for x in pushed
                        if isinstance(x, dict)] or None if isinstance(pushed, list) else None   # what the push queue pushed for a review
         t["gate"] = startgate.view(db, t, now, warn_s, start_gates) if t["status"] == "queued" else None
-        t["wait"] = waits.wait_kind(t, asks, now, tz, paused, entered.get(t["id"])) if t["status"] == "blocked" else None
+        t["wait"] = waits.wait_kind(t, asks, now, tz, paused, entered.get(t["id"]), cfg) if t["status"] == "blocked" else None
         d = deferral(t)
         t.update(depends_on=dependency_ids(t), waits_on=unmet.get(t["id"], []), continues=continues_id(t),
                  start_after=d.get("after"), start_when=d.get("when"), start_why=d.get("why"),
