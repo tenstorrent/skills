@@ -9,11 +9,11 @@ task dispatch holds only because its provider's live worker runs fill every slot
 its daemon pre-checks waiting for a host slot is a checks wait), a device or other `ttp lock` resource, an outside
 batch pool (`ttp pool-wait`, Slurm) or CPU admission (a reason naming admission and CPU or load). An urgent task
 waiting on any other probe (its own retry_when or start_when: a detached job, a smoke, a cluster job) is queue
-"own": raised at its configured mark (15 min when unset), at once while a user pause holds one of its
-resources, naming the probe's last words and its resources, with routes around it. A live detached job the probe checks raises
-nothing; its end, a failed step or a probe with another condition such as a deadline still does. An urgent task whose gate is only `landed:#<id>`
-is a dependency on that producer: no wait while the producer is on schedule, else queue "producer", raised
-after the same time, naming the producer and its state. Each task and queue
+"own": raised at coordinator.queue_wait_escalate_min (default 30 min), at once while a user pause holds one
+of its resources, naming the probe's last words and its resources, with routes around it. A live detached job the probe checks
+raises nothing; its end, a failed step or a probe with another condition such as a deadline still does. An urgent task whose gate
+is only `landed:#<id>` is a dependency on that producer: no wait while the producer is on schedule, else queue "producer", raised
+after min(configured mark, 15 min), naming the producer and its state. Each task and queue
 waiting past the threshold raises one must-act event (KIND, mustact.py): the queue, its cap and occupancy,
 who holds and waits for each place (rewritten each scan while the item is unread, so it names the holders of
 the moment it is read), the wait so far, and options() computed from config and host state,
@@ -49,8 +49,7 @@ KIND = "queue_wait"
 KV = "queue_wait"   # {"open": {episode: {task, queue, since, opened, seen, acted, raise, ans}}, "hist": [ended], "told": [episode],
 #                     "answers": {"<queue>:<res>": {key, cause, depth, wait, at, keys}}}
 DEFAULT_MIN = 30.0
-URGENT_OWN_MIN = 15.0
-URGENT_OWN_S = URGENT_OWN_MIN * 60
+URGENT_OWN_S = 15 * 60
 GRACE_S = 1800.0   # a wait not seen this long ends its episode; a shorter gap is the same wait
 HIST_KEEP_S = 7 * 86400.0
 HIST_MAX = 300
@@ -607,7 +606,6 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     from . import alerts, unstarted
     now = time.time() if now is None else now
     db, thr = p.db, threshold_s(cfg)
-    urgent_thr = threshold_s(cfg, URGENT_OWN_MIN)
     if thr <= 0:
         return []
     st = db.kv(KV) or {}
@@ -618,10 +616,8 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     for w in collect(p, cfg, now, host, device, hold):
         ep = episode(w)
         if w["queue"] in URGENT_QUEUES:
-            probe = w.get("probe") or ""
             for old_ep, old in list(opened.items()):
-                if old["task"] == w["task"] and old["queue"] in URGENT_QUEUES and (
-                        old_ep != ep or old.get("probe") != probe):
+                if old["task"] == w["task"] and old["queue"] in URGENT_QUEUES and old_ep != ep:
                     _finish_episode(db, st, old_ep, now)   # a new condition, not the parked wait resuming
         rec = opened.get(ep)
         if rec is None and w["queue"] in URGENT_QUEUES:
@@ -646,7 +642,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         if rec is not None and not rec.get("acted") and rec.get("parked"):
             _park_event(db, ep, rec.pop("parked"))
         urgent_limit = 0 if w["queue"] in URGENT_QUEUES and w["held"] else \
-            (urgent_thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)) if w["queue"] in URGENT_QUEUES else thr
+            (thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)) if w["queue"] in URGENT_QUEUES else thr
         if rec is not None and now - w["since"] >= urgent_limit:
             rec.pop("pending", None)
         if now - w["since"] >= urgent_limit:
