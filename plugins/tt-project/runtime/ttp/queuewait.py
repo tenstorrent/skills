@@ -621,7 +621,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             probe = w.get("probe") or ""
             for old_ep, old in list(opened.items()):
                 if old["task"] == w["task"] and old["queue"] in URGENT_QUEUES and (
-                        old_ep != ep or old.get("probe") not in (None, probe)):
+                        old_ep != ep or old.get("probe") != probe):
                     _finish_episode(db, st, old_ep, now)   # a new condition, not the parked wait resuming
         rec = opened.get(ep)
         if rec is None and w["queue"] in URGENT_QUEUES:

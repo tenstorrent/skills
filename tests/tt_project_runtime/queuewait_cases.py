@@ -394,6 +394,9 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkey
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
     assert pending_line.startswith("queue_wait_over: no queue wait")
+    st = p.db.kv(queuewait.KV)
+    st["open"][f"{tid}:own"].pop("probe")   # an episode recorded before probes were kept
+    p.db.set_kv(queuewait.KV, st)
     hand.update(retry_when="ttp detach --check /runs/other.rc", waiting_since=now + 21 * 60)
     progress.note_probe(p.db, tid, hand["retry_when"], 4, "job: gone without an exit code", now=now + 21 * 60)
     p.db.update_task(tid, result=json.dumps(hand))
