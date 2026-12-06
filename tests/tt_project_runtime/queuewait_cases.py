@@ -392,6 +392,23 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkey
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
 
 
+def test_queue_wait_a_parked_acted_episode_stays_settled(env):
+    """Reopening a parked episode does not revive an item whose action already settled it."""
+    from ttp import queuewait
+    p = make(env)
+    now = time.time()
+    tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code")
+    assert len(queuewait.scan(p, {"coordinator": {}}, now, {})) == 1
+    ev = _qw_events(p, "queued")[0]
+    st = p.db.kv(queuewait.KV)
+    rec = st["open"][f"{tid}:own"]
+    rec["acted"], rec["parked"] = "task_update", ev["id"]
+    p.db.set_kv(queuewait.KV, st)
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+    assert queuewait.scan(p, {"coordinator": {}}, now + 60, {}) == []
+    assert _qw_events(p, "queued") == []
+
+
 def test_queue_wait_skips_running_checks_and_finished_tasks(env):
     """A worker whose own checks run (cap 0: the host view lists none) waits on no queue; a done or
     cancelled task whose label is still in the host queue raises nothing, so no option names it."""
