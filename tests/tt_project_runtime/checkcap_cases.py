@@ -5541,7 +5541,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             assert "stale" not in (run / cli.CHECKS_HARNESS_FAULT).read_text()
         if scenario == "deleted-cwd":
             assert log.count(f"ttp checks: in {repo} on") == 2
-            assert "restoring the recorded worktree" in out
+            assert ("re-execution lost its working directory ([Errno 2] No such file or directory); "
+                    "restoring the recorded worktree") in out
             assert "resolving the worktree through Path.cwd" in out
         assert cli._checks_report(run) == 0   # a completed probe, for success and both kinds of failure
         assert scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure",
