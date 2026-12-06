@@ -6271,6 +6271,7 @@ def test_post_land_deadline_cut_probes_fall_back_but_full_timeouts_back_off(env,
     monkeypatch.setattr(checkspill, "time", fake_time)
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 1.0)
+    monkeypatch.setattr(checkspill, "PROBE_MIN_LEFT_S", 0.0)
     claim, sent = postland._spill_while_loaded(p, cmd, "a" * 40, said.append, "")
     assert claim is None and sent == cmd
     assert 0 < len(calls) <= 2, "one bounded pass probes each host at most once"
@@ -6297,6 +6298,7 @@ def test_post_land_loaded_host_bounds_always_failing_probes_then_stops_the_local
     monkeypatch.setattr(checkcap, "cores", lambda: 8)
     monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
     monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 0.05)
+    monkeypatch.setattr(checkspill, "PROBE_MIN_LEFT_S", 0.0)
     monkeypatch.setattr(postland, "LOCAL_SPILL_POLL_S", 0.01)
     monkeypatch.setattr(checkspill, "PROBE_TIMEOUT_S", 0.01)
     monkeypatch.setattr(checkspill, "PROBE_RETRY_DELAY_S", 0.001)

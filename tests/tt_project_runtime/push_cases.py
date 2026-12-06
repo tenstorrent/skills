@@ -23407,7 +23407,7 @@ def test_a_push_batch_waits_for_an_upgrade_once_per_round_never_per_entry_and_lo
     the push each check again), never each entry's rebase. The marker and log carry each phase's seconds."""
     from ttp import locks, push
     monkeypatch.setattr(push, "UPGRADE_WAIT_S", 0.02)
-    monkeypatch.setattr(push.Steps.__init__, "__defaults__", (lambda m: None, 0.01))
+    monkeypatch.setattr(push.Steps.__init__, "__defaults__", (lambda m: None, 0.01, None))
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
     p.set_config("delivery.after_push", ["true"])
     heads = [_entry(repo, f"e{n}", {f"f{n}.txt": f"{n}\n"}) for n in (1, 2, 3, 4)]
