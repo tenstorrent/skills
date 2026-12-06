@@ -37852,6 +37852,11 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
+    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 2400.0)
+    monkeypatch.setattr(sys.modules[__name__], "_run_to_end",
+                        lambda argv, **kwargs: seen.update(kwargs) or subprocess.CompletedProcess(argv, 0, "", ""))
+    test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path / "loaded", "t1436")
+    assert (seen["timeout"], seen["cap_timeout"]) == (2400.0, 2400.0)
 
 
 def test_path_sensitive_nested_pytest_ignores_an_outer_selector(tmp_path):

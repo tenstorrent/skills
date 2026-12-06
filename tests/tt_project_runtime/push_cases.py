@@ -18648,16 +18648,17 @@ def test_a_push_check_time_limit_counts_run_time_not_its_wait_for_a_test_pool_sl
 
 
 def _progress_timed_wait(monkeypatch, tmp_path, lines_until, ends_at, limit_s=900.0, every=60, collect=True,
-                       load=1.0, remote=False):
+                       load=1.0, remote=False, silent_s=600):
     """push._timed_wait on a fake clock from 1000 for a running check that prints an output line every `every`
     seconds until `lines_until` seconds in, and exits 0 at `ends_at`. (exit code, what the push said, seconds)."""
     from ttp import push, service, workerloss
     monkeypatch.setattr(service, "load_per_core", lambda: load)
-    cmd = "pytest -q"
+    cmd = push.check_list([{"run": "pytest -q", "silent_s": silent_s}])[0]
     if remote:
         class Remote:
             host = "box"
         cmd = Remote()
+        cmd.silent_s = silent_s
         monkeypatch.setattr(push.remoteload, "reading", lambda host: (load * 32, 32))
     clock = [1000.0]
     monkeypatch.setattr(push.time, "time", lambda: clock[0])
@@ -18700,14 +18701,15 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "e", 10 ** 5, 5000, collect=False)
     assert rc == 124 and 900 <= t < 905, (t, said)
     # At 8x load the output interval crosses the ordinary silence limit too.
-    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "loaded", 1400, 1400, every=700, load=8.0)
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "loaded", 1400, 1400, every=700, load=8.0,
+                                       silent_s=0)
     assert rc == 0 and t == 1400 and "1440 s without a line" in said, (t, said)
     # Three runnable processes per core make a 400 s output interval slow, not hung.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "f", 1600, 1600, every=400, load=3.0)
     assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "g", 400, 5000, every=400, load=3.0)
     assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
-    # The remote check host's load scales both the progress and ordinary silence windows.
+    # The remote check host's load scales the progress window.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "remote-f", 1600, 1600, every=400, load=3.0,
                                        remote=True)
     assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
@@ -24275,11 +24277,14 @@ def test_a_push_check_that_prints_no_line_for_its_silence_limit_is_ended_as_a_ha
     from ttp import push
     monkeypatch.setattr(push, "CHECK_POLL_S", 0.05)
     monkeypatch.setattr(push, "check_limit_s", None)
-    monkeypatch.setattr(push.service, "load_per_core", lambda: 1.0)
     quiet = push.check_list([{"run": "sh -c 'echo started; sleep 20'", "silent_s": 0.4}])[0]
     said, t0 = [], time.monotonic()
     assert push._run_one(quiet, tmp_path, dict(os.environ), said.append) == push.CHECKS_FAILED, said
     assert time.monotonic() - t0 < 15, "ended by its silence limit, not by the sleep"
+    assert any("printed no output line for 0.4 s (its silence limit, silent_s)" in x for x in said), said
+    monkeypatch.setattr(push.service, "load_per_core", lambda: 3.0)
+    said = []
+    assert push._run_one(quiet, tmp_path, dict(os.environ), said.append) == push.CHECKS_FAILED, said
     assert any("printed no output line for 0.4 s (its silence limit, silent_s)" in x for x in said), said
     chatty = push.check_list([{"run": "sh -c 'for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done'",
                                "silent_s": 0.8}])[0]
