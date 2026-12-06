@@ -448,6 +448,11 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
     p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
     assert rm.older(p, p.db, "3 orion drops since the swap") == []
+    p.add_memory("box01 is dropped only after results are saved.", kind="decision")
+    p.add_memory("Record box01 results after each run.", kind="decision")
+    orders = ("box01 should be dropped", "no longer use box01, results recorded there are bad",
+              "change the nightly reports retention to 14 days")
+    assert not [order for order in orders if not rm.older(p, p.db, order)]
     assert rm.older(p, p.db, "box01 = box02") == []
     for order in ("box01 = box02 for the nightly report", "set box01 to box02 for the nightly report"):
         got = rm.older(p, p.db, order)

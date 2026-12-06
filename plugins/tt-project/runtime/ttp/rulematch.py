@@ -29,7 +29,7 @@ KV = "rulematch:"   # + message id: {"msg", "items": [older()'s rows]}
 GONE = ":gone"   # kv rulematch:<msg id>:gone {"ts"}: the rule is gone
 CHECKED = "rulematch-checked:"   # + message id: {"at", "left"}: the last overdue check of a message's rules
 CHECK_S = 3600
-MATCHER = 5   # bump when older() changes: each stored record is re-matched once by the new matcher
+MATCHER = 6   # bump when older() changes: each stored record is re-matched once by the new matcher
 MAX = 5
 OPEN_S = 48 * 3600
 OVERDUE_S = 24 * 3600
@@ -112,24 +112,28 @@ _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\b
                      r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
+# Recall is intentional: a status report naming an alias may match; close a false line with rule-gone --keep.
 def _names_change(text: str, value: str) -> bool:
     """Whether `value` is the object of a change or the subject of a change predicate."""
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
-        if _REPORT.search(sentence):
-            continue
         values = list(re.finditer(re.escape(value), sentence, re.I))
         for change in _CHANGE.finditer(sentence):
             phrase = change.group(0).casefold()
-            if phrase in ("no longer", "instead of") or "anymore" in phrase:
-                left = max(sentence.rfind(",", 0, change.start()), sentence.rfind(";", 0, change.start())) + 1
-                right = min((i for i in (sentence.find(",", change.end()), sentence.find(";", change.end()))
-                             if i >= 0), default=len(sentence))
-                if any(left <= v.start() and v.end() <= right for v in values):
-                    return True
-                continue
             status = phrase in ("wrong", "too long", "too short")
-            participle = bool(re.fullmatch(r"(?:replac|chang|drop|lift|lower|increas)(?:ed|ing)|set", phrase))
+            participle = bool(re.fullmatch(r"(?:replac|chang|dropp?|lift|lower|increas)(?:ed|ing)|set", phrase))
             for v in values:
+                left = max(sentence.rfind(",", 0, v.start()), sentence.rfind(";", 0, v.start())) + 1
+                right = min((i for i in (sentence.find(",", v.end()), sentence.find(";", v.end()))
+                             if i >= 0), default=len(sentence))
+                clause = sentence[left:right]
+                if any(m.group(0).casefold() != "reports"
+                       or clause[:m.start()].rstrip().casefold().endswith(value.casefold())
+                       for m in _REPORT.finditer(clause)):
+                    continue
+                if phrase in ("no longer", "instead of") or "anymore" in phrase:
+                    if left <= change.start() and change.end() <= right:
+                        return True
+                    continue
                 if change.start() < v.start():
                     return True
                 if v.end() <= change.start() and (status or phrase.endswith("ing")):
