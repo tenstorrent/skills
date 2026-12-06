@@ -5198,8 +5198,6 @@ def _cmd_checks(a) -> None:
         if p:
             envfault.recheck(p)   # a runner back: its open fault closes
         arrived = _checks_arrived()
-        if os.environ.get(checkcap.REEXEC_ENV):
-            _CHECK_RETRY.update(arrived=arrived, slot=None)
         # This run's wait was already recorded by the run it reruns (set again only for that rerun),
         # taken out of the environment so no check command or later in-process run inherits it.
         wait_kept = os.environ.pop(_WAIT_KEPT_ENV, "")
@@ -5288,8 +5286,6 @@ def _cmd_checks(a) -> None:
             from . import gatetime
             gatetime.record_wait(p.state, time.time() - arrived)
             wait_kept = "1"
-        if os.environ.get(checkcap.REEXEC_ENV):
-            _CHECK_RETRY["slot"] = slot
         if join_rec and todo and not hit and not handover:
             checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())
         if todo and not hit and not handover:
@@ -6269,7 +6265,9 @@ def _checks_arrived() -> float:
     try:
         t = float(os.environ.pop(checkcap.ARRIVED_ENV, ""))
     except ValueError:
-        return now
+        t = now
+    if os.environ.get(checkcap.REEXEC_ENV):
+        _CHECK_RETRY.update(arrived=t, slot=None)
     return t if math.isfinite(t) and 0 < t <= now else now
 
 
@@ -7231,6 +7229,8 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
         if not os.environ.get(testslots.HELD_ENV) and (ports := testslots.port_block(checkcap.label(checkcap.queue_name(p)))):
             slot.tests.files.append(ports[0])   # the run's own ports, freed with its test slots
             slot.tests.extra.update(ports[1])
+        if os.environ.get(checkcap.REEXEC_ENV):
+            _CHECK_RETRY["slot"] = slot
         return slot
     except (checkjoin.Yield, checksqueue.Parked):
         for g in (slot, suite, tree):   # a yield in the test-slot wait already holds the checks slot
