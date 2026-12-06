@@ -147,7 +147,7 @@ def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
         for m in rx.finditer(s):
             span = next(((a, b) for a, b in parens if a < m.start() and m.end() <= b), None)
             if span and any(not span[0] < at < span[1] for at, _, _ in verbs) \
-                    and not any(span[0] < at < span[1] for at, _, _ in verbs):
+                    and not any(m.end() <= at < span[1] for at, _, _ in verbs):
                 continue
             lo = max(c for c in cuts if c <= m.start())
             hi = min(c for c in cuts if c > m.start())

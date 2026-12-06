@@ -170,6 +170,9 @@ def test_a_parenthesised_id_citation_does_not_borrow_the_next_clauses_verb(env):
     # Real id lists, with or without parentheses around their own claim, still bind normally.
     assert claimcheck._bound("#1, #2 and #3 landed") == [("task", n, "done") for n in (1, 2, 3)]
     assert claimcheck._bound("(task #1 and task #2 are running)") == [("task", n, "run") for n in (1, 2)]
+    # An earlier verb elsewhere in the span, even in a link, is not this id's own claim.
+    assert claimcheck._bound("Released (#1 landed, task #2), running.") == [("task", 1, "done")]
+    assert claimcheck._bound("Live ([ffee](https://example.test/done), task #1), running.") == []
 
 
 def test_an_ended_run_started_and_a_worker_notify_on_its_own_run_are_not_false(env):
