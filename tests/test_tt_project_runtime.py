@@ -39653,7 +39653,7 @@ def test_waiting_on_you_counts_only_blocked_tasks_that_truly_wait_on_the_user(en
     # `ttp overview` counts through the same classifier over a read-only connection.
     conn = connect_ro(p.db.path)
     try:
-        assert waits.on_user(_ReadOnly(conn), now, ages=False)["count"] == 4
+        assert waits.on_user(_ReadOnly(conn, p.db.path), now, ages=False)["count"] == 4
     finally:
         conn.close()
 
@@ -39675,7 +39675,7 @@ def test_waiting_on_you_agrees_for_an_open_ask_and_a_task_gated_on_it(env):
     assert f"needs you (#{tid}, gated on an open ask)" in status_text(p)
     conn = connect_ro(p.db.path)
     try:
-        w = waits.on_user(_ReadOnly(conn), now, ages=False)
+        w = waits.on_user(_ReadOnly(conn, p.db.path), now, ages=False)
     finally:
         conn.close()
     assert (w["count"], len(w["asks"]), len(w["gated"])) == (2, 1, 1)
@@ -44004,7 +44004,7 @@ def test_deployed_read_only_accepts_a_newer_release_that_contains_the_target(env
 
 
 def test_deployed_counts_a_deferred_merge_as_pending_with_owner_and_resume_time(env, tmp_path):
-    from ttp import overview, release, timefmt
+    from ttp import overview, project, release, timefmt
     _deploy_lib("0.5.0")
     _deploy_project(tmp_path, "alpha", "0.5.0")
     base, db = _deploy_project(tmp_path, "beta", "0.4.9")   # its merge conflicted: files stay old
@@ -44014,7 +44014,7 @@ def test_deployed_counts_a_deferred_merge_as_pending_with_owner_and_resume_time(
     r = overview.deployed()
     beta = next(x for x in r["projects"] if x["name"] == "beta")
     assert r["rc"] == 1 and beta["state"] == 1, r["text"]
-    at = timefmt.short(until, overview._settings(base), time.time())
+    at = timefmt.short(until, project.settings_at(base), time.time())
     assert beta["line"].startswith("beta\tpending: files at 0.4.9: merge deferred (the merge conflicts in "
                                    "prompts/worker.md); daemon runs 0.4.9"), beta["line"]
     assert f"resumes at {at}, owner: this project's daemon" in beta["line"], beta["line"]

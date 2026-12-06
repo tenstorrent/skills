@@ -8874,7 +8874,7 @@ class Daemon:
                 extra["woke"] = f"the {wake['tier']} wake found work and asked for {up}"
                 reason = f"woke at {wake['tier']} and found work; runs again now at {up}"
             elif waits > int(self.cfg["budget"].get("max_waits", 24)):
-                new, reason = "blocked", f"still waiting after {waits} tries: {what}"
+                new, reason = "blocked", f"{WAITS_SPENT_NOTE} {waits} tries: {what}"
             elif max_stale and stale >= max_stale:
                 new, reason = "blocked", (f"no progress after {stale} wakes waiting for {what}: needs a "
                                           f"re-plan (a probe that tells when the wait is over, or another route)")
@@ -24159,6 +24159,7 @@ RESOURCE_BUSY_NOTE = "its resource stayed busy"   # an exclusive run that lost t
 LOGGED_OUT_NOTE = "held: logged out"
 NET_HELD_NOTE = "held: network,"
 BRANCH_HELD_NOTE = "held: waits for #"   # Daemon._branch_clash: another live task uses its branch or worktree
+WAITS_SPENT_NOTE = "still waiting after"   # a wait past budget.max_waits tries: "<note> N tries: <what it waits on>"
 PREEMPT_HOLD_S = 120.0   # a task preempted for an urgent one is not started again while that one still waits
 
 

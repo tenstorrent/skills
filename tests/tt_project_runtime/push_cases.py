@@ -10976,7 +10976,7 @@ def test_after_push_deploy_takeover_follows_the_daemons_real_release_check(env, 
     the first tick took over a ticking daemon's own upgrade. The takeover is its daemon's real next check
     (release.KV_CHECKED plus CHECK_S; a daemon recording none: within CHECK_S of now) and the line says
     when; a frozen daemon still fails; a check that is really overdue reads so and hands over past the grace."""
-    from ttp import daemon, deploy, overview, release, timefmt
+    from ttp import daemon, deploy, overview, project, release, timefmt
     p = make(env)
     _deploy_lib('0.5.0')
     base, db = _deploy_project(tmp_path, 'alpha', '0.4.9')
@@ -11000,7 +11000,7 @@ def test_after_push_deploy_takeover_follows_the_daemons_real_release_check(env, 
         assert result['projects'][0]['outcome'] == 'failed', result
         return
     assert row['merge_owner'] == "this project's daemon", row
-    short = lambda ts: timefmt.short(ts, overview._settings(base), now)  # noqa: E731
+    short = lambda ts: timefmt.short(ts, project.settings_at(base), now)  # noqa: E731
     if case == 'overdue':
         assert row['takeover_at'] == checked[case] + release.CHECK_S < now, row
         assert row['resumes'] == f"at its release check, overdue since {short(checked[case] + release.CHECK_S)}", row

@@ -3636,6 +3636,21 @@ def layered(raw: dict) -> dict:
     return cfg
 
 
+def settings_at(base: Path) -> dict:
+    """The settings of the project whose tt-project folder is `base`, read without writing anything (no
+    last good copy kept, as Project.read_config does): how one project reads another's."""
+    try:
+        raw = json.loads((base / "harness" / "project.json").read_text())
+    except (OSError, ValueError):
+        raw = {}
+    return layered(raw if isinstance(raw, dict) else {})
+
+
+def of_db(db) -> "Project":
+    """The project whose database `db` is: it lives in <tt-project folder>/state."""
+    return Project(Path(db.path).parent.parent)
+
+
 # A chat worker is Claude Code too: unset, these keys take claude's value, so a routed model never
 # gets the user's plugins, MCP servers or withheld connectors that claude workers are kept from.
 CHAT_INHERITS = ("worker_isolation", "mcp_withheld", "connect_timeout_ms")

@@ -893,3 +893,53 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
     item = {"task": own, "title": "replay"}
     fb = chatdigest.outcome_line(item, {"need": mine, "wait": handback.need_wait(p.db, own, mine)})
     assert "Needs from you" not in fb and "nothing is needed from you" in fb, fb
+
+
+def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
+    """`ttp overview` counts another project's 'waiting on you' read-only: it tests that project's user
+    markers from its own settings and root, also when it reads a snapshot of its database, and writes
+    nothing into it (no last good copy of project.json)."""
+    from ttp import overview
+    p = make(env)
+    _nl_gate(p, "shut", "test -e marks/user-shut || exit 1")                  # a user pause: waits on you
+    _nl_gate(p, "opened", "test -e marks/user-opened && test -e marks/job.rc")   # the user's word is given
+    (p.root / "marks").mkdir()
+    (p.root / "marks" / "user-opened").touch()
+    good = p.state / "project.last-good.json"
+    now = time.time()
+    for checkpoint in (False, True):   # frames still in its -wal (read from a snapshot), then folded in
+        if checkpoint:
+            p.db.x("PRAGMA wal_checkpoint(TRUNCATE)")
+        good.unlink(missing_ok=True)
+        row = overview.project_status("demo", {"dir": str(p.root)}, now, "here", "unknown", (now - 86400, now))
+        assert not good.exists() and row["wait_tasks"] == 1, row
+
+
+def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them(env):
+    """A wait past budget.max_waits blocks as 'still waiting after N tries: <what>': it still waits on what
+    the task waited for (its own jobs here), not on the user; only a hand-off that waited on a step of the
+    user's (a sign-in) reads 'Needs from you'. The board shows the same wait."""
+    from ttp import handback, web
+    from ttp.daemon import Daemon
+    from ttp.db import dump_result
+    from ttp.providers.base import RunUsage
+    p = make(env)
+    for kind, what in (("self", "its own detached replay drivers to finish"), ("user", "your sign-in on the device page")):
+        tid = p.db.add_task(f"replay {kind}", "s", kind="work", origin="user")
+        p.db.update_task(tid, status="running", result=dump_result({"status": "waiting", "waits": 24}))
+        run_dir = p.base / f"spent-{tid}"
+        run_dir.mkdir()
+        (run_dir / "result.json").write_text(json.dumps({"status": "waiting", "summary": "still waiting",
+                                                         "retry_after_s": 600, "waiting_for": what, "wait_kind": kind}))
+        Daemon(p.base)._finish_worker({"task": tid, "note": "{}"}, RunUsage(cost_usd=0.1), "ok", run_dir)
+        reason = p.db.task(tid)["blocked_reason"]
+        assert reason == f"still waiting after 25 tries: {what}", reason   # the daemon's own words
+        w = handback.need_wait(p.db, tid, reason)
+        text = handback.need_line(tid, reason, w)
+        board = {t["id"]: t["wait"] for t in web.state_payload(p, p.db)["tasks"]}[tid]
+        if kind == "user":
+            assert w["kind"] == board["kind"] == "user" and text == f"\nNeeds from you: {reason}", (w, board, text)
+        else:
+            assert w["kind"] == board["kind"] and w["kind"] not in ("user", "coordinator"), (w, board)
+            assert text == f"\nTask #{tid} {w['text']}; nothing is needed from you." and what in text, text
+            assert "coordinator" not in text, text

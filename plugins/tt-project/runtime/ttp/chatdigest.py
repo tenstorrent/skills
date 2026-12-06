@@ -401,9 +401,8 @@ def outcome_line(item: dict, facts: dict) -> str:
 
 def _cfg(db):
     """The project's config for callers that hold only its db (pushq): the config lives one level up."""
-    from pathlib import Path
-    from .project import Project
-    return Project(Path(db.path).parent.parent).config()
+    from .project import of_db
+    return of_db(db).config()
 
 
 def fallback_s(cfg: dict | None) -> float:
@@ -429,9 +428,8 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
     tid = int(task["id"])
     body = text   # its callers cut it already (msgparts.cut); only the char bound is ours, at a line or sentence end
     if len(text) > HANDOFF_CHARS:
-        from pathlib import Path
-        from .project import Project
-        name = (p or Project(Path(db.path).parent.parent)).name   # pushq passes only its db (as _cfg reads it)
+        from .project import of_db
+        name = (p or of_db(db)).name   # pushq passes only its db (as _cfg reads it)
         def note(n: int) -> str:
             return f"\n[{n} more chars; the whole hand-off: `ttp task {name} show {tid}`]"
         at = msgparts._cut(text, HANDOFF_CHARS - len(note(len(text))))

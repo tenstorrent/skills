@@ -27,14 +27,6 @@ from .release import installed, is_newer, runtime_version
 GATE_FRESH_S = 900   # a daemon's last global count older than this is not shown as current
 
 
-def _settings(base: Path) -> dict:
-    try:
-        raw = json.loads((base / "harness" / "project.json").read_text())
-    except (OSError, ValueError):
-        raw = {}
-    return project.layered(raw if isinstance(raw, dict) else {})
-
-
 def _daemon(conn: sqlite3.Connection, state: Path, here: str) -> tuple[str, int]:
     """("running", "stopped", "unknown (...)" or "stale (...)", the running daemon's pid or 0), by
     identity.probe: the same answer `ttp status` gives, a fresh heartbeat standing in for a pid probe
@@ -83,10 +75,11 @@ class _ReadOnly:
     the overview counts 'waiting on you' as `ttp status` and the web app do. Shared pauses are the
     ones the project last acted on (its kv): reading the share list would write its settings copy."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, path: Path):
         self.conn = conn
-        # where the project's db lives: waits finds its settings and root from it, to test user markers
-        self.path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+        # the project's own db file, never the one `conn` reads (connect_ro may read a private snapshot):
+        # waits finds the project's settings and root from it, to test user markers
+        self.path = str(path)
 
     def q(self, sql: str, args: tuple = ()) -> list[dict]:
         cur = self.conn.execute(sql, args)
@@ -124,7 +117,7 @@ def project_status(name: str, entry: dict, now: float, here: str, lib_v: str, wi
     row.update(version=harness_v, lib=lib_v,
                lag=bool(lib_v != "unknown" and is_newer(lib_v, harness_v)),
                ahead=bool(harness_v != "unknown" and is_newer(harness_v, lib_v)))
-    b = _settings(base)["budget"]
+    b = project.settings_at(base)["budget"]
     day = gcap.day_bounds(b, now)
     start, label = (day[0], "today") if day else (now - gcap.DAY, "24h")
     try:
@@ -135,12 +128,12 @@ def project_status(name: str, entry: dict, now: float, here: str, lib_v: str, wi
     try:
         row["daemon"], pid = _daemon(conn, base / "state", here)
         # what the daemon process loaded, against the files a restart would load
-        rt = identity.summary(base / "state", pid, base / "harness" / "runtime", _settings(base), now)
+        rt = identity.summary(base / "state", pid, base / "harness" / "runtime", project.settings_at(base), now)
         row.update({k: rt[k] for k in ("running_version", "running_commit", "instance", "tick_done",
                                        "files_version", "restart_pending")})
         row["asks"] = conn.execute("SELECT COUNT(*) FROM messages WHERE kind='ask' AND handled=0").fetchone()[0]
         from . import waits
-        w = waits.on_user(_ReadOnly(conn), now, ages=False)
+        w = waits.on_user(_ReadOnly(conn, db), now, ages=False)
         row["waiting_on_user"] = w["count"]
         row["wait_asks"] = len(w["asks"])
         from .pendingask import full
@@ -444,7 +437,7 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
     state, db_path = base / "state", base / "state" / "project.db"
     if not entry.get("dir") or not db_path.is_file():
         return done(CANNOT, "no project database at its folder")
-    where = _settings(base)
+    where = project.settings_at(base)
     files = runtime_version(base / "harness" / "runtime")
     files_c = runtime_commit(base / "harness" / "runtime")
     at_target = files == target and (not commit or _same_commit(files_c, commit))

@@ -1,7 +1,8 @@
 """What a stuck task waits on, in plain words, for the web board, `ttp status` and the relay.
 
 A task blocked on the user (an open ask that names it, a `waits:user:...` label, a coordinator hold
-anchored on an ask still open, `waits:ask:<id>`, or a resource the user paused) belongs under 'Waiting on you'.
+anchored on an ask still open, `waits:ask:<id>`, a resource the user paused, a hold on a marker file only the
+user's word creates, or a wait on a step of theirs that ran out of tries) belongs under 'Waiting on you'.
 Every other stuck task is the project's to move: it waits on a resource, budget, a review, the coordinator or a
 time, and the user is shown that, not asked. An unknown reason is the coordinator's, never the user's.
 `ttp status`, `ttp overview`, the web app and the relay all count through `split`, so they cannot disagree."""
@@ -68,11 +69,16 @@ def asks_for(task_id: int, open_asks: list[dict]) -> list[dict]:
     return [a for a in open_asks if a.get("kind", "ask") == "ask" and pat.search(str(a.get("text") or ""))]
 
 
-def _from_reason(reason: str) -> tuple[str, str]:
+def _from_reason(reason: str, handoff: dict | None = None) -> tuple[str, str]:
     """(kind, detail) from a blocked_reason the daemon writes; a worker's own words go to the
-    coordinator, which decides or asks the user."""
-    from .daemon import LOGGED_OUT_NOTE, NET_HELD_NOTE, PAUSED_NOTE, BRANCH_HELD_NOTE, WORKSPACE_RETRY_NOTE
+    coordinator, which decides or asks the user. `handoff` is the task's last hand-off: a wait that ran
+    out of tries is the user's only when that hand-off waited on a step of theirs (unblock.classify_wait)."""
+    from .daemon import (LOGGED_OUT_NOTE, NET_HELD_NOTE, PAUSED_NOTE, BRANCH_HELD_NOTE, WAITS_SPENT_NOTE,
+                         WORKSPACE_RETRY_NOTE)
     r = reason.strip()
+    if r.startswith(WAITS_SPENT_NOTE) and ": " in r:
+        from .unblock import classify_wait
+        return ("user" if classify_wait(handoff)[0] == "user" else "resource"), r.split(": ", 1)[1].strip()
     if r.startswith(BRANCH_HELD_NOTE):
         return "time", "#" + r[len(BRANCH_HELD_NOTE):].split("; it starts once")[0].strip() + " to end"
     if r.startswith(PAUSED_NOTE):
@@ -143,7 +149,8 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
     elif task.get("status") == "review":
         kind, detail = "review", ""
     else:
-        kind, detail = _from_reason(task.get("blocked_reason") or "")
+        from .db import load_result
+        kind, detail = _from_reason(task.get("blocked_reason") or "", load_result(task.get("result")))
     if kind == "resource" and (name := _user_paused(detail, paused)):
         kind, detail = "user", f"{name}, which you paused"
     elif kind == "resource" and userpause.probe_of(task, cfg):   # only the user's word creates that marker
@@ -202,12 +209,12 @@ def blocked(db, now: float | None = None, where=None, ages: bool = True) -> tupl
 
 
 def config_root(db) -> tuple[dict, object]:
-    """(settings, root) of the project that owns `db`, for the user-marker tests: ({}, None) when unreadable."""
+    """(settings, root) of the project that owns `db`, for the user-marker tests, read without writing
+    anything, since the overview reads other projects through it: ({}, None) when unreadable."""
     try:
-        from pathlib import Path
-        from .project import Project
-        p = Project(Path(db.path).parent.parent)
-        return p.config(), p.root
+        from .project import of_db, settings_at
+        p = of_db(db)
+        return settings_at(p.base), p.root
     except Exception:   # a project that cannot be read has no user marker to test
         return {}, None
 
