@@ -17,12 +17,16 @@ def test_the_session_starts_without_a_worker_runs_variables_but_keeps_the_checks
     assert not set(worker) & set(os.environ), sorted(set(worker) & set(os.environ))
 
 
-def test_each_test_starts_with_the_session_host_shims_and_sudo_fence(monkeypatch):
+@pytest.mark.parametrize("leftover", [None, "another-store"])
+def test_each_test_starts_with_the_session_host_shims_and_sudo_fence(monkeypatch, leftover):
     import conftest
     from ttp import hoststate
     store = os.environ[hoststate.MARKER]
     fence = os.environ[conftest.SUDO_FENCE_ENV]
-    monkeypatch.delenv(hoststate.MARKER)
+    if leftover is None:
+        monkeypatch.delenv(hoststate.MARKER)
+    else:
+        monkeypatch.setenv(hoststate.MARKER, leftover)
     monkeypatch.delenv(conftest.SUDO_FENCE_ENV)
     monkeypatch.setenv("PATH", os.defpath)
     reset = conftest._sudo_fenced.__wrapped__()

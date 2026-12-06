@@ -423,7 +423,7 @@ def _sudo_fenced():
     if _SUDO_FENCE:
         os.environ[SUDO_FENCE_ENV] = _SUDO_FENCE
     if _HOSTSTATE and _HOST_STORE:
-        os.environ.setdefault(_HOSTSTATE.MARKER, _HOST_STORE)
+        os.environ[_HOSTSTATE.MARKER] = _HOST_STORE
     path = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.basename(d) != "ttp-sudowatch"]
     if _SUDO_FENCE and _SUDO_FENCE not in path:
         path.insert(0, _SUDO_FENCE)
