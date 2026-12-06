@@ -49,7 +49,7 @@ KIND = "queue_wait"
 KV = "queue_wait"   # {"open": {episode: {task, queue, since, opened, seen, acted, raise, ans}}, "hist": [ended], "told": [episode],
 #                     "answers": {"<queue>:<res>": {key, cause, depth, wait, at, keys}}}
 DEFAULT_MIN = 30.0
-URGENT_OWN_S = 900.0
+URGENT_OWN_MIN = 15.0
 GRACE_S = 1800.0   # a wait not seen this long ends its episode; a shorter gap is the same wait
 HIST_KEEP_S = 7 * 86400.0
 HIST_MAX = 300
@@ -564,7 +564,7 @@ def _settle(db, ep: str) -> None:
          (KIND, f'%"episode": "{ep}"%', f'%"episode": "{ep}:%'))
 
 
-def _park(db, ep: str) -> int | None:
+def _park_event(db, ep: str) -> int | None:
     """Park this episode's unread event while its wait is healthy; None when it has no queued event."""
     ev = db.one("SELECT id FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
                 (KIND, f'%"episode": "{ep}"%'))
@@ -579,7 +579,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     from . import alerts, unstarted
     now = time.time() if now is None else now
     db, thr = p.db, threshold_s(cfg)
-    urgent_thr = threshold_s(cfg, URGENT_OWN_S / 60)
+    urgent_thr = threshold_s(cfg, URGENT_OWN_MIN)
     if thr <= 0:
         return []
     st = db.kv(KV) or {}
@@ -604,7 +604,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             w["held"] = f"held by a user pause: {', '.join(held)}" if held else ""
         if w.get("own_job") and not w.get("held"):
             if not rec.get("parked"):
-                rec["parked"] = _park(db, ep)
+                rec["parked"] = _park_event(db, ep)
             continue   # its own detached job is live; keep the episode fresh without raising it
         if rec is not None and (parked := rec.pop("parked", None)):
             db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
@@ -679,7 +679,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
                 not _began(p, rec, host or {}):
             # a gap shorter than the grace: the same wait if it shows again; its unread item waits parked
             if not rec.get("parked"):
-                rec["parked"] = _park(db, ep)
+                rec["parked"] = _park_event(db, ep)
             continue
         opened.pop(ep)
         rec.pop("parked", None)
