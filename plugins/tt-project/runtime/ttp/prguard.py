@@ -1453,9 +1453,6 @@ def main(argv: list[str], own_dir: str) -> int:
     try:
         db = _project_db()
         why = check(args, real, db, stdin_text, allowed=allowed, seen=seen)
-        if not why:   # a body edit never overwrites a description changed since the run read it
-            from . import prread
-            why = prread.gate(args, real, stdin_text)
     except Exception as e:   # fails closed only for the calls it guards
         guarded = (args[:2] in (["pr", "ready"], ["pr", "create"]) or args[:1] == ["api"]
                    or os.environ.get("TTP_RUN_DIR") and (args[:1] == ["release"] or args[:2] in (

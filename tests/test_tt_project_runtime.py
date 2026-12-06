@@ -29664,11 +29664,6 @@ if a[:2] == ["alias", "list"]:
     print("rdy: pr ready")
     print("rapi: api $1 --method PATCH")
     sys.exit(0)
-if os.environ.get("FAKE_GH_BODY") and (a[:2] == ["pr", "view"] and "url,body" in a or a[-1:] == ["{{url: .html_url, body: .body}}"]):
-    import json   # the PR's live body, from a file the test edits
-    n = ([x for x in a[2:] if x.isdigit()] or [a[1].rsplit("/", 1)[1] if a[:1] == ["api"] else "7"])[0]
-    print(json.dumps({{"url": f"https://github.com/acme/widgets/pull/{{n}}", "body": open(os.environ["FAKE_GH_BODY"]).read()}}))
-    sys.exit(0)
 if a[:2] == ["pr", "view"]:
     pos = [x for x in a[2:] if not x.startswith("-") and "headRefOid" not in x][:1]
     n = pos[0] if pos and pos[0].isdigit() else "7"
@@ -29705,7 +29700,7 @@ with open(os.environ["FAKE_GH_LOG"], "a") as f:
 '''
 
 
-def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None, pulls=None):
+def _gh_runner(p, tmp_path, run_dir=None, cwd=None):
     fake = tmp_path / "realbin"
     fake.mkdir(exist_ok=True)
     (fake / "gh").write_text(FAKE_GH.format(python=sys.executable, head=HEAD))
@@ -29718,10 +29713,6 @@ def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None, pulls=None):
     env.pop("TTP_RUN_DIR", None)
     if run_dir:
         env["TTP_RUN_DIR"] = str(run_dir)
-    if body:   # a file holding the PR's live body on GitHub
-        env["FAKE_GH_BODY"] = str(body)
-    if pulls is not None:   # the issue numbers that are PRs ("offline": the lookup fails)
-        env["FAKE_GH_PULLS"] = pulls
 
     def gh(*args, head=None):
         r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, cwd=cwd,

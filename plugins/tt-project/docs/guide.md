@@ -4309,11 +4309,6 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   unchanged from the repo's PR template do not count. Nothing is sent and the run rewrites the body:
   2-3 sentences of why on top, then what changed and how it was tested. Only project config raises
   the cap.
-- A run edits a PR description only on top of what it last read: its worker `gh` refuses a body edit
-  (`gh pr edit --body/--body-file`, a REST PATCH setting `body`, also on an issue that is a PR; a
-  GraphQL one is refused outright) when the live description changed
-  since the run's last `gh pr view` of it, or was never read in the run, and saves the live text in
-  the run folder for the run to merge its change into before it retries.
 - `delivery.pr_body_check` (off by default) turns a project's own PR body rules into a model-free
   guard: a worker's `gh pr create`, and a `gh pr edit` that sets the body, first run the command it
   names on the body (from `--body`, `--body-file` or `-F`; on stdin and as the file in
