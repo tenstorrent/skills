@@ -111,15 +111,17 @@ def own_job(probe: str) -> bool:
     return bool(got and got[0] and not got[1])
 
 
-def _live_own_job(probe: str, state: dict | None, since: float) -> bool:
+def _live_own_job(probe: str, state: dict | None, since: float, base=None) -> bool:
     """Whether current probe evidence shows only the task's own detached jobs running without a failed step."""
     current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
     if not current or state.get("rc") != 1 or not own_job(probe):
         return False
+    from pathlib import Path
     from . import detach
+    from .unblock import wait_probes
     try:
-        rcs = detach._checked(probe)
-        return bool(rcs) and all(detach.state(rc)[0] == "running" and not detach.step_failures(rc) for rc in rcs)
+        rcs = [Path(base or ".") / rc for rc in wait_probes(probe)[0]]
+        return all(detach.state(rc)[0] == "running" and not detach.step_failures(rc) for rc in rcs)
     except (OSError, ValueError):
         return False
 
@@ -207,6 +209,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
     from . import progress, unstarted, urgent
     from .coordinator import task_resources
     probes = progress.load(db).get("probes") or {}
+    episodes = (db.kv(KV) or {}).get("open") or {}
 
     def own(t, since, probe):   # an urgent task's wait no queue explains: its probe, its last words and its resources
         if unstarted.TIME_ONLY.match(str(probe or "")):
@@ -215,10 +218,12 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
         if stalled == "":
             return   # a dependency on a producer on schedule: it lands by itself
         state = probes.get(str(t["id"])) or {}
+        previous = episodes.get(f"{t['id']}:own") or {}
+        started = min(float(since), float(previous.get("since") or since))
         add(t["id"], "producer" if stalled else "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str(state.get("reason") or "")[:200],
-             "own_job": not stalled and _live_own_job(probe, state, float(since))})
+             "own_job": not stalled and _live_own_job(probe, state, started, p.base)})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])

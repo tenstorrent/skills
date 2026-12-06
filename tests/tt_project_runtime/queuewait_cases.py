@@ -283,14 +283,14 @@ def _qw_own_detached(p, now, title, rc, reason, probe=None, probe_at=None, minut
     return tid
 
 
-def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env, monkeypatch):
+def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env, monkeypatch, tmp_path):
     """A running detached job needs no queue-wait wake; its end, a failed step or a deadline probe does."""
     from ttp import detach, queuewait
     p = make(env)
     now = time.time()
     states = {"live": "running", "dead": "lost", "error": "running", "diagnostic": "running",
               "zero": "running", "stale": "lost", "held": "running", "queued": "queued", "unknown": "lost",
-              "truncated": "running"}
+              "truncated": "running", "relative": "running"}
     monkeypatch.setattr(detach, "state", lambda rc: (states.get(rc.stem, "lost"), ""))
     monkeypatch.setattr(detach, "step_failures", lambda rc: [{"reason": "row failed"}] if rc.stem == "error" else [])
     live = _qw_own_detached(p, now, "live", 1, "job: running (pid 42)")
@@ -316,6 +316,14 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     probe = "ttp detach --check /runs/job.rc"
     assert queuewait.own_job(probe)
     assert not queuewait._live_own_job(probe, {"probe": "sh other", "rc": 1, "last": now}, now - 60)
+    hand = {"status": "waiting", "retry_when": "ttp detach --check /runs/live.rc", "waiting_since": now + 60}
+    p.db.update_task(live, result=json.dumps(hand))
+    assert queuewait.scan(p, QW_CFG, now + 120, {}) == []
+    assert live not in {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
+    (tmp_path / "relative.rc").write_text("")
+    for probe in ("ttp detach --check relative.rc", "RC=relative.rc; ttp detach --check $RC"):
+        state = {"probe": probe, "rc": 1, "last": now}
+        assert queuewait._live_own_job(probe, state, now - 60, tmp_path)
 
 
 def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, monkeypatch):
