@@ -9,7 +9,6 @@ import errno
 import gettext
 import hashlib
 import importlib.machinery
-import importlib.util
 import io
 import json
 import re
@@ -37782,8 +37781,8 @@ def test_devq_task_ids_ignore_only_the_temporary_ancestor(tmp_path, monkeypatch,
     assert ("1436" if scratch_name == "t1436" else "1544") in warnings[0], warnings
 
 
-PATH_NESTED_IDLE_S = 240.0
-PATH_NESTED_CAP_S = 270.0
+PATH_NESTED_IDLE_S = 300.0   # unscaled; _load_scaled stretches both on a loaded host
+PATH_NESTED_CAP_S = 600.0
 PATH_NESTED_NAMES = ("test_finished_worktrees_are_removed_at_task_end_only_when_nothing_is_lost",
                      "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id",
                      "test_ttp_devq_submit_refuses_a_job_whose_script_is_missing_on_the_host_unless_no_lint",
@@ -37795,16 +37794,11 @@ PATH_NESTED_NAMES = ("test_finished_worktrees_are_removed_at_task_end_only_when_
 def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch_name):
     scratch = tmp_path / scratch_name
     scratch.mkdir(parents=True)
-    idle_s = max(PATH_NESTED_IDLE_S, _load_scaled(300))
-    running_s = max(PATH_NESTED_CAP_S, idle_s)
+    idle_s = _load_scaled(PATH_NESTED_IDLE_S)
+    running_s = _load_scaled(PATH_NESTED_CAP_S)
     # An outer selection names this wrapper, not the independently selected child test.
-    from ttp import pushpass
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
-    spec = importlib.util.spec_from_file_location(
-        pushpass.SELECT_PLUGIN, pushpass.PLUGIN_DIR / f"{pushpass.SELECT_PLUGIN}.py")
-    select = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(select)
-    select._strip_env(env)
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS") and not k.startswith("TTP_PYTEST_")}
     env.update({k: str(scratch) for k in ("TMPDIR", "TMP", "TEMP")}, TTP_TEST_JOBS="1")
     try:
         result = _run_to_end([sys.executable, "-m", "pytest", "-q",
@@ -37818,10 +37812,10 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
 
 @pytest.mark.parametrize("busy", [False, True])
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch, busy):
-    assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (240.0, 270.0)
+    assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (300.0, 600.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 4.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 8.0)
-    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 4.0)
+    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: seconds)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_NAMES", PATH_NESTED_NAMES[:1])
     monkeypatch.setenv("PYTEST_ADDOPTS", "-m tt_smoke")
     real_run_to_end = _run_to_end
@@ -37852,11 +37846,11 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
-    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 2400.0)
+    monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 8 * seconds)
     monkeypatch.setattr(sys.modules[__name__], "_run_to_end",
                         lambda argv, **kwargs: seen.update(kwargs) or subprocess.CompletedProcess(argv, 0, "", ""))
     test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path / "loaded", "t1436")
-    assert (seen["timeout"], seen["cap_timeout"]) == (2400.0, 2400.0)
+    assert (seen["timeout"], seen["cap_timeout"]) == (32.0, 64.0)
 
 
 def test_path_sensitive_nested_pytest_ignores_an_outer_selector(tmp_path):

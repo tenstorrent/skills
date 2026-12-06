@@ -45,31 +45,30 @@ MISSING = "ttp select: not collected:"
 _KEY = "ttp_select_missing"
 
 
-def _strip_env(env=None) -> None:
-    """Take the plugin's load, settings and folder out of `env` (default: the child-inherited environment)."""
-    env = os.environ if env is None else env
-    for k in [k for k in env if k.startswith(ENV)]:
-        env.pop(k, None)
+def _strip_env() -> None:
+    """Take the plugin's load, settings and folder out of the environment children inherit."""
+    for k in [k for k in os.environ if k.startswith(ENV)]:
+        os.environ.pop(k, None)
     here = os.path.dirname(os.path.realpath(__file__))
     try:
-        words = shlex.split(env.get("PYTEST_ADDOPTS", ""))   # as pytest reads it: a quoted folder is one word
+        words = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))   # as pytest reads it: a quoted folder is one word
     except ValueError:
-        words = env.get("PYTEST_ADDOPTS", "").split()
+        words = os.environ.get("PYTEST_ADDOPTS", "").split()
     kept = [w for i, w in enumerate(words) if not (w == "-p" and words[i + 1:i + 2] == [NAME]
                                                    or w == NAME and words[i - 1:i] == ["-p"] or w == "-p" + NAME
                                                    or w == "-o" and _ours(words[i + 1:i + 2], here)
                                                    or _ours([w], here) and words[i - 1:i] == ["-o"])]
     if kept:
-        env["PYTEST_ADDOPTS"] = shlex.join(kept)
+        os.environ["PYTEST_ADDOPTS"] = shlex.join(kept)
     else:
-        env.pop("PYTEST_ADDOPTS", None)
-    pp = env.get("PYTHONPATH")
+        os.environ.pop("PYTEST_ADDOPTS", None)
+    pp = os.environ.get("PYTHONPATH")
     if pp is not None and not _loads_from(kept, here):
         rest = [e for e in pp.split(os.pathsep) if not e or os.path.realpath(e) != here]
         if any(rest):
-            env["PYTHONPATH"] = os.pathsep.join(rest)
+            os.environ["PYTHONPATH"] = os.pathsep.join(rest)
         else:
-            env.pop("PYTHONPATH", None)
+            os.environ.pop("PYTHONPATH", None)
 
 
 def _ini_pythonpath(inipath) -> str | None:

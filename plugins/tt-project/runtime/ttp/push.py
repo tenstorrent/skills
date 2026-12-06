@@ -4918,7 +4918,8 @@ def _kill_check(proc: subprocess.Popen) -> None:
 
 def _progress_limit_s(cmd: Any = None) -> float:
     """Quiet seconds at the check host's load per core (at most CHECK_LOAD_CAP times), so slow output is not a
-    hang; the silence limit (checkwall.silent_limit) still ends a check quiet that long."""
+    hang; the silence limit (checkwall.silent_limit) still ends a check quiet that long, so under the default
+    600 s limit the window tops out near 3.3 times CHECK_PROGRESS_S, CHECK_LOAD_CAP times only with silence off."""
     if host := remote_host(cmd):
         got = remoteload.reading(host)
         load = got[0] / got[1] if got else 1.0
@@ -4980,7 +4981,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     each kept once seen (checkwait.Seen: a waiter that died open still waited). Run past the limit, it is ended
     within a poll (CHECK_POLL_S): 124, timed out, with its elapsed time. Except while it progresses: running, not
     waiting for a pool slot, its output (`collect`, the lines it streams) gained a line in the last
-    CHECK_PROGRESS_S (scaled by host load); then it runs on until its output stops that long or its run time reaches
+    CHECK_PROGRESS_S (scaled by host load, never shrinking while it is quiet); then it runs on until its output stops that long or its run time reaches
     CHECK_STRETCH
     times the limit. Printing no line for its silence limit (silent_s, checkwall.SILENT_S by default, 0: off;
     a wait for a grant or a pool slot is not silence) it is ended too: 124. Still waiting for a pool slot once its
