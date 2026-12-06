@@ -1,6 +1,6 @@
 ---
 name: tt-profiler
-description: Measure where device time goes on a Tenstorrent part — per-zone kernel timings from the streaming profiler (Blackhole) or, as the fallback, the Device Program Profiler, and host-plus-device traces through Tracy. Use when a kernel or op is slower than expected and you need cycles attributed to named scopes, when you want a profile_log_device.csv read, or when you need to instrument a kernel with DeviceZoneScopedN.
+description: Measure where device time goes on a Tenstorrent part — per-zone kernel timings from the streaming profiler (Blackhole) or, as the fallback, the Device Program Profiler, and host-plus-device traces through Tracy. Use when a kernel or op is slower than expected and you need cycles attributed to named scopes, when you want a profile_log_device.csv read, when you want your own callback on profiler records, or when you need to instrument a kernel with DeviceZoneScopedN.
 metadata:
   tier: kernel
   upstream:
@@ -11,12 +11,6 @@ metadata:
       ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
       path: docs/source/tt-metalium/tools/tracy_profiler.rst
     - repo: tenstorrent/tt-metal
-      ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
-      path: tt_metal/tools/profiler/kernel_profiler.hpp
-    - repo: tenstorrent/tt-metal
-      ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
-      path: tt_metal/llrt/rtoptions.cpp
-    - repo: tenstorrent/tt-metal
       ref: 8b53dfa87b68638895c1f48ad5eef24f62d54808
       path: tools/tracy/perf_counter_multipass.py
     - repo: tenstorrent/tt-metal
@@ -25,6 +19,9 @@ metadata:
     - repo: tenstorrent/tt-metal
       ref: 5d54be8805315b56cb7d9f5a5050e86b95d5b74a
       path: tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md
+    - repo: tenstorrent/tt-metal
+      ref: 5d54be8805315b56cb7d9f5a5050e86b95d5b74a
+      path: tt_metal/api/tt-metalium/experimental/streaming_profiler.hpp
 ---
 
 # tt-profiler
@@ -36,24 +33,67 @@ Tracy.
 
 ## Which profiler
 
-Use the **streaming profiler** where the checkout has it: Blackhole only,
-`ls tt_metal/tools/profiler/STREAMING_PROFILER.md` shows whether it is there. It
-drains records continuously, so the device profiler's per-core buffer, its drain
-calls and its dropped-marker limit do not apply. On a long run the ops CSV can
-still miss frames, and the only sign is `missed N bytes of frames` in the log:
-check it before trusting per-op numbers.
+Use the **streaming profiler** where the checkout has it: Blackhole only. It is
+there if either path exists:
 
 ```bash
+ls tt_metal/api/tt-metalium/experimental/streaming_profiler.hpp \
+   tt_metal/tools/profiler/STREAMING_PROFILER.md
+```
+
+It drains records continuously, so the device profiler's per-core buffer, its
+drain calls and its dropped-marker limit do not apply. The rings are finite: a
+full ring stalls the producer (a `PROFILER-STALL` zone), and a host callback
+that falls behind drops records, counted by `dropped_bytes()`. Capture runs
+continuously across kernel and program boundaries, with records on one host-clock
+timeline synced across chips over Ethernet.
+
+```bash
+TT_METAL_STREAMING_PROFILER=1 TT_METAL_STREAMING_PROFILER_TRACY=1 ./your_program
 TT_METAL_STREAMING_PROFILER=1 TT_METAL_STREAMING_PROFILER_OPS_CSV=ops.csv pytest <test id>
 ```
 
-A plain `TT_METAL_STREAMING_PROFILER=1` run writes nothing: pick an output
-(`_OPS_CSV`, `_ZONE_CSV`, `_TRACY=1` or a host callback). It uses idle Ethernet
-cores, and it cannot run under `python -m tracy` with device profiling on (the
-default; `--no-device` turns it off): tracy then sets
-`TT_METAL_DEVICE_PROFILER=1`, and setting both is a fatal error at startup.
-Options and the callback API:
+Build with `./build_metal.sh` (Tracy is on by default). A plain
+`TT_METAL_STREAMING_PROFILER=1` run writes nothing: pick an output (`_OPS_CSV`,
+`_ZONE_CSV`, `_TRACY=1` or a host callback). Sink options are in
+`references/capture.md`. It uses idle Ethernet cores, and it cannot run under
+`python -m tracy` with device profiling on (the default; `--no-device` turns it
+off): tracy then sets `TT_METAL_DEVICE_PROFILER=1`, and setting both is a fatal
+error at startup. Options and the callback API:
 [STREAMING_PROFILER_DETAILED.md](https://github.com/tenstorrent/tt-metal/blob/main/tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md).
+
+### Host API
+
+Include `<tt-metalium/experimental/streaming_profiler.hpp>`, namespace
+`tt::tt_metal::experimental::streaming_profiler`. Register a callback to compute
+the numbers you need:
+
+```c++
+using namespace tt::tt_metal::experimental::streaming_profiler;
+Callback zones = RegisterCallback([](const Batch<Zone>& batch) {
+    for (const Zone& z : batch.records<Zone>()) { /* z.core(), z.descriptor() ... */ }
+}, "my-tool");
+// destroying `zones`, or zones.reset(), unregisters it
+```
+
+`Batch<Ts...>` also carries `TimestampedData` (with `payload()`) and `Event`
+records, plus `dropped_bytes()` and `stall_count()`. Callbacks must not block
+and must not register or unregister callbacks.
+
+### Device markers
+
+After `#include "api/debug/kernel_profiler.hpp"` (one header for both profilers;
+the streaming example kernel notes DPRINT cannot share the run):
+
+```c++
+DeviceZoneScopedN("NAME");                    // a timed scope
+DeviceTimestampedData("NAME", uint64_value);  // a value at a point in time
+DeviceRecordEvent("NAME");                    // an event; the name is compile-time
+```
+
+Docs in the checkout: `tt_metal/tools/profiler/STREAMING_PROFILER.md` and
+`STREAMING_PROFILER_DETAILED.md`. The latter's section 1 lists the options,
+including `_SYNC_EVENTS` and `_SYNC_CHECK`.
 
 The **device profiler** below is the fallback: Wormhole, a checkout without the
 streaming profiler, or when you need the ops-perf CSV (tt-perf-report, perf
@@ -67,6 +107,7 @@ default and **off at runtime**, so the overhead only arrives when you ask for it
 - You have a `profile_log_device.csv` and need it read.
 - You want to instrument a kernel with `DeviceZoneScopedN`.
 - You want host and device on one timeline.
+- You want your own code to consume profiler records (a callback).
 
 ## Surface (device profiler)
 
@@ -139,13 +180,12 @@ significant on-chip SRAM and conflict. Upstream is explicit that
 `TT_METAL_DPRINT_CORES`, `TT_METAL_WATCHER` and `TT_METAL_DEVICE_PROFILER` must
 not be set simultaneously.
 
-**The CSV goes under `TT_METAL_HOME`, not the logs directory.** Every other tool
-here follows `TT_METAL_LOGS_PATH`. Looking for it in the wrong place reads as "no
-data collected".
+**Tracy needs a build with it enabled.** A no-Tracy build silently produces no
+Tracy timeline; `tracy -r` then has nothing to show. Rebuild with Tracy enabled
+rather than retrying the capture.
 
-**Device profiler: results are read at device close.** Nothing lands until
-`CloseDevice`, and past roughly 1000 kernel runs the buffer needs draining sooner —
-`detail::ReadDeviceProfilerResults(device)` after the program of interest.
+**Read once, at the end.** Call `tt::tt_metal::detail::ReadDeviceProfilerResults(device)`
+after the program of interest.
 
 **`DeviceZoneScopedN` costs time.** Timings from heavily annotated code include
 the annotation overhead. Instrument selectively, and do not compare an annotated
