@@ -1993,6 +1993,55 @@ def test_an_outage_check_whose_only_route_failed_for_an_hour_reports_no_machine_
     assert ml.conditions() == {} and heal.state(p.db, "svc")["route_only"]
 
 
+def test_a_route_only_dark_stretch_stays_a_low_observation_within_its_grace(env):
+    """A whole-box check whose route alone fails queues no self-fix until the stretch outlasts its grace; a
+    route that reads again inside it ends the episode quietly."""
+    from ttp import heal
+    p, d, _ = _heal_setup(env)
+    dark = heal.validate({"check": "echo 'ssh: connect to host box-a port 22: Connection timed out' >&2; exit 255",
+                          "machine": "box-a", "outage": True})
+    t0 = time.time()
+    tasks = lambda: p.db.one("SELECT COUNT(*) n FROM tasks WHERE labels LIKE '%heal:svc%'")["n"]
+    lows = lambda: p.db.one("SELECT COUNT(*) n FROM events WHERE fingerprint LIKE '%:route:%' AND severity='low'")["n"]
+    for dt in (0, 400, 900, 1700):
+        heal.run(d, "svc", dark, t0 + dt)
+    assert tasks() == 0 and lows() == 1 and heal.state(p.db, "svc")["route_only"]
+    heal.run(d, "svc", dark, t0 + 1900)
+    assert tasks() == 1 and "own route problem" in heal.state(p.db, "svc")["why"]
+    # A check's own grace_s is the window: the observation comes first, the task at the window.
+    own = heal.validate({**{k: v for k, v in dark.items() if k in ("check", "machine", "outage")}, "grace_s": 120})
+    heal.run(d, "own", own, t0)
+    assert lows() == 2 and p.db.one("SELECT COUNT(*) n FROM tasks WHERE labels LIKE '%heal:own%'")["n"] == 0
+    heal.run(d, "own", own, t0 + 130)
+    assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE labels LIKE '%heal:own%'")["n"] == 1
+    # The route reads again inside the grace: no task, the stretch is gone.
+    heal.run(d, "back", dark, t0)
+    heal.run(d, "back", dark, t0 + 600)
+    heal.run(d, "back", heal.validate({"check": "true", "machine": "box-a", "outage": True}), t0 + 700)
+    st = heal.state(p.db, "back")
+    assert "unknown_since" not in st and not st.get("route_only") and not st.get("task")
+    assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE labels LIKE '%heal:back%'")["n"] == 0
+
+
+def test_a_route_only_stretch_says_nothing_under_a_pause_and_an_explicit_default_grace_is_its_own(env):
+    """No "a self-fix follows" line while a pause keeps the stretch quiet; a grace_s the check sets, even the
+    default's value, is its window."""
+    from ttp import coordinator as coord
+    from ttp import heal
+    p, d, _ = _heal_setup(env)
+    cmd = "echo 'ssh: connect to host box-a port 22: Connection timed out' >&2; exit 255"
+    assert coord.apply(p, [{"type": "resource_pause", "resource": "rig", "paused": True, "reason": "held"}]) == []
+    held = heal.validate({"check": cmd, "machine": "box-a", "outage": True, "resource": "rig"})
+    t0 = time.time()
+    heal.run(d, "held", held, t0)
+    assert p.db.one("SELECT COUNT(*) n FROM events WHERE fingerprint LIKE '%held:route:%'")["n"] == 0
+    explicit = heal.validate({"check": cmd, "machine": "box-a", "outage": True, "grace_s": 300})
+    assert heal.validate(explicit)["grace_set"] and not heal.validate({"check": cmd})["grace_set"]
+    heal.run(d, "exp", explicit, t0)
+    heal.run(d, "exp", explicit, t0 + 310)
+    assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE labels LIKE '%heal:exp%'")["n"] == 1
+
+
 def test_an_outage_check_with_ping_host_tells_a_box_that_is_off_from_its_own_route(env, monkeypatch):
     """Upstream note: every ssh 255 counted as this project's route problem, so a box that was powered off
     or rebooting got a self-fix task instead of an outage report. `ping_host` (and a `ping_peer`) tell them apart."""

@@ -64,7 +64,9 @@ says. Its check staying unknown (75, 255 or a broken check: an unreachable box l
 long escalates the same way, without running the fix; the next healthy result clears it. When every
 unknown run of that stretch was only its route failing (ssh exit 255, or output saying the connection
 was refused or timed out, or the host or network unreachable: ROUTE_RE), the box may well be up: it
-escalates as this project's own route problem, not an outage, and reports nothing to the machine ledger. An
+stays one low observation for ROUTE_GRACE_S (the check's own `grace_s` when set; a route that reads again ends
+it quietly), then escalates as this project's own route problem, not an outage, and reports nothing to the
+machine ledger. An
 unknown run whose ssh error says a name does not exist (sshfail.unresolved: an alias with no ssh Host entry)
 escalates that way at once, outage check or not, past any known outage or paused resource: a broken route
 never ends by itself, so it is never read as one. Observation
@@ -241,6 +243,7 @@ ROUTE_RE = re.compile(r"connection (refused|timed out|reset)|operation timed out
 HOST_RE = re.compile(r"[A-Za-z0-9_.:%\[\]][A-Za-z0-9_.:%\[\]-]*")   # one host name or address, never an option
 PING_S = 3                      # how long box_silent waits for each ping reply
 FINDINGS_MAX = 5               # distinct findings told per escalated episode (_escalated); later ones stay quiet
+ROUTE_GRACE_S = 1800           # a route-only dark stretch stays a low observation this long when no grace_s is set
 FRESH_UNKNOWN_S = 900          # an unknown stretch shorter than this never starts a fresh episode (module doc)
 FIX_TIMEOUT_S = 1800            # fix_timeout_s default: a detached fix's longest run (module doc)
 FIX_MAX_TIMEOUT_S = 14400       # fix_timeout_s cap
@@ -288,11 +291,11 @@ def validate(block: Any, where: str = "heal", every_s: int | None = None) -> dic
     preset = block.get("preset")
     if preset is not None and preset not in PRESETS:
         raise ValueError(f"{where}: `preset` must be one of {', '.join(PRESETS)}")
-    allowed = _COMMON | PRESETS.get(preset, set())
+    allowed = _COMMON | PRESETS.get(preset, set()) | {"grace_set"}   # grace_set: derived below, kept on a re-validate
     unknown = sorted(set(block) - allowed)
     if unknown:
         raise ValueError(f"{where}: unknown key(s) {', '.join(unknown)}; use {', '.join(sorted(allowed))}")
-    out = {**DEFAULTS, **block}
+    out = {**DEFAULTS, **block, "grace_set": bool(block.get("grace_set", "grace_s" in block))}
     for k in DEFAULTS:
         v = out[k]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
@@ -1202,8 +1205,12 @@ def _unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now:
     if spec.get("outage"):
         # A whole box whose check cannot even tell (ssh fails: it looks like this when it is down)
         # serves nothing either: escalated as unhealthy past its down window, never fixed blind.
-        window = min(spec["grace_s"] or OUTAGE_S, OUTAGE_S)
+        window = _dark_window(spec, st["route_only"])
         dark = now - float(st["unknown_since"])
+        if st["route_only"] and dark < window and not known and not paused:   # only our route fails: one low line, no task, until the window ends
+            _heal_observe(db, f"{STATE_KEY}{name}:route:{float(st['unknown_since']):.0f}",
+                          f"Heal check {name}: its route to the box or resource fails; a self-fix task follows if it "
+                          f"does not read again within {window / MINUTE_S:.0f} min.", now, "low")
         if dark >= window and _unknown_suppressed(host, name, spec, st, cwd, env):
             _save(db, name, st)
             return "ok (unknown, suppressed: deliberately down)", None
@@ -1386,6 +1393,14 @@ def _fix_ended(host: Any, name: str, spec: dict, st: dict, now: float, frc: int,
     st["phase"] = "settling"
     _save(db, name, st)
     return "unhealthy (fixed; rechecking)", now + spec["settle_s"]
+
+
+def _dark_window(spec: dict, route_only: bool) -> float:
+    """How long a whole-box check may stay unknown before it escalates: its grace_s (at most OUTAGE_S); a
+    route-only stretch gets ROUTE_GRACE_S instead when the check sets no grace_s."""
+    if route_only and not spec.get("grace_set", True):
+        return ROUTE_GRACE_S
+    return min(spec["grace_s"] or OUTAGE_S, OUTAGE_S)
 
 
 def _grace(spec: dict) -> float:
