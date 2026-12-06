@@ -1803,6 +1803,8 @@ def test_a_replay_that_ended_in_a_model_free_wait_passes_once_its_task_is_done(e
     res = _rearm_run_row(p, 40, fix, "waiting")
     assert rollout.rearm_replay("40", target, p, time.time() - 60, fix) == ("", str(res))
     assert rollout.rearm_replay(str(res), target, p, time.time() - 60, fix) == ("", str(res)), "a path is the same run"
+    relative = os.path.relpath(res, os.getcwd())
+    assert rollout.rearm_replay(relative, target, p, time.time() - 60, fix) == ("", str(res)), "a relative path too"
     p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() + 5, fix))
     assert "finished before the rollback" in rollout.rearm_replay("40", target, p, time.time() + 1, fix)[0], \
         "the task's later edit is not the replay's end"

@@ -1006,6 +1006,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
                 return (f"no passing replay: run {ref} exists in more than one project ({both}) and "
                         f"none is fix task #{fix}'s; pass the result.json path of its run"), ""
         path = found[0][0] if found else path
+    path = path.resolve()
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
@@ -1014,7 +1015,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
         return f"no passing replay: {ref} is not a result record ({path})", ""
     status = data.get("status") if isinstance(data, dict) else "nothing"
     ended = path.stat().st_mtime
-    owner = next((q for q in (target, p) if path.parent.parent == q.runs and path.parent.name.isdigit()), None)
+    owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve() and path.parent.name.isdigit()), None)
     row = owner and owner.db.one(
         "SELECT r.ended, t.status FROM runs r JOIN tasks t ON t.id = r.task WHERE r.id = ? "
         "AND r.id = (SELECT MAX(id) FROM runs WHERE task = r.task)", (int(path.parent.name),))

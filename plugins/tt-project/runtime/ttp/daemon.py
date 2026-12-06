@@ -10843,8 +10843,8 @@ class Daemon:
                              "unparsed tool arguments, reasoning-only answers, junk answers; rate per answer; "
                              "then minutes per UTC hour each model's quota bucket was empty, last day):\n"
                              + "\n".join(f"- {line}" for line in bad))
-            except Exception as e:   # nor must the GLM bad-output lines
-                log(self.p, f"GLM bad output lines failed: {type(e).__name__}: {e}")
+            except Exception as e:   # nor must the TT bad-output lines
+                log(self.p, f"TT bad output lines failed: {type(e).__name__}: {e}")
             try:
                 from . import glmshare
                 if gb := glmshare.bounce_lines(self.p, time.time()):
