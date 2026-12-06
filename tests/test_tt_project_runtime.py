@@ -27623,6 +27623,7 @@ DURABLE_EXEMPT = {
     ("hostshim.py", 'with open(tab + ".tmp", "w") as f'): "a test run's fake crontab, thrown away with the run; never state",
     ("hostshim.py", 'os.replace(tab + ".tmp", tab)'): "places that fake crontab atomically; same lifetime as above",
     ("overseer.py", 'lock = open(p.state / LOCK_FILE, "a")'): "the overseer's flock guard file, never written",
+    ("harborslice.py", 'open(q / ".order.lock", "w")'): "the trial slot queue's flock guard file, never read for its content",
     ("modelbench.py", 'with open(d / LOCK, "a") as lk:'): "the host bench's flock guard file, never written",
     ("modelbench.py", 'with open(d / OWNER_LOCK, "a") as lk:'): "the bench owner lease's flock guard file, never written",
     ("modelbench.py", 'with open(d / MODELS_LOCK, "a") as lk:'): "the model verdicts' flock guard file, never written",
