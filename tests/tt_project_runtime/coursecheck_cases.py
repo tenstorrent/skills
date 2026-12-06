@@ -723,6 +723,7 @@ def test_orders_sharing_only_a_standing_closing_line_in_any_shape_are_no_repeat(
 
 
 def test_an_order_said_again_with_a_standing_closing_line_is_still_a_repeat(env):
+    """The repeat keeps its tag under the shared closing line, and a different order sharing only that line has none."""
     from ttp import correction
     p = make(env)
     now = time.time()
@@ -734,9 +735,11 @@ def test_an_order_said_again_with_a_standing_closing_line_is_still_a_repeat(env)
                               "Pause the nightly sweep while the new build settles in.")):
         say(f"{body} {sign}", 9 - n)
     order = say(f"Hold every device on the lab box until the soak finishes tonight. {sign}", 4)
+    other = say(f"Send the weekly summary to the whole team before noon on Friday. {sign}", 2)
     again = say(f"Hold every device on the lab box until the soak finishes tonight, then report. {sign}", 0)
-    assert correction.flag(p.db, p.config(), p.db.q("SELECT * FROM messages WHERE id=?", (again,)), now) \
-        == {again: f"repeats #{order}"}
+    row = lambda i: p.db.q("SELECT * FROM messages WHERE id=?", (i,))
+    assert correction.flag(p.db, p.config(), row(other), now) == {}   # only the closing line is shared
+    assert correction.flag(p.db, p.config(), row(again), now) == {again: f"repeats #{order}"}
 
 
 def test_a_correction_under_a_bare_opener_still_repeats(env):
