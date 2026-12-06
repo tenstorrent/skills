@@ -183,7 +183,7 @@ POLL_S = 5.0
 SECONDS_PER_MINUTE = 60
 SECONDS_PER_HOUR = 3600
 TS_DIGITS = 3   # decimals kept on a recorded time or duration
-ID_BYTES = 6   # random bytes in a claim or ticket id
+ID_BYTES = 6   # random bytes in a claim, ticket or slot-grant id
 SUFFIX_BYTES = 4   # random bytes that keep one process's shard files apart
 SHARD_TRIES = 5   # takes of a fresh shard file before it gives up (a counter holds the new file an instant)
 SHARD_RETRY_S = 0.05
@@ -1677,6 +1677,7 @@ class Slot:
         self.urgent = False   # a reserved urgent slot beyond the cap (acquire's `urgent`, urgent_key)
         self.since = time.time()   # when it was granted: an older preempt request is not for it (preempted)
         self.fell_back = False   # a push's ordinary turn, taken after its priority slot stayed held (acquire_priority)
+        self.record = None   # the exact grant row (record_wait), when this grant was logged here
 
     def env(self) -> dict[str, str]:
         """For the check commands' environment: a `ttp checks` or push nested in them runs at once."""
@@ -1874,9 +1875,9 @@ class _Wait:
         return locks.enqueue(slot_dir(), RESOURCE, self.queued_as, self.since, group=self.project_name,
                              priority=self.priority, requeued=self.was_preempted, small=self.small)
 
-    def _granted(self, told: bool = False) -> None:
-        _granted(self.tell, self.state, self.project_name, self.priority, self.owns, self.since, told,
-                 self.cap, self.lane_at, self.waited)
+    def _granted(self, told: bool = False) -> dict:
+        return _granted(self.tell, self.state, self.project_name, self.priority, self.owns, self.since, told,
+                        self.cap, self.lane_at, self.waited)
 
     def _urgent_granted(self, f) -> Slot:
         return _urgent_granted(f, self.tell, self.state, self.project_name, self.priority, self.owns, self.since,
@@ -1909,8 +1910,9 @@ class _Wait:
                 drop_claim(self.claim)
                 locks.mark_served(slot_dir(), RESOURCE, self.project_name)
                 locks.mark_turn(slot_dir(), RESOURCE, None)
-                self._granted()
-                return Slot(f, again=self.again)
+                slot = Slot(f, again=self.again)
+                slot.record = self._granted()
+                return slot
             if f := self._urgent_take(rank=_urgent_rank(self.owns, self.since, self.priority)):
                 drop_claim(self.claim)
                 return self._urgent_granted(f)
@@ -2055,8 +2057,9 @@ class _Wait:
             if f:
                 locks.mark_served(slot_dir(), RESOURCE, self.project_name)
                 locks.mark_turn(slot_dir(), RESOURCE, self.ticket)
-                self._granted(bool(self.told))
-                return Slot(f, again=self.again)
+                slot = Slot(f, again=self.again)
+                slot.record = self._granted(bool(self.told))
+                return slot
             if time.time() - self.told >= TELL_S:
                 self._tell_queued()
             if max_wait_s is not None and time.time() - started >= max_wait_s:
@@ -2163,10 +2166,11 @@ def _urgent_ahead(mine: Path | None, rank: tuple | None = None) -> bool:
 def _urgent_granted(f, tell, state, project_name, priority, owns, since, cap, lane_at, waited=None) -> Slot:
     """An urgent slot taken: logged as a grant (_granted), told, marked (Slot.urgent). The queue's turns
     are not marked: it took no slot of the cap."""
-    _granted(tell, state, project_name, priority, owns, since, cap=cap, lane_at=lane_at, waited=waited)
+    record = _granted(tell, state, project_name, priority, owns, since, cap=cap, lane_at=lane_at, waited=waited)
     if tell:
         tell(URGENT_LINE if priority_beyond_cap() else URGENT_IN_CAP_LINE)
     slot = Slot(f)
+    slot.record = record
     slot.urgent = True
     return slot
 
@@ -2571,7 +2575,7 @@ def grant_line(priority: int | None, owns, since: float, now: float | None = Non
 
 
 def _granted(tell, state, project_name, priority, owns, since: float, told: bool = False,
-             cap: int | None = None, lane_at: float | None = None, waited: dict | None = None) -> None:
+             cap: int | None = None, lane_at: float | None = None, waited: dict | None = None) -> dict:
     """Log a slot taken (record_wait, with `waited`'s lane_s and pool_s) and tell it when it waited, here or
     before a relaunch."""
     now = time.time()
@@ -2579,10 +2583,11 @@ def _granted(tell, state, project_name, priority, owns, since: float, told: bool
         over = over_share(project_name) if now - since > POLL_S else []
     except Exception:
         over = []
-    record_wait(state, project_name, priority, since, now, owns=owns, cap=cap, lane_at=lane_at, over=over,
-                **(waited or {}))
+    record = record_wait(state, project_name, priority, since, now, owns=owns, cap=cap, lane_at=lane_at, over=over,
+                         **(waited or {}))
     if tell and (told or now - since > GRANT_TELL_S):
         tell(grant_line(priority, owns, since, now))
+    return record
 
 
 def _running_holders(every: list[Path], same: str) -> str:
@@ -2694,8 +2699,9 @@ def acquire_priority(key: str, holder: str, what: str = "", tell: Callable[[str]
                          + f"{len(locks.held_labels(all_paths(n)))} task checks running"
                          + (f", {q} queued behind" if q else "") + ")"
                          + (f" after {(time.time() - started) / SECONDS_PER_MINUTE:.1f} min" if told else ""))
-                record_wait(state, project_name, None, started, time.time(), "push")
-                return Slot(f)
+                slot = Slot(f)
+                slot.record = record_wait(state, project_name, None, started, time.time(), "push")
+                return slot
             if fallback is not None and time.time() - started >= (bound := priority_wait_s()):
                 if tell:
                     tell(f"the push priority slot stayed held {bound / SECONDS_PER_MINUTE:g} min by "
@@ -2756,7 +2762,7 @@ WAITS_WINDOW_S = 24 * 3600
 def record_wait(state: Path | None, project_name: str | None, priority: int | None, queued_at: float,
                 granted_at: float, slot: str = "queue", owns: list[str] | tuple = (),
                 cap: int | None = None, lane_at: float | None = None, over: list[str] | tuple = (),
-                lane_s: float | None = None, pool_s: float | None = None) -> None:
+                lane_s: float | None = None, pool_s: float | None = None) -> dict:
     """Append one slot wait to `state`/WAITS_LOG and sync it, and the grant to the host-wide log
     (record_grant). Never raises: a log that cannot be written must not cost the checks their slot.
     No `state`: only the host-wide line is logged. `cap`: the project cap in force (checklane.project_cap,
@@ -2773,7 +2779,7 @@ def record_wait(state: Path | None, project_name: str | None, priority: int | No
     task, run = _task_run()
     task = task or ""
     rec = {"project": project_name, "task": int(task) if task.isdigit() else None,
-           "run": run or None, "priority": priority, "slot": slot,
+           "run": run or None, "priority": priority, "slot": slot, "grant_id": secrets.token_hex(ID_BYTES),
            "queued_at": round(queued_at, TS_DIGITS), "granted_at": round(granted_at, TS_DIGITS)}
     if not task.isdigit() and (b := batch_id()):
         rec["batch"] = b   # a push batch's checks: no task by design, named by its batch id
@@ -2801,6 +2807,7 @@ def record_wait(state: Path | None, project_name: str | None, priority: int | No
     if state is not None:
         _append(Path(state), WAITS_LOG, WAITS_OLD, WAITS_LOCK, WAITS_MAX_BYTES, rec)
     record_grant(rec, owns)
+    return rec
 
 
 def _append(d: Path, name: str, old: str, lock: str, cap: int, rec: dict) -> None:
@@ -2848,6 +2855,32 @@ def record_grant(rec: dict, owns: list[str] | tuple = ()) -> None:
     _append(d, GRANTS_LOG, GRANTS_OLD, GRANTS_LOCK, GRANTS_MAX_BYTES, row)
 
 
+def record_held(state: Path, grant: dict, held_s: float) -> None:
+    """Add a slot's held seconds to its exact grant row, without adding a second wait sample."""
+    state = Path(state)
+    try:
+        with open(state / WAITS_LOCK, "a") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            for name in (WAITS_LOG, WAITS_OLD):
+                path = state / name
+                try:
+                    lines = path.read_text().splitlines()
+                except OSError:
+                    continue
+                for i in range(len(lines) - 1, -1, -1):
+                    try:
+                        rec = json.loads(lines[i])
+                        same = rec.get("grant_id") == grant["grant_id"]
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if not same:
+                        continue
+                    rec["held_s"] = round(max(0.0, held_s), TS_DIGITS)
+                    lines[i] = json.dumps(rec, sort_keys=True)
+                    project.durable_write(path, "\n".join(lines) + "\n")
+                    return
+    except OSError:
+        pass
 def wait_records(state: Path, now: float | None = None, window_s: float = WAITS_WINDOW_S) -> list[dict]:
     """The records (record_wait's) that `state`'s log holds for slots taken in the last `window_s`,
     with "queued_at" and "granted_at" as floats."""

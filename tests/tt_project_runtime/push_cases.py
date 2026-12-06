@@ -18589,7 +18589,8 @@ class _ClockCheck:
         raise subprocess.TimeoutExpired("check", timeout)
 
 
-def _clock_timed_wait(monkeypatch, tmp_path, limit_s, pool_bound_s, pool_until, ends_at, queue_s=60.0):
+def _clock_timed_wait(monkeypatch, tmp_path, limit_s, pool_bound_s, pool_until, ends_at, queue_s=60.0,
+                     slot_stop_at=None):
     """push._timed_wait on a fake clock from 1000: the check (and so its shard) waits for a test-pool slot
     from its start until `pool_until` seconds in (None: never granted), then runs until `ends_at` seconds in.
     (exit code, what the push said, the fake clock's seconds since the check started)."""
@@ -18611,8 +18612,9 @@ def _clock_timed_wait(monkeypatch, tmp_path, limit_s, pool_bound_s, pool_until, 
         proc.killed = True
     monkeypatch.setattr(push, "_kill_tree", kill_tree)
     said = []
+    stop = (lambda: "slot budget" if clock[0] >= 1000.0 + slot_stop_at else "") if slot_stop_at is not None else None
     try:
-        rc = push._timed_wait(proc, waits, "run-shards", said.append)
+        rc = push._timed_wait(proc, waits, "run-shards", said.append, slot_stop=stop)
     finally:
         close()
     return rc, "\n".join(said), clock[0] - 1000.0
@@ -18763,6 +18765,10 @@ def test_check_progress_window_reads_host_load_and_falls_back_to_its_base(monkey
     assert push._progress_limit_s(Remote()) == push.CHECK_PROGRESS_S
 
 
+def test_a_post_land_slot_budget_uses_wall_time_even_while_the_check_waits_or_prints(monkeypatch, tmp_path):
+    rc, said, t = _clock_timed_wait(monkeypatch, tmp_path / "pool", 900.0, 4 * 3600.0, 1261, 1510,
+                                    slot_stop_at=900)
+    assert rc == 124 and 900 <= t < 905 and "slot budget" in said, (t, said)
 def test_a_push_check_waiting_for_a_pool_slot_past_its_limit_is_no_progress(monkeypatch, tmp_path):
     """Lines a check prints while it waits for a test-pool slot (`ttp pool-wait` says it waits) are no
     progress: past the limit, still waiting for a slot, it is ended at the limit (busy, the pool's wait)."""
