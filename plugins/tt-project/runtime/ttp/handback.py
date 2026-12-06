@@ -49,7 +49,8 @@ def need_wait(db, task_id, need) -> dict | None:
     if not need or machine_need(need):
         return None
     t = {**(db.task(task_id) or {"id": task_id}), "status": "blocked", "blocked_reason": need}
-    w = waits.wait_kind(t, waits.open_asks(db), paused=db.paused_resources(), cfg=waits.config_root(db)[0])
+    cfg, root = waits.config_root(db)
+    w = waits.wait_kind(t, waits.open_asks(db), paused=db.paused_resources(), cfg=cfg, root=root, db=db)
     return {"kind": w["kind"], "text": w["text"]}
 
 

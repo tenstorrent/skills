@@ -844,7 +844,8 @@ def _payload_tasks(p: Project, db: DB, now: float, tz, warn_s: float) -> list[di
         # Plain words for the board; the probe itself stays in start_when, the task's detail; read
         # before its result is cut to a summary, so starts_text and wait_kind see the raw hand-off.
         t["starts"] = coord.starts_text(t, now, plain=True, where=tz, db=db) if t["status"] == "queued" else ""
-        t["wait"] = waits.wait_kind(t, asks, now, tz, paused, entered.get(t["id"]), cfg) if t["status"] == "blocked" else None
+        t["wait"] = waits.wait_kind(t, asks, now, tz, paused, entered.get(t["id"]), cfg, p.root, db) \
+            if t["status"] == "blocked" else None
         result = load_result(t["result"])
         t["result"] = str(result.get("summary") or "")[:600]
         if t["status"] == "queued":   # a wait on locks names their holders now (lockprobe.live_note)

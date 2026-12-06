@@ -1119,6 +1119,17 @@ def test_user_gate_names_only_markers_every_path_to_a_pass_needs(probe, needs):
     assert userpause.user_gate(probe.replace("\\n", "\n")) == needs
 
 
+def test_a_plain_user_pause_stops_gating_as_soon_as_its_marker_exists(env):
+    """A plain user pause is gated only while its marker probe fails; writing the marker opens it at once."""
+    from ttp import userpause
+    p = make(env)
+    probe = "test -e state/user-resume || exit 1"
+    assert userpause.user_gated(probe, p.config(), p.root)
+    (p.root / "state").mkdir()
+    (p.root / "state" / "user-resume").touch()
+    assert not userpause.user_gated(probe, p.config(), p.root)
+
+
 def test_a_user_gated_wait_is_live_again_once_its_marker_exists_and_unknown_paths_are_not_gated(env):
     """While its user marker is missing, a `marker && gate` wait raises neither a probe stall nor
     wait_stale (the daemon logs 'wait_stale not raised: user hold' once); once the user's word wrote the

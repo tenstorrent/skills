@@ -897,6 +897,92 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
     assert "Needs from you" not in fb and f"Task #{own} waits on" in fb, fb
 
 
+def _finish_blocked(p, tid):
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage
+    run_dir = p.base / f"blocked-{tid}"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({
+        "status": "blocked", "summary": "The task is blocked.",
+        "question": "waiting for the user's go-ahead"}))
+    Daemon(p.base)._finish_worker({"task": tid, "note": "{}"}, RunUsage(cost_usd=0.1), "ok", run_dir)
+
+
+def test_a_blocked_and_chain_with_a_user_marker_is_the_users_until_the_marker_exists(env):
+    """A blocked `when:` hold uses the same user-marker gate as a start gate, from the project root."""
+    from ttp import handback, waits
+    p = make(env)
+    probe = "test -e state/user-go && test -e runs/7/done.rc"
+    tid = p.db.add_task("gated", "s", kind="work", status="blocked", labels=[f"waits:when:{probe}"],
+                        blocked_reason="waiting for the go-ahead")
+    assert [t["id"] for t in waits.blocked(p.db)[0]] == [tid]
+    assert handback.need_wait(p.db, tid, "waiting for the go-ahead")["kind"] == "user"
+    (p.root / "state").mkdir()
+    (p.root / "state" / "user-go").touch()
+    assert [t["id"] for t in waits.blocked(p.db)[1]] == [tid]
+    assert handback.need_wait(p.db, tid, "waiting for the go-ahead")["kind"] != "user"
+
+
+def test_on_user_reads_project_settings_once_for_blocked_and_gated_tasks(env, monkeypatch):
+    """The shared needs-you count loads the project's settings and root once, not once per component."""
+    from ttp import waits
+    p = make(env)
+    real = waits.config_root
+    calls = []
+    def counted(db):
+        calls.append(db)
+        return real(db)
+    monkeypatch.setattr(waits, "config_root", counted)
+    waits.on_user(p.db)
+    assert len(calls) == 1
+
+
+def test_a_blocked_finish_without_reply_chat_does_not_classify_a_user_need(env, monkeypatch):
+    """A blocked finish with no chat hand-off does no open-ask or settings reads for a line nobody sends."""
+    from ttp import handback
+    p = make(env)
+    tid = p.db.add_task("no chat", "s", kind="work", status="running")
+    calls = []
+    monkeypatch.setattr(handback, "need_wait", lambda *args: calls.append(args))
+    _finish_blocked(p, tid)
+    assert calls == []
+
+
+def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monkeypatch):
+    """A classifier failure leaves the wait fact unknown; it never loses the blocked chat hand-off."""
+    from ttp import handback
+    p = make(env)
+    tid = p.db.add_task("chat", "s", kind="work", status="running", reply_chat="c1")
+    def broken(*args):
+        raise OSError("settings unavailable")
+    monkeypatch.setattr(handback, "need_wait", broken)
+    _finish_blocked(p, tid)
+    ev = _cd_due(p, tid)
+    assert ev and json.loads(ev["data"])["facts"]["wait"] is None
+
+
+def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_coordinator_need(env):
+    """The daemon's actual reply_due hand-off distinguishes a real user ask from coordinator work."""
+    from ttp import handback
+    p = make(env)
+    probe = "test -e state/user-go && test -e runs/7/done.rc"
+    gated = p.db.add_task("gated", "s", kind="work", status="blocked", labels=[f"waits:when:{probe}"],
+                          blocked_reason="waiting for the go-ahead")
+    assert handback.need_wait(p.db, gated, "waiting for the go-ahead")["kind"] == "user"
+
+    tid = p.db.add_task("chat ask", "s", kind="work", status="running", reply_chat="c1")
+    p.db.post("out", f"Please decide on task #{tid}.", kind="ask", severity="high")
+    _finish_blocked(p, tid)
+    text = _cd_hand_offs([_cd_due(p, tid)])[0]
+    assert "Needs from you: waiting for the user's go-ahead" in text
+
+    own = p.db.add_task("coordinator decision", "s", kind="work", status="running", reply_chat="c1")
+    _finish_blocked(p, own)
+    text = _cd_hand_offs([_cd_due(p, own)])[0]
+    assert "Needs from you" not in text
+    assert "waiting for the user's go-ahead" in text
+
+
 def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
     """`ttp overview` counts another project's 'waiting on you' read-only: it tests that project's user
     markers from its own settings and root, also when it reads a snapshot of its database, and writes
@@ -927,27 +1013,36 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
     from ttp.db import dump_result
     from ttp.providers.base import RunUsage
     p = make(env)
-    for kind, what in (("self", "its own detached replay drivers to finish"), ("user", "your sign-in on the device page")):
+    for kind, what in (("self", "its own detached replay drivers to finish"), ("user", "your sign-in on the device page"),
+                       ("owed", "the user's reply")):
         tid = p.db.add_task(f"replay {kind}", "s", kind="work", origin="user")
         p.db.update_task(tid, status="running", result=dump_result({"status": "waiting", "waits": 24}))
+        if kind == "user":
+            user_tid = tid
+        if kind == "owed":
+            from ttp import obligations
+            obligations.add(p, f"deliverable of #{tid}", owners=[tid])
         run_dir = p.base / f"spent-{tid}"
         run_dir.mkdir()
-        (run_dir / "result.json").write_text(json.dumps({"status": "waiting", "summary": "still waiting",
-                                                         "retry_after_s": 600, "waiting_for": what, "wait_kind": kind}))
+        handoff = {"status": "waiting", "summary": "still waiting", "retry_after_s": 600, "waiting_for": what}
+        if kind != "owed":
+            handoff["wait_kind"] = kind
+        (run_dir / "result.json").write_text(json.dumps(handoff))
         Daemon(p.base)._finish_worker({"task": tid, "note": "{}"}, RunUsage(cost_usd=0.1), "ok", run_dir)
         reason = p.db.task(tid)["blocked_reason"]
         assert reason == f"still waiting after 25 tries: {what}", reason   # the daemon's own words
         w = handback.need_wait(p.db, tid, reason)
         text = handback.need_line(tid, reason, w)
         board = {t["id"]: t["wait"] for t in web.state_payload(p, p.db)["tasks"]}[tid]
-        if kind == "user":
+        if kind in ("user", "owed"):
             assert w["kind"] == board["kind"] == "user" and text == f"\nNeeds from you: {reason}", (w, board, text)
         else:
             assert w["kind"] == board["kind"] and w["kind"] not in ("user", "coordinator"), (w, board)
             assert text == f"\nTask #{tid} {w['text']}; nothing is needed from you." and what in text, text
             assert "coordinator" not in text, text
     # the daemon's other give-up reason, on the hand-off that waited on your sign-in: still yours
+    what = "your sign-in on the device page"
     stale = (f"no progress after 3 wakes waiting for {what}: needs a re-plan (a probe that tells when the wait is "
              f"over, or another route)")
-    w = handback.need_wait(p.db, tid, stale)
-    assert w["kind"] == "user" and handback.need_line(tid, stale, w) == f"\nNeeds from you: {stale}", w
+    w = handback.need_wait(p.db, user_tid, stale)
+    assert w["kind"] == "user" and handback.need_line(user_tid, stale, w) == f"\nNeeds from you: {stale}", w

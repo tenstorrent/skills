@@ -147,29 +147,38 @@ def user_gate(probe: object, cfg: dict | None = None) -> list[str]:
     return got
 
 
+def _path(raw: str, root: Path | str | None) -> Path | None:
+    """A tested path resolved where the probe runs, or None when a variable or missing root leaves it unknown."""
+    path = os.path.expanduser(os.path.expandvars(raw))
+    if "$" in path:
+        return None
+    p = Path(path)
+    if not p.is_absolute():
+        if root is None:
+            return None
+        p = Path(root) / p
+    return p
+
+
 def _gate_paths(probe: object, cfg: dict | None, root: Path | str | None) -> list[Path]:
-    """The user-marker paths `probe` requires (user_gate), relative ones from `root`; a path that still
-    holds a variable after expansion, or a relative one with no `root`, is unknown and left out."""
-    out = []
-    for raw in user_gate(probe, cfg):
-        path = os.path.expanduser(os.path.expandvars(raw))
-        if "$" in path:
-            continue
-        p = Path(path)
-        if not p.is_absolute():
-            if root is None:
-                continue
-            p = Path(root) / p
-        out.append(p)
-    return out
+    """The known user-marker paths `probe` requires (user_gate), relative ones from `root`."""
+    return [p for raw in user_gate(probe, cfg) if (p := _path(raw, root)) is not None]
 
 
 def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None = None) -> bool:
-    """Whether `probe` cannot pass until the user's word: a user pause (is_probe), or a probe that
-    requires a user marker (user_gate) that is missing now (relative paths from `root`, where probes
-    run). A path that still holds a variable after expansion is unknown: not gated."""
+    """Whether `probe` cannot pass until the user's word: its plain user-pause file tests fail now, or a
+    required user marker (user_gate) is missing now (relative paths from `root`, where probes run).
+    A required path that still holds a variable after expansion is unknown: not gated."""
     if is_probe(probe, cfg):
-        return True
+        text = _TAIL.sub("", str(probe or ""), count=1)
+        parts = _OP.split(text)
+        paths = iter(tested_paths(probe))
+        present = lambda raw: (p := _path(raw, root)) is not None and p.exists()
+        passed = present(next(paths))
+        for op in parts[1::2]:
+            value = present(next(paths))
+            passed = (passed and value) if op == "&&" else (passed or value)
+        return not passed
     return any(not p.exists() for p in _gate_paths(probe, cfg, root))
 
 

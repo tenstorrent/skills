@@ -9294,8 +9294,13 @@ class Daemon:
                 log(self.p, f"review {task['id']}: earlier reviews not marked superseded: {e}")
         reply_text = None   # a code change's done reply, posted or held once its review is known
         need = db.for_user(upd.get("blocked_reason")) if new == "blocked" else None
-        need_w = handback.need_wait(db, task["id"], need) if need else None
+        need_w = None
         if task["reply_chat"] and new in ("done", "failed", "blocked"):
+            if need:
+                try:
+                    need_w = handback.need_wait(db, task["id"], need)
+                except Exception as e:
+                    log(self.p, f"task {task['id']}: needs-you classification failed: {type(e).__name__}: {e}")
             if isinstance(result, dict) and result.get(replymsg.CHAT_RUN):   # a chat-provider run: Opus's write-up only
                 text = db.for_user(replymsg.text(result)) if not replymsg.guard(result) else ""
                 text = f"(task #{task['id']} {outcome}) " + (text or "Its hand-off is with the coordinator.") \
