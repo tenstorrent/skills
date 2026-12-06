@@ -660,6 +660,8 @@ def test_glmassist_a_call_cut_off_by_the_tool_limit_before_its_row_counts_as_a_t
     (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "ponytail-self abc1234 > out 2>&1", -1)
                                                           + tool("b", "ls", 0)}))
     assert glmassist.calls(run_dir) == [] and glmassist.last_call_timed_out(run_dir) and glmshare._infra_bounce(run_dir)
+    (run_dir / glmassist.LOG).write_text(json.dumps({"ok": True, "answer": "earlier"}) + "\n")
+    assert glmassist.last_call_timed_out(run_dir)   # an earlier row does not hide a later unlogged timeout
     (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "x | timeout 300 ttp advise - > o", 124)}))
     assert glmassist.last_call_timed_out(run_dir)
     (run_dir / "trajectory.json").write_text(json.dumps({"messages": tool("a", "ttp advise - < q", 124) + tool("b", "ttp advise - < q", 0)}))

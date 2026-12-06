@@ -120,7 +120,7 @@ def calls(run_dir) -> list[dict]:
 def last_call_timed_out(run_dir) -> bool:
     """Whether the run's last call timed out (its LOG row's error): a hand-back after it is no fault of the run."""
     got = calls(run_dir)
-    return bool(got) and str(got[-1].get("error") or "").startswith("TimeoutExpired") or not got and tool_timed_out(run_dir)
+    return bool(got) and str(got[-1].get("error") or "").startswith("TimeoutExpired") or tool_timed_out(run_dir)
 
 
 _ADVISE = re.compile(r"\bttp advise\s+-|\bponytail-self\s+[0-9a-f]{7,40}\b(?!.*--prompt)", re.S)   # a call to Opus, not a mention or the prompt print

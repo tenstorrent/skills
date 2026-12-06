@@ -1126,6 +1126,38 @@ def test_a_quota_alternate_run_counts_in_the_glm_arm_quality(env, tmp_path):
                          {}, set(), 1.0, 3000.0)
     assert (q["tasks"], q["done"], q["reviewed"], q["first_pass"], q["glm_runs"]) == (1, 1, 1, 1, 1), q
     assert q["first_pass_pct"] == 100.0 and rid == run["id"]
+    p.db.update_task(tid, labels=["needs_device", "resource:box-a-device"])
+    p.db.x("INSERT INTO events(ts,source,kind,text,task) VALUES(?,?,?,?,?)",
+           (2500.0, "watcher", "device_reset", "box-a-device reset", tid))
+    with_incident = glmshare.quality(p.db, p.config(), [tid], {tid: p.db.task(tid)}, {tid: [run]},
+                                     glmshare._reviews(p.db, 0), {}, set(), 1.0, 3000.0)
+    assert with_incident["incidents"] == 1
+    empty = _gs_task(p)
+    no_runs = glmshare.quality(p.db, p.config(), [empty], {empty: p.db.task(empty)}, {empty: []}, {}, {}, set(), 1.0, 3000.0)
+    assert no_runs["incidents"] == 0
+
+
+def test_a_bounced_alternate_keeps_its_outcome_until_a_core_model_finishes_it(env):
+    from ttp import glmshare, route
+    p = make(env)
+    model = "moonshotai/Kimi-K3.1-Pro"
+
+    def measured(tid):
+        return glmshare.quality(p.db, p.config(), [tid], {tid: p.db.task(tid)}, glmshare._worker_runs(p.db, [tid]),
+                                glmshare._reviews(p.db, 0), {}, set(), 1.0, 3000.0)
+
+    alternate = _gs_task(p)
+    _gs_run(p, alternate, 2000.0, 1, model=model, note={route.KEY: {"fallback": route.BOUNCE}})
+    _gs_review(p, alternate, "failed")
+    q = measured(alternate)
+    assert (q["tasks"], q["bounces"], q["reviewed"], q["first_pass"], q["glm_runs"]) == (1, 1, 1, 0, 1), q
+
+    finished_on_core = _gs_task(p)
+    _gs_run(p, finished_on_core, 2000.0, 1, model=model, note={route.KEY: {"fallback": route.BOUNCE}})
+    _gs_run(p, finished_on_core, 2100.0, 1, model=model, note={"model_used": "claude-sonnet-5-5"})
+    _gs_review(p, finished_on_core, "failed")
+    q = measured(finished_on_core)
+    assert (q["tasks"], q["bounces"], q["reviewed"], q["glm_runs"]) == (1, 1, 0, 1), q
 
 
 def test_glm_share_counts_the_model_that_served_a_run_not_the_one_its_row_asked_for(env):
