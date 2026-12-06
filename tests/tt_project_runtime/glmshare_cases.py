@@ -990,7 +990,7 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     tasks, runs = glmshare._tasks(p.db, tids), glmshare._worker_runs(p.db, tids)
     q = lambda mine=None: glmshare.quality(p.db, _GS_CFG, tids[:4], tasks, runs, {}, {}, set(), 1, now,  # noqa: E731
                                            mine=mine)["glm_runs"]
-    assert (q(), q(lambda r: r["model"] == "alt-a")) == (0, 4)
+    assert (q(), q(glmshare.row_on_glm), q(lambda r: r["model"] == "alt-a")) == (4, 0, 4)
     rollout.stop_project(modelquota.FLAG, f"{p.name}:alt-a", "worse")
     v = glmshare.judge_quota(p, _GS_CFG, now)
     assert (v["state"], v["model"]) == ("ok", "alt-b"), v
@@ -1087,6 +1087,7 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
     tasks = {t: p.db.task(t) for t in (glm, glm2, claude)}
     runs = glmshare._worker_runs(p.db, [glm, glm2, claude])
+    assert not any(glmshare.row_on_tt(r) for t in (glm, glm2) for r in runs[t])
     q = glmshare.quality(p.db, p.config(), [glm, glm2], tasks, runs, {}, {}, set(), 1.0, 3000.0)
     assert q["tasks"] == 0 and q["glm_runs"] == 0, q          # neither arm holds them
     # A task whose runs a GLM model served still counts.
@@ -1106,6 +1107,25 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     q4 = glmshare.quality(p.db, p.config(), [glm4], {glm4: p.db.task(glm4)},
                           glmshare._worker_runs(p.db, [glm4]), {}, {}, set(), 1.0, 3000.0)
     assert (q4["tasks"], q4["bounces"]) == (1, 1), q4
+
+
+def test_a_quota_alternate_run_counts_in_the_glm_arm_quality(env, tmp_path):
+    from ttp import glmshare
+    p = make(env)
+    tid = _gs_task(p)
+    p.db.set_kv(f"glm_work_arm:{tid}", {"arm": "glm", "why": "covered", "ts": 1000.0})
+    model = "moonshotai/Kimi-K3.1-Pro"
+    note = {"route": {"to": "chat", "model": model, "quota_alt": {"from": "glm", "to": model, "n": 1}}}
+    rid = _gs_run(p, tid, 2000.0, 1, model=model, note=note)
+    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(tmp_path / "missing-run-dir"), rid))
+    _gs_review(p, tid, "done")
+    run = glmshare._worker_runs(p.db, [tid])[tid][0]
+    assert not glmshare.row_on_glm(run) and glmshare.row_on_tt(run)   # the recorded quota-alternate shape
+    assert not glmshare.row_on_tt({"provider": "chat", "model": "", "note": None, "dir": None})
+    q = glmshare.quality(p.db, p.config(), [tid], {tid: p.db.task(tid)}, {tid: [run]}, glmshare._reviews(p.db, 0),
+                         {}, set(), 1.0, 3000.0)
+    assert (q["tasks"], q["done"], q["reviewed"], q["first_pass"], q["glm_runs"]) == (1, 1, 1, 1, 1), q
+    assert q["first_pass_pct"] == 100.0 and rid == run["id"]
 
 
 def test_glm_share_counts_the_model_that_served_a_run_not_the_one_its_row_asked_for(env):

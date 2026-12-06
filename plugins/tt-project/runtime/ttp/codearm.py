@@ -483,7 +483,7 @@ def _note(raw) -> dict:
 
 
 def _served_arm(db, tid: int, arm: str) -> str:
-    """The arm of the model that wrote task `tid`'s change: its last finished worker run, glm for a GLM model, sonnet
+    """The arm of the model that wrote task `tid`'s change: its last finished worker run, glm for a TT model, sonnet
     for Sonnet, else claude (a GLM-arm task that fell back counts for the model that served it); `arm` when it
     has no run."""
     from . import glmshare
@@ -492,7 +492,7 @@ def _served_arm(db, tid: int, arm: str) -> str:
     if not run:
         return arm
     run = dict(run)
-    return "glm" if glmshare.row_on_glm(run) else "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
+    return "glm" if glmshare.row_on_tt(run) else "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
 
 
 def _account_run(a: dict, run, cfg: dict) -> None:

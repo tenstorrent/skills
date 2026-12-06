@@ -4345,6 +4345,17 @@ _CA_ON_GLM, _CA_ON_SONNET, _CA_ON_OPUS = ("chat", "glm-test"), ("claude", "sonne
 _ca_served = lambda arm: {"glm": _CA_ON_GLM, "sonnet": _CA_ON_SONNET}.get(arm, _CA_ON_OPUS)   # its own model
 
 
+def test_the_served_arm_counts_a_quota_alternate_as_glm(env):
+    from ttp import codearm, glmshare
+    p = make(env)
+    t = _ca_task(p)
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+           (t["id"], "worker", "chat", "moonshotai/Kimi-K3.1-Pro", 100.0, 200.0, "ok"))
+    run = p.db.one("SELECT provider,model,note,dir FROM runs WHERE task=?", (t["id"],))
+    assert not glmshare.row_on_glm(run) and glmshare.row_on_tt(run)
+    assert codearm._served_arm(p.db, t["id"], "sonnet") == "glm"
+
+
 def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change(env):
     """A revert that failed its checks counts for nothing; a landed one counts for the arm of the model that
     served the reverted change, so a GLM-arm task that fell back to Sonnet or Opus is not GLM's revert."""

@@ -145,8 +145,9 @@ def row_on_glm(r: dict) -> bool:
 
 
 def row_on_tt(r: dict) -> bool:
-    """A runs row was served by a TT model: GLM or a quota alternate, any model on the chat provider."""
-    return r.get("provider") == route.TO
+    """A runs row was served by a TT model: GLM or a quota alternate, not a capacity fallback to Claude."""
+    model = served_model(r.get("model"), r.get("note"), r.get("dir")).lower()
+    return bool(model) and r.get("provider") == route.TO and not any(m in model for m in ("claude", "sonnet", "opus"))
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
@@ -360,9 +361,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     not GLM's, so it moves none of the outcome metrics. A bounce that is our own fault counts against no arm:
     one of a task the router now keeps on core from its own words (glmwork.spec_keeps, a routing miss; its
     deep hand-back too; `keeps(task)`: a stay the code arm adds, its policy class) or of a run whose guard or advisor
-    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: on GLM)."""
+    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: a TT model, GLM or an alternate)."""
     from . import effort, glmwork, rollout
-    mine = mine or row_on_glm
+    mine = mine or row_on_tt
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
          "bounces": 0, "decided": 0, "glm_runs": 0, "incidents": 0}
     glm_runs, q["not_counted"] = [], []
@@ -1225,7 +1226,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     fixed = rollout.fixed_stops(getattr(p, "name", ""), "glm_work", "glm_code")
     mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else None   # noqa: E731
     g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine, keeps=_policy_keeps(p) if code else None)
-    mine = mine or row_on_glm   # noqa: E731
+    mine = mine or row_on_tt   # noqa: E731
     g["incidents"] += _incidents(db, cfg, [r for t in dev_glm for r in runs.get(t, []) if mine(r)], tasks, now)
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
