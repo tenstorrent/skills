@@ -5454,6 +5454,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if failing_check:
             pathlib.Path(command[0]).write_text("#!/bin/sh\n")
             pathlib.Path(command[0]).chmod(0o755)
+        if scenario == "startup-failure":
+            monkeypatch.setenv("TTP_TASK", "7")   # re-entry must not join its own first registration
         pid = _detached_checks(run, capsys, *command)
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
         selected = rt
@@ -5469,16 +5471,20 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
             (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
             (run / cli.CHECKS_HARNESS_FAULT).write_text("stale fault\n")
-            selected_dirs = selected / "ttp" / "checkdirs.py"
-            injection = '    raise OSError(2, "forced re-exec startup fault")'
+            injection = '            raise OSError(2, "forced re-exec startup fault")'
             if scenario == "startup-failure":
-                injection = (f'    if not Path({str(run / "startup-retried")!r}).exists():\n'
-                             f'        Path({str(run / "startup-retried")!r}).touch()\n'
-                             '        raise OSError(2, "forced re-exec startup fault")')
-            selected_dirs.write_text(selected_dirs.read_text().replace(
-                '    """Fail before launching a check if its output directory is missing, linked or unwritable."""',
-                '    """Fail before launching a check if its output directory is missing, linked or unwritable."""\n'
-                + injection, 1))
+                injection = (f'            if not Path({str(run / "startup-retried")!r}).exists():\n'
+                             f'                Path({str(run / "startup-retried")!r}).touch()\n'
+                             '                raise OSError(2, "forced re-exec startup fault")')
+            text = selected_cli.read_text().replace(
+                "            arrived = _checks_replace(p, join_rec, out, arrived)",
+                "            arrived = _checks_replace(p, join_rec, out, arrived)\n" + injection, 1)
+            selected_cli.write_text(text)
+        if scenario == "deleted-cwd":
+            selected_cli.write_text(selected_cli.read_text().replace(
+                '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))',
+                '    print("ttp checks: resolving the worktree through Path.cwd", flush=True)\n'
+                '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))', 1))
         init = rt / "ttp" / "__init__.py"
         init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
         if scenario == "old-hold":
@@ -5520,6 +5526,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if scenario == "deleted-cwd":
             assert log.count(f"ttp checks: in {repo} on") == 2
             assert "restoring the recorded worktree" in out
+            assert "resolving the worktree through Path.cwd" in out
         assert cli._checks_report(run) == 0   # a completed probe, for success and both kinds of failure
         assert scenario in ("startup-failure", "persistent-startup-failure", "check-oserror") or \
             testslots.SUITE not in fds.read_text()

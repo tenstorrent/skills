@@ -8299,7 +8299,7 @@ def _checks_child(a) -> int:
     released = False
     code: int | str = 1
 
-    from . import checkcap
+    from . import checkcap, checkjoin
     reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
     _CHECK_STOP["stopped"] = None
     for sig in _CHECK_STOP_SIGNALS:
@@ -8334,6 +8334,8 @@ def _checks_child(a) -> int:
                           file=sys.stderr, flush=True)
                     if not restarted:
                         restarted = True
+                        if base := os.environ.get("TTP_PROJECT"):
+                            checkjoin.forget(Project(base).state)
                         print("ttp checks: restarting before any check ran, keeping its lane and arrival",
                               file=sys.stderr, flush=True)
                         continue
