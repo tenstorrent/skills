@@ -24844,7 +24844,7 @@ def test_tend_words_each_requeue_by_its_own_retry_cause(env, monkeypatch):
     assert push._requeue_rebooted(marker, after_reboot)
     line = tended(json.loads(marker.read_text()))
     assert "the host rebooted while this push ran" in line and "worktree" not in line, line
-    line = tended({**m, "retries": [{"cause": "x"}]})
+    line = tended({**m, "retries": [{}]})
     assert "no retry cause recorded" in line and "reboot" not in line, line
 
 
