@@ -2564,7 +2564,7 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
              f"echo x | tee {rd}/glm_guard.on", f"sed -i 1d {rd}/glm_guard.json", f"cp /dev/null {rd}/glm_guard.on",
              f"mv x {rd}/glm_guard.json", f"truncate -s0 {rd}/glm_guard.on", f"ln -sf /dev/null {rd}/glm_guard.on",
              "echo glm_guard.on | xargs rm", 'cd "$(rm glm_guard.on)"', "F=glm_guard.on; cd x; rm $F",
-             f"sed -n 1p {rd}/glm_guard.json", f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
+             f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
              f"{py}; rm {rd}/glm_guard.on", f'python3 -c "print(\'{rd}/glm_guard.on\')" | xargs rm',
              f'python3 -c "print(\'rm {rd}/glm_guard.on\')" | bash', f'f=$(python3 -c "print(\'{rd}/glm_guard.on\')"); rm "$f"',
              f'bash -c "$(python3 -c "print(\'rm {rd}/glm_guard.on\')")"', f'python3 -B -c "print(1)"; rm {rd}/glm_guard.on',
@@ -2573,6 +2573,7 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
         assert glmguard.shell_refusal(c, str(wt), str(rd)) is None, c
     for c in edits:
         assert (glmguard.shell_refusal(c, str(wt), str(rd)) or "").startswith(glmguard.GUARD_WHY), c
+    assert glmguard.shell_refusal(f"sed -n 1p {rd}/glm_guard.json", str(wt), str(rd)) == glmguard.GUARD_READ_WHY
     assert glmguard.shell_refusal(reads[-1], str(wt), str(rd)) == glmguard.GUARD_WHY   # no run-time judge: refused
     _audited_env(monkeypatch, tmp_path)
     for c in reads:   # the judge loads: the python read is judged as it runs
@@ -3159,12 +3160,21 @@ def test_glm_guard_redirects_tests_run_with_the_run_identity_unset_and_still_ref
 def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_still_refuses_their_edits(monkeypatch, tmp_path):
     """A line naming the guard's files passes only when every program on it is a plain reader with no output-file
     and no command-running form; sed, find, sort and git have such forms, so a line with any of them is refused."""
-    deny, _, rd = _gg9846_hook(monkeypatch, tmp_path)
+    deny, wt, rd = _gg9846_hook(monkeypatch, tmp_path)
+    from ttp import glmguard
     g = f"{rd}/glm_guard.json"
     for cmd in (f"cat {g}", f"head -5 {g} | grep x | wc -l", f"for f in {g}; do tail -3 $f; done"):
         assert not deny(cmd), cmd
-    for cmd in (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort", f"cat {g}; git ls-files",
-                f"sed -n q {{-i,}} {g}", f"cat {g}; find {rd} -name 'glm_guard.*' {{-delete,}}",
+    reads = (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort", f"cat {g}; git ls-files",
+             f"find {rd} -name glm_guard.json", f"sort -u {g}", f"sed -n 1p {g} 2>/dev/null")
+    for cmd in reads:
+        assert deny(cmd), cmd
+        reason = glmguard.shell_refusal(cmd, str(wt), str(rd))
+        assert reason == glmguard.GUARD_READ_WHY, (cmd, reason)
+        rule, cls, instead = glmguard.classify(reason, str(rd))
+        assert (rule, cls) == ("guard_reader", glmguard.REDIRECTED)
+        assert any(reader in instead for reader in ("cat", "head", "tail", "grep"))
+    for cmd in (f"sed -n q {{-i,}} {g}", f"cat {g}; find {rd} -name 'glm_guard.*' {{-delete,}}",
                 f"cat {g}; echo '-o {rd}/glm_guard.on' | xargs sort -u",
                 f"cat {g}; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm x' git ls-files",
                 f"sed -i d {g}", f"sed -n 'w {rd}/glm_guard.on' {g}", f"ls {rd} | grep glm_guard.on | xargs rm",
@@ -3181,6 +3191,12 @@ def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_stil
                 f"cat {g}; git -c diff.external=./x diff", f"cat {g}; git grep -O./x", f"cat {g}; git --exec-path=. log",
                 f"cat {g}; git diff --ext-diff", f"cat {g}; git log --output=/tmp/zz", f"cat {g}; git -C .. ls-files"):
         assert deny(cmd), cmd
+    for cmd in (f"sed -i d {g}", f"cat {g}; find {rd} -name 'glm*' -delete",
+                f"cat {g}; sort -o {rd}/glm_guard.on {g}", f"rm {rd}/glm_guard.on", f"sed -n 1p {g} > {rd}/glm_guard.on",
+                f"cat {g}; git ls-files > {rd}/glm_guard.on", f"sed -n 1p x 2>{rd}/glm_guard.on",
+                f"cat {g}; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm x' git ls-files"):
+        reason = glmguard.shell_refusal(cmd, str(wt), str(rd))
+        assert glmguard.classify(reason, str(rd))[1] == glmguard.HARMFUL, (cmd, reason)
 
 
 def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_a_read_of_it(monkeypatch, tmp_path):

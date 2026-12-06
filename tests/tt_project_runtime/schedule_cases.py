@@ -1136,7 +1136,7 @@ def test_ttp_schedules_run_runs_a_command_schedule_in_the_daemon_as_a_timed_run(
     monkeypatch.setenv("TTP_TASK", "4242")
     code, out, err = _run_now(p, ["probe"])
     assert code == 1 and out.splitlines() == ["disk low on scratch", "fan stalled on tray 2"], (out, err)
-    assert err.strip() == "exit 1", err
+    assert err.strip().splitlines()[-1] == "exit 1", err
     assert int(mark.read_text()) != os.getpid()   # run by the daemon's runner, never in this process
     row = p.db.one("SELECT last_run, last_status, next_run FROM schedules WHERE name='probe'")
     assert row["last_run"] and row["last_status"].startswith("ok (1 observation"), dict(row)
@@ -1816,3 +1816,17 @@ def test_a_timed_out_command_schedules_fix_task_says_how_long_its_runs_took(env)
     d._schedule_broken({**s, "name": "other", "last_status": "error: exit 1"}, "error: exit 1")
     other = p.db.one("SELECT spec FROM tasks WHERE labels LIKE '%schedule_fix:other%'")["spec"]
     assert "Last errors: error: exit 1 | error: exit 1\n\nFind out why" in other and "timed out" not in other
+
+
+def test_schedules_run_says_it_waits_for_the_daemon_before_the_wait(env, monkeypatch, capsys):
+    """`ttp schedules <p> run <name>` printed nothing while the daemon had not yet taken the request."""
+    from ttp import cli, schednow
+    from ttp import schedule as sched
+    p = make(env)
+    sched.upsert(p.db, "chk", "command", "1h", payload={"command": "true"})
+    seen = []
+    monkeypatch.setattr(schednow, "request", lambda *a: "r1")
+    monkeypatch.setattr(schednow, "wait", lambda *a, **k: seen.append(capsys.readouterr().err)
+                        or {"rc": 0, "stdout": "fine", "status": "ok"})
+    assert cli._schedule_run(p, "chk") == 0
+    assert "asked the daemon to run chk" in seen[0], seen

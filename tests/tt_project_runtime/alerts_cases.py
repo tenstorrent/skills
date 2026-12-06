@@ -6724,3 +6724,24 @@ def test_pagesev_a_ride_along_must_act_item_does_not_skip_the_batch_hold(env, mo
     _event(p, clock, "task_notes")
     _event(p, clock, mustact.QUEUE_KIND, "high")
     assert _turn_within(d, clock, starts, 120, step=5), "a high queue wait did not start its turn"
+
+
+def test_schedule_fix_task_says_whether_a_twice_failed_schedule_still_runs(env):
+    import json
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    for enabled in (1, 0):
+        name = f"watch-{enabled}"
+        payload = json.dumps({"command": "run-check"})
+        p.db.x("INSERT INTO schedules(name, kind, every_s, enabled, payload) VALUES(?,?,?,?,?)",
+               (name, "command", 300, enabled, payload))
+        d._schedule_broken({"name": name, "kind": "command", "every_s": 300, "enabled": enabled,
+                         "payload": payload, "last_status": "error: previous"},
+                        "error: timed out after 240 s")
+        spec = p.db.task(p.db.one("SELECT id FROM tasks WHERE title=?", (f"Fix schedule {name}: it failed twice in a row",))["id"])["spec"]
+        if enabled:
+            assert "still running" in spec and "error: timed out after 240 s" in spec, spec
+        else:
+            assert "switched off" in spec, spec
+        assert "does nothing until fixed" not in spec, spec

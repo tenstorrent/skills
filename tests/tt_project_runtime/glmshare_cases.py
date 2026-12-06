@@ -1180,6 +1180,15 @@ def _gs_bounce(p, task, start, hours, refusals, provider="chat", model=_GS_GLM):
     return rid
 
 
+def test_guard_fires_excludes_non_refusal_stops_from_guard_bounces(tmp_path):
+    from ttp import glmguard, glmshare
+    for kind in ("plan", "check", "guard"):
+        run = tmp_path / kind
+        run.mkdir()
+        glmguard.hit(run, "stopped outside a guard refusal", kind=kind)
+        assert glmshare.guard_fires(run)["guard_bounces"] == 0, kind
+
+
 def test_guard_bounces_count_tt_runs_a_refusal_sent_back_with_the_claude_hours_that_followed(env):
     """A run on a TT model (GLM or an alternate) whose guard refusal sent it back to Opus is a bounce, with the
     hours of the task's next run when Claude ran it; a redirect it went on after, a Claude run's refusal and a

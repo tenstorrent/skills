@@ -125,6 +125,21 @@ TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
     + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
+def _find_reads(w: list[str]) -> bool:
+    """A `find` that only lists: no action that deletes, runs or writes."""
+    return os.path.basename(w[0]) == "find" and not any(
+        re.fullmatch(r"-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)", a) for a in w[1:])
+
+
+def _sed_reads(w: list[str]) -> bool:
+    """A `sed` that only prints a line range, with no in-place, script-file or expression option."""
+    if os.path.basename(w[0]) != "sed" or any(re.match(r"-[^-]*[ifeE]|--(?:in-place|file|expression)", a) for a in w[1:]):
+        return False
+    words = [a for a in w[1:] if not re.fullmatch(r"-[nsuz]+|--(?:quiet|silent)", a)]
+    return bool(words) and bool(re.fullmatch(r"(?:(?:\d+|\$)(?:,(?:\d+|\$))?)?[pq]", words[0])) \
+        and not any(a.startswith("-") for a in words[1:])
+
+
 # A run identity unset for a test run (`env -u TTP_RUN_DIR python3 -m pytest ...`): still an edit (the run's own test
 # code would then run as no run), but a redirect with a hint, not a hand-back (UNSET_TEST_WHY)
 UNSET_FOR_TESTS = re.compile(
@@ -380,6 +395,7 @@ REFUSALS = "glm_refusals.jsonl"   # in the run folder: one {ts, rule, class, why
 # The run folder's own records: the rest of it is the run's to write (`> "$TTP_RUN_DIR/advise.out"`)
 RUN_RECORDS = frozenset({"run.json", "refusals.jsonl", RUN_MARK, MARK, HIT, REFUSALS})
 GUARD_WHY = "a command may not edit the run's identity or the guard's own files"
+GUARD_READ_WHY = "a command reading the guard's own files must use a plain reader"
 UNSET_TEST_WHY = "a test run may not unset the run's identity"
 # what to write instead of `TTP_PROJECT=<other> ttp ...`: these reads take the project as an argument
 OTHER_PROJECT_HINT = "to read another project, name it as an argument (ttp status <project>, ttp task <project> show <id>, ttp eta <id> <project>)"
@@ -402,6 +418,8 @@ _OWN_TREE = ("change only files in your worktree and `$TMPDIR`, and say in your 
              "what else should change")
 GIT_REPO_WHY = "a run on the GLM arm changes branches, worktrees and refs only in its own worktree"
 RULES = (
+    ("guard_reader", REDIRECTED, re.escape(GUARD_READ_WHY), None,
+     "use cat, head, tail or grep to read the guard files"),
     ("test_id", REDIRECTED, re.escape(UNSET_TEST_WHY), None,
      "run the tests as they are, without `env -u`: the run's identity stays set for its own test code"),
     ("expansion", REDIRECTED, re.escape(HIDDEN_WHY) + "|" + re.escape(LOOP_WHY), "build a program name, a variable's name or a `sleep` time "
@@ -1670,12 +1688,12 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and any(GUARD_FILE.search(ln) for ln in body) \
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
-    if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
-            os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
-            or (
-                judged and re.fullmatch(r"python[\d.]*", w[0])
-                and (_judged_argv(w) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
-            for w in hook._all_segments(hook._split(same)[0]) if w):
+    segments = [w for w in hook._all_segments(hook._split(same)[0]) if w] if GUARD_FILE.search(same) else []
+    plain = [os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
+             or (judged and re.fullmatch(r"python[\d.]*", w[0])
+                 and (_judged_argv(w) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
+             for w in segments]
+    if TAMPER.search(same) or GUARD_FILE.search(same) and not all(plain):
         # only a script's text names them (`cat > f.py <<'EOF'` then `python3 -I f.py`): say why it is not judged
         line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], words))
         why = "" if TAMPER.search(line) or GUARD_FILE.search(line) else _no_judge(line, e)
@@ -1684,6 +1702,13 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         if UNSET_FOR_TESTS.search(line) and not GUARD_FILE.search(line) and not TAMPER.search(
                 UNSET_FOR_TESTS.sub(lambda m: m[0].replace(m[1], " " * len(m[1])), line)):
             return UNSET_TEST_WHY
+        # read-shaped only: no output redirection but to /dev/null or a stream, no `VAR=` prefix (GIT_CONFIG_*)
+        if GUARD_FILE.search(line) and not TAMPER.search(line) and not re.search(r">(?!\s*(?:/dev/null|&\d))", line) \
+                and not re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=", line) and all(
+                ok or _sed_reads(w) or _find_reads(w) or w[:2] == ["git", "ls-files"]
+                or w[0] == "sort" and all(re.fullmatch(r"-[bdfghiMnRrsuVz]+|-[kt]\S*|[^-].*", a) for a in w[1:])
+                for ok, w in zip(plain, segments)):
+            return GUARD_READ_WHY
         return f"{GUARD_WHY}: {why}" if why else GUARD_WHY
     if STATE_DB.search(named):
         return STATE_DB_WHY

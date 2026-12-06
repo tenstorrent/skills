@@ -79,6 +79,15 @@ def test_slop_delta_names_what_a_change_adds_and_the_review_block_carries_the_ru
     assert slop.review_block(root, "nosuchref", head).endswith(slop.RULE)   # an unreadable base never drops the rule
 
 
+def test_slop_delta_does_not_call_a_subset_of_a_base_duplicate_group_new(tmp_path):
+    from ttp import slop
+    root = _slop_repo(tmp_path, {"app/a.py": CHOOSER, "app/b.py": CHOOSER, "app/c.py": CHOOSER})
+    base = _git_out(root, "rev-parse", "HEAD").strip()
+    (root / "app/c.py").unlink()
+    head = _slop_commit(root, {})
+    assert slop.delta(root, base, head, None, str(tmp_path / "cache.json"))["new_duplicates"] == []
+
+
 def test_slop_choose_picks_the_worst_subsystem_not_refactored_lately():
     from ttp import slop
     rep = {"subsystems": {

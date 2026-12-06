@@ -10437,13 +10437,14 @@ class Daemon:
         fix = fixes.get(name)
         why = ("it has no command to run; the coordinator sets one with schedule_set `command`"
                if status == "no command" else status)
+        state = f"still running; its latest result is {status}" if s.get("enabled") else "switched off"
         if not fix:
             payload = json.loads(s["payload"] or "{}")
             errors = [x for x in (s["last_status"], status) if x]
             took = schedrun.timeout_note(self.p.state, name, payload.get("command") or "", errors) \
                 if s["kind"] == "command" else ""
-            spec = (f"Schedule `{name}` ({s['kind']}, every {s['every_s']} s) failed twice in a row and does "
-                    f"nothing until fixed. Its command: {payload.get('command') or payload.get('prompt') or '(none)'}"
+            spec = (f"Schedule `{name}` ({s['kind']}, every {s['every_s']} s) failed twice in a row and is "
+                    f"{state}. Its command: {payload.get('command') or payload.get('prompt') or '(none)'}"
                     f"\nLast errors: {' | '.join(errors)}\n" + (f"{took}\n" if took else "")
                     + f"\nFind out why and fix it: the schedule's definition "
                     f"is in harness/schedules.json (the daemon applies it), the command's own script or config, "
@@ -10464,7 +10465,7 @@ class Daemon:
             return
         after = (f"; its fix task #{t['id']} ended {t['status']} and it still fails" if t
                  else "; its fix task is gone")
-        self.alert(key, f"Schedule {name} failed twice in a row and does nothing until fixed: {why}{after}", "high")
+        self.alert(key, f"Schedule {name} failed twice in a row and is {state.split(';')[0]}: {why}{after}", "high")
 
     def _schedule_mended(self, name: str) -> None:
         fixes = self.p.db.kv(self.SCHEDULE_FIXES_KEY, {}) or {}

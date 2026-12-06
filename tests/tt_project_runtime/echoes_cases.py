@@ -1342,6 +1342,21 @@ def test_a_step_a_task_update_replaced_or_withdrew_is_no_echo_and_its_live_text_
     assert f"task:{kept}:spec" in hits and f"task:{moved}:spec" not in hits and f"task:{dropped}:spec" not in hits, hits
 
 
+def test_a_backticked_short_command_is_an_echo(env):
+    from ttp import echoes
+    p = make(env)
+    import time as _time
+    rec = echoes.record(p.db, "memory [old] superseded by [new]", "Use `make clean`.", "Use the build default.",
+                        now=_time.time() - 1800)
+    task = p.db.add_task("command", "Please run `make clean` now.")
+    assert rec and rec["phrases"] == ["make clean"]
+    hit = [h for h in echoes.scan(p) if h["retirement"] == rec["id"] and h["key"].endswith(f":task:{task}:spec")]
+    assert hit and hit[0]["class"] == "directive", hit
+    mid = _echo_said(p, "run `make clean` again")   # the user's newer word keeps it current: not an echo to fix
+    hit = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+    assert hit and all(h["why"] == f"repeated by user msg #{mid} after it was retired: no action" for h in hit), hit
+
+
 def test_common_three_word_prose_is_no_echo_but_longer_or_distinctive_text_is(env):
     """A short plain quotation is not distinctive; longer prose and an identifier still find retired rules."""
     from ttp import echoes

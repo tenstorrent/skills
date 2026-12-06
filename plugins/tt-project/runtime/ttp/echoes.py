@@ -502,10 +502,11 @@ def _hit(rec: dict, flat: str, phrases_: list[str] | None = None) -> str:
     replacing text ('' when none). Fewer than four plain prose words are not distinctive."""
     if rec.get("new") and len(rec["new"]) >= 6:
         flat = flat.replace(rec["new"], " ")
+    old = _flat(rec.get("old"))
     for ph in rec.get("phrases") or [] if phrases_ is None else phrases_:
         words = ph.split()
         if len(words) < 4 and all(re.fullmatch(r"[a-z]+(?:'[a-z]+)?", w) for w in words) \
-                and not _TTP_CMD.fullmatch(ph):
+                and not _TTP_CMD.fullmatch(ph) and f"`{ph}`" not in old:
             continue   # a short run of common prose is not a distinctive echo
         i = flat.find(ph)
         while i >= 0:
@@ -624,7 +625,7 @@ def _live_holds(live: dict[str, str], ph: str, rec: dict) -> set[str]:
     ("*"); any other entry counts everywhere but in itself, so the result is that entry's key alone when it is
     the only one."""
     m = re.search(r"superseded by \[([^\]]+)\]", rec.get("source") or "")
-    keys = {f"memory:{name}" for name, flat in live.items() if _hit({}, flat, [ph])}
+    keys = {f"memory:{name}" for name, flat in live.items() if _hit({"old": rec.get("old")}, flat, [ph])}
     return {"*"} if m and f"memory:{m.group(1)}" in keys else keys
 
 
@@ -753,10 +754,10 @@ def _said_after(p, since: float) -> list[tuple[int, float, str]]:
             for r in rows if (r.get("provenance") or "") != "system"]
 
 
-def _repeated(said: list[tuple[int, float, str]], ph: str, at: float) -> int:
+def _repeated(said: list[tuple[int, float, str]], ph: str, at: float, old: str = "") -> int:
     """The id of the first user message (`said`, _said_after) newer than `at` that holds phrase `ph` whole and
     not negated ('never X' repeats no X), 0 when none: the user's newer word keeps it current."""
-    return next((mid for mid, ts, flat in said if ts > at and _hit({"negated": True}, flat, [ph])), 0)
+    return next((mid for mid, ts, flat in said if ts > at and _hit({"negated": True, "old": old}, flat, [ph])), 0)
 
 
 def records(p, now: float | None = None) -> list[dict]:
@@ -817,7 +818,7 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         stated_now = {ph: who for ph in own if (who := _states(units, ph))} if mem or chart else {}
         later = {n: flat for n, flat in live.items() if born.get(n, 0) > rec.get("at", 0)}
         held = ({ph: _live_holds(live, ph, rec) for ph in own if ph not in stated_now} if mem else
-                {ph: {"*"} if any(_hit({}, flat, [ph]) for flat in later.values()) else set()
+                {ph: {"*"} if any(_hit({"old": rec.get("old")}, flat, [ph]) for flat in later.values()) else set()
                  for ph in own if ph not in stated_now} if chart else {})
         # A phrase that only cites user messages (a citation header) is current while live memory or the
         # charter still cites every one of them: the rule that came from them lives on in another wording.
@@ -826,8 +827,8 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         # chain no record links, such as one keeping every phrase), and a user message newer than the
         # retirement repeating it is the user's word that it still holds: neither is an echo, of any kind.
         restated = {ph: name for ph in own if mem and ph not in stated_now
-                    for name in sorted(n for n, flat in later.items() if _hit({}, flat, [ph]))[:1]}
-        repeated = {ph: mid for ph in own if (mid := _repeated(said, ph, rec.get("at", 0)))}
+                    for name in sorted(n for n, flat in later.items() if _hit({"old": rec.get("old")}, flat, [ph]))[:1]}
+        repeated = {ph: mid for ph in own if (mid := _repeated(said, ph, rec.get("at", 0), rec.get("old") or ""))}
         cur = set(stated_now) | cites | {ph for ph, keys in held.items() if keys} | set(restated) | set(repeated)
         own.sort(key=lambda ph: ph in weak or ph in cur)   # a governing phrase first: a hit rests on it when it can
         skip = set(rec.get("skip") or ())

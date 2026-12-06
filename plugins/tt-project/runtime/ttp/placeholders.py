@@ -45,7 +45,8 @@ def filled(text: str, actions: list, new_tasks: dict[int, int], what: str = "rep
         def one(m):
             n = int(m.group(1))
             if n in new_tasks:
-                return f"task #{new_tasks[n]}"
+                prefix = m.group(0)[:m.group(0).rfind("#")]
+                return f"{prefix or 'task '}#{new_tasks[n]}"
             action = actions[n] if 0 <= n < len(actions) else None
             task_add = isinstance(action, dict) and action.get("type") == "task_add"
             bad.append(f"{m.group(0)}: " + ("its task_add was not applied this turn (its own note says why)"

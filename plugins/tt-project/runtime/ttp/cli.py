@@ -12799,6 +12799,8 @@ def _schedule_run(p, name: str | None) -> int:
     if why := schednow.refusal(p.db.one("SELECT * FROM schedules WHERE name=?", (name,)), name):
         print(f"ttp schedules run: {why}", file=sys.stderr)
         return REFUSED_RC
+    print(f"ttp schedules run: asked the daemon to run {name}; it takes the request within "
+          f"{schednow.PICKUP_S} s, then runs it to its own timeout", file=sys.stderr)
     res = schednow.wait(p, schednow.request(p, name, os.environ.get("TTP_TASK")))
     if res.get("error"):
         print(f"ttp schedules run: {res['error']}", file=sys.stderr)

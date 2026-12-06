@@ -707,9 +707,13 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
             d["fn_max"] = now["fn_max"]
             if any(v for k, v in d.items() if k != "fn_max"):
                 rows[name] = d
-        key = lambda g: (g["kind"], g["name"], tuple(a.rsplit(":", 1)[0] for a in g["at"]))   # noqa: E731
-        was = {key(g) for g in ra["duplicate_groups"]}
-        new_dups = [g for g in rb["duplicate_groups"] if key(g) not in was]
+        key = lambda g: (g["kind"], g["name"])   # noqa: E731
+        files = lambda g: {a.rsplit(":", 1)[0] for a in g["at"]}   # noqa: E731
+        was = {}
+        for g in ra["duplicate_groups"]:
+            was.setdefault(key(g), []).append(files(g))
+        new_dups = [g for g in rb["duplicate_groups"]
+                    if not any(files(g) <= old for old in was.get(key(g), []))]
         out = {"base": base, "head": head, "subsystems": rows, "new_duplicates": new_dups, "new_noisy": _new_noise(a, b)}
         if whole is None:
             out["duplicates_partial"] = True

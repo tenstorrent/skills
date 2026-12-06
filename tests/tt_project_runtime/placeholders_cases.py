@@ -23,7 +23,7 @@ def test_action_placeholder_is_filled_with_the_batch_tasks_id(env, kind):
     tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
     out = _ph_posted(p)
     assert probs == [], probs
-    assert len(out) == 1 and "ACTION" not in out[0] and f"[task #{tid}](http" in out[0], out
+    assert len(out) == 1 and "ACTION" not in out[0] and f"[Task #{tid}](http" in out[0], out
 
 
 @pytest.mark.parametrize("kind", ["reply", "notify"])
@@ -34,7 +34,7 @@ def test_action_placeholder_is_filled_when_the_reply_is_listed_before_its_task_a
     probs = coord.apply(p, [{"type": kind, "text": "Task #ACTION1 is queued.", **extra}, _ph_task()])
     tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
     assert probs == [], probs
-    assert f"task #{tid}" in _ph_posted(p)[0] and "ACTION" not in _ph_posted(p)[0]
+    assert f"Task #{tid}" in _ph_posted(p)[0] and "ACTION" not in _ph_posted(p)[0]
 
 
 @pytest.mark.parametrize("kind", ["reply", "notify"])
@@ -125,7 +125,7 @@ def test_action_placeholder_uses_the_normalized_action_type(env):
     probs = coord.apply(p, [update, reply])
     new = p.db.one("SELECT id FROM tasks WHERE id > ?", (old,))
     assert probs == [] and new, (probs, new)
-    assert f"task #{new['id']}" in _ph_posted(p)[0]
+    assert f"Task #{new['id']}" in _ph_posted(p)[0]
 
     p = make(env)
     old = p.db.add_task("t", "x", kind="work")
@@ -187,11 +187,12 @@ def test_an_ask_user_placeholder_is_filled_and_a_template_token_is_refused(env):
     assert p.db.one("SELECT text FROM messages WHERE kind='ask' ORDER BY id DESC LIMIT 1") == sent
 
 
-def test_a_lowercase_action_placeholder_is_filled():
+def test_an_action_placeholder_keeps_the_matched_prefix_case():
     from ttp import placeholders
     assert placeholders.has_action("see #action0")
     assert placeholders.filled("See task #action0.", [{"type": "task_add"}], {0: 7}) == "See task #7."
     assert placeholders.filled("See _task #ACTION0_.", [{"type": "task_add"}], {0: 7}) == "See _task #7_."
+    assert placeholders.filled("Task #ACTION0 is queued.", [{"type": "task_add"}], {0: 12}) == "Task #12 is queued."
 
 
 def test_waits_on_ask_new_names_the_ask_listed_before_it_when_messages_move(env):
