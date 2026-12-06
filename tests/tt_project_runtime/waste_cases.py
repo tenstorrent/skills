@@ -71,6 +71,14 @@ def test_waste_counts_a_planned_check_that_only_handed_its_wait_back(env, tmp_pa
     monkeypatch.setattr(waste.runcap, "committed", lambda *args: True)
     rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
     assert rep["buckets"]["no_op_planned"]["runs"] == 0, "committed work is not a no-op"
+    monkeypatch.setattr(waste.runcap, "committed", lambda *args: False)
+    p.db.x("UPDATE runs SET status='lost' WHERE dir=?", (str(run_dir),))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a stale hand-off does not make a lost run a no-op"
+    p.db.x("UPDATE runs SET status='ok' WHERE dir=?", (str(run_dir),))
+    (previous_dir / "result.json").unlink()
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a missing previous hand-off is unknown evidence"
 
 
 def test_a_cancelled_tasks_planned_check_stays_in_its_task_state_bucket(env, tmp_path):

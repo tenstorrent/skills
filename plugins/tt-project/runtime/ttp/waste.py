@@ -200,8 +200,10 @@ def _no_op_planned(db, p, r: dict, prev: dict | None) -> bool:
         return False
     wake = note.get("wake") if isinstance(note, dict) else None
     hand = runcap.handoff(r)
-    return isinstance(wake, dict) and wake.get("reason") == "plan_check" and hand.get("status") == "waiting" \
-        and waitgate.wait_key(hand) == waitgate.wait_key(runcap.handoff(prev) if prev else {}) \
+    previous = runcap.handoff(prev) if prev else {}
+    return r["status"] == "ok" and isinstance(wake, dict) and wake.get("reason") == "plan_check" \
+        and hand.get("status") == previous.get("status") == "waiting" \
+        and waitgate.wait_key(hand) == waitgate.wait_key(previous) \
         and runcap.committed(p, db.one("SELECT * FROM tasks WHERE id=?", (r["task"],)) or {}, r) is not True
 
 
