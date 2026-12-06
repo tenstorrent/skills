@@ -96,6 +96,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import prbody
+
 STEER_FILE = "steer.md"
 OFFSET_FILE = "steer.offset"
 READS_FILE = "steer.reads"
@@ -1005,7 +1007,7 @@ def _gh_write(argv: list[str]) -> bool:
         elif not a.startswith("-") and not endpoint and rest[i - 1:i] not in (["-X"], ["--method"], ["-H"],
                                                                             ["--header"], ["-q"], ["--jq"]):
             endpoint = a
-    if endpoint == "graphql":
+    if prbody.is_graphql(endpoint):
         # A query from a variable or a command substitution may be a mutation: `-f query="$Q"`
         return any(re.search(r"\bmutation\b|=@|^--input|^query=.*\$", a) for a in rest)
     return (method or ("POST" if fields else "GET")).upper() not in ("GET", "HEAD")

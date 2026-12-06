@@ -178,7 +178,7 @@ def guard(args: list[str], real: str, db, cfg: dict, stdin_text: str | None = No
             return "refused: dispatch a workflow with `gh workflow run <name> --ref <the PR's head>`"
         if method != "GET" and (re.search(r"/(?:issues|pulls)/\d+/labels", endpoint, re.I) or _sets_labels(args[1:], stdin_text)):
             return "refused: add a label with `gh pr edit <N> --add-label <label>` on an owned PR"
-        mutation = endpoint.strip("/").lower() == "graphql" and prbody.GQL_MUTATION_RE.search(prguard._api_text(args[1:], stdin_text))
+        mutation = prbody.is_graphql(endpoint) and prbody.GQL_MUTATION_RE.search(prguard._api_text(args[1:], stdin_text))
         if method != "GET" and (m and f"{m[1]}#{m[2]}".lower() in no_post or no_post and mutation):
             return ("refused: a write on a PR in pr_babysit.no_post_prs, or a GraphQL mutation whose target cannot be "
                     "checked while any PR is listed there: fix it by local commits and tell the user")

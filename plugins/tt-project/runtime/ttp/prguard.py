@@ -1128,7 +1128,7 @@ def _check_api(args: list[str], real: str, db, stdin_text: str | None, allowed: 
     endpoint, method = _api_target(args)
     draft_false = bool(re.search(r"(^|\s)draft=false\b|[\"']draft[\"']\s*:\s*false", text, re.I))
     draft_true = bool(re.search(r"(^|\s)draft=true\b|[\"']draft[\"']\s*:\s*true|\bdraft\s*:\s*true", text, re.I))
-    graphql = is_graphql(endpoint)   # `/graphql` too: gh posts it as REST, GitHub serves it
+    graphql = is_graphql(endpoint)
     if graphql and re.search(r"\brequestReviews", text):
         return _no_reviewers(seen, text)
     if REVIEWERS_REST_RE.match(endpoint) and method == "POST" and _reviewer_humans(fields, body):

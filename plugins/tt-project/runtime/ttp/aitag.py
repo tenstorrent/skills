@@ -195,7 +195,7 @@ def _api_problem(args: list[str], the_tag: str, stdin_text: str | None, cwd: str
     from . import prbody
     from .prguard import _api_target
     endpoint, method = _api_target(args)
-    graphql = endpoint.strip("/").lower() == "graphql"
+    graphql = prbody.is_graphql(endpoint)
     if not graphql and not (API_POST_RE.match(endpoint) and method in ("POST", "PATCH", "PUT")):
         return None
     try:

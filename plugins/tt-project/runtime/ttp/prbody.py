@@ -309,9 +309,11 @@ class _Unread(Exception):
 
 
 def is_graphql(endpoint: str) -> bool:
-    """Whether a `gh api` endpoint (as _api_target maps it) is GraphQL: `/graphql` and `graphql/` too, as
-    gh posts them as REST and GitHub serves them as GraphQL."""
-    return endpoint.strip("/").lower() == "graphql"
+    """Whether a `gh api` endpoint is GraphQL, including slash and case variants and an absolute GitHub
+    Enterprise `/api/graphql` URL."""
+    path = re.split(r"[?#]", endpoint, maxsplit=1)[0]
+    path = re.sub(r"^https?://[^/]+/", "", path, flags=re.I)
+    return path.strip("/").lower() in ("graphql", "api/graphql")
 
 
 def api_writes(endpoint: str, method: str) -> bool:

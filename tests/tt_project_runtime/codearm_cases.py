@@ -1721,16 +1721,17 @@ def test_a_project_without_a_policy_list_cannot_run_the_arm_live_and_logs_it_onc
     assert codearm.choose(p.db, cfg, _ca_task(p), "standard", policy=[]) is None   # every task keeps its route
 
 
-def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(env, tmp_path):
-    p = make(env)
-    """Replays a recorded bounce: a post-landing fix names the commit range it re-applies, not its files; the GLM run
-    changed a listed file and bounced after the run. The pre-route reads the range's files, so it starts on Claude."""
-    import inspect
+def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(
+        env, tmp_path, monkeypatch):
+    """A re-applied range's policy paths route through the daemon before the run, with one git read per repo and range."""
     import subprocess
-    from ttp import codearm, daemon, policyfiles
+    from types import SimpleNamespace
+    from ttp import daemon, policyfiles
 
     def git(*a):
         return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout.strip()
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("rt/prguard.py\n")
     repo = tmp_path / "repo"
     (repo / "rt").mkdir(parents=True)
     git("init", "-q", "-b", "main")
@@ -1743,16 +1744,53 @@ def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_c
     (repo / "rt/prguard.py").write_text("a = 2\n")
     git("commit", "-qam", "landed")
     b = git("rev-parse", "HEAD")
-    task = {"title": "Fix #5 ttp/t5-x: post-landing tests fail",
-            "spec": f"Re-apply only {a[:10]}..{b[:10]} on top of the revert with its fix."}
+    spec = f"Re-apply only {a[:10]}..{b[:10]} on top of the revert with its fix."
+    policy_task = _ca_task(p, spec)
+    plain_task = _ca_task(p)
+    me = SimpleNamespace(p=SimpleNamespace(root=repo, harness=p.harness, db=p.db), cfg=_ca_cfg())
+    calls = []
+    real_git = policyfiles.gitmemo.run
+
+    def counted_git(*args, **kwargs):
+        calls.append(args)
+        return real_git(*args, **kwargs)
+    monkeypatch.setattr(policyfiles.gitmemo, "run", counted_git)
+    task = {"title": "Fix a landed change", "spec": spec}
     assert policyfiles.task_reason(["rt/prguard.py"], task) == ""   # the words alone name no file
     assert policyfiles.range_paths(repo, task) == ["rt/prguard.py"]
     named = policyfiles.with_range_paths(repo, task)
     assert policyfiles.task_reason(["rt/prguard.py"], named)
     assert policyfiles.with_range_paths(repo, {"spec": "Fix the flaky test."}) == {"spec": "Fix the flaky test."}
-    cfg = {"route": {"glm_code": {"share": 1.0}}}
-    assert codearm.stays(p.db, cfg, {**_ca_task(p), **named}, "standard", policy=["rt/prguard.py"]).startswith("policy")
-    assert "policyfiles.with_range_paths(self.p.root, task)" in inspect.getsource(daemon.Daemon._code_arm)
+    routed = daemon.Daemon._code_arm(me, policy_task, "standard", None, peek=True)
+    plain = daemon.Daemon._code_arm(me, plain_task, "standard", None, peek=True)
+    assert routed["arm"] == routed["run"] == "claude" and routed["why"].startswith("policy:"), routed
+    assert plain["arm"] == plain["run"] == "glm", plain
+    daemon.Daemon._code_arm(me, policy_task, "standard", None, peek=True)
+    assert len(calls) == 1, calls
+
+
+def test_an_unreadable_policy_range_is_retried_then_its_successful_read_is_cached(env, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ttp import daemon, policyfiles
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("rt/prguard.py\n")
+    task = _ca_task(p, "Re-apply aaaaaaaaaa..bbbbbbbbbb with its fix.")
+    me = SimpleNamespace(p=SimpleNamespace(root=tmp_path, harness=p.harness, db=p.db), cfg=_ca_cfg())
+    replies = iter((SimpleNamespace(returncode=128, stdout=""),
+                    SimpleNamespace(returncode=0, stdout="rt/prguard.py\n")))
+    calls = []
+
+    def git(*args, **kwargs):
+        calls.append(args)
+        return next(replies)
+    monkeypatch.setattr(policyfiles.gitmemo, "run", git)
+    monkeypatch.setattr(daemon, "log", lambda *args: None)
+    failed = daemon.Daemon._code_arm(me, task, "standard", None, peek=True)
+    assert failed["arm"] == failed["run"] == "glm", failed   # an unreadable range keeps the old fail-open route
+    routed = daemon.Daemon._code_arm(me, task, "standard", None, peek=True)
+    assert routed["arm"] == routed["run"] == "claude" and routed["why"].startswith("policy:"), routed
+    daemon.Daemon._code_arm(me, task, "standard", None, peek=True)
+    assert len(calls) == 2, calls
 
 
 def test_a_diff_that_touches_a_policy_file_is_refused_with_its_tip_kept_and_the_branch_reset(tmp_path):

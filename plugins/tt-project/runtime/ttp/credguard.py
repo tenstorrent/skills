@@ -611,7 +611,8 @@ def tool_refusal(tool: str, args: dict, cwd: str | None = None, home: str | Path
 def ref_write(endpoint: str, method: str, text: str) -> bool:
     """A `gh api` call to `endpoint` with `method` (its fields and body in `text`) writes refs, tags,
     releases or file contents."""
-    if endpoint.strip("/").lower() == "graphql":
+    from . import prbody
+    if prbody.is_graphql(endpoint):
         return bool(REF_MUTATION_RE.search(text))
     return method not in ("GET", "HEAD") and bool(REF_ROUTE_RE.match(endpoint))
 

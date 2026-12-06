@@ -17,6 +17,20 @@ def _approve_7(p):
 _GHE_GRAPHQL = ("https://ghe.example.com/api/graphql", "https://GHE.example.com/API/GraphQL/")
 
 
+def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
+    from ttp import aitag, credguard, hook, prbabysit, prbody
+    cfg = {"pr_babysit": {"no_post_prs": ["acme/widgets#7"]}}
+    for endpoint in ("graphql", "/graphql", "graphql/", "GraphQL", *_GHE_GRAPHQL):
+        assert prbody.is_graphql(endpoint), endpoint
+        command = f"gh api {endpoint} -X GET -f query=mutation{{x}}"
+        assert hook._gh_writes(command, command), endpoint
+        assert credguard.ref_write(endpoint, "GET", "mutation{createRef}"), endpoint
+        post = 'query=mutation{addComment(input:{subjectId:"I_1",body:"hi"}){clientMutationId}}'
+        assert aitag._api_problem([endpoint, "-f", post], aitag.DEFAULT, None, None), endpoint
+        why = prbabysit.guard(["api", endpoint, "-f", "query=mutation{addComment}"], "/nonexistent/gh", None, cfg)
+        assert why and "no_post_prs" in why, (endpoint, why)
+
+
 def test_workers_gh_marks_ready_over_every_api_route_only_with_the_users_approval(env, tmp_path, monkeypatch):
     """Each gh api spelling that takes a PR out of draft gets gh pr ready's decision: refused without the
     user's recorded approval, let through once with it."""
