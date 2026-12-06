@@ -69,6 +69,7 @@ Include `<tt-metalium/experimental/streaming_profiler.hpp>`, namespace
 `tt::tt_metal::experimental::streaming_profiler`. Register a callback to compute
 the numbers you need:
 
+
 ```c++
 using namespace tt::tt_metal::experimental::streaming_profiler;
 Callback zones = RegisterCallback([](const Batch<Zone>& batch) {
