@@ -807,3 +807,42 @@ def test_a_malformed_script_pin_list_skips_nothing_and_keeps_every_check(env, tm
     for bad in (5, [[1]], "x"):
         p.set_config("guards", {**p.raw_config().get("guards", {}), "readonly_api_scripts": bad})
         assert _script_verdict(tmp_path, "python3 prs.py --help"), bad
+
+
+def _body_race(env, tmp_path):
+    p = make(env)
+    run, live = tmp_path / "run", tmp_path / "live.md"
+    run.mkdir()
+    live.write_text("owner's description\n")
+    (tmp_path / "mine.md").write_text("the run's description\n")
+    return _gh_runner(p, tmp_path, run_dir=run, body=live), run, live
+
+
+def test_a_pr_body_edit_on_a_stale_read_is_refused_and_the_live_body_saved(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path)
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    live.write_text("owner's description, edited on GitHub\n")
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(tmp_path / "mine.md"))
+    saved = run / "pr-body-acme-widgets-7.md"
+    assert rc == 1 and ran == [] and str(saved) in err and "merge" in err
+    assert saved.read_text() == "owner's description, edited on GitHub\n"
+
+
+def test_a_pr_body_edit_after_a_fresh_read_goes_through(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path)
+    live.write_text("owner's description, edited on GitHub\n")
+    assert gh("pr", "view", "7", "-R", "acme/widgets", "--json", "title,body")[0] == 0
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "merged text")
+    assert rc == 0 and len(ran) == 1 and ran[0].startswith("pr edit 7"), err
+    live.write_text("merged text")   # its own write does not make the next edit stale
+    rc, err, ran = gh("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", "body=again")
+    assert rc == 0, err
+
+
+def test_a_pr_body_edit_with_no_read_is_refused_once_then_passes(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path)
+    edit = ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", "body=new")
+    rc, err, ran = gh(*edit)
+    assert rc == 1 and ran == [] and (run / "pr-body-acme-widgets-7.md").read_text() == live.read_text()
+    rc, err, ran = gh(*edit)
+    assert rc == 0 and len(ran) == 1, err
