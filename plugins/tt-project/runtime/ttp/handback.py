@@ -20,6 +20,7 @@ from pathlib import Path
 # A blocked reason that names a run's own hand-back, never a step for the user.
 MACHINE_NEED = re.compile(r"^\W*(?:needs[ _](?:opus|deep(?: thinking)?)\b|guard\s*:|refusal \d)", re.I)
 QUOTED = re.compile(r"needs from you\s*:\s*(.+)", re.I)
+NEED_CLAUSE_MAX = 160   # one short clause of the worker's own need in a coordinator-owned wait
 
 
 def offroute_bounce(db, cfg: dict, r: dict, routed: dict | None, run_dir: Path, result) -> str:
@@ -66,7 +67,7 @@ def need_line(task_id, need, wait: dict | None = None) -> str:
         return f"\nTask #{task_id} needs another run; nothing is needed from you."
     if wait and wait.get("kind") == "coordinator":
         from .waits import _clip
-        clause = _clip(re.split(r"(?<=[.!?])\s+|[;\n]", need, maxsplit=1)[0], 160)
+        clause = _clip(re.split(r"(?<=[.!?])\s+|[;\n]", need, maxsplit=1)[0], NEED_CLAUSE_MAX)
         end = "" if clause.endswith((".", "?", "!")) else "."
         return f"\nTask #{task_id} waits on the coordinator: {clause}{end}"
     if wait and wait.get("kind") != "user":
