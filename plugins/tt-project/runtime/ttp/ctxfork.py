@@ -630,7 +630,7 @@ def _fork_rejected(p, task: int | None, how: str = "fork") -> str:
     return ""
 
 
-_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+FAMILIES = ("opus", "sonnet", "haiku", "fable")
 
 
 def coord_model(p) -> str:
@@ -652,8 +652,8 @@ def same_model(a: str, b: str) -> bool:
     a, b = (a or "").lower(), (b or "").lower()
     if a == b:
         return True
-    fam = [next((f for f in _FAMILIES if f in x), "") for x in (a, b)]
-    return bool(fam[0]) and fam[0] == fam[1] and (a in _FAMILIES or b in _FAMILIES)
+    fam = [next((f for f in FAMILIES if f in x), "") for x in (a, b)]
+    return bool(fam[0]) and fam[0] == fam[1] and (a in FAMILIES or b in FAMILIES)
 
 
 def _other_model_tail(p, cfg: dict, prov, model: str | None) -> int:
@@ -663,7 +663,7 @@ def _other_model_tail(p, cfg: dict, prov, model: str | None) -> int:
     cm = coord_model(p) if model else ""
     if not (model and cm) or same_model(model, cm) or not getattr(prov, "fork_tail", False):
         return 0
-    if not all(any(f in x.lower() for f in _FAMILIES) for x in (model, cm)):
+    if not all(any(f in x.lower() for f in FAMILIES) for x in (model, cm)):
         return 0
     return max(int(as_float(coordsession.settings(cfg).get("worker_fork_other_model_tokens"), 8000)), 0)
 

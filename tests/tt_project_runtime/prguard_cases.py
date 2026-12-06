@@ -18,18 +18,21 @@ _GHE_GRAPHQL = ("https://ghe.example.com/api/graphql", "https://GHE.example.com/
 
 
 def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
-    from ttp import aitag, credguard, hook, prbabysit, prbody
+    from ttp import aitag, credguard, ghqueue, hook, prbabysit, prbody, prguard
     cfg = {"pr_babysit": {"no_post_prs": ["acme/widgets#7"]}}
     for endpoint in ("graphql", "/graphql", "graphql/", "GraphQL", *_GHE_GRAPHQL):
         assert prbody.is_graphql(endpoint), endpoint
         command = ["gh", "api", "-X", "GET", endpoint, "-f", "query=mutation{x}"]
         assert hook._gh_write(command), endpoint
         assert not hook._gh_write(["gh", "api", endpoint, "-f", "query=query{viewer{login}}"]), endpoint
+        assert "GET reads only" in ghqueue.allowed(["api", "-X", "GET", endpoint, "-f", "query=query{viewer{login}}"]), endpoint
         assert credguard.ref_write(endpoint, "GET", "mutation{createRef}"), endpoint
         post = 'query=mutation{addComment(input:{subjectId:"I_1",body:"hi"}){clientMutationId}}'
         assert aitag._api_problem([endpoint, "-f", post], aitag.DEFAULT, None, None), endpoint
         why = prbabysit.guard(["api", endpoint, "-f", "query=mutation{addComment}"], "/nonexistent/gh", None, cfg)
         assert why and "no_post_prs" in why, (endpoint, why)
+    # A host-stripped GHE endpoint keeps its api/ prefix: is_graphql reads it, no caller needs a rewrite.
+    assert [prguard._api_target([e])[0] for e in _GHE_GRAPHQL] == ["api/graphql", "API/GraphQL/"]
 
 
 def test_workers_gh_marks_ready_over_every_api_route_only_with_the_users_approval(env, tmp_path, monkeypatch):

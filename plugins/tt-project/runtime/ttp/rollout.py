@@ -965,7 +965,7 @@ def rearm_refusal(a) -> tuple[str, dict]:
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
         return f"{project} runs {commit[:12]}, which does not contain fix task #{fix}", {}
-    why = rearm_replay(replay, target, p, float(back.get("ts") or 0))
+    why = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
     if why:
         return why, {}
     return "", {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
@@ -986,28 +986,48 @@ def rearm_deployed(target) -> tuple[dict | None, str]:
     return receipt, why
 
 
-def rearm_replay(ref: str, target, p, not_before: float = 0.0) -> str:
+def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) -> str:
     """Why `--replay REF` is no evidence of a passed replay ("" when it is): REF is a result.json
-    path, or a run id read from the re-armed project's runs, else this project's, and the run's
-    hand-off must say the replay passed ("done") and have ended after `not_before` (the rollback it
-    answers: an older passing run is no evidence the cause is fixed)."""
+    path, or a run id. An id in both the re-armed project's runs and this project's reads the run of
+    the `--fix` task, else refuses naming both files. The run's hand-off must say the replay passed
+    ("done"), or "waiting" with its task done (a run that went into a model-free wait keeps that
+    status; the task's own end is its final one), and have ended after `not_before` (the rollback it
+    answers: an older passing run is no evidence the cause is fixed). Each refusal names the file read."""
     from pathlib import Path
-    path = Path(ref)
+    path, owner = Path(ref), None
     if not path.is_file() and ref.isdigit():
-        path = next((q.runs / ref / "result.json" for q in (target, p)
-                     if (q.runs / ref / "result.json").is_file()), path)
+        seen = {q.runs / ref / "result.json": q for q in (target, p)}
+        found = [(f, q) for f, q in seen.items() if f.is_file()]
+        if len(found) > 1:
+            own = [(f, q) for f, q in found if _run_task(q, ref) == str(fix)]
+            if len(own) != 1:
+                return (f"no passing replay: run {ref} exists in more than one project ("
+                        + ", ".join(str(f) for f, _ in found) + f"); pass the result.json path of fix task #{fix}'s run")
+            found = own
+        path, owner = found[0] if found else (path, None)
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return f"no passing replay: {ref} names neither a result file nor a run here"
     except ValueError:
-        return f"no passing replay: {ref} is not a result record"
-    if not isinstance(data, dict) or data.get("status") != "done":
-        status = data.get("status") if isinstance(data, dict) else "nothing"
-        return f"no passing replay: {ref} did not pass (its result says {status})"
-    if path.stat().st_mtime < not_before:
-        return f"no passing replay: {ref} finished before the rollback it must answer"
+        return f"no passing replay: {ref} is not a result record ({path})"
+    status = data.get("status") if isinstance(data, dict) else "nothing"
+    ended = path.stat().st_mtime
+    if status == "waiting" and owner is not None and (row := owner.db.one(
+            "SELECT t.status, t.updated FROM runs r JOIN tasks t ON t.id = r.task WHERE r.id = ?", (int(ref),))) \
+            and row["status"] == "done":
+        status, ended = "done", float(row["updated"] or ended)
+    if status != "done":
+        return f"no passing replay: {ref} did not pass (its result says {status}; read {path})"
+    if ended < not_before:
+        return f"no passing replay: {ref} finished before the rollback it must answer (read {path})"
     return ""
+
+
+def _run_task(q, run_id: str) -> str:
+    """The id of the task run `run_id` of project `q` belongs to ("" when unknown)."""
+    row = q.db.one("SELECT task FROM runs WHERE id = ?", (int(run_id),))
+    return str(row["task"]) if row and row["task"] is not None else ""
 
 
 def run(a) -> int:

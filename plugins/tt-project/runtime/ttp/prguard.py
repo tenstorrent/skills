@@ -1186,8 +1186,6 @@ def _api_target(args: list[str]) -> tuple[str, str]:
     pos = _positionals(args, API_VALUE_OPTS)
     target = re.split(r"[?#]", pos[0] if pos else "")[0]
     endpoint = re.sub(r"^https?://[^/]+/(api/v3/)?", "", target, flags=re.I)
-    if endpoint != target and re.fullmatch(r"/*api/graphql/*", endpoint, re.I):   # GitHub Enterprise's GraphQL URL
-        endpoint = "graphql"
     sends = _opts(args, ("-f", "-F", "--field", "--raw-field", "--input"))
     return endpoint, ((_opts(args, ("-X", "--method")) or [""])[-1] or ("POST" if sends else "GET")).upper()
 

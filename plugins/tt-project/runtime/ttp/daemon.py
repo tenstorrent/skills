@@ -10839,7 +10839,7 @@ class Daemon:
             try:
                 from . import glmshare
                 if bad := glmshare.daily_lines(self.p, time.time()):
-                    spec += (f"\n\nGLM bad output by day (last {glmshare.BAD_DAYS} d; tool calls rejected for bad input, "
+                    spec += (f"\n\nTT bad output by day (last {glmshare.BAD_DAYS} d; tool calls rejected for bad input, "
                              "unparsed tool arguments, reasoning-only answers, junk answers; rate per answer; "
                              "then minutes per UTC hour each model's quota bucket was empty, last day):\n"
                              + "\n".join(f"- {line}" for line in bad))

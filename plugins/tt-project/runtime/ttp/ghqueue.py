@@ -29,7 +29,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, aitag, outagemsg
+from . import __version__, aitag, outagemsg, prbody
 from .ghroute import HELD_RC, SETTING, WORKSTATION, _with_repo, is_write, local_inputs, mark, repo_of
 
 OUTBOX = "gh-outbox"
@@ -501,7 +501,7 @@ def allowed(argv, stdin: bytes = b"", prefixes=()) -> str:
         get = any(a.upper() == "--METHOD=GET" or (a in ("-X", "--method") and nxt.upper() == "GET")
                   for a, nxt in zip(argv, [*argv[1:], ""]))
         names = [a.split("=", 1)[0] for a in argv if a.startswith("-")]
-        if (is_write(argv) or any(a.lstrip("/").startswith("graphql") for a in argv[1:] if not a.startswith("-"))
+        if (is_write(argv) or any(prbody.is_graphql(a) for a in argv[1:] if not a.startswith("-"))
                 or "--input" in names or (not get and set(names) & _API_FIELDS)
                 or any(a.startswith("--method=") and a.upper() != "--METHOD=GET" for a in argv)
                 or any("override" in a.lower() for a in argv)):

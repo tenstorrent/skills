@@ -96,7 +96,6 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import prbody
 
 STEER_FILE = "steer.md"
 OFFSET_FILE = "steer.offset"
@@ -981,6 +980,7 @@ def _split(text: str, strip: bool = True) -> tuple[str, str]:
 def _gh_write(argv: list[str]) -> bool:
     """gh `argv` can take a PR out of draft: pr ready, pr create without --draft, or api with a
     write method or a GraphQL mutation (reads are fine)."""
+    from . import prbody
     args, i = [], 1
     while i < len(argv):     # gh's -R/--repo works before the subcommand too: gh pr -R a/b ready 7
         if argv[i] in ("-R", "--repo"):

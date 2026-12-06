@@ -537,7 +537,7 @@ def test_glm_share_counts_bad_output_per_day_from_glm_runs_exit_records(env):
     assert (days[0]["tool_input_errors"], days[0]["args_unparsed"], days[0]["junk_responses"], days[0]["runs_hit"]) == (1, 1, 2, 1)
     assert days[0]["pct"]["junk_responses"] == 1.82 and days[1]["pct"]["empty_content"] == 2.0
     out = glmshare.text(s)
-    assert "GLM bad output by day" in out and "junk 2 (1.82%); loop nudges 0, loop stops 0; runs hit 1" in out
+    assert "TT bad output by day" in out and "GLM bad output" not in out and "junk 2 (1.82%); loop nudges 0, loop stops 0; runs hit 1" in out
     lines = glmshare.daily_lines(p, now)
     assert len(lines) == 2 and "reasoning-only 1 (2%)" in lines[1]
 
@@ -548,14 +548,14 @@ def test_glm_share_names_reviews_that_ran_on_glm_only_when_there_are_any(env):
     now = 1_000_000_000.0 + 30 * 86400
     r = _gs_task(p, kind="review")
     _gs_run(p, r, now - 20 * 3600, 0.5, provider="claude", model="opus")
-    assert "reviews on GLM" not in glmshare.text(glmshare.report(p, now - 86400, now))
+    assert "reviews on TT models" not in glmshare.text(glmshare.report(p, now - 86400, now))
     _gs_run(p, r, now - 30 * 3600, 0.1, note={"run_class": "light"})
     _gs_run(p, r, now - 10 * 3600, 0.1, note={"run_class": "rebase"})
     _gs_run(p, None, now - 9 * 3600, 0.1, role="coordinator")
     _gs_run(p, r, now - 5 * 3600, 0.1, model="moonshotai/Kimi-K3.1-Pro", note={"run_class": "rebase"})
     s = glmshare.report(p, now - 2 * 86400, now)
     newest = datetime.datetime.fromtimestamp(now - 5 * 3600).strftime("%Y-%m-%d")
-    assert f"reviews on GLM: 3, newest {newest} (run class rebase)" in glmshare.text(s)
+    assert f"reviews on TT models: 3, newest {newest} (run class rebase)" in glmshare.text(s)
 
 
 def test_glm_share_held_groups_claude_runs_by_the_rule_that_kept_them_and_marks_the_users_own(env, capsys):
@@ -1183,7 +1183,7 @@ def test_glm_share_counts_the_model_that_served_a_run_not_the_one_its_row_asked_
         p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
     s = glmshare.report(p, now - 86400, now)
     assert (s["total"]["glm_runs"], s["total"]["glm_hours"], s["total"]["hour_pct"]) == (1, 1.0, 20.0), s["total"]
-    assert s["reviews_on_glm"] == [] and s["bad_output"] == []
+    assert s["reviews_on_tt"] == [] and "reviews_on_glm" not in s and s["bad_output"] == []
     assert sum(v["runs"] for v in s["held"].values()) == 2, s["held"]
 
 
@@ -1502,3 +1502,9 @@ def test_guard_bounce_lines_name_the_top_rules_and_the_projects_they_could_not_r
     assert lines[-2].endswith("; 2 more rule(s)") and "rule6" not in lines[-2], lines[-2]
     cli.main(["stats", "demo", "--guard-bounces"])
     assert capsys.readouterr().out.strip().splitlines() == lines
+
+
+def test_the_tt_run_check_reads_ctxforks_public_core_families():
+    from ttp import ctxfork, glmshare
+    assert set(ctxfork.FAMILIES) >= {"opus", "sonnet", "haiku"}
+    assert not glmshare.row_on_tt({"provider": "chat", "model": "opus", "note": None, "dir": None})

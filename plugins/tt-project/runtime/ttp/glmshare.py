@@ -150,7 +150,7 @@ def row_on_tt(r: dict) -> bool:
     asked = str(r.get("model") or "")
     served = served_model(asked, r.get("note"), r.get("dir"))
     standin_for = modelrank.ran(asked, r.get("note"))[1]
-    core = lambda m: any(ctxfork.same_model(m, f) for f in ctxfork._FAMILIES)   # noqa: E731
+    core = lambda m: any(ctxfork.same_model(m, f) for f in ctxfork.FAMILIES)   # noqa: E731
     return bool(served) and r.get("provider") == route.TO and not core(asked) and not core(served) and (
         served == asked or served == modelquota.served_by(r.get("note")) or bool(standin_for))
 
@@ -646,7 +646,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
         h = _run_h(r, now)
         g = row_on_glm(r)
-        tt = row_on_tt(r)   # any chat-provider model: GLM and the quota alternates
+        tt = row_on_tt(r)   # GLM or a quota alternate: the TT models
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
         adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if (g or tt) and '"glm_assist"' in (r["note"] or "") else 0.0
         v["runs"] += 1
@@ -732,7 +732,7 @@ def report(p, since: float, now: float) -> dict:
             "corrections": {"n": len(corr), "per_arm": None,
                             "note": "a correction names no task, so it is counted per project; kept 7 days"},
             "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now), "bucket_why": modelquota.empty_why(since, now),
-            "reviews_on_glm": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
+            "reviews_on_tt": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
                                for r in rows if (tasks.get(r["task"]) or {}).get("kind") == "review"
                                and row_on_tt(r)]}
 
@@ -945,12 +945,12 @@ def text(s: dict) -> str:
                          f"{pct(v['logic_bug_pct'])} of the failures on a code finding")
     lines.append(f"  Claude ${s['claude_usd_per_day'] or 0:.2f}/day; user corrections {s['corrections']['n']} "
                  "(per project: a correction names no task)")
-    if (rv := s.get("reviews_on_glm")):
+    if (rv := s.get("reviews_on_tt")):
         last = max(rv, key=lambda x: x["started"])
-        lines.append(f"  reviews on GLM: {len(rv)}, newest {datetime.datetime.fromtimestamp(last['started']):%Y-%m-%d} "
+        lines.append(f"  reviews on TT models: {len(rv)}, newest {datetime.datetime.fromtimestamp(last['started']):%Y-%m-%d} "
                      f"(run class {last['class']})")
     if s.get("bad_output"):
-        lines.append("  GLM bad output by day (rate per answer):")
+        lines.append("  TT bad output by day (rate per answer):")
         lines += [f"    {x}" for x in bad_lines(s["bad_output"])]
     lines += [f"  {x}" for x in empty_lines(s.get("bucket_empty") or {}, s.get("bucket_why") or {})]
     return "\n".join(lines)
