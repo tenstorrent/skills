@@ -342,8 +342,16 @@ def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_
     assert got["model"] == "vendor/alt-a" and got["fallback"] == "none", got
     assert got[modelquota.KEY]["to"] == "vendor/alt-a", got
     assert d._route(task(wake="timer"), "light", None, now, cls="worker_wake") is None, "ordinary wakes keep the arm's route"
+    monkeypatch.setattr(d, "_logged_out", lambda name: True)
+    monkeypatch.setattr(d, "_may_probe", lambda name, at: False)
+    held = {}
+    got = d._route(task(), "light", None, now, cls="worker_wake", held=held)
+    assert got["model"] == "vendor/alt-a" and got["fallback"] == "auth", "the usual route holds still decide"
+    monkeypatch.undo()
     modelquota.mark("vendor/alt-a")
-    assert d._route(task(), "light", None, now, cls="worker_wake") is None, "no check-model room: the core keep still decides"
+    held = {}
+    assert d._route(task(), "light", None, now, cls="worker_wake", held=held) is None
+    assert held["why"] == "person", "no check-model room: the core keep still decides and says why"
 
     record(8, "claude")
     assert d._route(task(8), "light", None, now, cls="worker_wake") is None, "a Claude-arm check stays on core"
@@ -354,6 +362,40 @@ def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_
     record(10, "glm")
     device = {**task(10), "spec": "Goal: reset the device with tt-smi and run the test", "resources": ["board-device"]}
     assert d._route(device, "light", None, now, cls="worker_wake") is None, "a device check keeps device routing"
+
+
+@pytest.mark.parametrize("chat_full", [False, True])
+def test_model_quota_a_glm_code_checks_note_matches_the_provider_that_actually_started(env, monkeypatch, chat_full):
+    from ttp import budget as bud
+    from ttp import codearm, coordinator as coord
+    p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True, "person_writeup": False})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    _route_config(p, quota={"size": 1000}, route_wait_s=0)
+    d._load_config()
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda role, prompt, provider, tier, cwd, **k: started.append((provider, k.get("note") or {})) or 0)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.root), None))
+    for prov in (d.cfg.get("core_provider", "claude"), "chat"):
+        d.gates[prov] = bud.Gate(prov, regime="windows", max_parallel=1 if chat_full and prov == "chat" else 6)
+    assert coord.apply(p, [{"type": "task_add", "title": "watch", "spec": "Goal: fix the parser.",
+                            "tier": "light", "kind": "code", "priority": 5}]) == []
+    task = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+    p.db.x("UPDATE tasks SET result=?, reply_chat=? WHERE id=?", (json.dumps({
+        "status": "waiting", "woke": "check", "plan_tier": "light", "wake_reason": "plan_check"}), "c1", task["id"]))
+    p.db.set_kv(f"{codearm.ARM_KV}{task['id']}", {"arm": "glm", "why": "coin", "seed": "", "ts": time.time()})
+    if chat_full:
+        p.db.x("INSERT INTO runs(role,provider,started,status,boot_id) VALUES('worker','chat',?,'running',?)",
+               (time.time(), d.boot))
+    d.dispatch()
+    assert started, "the planned check started"
+    prov, note = started[-1]
+    assert note["check_model"]["took"] is (not chat_full), note
+    if chat_full:
+        assert prov == d.cfg.get("core_provider", "claude") and note["check_model"]["why"] == "route busy_wait_expired", note
+    else:
+        assert prov == "chat" and note["route"]["model"] == "vendor/alt-a", note
+        assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note
 
 
 def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):

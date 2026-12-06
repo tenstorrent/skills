@@ -14896,10 +14896,11 @@ class Daemon:
                     **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
             if check and arm["arm"] == "glm" and arm["run"] == "claude" and (s := codearm.settings(self.cfg)):
-                alt = self._check_alt(task, s["model"], check, now, tier)
-                if alt and alt.get("to"):
-                    return {"tier": tier, "to": s["provider"], "model": alt["to"], "rule": None,
-                            "fallback": "none", modelquota.KEY: alt}
+                e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True,
+                                      glm=s["glm_work"], check=check)
+                alt = (e or {}).get(modelquota.KEY) or {}
+                if _check_model_matches(check, str(alt.get("to") or "")):
+                    return e
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
