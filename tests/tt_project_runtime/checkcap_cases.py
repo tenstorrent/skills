@@ -5385,11 +5385,11 @@ def test_reexec_without_a_fault_frees_locks_when_it_yields(tmp_path):
     slot.close()
 
 
-@pytest.mark.parametrize("mode", ["waiting", "parked", "lost"])
+@pytest.mark.parametrize("mode", ["kept", "lost"])
 def test_a_reexec_startup_fault_retries_holding_no_lane_or_host_slot(tmp_path, mode):
-    # The fault comes before its checks adopt what the re-execution kept. The retry takes its lane and
-    # host slot again as a fresh run does: while it waits for them, and once it parks or yields what it
-    # took, another process can take both, and no descriptor of the child still refers to them.
+    # The fault comes before its checks adopt what the re-execution kept (or its lanes were lost). The
+    # retry takes its lane and host slot again as a fresh run does: while it waits for them another
+    # process can take both, and no descriptor of the child still refers to them.
     lane, slot, seen = _reexec_child_probe(tmp_path, mode == "lost", f"""
 calls = []
 def run_checks(_):
@@ -5398,10 +5398,6 @@ def run_checks(_):
         raise OSError(2, "forced startup fault")
     taken = (testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, "")),
              checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, "")))
-    if {mode!r} == "parked":
-        for g in taken:
-            if g is not None:
-                g.close()
     fds = [os.path.realpath(f"/proc/self/fd/{{fd}}") for fd in os.listdir("/proc/self/fd")]
     MARKER.write_text(json.dumps({{"taken": [g is not None for g in taken],
                                   "lock_fds": [f for f in fds if f in LOCKS]}}))
@@ -5539,7 +5535,8 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
 
 def _reexec_retry_released(run, pid, p):
     """A retry after a fault once its lane and host slot were adopted holds neither while it waits to
-    take them again: another process can take both, and none of its descriptors still refers to them."""
+    take them again, nor once it takes them and parks: another process can take both, and none of its
+    descriptors still refers to them while it waits."""
     from ttp import checkcap, locks, testslots
     assert _wait_for(lambda: (run / "retry-waiting").exists())
     paths = [*testslots.lane_paths(p.name, None, None), *checkcap.all_paths(1)]
@@ -5554,7 +5551,7 @@ def _reexec_retry_released(run, pid, p):
         for g in (lane_probe, slot_probe):
             if g is not None:
                 g.close()
-    (run / "retry-go").touch()
+    _park_reexec(run, pid, p, [], go=run / "retry-go")
 
 
 def _reexec_check_command(tmp_path, scenario, ran, fds):
@@ -5574,14 +5571,21 @@ def _reexec_holders(scenario, monkeypatch, checkcap, testslots):
     return [testslots.acquire("other 1", project_name="px"), testslots.acquire("other 2", project_name="px")]
 
 
-def _park_reexec(run, pid, p, held):
+def _park_reexec(run, pid, p, held, go=None):
     from ttp import checkcap, checksqueue, cli, locks, testslots
     info = json.loads((run / cli.CHECKS_PID).read_text())
     (run / checksqueue.PARK).write_text(json.dumps({"pid": pid, "started": info["started"]}))
     for g in held:
         g.close()
     held.clear()
-    assert _wait_for(lambda: json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked"))
+    if go is not None:
+        go.touch()
+    def parked():
+        try:
+            return json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked")
+        except (OSError, ValueError):   # between its waits
+            return False
+    assert _wait_for(parked)
     lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
     slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
     assert lane_probe is not None and slot_probe is not None, "a parked re-exec holds no lane or host slot"
@@ -5627,10 +5631,11 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
             cap.write_text(cap.read_text().replace(
                 "    def close(self) -> None:\n        self.let_go()",
                 "    def close(self) -> None:\n        raise OSError(2, 'forced retry cleanup fault')\n        self.let_go()", 1))
-    if scenario == "parked":
+    if scenario in ("parked", "granted-startup-failure"):   # the latter parks its retry once it holds both again
         where = '            _CHECK_RETRY["held"].append(slot)'
+        retried = f" and Path({str(run / 'startup-retried')!r}).exists()" if scenario != "parked" else ""
         selected_cli.write_text(selected_cli.read_text().replace(where, where + f"""
-            if os.environ.get(checkcap.REEXEC_ENV) and not Path({str(run / 'park-once')!r}).exists():
+            if os.environ.get(checkcap.REEXEC_ENV) and not Path({str(run / 'park-once')!r}).exists(){retried}:
                 Path({str(run / 'park-once')!r}).touch()
                 raise checksqueue.Parked()
 """, 1))

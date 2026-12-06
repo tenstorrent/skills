@@ -7233,7 +7233,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
         if os.environ.get(checkcap.REEXEC_ENV):
             _CHECK_RETRY["held"].append(slot)
         return slot
-    except (checkjoin.Yield, checksqueue.Parked):
+    except (checkjoin.Yield, checksqueue.Parked, OSError):
         for g in (slot, suite, tree):   # a yield in the test-slot wait already holds the checks slot
             if g is not None:
                 g.close()
