@@ -8367,19 +8367,25 @@ def _checks_child(a) -> int:
                           file=sys.stderr, flush=True)
                     if not restarted:
                         restarted = True
-                        if base := os.environ.get("TTP_PROJECT"):
-                            checkjoin.forget(Project(base).state)
-                        retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
-                        if _CHECK_RETRY["slot"] is not None:
-                            _CHECK_RETRY["slot"].close()   # test slots queue again; duplicated lane/slot fds stay
-                        if arrived := _CHECK_RETRY["arrived"]:
-                            retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
-                        os.environ.clear()
-                        os.environ.update(retry_env)
-                        _CHECK_RETRY["slot"] = None
-                        print("ttp checks: restarting before any check ran, keeping its lane and arrival",
-                              file=sys.stderr, flush=True)
-                        continue
+                        try:
+                            if base := os.environ.get("TTP_PROJECT"):
+                                checkjoin.forget(Project(base).state)
+                            retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
+                            if _CHECK_RETRY["slot"] is not None:
+                                _CHECK_RETRY["slot"].close()   # test slots queue again; duplicate locks stay
+                            if arrived := _CHECK_RETRY["arrived"]:
+                                retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
+                            os.environ.clear()
+                            os.environ.update(retry_env)
+                            _CHECK_RETRY["slot"] = None
+                        except OSError as retry_error:
+                            e = retry_error
+                            print(f"ttp checks: harness fault preparing the restart: {e}",
+                                  file=sys.stderr, flush=True)
+                        else:
+                            print("ttp checks: restarting before any check ran, keeping its lane and arrival",
+                                  file=sys.stderr, flush=True)
+                            continue
                     durable_write(rc_file.parent / CHECKS_HARNESS_FAULT, f"{e}\n")
                     code = UPGRADE_BUSY
                 else:

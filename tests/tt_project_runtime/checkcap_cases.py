@@ -5435,19 +5435,24 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
     selected_cli.write_text(selected_cli.read_text().replace(
         "    rc_file = Path(a.rc)",
         '    print(f"ttp checks: runtime module {__file__}", flush=True)\n    rc_file = Path(a.rc)', 1))
-    if scenario in ("startup-failure", "granted-startup-failure", "persistent-startup-failure"):
+    if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure", "persistent-startup-failure"):
         # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
         (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
         (run / cli.CHECKS_HARNESS_FAULT).write_text("stale fault\n")
         injection = '            raise OSError(2, "forced re-exec startup fault")'
-        if scenario in ("startup-failure", "granted-startup-failure"):
+        if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure"):
             injection = (f'            if not Path({str(run / "startup-retried")!r}).exists():\n'
                          f'                Path({str(run / "startup-retried")!r}).touch()\n'
                          '                raise OSError(2, "forced re-exec startup fault")')
         where = ("            checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())"
-                 if scenario == "granted-startup-failure" else
+                 if scenario in ("granted-startup-failure", "cleanup-failure") else
                  "            arrived = _checks_replace(p, join_rec, out, arrived)")
         selected_cli.write_text(selected_cli.read_text().replace(where, where + "\n" + injection, 1))
+        if scenario == "cleanup-failure":
+            cap = selected / "ttp" / "checkcap.py"
+            cap.write_text(cap.read_text().replace(
+                "    def close(self) -> None:\n        self.let_go()",
+                "    def close(self) -> None:\n        raise OSError(2, 'forced retry cleanup fault')\n        self.let_go()", 1))
     if scenario == "deleted-cwd":
         selected_cli.write_text(selected_cli.read_text().replace(
             '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))',
@@ -5460,7 +5465,7 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
     return selected
 
 
-@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure",
+@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure", "cleanup-failure",
                                       "persistent-startup-failure", "deleted-cwd", "check-oserror"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
         env, tmp_path, monkeypatch, capsys, scenario):
@@ -5490,7 +5495,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if failing_check:
             pathlib.Path(command[0]).write_text("#!/bin/sh\n")
             pathlib.Path(command[0]).chmod(0o755)
-        if scenario in ("startup-failure", "granted-startup-failure"):
+        if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure"):
             monkeypatch.setenv("TTP_TASK", "7")   # re-entry must not join its own first registration
         pid = _detached_checks(run, capsys, *command)
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
@@ -5516,7 +5521,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         held.close()
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
         want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "granted-startup-failure": "0",
-                "persistent-startup-failure": "75", "deleted-cwd": "0", "check-oserror": "1"}[scenario]
+                "cleanup-failure": "75", "persistent-startup-failure": "75", "deleted-cwd": "0",
+                "check-oserror": "1"}[scenario]
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
         assert ran.exists() is (want == "0")
         if ran.exists():
@@ -5524,22 +5530,22 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         log, out = (run / "checks.log").read_text(), (run / "checks.out").read_text()
         assert log.count("re-executing with it") == 1
         assert f"runtime module {selected / 'ttp' / 'cli.py'}" in out
-        assert out.count("harness fault") == (2 if scenario == "persistent-startup-failure" else
-                                                scenario in ("startup-failure", "granted-startup-failure"))
-        if scenario in ("startup-failure", "granted-startup-failure", "persistent-startup-failure"):
-            assert out.count("restarting before any check ran") == 1
-        assert (run / cli.CHECKS_HARNESS_FAULT).exists() is (scenario == "persistent-startup-failure")
+        assert out.count("harness fault") == (2 if scenario in ("cleanup-failure", "persistent-startup-failure")
+                                                else scenario in ("startup-failure", "granted-startup-failure"))
+        if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure", "persistent-startup-failure"):
+            assert out.count("restarting before any check ran") == (scenario != "cleanup-failure")
+        assert (run / cli.CHECKS_HARNESS_FAULT).exists() is (scenario in ("cleanup-failure", "persistent-startup-failure"))
         if scenario == "granted-startup-failure":
             assert log.count("queued for a host-wide checks slot") == 2, "the retry did not queue for a new slot"
-        if scenario == "persistent-startup-failure":
+        if scenario in ("cleanup-failure", "persistent-startup-failure"):
             assert "stale" not in (run / cli.CHECKS_HARNESS_FAULT).read_text()
         if scenario == "deleted-cwd":
             assert log.count(f"ttp checks: in {repo} on") == 2
             assert "restoring the recorded worktree" in out
             assert "resolving the worktree through Path.cwd" in out
         assert cli._checks_report(run) == 0   # a completed probe, for success and both kinds of failure
-        assert scenario in ("startup-failure", "granted-startup-failure", "persistent-startup-failure",
-                            "check-oserror") or \
+        assert scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure",
+                            "persistent-startup-failure", "check-oserror") or \
             testslots.SUITE not in fds.read_text()
     finally:
         held.close()
