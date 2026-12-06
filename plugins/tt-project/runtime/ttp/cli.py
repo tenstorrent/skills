@@ -8300,16 +8300,6 @@ def _checks_restore_cwd(run_dir: Path) -> None:
         os.chdir(worktree)
 
 
-def _checks_unblock_stop(rc_file: Path) -> None:
-    """Unblock stops for the handler after capturing each pending stop's sender.
-
-    A stop blocked in the launcher would otherwise stay blocked in the checks and their commands,
-    so they could never be stopped and the stop would record their exit code instead.
-    """
-    if not _checks_name_senders(rc_file):
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, _CHECK_STOP_SIGNALS)
-
-
 def _checks_prepare_retry(retry_env: dict) -> dict:
     """Ready this launch's checks to run once more in process at its own arrival, holding no lock.
 
@@ -8349,7 +8339,8 @@ def _checks_child(a) -> int:
     for sig in _CHECK_STOP_SIGNALS:
         signal.signal(sig, _checks_stop)
     try:
-        _checks_unblock_stop(rc_file)
+        if not _checks_name_senders(rc_file):
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, _CHECK_STOP_SIGNALS)
         released = _checks_released(sys.stdin.buffer.read(), rc_file.parent)
         if not released:
             # A newer launch may own checks.rc: this unrecorded child leaves it alone.
