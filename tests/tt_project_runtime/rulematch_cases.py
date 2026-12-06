@@ -434,6 +434,7 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     assert [g["value"] for g in rm.older(p, p.db, "lower worker.slots for the soak runs")
             if g["name"].startswith("decision-keep-worker-slots")] == ["worker.slots"]
     p.add_memory("Nightly report retention is 7 days.", kind="decision")
+    assert rm.older(p, p.db, "Change the nightly report")
     assert rm.older(p, p.db, "make nightly report retention 14 days")
 
 

@@ -107,7 +107,7 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
 
 
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
-                     r"|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
+                     r"|\bchang(?:e|es|ed|ing)\b|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
                      r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
