@@ -5465,6 +5465,15 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
     return selected
 
 
+def _reexec_without_cwd(monkeypatch, tmp_path, repo):
+    """Leave the child on a deleted cwd, with the recorded worktree available at its old path."""
+    monkeypatch.chdir(tmp_path)
+    moved = tmp_path / "removed-worktree"
+    repo.rename(moved)
+    shutil.copytree(moved, repo)
+    shutil.rmtree(moved)
+
+
 @pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure", "cleanup-failure",
                                       "persistent-startup-failure", "deleted-cwd", "check-oserror"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
@@ -5502,12 +5511,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         selected = _reexec_selected_runtime(rt, scenario, run, pid)
         assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
         if scenario == "deleted-cwd":
-            # The child still has the old inode as its cwd. The recorded worktree path is a valid replacement.
-            monkeypatch.chdir(tmp_path)
-            moved = tmp_path / "removed-worktree"
-            repo.rename(moved)
-            shutil.copytree(moved, repo)
-            shutil.rmtree(moved)
+            _reexec_without_cwd(monkeypatch, tmp_path, repo)
         if scenario != "persistent-startup-failure":
             assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
             assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()

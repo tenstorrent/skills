@@ -8323,6 +8323,28 @@ def _checks_restore_cwd(run_dir: Path) -> None:
         os.chdir(worktree)
 
 
+def _checks_unblock_stop(rc_file: Path) -> None:
+    """Capture each pending stop's sender before letting the child's signal handler run."""
+    if not _checks_name_senders(rc_file):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, _CHECK_STOP_SIGNALS)
+
+
+def _checks_prepare_retry(retry_env: dict) -> dict:
+    """Keep this launch's arrival and owned locks while its checks retry once in process."""
+    from . import checkcap, checkjoin
+    if base := os.environ.get("TTP_PROJECT"):
+        checkjoin.forget(Project(base).state)
+    retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
+    if _CHECK_RETRY["slot"] is not None:
+        _CHECK_RETRY["slot"].close()   # test slots queue again; duplicate locks stay
+    if arrived := _CHECK_RETRY["arrived"]:
+        retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
+    os.environ.clear()
+    os.environ.update(retry_env)
+    _CHECK_RETRY["slot"] = None
+    return retry_env
+
+
 def _checks_child(a) -> int:
     """The detached `ttp checks`: run them, then write the exit code to `--rc` however it ends."""
     rc_file = Path(a.rc)
@@ -8330,7 +8352,7 @@ def _checks_child(a) -> int:
     released = False
     code: int | str = 1
 
-    from . import checkcap, checkjoin
+    from . import checkcap
     reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
     _CHECK_RETRY.update(arrived=None, slot=None)
     retry_env = _checks_retry_env(os.environ) if reexecuted else {}
@@ -8338,12 +8360,7 @@ def _checks_child(a) -> int:
     for sig in _CHECK_STOP_SIGNALS:
         signal.signal(sig, _checks_stop)
     try:
-        # A stop signal blocked in the launcher stays blocked here and in the check commands: the
-        # checks could then never be stopped, and a stop would record their exit code instead. The
-        # sender capture takes them first (one pending since a re-exec too, with its sender); without
-        # it they are unblocked for the handler.
-        if not _checks_name_senders(rc_file):
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, _CHECK_STOP_SIGNALS)
+        _checks_unblock_stop(rc_file)
         released = _checks_released(sys.stdin.buffer.read(), rc_file.parent)
         if not released:
             # A newer launch may own checks.rc: this unrecorded child leaves it alone.
@@ -8368,16 +8385,7 @@ def _checks_child(a) -> int:
                     if not restarted:
                         restarted = True
                         try:
-                            if base := os.environ.get("TTP_PROJECT"):
-                                checkjoin.forget(Project(base).state)
-                            retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
-                            if _CHECK_RETRY["slot"] is not None:
-                                _CHECK_RETRY["slot"].close()   # test slots queue again; duplicate locks stay
-                            if arrived := _CHECK_RETRY["arrived"]:
-                                retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
-                            os.environ.clear()
-                            os.environ.update(retry_env)
-                            _CHECK_RETRY["slot"] = None
+                            retry_env = _checks_prepare_retry(retry_env)
                         except OSError as retry_error:
                             e = retry_error
                             print(f"ttp checks: harness fault preparing the restart: {e}",
