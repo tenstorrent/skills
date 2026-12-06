@@ -56,7 +56,8 @@ TT_METAL_STREAMING_PROFILER=1 TT_METAL_STREAMING_PROFILER_OPS_CSV=ops.csv pytest
 Build with `./build_metal.sh` (Tracy is on by default). A plain
 `TT_METAL_STREAMING_PROFILER=1` run writes nothing: pick an output (`_OPS_CSV`,
 `_ZONE_CSV`, `_TRACY=1` or a host callback). Sink options are in
-`references/capture.md`. It uses idle Ethernet cores, and it cannot run under
+`references/capture.md`. For op names and a headless Tracy capture, see
+`references/op-report.md`. It uses idle Ethernet cores, and it cannot run under
 `python -m tracy` with device profiling on (the default; `--no-device` turns it
 off): tracy then sets `TT_METAL_DEVICE_PROFILER=1`, and setting both is a fatal
 error at startup. Options and the callback API:
@@ -94,6 +95,17 @@ DeviceRecordEvent("NAME");                    // an event; the name is compile-t
 Docs in the checkout: `tt_metal/tools/profiler/STREAMING_PROFILER.md` and
 `STREAMING_PROFILER_DETAILED.md`. The latter's section 1 lists the options,
 including `_SYNC_EVENTS` and `_SYNC_CHECK`.
+
+Seen on a first run, tested on a 32-chip Blackhole Galaxy (as of 2026-11-19,
+check current behaviour):
+
+- The first run recompiles every kernel with `-DPROFILE_STREAMING`; time the second.
+- Read the CSVs only after the mesh closes; they are complete then.
+- Too few idle Ethernet cores for the sync is a `TT_FATAL` at bring-up.
+- The zone CSV is about 1,000 rows per op per chip: on a full model write only
+  the ops CSV.
+
+Known gaps as of 2026-11-19 (check their current status):
 
 The **device profiler** below is the fallback: Wormhole, a checkout without the
 streaming profiler, or when you need the ops-perf CSV (tt-perf-report, perf
