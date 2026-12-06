@@ -16,6 +16,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from .project import durable_write
+
 VIEW_VALUES = {"-R", "--repo", "--json", "-q", "--jq", "-t", "--template"}
 STATE = "pr-bodies.json"
 GQL_EDIT_RE = re.compile(r"\b(updatePullRequest|updateIssue)\b")
@@ -112,12 +114,10 @@ def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
     key, text = live
     stale = kind != "read" and seen.get(key) != _hash(text)
     seen[key] = _hash(text if kind == "read" or stale or body is None else body)
-    tmp = state.with_name(f"{STATE}.{os.getpid()}")
-    tmp.write_text(json.dumps(seen))
-    tmp.replace(state)
+    durable_write(state, json.dumps(seen))
     if not stale:
         return None
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
-    saved.write_text(text)
+    durable_write(saved, text)
     return (f"refused: the PR body changed since this run last read it, or it never read it; the live body "
             f"is in {saved}: merge your change into that text, then retry the edit")
