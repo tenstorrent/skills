@@ -2951,7 +2951,8 @@ def _pending_checked(p: Project, text: str, notes: list, what: str) -> tuple[str
     except Exception as e:
         asks = None   # a fault in the lookup or the expand leaves the asks unknown, never a refusal
         notes.append(f"pendingask: the open-ask check failed ({type(e).__name__}: {e}); the message went unchecked")
-    return text, asks
+    # Stored asks are quoted, never filled: only refuse a placeholder the expansion brought in.
+    return placeholders.filled(text, [], {}, what), asks
 
 
 def _deploy_checked(p: Project, text: str, notes: list, claims: list | None = None) -> str:
@@ -3207,8 +3208,6 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                             batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "reply")
-                # Stored asks are quoted, never filled: only refuse a placeholder the expansion brought in.
-                a["text"] = placeholders.filled(a["text"], [], {}, "reply")
                 if why := quotefull.refused(a["text"], "reply", later, asks):
                     raise ValueError(why)
                 a["text"], false = _claims_checked(p, a, notes)
@@ -4170,7 +4169,6 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 a["text"] = _onhost_checked(p, a["text"], None, a, order[k + 1:], batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "notify")
-                a["text"] = placeholders.filled(a["text"], [], {}, "notify")
                 if why := quotefull.refused(a["text"], "notify", later, asks):
                     raise ValueError(why)
                 a["text"], false = _claims_checked(p, a, notes)

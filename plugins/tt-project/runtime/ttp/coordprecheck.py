@@ -192,8 +192,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
         try:
             # Stand-in ids remove validated authored references; any placeholder left after expansion is new.
             text = placeholders.filled(a["text"], actions, {n: -1 for n in candidates}, t)
-            expanded, _ = coord._pending_checked(p, text, [], t)
-            placeholders.filled(expanded, [], {}, t)
+            coord._pending_checked(p, text, [], t)
         except ValueError as e:
             out.append((i, str(e)))
     return sorted(out)
