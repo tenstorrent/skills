@@ -701,6 +701,44 @@ def test_three_messages_sharing_only_a_closing_line_flag_nothing(env):
     assert correction.flag(p.db, p.config(), rows, now) == {}
 
 
+def test_orders_sharing_only_a_standing_closing_line_in_any_shape_are_no_repeat(env):
+    """A sender's standing line closes many messages: on its own line, after the body, under a second thank-you
+    line or above a short trailer. Different orders sharing only it flag nothing."""
+    from ttp import correction
+    p = make(env)
+    now = time.time()
+    sign = "Treat every reply here as a go-ahead for the next step!"
+    say = lambda text, hours: p.db.x("INSERT INTO messages(ts,direction,kind,chat,text) VALUES(?,?,?,?,?)",
+                                     (now - hours * 3600, "in", "user", "relay-thread", text))
+    rows = lambda *ids: p.db.q(f"SELECT * FROM messages WHERE id IN ({','.join('?' * len(ids))})", ids)
+    thanks = "Thanks a lot for the help."
+    say(f"Start the clip bench on the new kernel once the build is done. {sign}", 9)
+    say(f"Queue the follow-ups now and spread the work over both boxes.\n{thanks}\n{sign}", 8)
+    say(f"Yes, go ahead with that plan today.\n{thanks}\n{sign}", 7)
+    say(f"Pause the nightly sweep while the new build settles in.\n{thanks}\n{sign}", 6)
+    order = say(f"Hold every device on the lab box until the soak finishes tonight. {sign}", 4)
+    other = say(f"How long does the whole clip take at ten seconds with the new kernel?\n{sign}\n(sent by relay)", 3)
+    last = say(f"Archive the old logs from the staging area before the weekly cleanup runs. {thanks} {sign}", 1)
+    assert correction.flag(p.db, p.config(), rows(order, other, last), now) == {}
+
+
+def test_an_order_said_again_with_a_standing_closing_line_is_still_a_repeat(env):
+    from ttp import correction
+    p = make(env)
+    now = time.time()
+    sign = "Treat every reply here as a go-ahead for the next step!"
+    say = lambda text, hours: p.db.x("INSERT INTO messages(ts,direction,kind,chat,text) VALUES(?,?,?,?,?)",
+                                     (now - hours * 3600, "in", "user", "relay-thread", text))
+    for n, body in enumerate(("Start the clip bench on the new kernel once the build is done.",
+                              "Queue the follow-ups now and spread the work over both boxes.",
+                              "Pause the nightly sweep while the new build settles in.")):
+        say(f"{body} {sign}", 9 - n)
+    order = say(f"Hold every device on the lab box until the soak finishes tonight. {sign}", 4)
+    again = say(f"Hold every device on the lab box until the soak finishes tonight, then report. {sign}", 0)
+    assert correction.flag(p.db, p.config(), p.db.q("SELECT * FROM messages WHERE id=?", (again,)), now) \
+        == {again: f"repeats #{order}"}
+
+
 def test_a_correction_under_a_bare_opener_still_repeats(env):
     """A last line under a bare opener is no sign-off: it is the correction itself, said again."""
     from ttp import correction
