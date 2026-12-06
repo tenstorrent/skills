@@ -638,7 +638,7 @@ def check_argv(cmd: str, top: str | Path | None = None, env: dict | None = None,
                                 dict(getattr(cmd, "literal_env", ()) or ()), spill)
     if top:   # git in the check finds the worktree's repository or none, never one above it (a removed worktree)
         exports.setdefault("GIT_CEILING_DIRECTORIES",
-                           "${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}" + str(Path(top).resolve().parent))
+                           "${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}" + str(_toplevel(Path(top)).parent))
     cmd = venv_cmd(cmd, top, env) if top else cmd
     cmd = remotecheck.exports(exports) + testslots.clamp_for(cmd, env)
     bash = shutil.which("bash")
@@ -5173,10 +5173,10 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
     kept.clear()
     sys.stdout.flush()
     sys.stderr.flush()
+    alive(repo)
     waits = Path(tempfile.mkdtemp(prefix="check-waits-", dir=env.get("TTP_RUN_DIR") or None)).resolve()
     # A landing's check (to the push branch, or `ttp land`) runs under a landing mark: a `ttp lock`
     # in it goes ahead of non-landing waiters (landmark.py). No other check inherits one.
-    alive(repo)
     mark = landmark.hold() if env.get("TTP_PUSH_MODE") == "target" else None
     try:
         argv = testslots.low_priority(check_argv(cmd, repo, env))
@@ -5901,6 +5901,8 @@ def detach(p: Project, repo: Path, own: bool = False) -> int:
     m = {"id": rid, "repo": str(top), "head": _git(top, "rev-parse", "HEAD").stdout.strip(),
          # where its worktree is made again should it be removed while the push runs (_requeue_gone)
          "git_common": _git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip(),
+         # a tree on a branch is never made again detached: its push would resolve another target
+         "on_branch": _git(top, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip(),
          "target": f"{remote}/{branch}", "remote": remote, "branch": branch,
          "log": str(log), "lock": str(_run_lock(marker)),
          "task": task, "run": os.environ.get("TTP_RUN_ID"), "own": own,
@@ -5947,6 +5949,17 @@ class _Stopped(Exception):
     pass
 
 
+def _toplevel(top: Path) -> Path:
+    """The nearest folder at or above `top` holding a .git (a push run from a subfolder); `top` itself when there is
+    none or `top` is gone, so git never climbs out of a removed worktree."""
+    top = top.resolve()
+    if top.is_dir():
+        for d in (top, *top.parents):
+            if (d / ".git").exists():
+                return d
+    return top
+
+
 class Gone(Exception):
     """The worktree a push runs in was removed while it ran (alive)."""
 
@@ -5969,7 +5982,7 @@ def _requeue_gone(marker: Path, repo: Path) -> bool:
     worktree made afresh at the head it was queued with, while its retries last. False to record it as failed."""
     m = read_dict(marker)
     common, head = str(m.get("git_common") or ""), str(m.get("head") or "")
-    if m.get("cancel_requested") or not (common and head and _restartable(m)) \
+    if m.get("cancel_requested") or m.get("on_branch") or not (common and head and _restartable(m)) \
             or len(_retries(m)) >= retries_of(m.get("retry_max")) or not Path(common).is_dir():
         return False
     _git(Path(common), "worktree", "prune")
@@ -5979,8 +5992,11 @@ def _requeue_gone(marker: Path, repo: Path) -> bool:
         m.pop(k, None)
     m.update(status="queued", queued=time.time())
     m = _note_retry(marker, m, GONE_CAUSE, f"worktree {repo} was removed while the push ran: made again at {head[:10]}")
-    _log_line(Path(m["log"]), f"worktree {repo} was removed while this push ran: made again at {head[:10]} and "
-                              f"queued for the daemon ({retry_words(m)})")
+    try:
+        _log_line(Path(m["log"]), f"worktree {repo} was removed while this push ran: made again at {head[:10]} and "
+                                  f"queued for the daemon ({retry_words(m)})")
+    except OSError:
+        pass
     return True
 
 
@@ -6282,6 +6298,11 @@ def _requeue_rebooted(marker: Path, m: dict) -> bool:
     return True
 
 
+def _gone_requeued(marker: Path, m: dict) -> bool:
+    """`_requeue_gone` for a push the daemon found dead or could not start because its worktree is gone."""
+    return bool(m.get("repo")) and not Path(m["repo"]).is_dir() and _requeue_gone(marker, Path(m["repo"]))
+
+
 def _settle(marker: Path) -> dict:
     """The marker of a push that cannot run any more recorded as failed: one that runs with its run
     lock free died; one queued longer than QUEUED_S was never started. Others come back as read, and
@@ -6293,6 +6314,8 @@ def _settle(marker: Path) -> dict:
     if m.get("status") == "running" and locks.any_free([_run_lock(marker)]):
         m = read_dict(marker)      # read after the lock: the push writes its outcome before letting go
         if m.get("status") == "running" and _requeue_rebooted(marker, m):
+            return read_dict(marker)
+        if m.get("status") == "running" and _gone_requeued(marker, m):   # it died in its removed worktree
             return read_dict(marker)
         if m.get("status") == "running":
             m.update(status="failed", exit=None, ended=time.time(), reason=_dead_reason(m) + _retries_spent(m))
@@ -6359,7 +6382,9 @@ def _tend_one(p: Project, marker: Path) -> dict:
             _start(p, marker, m, lock, env, nice_level(p.config().get("runner"))[0])
         except checkdirs.Busy:
             pass   # it stays queued: the next tick tries again
-        except OSError as e:   # its worktree went, say: recorded, never retried each tick
+        except OSError as e:   # its worktree went, say: made again while retries last, else recorded
+            if _gone_requeued(marker, m):
+                return read_dict(marker)
             m.update(status="failed", exit=None, ended=time.time(),
                      reason=f"the daemon could not start the push: {e}")
             write_json(marker, m)

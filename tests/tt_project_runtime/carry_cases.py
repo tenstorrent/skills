@@ -742,7 +742,12 @@ def test_a_push_running_in_the_review_tree_keeps_it_until_the_push_ends(env):
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({"id": marker.stem, "status": "queued", "queued": time.time(), "repo": str(path)}))
     assert carry.drop_tree(p, task) is False and path.exists(), "a run end keeps the tree its push runs in"
-    with pytest.raises(RuntimeError, match="still runs in"):
+    with pytest.raises(carry.PushRuns, match="still runs in") as e:
         carry.review_tree(p, task, {"round": 1})
+    from ttp.daemon import Daemon
+    d = Daemon(p.base)
+    for _ in range(5):   # the review's start waits for the push, never blocked as a failed workspace
+        d._workspace_failed(p.db.task(tid), e.value)
+    assert p.db.task(tid)["status"] == "queued" and d._workspace_tries(tid) == 0
     marker.write_text(json.dumps({"id": marker.stem, "status": "pushed", "exit": 0, "repo": str(path)}))
     assert carry.drop_tree(p, task) is True and not path.exists(), "removed once the push ended"

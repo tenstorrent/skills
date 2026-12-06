@@ -441,9 +441,10 @@ def _markers(p, tid: int) -> list[tuple[Path, dict]]:
 
 
 def _refused_before_write(m: dict) -> bool:
-    """A push that ended refused (push.REFUSED) or rejected (push.REJECTED): no remote write happened."""
+    """A push that ended refused (push.REFUSED), rejected (push.REJECTED) or with its worktree gone (push.GONE,
+    a harness fault): it claims no remote write."""
     from . import push
-    return m.get("status") == "failed" and m.get("exit") in (push.REFUSED, push.REJECTED)
+    return m.get("status") == "failed" and m.get("exit") in (push.REFUSED, push.REJECTED, push.GONE)
 
 
 def marker_claims(p, tid: int, run_id) -> list[dict]:

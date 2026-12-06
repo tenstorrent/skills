@@ -24829,11 +24829,26 @@ def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_agai
     assert _git_out(wt, "rev-parse", "HEAD") == head and "was removed while this push ran" in log.read_text()
     shutil.rmtree(wt)
     assert not push._requeue_gone(marker, wt) and not wt.exists(), "retries spent: recorded as failed"
+    marker.write_text(json.dumps({**m, "retry_max": 3, "on_branch": "feature"}))
+    assert not push._requeue_gone(marker, wt) and not wt.exists(), "a branch tree is never made again detached"
+    marker.write_text(json.dumps({**m, "retry_max": 3}))
+    assert push._settle(marker)["status"] == "queued" and wt.is_dir(), "a push dead in its removed worktree"
+
+
+def test_a_push_whose_worktree_went_exits_gone_with_its_reason_and_claims_no_remote_write(env, capsys, monkeypatch):
+    from ttp import push, pushclaim
+    p = make(env)
+    gone = p.worktrees / "t5-review"
+    monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(p.state))
+    monkeypatch.setattr(push, "_run", lambda *a, **k: push.alive(gone))
+    assert push.run(p, gone) == push.GONE
+    assert f"ttp push: worktree {gone} was removed while the push ran" in capsys.readouterr().err
+    assert pushclaim._refused_before_write({"status": "failed", "exit": push.GONE}), "no change fault claimed"
 
 
 def test_a_push_check_sees_its_worktrees_toplevel_and_never_climbs_out_of_a_removed_one(env, tmp_path):
     """check_argv pins git in a check to the worktree: it reads the worktree's toplevel, and once the
-    worktree's .git is gone, git finds no repository rather than the one the worktree sits in."""
+    worktree's .git is gone mid-check, git finds no repository rather than the one the worktree sits in."""
     from ttp import push
     outer = tmp_path / "outer"
     outer.mkdir()
@@ -24842,9 +24857,14 @@ def test_a_push_check_sees_its_worktrees_toplevel_and_never_climbs_out_of_a_remo
     wt = outer / "worktrees" / "t5-review"
     _git_out(outer, "worktree", "add", "-q", "--detach", str(wt), "HEAD")
     env_ = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    run = lambda: subprocess.run(push.check_argv("git rev-parse --show-toplevel", wt), cwd=wt, env=env_,
-                                 capture_output=True, text=True)
+    argv = push.check_argv("git rev-parse --show-toplevel", wt)   # made as the check starts, its worktree whole
+    run = lambda: subprocess.run(argv, cwd=wt, env=env_, capture_output=True, text=True)
     r = run()
+    assert r.returncode == 0 and Path(r.stdout.strip()).resolve() == wt.resolve(), r
+    sub = wt / "sub"   # a push run from a subfolder of its worktree still reads the worktree
+    sub.mkdir()
+    r = subprocess.run(push.check_argv("git rev-parse --show-toplevel", sub), cwd=sub, env=env_,
+                       capture_output=True, text=True)
     assert r.returncode == 0 and Path(r.stdout.strip()).resolve() == wt.resolve(), r
     (wt / ".git").unlink()
     r = run()

@@ -23631,6 +23631,11 @@ class Daemon:
         db = self.p.db
         w = self.cfg.get("worktree") or {}
         limit = int(w.get("create_retries", 3) or 0)
+        if isinstance(e, carry.PushRuns):   # a push it started still runs in its tree: no try counted
+            db.update_task(task["id"], status="queued", not_before=time.time() + 60,
+                           blocked_reason=f"{WORKSPACE_RETRY_NOTE}: {e}"[:400])
+            log(self.p, f"task {task['id']} workspace waits: {e}")
+            return
         if not getattr(e, "final", False) and any(m in str(e) for m in CONFIG_LOCK_ERRORS):
             with db.tx():
                 held = db.kv(WORKSPACE_LOCK_TRIES_KEY, {}) or {}

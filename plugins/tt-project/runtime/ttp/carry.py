@@ -120,12 +120,16 @@ def review_due(db, task: dict) -> dict | None:
     return s if s and s["phase"] == REVIEW and s["head"] and task.get("status") == "queued" else None
 
 
+class PushRuns(RuntimeError):
+    """The review's tree is kept for a detached push still running in it: its start waits, never a failed try."""
+
+
 def review_tree(p, task: dict, s: dict) -> str:
     """A detached worktree of the review's own at the pinned ref (made afresh), never the author's."""
     from . import worktree
     path = p.worktrees / f"t{task['id']}-review"
     if not drop_tree(p, task):
-        raise RuntimeError(f"a detached `ttp push` still runs in {path}: the review starts once it ends")
+        raise PushRuns(f"a detached `ttp push` still runs in {path}: the review starts once it ends")
     worktree._git(head_repo(p, task), "worktree", "add", "--detach", str(path), pin_ref(task["id"], int(s["round"])))
     return str(path)
 
