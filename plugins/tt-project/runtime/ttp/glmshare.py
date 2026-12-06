@@ -61,7 +61,7 @@ setting is under `route.glm_work` (settings()); a signal is "worse by" the gap i
 - Reported only: Claude $/day and bad output by day (report()).
 The verdict lists each signal ("signals": glm, base, worse_by, verdict ok | hold | worse | unmeasured).
 
-Bad output by day (bad_output): each GLM run's exit record (the chat bridge's stats, chatbridge.JUNK_PATTERNS
+Bad output by day (bad_output): each TT run's exit record (the chat bridge's stats, chatbridge.JUNK_PATTERNS
 and the counters beside it) summed per home-zone day of its start: tool calls Claude Code rejected for bad
 input, tool arguments that did not parse, answers with reasoning only, and answers holding junk; each with
 its rate per answer (the answers the bridge scanned, usage.scanned) and the runs it hit. A run with no exit
@@ -145,9 +145,14 @@ def row_on_glm(r: dict) -> bool:
 
 
 def row_on_tt(r: dict) -> bool:
-    """A runs row was served by a TT model: GLM or a quota alternate, not a capacity fallback to Claude."""
-    model = served_model(r.get("model"), r.get("note"), r.get("dir")).lower()
-    return bool(model) and r.get("provider") == route.TO and not any(m in model for m in ("claude", "sonnet", "opus"))
+    """A runs row was served by its requested TT model, a recorded alternate or stand-in, not a core fallback."""
+    from . import ctxfork, modelquota, modelrank
+    asked = str(r.get("model") or "")
+    served = served_model(asked, r.get("note"), r.get("dir"))
+    standin_for = modelrank.ran(asked, r.get("note"))[1]
+    core = lambda m: any(ctxfork.same_model(m, f) for f in ctxfork._FAMILIES)   # noqa: E731
+    return bool(served) and r.get("provider") == route.TO and not core(asked) and not core(served) and (
+        served == asked or served == modelquota.served_by(r.get("note")) or bool(standin_for))
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
@@ -729,7 +734,7 @@ def report(p, since: float, now: float) -> dict:
             "bad_output": bad_output(p, rows), "bucket_empty": modelquota.empty_minutes(since, now), "bucket_why": modelquota.empty_why(since, now),
             "reviews_on_glm": [{"run": r["id"], "started": r["started"], "class": _note(r["note"]).get(runclass.KEY) or "-"}
                                for r in rows if (tasks.get(r["task"]) or {}).get("kind") == "review"
-                               and row_on_glm(r)]}
+                               and row_on_tt(r)]}
 
 
 def _bridge_of(p, r) -> dict | None:
@@ -764,12 +769,12 @@ def guard_fires(d: Path) -> dict:
 
 
 def bad_output(p, rows) -> list[dict]:
-    """The GLM runs' bad output per home-zone day, oldest first (the module doc), with glmguard's fires
-    (FIRE_KEYS), which count on every GLM run, measured by the bridge or not."""
+    """The TT runs' bad output per home-zone day, oldest first (the module doc), with glmguard's fires
+    (FIRE_KEYS), which count on every TT run, measured by the bridge or not."""
     from . import timefmt
     tz, days = timefmt.zone(p), {}
     for r in rows:
-        if not row_on_glm(r):
+        if not row_on_tt(r):
             continue
         b = _bridge_of(p, r)
         fires = guard_fires(Path(r["dir"]) if r["dir"] else p.runs / str(r["id"]))

@@ -527,16 +527,17 @@ def test_glm_share_counts_bad_output_per_day_from_glm_runs_exit_records(env):
                             "junk_responses": 2, "junk_hits": {"AMEAME": 2}}})
     run(t1 + 60, {"usage": {"calls": 60, "scanned": 60}})                       # clean
     run(t1 + 90, {"usage": {"calls": 70}})                                     # before the counters: not counted
+    run(t1 + 120, {"usage": {"calls": 10, "scanned": 10}}, model="moonshotai/Kimi-K3.1-Pro")
     run(t2, {"usage": {"calls": 50, "scanned": 50}, "bad_output": {"empty_content": 1}})
     run(t2, {"usage": {"calls": 9}, "bad_output": {"junk_responses": 9}}, provider="claude", model="opus")
     run(t2, None)                                                             # no exit record yet
     s = glmshare.report(p, now - 2 * 86400, now)
     days = s["bad_output"]
-    assert [d["runs"] for d in days] == [2, 1] and [d["answers"] for d in days] == [100, 50]
+    assert [d["runs"] for d in days] == [3, 1] and [d["answers"] for d in days] == [110, 50]
     assert (days[0]["tool_input_errors"], days[0]["args_unparsed"], days[0]["junk_responses"], days[0]["runs_hit"]) == (1, 1, 2, 1)
-    assert days[0]["pct"]["junk_responses"] == 2.0 and days[1]["pct"]["empty_content"] == 2.0
+    assert days[0]["pct"]["junk_responses"] == 1.82 and days[1]["pct"]["empty_content"] == 2.0
     out = glmshare.text(s)
-    assert "GLM bad output by day" in out and "junk 2 (2%); loop nudges 0, loop stops 0; runs hit 1" in out
+    assert "GLM bad output by day" in out and "junk 2 (1.82%); loop nudges 0, loop stops 0; runs hit 1" in out
     lines = glmshare.daily_lines(p, now)
     assert len(lines) == 2 and "reasoning-only 1 (2%)" in lines[1]
 
@@ -551,9 +552,10 @@ def test_glm_share_names_reviews_that_ran_on_glm_only_when_there_are_any(env):
     _gs_run(p, r, now - 30 * 3600, 0.1, note={"run_class": "light"})
     _gs_run(p, r, now - 10 * 3600, 0.1, note={"run_class": "rebase"})
     _gs_run(p, None, now - 9 * 3600, 0.1, role="coordinator")
+    _gs_run(p, r, now - 5 * 3600, 0.1, model="moonshotai/Kimi-K3.1-Pro", note={"run_class": "rebase"})
     s = glmshare.report(p, now - 2 * 86400, now)
-    newest = datetime.datetime.fromtimestamp(now - 10 * 3600).strftime("%Y-%m-%d")
-    assert f"reviews on GLM: 2, newest {newest} (run class rebase)" in glmshare.text(s)
+    newest = datetime.datetime.fromtimestamp(now - 5 * 3600).strftime("%Y-%m-%d")
+    assert f"reviews on GLM: 3, newest {newest} (run class rebase)" in glmshare.text(s)
 
 
 def test_glm_share_held_groups_claude_runs_by_the_rule_that_kept_them_and_marks_the_users_own(env, capsys):
@@ -1012,10 +1014,14 @@ def test_a_task_a_quota_alternate_served_is_never_counted_in_the_claude_baseline
         alt.append(tid)
     for i in range(3):
         _gs_decided(p, t0 + 3600 * i, 1, arm="glm")
+    fallback = _gs_task(p)
+    _gs_run(p, fallback, t0 - 3 * 86400, 1, note={"model_used": "haiku"})
+    _gs_review(p, fallback, "done")
     v = glmshare.judge(p, cfg, now)
-    assert "Claude baseline 5 with an outcome" in v["why"] and "GLM 100 vs Claude 80" in v["why"], v
-    runs = glmshare._worker_runs(p.db, alt)
+    assert "Claude baseline 6 with an outcome" in v["why"] and "GLM 100 vs Claude 83.3" in v["why"], v
+    runs = glmshare._worker_runs(p.db, alt + [fallback])
     assert [glmshare.arm_of(t, runs[t], {}, {}) for t in alt] == ["glm"] * 3
+    assert glmshare.arm_of(fallback, runs[fallback], {}, {}) == "claude"
 
 
 def _gs_sig_q(passed, reviewed):
@@ -1122,6 +1128,9 @@ def test_a_quota_alternate_run_counts_in_the_glm_arm_quality(env, tmp_path):
     run = glmshare._worker_runs(p.db, [tid])[tid][0]
     assert not glmshare.row_on_glm(run) and glmshare.row_on_tt(run)   # the recorded quota-alternate shape
     assert not glmshare.row_on_tt({"provider": "chat", "model": "", "note": None, "dir": None})
+    standin = {"provider": "chat", "model": _GS_GLM, "dir": None,
+               "note": {"model_rank": {"mid_run": [{"from": _GS_GLM, "to": model}], "ran": model, "asked": _GS_GLM}}}
+    assert glmshare.row_on_tt(standin)
     q = glmshare.quality(p.db, p.config(), [tid], {tid: p.db.task(tid)}, {tid: [run]}, glmshare._reviews(p.db, 0),
                          {}, set(), 1.0, 3000.0)
     assert (q["tasks"], q["done"], q["reviewed"], q["first_pass"], q["glm_runs"]) == (1, 1, 1, 1, 1), q

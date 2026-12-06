@@ -4354,6 +4354,10 @@ def test_the_served_arm_counts_a_quota_alternate_as_glm(env):
     run = p.db.one("SELECT provider,model,note,dir FROM runs WHERE task=?", (t["id"],))
     assert not glmshare.row_on_glm(run) and glmshare.row_on_tt(run)
     assert codearm._served_arm(p.db, t["id"], "sonnet") == "glm"
+    fallback = _ca_task(p)
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,note) VALUES(?,?,?,?,?,?,?,?)",
+           (fallback["id"], "worker", "chat", "glm-test", 100.0, 200.0, "ok", json.dumps({"model_used": "haiku"})))
+    assert codearm._served_arm(p.db, fallback["id"], "glm") == "claude"
 
 
 def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change(env):
