@@ -129,8 +129,15 @@ def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
     it when its clause holds ids alone ('#1, #2 and #3 landed'), or of a start verb before it in a clause with
     no id before that verb when only small words stand between ('runs started on #1'); None where its own
     clause holds several classes. Any other id after a verb or a hedge word in its clause (the verb's
-    object, 'after #1 landed'), or whose clause verb is hedged, is not claimed and left out."""
+    object, 'after #1 landed'), or whose clause verb is hedged, is not claimed and left out. An id in
+    parentheses is a citation and left out when its span has no claim verb but a verb is outside it."""
     s = _CODE.sub(" ", sentence)
+    parens, stack = [], []
+    for at, char in enumerate(s):
+        if char == "(":
+            stack.append(at)
+        elif char == ")" and stack:
+            parens.append((stack.pop(), at))
     verbs = [(m.start(), m.end(), _cls(m["v"].lower())) for m in _verbs(s)]
     verbs += [(m.start(), m.end(), "done") for m in _ENDED.finditer(s) if not _HEDGE.search(s[:m.start()])]
     verbs.sort()
@@ -138,6 +145,10 @@ def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
     out = []
     for kind, rx in (("task", _TASK), ("run", _RUN)):
         for m in rx.finditer(s):
+            span = next(((a, b) for a, b in parens if a < m.start() and m.end() <= b), None)
+            if span and any(not span[0] < at < span[1] for at, _, _ in verbs) \
+                    and not any(span[0] < at < span[1] for at, _, _ in verbs):
+                continue
             lo = max(c for c in cuts if c <= m.start())
             hi = min(c for c in cuts if c > m.start())
             before, after = s[lo:m.start()], s[m.end():hi]

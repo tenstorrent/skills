@@ -159,6 +159,19 @@ def test_each_task_and_run_is_judged_by_the_claim_of_its_own_clause(env):
     assert len(_cc_false_events(p)) == 1
 
 
+def test_a_parenthesised_id_citation_does_not_borrow_the_next_clauses_verb(env):
+    from ttp import claimcheck
+    p = make(env)
+    p.db.x("INSERT INTO tasks(id,title,spec,kind,status) VALUES(11029,'t','s','code','done')")
+    text = ("Live since version 0.2.1944 ([ffee361](https://github.com/tenstorrent/skills/commit/"
+            "ffee3617fd56595de27660aaac9d58e82ed2bba8), task #11029), running here now as 0.2.1945.")
+    assert claimcheck._bound(text) == []
+    assert claimcheck.check(p, text)[1] == []
+    # Real id lists, with or without parentheses around their own claim, still bind normally.
+    assert claimcheck._bound("#1, #2 and #3 landed") == [("task", n, "done") for n in (1, 2, 3)]
+    assert claimcheck._bound("(task #1 and task #2 are running)") == [("task", n, "run") for n in (1, 2)]
+
+
 def test_an_ended_run_started_and_a_worker_notify_on_its_own_run_are_not_false(env):
     from ttp import claimcheck, coordinator as coord, daemon
     p = make(env)
