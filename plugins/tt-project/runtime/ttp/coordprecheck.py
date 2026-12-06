@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 MAX_DENIALS = 1   # denied answers per run; past it every answer goes through
-PRECHECK_TASK = -1   # stand-in id: removes an authored reference so post-expansion checks catch new ones
+PRECHECK_TASK = -1   # stand-in id of a task_add not refused here: apply alone knows the real one
 STATE_FILE = "answer-precheck.json"   # in the run dir: {"denials": n, "seen": [action hashes], "caught": [reasons]}
 SWITCH = "answer_precheck"   # coordinator.<SWITCH>: false turns the check off
 REQUEUE = ("queued", "blocked", "cancelled", "done")   # the statuses a task_update sets (coord.apply)
@@ -166,6 +166,8 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
                 messages.append((i, a, t))
                 if a.get("claims"):
                     obligations.check_claims(a["claims"], p)
+            elif t == "ask_user":
+                messages.append((i, a, t))
             elif t == "obligation":   # the times apply parses: a new order's, a due move's (`key` + `due`)
                 from . import coordsession, relay
                 said = [a.get(f) for f in ("text", "evidence", "why", "justify")] + [
@@ -191,9 +193,9 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
             out.append((i, str(e).replace(f" {coord.INFO_MARK}", "")))
     for i, a, t in messages:
         try:
-            # Stand-in ids remove validated authored references; any placeholder left after expansion is new.
-            text = placeholders.filled(a["text"], actions, {n: PRECHECK_TASK for n in candidates}, t)
-            coord._pending_checked(p, text, [], t)
+            for f in placeholders.MESSAGES[t]:
+                if a.get(f):
+                    placeholders.filled(a[f], actions, {n: PRECHECK_TASK for n in candidates}, t)
         except ValueError as e:
             out.append((i, str(e)))
     return sorted(out)

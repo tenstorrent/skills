@@ -86,18 +86,17 @@ def test_an_unmatched_fence_does_not_hide_a_placeholder_but_an_indented_code_fen
 
 
 @pytest.mark.parametrize("kind", ["reply", "notify"])
-def test_an_expanded_open_ask_cannot_reintroduce_a_placeholder(env, kind):
-    from ttp import coordinator as coord
+def test_an_open_ask_quoted_into_a_message_keeps_its_placeholder_and_is_not_refused(env, kind):
+    from ttp import coordinator as coord, coordprecheck
     p = make(env)
-    ask = p.db.post("out", "Open task #ACTION0?", chat=None, kind="ask", severity="high")
+    ask = p.db.post("out", "Open <id> or task #ACTION0?", chat=None, kind="ask", severity="high")
     p.db.x("UPDATE messages SET ref='blocking:restriction' WHERE id=?", (ask,))
-    before = _ph_posted(p)
     action = {"type": kind, "text": f"Ask {ask} is still open."}
     if kind == "reply":
         action["chat"] = "c1"
+    assert coordprecheck.problems(p, [_ph_task(), action]) == []
     probs = coord.apply(p, [_ph_task(), action])
-    assert any("#ACTION0" in x for x in probs), probs
-    assert _ph_posted(p) == before
+    assert probs == [] and "Open <id> or task #ACTION0?" in _ph_posted(p)[-1], (probs, _ph_posted(p))
 
 
 def test_the_structured_output_precheck_refuses_a_placeholder_in_the_same_turn(env, tmp_path, monkeypatch):
@@ -153,14 +152,45 @@ def test_precheck_defers_a_late_application_rejection_to_apply(env):
     assert not _ph_posted(p)
 
 
-def test_precheck_also_refuses_a_placeholder_brought_in_by_an_open_ask(env):
-    from ttp import coordprecheck
+@pytest.mark.parametrize("kind", ["reply", "notify"])
+def test_a_two_part_message_naming_an_action_is_sent_in_part_order(env, kind):
+    from ttp import coordinator as coord
     p = make(env)
-    ask = p.db.post("out", "Open task #ACTION0?", chat=None, kind="ask", severity="high")
-    p.db.x("UPDATE messages SET ref='blocking:restriction' WHERE id=?", (ask,))
-    reply = {"type": "reply", "chat": "c1", "text": f"Ask {ask} is still open."}
-    probs = coordprecheck.problems(p, [_ph_task(), reply])
-    assert any("#ACTION0" in why for _, why in probs), probs
+    extra = {"chat": "c1"} if kind == "reply" else {}
+    first = {"type": kind, "text": "Part 1/2: added task #ACTION2. Details below:", **extra}
+    actions = [first, {"type": kind, "text": "Part 2/2: the rest", **extra}, _ph_task()]
+    assert [i for i, _ in coord._application_order(actions)] == [2, 0, 1]
+    probs = coord.apply(p, actions)
+    tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
+    out = _ph_posted(p)
+    assert probs == [] and len(out) == 2, (probs, out)
+    assert out[0].startswith("Part 1/2") and f"task #{tid}" in out[0] and out[1].startswith("Part 2/2"), out
+
+
+def test_an_ask_user_placeholder_is_filled_and_a_template_token_is_refused(env):
+    from ttp import coordinator as coord, coordprecheck
+    p = make(env)
+    p.db.x("UPDATE messages SET handled=1 WHERE direction='in'")
+    ask = {"type": "ask_user", "text": "Merge the fix from task #ACTION1?", "severity": "high", "blocking": "merge",
+           "recommendation": "yes, once task #action1 passes"}
+    assert coordprecheck.problems(p, [ask, _ph_task()]) == []
+    probs = coord.apply(p, [ask, _ph_task()])
+    tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
+    sent = p.db.one("SELECT text FROM messages WHERE kind='ask' ORDER BY id DESC LIMIT 1")
+    assert probs == [] and sent and "#ACTION" not in sent["text"].upper(), (probs, sent)
+    assert sent["text"].count(f"task #{tid}") == 2, sent["text"]
+
+    bad = dict(ask, text="Merge task <id>?", recommendation="yes")
+    assert [i for i, why in coordprecheck.problems(p, [bad]) if "<id>" in why] == [0]
+    probs = coord.apply(p, [bad])
+    assert any(x.startswith("ask_user") and "<id>" in x for x in probs), probs
+    assert p.db.one("SELECT text FROM messages WHERE kind='ask' ORDER BY id DESC LIMIT 1") == sent
+
+
+def test_a_lowercase_action_placeholder_is_filled():
+    from ttp import placeholders
+    assert placeholders.has_action("see #action0")
+    assert placeholders.filled("See task #action0.", [{"type": "task_add"}], {0: 42}) == "See task #42."
 
 
 def test_a_reordered_reply_passes_only_unapplied_actions_to_the_onhost_check(env, monkeypatch):

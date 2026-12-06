@@ -2951,8 +2951,7 @@ def _pending_checked(p: Project, text: str, notes: list, what: str) -> tuple[str
     except Exception as e:
         asks = None   # a fault in the lookup or the expand leaves the asks unknown, never a refusal
         notes.append(f"pendingask: the open-ask check failed ({type(e).__name__}: {e}); the message went unchecked")
-    # Stored asks are quoted, never filled: only refuse a placeholder the expansion brought in.
-    return placeholders.filled(text, [], {}, what), asks
+    return text, asks   # a stored ask is quoted as it was sent: its placeholders are never filled or refused here
 
 
 def _deploy_checked(p: Project, text: str, notes: list, claims: list | None = None) -> str:
@@ -3099,18 +3098,15 @@ def plain_fields(a: dict) -> dict:
 
 
 def _application_order(actions: list) -> list[tuple[int, dict]]:
-    """Batch indexes in application order: configuration, charter, ordinary actions, then messages.
-    A reply or notify goes last so its `#ACTION<n>` finds the task_add wherever the batch listed it."""
+    """Batch indexes in application order: config_set, charter_update, then the rest as listed. When a
+    message (reply, notify, ask_user) names `#ACTION<n>`, every message goes after the other actions, in the
+    order the batch listed them: the placeholder finds its task_add and numbered parts keep their order."""
     first = {"config_set": 0, "charter_update": 1}
-    ordinary = len(first)
+    late = any(placeholders.names_action(a) for a in actions)
 
     def priority(ia):
-        a = ia[1]
-        if not isinstance(a, dict):
-            return ordinary
-        if a.get("type") in ("reply", "notify") and placeholders.has_action(a.get("text")):
-            return ordinary + 1
-        return first.get(str(a.get("type")), 2)
+        t = str(ia[1].get("type")) if isinstance(ia[1], dict) else ""
+        return first.get(t, 3 if late and t in placeholders.MESSAGES else 2)
 
     return sorted(enumerate(actions), key=priority)
 
@@ -4005,6 +4001,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"got {a.get('blocking')!r}. Anything else, decide it yourself. No ask "
                                      f"blocks: unanswered, it resolves to its `recommendation` after "
                                      f"coordinator.ask_timeout_h unless only the user can answer it")
+                for f in placeholders.MESSAGES["ask_user"]:
+                    if a.get(f):
+                        a[f] = placeholders.filled(a[f], actions, new_tasks, "ask_user")
                 least = str(a.get("least_disruptive") or "").strip()
                 text = a["text"].strip()
                 # Gates that judge only the form or a likely overlap send the ask with a flag (a note and

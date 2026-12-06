@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Placeholders in a coordinator reply or notify.
+"""Placeholders in a coordinator message (reply, notify or ask_user).
 
 `#ACTION<n>` (also `task #ACTION<n>`) names the task the batch's action n (a task_add) created: it is
-replaced by that task's id once the task_add was applied. A reply that cannot be filled, or that keeps
+replaced by that task's id once the task_add was applied. A message that cannot be filled, or that keeps
 another unfilled template token (`<id>`, `%s`, `{task}`), is refused, so the coordinator fixes it in the same
 turn instead of the user reading it. Text inside code spans or fences is quoted as written, never filled."""
 from __future__ import annotations
@@ -13,8 +13,9 @@ import re
 from . import links
 
 CODE = links.CODE
-ACTION = re.compile(r"(?i:\btask\s+)?#ACTION(\d+)\b")
+ACTION = re.compile(r"(?:\btask\s+)?#ACTION(\d+)\b", re.I)
 TOKEN = re.compile(r"<id>|%s\b|\{task\}")
+MESSAGES = {"reply": ("text",), "notify": ("text",), "ask_user": ("text", "least_disruptive", "recommendation")}
 
 
 def _outside_code(text: str, fn) -> str:
@@ -28,6 +29,11 @@ def _outside_code(text: str, fn) -> str:
 def has_action(text) -> bool:
     """Whether text outside code spans names a batch task action."""
     return bool(ACTION.search(CODE.sub("", str(text))))
+
+
+def names_action(a) -> bool:
+    """Whether a message action's user-facing fields (MESSAGES) name a batch task action."""
+    return isinstance(a, dict) and any(has_action(a.get(f) or "") for f in MESSAGES.get(str(a.get("type")), ()))
 
 
 def filled(text: str, actions: list, new_tasks: dict[int, int], what: str = "reply") -> str:
