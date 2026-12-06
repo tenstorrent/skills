@@ -403,8 +403,9 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         d = Decision(False, "rule", held[1] + ("; its spec change applies when they end"
                                                if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha else ""),
                      extra={"hold": "checks"})
-    elif held and held[0] == "ended" and int(gate.get("end_skips") or 0) < int(s["max_skips"]):
-        d = Decision(False, "rule", held[1], extra={"delay_s": 60.0, "hold": "checks", "ended": True})
+    elif held and held[0] == "ended":
+        d = Decision(False, "rule", held[1], extra={"delay_s": 60.0, "hold": "checks", "ended": True}) \
+            if int(gate.get("end_skips") or 0) < int(s["max_skips"]) else Decision(True, "event", held[1])
     # A plain spec edit is no event: it sleeps with the task and applies at the next real wake (a probe
     # pass, even with an answer its last turn saw). Its wake_now or `urgent:` line wakes through the
     # daemon's spec wake (escalated). [note 304aeeb6c165c1df]

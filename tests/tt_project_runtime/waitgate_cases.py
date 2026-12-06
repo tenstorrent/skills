@@ -1434,8 +1434,9 @@ def test_own_checks_that_ended_under_a_stale_not_yet_answer_re_defer_a_minute_fo
     assert not r.wake and r.extra.get("ended") and r.delay_s == 60.0, r
     assert waitgate.skipped(json.loads(p.db.task(tid)["result"]), r, time.time())["wake_gate"]["end_skips"] == 1
     assert _gate_decide(p, tid, probe=(0, "checks passed")).wake   # the probe answered: no hold
-    _gate_set(p, tid, wake_gate={"end_skips": 4, "log": [1, 2, 3, 4]})
-    assert _gate_decide(p, tid, probe=(1, "checks running 7/9")).wake   # at most max_skips such re-defers
+    _gate_set(p, tid, wake_gate={"end_skips": 4, "hold_skips": 4, "log": [1, 2, 3, 4]})
+    d = _gate_decide(p, tid, probe=(1, "checks running 7/9"))
+    assert d.wake and d.by == "event" and not d.extra.get("repeat"), d   # at most max_skips such re-defers
 
 
 @pytest.mark.parametrize("plan", [None, "plain", "jev"])
