@@ -483,6 +483,23 @@ def test_a_harness_hand_off_may_name_a_commit_in_another_local_repo_its_spec_nam
     assert got == "refused" and "names no commit of the harness" in why
 
 
+def test_the_review_of_a_harness_hand_off_in_another_repo_names_that_repo_and_commit(env):
+    from ttp import daemon as dmod
+    p = make(env)
+    tid, _own, _log = _hc_harness(env, p)
+    p.db.update_task(tid, result=json.dumps({"summary": "done", "commit": "abc1234", "repo": "/work/scripts"}),
+                     spec="edit /work/scripts")
+    d = dmod.Daemon(p.base)
+    rid, queued = d._auto_review_harness(p.db.task(tid))
+    spec = p.db.task(rid)["spec"]
+    assert queued and "in the repository /work/scripts: its hand-off names abc1234" in spec
+    assert "harness repo" not in spec.split("\n")[0]
+    p.db.update_task(tid, result=json.dumps({"summary": "done", "commit": "abc1234"}))
+    p.db.update_task(rid, status="cancelled")
+    rid2, queued = d._auto_review_harness(p.db.task(tid))
+    assert queued and "this project's harness repo" in p.db.task(rid2)["spec"].split("\n")[0]
+
+
 def test_a_harness_hand_off_with_commit_none_lands_as_no_change_unless_its_branch_holds_unmerged_work(env):
     from ttp import harnesstree
     p = make(env)

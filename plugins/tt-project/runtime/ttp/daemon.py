@@ -21334,13 +21334,15 @@ class Daemon:
             return None
         h, b = self.p.harness, harnesstree.branch(task["id"])
         ahead, named = harnesstree.unmerged(self.p, task["id"]), harnesstree.named_commits(task)
+        other = str(load_result(task.get("result")).get("repo") or "") if not ahead and named else ""
         where = (f"its worktree branch {b} has commits not merged into the harness yet (`git -C {h} log -p HEAD..{b}`)"
                  if ahead else f"its hand-off names {', '.join(named[:5])}" if named
                  else f"its hand-off names no commit: find its commits with `git -C {h} log`")
+        repo_is = f"the repository {other}" if other else f"this project's harness repo ({h})"
         summary = str(load_result(task.get("result")).get("summary") or "")
         tag = spans.new_tag()   # this spec's delimiter: the worker's hand-off is enclosed with it as data
-        lines = [f"Independently review the change of harness task #{task['id']} ({task['title']}) in this "
-                 f"project's harness repo ({h}): {where}.",
+        lines = [f"Independently review the change of harness task #{task['id']} ({task['title']}) in "
+                 f"{repo_is}: {where}.",
                  f"Its spec: {coord.clip(task.get('spec'), AUTO_REVIEW_SPEC_CHARS)}",
                  f"Its hand-off: {spans.wrap(coord.clip(summary, AUTO_REVIEW_SUMMARY_CHARS), _handoff_of(task), tag)}",
                  REVIEW_CHECK_LINE,

@@ -457,9 +457,11 @@ def _other_repo_landing(task: dict, repo: str, commit: str) -> tuple[str, str]:
     if not named:
         return "refused", (f"the hand-off's `repo` {repo} is not an absolute path the task's spec names: a harness "
                            f"task's commit is in the harness repo or in a repository its spec names")
+    if _git(Path(repo), "rev-parse", "--git-dir").returncode != 0:
+        return "refused", f"{repo} is not a git repository: name a repository the spec names"
     full = _git(Path(repo), "rev-parse", "--verify", "-q", f"{commit}^{{commit}}") if SHA_RE.fullmatch(commit) else None
     if full is None or full.returncode != 0:
-        return "refused", f"{repo} is not a git repository or has no commit {commit[:10]!r}: name a commit made there"
+        return "refused", f"{repo} has no commit {commit[:10]!r}: name a commit made there"
     sha = full.stdout.strip()
     if _git(Path(repo), "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
         return "refused", f"commit {sha[:10]} is not reachable from the HEAD of {repo}: commit it on the branch checked out there"

@@ -389,7 +389,9 @@ coordinator with that evidence.
   `none` (a `commit` of `none: <why>` with no commit on that branch the harness HEAD lacks: a valid
   no-change hand-off) or `refused` (no harness commit named, one on neither line, a `none:` hand-off
   whose branch still holds unmerged commits, or a branch that does not fast-forward),
-  with `TTP_HARNESS_LANDING_WHY` saying what the worker can do. A harness-landed check should fail only
+  with `TTP_HARNESS_LANDING_WHY` saying what the worker can do. A hand-off with no harness commit may
+  instead give `repo` (an absolute path its spec names) and `commit`: `merged` when that is a git
+  repository and the commit is reachable from its HEAD, else `refused` naming the failed check. A harness-landed check should fail only
   on `refused`: the worker never merges into the harness checkout itself.
   The merge is made in a scratch worktree; the harness checkout then only moves forward to it, the
   ref first (a refusal, such as the template guard's, writes no file), and git updates only files that
