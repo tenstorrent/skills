@@ -396,6 +396,8 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     assert relay.split('say "go" now')[0] == 'say "go" now'
     quoted = r'User (verbatim): "say \"go\" now" (chat: model-3)'
     assert relay.split(quoted)[0] == 'say "go" now'
+    trailing = 'User (verbatim): "increase the cap" and send me the diff'
+    assert relay.split(trailing)[0] == trailing
     for text, extra in shapes:
         assert relay.split(text, extra)[0] == "try model-3!"
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
@@ -407,6 +409,10 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
         p.db.set_kv(rm.KV + str(mid), {"msg": mid, "items": [old], "matcher": rm.MATCHER - 1})
         assert rm.digest_lines(p.db) == []
         assert p.db.kv(rm.KV + str(mid))["items"] == []
+    from ttp import cli
+    monkeypatch.chdir(env["tmp"])
+    cli.main(["say", p.name, "--chat", "c1", "--", trailing])
+    assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == trailing
 
 
 def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env):
@@ -437,7 +443,7 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     assert not [g for g in rm.older(p, p.db, order) if g["where"] == "config"]
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s during the 3600 s run")
                 if g["where"] == "config"]
-    got = rm.older(p, p.db, "set bench.timeout_s to 30 min for each benchmark")
+    got = rm.older(p, p.db, "bench.timeout_s 30 min for each benchmark")
     assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
 
 

@@ -3,11 +3,11 @@ that speak on the same topic, listed the day the user says it so they are retire
 
 `older(p, db, text)` returns [{where: memory|charter|config|code, name, line, value}], at most MAX.
 Topic words are the message's subject words (correction.ask_words, stemmed, the project's common talk
-dropped); a memory entry or charter item matches by half the topic words (two at least) or a shared anchor, with a
-change word or duration unless it shares a non-alias anchor. A config key or UPPER_SNAKE constant needs that change
-evidence too, or a matching duration beside its name (a constant also a name a matched memory entry gives); a value
-alone never matches. A shared host, project or model alias (`alias:` anchor) flags only when a sentence naming it
-uses a change or end word (`_names_change`).
+dropped); a memory entry or charter item matches by half the topic words (two at least) or a shared anchor, with
+change wording. A config key or UPPER_SNAKE constant needs change wording or a value directly assigned to its name
+(a constant can also take its second topic signal from a matched memory name or a nearby duration); a value alone
+never matches. A shared host, project or model alias (`alias:` anchor) flags only when a sentence naming it uses a
+change or end word (`_names_change`).
 A number, date, time, size, amount or id ('2026', '24 h', '100M', 'msg-12', '#7') is no topic term or anchor, an
 alias alone does not match, and a memory or charter row shows the shared term as its value. Durations are normalised to seconds (`durations`), so 'an hour', '60 min' and '3600 s'
 name one value. `note` runs where correction.flag reads a message and stores kv `rulematch:<msg id>`;
@@ -107,7 +107,7 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
 
 
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
-                     r"|\bset\b|\bwrong\b|\blower\b|\btoo (?:long|short)\b|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+                     r"|\bset\b|\bwrong\b|\blower\b|\btoo (?:long|short)\b|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
 def _names_change(text: str, value: str) -> bool:
@@ -122,7 +122,7 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
     named = bool(both) and all(a.startswith("alias:") for a in both)
-    generic = not _CHANGE.search(text) and not (len(words) >= 2 and durations(text) - durations(item))
+    generic = not _CHANGE.search(text)
     return (0 if n and (generic or named and not _names_change(text, value)) else n), value
 
 
@@ -156,6 +156,12 @@ def _constants(p, cfg: dict, ref: str | None = None, pat: str = r"^\s*[A-Z][A-Z0
     return out
 
 
+def _replacement(text: str, name: str) -> bool:
+    """Whether `name` is directly given a new value (`key 30 min`, `key = 1800`, `key to fast`)."""
+    key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
+    return bool(re.search(rf"{key}\s+(?:=|to|is)\s+\S+|{key}\s+\d", text, re.I))
+
+
 def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     """The older rules on `text`'s topic, most shared words first, at most `cap`."""
     said, anc, timed = _topic(db, text), _anchors(text), _timed(text)
@@ -183,14 +189,16 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     for key, v in _flat(cfg):
         words = said & ({reask._stem(w) for w in re.split(r"[._]", key)} | _words(key))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
-        if shared and (shared >= 2 or dur) and changed:   # a named value change, not merely the same topic
+        replacement = _replacement(text, key)
+        if shared and (shared >= 2 or dur or replacement) and (changed or replacement):   # a named value change, not merely the same topic
             n = shared + 2 * dur
             found.append((n, {"where": "config", "name": key, "line": f"{key} = {json.dumps(v)}", "value": str(v)}))
     for loc, name, v in _constants(p, cfg):
         words = said & ({reask._stem(w) for w in name.lower().split("_")} | _words(name))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
         n = shared + (name in named) + 2 * dur
-        if shared and (shared >= 2 or name in named or dur) and changed:
+        replacement = _replacement(text, name)
+        if shared and (shared >= 2 or name in named or dur or replacement) and (changed or replacement):
             found.append((n, {"where": "code", "name": name, "line": f"{loc} {name} = {v}",
                                                 "value": v}))
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
