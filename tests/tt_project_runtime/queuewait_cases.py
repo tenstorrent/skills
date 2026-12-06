@@ -272,13 +272,13 @@ def test_queue_wait_raises_an_urgent_own_wait_at_the_configured_mark_and_on_a_us
     assert held and "held by a user pause: boxB" in held[0]["text"]
 
 
-def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc"):
+def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc", probe_at=None):
     from ttp import progress
     tid = p.db.add_task(title, "urgent: user asked", kind="code")
     p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its detached job" + NT,
                      result=json.dumps({"status": "waiting", "retry_when": probe,
                                         "waiting_since": now - 40 * 60}))
-    progress.note_probe(p.db, tid, probe, rc, reason, now=now - 60)
+    progress.note_probe(p.db, tid, probe, rc, reason, now=probe_at or now - 60)
     return tid
 
 
@@ -292,6 +292,8 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     error = _qw_own_detached(p, now, "error", 1, "job: running; 1 failed step, last at noon: row failed")
     deadline = _qw_own_detached(p, now, "deadline", 1, "job: running (pid 42)",
                                 'ttp detach --check /runs/job.rc || test "$(date +%s)" -ge 123')
+    _qw_own_detached(p, now, "diagnostic", 1, "job: running; failed step counter unavailable")
+    _qw_own_detached(p, now, "stale", 4, "job: gone without an exit code", probe_at=now - 50 * 60)
     raised = queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
     tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
     assert tasks == {dead, error, deadline} and live not in tasks
@@ -307,6 +309,9 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
     hand = {"status": "waiting", "retry_when": "sh probe.sh", "waiting_since": now - 20 * 60}
     p.db.update_task(tid, not_before=now + 300, result=json.dumps(hand))
     progress.note_probe(p.db, tid, "sh probe.sh", 1, "still waiting", now=now - 60)
+    assert len(queuewait.scan(p, {"coordinator": {}}, now, {})) == 1
+    p.db.x("DELETE FROM events")
+    p.db.set_kv(queuewait.KV, {})
     cfg = {"coordinator": {"queue_wait_escalate_min": 45}}
     assert queuewait.scan(p, cfg, now, {}) == []
     hand["waiting_since"] = now - 50 * 60
@@ -323,16 +328,18 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
     other = _qw_own_detached(p, now, "other live job", 1, "job: running (pid 42)")
     assert len(queuewait.scan(p, QW_CFG, now, {})) == 1
     assert {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)} == {tid} and other != tid
-    p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
     probe = "ttp detach --check /runs/job.rc"
     hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 31 * 60}
     p.db.update_task(tid, not_before=now + 32 * 60, result=json.dumps(hand))
     progress.note_probe(p.db, tid, probe, 1, "job: running (pid 42)", now=now + 31 * 60)
     assert queuewait.scan(p, QW_CFG, now + 31 * 60, {}) == []
+    assert _qw_events(p, "queued") == [] and p.db.kv(queuewait.KV)["open"][f"{tid}:own"]["parked"]
     hand["waiting_since"] = now + 32 * 60
     p.db.update_task(tid, not_before=now + 33 * 60, result=json.dumps(hand))
     progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 32 * 60)
     assert queuewait.scan(p, QW_CFG, now + 32 * 60, {}) == []
+    assert len(_qw_events(p, "queued")) == 1
+    p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
     assert len(queuewait.scan(p, QW_CFG, now + 40 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 40 * 60 and rec["raise"]["n"] == 2

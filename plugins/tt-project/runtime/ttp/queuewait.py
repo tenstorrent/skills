@@ -9,8 +9,8 @@ task dispatch holds only because its provider's live worker runs fill every slot
 its daemon pre-checks waiting for a host slot is a checks wait), a device or other `ttp lock` resource, an outside
 batch pool (`ttp pool-wait`, Slurm) or CPU admission (a reason naming admission and CPU or load). An urgent task
 waiting on any other probe (its own retry_when or start_when: a detached job, a smoke, a cluster job) is queue
-"own": raised at the same configured mark, at once while a user pause holds one of its resources, naming the
-probe's last words and its resources, with routes around it. A live detached job the probe checks raises
+"own": raised at its configured mark (15 min when unset), at once while a user pause holds one of its
+resources, naming the probe's last words and its resources, with routes around it. A live detached job the probe checks raises
 nothing; its end, a failed step or a probe with another condition such as a deadline still does. An urgent task whose gate is only `landed:#<id>`
 is a dependency on that producer: no wait while the producer is on schedule, else queue "producer", raised
 after the same time, naming the producer and its state. Each task and queue
@@ -49,6 +49,7 @@ KIND = "queue_wait"
 KV = "queue_wait"   # {"open": {episode: {task, queue, since, opened, seen, acted, raise, ans}}, "hist": [ended], "told": [episode],
 #                     "answers": {"<queue>:<res>": {key, cause, depth, wait, at, keys}}}
 DEFAULT_MIN = 30.0
+URGENT_OWN_S = 900.0
 GRACE_S = 1800.0   # a wait not seen this long ends its episode; a shorter gap is the same wait
 HIST_KEEP_S = 7 * 86400.0
 HIST_MAX = 300
@@ -63,11 +64,11 @@ NAMES = {"checks": "checks queue", "push": "push queue", "workers": "worker slot
 ALIASES = {"checks": ("host-wide checks slot", "checks slot", "checks queue")}
 
 
-def threshold_s(cfg: dict) -> float:
+def threshold_s(cfg: dict, default: float = DEFAULT_MIN) -> float:
     try:
-        return max(0.0, float((cfg.get("coordinator") or {}).get("queue_wait_escalate_min", DEFAULT_MIN) or 0)) * 60
+        return max(0.0, float((cfg.get("coordinator") or {}).get("queue_wait_escalate_min", default) or 0)) * 60
     except (TypeError, ValueError):
-        return DEFAULT_MIN * 60
+        return default * 60
 
 
 # A worker's own checks waiting for a slot, as its `ttp checks --result` probe's line says it (cli.checks_result).
@@ -102,12 +103,14 @@ def classify(probe: str, reason: str, device: set | frozenset = frozenset()) -> 
     return None
 
 
-def own_job(probe: str, state: dict | None = None) -> bool:
+def own_job(probe: str, state: dict | None = None, since: float = 0) -> bool:
     """Whether a probe waits only on the task's own detached jobs, still running without a failed step.
-    `state` is its latest progress probe record; omitted, only the probe shape is classified."""
+    `state` is its latest progress probe record; omitted or stale, the probe shape alone is classified."""
     from .unblock import wait_probes
     got = wait_probes(probe or "")
-    live = state is None or (state.get("rc") == 1 and "failed step" not in str(state.get("reason") or ""))
+    current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
+    failed = current and re.search(r"(?:^|;)\s*\d+ failed steps?, last at ", str(state.get("reason") or ""))
+    live = not current or (state.get("rc") == 1 and not failed)
     return bool(got and got[0] and not got[1]) and live
 
 
@@ -205,7 +208,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
         add(t["id"], "producer" if stalled else "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str(state.get("reason") or "")[:200],
-             "own_job": not stalled and own_job(probe, state)})
+             "own_job": not stalled and own_job(probe, state, float(since))})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])
@@ -558,12 +561,22 @@ def _settle(db, ep: str) -> None:
          (KIND, f'%"episode": "{ep}"%', f'%"episode": "{ep}:%'))
 
 
+def _park(db, ep: str) -> int | None:
+    """Park this episode's unread event while its wait is healthy; None when it has no queued event."""
+    ev = db.one("SELECT id FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
+                (KIND, f'%"episode": "{ep}"%'))
+    if ev:
+        db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+    return ev["id"] if ev else None
+
+
 def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, device: set | None = None,
          cores: int = 0, hold=None) -> list[str]:
     """Raise, re-raise and clear queue-wait items; returns the fingerprints raised. `hold`: collect's."""
     from . import alerts, unstarted
     now = time.time() if now is None else now
     db, thr = p.db, threshold_s(cfg)
+    urgent_thr = threshold_s(cfg, URGENT_OWN_S / 60)
     if thr <= 0:
         return []
     st = db.kv(KV) or {}
@@ -580,13 +593,15 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
                 rec["dir"] = w["dir"]
             w = {**w, "since": rec["since"]}
         if w.get("own_job"):
+            if rec is not None and not rec.get("parked"):
+                rec["parked"] = _park(db, ep)
             continue   # its own detached job is live; keep an existing episode fresh without raising it
         if rec is not None and (parked := rec.pop("parked", None)):
             db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
         if w["queue"] in URGENT_QUEUES:   # urgent: at the configured mark, at once on a user-held resource
             held = [r for r in w["res"].split(",") if (paused.get(r) or {}).get("by") == "user"]
             w["held"] = f"held by a user pause: {', '.join(held)}" if held else ""
-        if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"] else thr):
+        if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"] else urgent_thr if w["queue"] in URGENT_QUEUES else thr):
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
     raised, spill = [], None
@@ -654,11 +669,8 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         if now - float(rec.get("seen") or rec["since"]) < GRACE_S and _open(db, rec["task"]) and \
                 not _began(p, rec, host or {}):
             # a gap shorter than the grace: the same wait if it shows again; its unread item waits parked
-            if not rec.get("parked") and (ev := db.one(
-                    "SELECT id FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
-                    (KIND, f'%"episode": "{ep}"%'))):
-                db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
-                rec["parked"] = ev["id"]
+            if not rec.get("parked"):
+                rec["parked"] = _park(db, ep)
             continue
         opened.pop(ep)
         rec.pop("parked", None)
