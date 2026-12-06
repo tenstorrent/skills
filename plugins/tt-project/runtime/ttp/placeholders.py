@@ -25,17 +25,21 @@ def _outside_code(text: str, fn) -> str:
     return "".join(parts) + fn(text[last:])
 
 
-def filled(text: str, actions: list, new_tasks: dict[int, int | None], what: str = "reply") -> str:
+def has_action(text) -> bool:
+    """Whether text outside code spans names a batch task action."""
+    return bool(ACTION.search(CODE.sub("", str(text))))
+
+
+def filled(text: str, actions: list, new_tasks: dict[int, int], what: str = "reply") -> str:
     """`text` with each `#ACTION<n>` replaced by the id of the task action n created; ValueError (naming the
-    placeholder and the fix) when one cannot be filled or another template token is left. A None id validates
-    an accepted task_add before its id exists; the validation caller discards the returned text."""
+    placeholder and the fix) when one cannot be filled or another template token is left."""
     bad: list[str] = []
 
     def fill(chunk: str) -> str:
         def one(m):
             n = int(m.group(1))
             if n in new_tasks:
-                return m.group(0) if new_tasks[n] is None else f"task #{new_tasks[n]}"
+                return f"task #{new_tasks[n]}"
             action = actions[n] if 0 <= n < len(actions) else None
             task_add = isinstance(action, dict) and action.get("type") == "task_add"
             bad.append(f"{m.group(0)}: " + ("its task_add was not applied (it was rejected)"

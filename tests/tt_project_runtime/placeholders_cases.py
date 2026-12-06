@@ -16,13 +16,14 @@ def _ph_posted(p):
 def test_action_placeholder_is_filled_with_the_batch_tasks_id(env, kind):
     from ttp import coordinator as coord
     p = make(env)
+    p.set_config("links.web_base", "https://example.org/app")
     p.db.post("in", "an earlier chat message")   # its id overlaps the new task id
     extra = {"chat": "c1"} if kind == "reply" else {}
     probs = coord.apply(p, [_ph_task(), {"type": kind, "text": "Task #ACTION0 is queued.", **extra}])
     tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
     out = _ph_posted(p)
     assert probs == [], probs
-    assert len(out) == 1 and "ACTION" not in out[0] and f"task #{tid}" in out[0], out
+    assert len(out) == 1 and "ACTION" not in out[0] and f"[task #{tid}](http" in out[0], out
 
 
 @pytest.mark.parametrize("kind", ["reply", "notify"])
@@ -175,3 +176,8 @@ def test_a_reordered_reply_passes_only_unapplied_actions_to_the_onhost_check(env
     monkeypatch.setattr(coord, "_onhost_checked", checked)
     probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Task #ACTION1 is queued."}, _ph_task()])
     assert probs == [] and seen == [[]], (probs, seen)
+
+    seen.clear()
+    ordinary = {"type": "reply", "chat": "c1", "text": "An ordinary reply keeps its place."}
+    probs = coord.apply(p, [ordinary, _ph_task("later")])
+    assert probs == [] and len(seen) == 1 and [i for i, _ in seen[0]] == [1], (probs, seen)

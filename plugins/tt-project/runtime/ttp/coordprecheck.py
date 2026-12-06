@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 MAX_DENIALS = 1   # denied answers per run; past it every answer goes through
+PRECHECK_TASK = -1   # stand-in id: removes an authored reference so post-expansion checks catch new ones
 STATE_FILE = "answer-precheck.json"   # in the run dir: {"denials": n, "seen": [action hashes], "caught": [reasons]}
 SWITCH = "answer_precheck"   # coordinator.<SWITCH>: false turns the check off
 REQUEUE = ("queued", "blocked", "cancelled", "done")   # the statuses a task_update sets (coord.apply)
@@ -191,7 +192,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
     for i, a, t in messages:
         try:
             # Stand-in ids remove validated authored references; any placeholder left after expansion is new.
-            text = placeholders.filled(a["text"], actions, {n: -1 for n in candidates}, t)
+            text = placeholders.filled(a["text"], actions, {n: PRECHECK_TASK for n in candidates}, t)
             coord._pending_checked(p, text, [], t)
         except ValueError as e:
             out.append((i, str(e)))

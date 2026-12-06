@@ -3103,9 +3103,16 @@ def _application_order(actions: list) -> list[tuple[int, dict]]:
     A reply or notify goes last so its `#ACTION<n>` finds the task_add wherever the batch listed it."""
     first = {"config_set": 0, "charter_update": 1}
     ordinary = len(first)
-    first.update(dict.fromkeys(("reply", "notify"), ordinary + 1))
-    return sorted(enumerate(actions), key=lambda ia: first.get(str(ia[1].get("type")), ordinary)
-                  if isinstance(ia[1], dict) else ordinary)
+
+    def priority(ia):
+        a = ia[1]
+        if not isinstance(a, dict):
+            return ordinary
+        if a.get("type") in ("reply", "notify") and placeholders.has_action(a.get("text")):
+            return ordinary + 1
+        return first.get(str(a.get("type")), ordinary)
+
+    return sorted(enumerate(actions), key=priority)
 
 
 def apply(p: Project, actions: list[dict], default_chat: str | None = None, user_turn: bool = False,
