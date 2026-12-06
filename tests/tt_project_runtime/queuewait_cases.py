@@ -394,6 +394,37 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkey
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
     assert pending_line.startswith("queue_wait_over: no queue wait")
+    hand.update(retry_when="ttp detach --check /runs/other.rc", waiting_since=now + 21 * 60)
+    progress.note_probe(p.db, tid, hand["retry_when"], 4, "job: gone without an exit code", now=now + 21 * 60)
+    p.db.update_task(tid, result=json.dumps(hand))
+    assert queuewait.scan(p, cfg, now + 21 * 60, {}) == []
+    st = p.db.kv(queuewait.KV)
+    changed = st["open"][f"{tid}:own"]
+    assert changed["since"] == now + 21 * 60 and "raise" not in changed
+    assert st["hist"][-1]["raise"]["n"] == 2
+
+
+def test_queue_wait_a_producer_keeps_the_episode_across_a_wake_run(env, monkeypatch):
+    """A producer wake and re-wait also keeps the original doubling schedule."""
+    from ttp import progress, queuewait
+    p = make(env)
+    now = time.time()
+    prod, tid = _qw_landing(p, now, "failed", 3600, monkeypatch)
+    cfg = {"coordinator": {}}
+    assert len(queuewait.scan(p, cfg, now, {})) == 1
+    p.db.update_task(tid, status="running")
+    p.db.x("INSERT INTO runs(task,role,started,ended,status) VALUES(?,?,?,?,?)",
+           (tid, "worker", now + 30, now + 50, "done"))
+    assert queuewait.scan(p, cfg, now + 60, {}) == []
+    p.db.update_task(tid, status="queued")
+    probe = f"landed:#{prod}"
+    progress.note_probe(p.db, tid, probe, 1, f"producer #{prod} failed", now=now + 5 * 60)
+    assert queuewait.scan(p, cfg, now + 5 * 60, {}) == []
+    progress.note_probe(p.db, tid, probe, 1, f"producer #{prod} failed", now=now + 39 * 60)
+    p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
+    assert len(queuewait.scan(p, cfg, now + 40 * 60, {})) == 1
+    rec = p.db.kv(queuewait.KV)["open"][f"{tid}:producer"]
+    assert rec["since"] == now - 40 * 60 and rec["raise"]["n"] == 2
 
 
 def test_queue_wait_a_parked_acted_episode_stays_settled(env):

@@ -580,6 +580,15 @@ def _settle(db, ep: str) -> None:
          (KIND, f'%"episode": "{ep}"%', f'%"episode": "{ep}:%'))
 
 
+def _finish_episode(db, st: dict, ep: str, now: float) -> None:
+    """Close one episode into history and settle its unread item."""
+    rec = st["open"].pop(ep)
+    rec.pop("parked", None)
+    rec["end"] = float(rec.get("seen") or now)
+    st.setdefault("hist", []).append(rec)
+    _settle(db, ep)
+
+
 def _park_event(db, ep: str, parked: int | None = None) -> int | None:
     """Park this episode's unread event, or requeue its parked id; None when there is no event to park."""
     if parked is not None:
@@ -608,15 +617,24 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     paused = db.paused_resources()
     for w in collect(p, cfg, now, host, device, hold):
         ep = episode(w)
+        if w["queue"] in URGENT_QUEUES:
+            probe = w.get("probe") or ""
+            for old_ep, old in list(opened.items()):
+                if old["task"] == w["task"] and old["queue"] in URGENT_QUEUES and (
+                        old_ep != ep or old.get("probe") not in (None, probe)):
+                    _finish_episode(db, st, old_ep, now)   # a new condition, not the parked wait resuming
         rec = opened.get(ep)
         if rec is None and w["queue"] in URGENT_QUEUES:
             rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
-                                         "opened": int(now), "seen": now, "acted": None, "pending": True})
+                                         "opened": int(now), "seen": now, "acted": None, "pending": True,
+                                         "probe": w.get("probe") or ""})
         if rec is not None:   # the same wait: its earliest start, seen now
             live.add(ep)
             rec["since"], rec["seen"] = min(float(rec["since"]), w["since"]), now
             if w.get("dir"):
                 rec["dir"] = w["dir"]
+            if w["queue"] in URGENT_QUEUES:
+                rec["probe"] = w.get("probe") or ""
             w = {**w, "since": rec["since"]}
         if w["queue"] in URGENT_QUEUES:   # urgent: at the configured mark, at once on a user-held resource
             held = [r for r in w["res"].split(",") if (paused.get(r) or {}).get("by") == "user"]
@@ -704,11 +722,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             if not rec.get("parked"):
                 rec["parked"] = _park_event(db, ep)
             continue
-        opened.pop(ep)
-        rec.pop("parked", None)
-        rec["end"] = float(rec.get("seen") or now)
-        st.setdefault("hist", []).append(rec)
-        _settle(db, ep)
+        _finish_episode(db, st, ep, now)
     st["hist"] = [h for h in st.get("hist", []) if now - float(h.get("end") or now) <= HIST_KEEP_S][-HIST_MAX:]
     st["told"] = [e for e in told if e in opened][-HIST_MAX:]
     held = {f"{r.get('queue')}:{r.get('res') or ''}" for r in opened.values()}
