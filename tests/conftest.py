@@ -420,16 +420,16 @@ def _sudo_fenced():
     which a test project's default would otherwise turn off for every later test."""
     os.environ["TTP_REFUSE_SUDO"] = "1"
     os.environ.pop("TTP_SUDO_LOG", None)
-    if _SUDO_FENCE:
-        os.environ[SUDO_FENCE_ENV] = _SUDO_FENCE
+    first = []
     if _HOSTSTATE and _HOST_STORE:
         os.environ[_HOSTSTATE.MARKER] = _HOST_STORE
-    path = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.basename(d) != "ttp-sudowatch"]
-    if _SUDO_FENCE and _SUDO_FENCE not in path:
-        path.insert(0, _SUDO_FENCE)
-    os.environ["PATH"] = os.pathsep.join(path)
-    if _HOSTSTATE and _HOST_STORE:
-        os.environ.update(_HOSTSTATE.fake_env(dict(os.environ)))
+        first.append(os.path.join(_HOST_STORE, "bin"))
+    if _SUDO_FENCE:
+        os.environ[SUDO_FENCE_ENV] = _SUDO_FENCE
+        first.append(_SUDO_FENCE)
+    path = [d for d in os.environ.get("PATH", "").split(os.pathsep)
+            if os.path.basename(d) != "ttp-sudowatch" and d not in first]
+    os.environ["PATH"] = os.pathsep.join([*first, *path])
     yield
 
 

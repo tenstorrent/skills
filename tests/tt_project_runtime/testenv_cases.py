@@ -28,14 +28,18 @@ def test_each_test_starts_with_the_session_host_shims_and_sudo_fence(monkeypatch
     else:
         monkeypatch.setenv(hoststate.MARKER, leftover)
     monkeypatch.delenv(conftest.SUDO_FENCE_ENV)
-    monkeypatch.setenv("PATH", os.defpath)
+    path = [os.defpath, fence, ""]
+    if leftover is not None:
+        path.insert(0, os.path.join(leftover, "bin"))
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
     reset = conftest._sudo_fenced.__wrapped__()
     next(reset)
     try:
         assert os.environ[hoststate.MARKER] == store
         assert os.environ[conftest.SUDO_FENCE_ENV] == fence
         path = os.environ["PATH"].split(os.pathsep)
-        assert path[0] == os.path.join(store, "bin") and fence in path
+        assert path[:2] == [os.path.join(store, "bin"), fence]
+        assert path[-1] == ""
     finally:
         with pytest.raises(StopIteration):
             next(reset)
