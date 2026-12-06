@@ -37822,7 +37822,7 @@ def test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, scratch
 def test_path_sensitive_nested_pytest_timeout_is_a_clean_failure(tmp_path, monkeypatch, busy):
     assert (PATH_NESTED_IDLE_S, PATH_NESTED_CAP_S) == (240.0, 270.0)
     monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_IDLE_S", 4.0)
-    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 5.0)
+    monkeypatch.setattr(sys.modules[__name__], "PATH_NESTED_CAP_S", 16.0)
     monkeypatch.setattr(sys.modules[__name__], "_load_scaled", lambda seconds: 8.0)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-m tt_smoke")
     real_run_to_end = _run_to_end
@@ -37849,22 +37849,32 @@ pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))
     monkeypatch.setattr(sys, "executable", str(slow))
     with pytest.raises(pytest.fail.Exception, match="nested path-sensitive pytest timed out"):
         test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(tmp_path, "t1436", PATH_NESTED_NAMES[0])
-    assert (seen["timeout"], seen["cap_timeout"]) == (8.0, 8.0)
+    assert (seen["timeout"], seen["cap_timeout"]) == (8.0, 16.0)
     assert seen["env"].get("PYTEST_ADDOPTS") is None, "the child must not inherit the outer test selection"
     assert _wait_for(lambda: _proc_state(int(child_pid.read_text())) in (None, "Z"), 10), \
         "the nested process tree outlived the timeout"
 
 
-def test_path_sensitive_nested_pytest_ignores_an_outer_selector(tmp_path, monkeypatch):
-    from ttp import pushpass
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-        [str(pushpass.PLUGIN_DIR), os.environ.get("PYTHONPATH", "")]))
-    monkeypatch.setenv("PYTEST_ADDOPTS", pushpass.select_opts(str(pushpass.PLUGIN_DIR), "-m tt_smoke"))
-    monkeypatch.setenv("PYTEST_PLUGINS", pushpass.SELECT_PLUGIN)
-    monkeypatch.setenv("TTP_PYTEST_SELECT_FILES",
-                       f"{__file__}::test_path_sensitive_runtime_tests_under_task_shaped_tmpdir")
-    test_path_sensitive_runtime_tests_under_task_shaped_tmpdir(
-        tmp_path, "t1436", "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id")
+def test_path_sensitive_nested_pytest_ignores_an_outer_selector(tmp_path):
+    from ttp import addedtests, pushpass
+    root = pathlib.Path(__file__).resolve().parents[1]
+    outer = tmp_path / "test_outer.py"
+    outer.write_text(f"""import sys
+sys.path.insert(0, {str(root / 'tests')!r})
+from test_tt_project_runtime import test_path_sensitive_runtime_tests_under_task_shaped_tmpdir as selected
+
+def test_outer(tmp_path):
+    selected(tmp_path, "t1436", "test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id")
+""")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTP_PYTEST_", "PYTEST_XDIST"))}
+    env.update({"PYTHONPATH": str(pushpass.PLUGIN_DIR), "PWD": str(root),
+                "PYTEST_ADDOPTS": f"-m tt_smoke -p {pushpass.SELECT_PLUGIN}",
+                "TTP_PYTEST_SELECT_FILES": f"{outer}::test_outer", "TTP_TEST_JOBS": "1"})
+    env = addedtests.env([(str(outer), "test_outer")], tmp_path / "rounds.jsonl", env, rounds=1)
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             "--rootdir", str(root), str(outer)], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=max(120, _load_scaled(120)))
+    assert result.returncode == 0 and "1 passed" in result.stdout, result.stdout + result.stderr
 
 
 def test_devq_lint_refuses_missing_or_broken_scripts_and_warns_on_another_tasks_id(tmp_path, monkeypatch):
