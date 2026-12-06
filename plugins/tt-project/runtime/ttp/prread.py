@@ -47,7 +47,7 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
     """("read" | "edit", the gh call fetching the PR's live body, the body an edit sets), a refusal, or
     None. An issue edit is checked unless the issue reads as a plain issue."""
     from .prbody import (API_ISSUE_RE, EDIT_VALUES, ISSUE_URL_RE, _Unread, _graphql_bodies, _read, _repo_host,
-                         _repo_name, _rest_bodies, _scan, _sets_body, is_pull)
+                         _repo_name, _rest_bodies, _scan, _sets_body, is_graphql, is_pull)
     from .prguard import REST_PR_RE, _api_target, _opts, api_host
     if args[:2] in (["pr", "view"], ["pr", "edit"], ["issue", "edit"]):
         opts, pos = _scan(args[2:], VIEW_VALUES if args[1] == "view" else EDIT_VALUES)
@@ -87,7 +87,7 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
         return None
     rest = args[1:]
     endpoint, method = _api_target(rest)
-    if endpoint == "graphql":
+    if is_graphql(endpoint):
         if _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search)[1]:
             return "refused: edit a PR body with `gh pr edit --body-file`, which checks it against the live body"
         return None
@@ -123,6 +123,7 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None) -> str | 
     with flocked(state.with_name(f"{STATE}.lock")):
         seen = read_dict(state)
         stale = kind != "read" and seen.get(key) != _body_hash(text)
+        # An edit records its own body before it runs: if it then fails, the next edit is refused once and re-reads.
         seen[key] = _body_hash(text if kind == "read" or stale or body is None else body)
         durable_write(state, json.dumps(seen))
         if stale:

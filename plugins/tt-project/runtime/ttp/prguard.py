@@ -733,7 +733,7 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None)
     from . import prbody
     endpoint, method = _api_target(args)
     rest = REST_PR_RE.match(endpoint) and method in ("POST", "PATCH")
-    if not rest and endpoint.strip("/").lower() != "graphql":
+    if not rest and not prbody.is_graphql(endpoint):
         return None
     try:
         bodies = (prbody._rest_bodies(args, stdin_text, None) if rest else
@@ -1102,6 +1102,7 @@ def _expand(expansion: str, rest: list[str]) -> list[str]:
 
 def _check_api(args: list[str], real: str, db, stdin_text: str | None, allowed: set | None,
                seen: list | None = None) -> str | None:
+    from .prbody import is_graphql
     fields = _opts(args, ("-f", "-F", "--field", "--raw-field"))
     inputs = _opts(args, ("--input",))
     body = ""
@@ -1127,7 +1128,7 @@ def _check_api(args: list[str], real: str, db, stdin_text: str | None, allowed: 
     endpoint, method = _api_target(args)
     draft_false = bool(re.search(r"(^|\s)draft=false\b|[\"']draft[\"']\s*:\s*false", text, re.I))
     draft_true = bool(re.search(r"(^|\s)draft=true\b|[\"']draft[\"']\s*:\s*true|\bdraft\s*:\s*true", text, re.I))
-    graphql = endpoint.strip("/").lower() == "graphql"   # `/graphql` too: gh posts it as REST, GitHub serves it
+    graphql = is_graphql(endpoint)   # `/graphql` too: gh posts it as REST, GitHub serves it
     if graphql and re.search(r"\brequestReviews", text):
         return _no_reviewers(seen, text)
     if REVIEWERS_REST_RE.match(endpoint) and method == "POST" and _reviewer_humans(fields, body):

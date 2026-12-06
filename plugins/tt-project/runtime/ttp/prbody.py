@@ -308,11 +308,17 @@ class _Unread(Exception):
     pass
 
 
+def is_graphql(endpoint: str) -> bool:
+    """Whether a `gh api` endpoint (as _api_target maps it) is GraphQL: `/graphql` and `graphql/` too, as
+    gh posts them as REST and GitHub serves them as GraphQL."""
+    return endpoint.strip("/").lower() == "graphql"
+
+
 def api_writes(endpoint: str, method: str) -> bool:
     """Whether a `gh api` call may write a PR body (api_problem decides): a REST POST or PATCH on a
     pulls or issue endpoint (a PR is an issue), or any GraphQL call (`/graphql` too: gh posts it as
     REST, GitHub serves it)."""
-    return (endpoint.strip("/").lower() == "graphql"
+    return (is_graphql(endpoint)
             or bool(API_PULLS_RE.match(endpoint) or API_ISSUE_RE.match(endpoint)) and method in ("POST", "PATCH"))
 
 

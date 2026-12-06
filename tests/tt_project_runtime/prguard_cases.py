@@ -863,8 +863,9 @@ def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_r
     rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")
     assert rc == 1 and ran == [] and "could not read" in err
     query = 'query=mutation{updatePullRequest(input:{pullRequestId:"PR_kwDOabc123",body:"x"}){clientMutationId}}'
-    rc, err, ran = gh("api", "graphql", "-f", query)
-    assert rc == 1 and ran == [] and "gh pr edit --body-file" in err
+    for ep in ("graphql", "/graphql", "graphql/", "GraphQL", *_GHE_GRAPHQL):
+        rc, err, ran = gh("api", ep, "-f", query)
+        assert rc == 1 and ran == [] and "gh pr edit --body-file" in err, ep
     assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1   # a PR, unreadable
     assert gh("pr", "edit", "7", "8", "-R", "acme/widgets", "--body", "x")[0] == 1   # one PR per edit
     gh = _body_race(env, tmp_path / "plain", pulls="")[0]   # issue 7 is a plain issue
@@ -928,7 +929,6 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
         assert list(pool.map(lambda n: prread.gate_body_edit(["pr", "view", n], "gh", None), ("7", "8"))) == [None, None]
     assert loads((run / prread.STATE).read_text()) == {
         f"acme/widgets#{n}": prread._body_hash(f"body {n}") for n in ("7", "8")}
-
 
 
 def test_a_non_object_pr_body_state_is_rebuilt(env, tmp_path):
