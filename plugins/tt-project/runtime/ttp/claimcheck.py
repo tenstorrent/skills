@@ -145,10 +145,6 @@ def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
     out = []
     for kind, rx in (("task", _TASK), ("run", _RUN)):
         for m in rx.finditer(s):
-            span = next(((a, b) for a, b in parens if a < m.start() and m.end() <= b), None)
-            if span and any(not span[0] < at < span[1] for at, _, _ in verbs) \
-                    and not any(m.end() <= at < span[1] for at, _, _ in verbs):
-                continue
             lo = max(c for c in cuts if c <= m.start())
             hi = min(c for c in cuts if c > m.start())
             before, after = s[lo:m.start()], s[m.end():hi]
@@ -166,6 +162,10 @@ def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
             own = {c for at, _, c in verbs if m.end() <= at < hi}
             if not own and (_VERB.search(after) or _ENDED.search(after)):
                 continue   # its clause's verb is a plan or a condition: no claim about it
+            span = next(((a, b) for a, b in parens if a < m.start() and m.end() <= b), None)
+            if not own and span and any(not span[0] < at < span[1] for at, _, _ in verbs) \
+                    and not any(m.end() <= at < span[1] for at, _, _ in verbs):
+                continue
             alone = set(re.findall(r"[a-z]+", _RUN.sub(" ", _TASK.sub(" ", s[lo:hi])).lower())) <= _FILLER
             nxt = [c for at, _, c in verbs if at > m.start()][:1] if alone else []
             cls = own or set(nxt)
