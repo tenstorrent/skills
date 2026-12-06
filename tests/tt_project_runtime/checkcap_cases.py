@@ -5316,18 +5316,7 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
 
 
 def _reexec_release_probe(tmp_path, mode):
-    from ttp import checkcap, cli, locks, testslots
-    lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
-    lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
-    assert lane is not None and slot_file is not None
-    lost = mode == "lost"
-    lane_spec = "not json" if lost else testslots.keep_lanes(testslots.Grant(0, [lane]))
-    slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
-    fds = (slot_file.fileno(),) if lost else (lane.fileno(), slot_file.fileno())
-    marker = tmp_path / "released"
-    code = f"""
-import io, json, os, pathlib, sys, time, types
-from ttp import checkcap, cli, testslots
+    return _reexec_child_probe(tmp_path, mode == "lost", f"""
 def run_checks(_):
     lanes = testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, ""))
     slot = checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, ""))
@@ -5343,8 +5332,27 @@ def run_checks(_):
         checkcap.serve_yield(slot)
         assert slot.yielded and slot.f is None
         lanes.close()
-    pathlib.Path({str(marker)!r}).write_text("released")
+    MARKER.write_text("released")
     time.sleep(60)
+""")
+
+
+def _reexec_child_probe(tmp_path, lost, run_checks):
+    """A re-executed detached checks child given a kept lane (or a lost one) and host slot by descriptor;
+    `run_checks` (source) stands in for its checks and writes MARKER once it holds what it means to."""
+    from ttp import checkcap, cli, locks, testslots
+    lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
+    lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
+    assert lane is not None and slot_file is not None
+    lane_spec = "not json" if lost else testslots.keep_lanes(testslots.Grant(0, [lane]))
+    slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
+    fds = (slot_file.fileno(),) if lost else (lane.fileno(), slot_file.fileno())
+    marker = tmp_path / "released"
+    code = f"""
+import io, json, os, pathlib, sys, time, types
+from ttp import checkcap, cli, testslots
+MARKER, LOCKS = pathlib.Path({str(marker)!r}), {[os.path.realpath(lane_path), os.path.realpath(slot_path)]!r}
+{run_checks}
 cli.cmd_checks = run_checks
 sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(b"go\\n"))
 raise SystemExit(cli._checks_child(types.SimpleNamespace(rc={str(tmp_path / cli.CHECKS_RC)!r})))
@@ -5358,23 +5366,54 @@ raise SystemExit(cli._checks_child(types.SimpleNamespace(rc={str(tmp_path / cli.
     try:
         assert proc.poll() is None and _wait_for(marker.exists), "the child adopted and released its locks"
         lane_probe = None if lost else locks.try_take([lane_path], "lane probe")
-        return lane_probe, locks.try_take([slot_path], "slot probe")
+        return lane_probe, locks.try_take([slot_path], "slot probe"), marker.read_text()
     finally:
         proc.kill()
         proc.wait(30)
 
 
 def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
-    _, slot = _reexec_release_probe(tmp_path, "lost")
+    _, slot, _ = _reexec_release_probe(tmp_path, "lost")
     assert slot is not None, "lost lanes release the kept host slot to the next process"
     slot.close()
 
 
 def test_reexec_without_a_fault_frees_locks_when_it_yields(tmp_path):
-    lane, slot = _reexec_release_probe(tmp_path, "yield")
+    lane, slot, _ = _reexec_release_probe(tmp_path, "yield")
     assert lane is not None and slot is not None, "a live yielded re-exec lets another process take both locks"
     lane.close()
     slot.close()
+
+
+@pytest.mark.parametrize("mode", ["waiting", "parked", "lost"])
+def test_a_reexec_startup_fault_retries_holding_no_lane_or_host_slot(tmp_path, mode):
+    # The fault comes before its checks adopt what the re-execution kept. The retry takes its lane and
+    # host slot again as a fresh run does: while it waits for them, and once it parks or yields what it
+    # took, another process can take both, and no descriptor of the child still refers to them.
+    lane, slot, seen = _reexec_child_probe(tmp_path, mode == "lost", f"""
+calls = []
+def run_checks(_):
+    calls.append(1)
+    if len(calls) == 1:
+        raise OSError(2, "forced startup fault")
+    taken = (testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, "")),
+             checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, "")))
+    if {mode!r} == "parked":
+        for g in taken:
+            if g is not None:
+                g.close()
+    fds = [os.path.realpath(f"/proc/self/fd/{{fd}}") for fd in os.listdir("/proc/self/fd")]
+    MARKER.write_text(json.dumps({{"taken": [g is not None for g in taken],
+                                  "lock_fds": [f for f in fds if f in LOCKS]}}))
+    time.sleep(60)
+""")
+    try:
+        assert json.loads(seen) == {"taken": [False, False], "lock_fds": []}, seen
+        assert slot is not None and (lane is not None or mode == "lost"), "the retry left a lock held"
+    finally:
+        for g in (lane, slot):
+            if g is not None:
+                g.close()
 
 
 def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, monkeypatch):
@@ -5384,7 +5423,7 @@ def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, m
     lane.close()   # adoption released it and popped its environment entry
     monkeypatch.delenv(testslots.LANE_ENV, raising=False)
     monkeypatch.delenv(checkcap.KEPT_ENV, raising=False)
-    monkeypatch.setattr(cli, "_CHECK_RETRY", {"arrived": None, "slot": None})
+    monkeypatch.setattr(cli, "_CHECK_RETRY", {"arrived": None, "held": []})
     retried = cli._checks_prepare_retry(retry_env)
     assert testslots.LANE_ENV not in retried and checkcap.KEPT_ENV not in retried
 
@@ -5498,6 +5537,26 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
+def _reexec_retry_released(run, pid, p):
+    """A retry after a fault once its lane and host slot were adopted holds neither while it waits to
+    take them again: another process can take both, and none of its descriptors still refers to them."""
+    from ttp import checkcap, locks, testslots
+    assert _wait_for(lambda: (run / "retry-waiting").exists())
+    paths = [*testslots.lane_paths(p.name, None, None), *checkcap.all_paths(1)]
+    held = {os.path.realpath(x) for x in paths}
+    fds = [os.path.realpath(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
+    assert not [f for f in fds if f in held], "the retry kept a descriptor on a lane or host slot lock"
+    lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
+    slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
+    try:
+        assert lane_probe is not None and slot_probe is not None, "the retry still holds its lane or host slot"
+    finally:
+        for g in (lane_probe, slot_probe):
+            if g is not None:
+                g.close()
+    (run / "retry-go").touch()
+
+
 def _reexec_check_command(tmp_path, scenario, ran, fds):
     if scenario == "check-oserror":
         command = tmp_path / "check-program"
@@ -5555,13 +5614,21 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
                  if scenario in ("granted-startup-failure", "cleanup-failure") else
                  "            arrived = _checks_replace(p, join_rec, out, arrived)")
         selected_cli.write_text(selected_cli.read_text().replace(where, where + "\n" + injection, 1))
+        if scenario == "granted-startup-failure":   # the retry waits here before it queues again
+            where = "            slot = _checks_slot_take("
+            selected_cli.write_text(selected_cli.read_text().replace(where, f"""\
+            if Path({str(run / "startup-retried")!r}).exists() and not Path({str(run / "retry-waiting")!r}).exists():
+                Path({str(run / "retry-waiting")!r}).touch()
+                while not Path({str(run / "retry-go")!r}).exists():
+                    time.sleep(0.05)
+""" + where, 1))
         if scenario == "cleanup-failure":
             cap = selected / "ttp" / "checkcap.py"
             cap.write_text(cap.read_text().replace(
                 "    def close(self) -> None:\n        self.let_go()",
                 "    def close(self) -> None:\n        raise OSError(2, 'forced retry cleanup fault')\n        self.let_go()", 1))
     if scenario == "parked":
-        where = '            _CHECK_RETRY["slot"] = slot'
+        where = '            _CHECK_RETRY["held"].append(slot)'
         selected_cli.write_text(selected_cli.read_text().replace(where, where + f"""
             if os.environ.get(checkcap.REEXEC_ENV) and not Path({str(run / 'park-once')!r}).exists():
                 Path({str(run / 'park-once')!r}).touch()
@@ -5628,7 +5695,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             waited = json.loads((run / cli.CHECKS_SLOT_WAIT).read_text())
             assert waited["arrived"] == json.loads((run / cli.CHECKS_PID).read_text())["arrived"]
             lanes = locks.holder_records(testslots.lane_paths(p.name, None, None))
-            assert [r.get("pid") for r in lanes] == [pid], "its lane stayed held by the same process"
+            assert [r.get("pid") for r in lanes] == [pid], "its lane is held by the same process"
             if failing_check:
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
         if scenario == "parked":
@@ -5636,6 +5703,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         for g in held:
             g.close()
         held = []
+        if scenario == "granted-startup-failure":
+            _reexec_retry_released(run, pid, p)
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
         want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "granted-startup-failure": "0",
                 "cleanup-failure": "75", "persistent-startup-failure": "75", "deleted-cwd": "0",

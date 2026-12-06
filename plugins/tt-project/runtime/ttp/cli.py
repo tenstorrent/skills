@@ -6267,7 +6267,7 @@ def _checks_arrived() -> float:
     except ValueError:
         t = now
     if os.environ.get(checkcap.REEXEC_ENV):
-        _CHECK_RETRY.update(arrived=t, slot=None)
+        _CHECK_RETRY.update(arrived=t, held=[])
     return t if math.isfinite(t) and 0 < t <= now else now
 
 
@@ -7076,6 +7076,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
     if kept_slot is not None and kept is None:
         kept_slot.close()
         kept_slot = None
+    _CHECK_RETRY["held"] += [g for g in (kept, kept_slot) if g is not None]   # let go before a retry
     # The lanes' names for status (checklane.lane_labels): the repository's directory, the wrapper command.
     names = {"repo": testslots.repo_name(top) if p else "", "lock": ""}
     try:
@@ -7230,7 +7231,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
             slot.tests.files.append(ports[0])   # the run's own ports, freed with its test slots
             slot.tests.extra.update(ports[1])
         if os.environ.get(checkcap.REEXEC_ENV):
-            _CHECK_RETRY["slot"] = slot
+            _CHECK_RETRY["held"].append(slot)
         return slot
     except (checkjoin.Yield, checksqueue.Parked):
         for g in (slot, suite, tree):   # a yield in the test-slot wait already holds the checks slot
@@ -8273,31 +8274,7 @@ def _checks_released(go: bytes, run_dir: Path) -> bool:
     return info.get("pid") == os.getpid() and bool(info.get("started")) and info.get("started") == proc_start(os.getpid())
 
 
-_CHECK_RETRY: dict = {"arrived": None, "slot": None}
-
-
-def _checks_retry_env(env, slot=None) -> dict:
-    """An environment for one in-process retry, with independent descriptors for the locks it keeps."""
-    from . import checkcap, testslots
-    env = dict(env)
-    if slot is not None:
-        env.pop(testslots.LANE_ENV, None)
-        env.pop(checkcap.KEPT_ENV, None)
-        if spec := testslots.keep_lanes(slot.suite):
-            env[testslots.LANE_ENV] = spec
-        if spec := checkcap.keep_slot(slot):
-            env[checkcap.KEPT_ENV] = spec
-    for key, single in ((testslots.LANE_ENV, False), (checkcap.KEPT_ENV, True)):
-        try:
-            rows = json.loads(env.get(key) or "null")
-            if single:
-                rows = [rows]
-            for row in rows:
-                row[0] = os.dup(row[0])
-        except (TypeError, ValueError):
-            continue
-        env[key] = json.dumps(rows[0] if single else rows)
-    return env
+_CHECK_RETRY: dict = {"arrived": None, "held": []}
 
 
 def _checks_running_this_launch(run_dir: Path) -> bool:
@@ -8334,24 +8311,26 @@ def _checks_unblock_stop(rc_file: Path) -> None:
 
 
 def _checks_prepare_retry(retry_env: dict) -> dict:
-    """Keep this launch's arrival and owned locks while its checks retry once in process."""
+    """Ready this launch's checks to run once more in process at its own arrival, holding no lock.
+
+    Every lane and host-wide checks slot it holds, adopted or still only inherited (testslots.LANE_ENV,
+    checkcap.KEPT_ENV), is let go, and the retry takes them again as a fresh run does; another queued
+    run may take one in between, and the retry then waits its turn by arrival.
+    """
     from . import checkcap, checkjoin, testslots
     if base := os.environ.get("TTP_PROJECT"):
         checkjoin.forget(Project(base).state)
-    for key in (testslots.LANE_ENV, checkcap.KEPT_ENV):
-        # Adoption pops these and may release them; never duplicate a stale startup descriptor.
-        if key in os.environ:
-            retry_env[key] = os.environ[key]
-        else:
-            retry_env.pop(key, None)
-    retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
-    if _CHECK_RETRY["slot"] is not None:
-        _CHECK_RETRY["slot"].close()   # test slots queue again; duplicate locks stay
+    held, _CHECK_RETRY["held"] = _CHECK_RETRY["held"], []
+    held += [testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, "")),
+             checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, ""))]
+    for g in held:
+        if g is not None:
+            g.close()
+    retry_env = {k: v for k, v in retry_env.items() if k not in (testslots.LANE_ENV, checkcap.KEPT_ENV)}
     if arrived := _CHECK_RETRY["arrived"]:
         retry_env[checkcap.ARRIVED_ENV] = repr(arrived)
     os.environ.clear()
     os.environ.update(retry_env)
-    _CHECK_RETRY["slot"] = None
     return retry_env
 
 
@@ -8364,8 +8343,7 @@ def _checks_child(a) -> int:
 
     from . import checkcap
     reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
-    _CHECK_RETRY.update(arrived=None, slot=None)
-    # Duplicate lock descriptors only for a real retry: a no-fault run must release them normally.
+    _CHECK_RETRY.update(arrived=None, held=[])
     retry_env = dict(os.environ) if reexecuted else {}
     _CHECK_STOP["stopped"] = None
     for sig in _CHECK_STOP_SIGNALS:
@@ -8402,7 +8380,7 @@ def _checks_child(a) -> int:
                             print(f"ttp checks: harness fault preparing the restart: {e}",
                                   file=sys.stderr, flush=True)
                         else:
-                            print("ttp checks: restarting before any check ran, keeping its lane and arrival",
+                            print("ttp checks: restarting before any check ran, queueing again at its arrival",
                                   file=sys.stderr, flush=True)
                             continue
                     durable_write(rc_file.parent / CHECKS_HARNESS_FAULT, f"{e}\n")
