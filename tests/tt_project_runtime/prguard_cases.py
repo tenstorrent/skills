@@ -837,6 +837,15 @@ def test_a_pr_body_edit_after_a_fresh_read_goes_through(env, tmp_path):
     live.write_text("merged text")   # its own write does not make the next edit stale
     rc, err, ran = gh("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", "body=again")
     assert rc == 0, err
+    live.write_text("edited again on GitHub")
+    assert gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1   # the refusal reads it
+    live.write_text("edited a third time")
+    assert gh("api", "repos/acme/widgets/pulls/7", "--jq", ".title")[0] == 0   # shows no body: no read
+    assert gh("pr", "view", "7", "-R", "acme/widgets", "--json", "body", "-q", ".title")[0] == 0
+    assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1
+    live.write_text("edited a fourth time")
+    assert gh("api", "repos/acme/widgets/pulls/7")[0] == 0
+    assert gh("api", "-X", "PATCH", "repos/acme/widgets/issues/7", "-f", "body=y")[0] == 0
 
 
 def test_a_pr_body_edit_with_no_read_is_refused_once_then_passes(env, tmp_path):
@@ -846,3 +855,13 @@ def test_a_pr_body_edit_with_no_read_is_refused_once_then_passes(env, tmp_path):
     assert rc == 1 and ran == [] and (run / "pr-body-acme-widgets-7.md").read_text() == live.read_text()
     rc, err, ran = gh(*edit)
     assert rc == 0 and len(ran) == 1, err
+
+
+def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_refused(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path)
+    live.unlink()   # the fetch fails
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")
+    assert rc == 1 and ran == [] and "could not read" in err
+    query = 'query=mutation{updatePullRequest(input:{pullRequestId:"PR_kwDOabc123",body:"x"}){clientMutationId}}'
+    rc, err, ran = gh("api", "graphql", "-f", query)
+    assert rc == 1 and ran == [] and "gh pr edit --body-file" in err

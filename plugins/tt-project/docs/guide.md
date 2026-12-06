@@ -4310,7 +4310,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   2-3 sentences of why on top, then what changed and how it was tested. Only project config raises
   the cap.
 - A run edits a PR description only on top of what it last read: its worker `gh` refuses a body edit
-  (`gh pr edit --body/--body-file`, a REST PATCH setting `body`) when the live description changed
+  (`gh pr edit --body/--body-file`, a REST PATCH setting `body`, also on an issue that is a PR; a
+  GraphQL one is refused outright) when the live description changed
   since the run's last `gh pr view` of it, or was never read in the run, and saves the live text in
   the run folder for the run to merge its change into before it retries.
 - `delivery.pr_body_check` (off by default) turns a project's own PR body rules into a model-free
