@@ -74,8 +74,7 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     out: dict[int, dict | None] = {}   # None: the first selected run was not open to routed sampling
     for r in db.q("SELECT r.id, r.task, r.started, r.note, r.provider, t.kind, t.labels, t.status "
                   "FROM runs r JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
-                  "AND (r.note LIKE ? OR r.provider=?) AND t.status IN ('done','failed') ORDER BY r.id",
-                  (since, until, f'%\"{modelpick.KEY}\"%', TO)):
+                  "AND t.status IN ('done','failed') ORDER BY r.id", (since, until)):
         if r["task"] not in out:   # the first run's pick decides; a later retry start's rules pick does not
             try:
                 dp = json.loads(r["note"] or "{}").get(modelpick.KEY)
@@ -94,7 +93,9 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         if (s := out[r["task"]]) is None:
             continue
         if s["side"] == "routed" and r["provider"] != TO:
-            s["bad"] |= not neutral_run(db, r["id"]) and checks_failed(p, r["id"])
+            bad = not neutral_run(db, r["id"]) and checks_failed(p, r["id"])
+            s["bad"] |= bad
+            s["own"] |= bad
             continue   # its checks count, but it does not replace the last chat run's neutral state
         s["neutral"] = neutral_run(db, r["id"])
         s["own"] |= not s["neutral"]

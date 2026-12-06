@@ -441,6 +441,7 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     core_neutral = _trip_task(p, "routed", provider="chat")
     core_then_neutral = _trip_task(p, "routed", provider="chat")
     core_marked = _trip_task(p, "core", bad=True, checks=False)
+    neutral_then_failed_core = _trip_task(p, "routed", provider="chat")
 
     def later_run(tid, checks=None, dispatch=True, provider="chat"):
         first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
@@ -459,7 +460,8 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     later_run(core_neutral, checks=False, provider="claude")
     later_run(core_then_neutral, checks=False, provider="claude")
     later_run(core_then_neutral, dispatch=False)
-    for tid in (marked, earlier, mixed, dispatch_off, reviewed, core_marked):
+    later_run(neutral_then_failed_core, checks=False, provider="claude")
+    for tid in (marked, earlier, mixed, dispatch_off, reviewed, core_marked, neutral_then_failed_core):
         rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
         p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
     for tid in (bad_then_neutral, core_neutral, core_then_neutral):
@@ -478,18 +480,22 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     assert core_neutral in got and not got[core_neutral]["bad"], "a neutral core retry clears its own checks"
     assert got[core_then_neutral]["bad"], "an earlier core retry fault outweighs a later neutral chat run"
     assert core_marked not in got, "a neutral core sample drops out too"
+    assert got[neutral_then_failed_core]["bad"], "an unmarked failed core retry outweighs a neutral chat run"
 
 
-def test_model_trip_a_noteless_first_chat_run_excludes_later_retries(env):
+def test_model_trip_a_noteless_first_run_excludes_later_retries(env):
     from ttp import modeltrip
     p = make(env)
     _mp_config(p)
-    tid = _trip_task(p, "routed", provider="chat")
-    first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
-    p.db.x("UPDATE runs SET note='' WHERE task=?", (tid,))
-    p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','chat','ok',?,?)",
-           (tid, time.time() - 1800, first["note"]))
-    assert tid not in modeltrip.samples(p, p.config(), 0, time.time() + 60)
+    tids = []
+    for provider in ("chat", "claude"):
+        tid = _trip_task(p, "routed", provider=provider)
+        first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
+        p.db.x("UPDATE runs SET note='' WHERE task=?", (tid,))
+        p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','chat','ok',?,?)",
+               (tid, time.time() - 1800, first["note"]))
+        tids.append(tid)
+    assert not set(tids) & set(modeltrip.samples(p, p.config(), 0, time.time() + 60))
 
 
 def test_model_trip_counts_only_tasks_open_to_routing(env):
