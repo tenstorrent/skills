@@ -9295,12 +9295,14 @@ class Daemon:
         reply_text = None   # a code change's done reply, posted or held once its review is known
         need = db.for_user(upd.get("blocked_reason")) if new == "blocked" else None
         need_w = reply_wait = None
+        wait_error = False
         if task["reply_chat"] and new in ("done", "failed", "blocked"):
             if need:
                 try:
                     need_w = reply_wait = handback.need_wait(db, task["id"], need)
                 except Exception as e:
-                    reply_wait = {"kind": "coordinator", "text": "waits on the coordinator"}
+                    reply_wait = handback.UNKNOWN_WAIT
+                    wait_error = True
                     log(self.p, f"task {task['id']}: needs-you classification failed: {type(e).__name__}: {e}")
             if isinstance(result, dict) and result.get(replymsg.CHAT_RUN):   # a chat-provider run: Opus's write-up only
                 text = db.for_user(replymsg.text(result)) if not replymsg.guard(result) else ""
@@ -9320,7 +9322,7 @@ class Daemon:
             else:
                 chatdigest.handoff(db, self.cfg, task, new, msgparts.cut(
                     text, f"task #{task['id']}'s hand-off (`ttp task {self.p.name} show {task['id']}`)"),
-                    p=self.p, facts={"need": need, "wait": need_w})
+                    p=self.p, facts={"need": need, "wait": need_w, "wait_error": wait_error})
         sev = "high" if new == "blocked" else "normal"
         fups = result.get("followups") if isinstance(result, dict) else None
         fups = [f for f in fups if isinstance(f, dict) and f.get("title")] if isinstance(fups, list) else []

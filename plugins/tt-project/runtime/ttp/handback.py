@@ -21,6 +21,7 @@ from pathlib import Path
 MACHINE_NEED = re.compile(r"^\W*(?:needs[ _](?:opus|deep(?: thinking)?)\b|guard\s*:|refusal \d)", re.I)
 QUOTED = re.compile(r"needs from you\s*:\s*(.+)", re.I)
 NEED_CLAUSE_MAX = 160   # one short clause of the worker's own need in a coordinator-owned wait
+UNKNOWN_WAIT = {"kind": "coordinator", "text": "waits on the coordinator"}
 
 
 def offroute_bounce(db, cfg: dict, r: dict, routed: dict | None, run_dir: Path, result) -> str:

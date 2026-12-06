@@ -952,8 +952,8 @@ def test_a_blocked_finish_without_reply_chat_does_not_classify_a_user_need(env, 
 
 
 def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monkeypatch):
-    """A classifier failure leaves the wait fact unknown; it never loses the blocked chat hand-off."""
-    from ttp import handback
+    """A classifier failure leaves the wait fact unknown; no immediate or fallback line asks the user."""
+    from ttp import chatdigest, handback
     p = make(env)
     tid = p.db.add_task("chat", "s", kind="work", status="running", reply_chat="c1")
     def broken(*args):
@@ -961,9 +961,13 @@ def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monke
     monkeypatch.setattr(handback, "need_wait", broken)
     _finish_blocked(p, tid)
     ev = _cd_due(p, tid)
-    assert ev and json.loads(ev["data"])["facts"]["wait"] is None
+    facts = json.loads(ev["data"])["facts"]
+    assert facts["wait"] is None and facts["wait_error"] is True
     text = _cd_hand_offs([ev])[0]
     assert "Needs from you" not in text and "waits on the coordinator" in text
+    item = next(i for i in p.db.kv(chatdigest.FALLBACK_KV) if i["task"] == tid)
+    fallback = chatdigest.outcome_line(item, item["facts"])
+    assert "Needs from you" not in fallback and "waits on the coordinator" in fallback
 
 
 def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_coordinator_need(env):
