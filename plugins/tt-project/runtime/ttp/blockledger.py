@@ -286,6 +286,8 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
     st = db.kv(queuewait.KV) or {}
     held = [(r["task"], r["start"], r["end"]) for r in out if r["source"] == "task"]
     for e in [*(st.get("hist") or []), *(st.get("open") or {}).values()]:
+        if e.get("pending"):
+            continue   # an urgent episode tracked before its escalation mark is not yet a queue wait
         end = min(float(e.get("end") or until), until)
         if end >= since and float(e["since"]) <= until:
             rule, why = f"queue:{e['queue']}", e["queue"]

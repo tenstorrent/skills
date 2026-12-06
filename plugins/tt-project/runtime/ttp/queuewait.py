@@ -104,24 +104,28 @@ def classify(probe: str, reason: str, device: set | frozenset = frozenset()) -> 
     return None
 
 
-def own_job(probe: str) -> bool:
-    """Whether a wait probe waits only on the task's own detached jobs (`ttp detach --check`): work in progress."""
+def _own_jobs(probe: str, base=None) -> list:
+    """The detached-job paths a wait probe checks, resolved from its working directory; [] for any other wait."""
+    from pathlib import Path
     from .unblock import wait_probes
     got = wait_probes(probe or "")
-    return bool(got and got[0] and not got[1])
+    return [Path(base or ".") / rc for rc in got[0]] if got and got[0] and not got[1] else []
+
+
+def own_job(probe: str) -> bool:
+    """Whether a wait probe waits only on the task's own detached jobs (`ttp detach --check`): work in progress."""
+    return bool(_own_jobs(probe))
 
 
 def _live_own_job(probe: str, state: dict | None, since: float, base=None) -> bool:
     """Whether current probe evidence shows only the task's own detached jobs running without a failed step."""
+    from . import detach, ends
     current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
-    if not current or state.get("rc") != 1 or not own_job(probe):
+    jobs = _own_jobs(probe, base)
+    if not current or state.get("rc") not in ends.NOT_YET_RCS or not jobs:
         return False
-    from pathlib import Path
-    from . import detach
-    from .unblock import wait_probes
     try:
-        rcs = [Path(base or ".") / rc for rc in wait_probes(probe)[0]]
-        return all(detach.state(rc)[0] == "running" and not detach.step_failures(rc) for rc in rcs)
+        return all(detach.state(rc)[0] == "running" and not detach.step_failures(rc) for rc in jobs)
     except (OSError, ValueError):
         return False
 
@@ -223,7 +227,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
         add(t["id"], "producer" if stalled else "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str(state.get("reason") or "")[:200],
-             "own_job": not stalled and _live_own_job(probe, state, started, p.base)})
+             "own_job": not stalled and _live_own_job(probe, state, started, p.root)})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])
@@ -576,8 +580,11 @@ def _settle(db, ep: str) -> None:
          (KIND, f'%"episode": "{ep}"%', f'%"episode": "{ep}:%'))
 
 
-def _park_event(db, ep: str) -> int | None:
-    """Park this episode's unread event while its wait is healthy; None when it has no queued event."""
+def _park_event(db, ep: str, parked: int | None = None) -> int | None:
+    """Park this episode's unread event, or requeue its parked id; None when there is no event to park."""
+    if parked is not None:
+        db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
+        return None
     ev = db.one("SELECT id FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
                 (KIND, f'%"episode": "{ep}"%'))
     if ev:
@@ -604,7 +611,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         rec = opened.get(ep)
         if rec is None and w["queue"] in URGENT_QUEUES:
             rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
-                                         "opened": int(now), "seen": now, "acted": None})
+                                         "opened": int(now), "seen": now, "acted": None, "pending": True})
         if rec is not None:   # the same wait: its earliest start, seen now
             live.add(ep)
             rec["since"], rec["seen"] = min(float(rec["since"]), w["since"]), now
@@ -618,11 +625,13 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             if not rec.get("parked"):
                 rec["parked"] = _park_event(db, ep)
             continue   # its own detached job is live; keep the episode fresh without raising it
-        if rec is not None and (parked := rec.pop("parked", None)):
-            db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
-        urgent_limit = urgent_thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)
-        if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"]
-                                else urgent_limit if w["queue"] in URGENT_QUEUES else thr):
+        if rec is not None and not rec.get("acted") and rec.get("parked"):
+            _park_event(db, ep, rec.pop("parked"))
+        urgent_limit = 0 if w["queue"] in URGENT_QUEUES and w["held"] else \
+            (urgent_thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)) if w["queue"] in URGENT_QUEUES else thr
+        if rec is not None and now - w["since"] >= urgent_limit:
+            rec.pop("pending", None)
+        if now - w["since"] >= urgent_limit:
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
     raised, spill = [], None

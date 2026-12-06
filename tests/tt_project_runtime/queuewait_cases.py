@@ -283,7 +283,7 @@ def _qw_own_detached(p, now, title, rc, reason, probe=None, probe_at=None, minut
     return tid
 
 
-def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env, monkeypatch, tmp_path):
+def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env, monkeypatch):
     """A running detached job needs no queue-wait wake; its end, a failed step or a deadline probe does."""
     from ttp import detach, queuewait
     p = make(env)
@@ -291,7 +291,8 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     states = {"live": "running", "dead": "lost", "error": "running", "diagnostic": "running",
               "zero": "running", "stale": "lost", "held": "running", "queued": "queued", "unknown": "lost",
               "truncated": "running", "relative": "running"}
-    monkeypatch.setattr(detach, "state", lambda rc: (states.get(rc.stem, "lost"), ""))
+    seen = []
+    monkeypatch.setattr(detach, "state", lambda rc: seen.append(rc) or (states.get(rc.stem, "lost"), ""))
     monkeypatch.setattr(detach, "step_failures", lambda rc: [{"reason": "row failed"}] if rc.stem == "error" else [])
     live = _qw_own_detached(p, now, "live", 1, "job: running (pid 42)")
     dead = _qw_own_detached(p, now, "dead", 4, "job: gone without an exit code")
@@ -302,13 +303,18 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     _qw_own_detached(p, now, "zero", 1, "job: running; 0 failed steps, last at noon: none")
     stale = _qw_own_detached(p, now, "stale", 4, "job: gone without an exit code", probe_at=now - 50 * 60)
     held = _qw_own_detached(p, now, "held", 1, "job: running (pid 42)")
+    relative = _qw_own_detached(p, now, "relative", 1, "relative: running", "ttp detach --check relative.rc")
+    assigned = _qw_own_detached(p, now, "assigned", 1, "relative: running",
+                                "RC=relative.rc; ttp detach --check $RC")
+    (p.root / "relative.rc").write_text("")
     p.db.update_task(held, labels=json.dumps(["resource:boxA"]))
     p.db.set_kv("paused_resources", {"boxA": {"reason": "hold", "since": now, "by": "user"}})
     raised = queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
     raised += queuewait.scan(p, QW_CFG, now + 1, {"limit": 0, "running": [], "queued": []})
     tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
-    assert tasks == {dead, error, deadline, stale, held} and live not in tasks
-    assert len(raised) == 5
+    assert tasks == {dead, error, deadline, stale, held}
+    assert {live, relative, assigned}.isdisjoint(tasks) and len(raised) == 5
+    assert p.root / "relative.rc" in seen
     for name, want in (("queued", False), ("unknown", False), ("truncated", True)):
         probe = f"ttp detach --check /runs/{name}.rc"
         state = {"probe": probe, "rc": 1, "last": now}
@@ -320,10 +326,9 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     p.db.update_task(live, result=json.dumps(hand))
     assert queuewait.scan(p, QW_CFG, now + 120, {}) == []
     assert live not in {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
-    (tmp_path / "relative.rc").write_text("")
-    for probe in ("ttp detach --check relative.rc", "RC=relative.rc; ttp detach --check $RC"):
-        state = {"probe": probe, "rc": 1, "last": now}
-        assert queuewait._live_own_job(probe, state, now - 60, tmp_path)
+    for rc in (1, 75, 255):
+        probe = "ttp detach --check /runs/live.rc"
+        assert queuewait._live_own_job(probe, {"probe": probe, "rc": rc, "last": now}, now - 60)
 
 
 def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, monkeypatch):
@@ -351,22 +356,38 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, 
     assert len(raised) == 1 and f"qwait-{producer}-producer" in _qw_events(p)[0]["text"]
 
 
-def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
+def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkeypatch):
     """A wait that disappears and returns keeps its original episode and doubling schedule."""
-    from ttp import queuewait
+    from ttp import blockledger, detach, progress, queuewait
     p = make(env)
     now = time.time()
+    mode = {"job": "lost"}
+    monkeypatch.setattr(detach, "state", lambda rc: (mode.get(rc.stem, "lost"), ""))
+    monkeypatch.setattr(detach, "step_failures", lambda rc: [])
     tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code", minutes=10)
     probe = "ttp detach --check /runs/job.rc"
-    assert queuewait.scan(p, {"coordinator": {}}, now, {}) == [] and _qw_events(p) == []
+    cfg = {"coordinator": {}}
+    assert queuewait.scan(p, cfg, now, {}) == [] and _qw_events(p) == []
+    assert not [r for r in blockledger.rows(p.db, now - 3600, now + 60) if r["source"] == "queue"]
     p.db.update_task(tid, result=json.dumps({"status": "done"}))
-    assert queuewait.scan(p, {"coordinator": {}}, now + 60, {}) == []
+    assert queuewait.scan(p, cfg, now + 60, {}) == []
     hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 5 * 60}
     p.db.update_task(tid, result=json.dumps(hand))
-    assert len(queuewait.scan(p, {"coordinator": {}}, now + 5 * 60, {})) == 1
+    assert len(queuewait.scan(p, cfg, now + 5 * 60, {})) == 1
+    assert [r for r in blockledger.rows(p.db, now - 3600, now + 6 * 60) if r["source"] == "queue"]
+    mode["job"] = "running"
+    hand["waiting_since"] = now + 6 * 60
+    p.db.update_task(tid, result=json.dumps(hand))
+    progress.note_probe(p.db, tid, probe, 1, "job: running", now=now + 6 * 60)
+    assert queuewait.scan(p, cfg, now + 6 * 60, {}) == []
+    mode["job"] = "lost"
+    hand["waiting_since"] = now + 7 * 60
+    p.db.update_task(tid, result=json.dumps(hand))
+    progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 7 * 60)
+    assert queuewait.scan(p, cfg, now + 7 * 60, {}) == []
     p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
-    assert queuewait.scan(p, {"coordinator": {}}, now + 19 * 60, {}) == []
-    assert len(queuewait.scan(p, {"coordinator": {}}, now + 20 * 60, {})) == 1
+    assert queuewait.scan(p, cfg, now + 19 * 60, {}) == []
+    assert len(queuewait.scan(p, cfg, now + 20 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
 
