@@ -14890,17 +14890,14 @@ class Daemon:
         held = {} if held is None else held
         arm = arm if arm is not None else self._code_arm(task, tier, picked, peek=True)
         check = self._check_model(task)   # a planned check tries this model first, inside whichever route decides (waiting.check_plan.model)
-        if arm and arm["run"] == "glm" and (s := codearm.settings(self.cfg)):
-            e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True, glm=s["glm_work"], check=check)
-            return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
-                    **({"pick_effort": s["effort"]} if s["effort"] else {})}
+        if arm and arm["arm"] == "glm" and arm["run"] in ("glm", "claude") and (arm["run"] == "glm" or check) \
+                and (s := codearm.settings(self.cfg)):
+            e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True,
+                                  glm=s["glm_work"], check=check)
+            if arm["run"] == "glm" or _check_model_matches(check, str(e["model"])):
+                return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
+                        **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
-            if check and arm["arm"] == "glm" and arm["run"] == "claude" and (s := codearm.settings(self.cfg)):
-                e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True,
-                                      glm=s["glm_work"], check=check)
-                alt = (e or {}).get(modelquota.KEY) or {}
-                if _check_model_matches(check, str(alt.get("to") or "")):
-                    return e
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
