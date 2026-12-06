@@ -797,6 +797,7 @@ WORKSPACE_RETRY_NOTE = "workspace retry"   # a queued task's note while its work
 # a worktree.create_retries try, at most CONFIG_LOCK_RETRIES times in a row (a stale lock still ends blocked).
 CONFIG_LOCK_ERRORS = ("could not lock config file", ".lock': File exists")
 CONFIG_LOCK_BACKOFF_S = 30
+PUSH_RUNS_WAIT_S = 60   # a review's tree kept for a push still running in it: its start is tried again after this
 CONFIG_LOCK_RETRIES = 12
 SLEPT_MIN_S = 60        # a run whose wall clock ran this much ahead of its monotonic clock overlapped a host sleep
 SLEEPS_KEPT_S = 7 * 86400
@@ -23632,7 +23633,7 @@ class Daemon:
         w = self.cfg.get("worktree") or {}
         limit = int(w.get("create_retries", 3) or 0)
         if isinstance(e, carry.PushRuns):   # a push it started still runs in its tree: no try counted
-            db.update_task(task["id"], status="queued", not_before=time.time() + 60,
+            db.update_task(task["id"], status="queued", not_before=time.time() + PUSH_RUNS_WAIT_S,
                            blocked_reason=f"{WORKSPACE_RETRY_NOTE}: {e}"[:400])
             log(self.p, f"task {task['id']} workspace waits: {e}")
             return

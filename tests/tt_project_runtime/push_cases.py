@@ -24840,7 +24840,7 @@ def test_a_push_whose_worktree_went_exits_gone_with_its_reason_and_claims_no_rem
     p = make(env)
     gone = p.worktrees / "t5-review"
     monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(p.state))
-    monkeypatch.setattr(push, "_run", lambda *a, **k: push.alive(gone))
+    monkeypatch.setattr(push, "_run", lambda *a, **k: push.worktree_there(gone))
     assert push.run(p, gone) == push.GONE
     assert f"ttp push: worktree {gone} was removed while the push ran" in capsys.readouterr().err
     assert pushclaim._refused_before_write({"status": "failed", "exit": push.GONE}), "no change fault claimed"

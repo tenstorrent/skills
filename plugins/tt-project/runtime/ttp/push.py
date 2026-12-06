@@ -66,7 +66,7 @@ from .util import read_dict, task_labels
 # Exit codes, distinct so a worker can say why it did not push. BUSY: another push to the same
 # branch kept the lock past `delivery.push_wait_s`; the task hands back `waiting`.
 REFUSED, CONFLICT, CHECKS_FAILED, KEPT_MOVING, REJECTED, BUSY = 2, 3, 4, 5, 6, 75
-GONE = 7   # the push's worktree was removed while it ran: the harness's fault, never the change's (alive)
+GONE = 7   # the push's worktree was removed while it ran: the harness's fault, never the change's (worktree_there)
 SCRATCH_WAIT_S = 30.0   # longest wait of a foreground or detached push for its check scratch's lock
 DEFERRED_RC = 75   # delivery.after_push's exit for 'deploy deferred' (a box it must keep off is busy): retried
 DEFAULT_ROUNDS = 3
@@ -4151,7 +4151,7 @@ class Steps:
     def __init__(self, lock, say: Callable[[str], None] = lambda m: None, poll_s: float = 1.0,
                  repo: Path | None = None):
         name = getattr(lock, "name", None)
-        self.repo = repo       # the worktree pushed: each step, and the end of each upgrade wait, checks it is there
+        self.repo = repo       # the worktree pushed: each step, and the end of each upgrade wait, checks it is there (worktree_there)
         self.lock = lock if isinstance(name, str) else None
         self.up = Path(name).parent / f"{UPGRADE_RESOURCE}.0.lock" if self.lock else None
         self.say, self.poll_s = say, poll_s
@@ -4163,7 +4163,7 @@ class Steps:
 
     def go(self, step: str, check: bool = False) -> None:
         if self.repo is not None:
-            alive(self.repo)
+            worktree_there(self.repo)
         if not self.lock:
             return
         if self.marked and not check:   # marked since a checked go(): no automatic upgrade started meanwhile
@@ -4187,7 +4187,7 @@ class Steps:
                 time.sleep(self.poll_s)
                 waited += self.poll_s
             if self.repo is not None:
-                alive(self.repo)
+                worktree_there(self.repo)
 
     def between(self) -> None:
         self.marked = ""
@@ -4810,7 +4810,7 @@ def _rebase_round(repo: Path, remote: str, branch: str, tip: str, keep: str, lan
         _git(repo, "rebase", "--abort")
         say(f"the rebase --onto {upstream} {dep[:10]} conflicts; rebasing onto {upstream} as before")
     if not ok and not _rebase(repo, tip):
-        alive(repo)   # a rebase in a removed worktree is no conflict
+        worktree_there(repo)   # a rebase in a removed worktree is no conflict
         _git(repo, "rebase", "--abort")
         if not _land_squashed(repo, tip, upstream, say):
             if keep:
@@ -5173,7 +5173,7 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
     kept.clear()
     sys.stdout.flush()
     sys.stderr.flush()
-    alive(repo)
+    worktree_there(repo)
     waits = Path(tempfile.mkdtemp(prefix="check-waits-", dir=env.get("TTP_RUN_DIR") or None)).resolve()
     # A landing's check (to the push branch, or `ttp land`) runs under a landing mark: a `ttp lock`
     # in it goes ahead of non-landing waiters (landmark.py). No other check inherits one.
@@ -5199,7 +5199,7 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
     try:
         rc = _timed_wait(proc, waits, cmd, say, collect, slot_stop)
         _end_check_group(proc.pid)   # what it left running ends first: nothing writes after the compare
-        alive(repo)   # a check failing because its worktree went is no failure of the change
+        worktree_there(repo)   # a check failing because its worktree went is no failure of the change
         changed, said = guard.end()
         for line in said:
             say(line)
@@ -5961,13 +5961,13 @@ def _toplevel(top: Path) -> Path:
 
 
 class Gone(Exception):
-    """The worktree a push runs in was removed while it ran (alive)."""
+    """The worktree a push runs in was removed while it ran (worktree_there)."""
 
     def __init__(self, repo: Path):
         super().__init__(f"worktree {repo} was removed while the push ran")
 
 
-def alive(repo: Path) -> None:
+def worktree_there(repo: Path) -> None:
     """Raise Gone once the pushed worktree is no longer there: git run in it would fail, or find the repository
     above it, and the push would blame the change (a conflict, a failed check)."""
     if not Path(repo).is_dir():
@@ -6206,7 +6206,7 @@ def _run_retrying(p: Project, repo: Path, marker: Path, own: bool, rec: dict | N
             print(f"ttp push: {why}; not pushing", file=sys.stderr, flush=True)
             return rc, why
         if not _rebase(repo, tip):
-            alive(repo)
+            worktree_there(repo)
             _git(repo, "rebase", "--abort")
             why = (f"{NON_FF}: rebase onto {remote}/{branch} ({tip[:10]}) conflicts; resolve it keeping "
                    f"both sides' intents, then rerun")
