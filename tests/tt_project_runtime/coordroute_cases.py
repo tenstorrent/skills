@@ -775,11 +775,12 @@ def test_coordroute_a_due_promise_its_owners_end_and_a_due_look_to_tell_a_chat_a
 def test_coordroute_an_idle_answer_on_a_wake_that_needs_an_action_escalates(env):
     """A must-act item or a stall-class event needs an action: only noops and looks is an escalation, in the
     live lane (the note's needs) and in the shadow record; a routine wake without one may stay idle."""
-    from ttp import coordroute
+    from ttp import coordroute, mustact
     ev = lambda kind: {"kind": kind, "severity": "normal", "task": None}
     assert coordroute.idle_needs([ev("task_done")], "") == []
     needs = coordroute.idle_needs([ev("stall"), ev("task_done"), ev("run_cap")], "## Must act now\n- #5 waits")
     assert needs == ["must-act item", "run_cap event", "stall event"]
+    assert coordroute.idle_needs([], f"## Must act now\n{mustact.UNREAD}") == []
     idle = [{"type": "noop", "why": "nothing to do"}, {"type": "look", "at": "30m", "text": "x"}]
     assert coordroute.filter_actions(idle) == ([0, 1], [], "")
     ok, refused, esc = coordroute.filter_actions(idle, needs)

@@ -7325,6 +7325,12 @@ class Daemon:
         if status == "auth":
             return   # its breaker holds the next turn until the login is back; the messages stay queued
         session = (note.get("turn") or {}).get("session")
+        note_only = bool(isinstance(session, dict) and session.get("compact_ask")
+                         and isinstance(out, dict) and out.get("session_note")
+                         and (actions is None or actions == [])
+                         and (note.get("messages") or note.get("events")))
+        if note_only:
+            actions = []   # a session_note with no actions is an empty batch, not malformed output
         if isinstance(session, dict) and self._coord_session_end(r, usage, session,
                                                                  status == "ok" and isinstance(actions, list), out,
                                                                  actions):
@@ -7334,6 +7340,16 @@ class Daemon:
                 return
             self._coordinator_failed(f"{status} {usage.error[:200]}")
             return
+        state = db.kv(coordsession.KEY)
+        state = state if isinstance(state, dict) else {}
+        batch = {"messages": note.get("messages") or [], "events": note.get("events") or []}
+        redelivered = note_only and state.get("compact_note_requeued") == batch
+        if note_only and not redelivered:
+            state["compact_note_requeued"] = batch   # only a new batch may defer its digest once
+            db.set_kv(coordsession.KEY, state)
+            return   # the note is saved; the turn's messages and events stay queued for redelivery
+        if not note_only and state.pop("compact_note_requeued", None) is not None:
+            db.set_kv(coordsession.KEY, state)
         db.set_kv("coordinator_failures", 0)
         default_chat = note.get("default_chat")
         applied: list = []
@@ -7368,6 +7384,14 @@ class Daemon:
         evs = note.get("events", [])
         if evs:
             db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(evs))})", evs)
+        if redelivered:
+            waiting = ids and db.one(f"SELECT COUNT(*) n FROM messages WHERE handled=0 AND id IN "
+                                     f"({','.join('?' * len(ids))})", ids)["n"]
+            waiting = waiting or evs and db.one(f"SELECT COUNT(*) n FROM events WHERE status='queued' AND id IN "
+                                                f"({','.join('?' * len(evs))})", evs)["n"]
+            if not waiting:
+                state.pop("compact_note_requeued", None)
+                db.set_kv(coordsession.KEY, state)
         left: list = []
         try:
             # A must-act item no applied action touched wakes once more, then goes in its chat's digest.
@@ -13269,8 +13293,9 @@ class Daemon:
         except Exception:   # the ordering only speeds a reply: a failure runs the turn as before
             log(self.p, "urgent message ordering failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
             urgent_msgs = set()
-        # A failed resume of the persistent session (coordsession.py) reruns its batch at once: no hold or gate.
-        rerun = bool((db.kv(coordsession.KEY) or {}).get("rerun"))
+        # A failed resume or a note-only compaction's saved batch reruns at once: no hold or gate.
+        session_state = db.kv(coordsession.KEY) or {}
+        rerun = bool(session_state.get("rerun") or session_state.get("compact_note_requeued"))
         # Lead mode (leadmode.py): tasks wait for the coordinator itself, so a turn starts soon after the
         # last one ends, past the routine holds and gates; a turn that moved nothing backs it off.
         lead = None

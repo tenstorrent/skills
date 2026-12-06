@@ -809,6 +809,52 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
         assert "context reached" not in line, line
 
 
+@pytest.mark.parametrize("with_message", [False, True])
+@pytest.mark.parametrize("actions", ["[]", "null"])
+def test_coordsession_a_note_only_compaction_requeues_its_digest_once(env, monkeypatch, actions, with_message):
+    from ttp import coordsession, eventhold, quietgate, turnrules
+    from ttp.daemon import Daemon
+    p = make(env)
+    _sessions(env, monkeypatch)
+    p.set_config("coordinator.debounce_s", 0)
+    p.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)",
+           (time.time(), "t", time.time()))
+    d = Daemon(p.base)
+    p.db.post("in", "start the session", chat="c1")
+    assert _cs_wake(p, d)
+    p.set_config("coordinator.session.compact_tokens", 1)
+    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "context_tokens": 5})
+    mid = p.db.post("in", "keep this digest", chat="c1") if with_message else None
+    p.db.set_kv(turnrules.NO_ORDER_REFUSED_KEY, [mid] if mid else [])   # isolate the separate order-gap retry
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
+           (time.time(), "test", "test_event", "normal", "keep this event", "queued"))
+    eid = p.db.one("SELECT id FROM events WHERE text='keep this event'")["id"]
+    monkeypatch.setenv("TTP_FAKE_ACTIONS", actions)
+    monkeypatch.setenv("TTP_FAKE_SESSION_NOTE", "1. Open threads: none.")
+    monkeypatch.setattr(eventhold, "hot", lambda *args: True)   # start the first event-only wake immediately
+
+    first = _cs_wake(p, d)
+    assert first and p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"
+    if mid:
+        assert p.db.one("SELECT handled FROM messages WHERE id=?", (mid,))["handled"] == 0
+    assert coordsession.load_note(p, p.db.kv(coordsession.KEY)["id"]).strip() == "1. Open threads: none."
+
+    monkeypatch.setattr(quietgate, "quiet", lambda *args: True)   # a deferred event still reaches its model turn
+    d = Daemon(p.base)   # the persisted marker survives the daemon restarting between the two answers
+    p.db.set_kv(coordsession.KEY, {**p.db.kv(coordsession.KEY), "context_tokens": 5})
+    second = _cs_wake(p, d)
+    assert second, "the note-only wake's messages and events are delivered again"
+    note = json.loads(p.db.one("SELECT note FROM runs WHERE id=?", (second,))["note"])
+    assert note["turn"]["session"]["why"] == "compact"
+    shown = "keep this digest" if with_message else "keep this event"
+    assert shown in (p.runs / str(second) / "prompt.md").read_text()
+    if mid:
+        assert p.db.one("SELECT handled FROM messages WHERE id=?", (mid,))["handled"] == 1
+    assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "handled"
+    assert "compact_note_requeued" not in p.db.kv(coordsession.KEY)
+    assert _cs_wake(p, d) is None, "a second note-only answer applies normally instead of requeueing forever"
+
+
 def _cs_compactions_asked(sessions, sid):
     """How many compaction prompts the session's transcript holds (the harness's turns between wakes)."""
     from ttp.providers.fake import NOTE_PROMPT, TURN_PROMPT
