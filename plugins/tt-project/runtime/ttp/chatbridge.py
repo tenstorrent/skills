@@ -1795,7 +1795,9 @@ class Bridge:
                 self._ok()
                 got = self._count_whole(data, req)
                 self._end_call(h, usage_of(got)["output_tokens"])
-                self._scan(output_parts(data))
+                parts = output_parts(data)
+                self._scan(parts)
+                self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
                 return h._reply(200, data)
             h.send_response(200)
             h.send_header("Content-Type", "text/event-stream")
@@ -1819,6 +1821,7 @@ class Bridge:
                     if line.startswith("data:"):   # no `event:` or comment lines: an OpenAI client reads them as broken data
                         data = (line + "\n\n").encode()
                         h._write(b"%x\r\n%s\r\n" % (len(data), data))
+                self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
                 h._write(b"0\r\n\r\n")
                 self._ok()
             except OSError as e:   # the upstream stream broke (a client hang-up is _ClientGone: handle_one_request)

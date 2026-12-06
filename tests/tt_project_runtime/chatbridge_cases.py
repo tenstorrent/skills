@@ -4936,6 +4936,21 @@ def test_chatbridge_preserved_thinking_streams_a_signed_thinking_block_before_te
         "thinking", "text", "tool_use"], "off still returns reasoning; only sending it back is off"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+def test_chatbridge_relay_counts_returned_reasoning(mock_chat, stream):
+    from ttp.chatbridge import Bridge
+    whole = {"choices": [{"message": {"content": "done", "reasoning_content": "because"},
+                          "finish_reason": "stop"}]}
+    chunks = [{"choices": [{"delta": {"reasoning_content": "because"}}]},
+              {"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}]
+    up = mock_chat((200, chunks if stream else whole))
+    with Bridge(up.url, _CB_KEY, "kimi-k3.1-pro", thinking=_THINK) as b:
+        code, _ = _post(b, {"model": "m", "messages": [{"role": "user", "content": "go"}],
+                            "stream": stream}, path="/v1/chat/completions")
+        assert code == 200
+        assert b.stats()["thinking"]["returned"] == 1
+
+
 def test_chatbridge_relay_moves_reasoning_to_one_field_in_order(mock_chat):
     from ttp.chatbridge import Bridge
     up = mock_chat((200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
