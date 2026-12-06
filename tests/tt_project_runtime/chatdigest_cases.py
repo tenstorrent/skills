@@ -919,6 +919,9 @@ def test_a_blocked_and_chain_with_a_user_marker_is_the_users_until_the_marker_ex
     assert handback.need_wait(p.db, tid, "waiting for the go-ahead")["kind"] == "user"
     (p.root / "state").mkdir()
     (p.root / "state" / "user-go").touch()
+    p.db.update_task(tid, result=json.dumps({"status": "blocked", "waiting_for": "the user's reply"}))
+    from ttp import obligations
+    obligations.add(p, f"deliverable of #{tid}", owners=[tid])
     assert [t["id"] for t in waits.blocked(p.db)[1]] == [tid]
     assert handback.need_wait(p.db, tid, "waiting for the go-ahead")["kind"] != "user"
 
@@ -994,6 +997,13 @@ def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
     _nl_gate(p, "gone", "test -e marks/user-gone && test -e marks/job.rc")       # not given (found from its root)
     (p.root / "marks").mkdir()
     (p.root / "marks" / "user-opened").touch()
+    owed = p.db.add_task("owed user reply", "s", kind="work", status="blocked")
+    p.db.update_task(owed, blocked_reason="still waiting after 25 tries: the user's reply",
+                     result=json.dumps({"status": "blocked", "waiting_for": "the user's reply"}))
+    from ttp import obligations
+    obligations.add(p, f"deliverable of #{owed}", owners=[owed])
+    from ttp import waits
+    assert [t["id"] for t in waits.on_user(p.db)["tasks"]] == [owed]
     good = p.state / "project.last-good.json"
     now = time.time()
     for checkpoint in (False, True):   # frames still in its -wal (read from a snapshot), then folded in
@@ -1001,7 +1011,7 @@ def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
             p.db.x("PRAGMA wal_checkpoint(TRUNCATE)")
         good.unlink(missing_ok=True)
         row = overview.project_status("demo", {"dir": str(p.root)}, now, "here", "unknown", (now - 86400, now))
-        assert not good.exists() and row["wait_tasks"] == 2, row
+        assert not good.exists() and row["wait_tasks"] == 3, row
 
 
 def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them(env):

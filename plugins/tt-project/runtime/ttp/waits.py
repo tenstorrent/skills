@@ -167,8 +167,11 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
         probe = held_probe[1] if held_probe and held_probe[0] == "when" else str(res.get("retry_when") or "")
         if userpause.user_gated(probe, cfg, root):
             kind, detail = "user", "the marker file your word creates"
-        elif user_hold(db, cfg, task, res, probe, root):
-            kind = "user"
+        else:
+            from .daemon import STALE_WAIT_NOTE, WAITS_SPENT_NOTE
+            reason = str(task.get("blocked_reason") or "")
+            if reason.startswith((WAITS_SPENT_NOTE, STALE_WAIT_NOTE)) and user_hold(db, cfg, task, res, probe, root):
+                kind = "user"
     if kind == "time" and re.fullmatch(r"[0-9]+(\.[0-9]+)?", detail):
         text = "waits until " + timefmt.long(float(detail), where)
     elif kind in ("resource", "time") and detail:

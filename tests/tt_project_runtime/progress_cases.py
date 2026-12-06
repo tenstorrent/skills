@@ -1128,6 +1128,8 @@ def test_a_plain_user_pause_stops_gating_as_soon_as_its_marker_exists(env):
     (p.root / "state").mkdir()
     (p.root / "state" / "user-resume").touch()
     assert not userpause.user_gated(probe, p.config(), p.root)
+    assert not userpause.user_gated("test -e $NO_SUCH_VAR_T11061/user-resume", None, p.root)
+    assert not userpause.user_gated("test -e state/user-resume", None, None)
 
 
 def test_a_user_gated_wait_is_live_again_once_its_marker_exists_and_unknown_paths_are_not_gated(env):

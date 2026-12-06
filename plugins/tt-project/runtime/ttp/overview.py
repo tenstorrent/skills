@@ -86,6 +86,14 @@ class _ReadOnly:
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
+    def kv(self, key: str, default=None):
+        """A read-only settings value; a torn value is unknown, never quarantined by a write."""
+        rows = self.q("SELECT value FROM kv WHERE key=?", (key,))
+        try:
+            return json.loads(rows[0]["value"]) if rows else default
+        except (TypeError, ValueError):
+            return default
+
     def paused_resources(self) -> dict[str, dict]:
         from .db import PAUSED_RESOURCES_KEY, SHARED_SEEN_KEY
         out = {}

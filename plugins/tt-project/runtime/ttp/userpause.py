@@ -172,11 +172,13 @@ def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None =
     if is_probe(probe, cfg):
         text = _TAIL.sub("", str(probe or ""), count=1)
         parts = _OP.split(text)
-        paths = iter(tested_paths(probe))
-        present = lambda raw: (p := _resolve_tested_path(raw, root)) is not None and p.exists()
-        passed = present(next(paths))
+        resolved = [_resolve_tested_path(raw, root) for raw in tested_paths(probe)]
+        if any(p is None for p in resolved):
+            return False   # an unknown path is no evidence that the user still holds the probe
+        present = iter(p.exists() for p in resolved)
+        passed = next(present)
         for op in parts[1::2]:
-            value = present(next(paths))
+            value = next(present)
             passed = (passed and value) if op == "&&" else (passed or value)
         return not passed
     return any(not p.exists() for p in _gate_paths(probe, cfg, root))
