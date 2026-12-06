@@ -438,7 +438,12 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("Nightly report retention is 7 days.", kind="decision")
     p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
     p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
-    assert rm.older(p, p.db, "3 orion drops since the swap") == []
+    for report in ("3 orion drops since the swap", "3 orion dropped since the swap",
+                   "orion reports 3 drops, no longer use the other host"):
+        assert rm.older(p, p.db, report) == []
+    for order in ("box01 = box02", "set box01 to box02"):
+        got = rm.older(p, p.db, order)
+        assert [g["value"] for g in got if g["where"] == "memory"] == ["box01"], got
     assert rm.older(p, p.db, "Change the nightly report")
     assert rm.older(p, p.db, "make nightly report retention 14 days")
 

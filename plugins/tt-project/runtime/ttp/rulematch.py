@@ -118,13 +118,23 @@ def _names_change(text: str, value: str) -> bool:
         for change in _CHANGE.finditer(sentence):
             phrase = change.group(0).casefold()
             if phrase in ("no longer", "instead of") or "anymore" in phrase:
-                if values:
+                left = max(sentence.rfind(",", 0, change.start()), sentence.rfind(";", 0, change.start())) + 1
+                right = min((i for i in (sentence.find(",", change.end()), sentence.find(";", change.end()))
+                             if i >= 0), default=len(sentence))
+                if any(left <= v.start() and v.end() <= right for v in values):
                     return True
+                continue
             status = phrase in ("wrong", "too long", "too short")
-            predicate = status or "back" in phrase or bool(
-                re.fullmatch(r"(?:replac|chang|drop|lift|lower|increas)(?:ed|ing)|set", phrase))
-            if any(change.start() < v.start() or (v.end() <= change.start() and predicate) for v in values):
-                return True
+            participle = bool(re.fullmatch(r"(?:replac|chang|drop|lift|lower|increas)(?:ed|ing)|set", phrase))
+            for v in values:
+                if change.start() < v.start():
+                    return True
+                if v.end() <= change.start() and (status or phrase.endswith("ing")):
+                    return True
+                between = sentence[v.end():change.start()]
+                passive = re.fullmatch(r"\s+(?:is|are|was|were|be|been|being|should be|must be)\s+", between)
+                if passive and (participle or "back" in phrase):
+                    return True
     return False
 
 
@@ -138,6 +148,8 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     """(`_same_topic` count, shared term) when the sentence sharing that term changes or ends it, else 0."""
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
+    if _replacement(text, value, assignment=True):
+        return max(n, 1), value
     return (n if n and _names_change(text, value) else 0), value
 
 
@@ -171,13 +183,14 @@ def _constants(p, cfg: dict, ref: str | None = None, pat: str = r"^\s*[A-Z][A-Z0
     return out
 
 
-def _replacement(text: str, name: str) -> bool:
-    """Whether `name` is directly given a new value (`key 30 min`, `key = 1800`, `key to fast`)."""
+def _replacement(text: str, name: str, assignment: bool = False) -> bool:
+    """Whether `name` gets a new value; `assignment` excludes numeric shorthand such as `key 30 min`."""
     key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
         if re.search(rf"{key}\s+(?:=|to|is)\s+\S+", sentence, re.I):
             return True
-        if re.search(rf"{key}\s+\d", sentence, re.I) and not re.search(r"\bmeasur\w*", sentence, re.I):
+        if not assignment and re.search(rf"{key}\s+\d", sentence, re.I) \
+                and not re.search(r"\bmeasur\w*", sentence, re.I):
             return True
     return False
 
