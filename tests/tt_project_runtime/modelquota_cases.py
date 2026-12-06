@@ -317,11 +317,6 @@ def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_its_arm_and_its
     assert got and got["fallback"] == "none" and got["model"] == "vendor/alt-a", got   # the GLM arm's planned check takes the check model
 
 
-def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):
-
-def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_its_core_keep(env, monkeypatch):
-    """A GLM code arm's mechanical check takes the check model even when its own keep-core rule holds the worker run."""
-
 @pytest.mark.parametrize("reason,check_is_base", [
     ("person", False), ("person", True),
     ("switched back", False), ("switched back", True),

@@ -14904,7 +14904,7 @@ class Daemon:
                     e = self._route_entry(task, tier, s["provider"], model, now, cls=cls, arm=True,
                                           glm=s["glm_work"], check=check)
                     if e and _check_model_matches(check, str(e["model"])):
-                        return e   # a check-model start uses its own cap, not the GLM arm's
+                        return {**e, **({modelquota.KEY: alt} if alt else {})}   # its own cap, not the GLM arm's
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
