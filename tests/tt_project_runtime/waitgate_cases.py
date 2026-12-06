@@ -286,8 +286,23 @@ def test_a_changed_probe_answer_never_reuses_the_wake_memo(env, tmp_path, plan_b
     repeated = _gate_decide(p, tid, probe=(4, "job failed after 1 second"))
     assert d.wake and not d.extra.get("repeat"), d
     assert repeated.wake and repeated.extra.get("repeat") and repeated.log_id == d.log_id, repeated
-    changed = _gate_decide(p, tid, probe=(4, "job failed after 2 seconds"))
+    elapsed = _gate_decide(p, tid, probe=(4, "job failed after 2 seconds"))
+    assert elapsed.wake and elapsed.extra.get("repeat") and elapsed.log_id == repeated.log_id, elapsed
+    changed = _gate_decide(p, tid, probe=(4, "job failed with exit 7 after 2 seconds"))
     assert changed.wake and not changed.extra.get("repeat"), changed
+
+
+def test_time_only_probe_output_reuses_a_jev_planned_wake_memo(env, tmp_path):
+    p = make(env)
+    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="jev")
+    jev = _GateJev(needed=0.95)
+    d = _gate_decide(p, tid, probe=(1, "job still running after 1 second"), jev=jev)
+    assert d.wake and d.by == "jev" and jev.calls == 1, d
+    repeated = _gate_decide(p, tid, probe=(1, "job still running after 2 seconds"), jev=jev)
+    assert repeated.wake and repeated.extra.get("repeat") and repeated.log_id == d.log_id, repeated
+    assert jev.calls == 1, "a time-only answer change must not ask Jev again"
+    rows = p.db.q("SELECT id FROM wake_gate WHERE task=?", (tid,))
+    assert len(rows) == 1, "a memoized wake writes no extra gate-log row"
 
 
 @pytest.mark.parametrize("plan_by", ["plain", "jev"])
