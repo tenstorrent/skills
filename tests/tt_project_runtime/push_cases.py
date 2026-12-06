@@ -24793,3 +24793,59 @@ def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch)
     from ttp import landed
     p, tid, head, _, _ = _notes_setup(env, monkeypatch, land_code=False)
     assert [t for t, _ in landed.drops(p, record=False)] == [tid], "the unlanded code is still a drop"
+
+
+def test_a_push_whose_worktree_vanished_says_so_and_exits_as_a_harness_fault(env, tmp_path):
+    """Each push phase checks its worktree first: gone, it raises Gone with a plain message, which `run`
+    turns into exit GONE, never a rebase conflict (3) or a check failure (4)."""
+    from ttp import push
+    gone = tmp_path / "t5-review"
+    with pytest.raises(push.Gone, match=f"worktree {gone} was removed while the push ran"):
+        push.Steps(None, repo=gone).go("rebase")
+    gone.mkdir()
+    push.Steps(None, repo=gone).go("checks")   # there: the phase goes on
+    assert push.GONE not in (push.REFUSED, push.CONFLICT, push.CHECKS_FAILED, push.REJECTED, push.BUSY)
+
+
+def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_again(env):
+    """The worktree made afresh at the queued head, the marker queued for the daemon with the cause
+    recorded; with its retries spent it is left to be recorded as failed."""
+    from ttp import push
+    p = make(env)
+    head = _git_out(p.root, "rev-parse", "HEAD")
+    wt = p.worktrees / "t5-review"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt), head)
+    common = _git_out(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    shutil.rmtree(wt)
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True, exist_ok=True)
+    marker, log = folder / "t5-1.json", folder / "t5-1.log"
+    m = {"id": "t5-1", "status": "running", "pid": 1, "repo": str(wt), "head": head, "git_common": common,
+         "log": str(log), "check_run_dir": str(folder), "env": {}, "retry_max": 1}
+    marker.write_text(json.dumps(m))
+    assert push._requeue_gone(marker, wt)
+    m2 = json.loads(marker.read_text())
+    assert m2["status"] == "queued" and "pid" not in m2 and [r["cause"] for r in m2["retries"]] == [push.GONE_CAUSE]
+    assert _git_out(wt, "rev-parse", "HEAD") == head and "was removed while this push ran" in log.read_text()
+    shutil.rmtree(wt)
+    assert not push._requeue_gone(marker, wt) and not wt.exists(), "retries spent: recorded as failed"
+
+
+def test_a_push_check_sees_its_worktrees_toplevel_and_never_climbs_out_of_a_removed_one(env, tmp_path):
+    """check_argv pins git in a check to the worktree: it reads the worktree's toplevel, and once the
+    worktree's .git is gone, git finds no repository rather than the one the worktree sits in."""
+    from ttp import push
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    for a in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "x")):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=outer, check=True)
+    wt = outer / "worktrees" / "t5-review"
+    _git_out(outer, "worktree", "add", "-q", "--detach", str(wt), "HEAD")
+    env_ = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    run = lambda: subprocess.run(push.check_argv("git rev-parse --show-toplevel", wt), cwd=wt, env=env_,
+                                 capture_output=True, text=True)
+    r = run()
+    assert r.returncode == 0 and Path(r.stdout.strip()).resolve() == wt.resolve(), r
+    (wt / ".git").unlink()
+    r = run()
+    assert r.returncode != 0 and str(outer.resolve()) not in r.stdout, r

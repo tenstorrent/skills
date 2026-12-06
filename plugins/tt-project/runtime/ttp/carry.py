@@ -124,21 +124,27 @@ def review_tree(p, task: dict, s: dict) -> str:
     """A detached worktree of the review's own at the pinned ref (made afresh), never the author's."""
     from . import worktree
     path = p.worktrees / f"t{task['id']}-review"
-    drop_tree(p, task)
+    if not drop_tree(p, task):
+        raise RuntimeError(f"a detached `ttp push` still runs in {path}: the review starts once it ends")
     worktree._git(head_repo(p, task), "worktree", "add", "--detach", str(path), pin_ref(task["id"], int(s["round"])))
     return str(path)
 
 
-def drop_tree(p, task: dict) -> None:
-    """Remove the review's own worktree. A failure is logged, never raised: the run's verdict is processed as if it
-    had worked, and the stray-worktree sweep removes what is left."""
+def drop_tree(p, task: dict) -> bool:
+    """Remove the review's own worktree; False, leaving it, while a detached `ttp push` started in it runs (the
+    stray-worktree sweep removes it once that push ended). A failure is logged, never raised: the run's verdict is
+    processed as if it had worked, and the stray-worktree sweep removes what is left."""
     from . import worktree
     from .daemon import log
     if (path := p.worktrees / f"t{task['id']}-review").exists():
+        if worktree._pushing_in(p, path.resolve()):
+            log(p, f"inline review tree of #{task['id']} kept: a detached `ttp push` runs in it")
+            return False
         try:
             worktree.remove_path(worktree._repo_of(path) or p.root, path, force=True, timeout=worktree.git_timeout(p))
         except Exception as e:
             log(p, f"inline review tree of #{task['id']} not removed (the sweep retries): {e}")
+    return True
 
 
 def inline_review(daemon, task: dict, summary: str) -> bool | None:

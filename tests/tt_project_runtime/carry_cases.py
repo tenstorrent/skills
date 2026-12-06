@@ -729,3 +729,20 @@ def test_the_daemon_reads_a_task_head_in_its_own_repo_when_the_project_root_is_n
     assert Daemon(p.base)._branch_head(task) == head, "the head is read in the repo holding the branch"
     topup.top_up(p.db, p.config(), task, head=Daemon(p.base)._branch_head(task), now=1.0)   # the top-up caller
     assert json.loads(p.db.one("SELECT data FROM events WHERE kind=? AND task=?", (topup.KIND, tid))["data"])["head"] == head
+
+
+def test_a_push_running_in_the_review_tree_keeps_it_until_the_push_ends(env):
+    from ttp import carry, push
+    p = make(env)
+    tid = p.db.add_task("kept", "s", kind="code", origin="user")
+    task = p.db.task(tid)
+    path = p.worktrees / f"t{tid}-review"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(path), "HEAD")
+    marker = p.state / push.DETACHED / f"t{tid}-1.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"id": marker.stem, "status": "queued", "queued": time.time(), "repo": str(path)}))
+    assert carry.drop_tree(p, task) is False and path.exists(), "a run end keeps the tree its push runs in"
+    with pytest.raises(RuntimeError, match="still runs in"):
+        carry.review_tree(p, task, {"round": 1})
+    marker.write_text(json.dumps({"id": marker.stem, "status": "pushed", "exit": 0, "repo": str(path)}))
+    assert carry.drop_tree(p, task) is True and not path.exists(), "removed once the push ended"
