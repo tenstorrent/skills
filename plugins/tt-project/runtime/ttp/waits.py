@@ -69,10 +69,11 @@ def asks_for(task_id: int, open_asks: list[dict]) -> list[dict]:
     return [a for a in open_asks if a.get("kind", "ask") == "ask" and pat.search(str(a.get("text") or ""))]
 
 
-def _from_reason(reason: str, handoff: dict | None = None) -> tuple[str, str]:
+def _from_reason(reason: str, handoff: dict | None = None, status: str = "") -> tuple[str, str]:
     """(kind, detail) from a blocked_reason the daemon writes; a worker's own words go to the
     coordinator, which decides or asks the user. `handoff` is the task's last hand-off: a wait that ran
-    out of tries is the user's only when that hand-off waited on a step of theirs (unblock.classify_wait)."""
+    out of tries is the user's only when that hand-off waited on a step of theirs (unblock.classify_wait).
+    "waiting for ..." is the daemon's own note only on a queued task; on a blocked one it is the worker's words."""
     from .daemon import (LOGGED_OUT_NOTE, NET_HELD_NOTE, PAUSED_NOTE, BRANCH_HELD_NOTE, STALE_WAIT_NOTE,
                          WAITS_SPENT_NOTE, WORKSPACE_RETRY_NOTE)
     from .unblock import classify_wait
@@ -94,7 +95,7 @@ def _from_reason(reason: str, handoff: dict | None = None) -> tuple[str, str]:
         return "resource", "the network: " + r[len(NET_HELD_NOTE):].strip()
     if r.startswith("its resource stayed busy"):
         return "resource", "a busy resource"
-    if r.startswith("waiting for "):
+    if r.startswith("waiting for ") and status != "blocked":
         return "resource", re.sub(r";? *(its probe says .*)?$", "", r[len("waiting for "):]).strip()
     if r == "task budget exhausted":
         return "budget", "its task budget is used up"
@@ -153,7 +154,8 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
         kind, detail = "review", ""
     else:
         from .db import load_result
-        kind, detail = _from_reason(task.get("blocked_reason") or "", load_result(task.get("result")))
+        kind, detail = _from_reason(task.get("blocked_reason") or "", load_result(task.get("result")),
+                                     task.get("status") or "")
     if kind == "resource" and (name := _user_paused(detail, paused)):
         kind, detail = "user", f"{name}, which you paused"
     elif kind == "resource" and userpause.probe_of(task, cfg):   # only the user's word creates that marker

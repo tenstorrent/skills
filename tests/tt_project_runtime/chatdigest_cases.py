@@ -881,9 +881,11 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
     mine = "waiting on its own detached replay drivers to finish"
     text, w = line(own, mine)
     assert "Needs from you" not in text and w["kind"] != "user", text                                       # (1)
-    for reason in ("waiting for the checks to finish", "waiting for the deploy lock", "its dependency #3 failed"):
-        text, w = line(own, reason)                                                                              # (4)
-        assert "Needs from you" not in text and text.startswith(f"\nTask #{own} waits on"), text
+    for reason in ("waiting for the checks to finish", "waiting for your go-ahead to push", "dependency #3 failed"):
+        text, w = line(own, reason)                # (4) a blocked worker's words, a failed dependency: no claim
+        assert "Needs from you" not in text and "nothing is needed" not in text and w["kind"] == "coordinator", text
+    p.db.x("UPDATE tasks SET blocked_reason='waiting for the checks to finish' WHERE id=?", (own,))   # queued
+    assert waits.wait_kind(p.db.task(own), [], cfg={})["kind"] == "resource"      # the daemon's own note
     text, w = line(asked, "needs your call on the plan")
     assert text == "\nNeeds from you: needs your call on the plan" and w["kind"] == "user"                       # (2)
     p.db.x("UPDATE tasks SET status='blocked', labels=? WHERE id=?",   # a hold's anchor lives only on a blocked task
