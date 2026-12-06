@@ -878,7 +878,6 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
     at its next bound and spills, without waiting for the lane here to free. It still runs and records
     only the commit it began on, though the worktree took a new commit while it waited."""
     import subprocess
-    import threading
     from ttp import cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
     git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
@@ -888,17 +887,23 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
     p.set_config("delivery.push_checks", [cmd])
     lane = _spill_lane(p, repo)
 
-    def mid_wait():
-        (repo / "a.txt").write_text("moved\n")
-        subprocess.run([*git, "commit", "-qam", "moved"], check=True)
-        p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
-    threading.Timer(0.8, mid_wait).start()
-    late = threading.Timer(20.0, lane.close)
-    late.start()
+    real_slot_take = cli._checks_slot_take
+    moved = False
+
+    def hosts_set_after_wait(*args, **kw):
+        nonlocal moved
+        slot = real_slot_take(*args, **kw)
+        if slot is None and not moved:   # the real wait bound ended; the next bound rereads the settings
+            moved = True
+            (repo / "a.txt").write_text("moved\n")
+            subprocess.run([*git, "commit", "-qam", "moved"], check=True)
+            p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+        return slot
+
+    monkeypatch.setattr(cli, "_checks_slot_take", hosts_set_after_wait)
     try:
         cli.main(["checks", "--fresh"])
     finally:
-        late.cancel()
         lane.close()
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
@@ -5794,6 +5799,16 @@ def test_a_spill_host_whose_tree_copy_timed_out_is_kept_off_at_once_and_the_reru
     monkeypatch.setenv("FAKE_SSH_SLOW_HOST", "slow-host")
     monkeypatch.setenv("FAKE_SSH_ARGS", str(calls))
     monkeypatch.setenv(remotecheck.COPY_TIMEOUT_ENV, "1")
+
+    def copy_clock():
+        # The slow host's copy is the event that advances the deadline. A healthy host's copy gets no
+        # wall-clock budget, however long a loaded test host takes to schedule it.
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        return 100.0 if any("slow-host" in c and "ttp-send" in c for c in lines) else 0.0
+
+    import types
+    monkeypatch.setattr(remotecheck, "time", types.SimpleNamespace(
+        **{**vars(time), "monotonic": copy_clock}))
     p.set_config("delivery.push_checks", ["true"])
     lane = _spill_lane(p, repo)
     try:

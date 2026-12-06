@@ -36,6 +36,9 @@ def _start_coordinator(env, monkeypatch, flags, system, context=None, ttl="", to
                       schema=coord.ACTIONS_SCHEMA, system=system, context=context, cache_ttl=ttl)
     run = p.runs / str(rid)
     (run / "STOP").touch()
+    pid = int((run / "runner.pid").read_text().split()[0])
+    assert _wait_for(lambda: (run / "exit.json").exists() and _proc_state(pid) in (None, "Z")), \
+        "the stopped coordinator runner exits"
     return json.loads((run / "run.json").read_text()), run
 
 
