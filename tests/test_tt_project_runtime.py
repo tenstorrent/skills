@@ -29666,7 +29666,10 @@ if a[:2] == ["alias", "list"]:
     sys.exit(0)
 if os.environ.get("FAKE_GH_BODY") and (a[:2] == ["pr", "view"] and "url,body" in a or a[-1:] == ["{{url: .html_url, body: .body}}"]):
     import json   # the PR's live body, from a file the test edits
-    n = ([x for x in a[2:] if x.isdigit()] or [a[1].rsplit("/", 1)[1] if a[:1] == ["api"] else "7"])[0]
+    if a[0] == "pr" and any("/issues/" in x for x in a):
+        sys.exit("no pull requests found for branch")   # gh pr view takes no /issues/ link
+    n = ([x.rsplit("/", 1)[-1] for x in a[2:] if x.isdigit() or "/pull/" in x]
+         or [a[1].rsplit("/", 1)[1] if a[:1] == ["api"] else "7"])[0]
     print(json.dumps({{"url": f"https://github.com/acme/widgets/pull/{{n}}", "body": open(os.environ["FAKE_GH_BODY"]).read()}}))
     sys.exit(0)
 if a[:2] == ["pr", "view"]:

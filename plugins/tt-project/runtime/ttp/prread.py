@@ -52,7 +52,9 @@ def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, li
         opts, pos = _scan(args[2:], VIEW_VALUES if args[1] == "view" else EDIT_VALUES)
         repo = [k for k in ("-R", "--repo") if k in opts][-1:]
 
-        def fetch(target: str) -> list[str]:
+        def fetch(target: str) -> list[str]:   # gh pr view reads a PR's link only as /pull/
+            url = ISSUE_URL_RE.match(target)
+            target = f"https://{url[1]}/{url[2]}/{url[3]}/pull/{url[5]}" if url else target
             return ["pr", "view", *([target] if target else []), *(r for k in repo for r in (k, opts[k])),
                     "--json", "url,body"]
         if args[1] == "view":

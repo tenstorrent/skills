@@ -885,6 +885,18 @@ def test_pr_body_edits_from_stdin_or_naming_several_issues_check_only_the_pr(env
     rc, err, ran = gh("issue", "edit", "12", "13", "-R", "acme/widgets", "--body", "x")
     assert rc == 1 and ran == [] and (run / "pr-body-acme-widgets-13.md").exists(), err   # 13 is a PR, unread
     assert gh("issue", "edit", "12", "13", "-R", "acme/widgets", "--body", "x")[0] == 0
+    live.write_text("edited on GitHub")
+    link = "https://github.com/acme/widgets/issues/13"   # a PR named by its issue link
+    assert gh("pr", "view", "13", "-R", "acme/widgets")[0] == 0
+    rc, err, ran = gh("issue", "edit", link, "--body", "x")
+    assert rc == 0 and len(ran) == 1, err
+
+
+def test_the_is_it_a_pr_lookup_runs_on_the_gh_route(env, monkeypatch):
+    from ttp import ghroute, prbody
+    not_found = [sys.executable, "-c", "import sys; sys.exit('gh: Not Found (HTTP 404)')"]
+    monkeypatch.setattr(ghroute, "routed", lambda args, cfg=None, cwd=None: not_found)
+    assert prbody.is_pull("/no/gh/here", "repos/acme/widgets", "12") is False
 
 
 def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):

@@ -254,10 +254,11 @@ def is_pull(real: str | None, repo_path: str, number: str, host: list[str] = ())
     """Whether issue `number` of `repo_path` (`repos/<owner>/<repo>`, `repositories/<id>`) is a PR: True
     when the real gh finds it under pulls/, False on a 404, None when it cannot tell (no gh, offline,
     no auth, a timeout): the caller checks the body then."""
+    from . import ghroute
     if not real or not str(number).isdigit():
         return None
     try:
-        r = subprocess.run([real, "api", *host, f"{repo_path}/pulls/{int(number)}", "--jq", ".number"],
+        r = subprocess.run(ghroute.command(real, ["api", *host, f"{repo_path}/pulls/{int(number)}", "--jq", ".number"]),
                            capture_output=True, text=True, timeout=LOOKUP_TIMEOUT_S, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -268,11 +269,13 @@ def is_pull(real: str | None, repo_path: str, number: str, host: list[str] = ())
 
 def node_type(real: str | None, node: str, host: list[str] = ()) -> str | None:
     """A GraphQL node's __typename as the real gh reports it (None when it cannot tell)."""
+    from . import ghroute
     if not real or not node:
         return None
     try:
-        r = subprocess.run([real, "api", *host, "graphql", "-f", "query=query($id:ID!){node(id:$id){__typename}}",
-                            "-f", f"id={node}", "--jq", ".data.node.__typename"],
+        r = subprocess.run(ghroute.command(real, ["api", *host, "graphql", "-f",
+                                                  "query=query($id:ID!){node(id:$id){__typename}}",
+                                                  "-f", f"id={node}", "--jq", ".data.node.__typename"]),
                            capture_output=True, text=True, timeout=LOOKUP_TIMEOUT_S, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
