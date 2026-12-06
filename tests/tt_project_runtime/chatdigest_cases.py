@@ -897,14 +897,17 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
     assert "Needs from you" not in fb and f"Task #{own} waits on" in fb, fb
 
 
-def _finish_blocked(p, tid):
+def _finish_blocked(p, tid, chat_run=False):
+    from ttp import replymsg
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage
     run_dir = p.base / f"blocked-{tid}"
     run_dir.mkdir()
-    (run_dir / "result.json").write_text(json.dumps({
-        "status": "blocked", "summary": "The task is blocked.",
-        "question": "waiting for the user's go-ahead"}))
+    result = {"status": "blocked", "summary": "The task is blocked.",
+              "question": "waiting for the user's go-ahead"}
+    if chat_run:
+        result[replymsg.CHAT_RUN] = True
+    (run_dir / "result.json").write_text(json.dumps(result))
     Daemon(p.base)._finish_worker({"task": tid, "note": "{}"}, RunUsage(cost_usd=0.1), "ok", run_dir)
 
 
@@ -951,7 +954,8 @@ def test_a_blocked_finish_without_reply_chat_does_not_classify_a_user_need(env, 
     assert calls == []
 
 
-def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monkeypatch):
+@pytest.mark.parametrize("chat_run", [False, True])
+def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monkeypatch, chat_run):
     """A classifier failure leaves the wait fact unknown; no immediate or fallback line asks the user."""
     from ttp import chatdigest, handback
     p = make(env)
@@ -959,7 +963,7 @@ def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monke
     def broken(*args):
         raise OSError("settings unavailable")
     monkeypatch.setattr(handback, "need_wait", broken)
-    _finish_blocked(p, tid)
+    _finish_blocked(p, tid, chat_run)
     ev = _cd_due(p, tid)
     facts = json.loads(ev["data"])["facts"]
     assert facts["wait"] is None and facts["wait_error"] is True
@@ -975,9 +979,12 @@ def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_co
     from ttp import handback
     p = make(env)
     probe = "test -e state/user-go && test -e runs/7/done.rc"
-    gated = p.db.add_task("gated", "s", kind="work", status="blocked", labels=[f"waits:when:{probe}"],
-                          blocked_reason="waiting for the go-ahead")
-    assert handback.need_wait(p.db, gated, "waiting for the go-ahead")["kind"] == "user"
+    gated = p.db.add_task("gated", "s", kind="work", status="blocked", reply_chat="c-gate",
+                          labels=[f"waits:when:{probe}"])
+    before = p.db.task(gated)
+    _finish_blocked(p, gated)
+    text = _cd_hand_offs([_cd_due(p, gated)])[0]
+    assert before["labels"] and "Needs from you: waiting for the user's go-ahead" in text
 
     tid = p.db.add_task("chat ask", "s", kind="work", status="running", reply_chat="c1")
     p.db.post("out", f"Please decide on task #{tid}.", kind="ask", severity="high")
@@ -990,7 +997,6 @@ def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_co
     text = _cd_hand_offs([_cd_due(p, own)])[0]
     assert "Needs from you" not in text
     assert "waits on the coordinator: waiting for the user's go-ahead" in text
-    from ttp import handback
     line = handback.need_line(own, "Which layout should we use? Also decide whether to retry.",
                               {"kind": "coordinator", "text": "waits on the coordinator"})
     assert line == f"\nTask #{own} waits on the coordinator: Which layout should we use?"
@@ -1069,6 +1075,12 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
                      result=json.dumps({"status": "blocked", "waiting_for": "the user's reply"}))
     obligations.add(p, f"deliverable of #{explicit}", owners=[explicit])
     assert handback.need_wait(p.db, explicit, p.db.task(explicit)["blocked_reason"])["kind"] == "resource"
+    mixed = p.db.add_task("explicit self wait", "s", kind="work", status="blocked")
+    p.db.update_task(mixed, blocked_reason=p.db.task(explicit)["blocked_reason"],
+                     result=json.dumps({"status": "waiting", "wait_kind": "self",
+                                        "waiting_for": "the user's reply"}))
+    obligations.add(p, f"deliverable of #{mixed}", owners=[mixed])
+    assert handback.need_wait(p.db, mixed, p.db.task(mixed)["blocked_reason"])["kind"] == "resource"
 
     # the daemon's other give-up reason, on the hand-off that waited on your sign-in: still yours
     what = "your sign-in on the device page"

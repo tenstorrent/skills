@@ -170,7 +170,7 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
             probe = held_probe[1] if held_probe and held_probe[0] == "when" else str(res.get("retry_when") or "")
             if kind == "resource" and userpause.user_gated(probe, cfg, root):
                 kind, detail = "user", "the marker file your word creates"
-            elif expired:
+            elif expired and not res.get("wait_kind"):
                 from .progress import user_hold
                 if user_hold(db, cfg, task, res, probe, root):
                     kind, detail = "user", str(res.get("waiting_for") or "your step")

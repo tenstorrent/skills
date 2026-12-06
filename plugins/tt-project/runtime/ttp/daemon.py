@@ -9299,7 +9299,7 @@ class Daemon:
         if task["reply_chat"] and new in ("done", "failed", "blocked"):
             if need:
                 try:
-                    need_w = reply_wait = handback.need_wait(db, task["id"], need)
+                    need_w = reply_wait = handback.need_wait(db, task["id"], need, task=task)
                 except Exception as e:
                     reply_wait = handback.UNKNOWN_WAIT
                     wait_error = True
@@ -9311,8 +9311,8 @@ class Daemon:
             else:
                 text = db.for_user(replymsg.text(result) if new == "done"
                                    else f"(task #{task['id']} {outcome}) {summary}")
-                if need and need not in summary:
-                    text += handback.need_line(task["id"], need, reply_wait)
+            if need and need not in text:
+                text += handback.need_line(task["id"], need, reply_wait)
             # The chat never gets the hand-off: chatdigest.handoff raises the reply_due event the
             # coordinator answers in plain words. A code change's done reply waits for the review
             # decision below (_hold_reply), so its event carries the landing facts.

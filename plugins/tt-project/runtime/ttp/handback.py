@@ -20,7 +20,6 @@ from pathlib import Path
 # A blocked reason that names a run's own hand-back, never a step for the user.
 MACHINE_NEED = re.compile(r"^\W*(?:needs[ _](?:opus|deep(?: thinking)?)\b|guard\s*:|refusal \d)", re.I)
 QUOTED = re.compile(r"needs from you\s*:\s*(.+)", re.I)
-NEED_CLAUSE_MAX = 160   # one short clause of the worker's own need in a coordinator-owned wait
 UNKNOWN_WAIT = {"kind": "coordinator", "text": "waits on the coordinator"}
 
 
@@ -42,15 +41,15 @@ def machine_need(need) -> bool:
     return bool(MACHINE_NEED.search(str(need or "")))
 
 
-def need_wait(db, task_id, need) -> dict | None:
+def need_wait(db, task_id, need, task: dict | None = None) -> dict | None:
     """What blocked reason `need` makes the task wait on ({"kind", "text"}, waits.wait_kind's), None for no
     need or a run's own hand-back. A wait is the user's only when an open ask, a hold or a marker only their
-    word lifts gates it."""
+    word lifts gates it. `task` is the caller's pre-finish record when finishing clears its wait labels."""
     from . import waits
     need = str(need or "").strip()
     if not need or machine_need(need):
         return None
-    t = {**(db.task(task_id) or {"id": task_id}), "status": "blocked", "blocked_reason": need}
+    t = {**(task or db.task(task_id) or {"id": task_id}), "status": "blocked", "blocked_reason": need}
     cfg, root = waits.config_root(db)
     w = waits.wait_kind(t, waits.open_asks(db), paused=db.paused_resources(), cfg=cfg, root=root, db=db)
     return {"kind": w["kind"], "text": w["text"]}
@@ -68,7 +67,7 @@ def need_line(task_id, need, wait: dict | None = None) -> str:
         return f"\nTask #{task_id} needs another run; nothing is needed from you."
     if wait and wait.get("kind") == "coordinator":
         from .waits import _clip
-        clause = _clip(re.split(r"(?<=[.!?])\s+|[;\n]", need, maxsplit=1)[0], NEED_CLAUSE_MAX)
+        clause = _clip(re.split(r"(?<=[.!?])\s+|[;\n]", need, maxsplit=1)[0])
         end = "" if clause.endswith((".", "?", "!")) else "."
         return f"\nTask #{task_id} waits on the coordinator: {clause}{end}"
     if wait and wait.get("kind") != "user":
