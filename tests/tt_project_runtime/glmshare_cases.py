@@ -776,6 +776,19 @@ def test_the_glm_work_judge_counts_no_bounce_that_is_our_own_fault_and_still_cou
     assert q["bounces"] == 2, q
 
 
+def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce(env):
+    """A GLM-arm task whose hand-off asks for deep thinking counts as a bounce, unless the router keeps its own words
+    on core now (a routing miss, our fault)."""
+    from ttp import glmshare
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    _, glm = _gs_waved(p, now, (1, 1))
+    for tid, spec in zip(glm, ("Move the channel tag.\n3. All pass: `ttp push --move-tag rel/x-dogfood <T>`.", "Tidy the helper.")):
+        p.db.x("UPDATE tasks SET spec=?, result=? WHERE id=?", (spec, json.dumps({"needs_deep": "design choice"}), tid))
+    tasks, runs = glmshare._tasks(p.db, glm), glmshare._worker_runs(p.db, glm)
+    q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
+    assert q["bounces"] == 1, q
+
+
 def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(env):
     from ttp import glmshare
     p = make(env)

@@ -604,6 +604,7 @@ def test_glm_work_keeps_the_recorded_bounced_publish_and_colon_step_wordings_on_
     from ttp import glmguard
     assert glmguard.named_steps("All pass: `ttp rollout arm glm_work`")
     assert not glmguard.named_steps("the log said `ttp rollout arm glm_work` failed")
+    assert not glmguard.named_steps("Bug: `ttp rollout arm glm_work` drops the subject")
 
 
 def test_glm_work_keeps_merging_landing_or_promoting_a_branch_on_core(env):

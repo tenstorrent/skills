@@ -119,6 +119,12 @@ def range_paths(root, task: dict) -> list[str]:
     return out[:200]
 
 
+def with_range_paths(root, task: dict) -> dict:
+    """`task` with its named commit ranges' files added to its spec as a `Where:` line (the words policy checks read)."""
+    paths = range_paths(root, task)
+    return {**task, "spec": f"{task.get('spec') or ''}\nWhere: {' '.join(paths)}"} if paths else task
+
+
 def _git(cwd, *args: str) -> str:
     got = gitmemo.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
     return got.stdout.strip() if got.returncode == 0 else ""

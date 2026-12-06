@@ -1719,12 +1719,13 @@ def test_a_project_without_a_policy_list_cannot_run_the_arm_live_and_logs_it_onc
     assert codearm.choose(p.db, cfg, _ca_task(p), "standard", policy=[]) is None   # every task keeps its route
 
 
-def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(tmp_path):
+def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(env, tmp_path):
+    p = make(env)
     """Replays a recorded bounce: a post-landing fix names the commit range it re-applies, not its files; the GLM run
     changed a listed file and bounced after the run. The pre-route reads the range's files, so it starts on Claude."""
     import inspect
     import subprocess
-    from ttp import daemon, policyfiles
+    from ttp import codearm, daemon, policyfiles
 
     def git(*a):
         return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout.strip()
@@ -1743,11 +1744,13 @@ def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_c
     task = {"title": "Fix #5 ttp/t5-x: post-landing tests fail",
             "spec": f"Re-apply only {a[:10]}..{b[:10]} on top of the revert with its fix."}
     assert policyfiles.task_reason(["rt/prguard.py"], task) == ""   # the words alone name no file
-    paths = policyfiles.range_paths(repo, task)
-    assert paths == ["rt/prguard.py"]
-    assert policyfiles.task_reason(["rt/prguard.py"], {**task, "spec": f"{task['spec']}\nWhere: {' '.join(paths)}"})
-    assert policyfiles.range_paths(repo, {"spec": "Fix the flaky test."}) == []
-    assert "policyfiles.range_paths(self.p.root, task)" in inspect.getsource(daemon.Daemon._code_arm)
+    assert policyfiles.range_paths(repo, task) == ["rt/prguard.py"]
+    named = policyfiles.with_range_paths(repo, task)
+    assert policyfiles.task_reason(["rt/prguard.py"], named)
+    assert policyfiles.with_range_paths(repo, {"spec": "Fix the flaky test."}) == {"spec": "Fix the flaky test."}
+    cfg = {"route": {"glm_code": {"share": 1.0}}}
+    assert codearm.stays(p.db, cfg, {**_ca_task(p), **named}, "standard", policy=["rt/prguard.py"]).startswith("policy")
+    assert "policyfiles.with_range_paths(self.p.root, task)" in inspect.getsource(daemon.Daemon._code_arm)
 
 
 def test_a_diff_that_touches_a_policy_file_is_refused_with_its_tip_kept_and_the_branch_reset(tmp_path):

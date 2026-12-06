@@ -678,7 +678,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = F
 
 _TTP_MENTION = re.compile(r"(?<![\w/.-])ttp\s+([^\n`;|&<>()\"']*)")
 # A device step in a task's words: the guard's `device` rule (reset, power cycle, flash, firmware) with a device named
-_RUNS_IT = re.compile(r"(?i)(?:\$\s|:\s*`|\b(?:run|runs|running|execute|issue|invoke|use|via|with)\s+`?)$")
+_RUNS_IT = re.compile(r"(?i)(?:\$\s|\b(?:pass(?:es)?|then|next|finally)\s*:\s*`|\b(?:run|runs|running|execute|issue|invoke|use|via|with)\s+`?)$")
 _DEVICE_STEP = re.compile(
     r"(?i)\bpower[- ]?cycl\w*|\btt-smi\s+(?:-r\b|--reset\b)|\bfirmware\b|\bflash(?:ing)?\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b"
     r"|\b(?:device|chip|card|board)s?\s+(?:\w+\s+){0,2}(?:reset|flash)\b|\breset\w*\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b")
