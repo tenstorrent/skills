@@ -201,7 +201,8 @@ def _no_op_planned(db, p, r: dict, prev: dict | None) -> bool:
     wake = note.get("wake") if isinstance(note, dict) else None
     hand = runcap.handoff(r)
     previous = runcap.handoff(prev) if prev else {}
-    return r["status"] == "ok" and isinstance(wake, dict) and wake.get("reason") == "plan_check" \
+    return r["status"] == "ok" and (prev or {}).get("status") == "ok" \
+        and isinstance(wake, dict) and wake.get("reason") == "plan_check" \
         and hand.get("status") == previous.get("status") == "waiting" \
         and waitgate.wait_key(hand) == waitgate.wait_key(previous) \
         and runcap.committed(p, db.one("SELECT * FROM tasks WHERE id=?", (r["task"],)) or {}, r) is not True
@@ -225,7 +226,7 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     ids = sorted({r["task"] for r in runs if r["task"] is not None})
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
-        for r in db.q(f"SELECT id, task, dir FROM runs WHERE task IN ({','.join('?' * len(part))}) "
+        for r in db.q(f"SELECT id, task, dir, status FROM runs WHERE task IN ({','.join('?' * len(part))}) "
                       f"AND status NOT IN ({','.join('?' * len(runcap.FREE))}) AND {runcap.NOT_CARRY_OK} ORDER BY started, id",
                       (*part, *runcap.FREE)):   # as the run stop counts: one that never reached the model is no run
             count[r["task"]] = rank[r["id"]] = count.get(r["task"], 0) + 1

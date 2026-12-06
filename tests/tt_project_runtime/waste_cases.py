@@ -79,6 +79,10 @@ def test_waste_counts_a_planned_check_that_only_handed_its_wait_back(env, tmp_pa
     (previous_dir / "result.json").unlink()
     rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
     assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a missing previous hand-off is unknown evidence"
+    (previous_dir / "result.json").write_text(json.dumps(hand))
+    p.db.x("UPDATE runs SET status='lost' WHERE dir=?", (str(previous_dir),))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a lost previous run is not a valid baseline"
 
 
 def test_a_cancelled_tasks_planned_check_stays_in_its_task_state_bucket(env, tmp_path):

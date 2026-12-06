@@ -246,6 +246,7 @@ def test_a_planned_check_wakes_on_new_errors_and_follows_a_live_job_to_its_end(e
     p = make(env)
     tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="plain")
     assert _gate_decide(p, tid).wake, "no current answer and no baseline cannot prove a no-op"
+    assert _gate_decide(p, tid, probe=("timeout", "")).wake, "a timeout is no not-yet evidence"
     d = _gate_decide(p, tid, probe=(1, "still running"))
     assert not d.wake and d.by == "rule", "the first not-yet answer is no event even without a baseline"
     prev = json.loads(p.db.task(tid)["result"])
