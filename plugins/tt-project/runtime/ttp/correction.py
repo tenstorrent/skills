@@ -281,7 +281,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
     already gave): the first message that said it, and the sentence as first said. A routine report
     (`report`: a push acknowledgment, a status line naming a commit) asks for nothing and never repeats, nor
     does a sign-off (`_closing`: the line a sender ends each message with, an earlier one ended with too, or
-    `_tail`: a closing sentence at least STANDING_ENDS earlier messages ended with)."""
+    `_closing_tail`: a closing sentence at least STANDING_ENDS earlier messages ended with)."""
     now = time.time() if now is None else now
     new = sorted((m for m in msgs if m.get("direction", "in") == "in" and m.get("kind", "user") != "finding"
                   and (m.get("text") or "").strip() and not report(m.get("text"))), key=lambda m: int(m["id"]))
@@ -294,7 +294,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
     last: dict[tuple, float] = {}              # normalized sentence: when it was last said
     recent: list[tuple[frozenset, tuple]] = []
     closed: set[tuple] = set()               # sentences an earlier message ended with (`_closing`)
-    ends: Counter = Counter()                # sentence: how many earlier messages ended with it (`_tail`)
+    ends: Counter = Counter()                # sentence: how many earlier messages ended with it (`_closing_tail`)
     by_anchor: dict[str, list[tuple]] = {}   # anchor: (id, ts, non-anchor content, clause, anchors)
     df: Counter = Counter()   # content word: how many earlier clauses had it
     out, i = {}, 0
