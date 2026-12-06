@@ -380,20 +380,27 @@ def test_rule_gone_rematch_keeps_a_stored_item_that_stands_nowhere_so_the_rule_i
     assert p.db.kv(rm.KV + str(a) + rm.GONE) is not None
 
 
-def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env):
-    from ttp import rulematch as rm
+def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, monkeypatch):
+    from ttp import correction, relay, rulematch as rm
     p = _rm_project(env)
     p.add_memory("box01 runs the nightly report.", kind="decision")
-    wrapped = ('User (verbatim): "try model-3!" (chat: model-3 is available). '
-               'Last day on box01 the report took 35 minutes; change the nightly report timeout.')
-    mid = p.db.post("in", wrapped, chat=None, kind="user")
-    rm.note(p.db, p.db.one("SELECT * FROM messages WHERE id=?", (mid,)))
-    assert p.db.kv(rm.KV + str(mid))["items"] == []
+    cfg = p.config()
+    cfg["bench"] = {"timeout_s": 3600}
+    monkeypatch.setattr(p, "config", lambda: cfg)
+    assert rm.older(p, p.db, "try model-3!") == []   # a bare short order names no older rule
+    context = "Last day on box01 the report took 35 minutes; change the nightly report bench timeout."
+    shapes = [('User (verbatim): "try model-3!" (chat: model-3 is available). ' + context, None),
+              (f'{relay.VERBATIM}: "try model-3!"', context),
+              (f'try model-3!\n{relay.MARK}\n{context}', None)]
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
                for e in p._memory_entries() if "box01" in e["body"])
-    p.db.set_kv(rm.KV + str(mid), {"msg": mid, "items": [old], "matcher": rm.MATCHER - 1})
-    assert rm.digest_lines(p.db) == []
-    assert p.db.kv(rm.KV + str(mid))["items"] == []
+    for text, extra in shapes:
+        mid = p.db.post("in", text, chat=None, kind="user", context=extra)
+        correction.flag(p.db, p.config(), [p.db.one("SELECT * FROM messages WHERE id=?", (mid,))])
+        assert p.db.kv(rm.KV + str(mid))["items"] == []
+        p.db.set_kv(rm.KV + str(mid), {"msg": mid, "items": [old], "matcher": rm.MATCHER - 1})
+        assert rm.digest_lines(p.db) == []
+        assert p.db.kv(rm.KV + str(mid))["items"] == []
 
 
 def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env):

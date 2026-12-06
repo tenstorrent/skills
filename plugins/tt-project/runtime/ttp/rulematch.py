@@ -41,13 +41,6 @@ _A_UNIT = r"minutes?|mins?|hours?|hrs?|days?"   # not 'a second', the ordinal
 _DURATION = re.compile(rf"\b(\d+(?:\.\d+)?)\s*({_WORD_UNIT}|[shd]|(?-i:m))\b|\b(an?|one)\s+({_A_UNIT})\b", re.I)   # 'a' or 'an' only before a whole unit word
 _CONST = re.compile(r"^\s*([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*(?::[^=]+)?=\s*(.+?)\s*(?:#.*)?$")
 _NAME_IN_TEXT = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
-_USER_QUOTE = re.compile(r'^\s*User \(verbatim\):\s*"(.*?)"', re.S)
-
-
-def _own_words(m: dict) -> str:
-    """Only the user's words of a stored message, not its relayer context or an appended reply."""
-    text = relay.split(m.get("text") or "", m.get("context"))[0]
-    return (m.group(1) if (m := _USER_QUOTE.match(text)) else text).strip()
 
 
 def durations(text: str) -> set[int]:
@@ -209,7 +202,7 @@ def note(db, m: dict) -> None:
         return
     try:
         from .project import Project
-        items = older(Project(Path(db.path).parent.parent), db, _own_words(m))
+        items = older(Project(Path(db.path).parent.parent), db, relay.split(m.get("text") or "", m.get("context"))[0])
     except Exception:
         return
     db.set_kv(KV + str(m["id"]), {"msg": int(m["id"]), "items": items, "matcher": MATCHER})   # kept even with none: one look per message
@@ -280,7 +273,7 @@ def _rematch(db, rec: dict) -> dict:
         m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["msg"],))
         if m is None:
             return rec
-        found, had = older(p, db, _own_words(m), cap=None), {(i["where"], i["name"]) for i in rec["items"]}
+        found, had = older(p, db, relay.split(m["text"] or "", m["context"])[0], cap=None), {(i["where"], i["name"]) for i in rec["items"]}
         nowhere = [i for i in rec["items"] if not _numeric(str(i["value"])) and not remaining(p, items=[i])]
         out = {(i["where"], i["name"]) for i in nowhere}
         keep = [i for i in found if (i["where"], i["name"]) in had - out] + nowhere
