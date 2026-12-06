@@ -18648,19 +18648,26 @@ def test_a_push_check_time_limit_counts_run_time_not_its_wait_for_a_test_pool_sl
 
 
 def _progress_timed_wait(monkeypatch, tmp_path, lines_until, ends_at, limit_s=900.0, every=60, collect=True,
-                       load=1.0, remote=False, silent_s=600):
+                       load=1.0, remote=False, silent_s=600, reads=None):
     """push._timed_wait on a fake clock from 1000 for a running check that prints an output line every `every`
-    seconds until `lines_until` seconds in, and exits 0 at `ends_at`. (exit code, what the push said, seconds)."""
+    seconds until `lines_until` seconds in, and exits 0 at `ends_at`; `load` is the host's load per core, or a
+    function of the seconds in, and each load read appends to `reads`. (exit code, what the push said, seconds)."""
     from ttp import push, service, workerloss
-    monkeypatch.setattr(service, "load_per_core", lambda: load)
+    clock = [1000.0]
+
+    def load_now():
+        if reads is not None:
+            reads.append(clock[0] - 1000.0)
+        return load(clock[0] - 1000.0) if callable(load) else load
+
+    monkeypatch.setattr(service, "load_per_core", load_now)
     cmd = push.check_list([{"run": "pytest -q", "silent_s": silent_s}])[0]
     if remote:
         class Remote:
             host = "box"
         cmd = Remote()
         cmd.silent_s = silent_s
-        monkeypatch.setattr(push.remoteload, "reading", lambda host: (load * 32, 32))
-    clock = [1000.0]
+        monkeypatch.setattr(push.remoteload, "reading", lambda host: (load_now() * 32, 32))
     monkeypatch.setattr(push.time, "time", lambda: clock[0])
     monkeypatch.setattr(push, "check_limit_s", limit_s)
     monkeypatch.setattr(push, "check_queue_s", 60.0)
@@ -18716,6 +18723,16 @@ def test_a_push_check_still_making_progress_runs_on_past_its_limit_up_to_its_str
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "remote-g", 400, 5000, every=400, load=3.0,
                                        remote=True)
     assert rc == 124 and 940 <= t < 945 and "540 s without an output line" in said, (t, said)
+    # The load falling while the check is quiet never shrinks its window: the next line still comes in time.
+    rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "falls", 1600, 1600, every=400,
+                                       load=lambda s: 3.0 if s < 950 else 1.0)
+    assert rc == 0 and t == 1600 and "540 s without a line" in said, (t, said)
+    # The load is read only when the quiet time reaches the window, not on every poll, here or remote.
+    for where_, remote in (("reads", False), ("remote-reads", True)):
+        reads = []
+        rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / where_, 1600, 1600, every=400, load=3.0,
+                                           remote=remote, reads=reads)
+        assert rc == 0 and reads == [900.0], (where_, reads)
     # With no output at all, a loaded check still ends at the silence limit.
     rc, said, t = _progress_timed_wait(monkeypatch, tmp_path / "h", 0, 5000, every=400, load=3.0)
     assert rc == 124 and t == 600 and "no output line" in said and "still making progress" not in said, (t, said)

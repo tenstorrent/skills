@@ -4917,28 +4917,33 @@ def _kill_check(proc: subprocess.Popen) -> None:
 
 
 def _progress_limit_s(cmd: Any = None) -> float:
-    """Quiet seconds at the check host's load per core (at most 8x), so slow output is not a hang."""
-    load = service.load_per_core()
+    """Quiet seconds at the check host's load per core (at most CHECK_LOAD_CAP times), so slow output is not a
+    hang; the silence limit (checkwall.silent_limit) still ends a check quiet that long."""
     if host := remote_host(cmd):
         got = remoteload.reading(host)
         load = got[0] / got[1] if got else 1.0
+    else:
+        load = service.load_per_core()
     return CHECK_PROGRESS_S * min(CHECK_LOAD_CAP, max(1.0, load))
 
 
 def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
-                collect: workerloss.Collector | None, stretched: bool, now: float, started: float, run_s: float,
-                pool_s: float, granted: float, pooling: bool) -> tuple[int | None, bool]:
-    """Check `proc`, run past check_limit_s (_timed_wait): (None, stretched) while it progresses below the
-    CHECK_STRETCH ceiling (said once), else ended: (124, stretched), timed out."""
+                collect: workerloss.Collector | None, window: float, now: float, started: float, run_s: float,
+                pool_s: float, granted: float, pooling: bool) -> tuple[int | None, float]:
+    """Check `proc`, run past check_limit_s (_timed_wait): (None, window) while it progresses below the
+    CHECK_STRETCH ceiling (said once), else ended: (124, window), timed out. `window` is the largest quiet window
+    (_progress_limit_s) seen so far, 0 before it ran on: a load that falls never shrinks it under a quiet check.
+    The load is read only when the quiet time reaches that window, so a slow read never delays an ordinary poll."""
     ceiling = check_limit_s * CHECK_STRETCH
-    progress_s = _progress_limit_s(cmd)
     quiet = now - collect.at if collect is not None and collect.at else None
-    if not pooling and quiet is not None and quiet < progress_s and run_s < ceiling:
+    stretched = window > 0
+    if not pooling and quiet is not None and run_s < ceiling and quiet >= window:
+        window = max(window, _progress_limit_s(cmd))
+    if not pooling and quiet is not None and quiet < window and run_s < ceiling:
         if not stretched:
-            stretched = True
             say(f"check past its limit of {check_limit_s:.0f} s but still making progress (its last "
                 f"output line {quiet:.0f} s ago): it runs on while its output keeps coming, ended "
-                f"after {progress_s:.0f} s without a line or at {ceiling:.0f} s counted: "
+                f"after {window:.0f} s without a line or at {ceiling:.0f} s counted: "
                 f"{cmd}{where(cmd)}")
     else:
         _kill_check(proc)
@@ -4950,8 +4955,8 @@ def _past_limit(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None],
             f"{now - started:.0f} s: {cmd}{where(cmd)} ({run_s:.0f} s counted; {pool_s:.0f} s waiting for a "
             f"test-pool slot and {granted:.0f} s waiting for a grant not counted; "
             f"delivery.push_checks_timeout_s; unset: 4x the last measured check run, at least 4 h; post-landing runs: the checks wall cap{why})")
-        return 124, stretched
-    return None, stretched
+        return 124, window
+    return None, window
 
 
 def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collect: workerloss.Collector | None,
@@ -4989,7 +4994,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
     `ttp push --result`; at the end the log gives the seconds it waited in all."""
     started = time.time()
     pool_s, pooling, told = 0.0, False, None
-    stretched = False   # said once that it runs on past its limit while progressing
+    window = 0.0   # the largest quiet window seen once past its limit (_past_limit); 0: not yet run on
     quiet_from = started   # silence counts from here: a wait for a grant or a pool slot is quiet by design
     seen_grants, seen_pool = checkwait.Seen(), checkwait.Seen()   # a wait once counted stays counted
     try:
@@ -5029,7 +5034,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
                     f"{(now - started) / 60:.0f} min and was ended before it ran: {cmd}{where(cmd)}")
                 return QUEUED
             if not queued and run_s >= check_limit_s:
-                rc, stretched = _past_limit(proc, cmd, say, collect, stretched, now, started, run_s, pool_s,
+                rc, window = _past_limit(proc, cmd, say, collect, window, now, started, run_s, pool_s,
                                             granted, pooling)
                 if rc is not None:
                     return rc
