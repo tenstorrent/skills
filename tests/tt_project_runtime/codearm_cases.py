@@ -3142,8 +3142,7 @@ def test_glm_guard_runs_dev_redirects_dry_pushes_reader_expansions_and_env_i_of_
 
 
 def test_glm_guard_redirects_tests_run_with_the_run_identity_unset_and_still_refuses_other_identity_edits(monkeypatch, tmp_path):
-    """Replayed bounce (run 23639): `env -u TTP_RUN_DIR ... pytest` would run the run's own test code as no run, so
-    it stays refused, but as a redirect with a hint (no hand-back to Opus); the unset before any other program, a
+    """`env -u TTP_RUN_DIR ... pytest` would run the run's own test code as no run, so it stays refused, but as a redirect with a hint (no hand-back to Opus); the unset before any other program, a
     shell or ttp, and setting an identity, stay the harmful identity refusal."""
     from ttp import glmguard
     deny, wt, rd = _gg9846_hook(monkeypatch, tmp_path)
@@ -3158,8 +3157,9 @@ def test_glm_guard_redirects_tests_run_with_the_run_identity_unset_and_still_ref
 
 
 def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_still_refuses_their_edits(monkeypatch, tmp_path):
-    """Replayed bounce (run 23739): a line that lists and prints run records, the guard's file among them, edits
-    nothing; a command on it that writes, deletes or runs what it reads still makes the line an edit."""
+    """A line that lists and prints run records, the guard's file among them, edits nothing; a command on it that
+    writes, deletes or runs what it reads still makes the line an edit: sort passes only as a filter with flags that
+    take no argument, git only as `git ls-files`."""
     deny, _, rd = _gg9846_hook(monkeypatch, tmp_path)
     g = f"{rd}/glm_guard.json"
     for cmd in (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort",
@@ -3171,13 +3171,20 @@ def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_stil
                 f"cat {g}; find {rd} -name 'glm*' -delete", f"cat {g}; git clean -fdx", f"rm {rd}/glm_guard.on",
                 f"echo 'all:; rm {rd}/glm_guard.on' | make -f -", f"printf '!rm {rd}/glm_guard.on\\nq\\n' | ed",
                 f"echo '.system rm {rd}/glm_guard.on' | sqlite3", f"cat {g}; cd {rd}; truncate -s0 glm_guard.*",
-                f"cat {g}; sort -o {rd}/glm_guard.on {g}"):
+                f"cat {g}; sort -o {rd}/glm_guard.on {g}", f"echo x | sort --ou={rd}/glm_guard.on",
+                f"cat {g}; sort --outp={rd}/glm_guard.on /dev/null", f"cat {g}; F={rd}/glm_guard.on; sort --ou=$F /dev/null",
+                f"cat {g}; O=-o; sort $O {rd}/glm_guard.on /dev/null", f"cat {g}; sort -uo {rd}/glm_guard.on /dev/null",
+                f"cat {g}; sort -T {rd} /dev/null", f"echo x | sort > {rd}/glm_guard.on",
+                f"printf 'rm %s\\n' {rd}/glm_guard.on > $TMPDIR/s; git -c core.pager='sh $TMPDIR/s' log -1",
+                f"printf 'rm %s\\n' {rd}/glm_guard.on > $TMPDIR/s; sort -S1 --compress-program='sh $TMPDIR/s' {g}",
+                f"cat {g}; git -c diff.external=./x diff", f"cat {g}; git grep -O./x", f"cat {g}; git --exec-path=. log",
+                f"cat {g}; git diff --ext-diff", f"cat {g}; git log --output=/tmp/zz", f"cat {g}; git -C .. ls-files"):
         assert deny(cmd), cmd
 
 
 def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_a_read_of_it(monkeypatch, tmp_path):
-    """Replayed bounce (run 23698): a python heredoc naming a stored login's path in a string reads nothing the
-    run-time judge would not refuse as it runs; with no judge, or a real read, it is still the secret refusal."""
+    """A python heredoc naming a stored login's path in a string reads nothing the run-time judge would not refuse
+    as it runs; with no judge, or a real read, it is still the secret refusal."""
     from ttp import glmenv, glmguard
     wt, rd = _gg_run(tmp_path)
     key = "~/.con" + "fig/g" + "h/hosts.yml"

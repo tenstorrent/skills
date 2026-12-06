@@ -1678,12 +1678,11 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
                 and any(GUARD_FILE.search(ln) for ln in body) \
                 and (why := _no_judge(words, e)):   # `python3 -I - <<'EOF'` drops it too
             return f"{GUARD_WHY}: {why}"
-    from . import coordfix   # a `git` call that only reads (coordfix._git_reads)
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
-            or _sed_reads(w) or _find_reads(w)
-            or w[0] == "git" and not GUARD_FILE.search(" ".join(w)) and coordfix._git_reads(w[1:])
-            or w[0] == "sort" and not any(re.match(r"-[^-]*o|--output", a) for a in w[1:]) or (
+            or _sed_reads(w) or _find_reads(w) or w[:2] == ["git", "ls-files"]
+            # sort only as a filter: flags that take no argument, so no output file, temp folder or helper program
+            or w[0] == "sort" and all(re.fullmatch(r"-[bdfghiMnRrsuVz]+", a) for a in w[1:]) or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
