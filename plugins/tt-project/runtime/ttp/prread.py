@@ -21,6 +21,7 @@ from .util import flocked, read_dict
 
 VIEW_VALUES = {"-R", "--repo", "--json", "-q", "--jq", "-t", "--template"}
 STATE = "pr-bodies.json"
+FETCH_TIMEOUT_S = 60
 GQL_EDIT_RE = re.compile(r"\b(updatePullRequest|updateIssue)\b")
 
 
@@ -34,7 +35,7 @@ def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
     from .prguard import pr_key
     try:
         out = subprocess.run(ghroute.command(real, args), capture_output=True, text=True,
-                             timeout=60, stdin=subprocess.DEVNULL)
+                             timeout=FETCH_TIMEOUT_S, stdin=subprocess.DEVNULL)
         got = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
