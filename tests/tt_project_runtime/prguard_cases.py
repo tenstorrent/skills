@@ -901,4 +901,56 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
     monkeypatch.setattr(prread.json, "loads", slow_loads)
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(lambda n: prread.gate(["pr", "view", n], "gh", None), ("7", "8"))) == [None, None]
-    assert set(loads((run / prread.STATE).read_text())) == {"acme/widgets#7", "acme/widgets#8"}
+    assert loads((run / prread.STATE).read_text()) == {
+        f"acme/widgets#{n}": prread._hash(f"body {n}") for n in ("7", "8")}
+
+
+
+def test_a_non_object_pr_body_state_is_rebuilt(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path)
+    for raw in ("null", "[]", '"text"'):
+        (run / "pr-bodies.json").write_text(raw)
+        assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+        assert gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "merged")[0] == 0
+
+
+def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monkeypatch):
+    import threading
+    import time
+    from ttp import prread
+
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    both = threading.Barrier(2)
+
+    def live(real, args):
+        text = threading.current_thread().name
+        both.wait(timeout=5)
+        if text == "B":
+            time.sleep(0.05)   # A records its live body first
+        return "acme/widgets#7", text
+
+    write = prread.durable_write
+
+    def ordered_write(path, text):
+        if path.name != prread.STATE and threading.current_thread().name == "A":
+            time.sleep(0.2)   # unlocked, the older live body overwrites the newer saved one
+        write(path, text)
+
+    monkeypatch.setattr(prread, "_call", live)
+    monkeypatch.setattr(prread, "durable_write", ordered_write)
+    refused = []
+
+    def edit():
+        why = prread.gate(["pr", "edit", "7", "--body", "mine"], "gh", None)
+        refused.append(bool(why and "changed" in why))
+
+    threads = [threading.Thread(name=n, target=edit) for n in ("A", "B")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert all(not thread.is_alive() for thread in threads) and refused == [True, True]
+    assert (run / "pr-body-acme-widgets-7.md").read_text() == "B"
+    assert prread.read_dict(run / prread.STATE) == {"acme/widgets#7": prread._hash("B")}
