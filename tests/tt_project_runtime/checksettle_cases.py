@@ -116,6 +116,10 @@ def test_a_reexec_harness_fault_raises_one_coordinator_event_never_a_failed_chec
     assert len(events) == 1 and "harness fault" in events[0]["text"]
     _settle_probe(d, tid)
     assert len(p.db.q("SELECT id FROM events WHERE kind='checks_harness_fault' AND task=?", (tid,))) == 1
+    failed, _ = _checks_wait_task(p, tmp_path, rc="1")
+    _settle_probe(d, failed)
+    failure = load_result(p.db.task(failed)["result"])
+    assert "its checks failed (exit 1)" in failure["woke"]
 
 
 def test_checks_settle_writes_only_on_a_pass_of_the_named_head_of_the_waiting_hand_off(env, monkeypatch, tmp_path):

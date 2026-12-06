@@ -5468,6 +5468,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if scenario in ("startup-failure", "persistent-startup-failure"):
             # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
             (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
+            (run / cli.CHECKS_HARNESS_FAULT).write_text("stale fault\n")
             selected_dirs = selected / "ttp" / "checkdirs.py"
             injection = '    raise OSError(2, "forced re-exec startup fault")'
             if scenario == "startup-failure":
@@ -5514,12 +5515,31 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if scenario in ("startup-failure", "persistent-startup-failure"):
             assert out.count("restarting before any check ran") == 1
         assert (run / cli.CHECKS_HARNESS_FAULT).exists() is (scenario == "persistent-startup-failure")
+        if scenario == "persistent-startup-failure":
+            assert "stale" not in (run / cli.CHECKS_HARNESS_FAULT).read_text()
+        if scenario == "deleted-cwd":
+            assert log.count(f"ttp checks: in {repo} on") == 2
+            assert "restoring the recorded worktree" in out
+        assert cli._checks_report(run) == 0   # a completed probe, for success and both kinds of failure
         assert scenario in ("startup-failure", "persistent-startup-failure", "check-oserror") or \
             testslots.SUITE not in fds.read_text()
     finally:
         held.close()
         if pid and not _gone_pid(pid):
             os.killpg(pid, signal.SIGKILL)
+
+
+def test_reexec_fault_ownership_needs_a_marker_from_this_launch(env, tmp_path, monkeypatch):
+    from ttp import cli
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    (run / cli.CHECKS_PID).write_text(json.dumps({"pid": os.getpid(), "ts": 100}))
+    marker = run / cli.CHECKS_RUNNING
+    marker.write_text(json.dumps({"pid": os.getpid(), "since": 99, "ended": 100, "rc": 0}))
+    assert not cli._checks_running_this_launch(run), "same pid, but an earlier launch"
+    marker.write_text(json.dumps({"pid": os.getpid(), "since": 101}))
+    assert cli._checks_running_this_launch(run), "this launch's started check"
 
 
 def _received_rows(run):

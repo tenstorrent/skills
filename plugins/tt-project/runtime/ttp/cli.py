@@ -8283,10 +8283,12 @@ def _checks_restore_cwd(run_dir: Path) -> None:
     """A re-exec outlives its old cwd: enter the worktree this launch recorded instead."""
     try:
         os.getcwd()
-    except OSError:
+    except OSError as e:
         worktree = _read_checks_pid(run_dir).get("worktree")
         if not worktree:
             raise
+        print(f"ttp checks: re-execution lost its working directory ({e}); restoring the recorded worktree",
+              file=sys.stderr, flush=True)
         os.chdir(worktree)
 
 
@@ -8318,6 +8320,8 @@ def _checks_child(a) -> int:
         restarted = False
         while True:
             try:
+                if not restarted:
+                    (rc_file.parent / CHECKS_HARNESS_FAULT).unlink(missing_ok=True)
                 if reexecuted:
                     _checks_restore_cwd(rc_file.parent)
                 output = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
