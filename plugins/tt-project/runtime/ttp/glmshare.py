@@ -144,6 +144,11 @@ def row_on_glm(r: dict) -> bool:
     return on_glm(r.get("provider"), r.get("model"), r.get("note"), r.get("dir"))
 
 
+def row_on_tt(r: dict) -> bool:
+    """A runs row was served by a TT model: GLM or a quota alternate, any model on the chat provider."""
+    return r.get("provider") == route.TO
+
+
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
 _TAIL_CAP = 512                 # entries kept: a tail is re-read at most once per changed file
 
@@ -248,7 +253,7 @@ def arm_of(tid: int, runs: list[dict], work: dict, code: dict) -> str:
         return "glm" if work[tid].get("arm") == "glm" else "claude"
     if tid in code:
         return "glm" if code[tid].get("arm") == "glm" else "claude"
-    return "glm" if runs and row_on_glm(runs[0]) else "claude"
+    return "glm" if runs and row_on_tt(runs[0]) else "claude"   # a quota alternate's task is the TT arm's, never Claude's
 
 
 def _reviews(db, since: float) -> dict[int, dict]:
@@ -635,7 +640,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
         v = roles[role_of(r, tasks.get(r["task"]), cfg, dev)]
         h = _run_h(r, now)
         g = row_on_glm(r)
-        tt = r.get("provider") == route.TO   # any chat-provider model: GLM and the quota alternates
+        tt = row_on_tt(r)   # any chat-provider model: GLM and the quota alternates
         # A GLM run's ask-Opus minutes (glmassist.py) count on the Claude side.
         adv = min(h, glmassist.hours(p.runs / str(r["id"]))) if (g or tt) and '"glm_assist"' in (r["note"] or "") else 0.0
         v["runs"] += 1
@@ -1212,7 +1217,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     cand = [t for t, r in recs.items() if r.get("arm") != "glm" and not device(t)] + [
         t for t in work(pre | post) if t not in recs and runs.get(t) and not device(t)
         and (not code or (tasks.get(t) or {}).get("kind") == "code") and t not in (alt[2] if alt else ())
-        and not row_on_glm(runs[t][0])]
+        and not row_on_tt(runs[t][0])]   # the Claude baseline holds no TT-model task (an alternate's included)
     ctx = (_reviews(db, since), _fix_rounds(db, since), _requeued(db, since))
     w0 = max(t0, armed)   # the GLM window being judged: the baseline is Claude's outcomes from the same period
     base, lo = base_window(cand, tasks, runs, ctx[0], w0, since, st["min_window"])

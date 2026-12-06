@@ -996,6 +996,28 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     assert (v["state"], v["model"]) == ("ok", "alt-b"), v
 
 
+def test_a_task_a_quota_alternate_served_is_never_counted_in_the_claude_baseline(env):
+    from ttp import glmshare
+    p = make(env)
+    cfg = {"route": {"glm_work": {"min_tasks": 3, "min_base": 5}}}
+    now = 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    for ok in (1, 1, 1, 1, 0):
+        _gs_decided(p, t0 - 3 * 86400, ok, provider="claude")
+    alt = []
+    for _ in range(3):   # first run on an alternate model, no arm record: not Claude's, whatever it ran on
+        tid = _gs_task(p, status="failed")
+        _gs_run(p, tid, t0 - 3 * 86400, 1, model="alt-a")
+        _gs_review(p, tid, "failed")
+        alt.append(tid)
+    for i in range(3):
+        _gs_decided(p, t0 + 3600 * i, 1, arm="glm")
+    v = glmshare.judge(p, cfg, now)
+    assert "Claude baseline 5 with an outcome" in v["why"] and "GLM 100 vs Claude 80" in v["why"], v
+    runs = glmshare._worker_runs(p.db, alt)
+    assert [glmshare.arm_of(t, runs[t], {}, {}) for t in alt] == ["glm"] * 3
+
+
 def _gs_sig_q(passed, reviewed):
     """One arm's quality dict with only what signals() reads."""
     return {"tasks": reviewed, "done": passed, "failed": 0, "reopened": 0, "reviewed": reviewed,
