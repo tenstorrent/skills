@@ -394,12 +394,14 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
               (f'{relay.VERBATIM}: "try model-3!"', context),
               (f'{relay.VERBATIM}: "try model-3!"\n{relay.CONTEXT}: {context}', None),
               ('User (verbatim): "try model-3!" This is about model-4 and widens my earlier order. ' + context, None),
+              ('User (verbatim): "try model-3!" and change the nightly report. ' + context, None),
               (f'chat message\n{relay.VERBATIM}: try model-3!\n  {relay.CONTEXT}: {context}', None),
               (f'try model-3!\n{relay.MARK}\n{context}', None)]
     assert relay.split('say "go" now')[0] == 'say "go" now'
     quoted = r'User (verbatim): "say \"go\" then C:\\temp" (chat: model-3)'
     trailing = 'User (verbatim): "increase the cap" and send me the diff'
-    assert relay.split(trailing) == ("increase the cap and send me the diff", "")
+    assert relay.split(trailing)[0] == trailing
+    assert rm._verbatim(trailing, None) == "increase the cap"
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
                for e in p._memory_entries() if "box01" in e["body"])
     for text, extra in shapes:
@@ -413,7 +415,7 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     monkeypatch.chdir(env["tmp"])
     for text in (trailing, quoted):
         cli.main(["say", p.name, "--chat", "c1", "--", text])
-        assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == relay.split(text)[0]
+        assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == text
     assert rm._verbatim(quoted, None) == 'say "go" then C:\\temp'
 
 
@@ -439,11 +441,13 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
     p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
     for report in ("3 orion drops since the swap", "3 orion dropped since the swap",
+                   "3 orion changes reported since the swap",
                    "orion reports 3 drops, no longer use the other host"):
         assert rm.older(p, p.db, report) == []
-    for order in ("box01 = box02", "set box01 to box02"):
+    assert rm.older(p, p.db, "box01 = box02") == []
+    for order in ("box01 = box02 for the nightly report", "set box01 to box02 for the nightly report"):
         got = rm.older(p, p.db, order)
-        assert [g["value"] for g in got if g["where"] == "memory"] == ["box01"], got
+        assert [g["value"] for g in got if g["name"].startswith("decision-box01-")] == ["box01"], got
     assert rm.older(p, p.db, "Change the nightly report")
     assert rm.older(p, p.db, "make nightly report retention 14 days")
 
@@ -459,6 +463,9 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s during the 3600 s run")
                 if g["where"] == "config"]
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s 3600") if g["where"] == "config"]
+    for report in ("bench.timeout_s is currently 3600", "observed bench.timeout_s 3600",
+                   "recorded REPORT_TIMEOUT_S 3600"):
+        assert not [g for g in rm.older(p, p.db, report) if g["where"] in ("config", "code")]
     separate = "Change the nightly report; measure bench.timeout_s and REPORT_TIMEOUT_S during the 3600 s run"
     assert not [g for g in rm.older(p, p.db, separate) if g["where"] in ("config", "code")]
     for order in ("bench.timeout_s 30 min for each benchmark",

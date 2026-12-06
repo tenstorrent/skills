@@ -106,6 +106,7 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
     return rulecite._clip(text, 60)
 
 
+_REPORT = re.compile(r"\b(?:measur\w*|observ\w*|record(?:ed|ing)|reported)\b", re.I)
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
                      r"|\bchang(?:e|es|ed|ing)\b|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
                      r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
@@ -114,6 +115,8 @@ _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\b
 def _names_change(text: str, value: str) -> bool:
     """Whether `value` is the object of a change or the subject of a change predicate."""
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
+        if _REPORT.search(sentence):
+            continue
         values = list(re.finditer(re.escape(value), sentence, re.I))
         for change in _CHANGE.finditer(sentence):
             phrase = change.group(0).casefold()
@@ -148,8 +151,8 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     """(`_same_topic` count, shared term) when the sentence sharing that term changes or ends it, else 0."""
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
-    if _replacement(text, value, assignment=True):
-        return max(n, 1), value
+    if n and _replacement(text, value, assignment=True):
+        return n, value
     return (n if n and _names_change(text, value) else 0), value
 
 
@@ -187,10 +190,10 @@ def _replacement(text: str, name: str, assignment: bool = False) -> bool:
     """Whether `name` gets a new value; `assignment` excludes numeric shorthand such as `key 30 min`."""
     key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
-        if re.search(rf"{key}\s+(?:=|to|is)\s+\S+", sentence, re.I):
+        if re.search(rf"{key}\s+(?:=|to|is)\s+(?!currently\b)\S+", sentence, re.I) \
+                and not _REPORT.search(sentence):
             return True
-        if not assignment and re.search(rf"{key}\s+\d", sentence, re.I) \
-                and not re.search(r"\bmeasur\w*", sentence, re.I):
+        if not assignment and re.search(rf"{key}\s+\d", sentence, re.I) and not _REPORT.search(sentence):
             return True
     return False
 
@@ -236,9 +239,18 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
 
 
+_QUOTED_USER = re.compile(rf'^\s*(?:User \(verbatim\)|{re.escape(relay.VERBATIM)})\s*:\s*'
+                          rf'("(?:\\.|[^"\\])*")(?P<context>.*)', re.I | re.S)
+
+
 def _verbatim(text: str, context: str | None) -> str:
-    """Only the user's words for matching, with relay wrappers decoded."""
+    """Only the user's quoted words for matching; trailing wrapper text is relayer context."""
     own = relay.split(text, context)[0]
+    if m := _QUOTED_USER.match(own):
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
     part = relay._VERBATIM_PART.search(own)
     return part.group(1).strip() if part else own
 
