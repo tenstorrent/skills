@@ -359,11 +359,13 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         return None
     db = p.db
     key = (str(getattr(db, "path", "")), int(task["id"]))
+    planby = prev.get("plan_by") if prev.get("plan_by") in ("jev", "plain") else None
     seen = evidence(*probe) if probe else ""
-    # The wake's reason and probe answer are part of it: a planned check due soon after an event wake on
-    # the same wait is judged by its plan and latest evidence, never handed that event's cached wake.
+    # The wake's reason and a planned check's probe answer are part of it: a planned check due soon after
+    # an event wake on the same wait is judged by its plan and latest evidence, never that cached wake.
     fp = (prev.get("waiting_since"), wait_key(prev), spec_sha, last_run["id"] if last_run else None,
-          prev.get("wake_reason"), prev.get("plan_by"), str(prev.get("woke") or "")[:200], seen,
+          prev.get("wake_reason"), prev.get("plan_by"), str(prev.get("woke") or "")[:200],
+          seen if planby else "",
           hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest())   # a settings change re-decides
     if (got := _WOKE.get(key)) and got[0] == fp and now - got[1] < float(s["max_backoff_s"] or 3600):
         return Decision(**{**got[2].__dict__, "extra": {**got[2].extra, "repeat": True}})
@@ -375,7 +377,6 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         last = {}
     last_gate = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
     woke = str(prev.get("woke") or "").strip().rstrip(".")
-    planby = prev.get("plan_by") if prev.get("plan_by") in ("jev", "plain") else None
     if planby:   # a planned check the gate judges (waketier): no event on its own
         woke = ""
     ended = float(last_run["ended"] or last_run["started"] or now) if last_run else float(prev["waiting_since"])
@@ -403,9 +404,8 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         d = Decision(False, "rule", held[1] + ("; its spec change applies when they end"
                                                if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha else ""),
                      extra={"hold": "checks"})
-    elif held and held[0] == "ended":
-        d = Decision(False, "rule", held[1], extra={"delay_s": 60.0, "hold": "checks", "ended": True}) \
-            if int(gate.get("end_skips") or 0) < int(s["max_skips"]) else Decision(True, "event", held[1])
+    elif held and held[0] == "ended" and int(gate.get("end_skips") or 0) < int(s["max_skips"]):
+        d = Decision(False, "rule", held[1], extra={"delay_s": 60.0, "hold": "checks", "ended": True})
     # A plain spec edit is no event: it sleeps with the task and applies at the next real wake (a probe
     # pass, even with an answer its last turn saw). Its wake_now or `urgent:` line wakes through the
     # daemon's spec wake (escalated). [note 304aeeb6c165c1df]
