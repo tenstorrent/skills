@@ -50,6 +50,7 @@ KV = "queue_wait"   # {"open": {episode: {task, queue, since, opened, seen, acte
 #                     "answers": {"<queue>:<res>": {key, cause, depth, wait, at, keys}}}
 DEFAULT_MIN = 30.0
 URGENT_OWN_MIN = 15.0
+URGENT_OWN_S = URGENT_OWN_MIN * 60
 GRACE_S = 1800.0   # a wait not seen this long ends its episode; a shorter gap is the same wait
 HIST_KEEP_S = 7 * 86400.0
 HIST_MAX = 300
@@ -113,8 +114,14 @@ def own_job(probe: str) -> bool:
 def _live_own_job(probe: str, state: dict | None, since: float) -> bool:
     """Whether current probe evidence shows only the task's own detached jobs running without a failed step."""
     current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
-    failed = current and re.search(r"(?:^|;)\s*[1-9]\d* failed steps?, last at ", str(state.get("reason") or ""))
-    return own_job(probe) and current and state.get("rc") == 1 and not failed
+    if not current or state.get("rc") != 1 or not own_job(probe):
+        return False
+    from . import detach
+    try:
+        rcs = detach._checked(probe)
+        return bool(rcs) and all(detach.state(rc)[0] == "running" and not detach.step_failures(rc) for rc in rcs)
+    except (OSError, ValueError):
+        return False
 
 
 def _task_of(label: str, project: str) -> int | None:
@@ -608,7 +615,9 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
             continue   # its own detached job is live; keep the episode fresh without raising it
         if rec is not None and (parked := rec.pop("parked", None)):
             db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
-        if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"] else urgent_thr if w["queue"] in URGENT_QUEUES else thr):
+        urgent_limit = urgent_thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)
+        if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"]
+                                else urgent_limit if w["queue"] in URGENT_QUEUES else thr):
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
     raised, spill = [], None

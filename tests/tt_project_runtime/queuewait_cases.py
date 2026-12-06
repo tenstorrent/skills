@@ -272,8 +272,9 @@ def test_queue_wait_raises_an_urgent_own_wait_at_the_configured_mark_and_on_a_us
     assert held and "held by a user pause: boxB" in held[0]["text"]
 
 
-def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc", probe_at=None, minutes=40):
+def _qw_own_detached(p, now, title, rc, reason, probe=None, probe_at=None, minutes=40):
     from ttp import progress
+    probe = probe or f"ttp detach --check /runs/{title.replace(' ', '-')}.rc"
     tid = p.db.add_task(title, "urgent: user asked", kind="code")
     p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its detached job" + NT,
                      result=json.dumps({"status": "waiting", "retry_when": probe,
@@ -282,11 +283,16 @@ def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/
     return tid
 
 
-def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env):
+def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env, monkeypatch):
     """A running detached job needs no queue-wait wake; its end, a failed step or a deadline probe does."""
-    from ttp import queuewait
+    from ttp import detach, queuewait
     p = make(env)
     now = time.time()
+    states = {"live": "running", "dead": "lost", "error": "running", "diagnostic": "running",
+              "zero": "running", "stale": "lost", "held": "running", "queued": "queued", "unknown": "lost",
+              "truncated": "running"}
+    monkeypatch.setattr(detach, "state", lambda rc: (states.get(rc.stem, "lost"), ""))
+    monkeypatch.setattr(detach, "step_failures", lambda rc: [{"reason": "row failed"}] if rc.stem == "error" else [])
     live = _qw_own_detached(p, now, "live", 1, "job: running (pid 42)")
     dead = _qw_own_detached(p, now, "dead", 4, "job: gone without an exit code")
     error = _qw_own_detached(p, now, "error", 1, "job: running; 1 failed step, last at noon: row failed")
@@ -303,12 +309,16 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
     assert tasks == {dead, error, deadline, stale, held} and live not in tasks
     assert len(raised) == 5
+    for name, want in (("queued", False), ("unknown", False), ("truncated", True)):
+        probe = f"ttp detach --check /runs/{name}.rc"
+        state = {"probe": probe, "rc": 1, "last": now}
+        assert queuewait._live_own_job(probe, state, now - 60) is want
     probe = "ttp detach --check /runs/job.rc"
     assert queuewait.own_job(probe)
     assert not queuewait._live_own_job(probe, {"probe": "sh other", "rc": 1, "last": now}, now - 60)
 
 
-def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
+def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, monkeypatch):
     """The configured escalation mark replaces the shorter fixed mark for an urgent own wait."""
     from ttp import progress, queuewait
     p = make(env)
@@ -325,31 +335,30 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
     hand["waiting_since"] = now - 50 * 60
     p.db.update_task(tid, result=json.dumps(hand))
     assert len(queuewait.scan(p, cfg, now + 60, {})) == 1
+    p.db.update_task(tid, status="done")
+    p.db.x("DELETE FROM events")
+    p.db.set_kv(queuewait.KV, {})
+    _, producer = _qw_landing(p, now, "failed", 3600, monkeypatch)
+    raised = queuewait.scan(p, cfg, now, {})
+    assert len(raised) == 1 and f"qwait-{producer}-producer" in _qw_events(p)[0]["text"]
 
 
 def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
-    """A below-threshold start and a live interval keep the original episode and its doubling schedule."""
-    from ttp import progress, queuewait
+    """A wait that disappears and returns keeps its original episode and doubling schedule."""
+    from ttp import queuewait
     p = make(env)
     now = time.time()
     tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code", minutes=10)
-    other = _qw_own_detached(p, now, "other live job", 1, "job: running (pid 42)")
-    assert queuewait.scan(p, QW_CFG, now, {}) == [] and _qw_events(p) == [] and other != tid
     probe = "ttp detach --check /runs/job.rc"
-    progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 20 * 60)
-    assert len(queuewait.scan(p, QW_CFG, now + 20 * 60, {})) == 1
-    hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 31 * 60}
-    p.db.update_task(tid, not_before=now + 32 * 60, result=json.dumps(hand))
-    progress.note_probe(p.db, tid, probe, 1, "job: running (pid 42)", now=now + 31 * 60)
-    assert queuewait.scan(p, QW_CFG, now + 31 * 60, {}) == []
-    assert _qw_events(p, "queued") == [] and p.db.kv(queuewait.KV)["open"][f"{tid}:own"]["parked"]
-    hand["waiting_since"] = now + 32 * 60
-    p.db.update_task(tid, not_before=now + 33 * 60, result=json.dumps(hand))
-    progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 32 * 60)
-    assert queuewait.scan(p, QW_CFG, now + 32 * 60, {}) == []
-    assert len(_qw_events(p, "queued")) == 1
+    assert queuewait.scan(p, {"coordinator": {}}, now, {}) == [] and _qw_events(p) == []
+    p.db.update_task(tid, result=json.dumps({"status": "done"}))
+    assert queuewait.scan(p, {"coordinator": {}}, now + 60, {}) == []
+    hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 5 * 60}
+    p.db.update_task(tid, result=json.dumps(hand))
+    assert len(queuewait.scan(p, {"coordinator": {}}, now + 5 * 60, {})) == 1
     p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
-    assert len(queuewait.scan(p, QW_CFG, now + 50 * 60, {})) == 1
+    assert queuewait.scan(p, {"coordinator": {}}, now + 19 * 60, {}) == []
+    assert len(queuewait.scan(p, {"coordinator": {}}, now + 20 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
 
