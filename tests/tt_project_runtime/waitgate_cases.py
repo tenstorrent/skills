@@ -263,6 +263,16 @@ def test_a_planned_check_wakes_on_new_errors_and_follows_a_live_job_to_its_end(e
     assert d.wake and d.by == "event", d
 
 
+def test_a_planned_check_ignores_a_baseline_from_another_wait(env, tmp_path):
+    from ttp import waitgate
+    p = make(env)
+    other = {"status": "waiting", "waiting_for": "another job", "retry_when": "exit 0"}
+    note = {"wake_gate": {"seen": waitgate.evidence(0, ""), "key": waitgate.wait_key(other)}}
+    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), note=note, plan_by="plain")
+    d = _gate_decide(p, tid, probe=(1, "still running"))
+    assert not d.wake and d.by == "rule", "another wait's baseline is no baseline for this one"
+
+
 def test_the_probe_loop_compares_a_pass_with_its_dispatch_answer(env, tmp_path):
     from ttp import daemon, probewake, waitgate
     p = make(env)

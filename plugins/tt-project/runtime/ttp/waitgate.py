@@ -470,7 +470,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                     why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
                 except Exception:
                     why = None
-                known = gate.get("seen") or last_gate.get("seen")
+                known = gate.get("seen") or (last_gate.get("seen") if last_gate.get("key") == wait_key(prev) else None)
                 key = gate.get("seen") and wait_key(prev) or last_gate.get("key")
                 same = bool(seen and probe[0] in _not_yet() and (not known or known == seen and key == wait_key(prev)))
                 d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else "")) if same else \
