@@ -5424,6 +5424,41 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
+def _reexec_selected_runtime(rt, scenario, run, pid):
+    from ttp import cli
+    selected = rt
+    if scenario == "old-hold":
+        selected = rt.parent / ".git" / "ttp-runtime-hold-check"
+        shutil.copytree(rt, selected, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        (selected / ".pid").write_text(str(os.getpid()))
+    selected_cli = selected / "ttp" / "cli.py"
+    selected_cli.write_text(selected_cli.read_text().replace(
+        "    rc_file = Path(a.rc)",
+        '    print(f"ttp checks: runtime module {__file__}", flush=True)\n    rc_file = Path(a.rc)', 1))
+    if scenario in ("startup-failure", "persistent-startup-failure"):
+        # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
+        (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
+        (run / cli.CHECKS_HARNESS_FAULT).write_text("stale fault\n")
+        injection = '            raise OSError(2, "forced re-exec startup fault")'
+        if scenario == "startup-failure":
+            injection = (f'            if not Path({str(run / "startup-retried")!r}).exists():\n'
+                         f'                Path({str(run / "startup-retried")!r}).touch()\n'
+                         '                raise OSError(2, "forced re-exec startup fault")')
+        selected_cli.write_text(selected_cli.read_text().replace(
+            "            arrived = _checks_replace(p, join_rec, out, arrived)",
+            "            arrived = _checks_replace(p, join_rec, out, arrived)\n" + injection, 1))
+    if scenario == "deleted-cwd":
+        selected_cli.write_text(selected_cli.read_text().replace(
+            '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))',
+            '    print("ttp checks: resolving the worktree through Path.cwd", flush=True)\n'
+            '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))', 1))
+    init = rt / "ttp" / "__init__.py"
+    init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
+    if scenario == "old-hold":
+        (rt / "ttp" / "cli.py").unlink()   # the partial new tree cannot take over; use its old hold
+    return selected
+
+
 @pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "persistent-startup-failure",
                                       "deleted-cwd", "check-oserror"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
@@ -5458,37 +5493,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             monkeypatch.setenv("TTP_TASK", "7")   # re-entry must not join its own first registration
         pid = _detached_checks(run, capsys, *command)
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
-        selected = rt
-        if scenario == "old-hold":
-            selected = rt.parent / ".git" / "ttp-runtime-hold-check"
-            shutil.copytree(rt, selected, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            (selected / ".pid").write_text(str(os.getpid()))
-        selected_cli = selected / "ttp" / "cli.py"
-        selected_cli.write_text(selected_cli.read_text().replace(
-            "    rc_file = Path(a.rc)",
-            '    print(f"ttp checks: runtime module {__file__}", flush=True)\n    rc_file = Path(a.rc)', 1))
-        if scenario in ("startup-failure", "persistent-startup-failure"):
-            # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
-            (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
-            (run / cli.CHECKS_HARNESS_FAULT).write_text("stale fault\n")
-            injection = '            raise OSError(2, "forced re-exec startup fault")'
-            if scenario == "startup-failure":
-                injection = (f'            if not Path({str(run / "startup-retried")!r}).exists():\n'
-                             f'                Path({str(run / "startup-retried")!r}).touch()\n'
-                             '                raise OSError(2, "forced re-exec startup fault")')
-            text = selected_cli.read_text().replace(
-                "            arrived = _checks_replace(p, join_rec, out, arrived)",
-                "            arrived = _checks_replace(p, join_rec, out, arrived)\n" + injection, 1)
-            selected_cli.write_text(text)
-        if scenario == "deleted-cwd":
-            selected_cli.write_text(selected_cli.read_text().replace(
-                '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))',
-                '    print("ttp checks: resolving the worktree through Path.cwd", flush=True)\n'
-                '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))', 1))
-        init = rt / "ttp" / "__init__.py"
-        init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
-        if scenario == "old-hold":
-            (rt / "ttp" / "cli.py").unlink()   # the partial new tree cannot take over; use its old hold
+        selected = _reexec_selected_runtime(rt, scenario, run, pid)
         assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
         if scenario == "deleted-cwd":
             # The child still has the old inode as its cwd. The recorded worktree path is a valid replacement.
