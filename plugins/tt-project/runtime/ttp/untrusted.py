@@ -334,7 +334,8 @@ def gh_write(args: list[str], rechecked: bool = False) -> bool:
     if not words or words[0] in READ_GROUPS:
         return False
     if words[0] == "api":
-        if args[:2] == ["api", "graphql"]:
+        from . import prbody
+        if len(args) > 1 and prbody.is_graphql(args[1]):
             return not _graphql_read(args, rechecked)
         from .hook import _gh_write
         return _gh_write(["gh", *args])

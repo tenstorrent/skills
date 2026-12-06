@@ -969,6 +969,11 @@ def test_an_untrusted_input_run_reads_with_a_query_only_graphql_call_and_writes_
            "{pullRequest(number:$number){reviewThreads(first:50){nodes{id isResolved}}}}}")
     read = ["api", "graphql", "-f", f"query={doc}", "-f", "owner=o", "-f", "name=r", "-F", "number=1"]
     assert untrusted.gh_refusal(read) is None
+    for endpoint in ("graphql", "/graphql", "graphql/", "GraphQL", "https://ghe.example.com/api/graphql",
+                     "https://GHE.example.com/API/GraphQL/"):
+        assert untrusted.gh_refusal(["api", endpoint, "-f", "query={viewer{login}}"]) is None, endpoint
+        subscription = ["api", endpoint, "-f", "query={a} subscription{b}"]
+        assert untrusted.gh_refusal(subscription) and "untrusted_input" in untrusted.gh_refusal(subscription), endpoint
     assert untrusted.gh_refusal(["-R", "o/r", "api", "graphql", "--paginate", "--raw-field=query={viewer{login}}",
                                  "-X", "GET", "--jq", ".data"]) is None
     assert "untrusted_input" not in _why(tmp_path, "Bash", {"command": f"gh {shlex.join(read)} | jq .data"})
