@@ -1000,7 +1000,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
         found = list({q.runs / ref / "result.json": q for q in (target, p)}.items())
         found = [(f, q) for f, q in found if f.is_file()]
         if len(found) > 1:
-            found = [(f, q) for f, q in found if q.runs == p.runs and _run_task(q, ref) == str(fix)]
+            found = [(f, q) for f, q in found if q.runs == p.runs and _task_of_run(q, ref) == str(fix)]
             if not found:
                 both = ", ".join(str(q.runs / ref / "result.json") for q in (target, p))
                 return (f"no passing replay: run {ref} exists in more than one project ({both}) and "
@@ -1028,7 +1028,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     return "", str(path)
 
 
-def _run_task(q, run_id: str) -> str:
+def _task_of_run(q, run_id: str) -> str:
     """The id of the task run `run_id` of project `q` belongs to ("" when unknown)."""
     row = q.db.one("SELECT task FROM runs WHERE id = ?", (int(run_id),))
     return str(row["task"]) if row and row["task"] is not None else ""
