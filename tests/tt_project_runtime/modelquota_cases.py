@@ -328,7 +328,7 @@ def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_its_arm_and_its
 ])
 def test_model_quota_a_planned_check_skips_only_the_person_core_keep(env, monkeypatch, reason, check_is_base):
     """Code and non-code routes apply one rule to the same Claude-stay reason."""
-    from ttp import codearm, glmwork, modelquota
+    from ttp import codearm, glmquota, glmwork, modelquota
     setup = _mq_setup if check_is_base else _mq_paced
     p, d = setup(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
     p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
@@ -339,18 +339,53 @@ def test_model_quota_a_planned_check_skips_only_the_person_core_keep(env, monkey
         {"arm": "glm", "run": "claude", "why": reason} if task["kind"] == "code" else None))
     monkeypatch.setattr(glmwork, "keeps_core", lambda *a, **k: reason)
     p.db.set_kv(f"{glmwork.ARM_KV}7", {"arm": "glm", "why": "coin", "share": 1, "ts": now})
-    for kind in ("code", "work"):
+
+    def routed(kind):
         task = {"id": 7, "kind": kind, "priority": 5, "spec": "Goal: watch the job.",
                 "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
         held = {}
-        got = d._route(task, "light", None, now, cls="worker_wake", held=held)
+        return d._route(task, "light", None, now, cls="worker_wake", held=held), held
+
+    for kind in ("code", "work"):
+        got, held = routed(kind)
         if reason == "person":
             want = _RT_MODEL if check_is_base else "vendor/alt-a"
-            assert got["model"] == want and got["fallback"] == "none", (kind, reason, got)
+            assert got and got["model"] == want and got["fallback"] == "none", (kind, reason, got, held)
             if not check_is_base:
                 assert got[modelquota.KEY]["to"] == want, (kind, got)
         else:
-            assert got is None and held["why"] == reason, (kind, reason, got, held)
+            want_why = f"code arm: {reason}" if kind == "code" else reason
+            assert got is None and held["why"] == want_why, (kind, reason, got, held)
+    if reason == "person":
+        entries = []
+        route_entry = d._route_entry
+
+        def capture(*a, **k):
+            e = route_entry(*a, **k)
+            entries.append(e)
+            return e
+
+        monkeypatch.setattr(d, "_route_entry", capture)
+        monkeypatch.setattr(glmquota, "paced", lambda *a, **k: "")
+        modelquota.mark(want)
+        for kind in ("work", "code"):
+            entries.clear()
+            got, held = routed(kind)
+            want_why = f"code arm: {reason}" if kind == "code" else reason
+            assert got is None and held["why"] == want_why, (kind, check_is_base, got, held)
+            if kind == "work":
+                assert entries[-1]["model"] != want and entries[-1]["fallback"] == "none", entries
+        monkeypatch.setattr(modelquota, "until", lambda *a, **k: 0.0)
+        monkeypatch.setattr(d, "_logged_out", lambda name: True)
+        monkeypatch.setattr(d, "_may_probe", lambda name, at: False)
+        for kind in ("work", "code"):
+            entries.clear()
+            got, held = routed(kind)
+            if kind == "work":
+                assert got is None and held["why"] == reason, (kind, check_is_base, got, held)
+                assert entries[-1]["model"] == want and entries[-1]["fallback"] == "auth", entries
+            else:
+                assert got and got["model"] == want and got["fallback"] == "auth", (kind, got, held)
 
 
 def test_model_quota_a_glm_code_arms_person_kept_planned_check_takes_the_check_model(env, monkeypatch):
@@ -384,7 +419,7 @@ def test_model_quota_a_glm_code_arms_person_kept_planned_check_takes_the_check_m
     modelquota.mark("vendor/alt-a")
     held = {}
     assert d._route(task(), "light", None, now, cls="worker_wake", held=held) is None
-    assert held["why"] == "person", "no check-model room: the core keep still decides and says why"
+    assert held["why"] == "code arm: person", "no check-model room: the core keep still decides and says why"
 
     record(8, "claude", "holdout: 0.1")
     assert d._route(task(8), "light", None, now, cls="worker_wake") is None, "a holdout or Claude-arm check stays on core"
@@ -437,6 +472,7 @@ def test_model_quota_a_glm_code_checks_note_matches_the_provider_that_actually_s
 def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):
     from ttp import budget as bud
     from ttp import coordinator as coord
+    from ttp import glmwork
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
     p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
     p.set_config("waiting.check_plan", {"model": "alt-a"})
@@ -456,19 +492,23 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     prov, note = started[-1]
     assert prov == "chat" and note["check_model"]["took"] is True and note["check_model"]["model"] == "alt-a", started
     assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
-    # the check model was picked but the run fell back to core (the endpoint's login, or its slots stayed full): not taken
+    # A check-model route that fell back to core did not take the check model, whatever held the endpoint.
+    monkeypatch.setattr(glmwork, "arm", lambda *a, **k: {"arm": "glm", "why": "coin"})
     orig = d._route
-    monkeypatch.setattr(d, "_route", lambda *a, **k: (lambda e: e and {**e, "fallback": "auth"})(orig(*a, **k)))
-    assert coord.apply(p, [{"type": "task_add", "title": "watch three", "spec": "Goal: watch a third job.\nconclusion: the table",
-                            "tier": "light", "kind": "work", "priority": 5}]) == []
-    three = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
-    p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
-                                                                "wake_reason": "plan_check"}), three["id"]))
-    n = len(started)
-    d.dispatch()
-    monkeypatch.setattr(d, "_route", orig)
-    assert len(started) == n + 1 and started[-1][0] == d.cfg.get("core_provider", "claude"), started[n:]
-    assert started[-1][1]["check_model"]["took"] is False and "auth" in started[-1][1]["check_model"]["why"], started[-1][1]["check_model"]
+    for fallback in ("auth", "quota", "paced"):
+        monkeypatch.setattr(d, "_route", lambda *a, _fallback=fallback, **k: (
+            lambda e: e and {**e, "fallback": _fallback})(orig(*a, **k)))
+        assert coord.apply(p, [{"type": "task_add", "title": f"watch {fallback}", "spec": "Goal: watch another job.\nconclusion: the table",
+                                "tier": "light", "kind": "work", "priority": 5}]) == []
+        held_task = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+        p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
+                                                                    "wake_reason": "plan_check"}), held_task["id"]))
+        n = len(started)
+        d.dispatch()
+        monkeypatch.setattr(d, "_route", orig)
+        assert len(started) == n + 1 and started[-1][0] == d.cfg.get("core_provider", "claude"), started[n:]
+        note = started[-1][1]["check_model"]
+        assert note["took"] is False and note["why"] == f"route {fallback}", note
     # a second planned check while the check model has no room: it does not take it, and its note says why
     from ttp import modelquota
     modelquota.mark("vendor/alt-a")

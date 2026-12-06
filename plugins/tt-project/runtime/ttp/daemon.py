@@ -14266,9 +14266,11 @@ class Daemon:
                 if wake and (check := self._check_model(task)):
                     # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
                     alt = (routed or {}).get(modelquota.KEY) or {}
-                    took = bool(alt.get("to")) and _check_model_matches(check, alt["to"]) and bool(routed) and run_prov == routed["to"]   # the check model itself, started there, not another alternate or the core fallback
+                    took = bool(routed) and run_prov == routed["to"] and routed["fallback"] == "none" \
+                        and _check_model_matches(check, str(routed.get("model") or ""))   # the check model itself started, not another alternate or the core fallback
                     note[CHECK_MODEL_KEY] = {"model": check, "took": took,
-                        "why": (alt.get("why") if took else None) or held.get("why")
+                        "why": (alt.get("why") if took else None)
+                        or (f"a planned check runs on {routed['model']}" if took else "") or held.get("why")
                         or ((f"not on the check model; routed to {routed['to']}" if routed["fallback"] == "none"
                              else f"route {routed['fallback']}") if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
@@ -14952,7 +14954,8 @@ class Daemon:
             why = glmwork.keeps_core(self.p.db, self.cfg, task, tier, cls, picked)
         except Exception as e:   # in doubt, core
             why = f"unchecked: {type(e).__name__}"
-        if why and not (check and glmwork.plan_check_skips(why)) or not s:
+        skip = bool(check and glmwork.plan_check_skips(why))
+        if why and not skip or not s:
             held["why"] = why or "glm_work off"
             return None
         a = glmwork.arm(self.p.db, self.cfg, task, peek=peek)
@@ -14960,6 +14963,9 @@ class Daemon:
             held["why"] = f"holdout: {(a or {}).get('why') or 'no arm'}"
             return None
         e = self._route_entry(task, tier, s["provider"], s["model"], now, glmwork.KEY, cls, glm=True, check=check)
+        if skip and (not e or e["fallback"] != "none" or not _check_model_matches(check, str(e["model"]))):
+            held["why"] = why
+            return None
         return {**e, glmwork.KEY: "glm", **({"pick_effort": s["effort"]} if s["effort"] else {})} if e else None
 
     def _model_pick(self, task: dict, tier: str, peek: bool = False) -> dict | None:
