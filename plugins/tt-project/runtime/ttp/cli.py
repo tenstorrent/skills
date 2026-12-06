@@ -12162,7 +12162,8 @@ def list_tasks(p, a) -> tuple[list[dict], int, int | None]:
         with contextlib.closing(connect_ro(p.state / "project.db")) as conn:
             conn.row_factory = sqlite3.Row
             known = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]
-            keys = known if a.full else [k for k in known if k in pick_fields(a.fields.split(","), known)]
+            asked = known if a.full else pick_fields(a.fields.split(","), known)
+            keys = [k for k in known if k in asked]
             rows, total, limit = _list_tasks(a, lambda sql, args=(): [dict(r) for r in conn.execute(sql, list(args))], "*")
             return [{k: task_outcome(t) if k == "status" else t[k] for k in keys} for t in rows], total, limit
     return _list_tasks(a, p.db.q, "id,status,kind,result,tier,title,labels,not_before,blocked_reason,depends_on")
@@ -12227,6 +12228,8 @@ def cmd_task(a) -> None:
             die(str(e))
         print(f"task #{tid} queued" + note)
     elif a.action == "list":
+        if a.kind is not None and a.kind not in TASK_KINDS:
+            die(f"--kind must be one of {', '.join(TASK_KINDS)}")
         try:
             rows, total, limit = list_tasks(p, a)
         except UnknownField as e:
@@ -12236,8 +12239,7 @@ def cmd_task(a) -> None:
         from . import blindreview
         title = blindreview.scrub if blindreview.caller_blind() else str   # a blind review sees no model names
         if a.fields is not None or a.full:   # whole records, or the asked columns of them, read in one go
-            print(json.dumps([{k: title(v) if k in ("title", "spec") and v else v for k, v in t.items()} for t in rows],
-                             indent=2, default=str))
+            print(json.dumps(blindreview.mask(rows) if blindreview.caller_blind() else rows, indent=2, default=str))
             return
         from .coordinator import starts_text   # a queued task held to a later start says when and why
         starts = {t["id"]: starts_text(t, plain=True, where=p, db=p.db) for t in rows if t["status"] == "queued"}

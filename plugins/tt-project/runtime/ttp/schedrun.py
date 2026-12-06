@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -264,6 +265,10 @@ def recent_runs(state: Path, name: str) -> list[dict]:
         return []
 
 
+TIMEOUT_RUNS_SHOWN = 8      # the newest kept runs a timed-out schedule's fix task lists
+TIMEOUT_RERUN_FACTOR = 3    # the hand rerun's limit, in multiples of the schedule's own
+
+
 def timeout_note(state: Path, name: str, command: str, errors: list[str]) -> str:
     """The lines a command schedule's fix task gets when its runs timed out: how long the last one ran
     before the kill and how long its kept runs took, oldest first, so a grown input (a longer queue) shows
@@ -273,9 +278,9 @@ def timeout_note(state: Path, name: str, command: str, errors: list[str]) -> str
     if not limits:
         return ""
     took = [f"{r['s']:g} s" + (" (killed)" if isinstance(r.get("rc"), str) else "")
-            for r in recent_runs(state, name)[-8:] if isinstance(r.get("s"), (int, float))]
+            for r in recent_runs(state, name)[-TIMEOUT_RUNS_SHOWN:] if isinstance(r.get("s"), (int, float))]
     return (f"It timed out: its last run was killed after {limits[-1]:g} s, its limit."
             + (f" Its kept runs took, oldest first: {', '.join(took)}." if took else "")
-            + f" No rerun without the limit is on record: first time one by hand with a longer one "
-              f"(`time timeout {3 * limits[-1]:g} {command}`) and put in your hand-off how long it took or that "
-              f"it never ended.")
+            + f" No rerun without the limit is on record: first time one by hand with a longer one (`time timeout "
+              f"{TIMEOUT_RERUN_FACTOR * limits[-1]:g} sh -c {shlex.quote(command)}`) and put in your hand-off how long "
+              f"it took or that it never ended.")

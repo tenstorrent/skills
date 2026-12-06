@@ -67,10 +67,23 @@ def test_task_list_filters_on_open_status_and_kind_and_refuses_unknown_fields(en
     for args, said in ((["list", "--json", "--fields", "id,bogus"], "unknown field(s): bogus; known: id, "),
                        (["list", "--fields", "id"], "--fields and --full need --json"),
                        (["list", "--json", "--fields", "id", "--full"], "do not go together"),
-                       (["show", str(code), "--full"], "go with list")):
+                       (["show", str(code), "--full"], "go with list"),
+                       (["list", "--kind", "cod"], "--kind must be one of question, code,")):
         with pytest.raises(SystemExit) as e:
             cli.main(["task", "demo", *args])
         err = capsys.readouterr().err
         assert e.value.code == 2 and said in err, err
     cli.main(["task", "demo", "add", "default kind", "--spec", "s"])
     assert p.db.q("SELECT kind FROM tasks ORDER BY id DESC LIMIT 1")[0]["kind"] == "work"
+
+
+def test_task_list_full_hides_model_provider_and_spend_from_a_blind_review(env, monkeypatch, capsys):
+    """A blind review reading whole task records sees no model, provider, effort or spend, as `task show` hides them."""
+    p = make(env)
+    tid = p.db.add_task("opus did this", "a spec naming opus", kind="code", tier="light", origin="user")
+    p.db.update_task(tid, model="claude-opus-5-5", provider="claude", spent_usd=1.5)
+    assert "opus" in _tl(capsys, "--json", "--full").out
+    monkeypatch.setenv("TTP_BLIND", "1")
+    out = _tl(capsys, "--json", "--full").out
+    row = json.loads(out)[0]
+    assert "opus" not in out.lower() and not {"model", "provider", "spent_usd"} & set(row) and row["id"] == tid

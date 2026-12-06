@@ -1802,17 +1802,17 @@ def test_a_timed_out_command_schedules_fix_task_says_how_long_its_runs_took(env)
     run_env = {**os.environ, "TTP_PROJECT": str(p.base), "TTP_SCHEDULE": "drain"}
     schedrun.run_group("true", cwd=str(p.root), timeout=10, env=run_env)
     with pytest.raises(subprocess.TimeoutExpired):
-        schedrun.run_group("sleep 30", cwd=str(p.root), timeout=1, env=run_env)
+        schedrun.run_group("cd . && sleep 30", cwd=str(p.root), timeout=1, env=run_env)
     quick, killed = schedrun.recent_runs(p.state, "drain")
     assert quick["rc"] == 0 and quick["s"] < 5 and killed["rc"] == "timed out after 1 s" and 1 <= killed["s"] < 10
     d = dm.Daemon(p.base)
-    s = {"name": "drain", "kind": "command", "every_s": 600, "payload": '{"command": "sleep 30", "timeout_s": 1}',
+    s = {"name": "drain", "kind": "command", "every_s": 600, "payload": '{"command": "cd . && sleep 30", "timeout_s": 1}',
          "last_status": "error: timed out after 1 s"}
     d._schedule_broken(s, "error: timed out after 1 s")
     spec = p.db.one("SELECT spec FROM tasks WHERE labels LIKE '%schedule_fix:drain%'")["spec"]
     assert "its last run was killed after 1 s, its limit." in spec
     assert f"Its kept runs took, oldest first: {quick['s']:g} s, {killed['s']:g} s (killed)." in spec
-    assert "(`time timeout 3 sleep 30`)" in spec and "how long it took or that it never ended" in spec
+    assert "(`time timeout 3 sh -c 'cd . && sleep 30'`)" in spec and "how long it took or that it never ended" in spec
     d._schedule_broken({**s, "name": "other", "last_status": "error: exit 1"}, "error: exit 1")
     other = p.db.one("SELECT spec FROM tasks WHERE labels LIKE '%schedule_fix:other%'")["spec"]
     assert "Last errors: error: exit 1 | error: exit 1\n\nFind out why" in other and "timed out" not in other
