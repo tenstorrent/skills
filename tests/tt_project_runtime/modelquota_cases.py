@@ -300,32 +300,20 @@ def test_model_quota_a_planned_check_names_its_model_short_and_user_ordered_task
     assert (routed(origin="user") or {}).get("model") != "vendor/alt-a", "no room: the usual route decides"
 
 
-def test_model_quota_a_planned_check_of_a_code_arm_task_takes_the_check_model_and_its_other_runs_stay_on_core(env, monkeypatch):
-    """check-model: the code arm owns every run of its code task (Sonnet, Claude or a bounce to Opus), but a planned check
-    of it (user-ordered, chat-linked or not) may take the check model; an end check, a device task and a wake that
-    is no planned check stay with the arm, and a check with no room says why it stayed."""
+def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_the_arm_and_its_run_note_says_why(env, monkeypatch):
+    """check-model: the code arm (and its keep-core stays: holdout, device, bounce) owns every run of its code task, so a
+    planned check of it takes no check model; its route reason names the arm's why."""
     from ttp import modelquota
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
     p.set_config("waiting.check_plan", {"model": "alt-a"})
     d._load_config()
-    now = time.time()
-    arm = {"arm": "sonnet", "run": "sonnet", "why": "coin"}
-
-    def routed(wake="plan_check", result=None, held=None, **task):
-        t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.", **task,
-             "result": json.dumps({"status": "waiting", "wake_reason": wake, **(result or {})})}
-        return d._route(t, "light", None, now, cls="worker_wake", arm=dict(arm), held=held)
-    for kw in ({}, {"origin": "user"}, {"origin": "user", "reply_chat": "c1"}):
-        got = routed(**kw)
-        assert got["model"] == "vendor/alt-a" and got["fallback"] == "none" and got[modelquota.KEY]["to"] == "vendor/alt-a", (kw, got)
-    arm["run"] = "opus"
-    assert routed()["model"] == "vendor/alt-a", "a bounced task's planned check takes it too"
-    for how in ({"wake": "timer"}, {"result": {"escalated_wake": True}}, {"resources": ["board-device"],
-                                                                         "spec": "Goal: reset the device with tt-smi and run the test"}):
-        assert routed(**how) is None, how
-    modelquota.mark("vendor/alt-a")
-    held = {}
-    assert routed(held=held) is None and held["why"], "no room: the arm's core run says why"
+    t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.",
+         "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+    for run, why in (("claude", "device"), ("opus", "needs Opus: design")):
+        held = {}
+        assert d._route(t, "light", None, time.time(), cls="worker_wake", arm={"arm": "glm", "run": run, "why": why}, held=held) is None
+        assert held["why"] == f"code arm: {why}", held
+    assert d._check_model(t) == "alt-a", "the setting itself applies: only the arm's keep decides"
 
 
 def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note_and_run_json(env, monkeypatch):

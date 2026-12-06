@@ -14860,12 +14860,8 @@ class Daemon:
             e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True, glm=s["glm_work"], check=check)
             return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
                     **({"pick_effort": s["effort"]} if s["effort"] else {})}
-        if arm:   # the arm owns every run of its code task: the tier route never moves one; only a planned check may take the check model
-            alt = self._check_alt(task, "", check, now, tier) if check else None
-            e = self._route_entry(task, tier, route.TO, alt["to"], now, cls=cls, arm=True, glm=True, check=check) if alt else None
-            if e and e["fallback"] == "none":
-                return e
-            held["why"] = f"check model: {e['fallback']}" if e else "no check model with room" if check else "code arm run stays on its model"
+        if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
+            held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):
             return self._glm_route(task, tier, picked, now, cls, peek, held, check)   # the GLM work route decides every run (device_only: device runs)
