@@ -5472,6 +5472,30 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
+def _reexec_holders(scenario, monkeypatch, checkcap, testslots):
+    if scenario != "parked":
+        return [checkcap.acquire("other")]
+    monkeypatch.setenv("TTP_TEST_POOL", "2")
+    monkeypatch.setattr(testslots, "pool_room", lambda *a, **k: True)
+    return [testslots.acquire("other 1", project_name="px"), testslots.acquire("other 2", project_name="px")]
+
+
+def _park_reexec(run, pid, p, held):
+    from ttp import checkcap, checksqueue, cli, locks, testslots
+    info = json.loads((run / cli.CHECKS_PID).read_text())
+    (run / checksqueue.PARK).write_text(json.dumps({"pid": pid, "started": info["started"]}))
+    for g in held:
+        g.close()
+    held.clear()
+    assert _wait_for(lambda: json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked"))
+    lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
+    slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
+    assert lane_probe is not None and slot_probe is not None, "a parked re-exec holds no lane or host slot"
+    lane_probe.close()
+    slot_probe.close()
+    (run / checksqueue.PARK).unlink()
+
+
 def _reexec_selected_runtime(rt, scenario, run, pid):
     from ttp import cli
     selected = rt
@@ -5537,7 +5561,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     # runtime. Its launcher takes a whole hold or the complete new tree, and a startup fault is never
     # confused with an OSError from the check command itself.
     import signal
-    from ttp import checkcap, checksqueue, cli, locks, testslots
+    from ttp import checkcap, cli, locks, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     rt = tmp_path / "installed" / "runtime"
     shutil.copytree(pathlib.Path(cli.__file__).parents[1], rt, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -5547,12 +5571,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     monkeypatch.setattr(cli, "__file__", str(rt / "ttp" / "cli.py"))   # the child imports the installed copy
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
-    if scenario == "parked":
-        monkeypatch.setenv("TTP_TEST_POOL", "2")
-        monkeypatch.setattr(testslots, "pool_room", lambda *a, **k: True)
     monkeypatch.delenv(checkcap.REEXEC_ENV, raising=False)
-    held = ([testslots.acquire("other 1", project_name="px"), testslots.acquire("other 2", project_name="px")]
-            if scenario == "parked" else [checkcap.acquire("other")])
+    held = _reexec_holders(scenario, monkeypatch, checkcap, testslots)
     ran = tmp_path / "ran"
     pid = None
     try:
@@ -5582,18 +5602,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             if failing_check:
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
         if scenario == "parked":
-            info = json.loads((run / cli.CHECKS_PID).read_text())
-            (run / checksqueue.PARK).write_text(json.dumps({"pid": pid, "started": info["started"]}))
-            for g in held:
-                g.close()
-            held = []
-            assert _wait_for(lambda: json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked"))
-            lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
-            slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
-            assert lane_probe is not None and slot_probe is not None, "a parked re-exec holds no lane or host slot"
-            lane_probe.close()
-            slot_probe.close()
-            (run / checksqueue.PARK).unlink()
+            _park_reexec(run, pid, p, held)
         for g in held:
             g.close()
         held = []
