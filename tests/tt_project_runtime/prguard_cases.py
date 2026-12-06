@@ -872,3 +872,33 @@ def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_r
     assert gh("api", "-X", "PATCH", "repos/acme/widgets/issues/7", "-f", "body=y")[0] == 0
     gh = _body_race(env, tmp_path / "offline", pulls="offline")[0]   # cannot tell: checked, never read
     assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1
+
+
+def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from ttp import prread
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / prread.STATE).write_text("{}")
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    both = threading.Barrier(2)
+
+    def live(real, args):
+        both.wait(timeout=5)
+        return f"acme/widgets#{args[2]}", f"body {args[2]}"
+
+    loads = prread.json.loads
+
+    def slow_loads(raw):
+        seen = loads(raw)
+        time.sleep(0.1)   # both unlocked readers parse before either can write
+        return seen
+
+    monkeypatch.setattr(prread, "_call", live)
+    monkeypatch.setattr(prread.json, "loads", slow_loads)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(lambda n: prread.gate(["pr", "view", n], "gh", None), ("7", "8"))) == [None, None]
+    assert set(loads((run / prread.STATE).read_text())) == {"acme/widgets#7", "acme/widgets#8"}

@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from .project import durable_write
+from .util import flocked
 
 VIEW_VALUES = {"-R", "--repo", "--json", "-q", "--jq", "-t", "--template"}
 STATE = "pr-bodies.json"
@@ -105,16 +106,17 @@ def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
     kind, fetch, body = what
     live = _call(real, fetch)
     state = Path(run) / STATE
-    try:
-        seen = json.loads(state.read_text())
-    except (OSError, ValueError):
-        seen = {}
     if live is None:
         return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
     key, text = live
-    stale = kind != "read" and seen.get(key) != _hash(text)
-    seen[key] = _hash(text if kind == "read" or stale or body is None else body)
-    durable_write(state, json.dumps(seen))
+    with flocked(state.with_name(f"{STATE}.lock")):
+        try:
+            seen = json.loads(state.read_text())
+        except (OSError, ValueError):
+            seen = {}
+        stale = kind != "read" and seen.get(key) != _hash(text)
+        seen[key] = _hash(text if kind == "read" or stale or body is None else body)
+        durable_write(state, json.dumps(seen))
     if not stale:
         return None
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
