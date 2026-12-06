@@ -6358,7 +6358,8 @@ def tend(p: Project) -> list[str]:
             _malformed(marker, e)
             m = read_dict(marker)
         if len(_retries(m)) > len(_retries(before)):
-            cleared.append(f"requeued push marker {marker.name} after a host reboot ({retry_words(m)})")
+            why = str(_retries(m)[-1].get("detail") or "no retry cause recorded")
+            cleared.append(f"requeued push marker {marker.name}: {why} ({retry_words(m)})")
         before = before.get("status")
         if before in ("running", "queued") and m.get("status") == "failed":
             task = f" of task {m['task']}" if m.get("task") else ""

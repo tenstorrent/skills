@@ -24823,6 +24823,31 @@ def _gone_push_marker(p):
     return wt, marker, m
 
 
+def test_tend_words_each_requeue_by_its_own_retry_cause(env, monkeypatch):
+    """The tender's line gives the recorded cause of the requeue: a reboot or a gone worktree, never one for both."""
+    from ttp import push
+    p = make(env)
+    wt, marker, m = _gone_push_marker(p)
+
+    def tended(requeued: dict) -> str:
+        """The tender's line when its settle step leaves `requeued` where `m` (no retries) was."""
+        marker.write_text(json.dumps(m))
+        monkeypatch.setattr(push, "_tend_one", lambda *_: requeued)
+        (line,) = push.tend(p)
+        return line
+
+    assert push._requeue_gone(marker, wt)
+    line = tended(json.loads(marker.read_text()))
+    assert "was removed while this push ran" in line and "reboot" not in line, line
+    after_reboot = {**m, "retry_max": 3, "boot": "an-earlier-boot"}
+    marker.write_text(json.dumps(after_reboot))
+    assert push._requeue_rebooted(marker, after_reboot)
+    line = tended(json.loads(marker.read_text()))
+    assert "the host rebooted while this push ran" in line and "worktree" not in line, line
+    line = tended({**m, "retries": [{"cause": "x"}]})
+    assert "no retry cause recorded" in line and "reboot" not in line, line
+
+
 def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_again(env):
     """The worktree made afresh at the queued head, the marker queued for the daemon with the cause
     recorded; with its retries spent it is left to be recorded as failed."""
