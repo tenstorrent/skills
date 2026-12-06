@@ -143,6 +143,7 @@ def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_pat
     # The same answer (its clock time masked): the last turn saw it and handed the same wait back.
     d = _gate_decide(p, tid, probe=(0, out.replace("10:01:02", "10:31:40")))
     assert not d.wake and d.by == "rule" and "already saw" in d.reason, d
+    skip_id = d.log_id
     d = _gate_decide(p, tid, probe=(0, "job finished rc=0; 5 new rows"))
     assert d.wake and d.by == "event" and d.reason == "its probe passed", d
     _gate_set(p, tid, waiting_for="another job")   # the last turn waited on something else
@@ -150,8 +151,19 @@ def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_pat
     wakes = waketier.stats(p.db, "UTC")
     assert wakes["same_answer_skips"] == 1
     assert "same answer: 1 model-free skip" in waketier.text(wakes)
-    p.db.x("UPDATE wake_gate SET outcome='miss'")
+    p.db.x("UPDATE wake_gate SET outcome='miss' WHERE id=?", (skip_id,))
     assert waketier.stats(p.db, "UTC")["same_answer_skips"] == 0
+
+
+def test_a_probe_pass_keeps_its_dispatch_wait_key(env, tmp_path):
+    from ttp import probewake, waitgate
+    p = make(env)
+    old = {"status": "waiting", "waiting_for": "the old job", "retry_when": "exit 0"}
+    note = {"woke_probe": probewake.record("exit 0", 0, "ready", time.time()),
+            "wake_gate": {"key": waitgate.wait_key(old)}}
+    tid = _gate_task(p, tmp_path, "exit 0", note=note, woke="probe passed", waiting_for="the new job")
+    d = _gate_decide(p, tid, probe=(0, "ready"))
+    assert d.wake and d.by == "event", "the run's new hand-off cannot relabel its dispatch baseline"
 
 
 def test_a_same_answer_from_a_different_probe_does_not_skip_a_probe_pass(env, tmp_path):

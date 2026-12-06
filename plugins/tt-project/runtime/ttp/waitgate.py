@@ -436,7 +436,8 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         hand = read_dict(Path(last_run["dir"], "result.json")) if last_run and last_run["dir"] else {}
         if not last_seen and rec and rec.get("seen") and rec.get("cmd") == prev.get("retry_when") \
                 and hand.get("status") == "waiting":
-            last_seen, last_key = rec["seen"], wait_key(hand)
+            last_seen = rec["seen"]
+            last_key = last_key or wait_key(hand)
         ends = str((last_run or {}).get("status") or "")
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
             d = Decision(True, "event", "its probe passed and its spec changed since the last turn")
