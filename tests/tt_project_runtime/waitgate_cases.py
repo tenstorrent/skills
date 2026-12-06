@@ -242,9 +242,14 @@ def test_the_wake_gate_sleeps_every_unchanged_planned_check(env, tmp_path, plan_
 
 
 def test_a_planned_check_wakes_on_new_errors_and_follows_a_live_job_to_its_end(env, tmp_path):
+    from ttp import waitgate
     p = make(env)
     tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="plain")
     assert _gate_decide(p, tid).wake, "no current answer and no baseline cannot prove a no-op"
+    d = _gate_decide(p, tid, probe=(1, "still running"))
+    assert not d.wake and d.by == "rule", "the first not-yet answer is no event even without a baseline"
+    prev = json.loads(p.db.task(tid)["result"])
+    p.db.update_task(tid, result=json.dumps(waitgate.skipped(prev, d, time.time())))
     d = _gate_decide(p, tid, probe=(1, "Traceback (most recent call last):"))
     assert d.wake and d.by == "event", d
 

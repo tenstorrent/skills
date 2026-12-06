@@ -464,15 +464,15 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             if d and d.extra.get("pending") and gate.get("pending"):   # one wait for an answer per wait, never a loop
                 d = Decision(True, "fallback", "Haiku gave no answer within a minute", extra={"unanswered": True})
             if planby and (d is None or d.by == "fallback"):
-                # A planned check with the answer its last run waited on sleeps; without that baseline
-                # there is no evidence that this check would only hand the same wait back.
+                # A planned check sleeps on the answer its last run waited on; its first not-yet answer
+                # is also no event when a run the gate did not dispatch left no baseline.
                 try:
                     why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
                 except Exception:
                     why = None
                 known = gate.get("seen") or last_gate.get("seen")
                 key = gate.get("seen") and wait_key(prev) or last_gate.get("key")
-                same = bool(seen and known == seen and key == wait_key(prev))
+                same = bool(seen and (not known or known == seen and key == wait_key(prev)))
                 d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else "")) if same else \
                     Decision(True, "event", "its planned check has a new or unrecorded probe answer")
             if (d is None or d.by == "fallback") and probe and probe[0] in _not_yet():

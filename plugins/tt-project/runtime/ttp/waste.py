@@ -192,7 +192,7 @@ def _new_result(db, p, r: dict, prev: dict | None) -> bool:
     return runcap.committed(p, db.one("SELECT * FROM tasks WHERE id=?", (r["task"],)) or {}, r) is True
 
 
-def _no_op_planned(r: dict, prev: dict | None) -> bool:
+def _no_op_planned(db, p, r: dict, prev: dict | None) -> bool:
     """Whether a planned-check run's only outcome was the previous run's wait again."""
     try:
         note = json.loads(r["note"] or "{}")
@@ -201,7 +201,8 @@ def _no_op_planned(r: dict, prev: dict | None) -> bool:
     wake = note.get("wake") if isinstance(note, dict) else None
     hand = runcap.handoff(r)
     return isinstance(wake, dict) and wake.get("reason") == "plan_check" and hand.get("status") == "waiting" \
-        and waitgate.wait_key(hand) == waitgate.wait_key(runcap.handoff(prev) if prev else {})
+        and waitgate.wait_key(hand) == waitgate.wait_key(runcap.handoff(prev) if prev else {}) \
+        and runcap.committed(p, db.one("SELECT * FROM tasks WHERE id=?", (r["task"],)) or {}, r) is not True
 
 
 def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dict:
@@ -259,7 +260,7 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
             got = "rereview"
         elif task in sets["review_rounds"]:
             got = "review_rounds"
-        elif _no_op_planned(r, prev.get(r["id"])) and not _new_result(db, p, r, prev.get(r["id"])):
+        elif _no_op_planned(db, p, r, prev.get(r["id"])):
             got = "no_op_planned"
         elif task in sets["done"] and budget.wasted(r):
             got = "crashed"
