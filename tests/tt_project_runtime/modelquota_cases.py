@@ -339,6 +339,19 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     prov, note = started[-1]
     assert prov == "chat" and note["check_model"]["took"] is True and note["check_model"]["model"] == "alt-a", started
     assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
+    # the check model was picked but the run fell back to core (the endpoint's login, or its slots stayed full): not taken
+    orig = d._route
+    monkeypatch.setattr(d, "_route", lambda *a, **k: (lambda e: e and {**e, "fallback": "auth"})(orig(*a, **k)))
+    assert coord.apply(p, [{"type": "task_add", "title": "watch three", "spec": "Goal: watch a third job.\nconclusion: the table",
+                            "tier": "light", "kind": "work", "priority": 5}]) == []
+    three = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+    p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
+                                                                "wake_reason": "plan_check"}), three["id"]))
+    n = len(started)
+    d.dispatch()
+    monkeypatch.setattr(d, "_route", orig)
+    assert len(started) == n + 1 and started[-1][0] == d.cfg.get("core_provider", "claude"), started[n:]
+    assert started[-1][1]["check_model"]["took"] is False and "auth" in started[-1][1]["check_model"]["why"], started[-1][1]["check_model"]
     # a second planned check while the check model has no room: it does not take it, and its note says why
     from ttp import modelquota
     modelquota.mark("vendor/alt-a")

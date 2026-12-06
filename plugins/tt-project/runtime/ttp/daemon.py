@@ -14231,9 +14231,10 @@ class Daemon:
                     note[route.CORE_WHY] = held["why"]
                 if wake and (check := self._check_model(task)):
                     # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
-                    to = (routed or {}).get(modelquota.KEY, {}).get("to") or ""
-                    note[CHECK_MODEL_KEY] = {"model": check, "took": bool(to) and _check_model_matches(check, to),
-                        "why": (routed or {}).get(modelquota.KEY, {}).get("why") or held.get("why")
+                    alt = (routed or {}).get(modelquota.KEY) or {}
+                    took = bool(alt.get("to")) and _check_model_matches(check, alt["to"]) and bool(routed) and run_prov == routed["to"]   # the check model itself, started there, not another alternate or the core fallback
+                    note[CHECK_MODEL_KEY] = {"model": check, "took": took,
+                        "why": (alt.get("why") if took else None) or held.get("why")
                         or (f"route {routed.get('fallback')}" if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
