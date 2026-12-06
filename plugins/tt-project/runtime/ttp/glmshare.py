@@ -417,6 +417,7 @@ KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True,
            "unrecorded": False, "quota split": False, CAPACITY_KEEPER: False}
 SKIPS = ("wait_skipped_urgent", "wait_skipped_exempt")   # capacity causes where the start did not wait for GLM's window
 CAPACITY = ("quota", "paced", "busy_wait_expired")   # route fallbacks for GLM having no room, not a rule keeping it off
+LIMITED = ("rate_limit", "busy")   # the endpoint's own 429 or a held gate: GLM had no room for the run, read as capacity in the report only
 _WHY = (("policy", "policy files"), ("lineage", "lineage misses"), ("needs opus", "needs_opus bounce"),
         ("needs_opus", "needs_opus bounce"), ("person", "person"), ("untrusted", "untrusted"),
         ("conclusion", "conclusion floor"), ("design", "design or optimization"), ("optim", "design or optimization"),
@@ -463,7 +464,7 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
     if ent.get("capacity_cause"):
         return str(ent["capacity_cause"]), True
     started = float(run.get("started") or 0)
-    if ent.get(modelquota.KEY) and ent.get("fallback") not in CAPACITY:   # served by a listed alternate: it did not fall back
+    if _alt_served(ent):   # served by a listed alternate: it did not fall back
         return "quota_alternate", False
     if ent.get("to") and run.get("provider") == ent["to"]:
         return MIDRUN, False
@@ -486,12 +487,18 @@ def room_at_start(run: dict, ent: dict) -> bool | None:
     return None
 
 
+def _alt_served(ent: dict) -> bool:
+    """Whether a listed quota alternate (modelquota record on the route entry) took the run: its fallback is none or
+    the run's own end, never a fallback that started it on core (auth, flash, a cool-down)."""
+    return bool(ent.get(modelquota.KEY)) and ent.get("fallback") in ("", None, "none", *route.RUN_CAUSES)
+
+
 def _quota_alt_keeper(ent: dict) -> str:
     """The keeper of a run a listed quota alternate served instead of GLM (modelquota record on its route entry):
     the capacity fallback while GLM's bucket was empty or minute-capped, else `quota split` (GLM had room and the
     alternate had more); '' for a run with no such record."""
     alt = ent.get(modelquota.KEY)
-    if not isinstance(alt, dict) or not alt:
+    if not isinstance(alt, dict) or not _alt_served(ent):
         return ""
     return CAPACITY_KEEPER if float(alt.get("until") or 0) > 0 or alt.get("minute") else "quota split"
 
@@ -517,7 +524,7 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
     why = str(arm.get("why") or "").lower()
     if arm.get("arm") == "glm" and why.startswith("coin at"):
         why = ""   # picked for GLM: "coin at holdout 0.1" names the coin, not the holdout arm; its route says why not
-    if not why and ent.get("fallback") in CAPACITY:
+    if not why and ent.get("fallback") in (*CAPACITY, *LIMITED):
         return CAPACITY_KEEPER
     if not why and (named := _quota_alt_keeper(ent)):
         return named

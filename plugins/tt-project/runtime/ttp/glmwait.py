@@ -83,17 +83,14 @@ def room_in(cfg: dict, routed: dict, now: float) -> float | None:
     A quota fallback reads its bucket's refill; a paced one reads GLM's live quota (short: the wait to its
     reset, else the next UTC hour); a busy_wait_expired start is about full slots, not GLM's quota, and
     stays None."""
-    from . import glmquota, modelquota
-    if routed.get("fallback") == "quota":
-        until = float((routed.get(modelquota.KEY) or {}).get("until") or 0)
-        return round(max(0.0, until - now), 1) if until else None
-    if routed.get("fallback") == "paced":
-        v = glmquota.view(cfg, now)
-        if not v:
-            return None
-        if not v.get("short"):
-            return 0.0
-        return round(max(0.0, window(cfg, routed, now, now) - now), 1)
+    from . import glmquota
+    fb = routed.get("fallback")
+    if fb == "paced" and not (v := glmquota.view(cfg, now)):
+        return None
+    if fb == "paced" and not v.get("short"):
+        return 0.0
+    if fb in ("quota", "paced") and (end := window(cfg, routed, now, now)):
+        return round(max(0.0, end - now), 1)
     return None
 
 
