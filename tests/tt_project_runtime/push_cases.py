@@ -19469,6 +19469,26 @@ def _two_worktrees(env, monkeypatch, py1, py2=None):
     return p, wts, pushpass.tree_of(repo, "HEAD"), dict(os.environ)
 
 
+def test_a_push_check_pass_normalizes_only_an_automatic_git_ceiling(env, monkeypatch):
+    """The automatic ceiling is location-only, but ceilings a check sets itself stay part of its environment."""
+    from ttp import push, pushpass
+    _, repo, _, _ = _push_setup(env, monkeypatch, ["true"])
+    wts = []
+    for name in ("one", "two"):
+        wt = env["tmp"] / name / "review"
+        wt.parent.mkdir()
+        _git_out(repo, "worktree", "add", "-q", "--detach", str(wt), "HEAD")
+        wts.append(wt)
+    cenv = dict(os.environ)
+    assert len({pushpass.env_id(wt, "true", cenv, "tip") for wt in wts}) == 1
+    ids = []
+    for wt in wts:
+        cmd = push.Check("true")
+        cmd.env = (("GIT_CEILING_DIRECTORIES", push._GIT_CEILING_INHERIT + str(wt)),)
+        ids.append(pushpass.env_id(wts[0], cmd, cenv, "tip"))
+    assert ids[0] != ids[1]
+
+
 def test_a_push_check_pass_serves_another_worktree_of_the_tree_with_its_own_venv(env, monkeypatch):
     """A pass recorded in one worktree is reused in another of the same tree whose own venv runs the
     same interpreter with the same packages: where the worktree and its venv live is not the

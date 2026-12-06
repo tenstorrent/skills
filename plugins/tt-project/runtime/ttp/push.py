@@ -620,6 +620,9 @@ def outside_scope(checks: list[Check], skipped: list[str]) -> bool:
             and all(getattr(s, "scoped", False) for s in own))
 
 
+_GIT_CEILING_INHERIT = "${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}"
+
+
 def check_argv(cmd: str, top: str | Path | None = None, env: dict | None = None, commit: str = "") -> list[str]:
     """How a check command runs: first-failure semantics, so `a; b` fails when `a` fails and a
     pipeline fails when any stage does (bash `-e -o pipefail`; plain `sh -e` where bash is missing).
@@ -638,7 +641,7 @@ def check_argv(cmd: str, top: str | Path | None = None, env: dict | None = None,
                                 dict(getattr(cmd, "literal_env", ()) or ()), spill)
     if top:   # git in the check finds the worktree's repository or none, never one above it (a removed worktree)
         exports.setdefault("GIT_CEILING_DIRECTORIES",
-                           "${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}" + str(_toplevel(Path(top)).parent))
+                           _GIT_CEILING_INHERIT + str(_toplevel(Path(top)).parent))
     cmd = venv_cmd(cmd, top, env) if top else cmd
     cmd = remotecheck.exports(exports) + testslots.clamp_for(cmd, env)
     bash = shutil.which("bash")

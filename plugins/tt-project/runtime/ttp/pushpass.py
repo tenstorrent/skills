@@ -43,7 +43,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import leakfile, push
+from . import leakfile, push, remotecheck
 from .project import Project, write_json
 
 STORE = "push_check_passes.json"     # under the project's state: {"passes": [{"key", "tree", "cmd", "batch", "ts", "parts", "head", "tip"}]}
@@ -189,9 +189,15 @@ def env_parts(wt: Path, cmd: str, env: dict, tip: str) -> dict:
     if host := push.remote_host(cmd):
         return {"host": host, "cmd": str(cmd), "env": dict(getattr(cmd, "env", ()) or ()), "tip": tip or ""}
     roots = _roots(wt)
-    # check_argv prefixes git's ceiling, the worktree's parent: location-only too, but not elsewhere in the command.
-    ceiling = str(push._toplevel(Path(wt)).parent)
-    argv = [_local(str(w).replace(ceiling, WT + "/..", 1), roots) for w in push.check_argv(cmd, wt, env)]
+    argv = [str(w) for w in push.check_argv(cmd, wt, env)]
+    if "GIT_CEILING_DIRECTORIES" not in dict(getattr(cmd, "env", ()) or ()):
+        # Normalize only the automatic export: an explicit ceiling is part of the check's own environment.
+        ceiling = push._GIT_CEILING_INHERIT + str(push._toplevel(Path(wt)).parent)
+        portable = push._GIT_CEILING_INHERIT + WT + "/.."
+        export = remotecheck.exports({"GIT_CEILING_DIRECTORIES": ceiling})
+        portable_export = remotecheck.exports({"GIT_CEILING_DIRECTORIES": portable})
+        argv = [w.replace(export, portable_export, 1) for w in argv]
+    argv = [_local(w, roots) for w in argv]
     venv = _python(push.venv_python(wt, env), roots)
     path = _python(shutil.which("python3", path=env.get("PATH")), roots)
     parts = {"argv": argv, **{k: {"venv": venv[k], "python3": path[k]} for k in ("interpreter", "version", "deps")},
