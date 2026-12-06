@@ -55,6 +55,17 @@ def need_wait(db, task_id, need, task: dict | None = None) -> dict | None:
     return {"kind": w["kind"], "text": w["text"]}
 
 
+def reply_waits(db, task: dict, need):
+    """(fact wait, reply-line wait, error) for a blocked reply; a classifier error never stops the reply."""
+    if not need:
+        return None, None, None
+    try:
+        wait = need_wait(db, task["id"], need, task=task)
+        return wait, wait, None
+    except Exception as e:
+        return None, UNKNOWN_WAIT, e
+
+
 def need_line(task_id, need, wait: dict | None = None) -> str:
     """The line a task's chat hand-off ends with for its blocked reason `need`. `wait` is need_wait's: only
     a wait on the user (an open ask, a hold or marker only their word lifts) reads 'Needs from you';

@@ -168,9 +168,11 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
             res = load_result(task.get("result"))
             held_probe = anchor(task)
             probe = held_probe[1] if held_probe and held_probe[0] == "when" else str(res.get("retry_when") or "")
-            if kind == "resource" and userpause.user_gated(probe, cfg, root):
+            when_hold = held_probe and held_probe[0] == "when"
+            if kind == "resource" and (not lab or when_hold) and userpause.user_gated(probe, cfg, root):
                 kind, detail = "user", "the marker file your word creates"
-            elif expired and not res.get("wait_kind"):
+            elif expired and not lab and (kind == "resource" or reason.startswith(STALE_WAIT_NOTE)) \
+                    and not res.get("wait_kind"):
                 from .progress import user_hold
                 if user_hold(db, cfg, task, res, probe, root):
                     kind, detail = "user", str(res.get("waiting_for") or "your step")

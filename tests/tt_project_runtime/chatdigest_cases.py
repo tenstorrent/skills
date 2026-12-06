@@ -938,8 +938,13 @@ def test_on_user_reads_project_settings_once_for_blocked_and_gated_tasks(env, mo
     def counted(db):
         calls.append(db)
         return real(db)
+    probe = "test -e state/user-go && test -e runs/7/done.rc"
+    blocked = p.db.add_task("blocked marker", "s", status="blocked", labels=[f"waits:when:{probe}"])
+    gated = p.db.add_task("start marker", "s", status="queued", labels=[f"start_when:{probe}"])
     monkeypatch.setattr(waits, "config_root", counted)
-    waits.on_user(p.db)
+    got = waits.on_user(p.db)
+    assert [t["id"] for t in got["tasks"]] == [blocked]
+    assert [t["id"] for t in got["gated"]] == [gated]
     assert len(calls) == 1
 
 
@@ -972,6 +977,22 @@ def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monke
     item = next(i for i in p.db.kv(chatdigest.FALLBACK_KV) if i["task"] == tid)
     fallback = chatdigest.outcome_line(item, item["facts"])
     assert "Needs from you" not in fallback and "waits on the coordinator" in fallback
+
+
+def test_the_push_queue_reply_survives_a_wait_classifier_error(env, monkeypatch):
+    """A push-queue reply uses the same neutral fallback and still raises its real reply_due event."""
+    from ttp import chatdigest, handback, pushq
+    p = make(env)
+    tid = p.db.add_task("push reply", "s", kind="work", status="blocked", reply_chat="c1")
+    def broken(*args, **kwargs):
+        raise OSError("settings unavailable")
+    monkeypatch.setattr(handback, "need_wait", broken)
+    pushq._reply(p.db, p.db.task(tid), "blocked", "The push was refused.", "waiting for the go-ahead")
+    ev = _cd_due(p, tid)
+    facts = json.loads(ev["data"])["facts"]
+    assert facts["wait"] is None and facts["wait_error"] is True
+    text = _cd_hand_offs([ev])[0]
+    assert "Needs from you" not in text and "waits on the coordinator" in text
 
 
 def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_coordinator_need(env):
@@ -1081,6 +1102,12 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
                                         "waiting_for": "the user's reply"}))
     obligations.add(p, f"deliverable of #{mixed}", owners=[mixed])
     assert handback.need_wait(p.db, mixed, p.db.task(mixed)["blocked_reason"])["kind"] == "resource"
+    coordinated = p.db.add_task("coordinator expired", "s", kind="work", status="blocked",
+                                labels=["waits:coordinator:decision"])
+    p.db.update_task(coordinated, blocked_reason=p.db.task(explicit)["blocked_reason"],
+                     result=json.dumps({"status": "waiting", "waiting_for": "the user's reply"}))
+    obligations.add(p, f"deliverable of #{coordinated}", owners=[coordinated])
+    assert handback.need_wait(p.db, coordinated, p.db.task(coordinated)["blocked_reason"])["kind"] == "coordinator"
 
     # the daemon's other give-up reason, on the hand-off that waited on your sign-in: still yours
     what = "your sign-in on the device page"

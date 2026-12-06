@@ -169,18 +169,8 @@ def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None =
     """Whether `probe` cannot pass until the user's word: its plain user-pause file tests fail now, or a
     required user marker (user_gate) is missing now (relative paths from `root`, where probes run).
     A required path that still holds a variable after expansion is unknown: not gated."""
-    if is_probe(probe, cfg):
-        text = _TAIL.sub("", str(probe or ""), count=1)
-        parts = _OP.split(text)
-        resolved = [_resolve_tested_path(raw, root) for raw in tested_paths(probe)]
-        if any(p is None for p in resolved):
-            return False   # an unknown path is no evidence that the user still holds the probe
-        present = iter(p.exists() for p in resolved)
-        passed = next(present)
-        for op in parts[1::2]:
-            value = next(present)
-            passed = (passed and value) if op == "&&" else (passed or value)
-        return not passed
+    if is_probe(probe, cfg) and not user_gate(probe, cfg):
+        return True   # an alternate pass path keeps the pause's established gate semantics
     return any(not p.exists() for p in _gate_paths(probe, cfg, root))
 
 

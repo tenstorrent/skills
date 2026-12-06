@@ -751,11 +751,11 @@ def _reply(db, task: dict, new: str, text: str, need: str | None = None, facts: 
     if not task["reply_chat"] or new not in ("done", "failed", "blocked"):
         return
     text = text if new == "done" else f"(task #{task['id']} {new}) {text}"
-    wait = handback.need_wait(db, task["id"], need) if need else None
+    wait, reply_wait, error = handback.reply_waits(db, task, need)
     if need and need not in text:
-        text += handback.need_line(task["id"], need, wait)
+        text += handback.need_line(task["id"], need, reply_wait)
     chatdigest.handoff(db, None, task, new, msgparts.cut(text, f"task #{task['id']}'s hand-off"),
-                       facts={**(facts or {}), "need": need, "wait": wait})
+                       facts={**(facts or {}), "need": need, "wait": wait, "wait_error": error is not None})
 
 
 def post_held(db, ids, tail: str, facts: dict | None = None) -> list[int]:
