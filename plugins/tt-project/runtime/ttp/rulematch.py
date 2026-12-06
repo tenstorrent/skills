@@ -3,11 +3,11 @@ that speak on the same topic, listed the day the user says it so they are retire
 
 `older(p, db, text)` returns [{where: memory|charter|config|code, name, line, value}], at most MAX.
 Topic words are the message's subject words (correction.ask_words, stemmed, the project's common talk
-dropped); a memory entry or charter item matches by half the topic words (two at least) or a shared anchor, a
-config key or an UPPER_SNAKE constant by sharing two topic words or one beside a value equal to a
-duration in the message (a constant also beside a name a matched memory entry gives); a value alone never matches.
-A shared host, project or model alias (`alias:` anchor) flags only when a sentence naming it uses a change or end
-word or gives a new duration (`_names_change`).
+dropped); a memory entry or charter item matches by half the topic words (two at least) or a shared anchor, with a
+change word or duration unless it shares a non-alias anchor. A config key or UPPER_SNAKE constant needs that change
+evidence too, or a matching duration beside its name (a constant also a name a matched memory entry gives); a value
+alone never matches. A shared host, project or model alias (`alias:` anchor) flags only when a sentence naming it
+uses a change or end word (`_names_change`).
 A number, date, time, size, amount or id ('2026', '24 h', '100M', 'msg-12', '#7') is no topic term or anchor, an
 alias alone does not match, and a memory or charter row shows the shared term as its value. Durations are normalised to seconds (`durations`), so 'an hour', '60 min' and '3600 s'
 name one value. `note` runs where correction.flag reads a message and stores kv `rulematch:<msg id>`;
@@ -23,13 +23,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import correction, prompts, reask, rulecite
+from . import correction, prompts, reask, relay, rulecite
 
 KV = "rulematch:"   # + message id: {"msg", "items": [older()'s rows]}
 GONE = ":gone"   # kv rulematch:<msg id>:gone {"ts"}: the rule is gone
 CHECKED = "rulematch-checked:"   # + message id: {"at", "left"}: the last overdue check of a message's rules
 CHECK_S = 3600
-MATCHER = 3   # bump when older() changes: each stored record is re-matched once by the new matcher
+MATCHER = 4   # bump when older() changes: each stored record is re-matched once by the new matcher
 MAX = 5
 OPEN_S = 48 * 3600
 OVERDUE_S = 24 * 3600
@@ -41,6 +41,13 @@ _A_UNIT = r"minutes?|mins?|hours?|hrs?|days?"   # not 'a second', the ordinal
 _DURATION = re.compile(rf"\b(\d+(?:\.\d+)?)\s*({_WORD_UNIT}|[shd]|(?-i:m))\b|\b(an?|one)\s+({_A_UNIT})\b", re.I)   # 'a' or 'an' only before a whole unit word
 _CONST = re.compile(r"^\s*([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*(?::[^=]+)?=\s*(.+?)\s*(?:#.*)?$")
 _NAME_IN_TEXT = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+_USER_QUOTE = re.compile(r'^\s*User \(verbatim\):\s*"(.*?)"', re.S)
+
+
+def _own_words(m: dict) -> str:
+    """Only the user's words of a stored message, not its relayer context or an appended reply."""
+    text = relay.split(m.get("text") or "", m.get("context"))[0]
+    return (m.group(1) if (m := _USER_QUOTE.match(text)) else text).strip()
 
 
 def durations(text: str) -> set[int]:
@@ -107,16 +114,13 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
 
 
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
-                     r"|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+                     r"|\bset\b|\bwrong\b|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
-def _names_change(text: str, value: str, item: str) -> bool:
-    """Whether `text` changes what `item` holds for `value`: a sentence naming it uses a change or end word, or gives
-    a duration the item lacks. Naming the same host, project or model again changes nothing."""
-    for s in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
-        if value.casefold() in s.casefold() and (_CHANGE.search(s) or durations(s) - durations(item)):
-            return True
-    return False
+def _names_change(text: str, value: str) -> bool:
+    """Whether a sentence naming `value` changes or ends it; a nearby measurement is not a rule change."""
+    return any(value.casefold() in s.casefold() and _CHANGE.search(s)
+               for s in re.split(r"(?<=[.;!?])\s+|\n+", text or ""))
 
 
 def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[int, str]:
@@ -125,7 +129,8 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
     named = bool(both) and all(a.startswith("alias:") for a in both)
-    return (0 if n and named and not _names_change(text, value, item) else n), value
+    generic = not both and not _CHANGE.search(text) and not durations(text)
+    return (0 if n and (generic or named and not _names_change(text, value)) else n), value
 
 
 def _seconds(v) -> int | None:
@@ -164,6 +169,7 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     if not said:
         return []
     cfg, found, named = p.config(), [], set()
+    changed = _CHANGE.search(text) or durations(text)
     for e in p._memory_entries():
         n, value = _alias_match(text, said, anc, e["body"])
         if n:
@@ -182,16 +188,16 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
                                   "line": rulecite._clip(item) + (" (user-only: change only by the user's word)"
                                                                   if user_only else ""), "value": value}))
     for key, v in _flat(cfg):
-        words = said & {reask._stem(w) for w in re.split(r"[._]", key)}
+        words = said & ({reask._stem(w) for w in re.split(r"[._]", key)} | _words(key))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
-        if shared and (shared >= 2 or dur):   # a topic word, and a second one or the duration beside it
+        if shared and (dur or shared >= 2 and changed):   # a named value change, not merely the same topic
             n = shared + 2 * dur
             found.append((n, {"where": "config", "name": key, "line": f"{key} = {json.dumps(v)}", "value": str(v)}))
     for loc, name, v in _constants(p, cfg):
-        words = said & {reask._stem(w) for w in name.lower().split("_")}
+        words = said & ({reask._stem(w) for w in name.lower().split("_")} | _words(name))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
         n = shared + (name in named) + 2 * dur
-        if shared and (shared >= 2 or name in named or dur):   # a topic word in the name, and a second reason
+        if shared and (dur or (shared >= 2 or name in named) and changed):
             found.append((n, {"where": "code", "name": name, "line": f"{loc} {name} = {v}",
                                                 "value": v}))
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
@@ -203,7 +209,7 @@ def note(db, m: dict) -> None:
         return
     try:
         from .project import Project
-        items = older(Project(Path(db.path).parent.parent), db, m.get("text") or "")
+        items = older(Project(Path(db.path).parent.parent), db, _own_words(m))
     except Exception:
         return
     db.set_kv(KV + str(m["id"]), {"msg": int(m["id"]), "items": items, "matcher": MATCHER})   # kept even with none: one look per message
@@ -271,10 +277,10 @@ def _rematch(db, rec: dict) -> dict:
     try:
         from .project import Project
         p = Project(Path(db.path).parent.parent)
-        m = db.one("SELECT text FROM messages WHERE id=?", (rec["msg"],))
+        m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["msg"],))
         if m is None:
             return rec
-        found, had = older(p, db, m["text"] or "", cap=None), {(i["where"], i["name"]) for i in rec["items"]}
+        found, had = older(p, db, _own_words(m), cap=None), {(i["where"], i["name"]) for i in rec["items"]}
         nowhere = [i for i in rec["items"] if not _numeric(str(i["value"])) and not remaining(p, items=[i])]
         out = {(i["where"], i["name"]) for i in nowhere}
         keep = [i for i in found if (i["where"], i["name"]) in had - out] + nowhere
@@ -285,13 +291,17 @@ def _rematch(db, rec: dict) -> dict:
     return rec
 
 
-def gone(p, db, msg: int | None = None, old: str | None = None, name: str | None = None) -> list[str] | None:
-    """`remaining` for message `msg` (its recorded rules) or the value `old`; with none left, a message's
-    kv `rulematch:<id>:gone` is stored (once). None: no rules are recorded for `msg`, nothing is marked."""
+def gone(p, db, msg: int | None = None, old: str | None = None, name: str | None = None,
+         keep: str | None = None) -> list[str] | None:
+    """Close a message's false match with `keep`, else check its recorded rules (or `old`) and close those gone.
+    None: no rules are recorded for `msg`, nothing is marked."""
     rec = db.kv(KV + str(msg)) if msg is not None else None
     rec = _rematch(db, rec) if rec is not None else None
     if msg is not None and rec is None:
         return None
+    if keep is not None:
+        db.set_kv(KV + str(msg) + GONE, {"ts": time.time(), "keep": keep})
+        return []
     left = remaining(p, items=rec.get("items", [])) if rec is not None else remaining(p, old, name)
     if msg is not None and not left and db.kv(KV + str(msg) + GONE) is None:
         db.set_kv(KV + str(msg) + GONE, {"ts": time.time()})
@@ -307,7 +317,9 @@ def daily_line(db, now: float | None = None) -> str:
     """Rules retired in the last 24 h (the message to its `gone` mark, median hours) and those overdue."""
     now = time.time() if now is None else now
     hours = []
-    for r in db.q("SELECT key, ts FROM kv WHERE key LIKE ? AND ts>=?", (KV + "%" + GONE, now - 86400)):
+    for r in db.q("SELECT key, value, ts FROM kv WHERE key LIKE ? AND ts>=?", (KV + "%" + GONE, now - 86400)):
+        if (json.loads(r["value"] or "{}")).get("keep"):
+            continue
         m = db.one("SELECT ts FROM messages WHERE id=?", (r["key"].removeprefix(KV).removesuffix(GONE),))
         hours += [(r["ts"] - m["ts"]) / 3600] if m else []
     late = [x for x in _records(db, now) if x.get("items") and now - x["ts"] >= OVERDUE_S and db.kv(KV + str(x["msg"]) + GONE) is None]

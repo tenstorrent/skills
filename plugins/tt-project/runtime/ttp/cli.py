@@ -9243,10 +9243,12 @@ def cmd_rule_gone(a) -> None:
         die("ttp rule-gone: no project here (run it in a project or its run)")
     if (a.msg is None) == (a.old is None):
         die("ttp rule-gone: give --msg ID or --old TEXT")
-    left = rulematch.gone(p, p.db, a.msg, a.old, a.name)
+    if a.keep is not None and (a.msg is None or a.old is not None or not a.keep.strip()):
+        die("ttp rule-gone: --keep needs --msg ID and a non-empty reason")
+    left = rulematch.gone(p, p.db, a.msg, a.old, a.name, a.keep)
     if left is None:
         die(f"ttp rule-gone: no rules are recorded for message {a.msg}")
-    print("\n".join(left) if left else "gone")
+    print("\n".join(left) if left else (f"kept: {a.keep}" if a.keep is not None else "gone"))
     raise SystemExit(1 if left else 0)
 
 
@@ -17927,6 +17929,7 @@ def ttp_parser():
     s.add_argument("--msg", type=int, help="the user message whose recorded older rules to check")
     s.add_argument("--old", help="an old value or text to look for, in any unit (60 min = 3600 s = 1 h)")
     s.add_argument("--name", help="with --old: only the code constant of this name")
+    s.add_argument("--keep", metavar="WHY", help="with --msg: close a false match and record why it overrides nothing")
     s.set_defaults(fn=cmd_rule_gone)
     s = sub.add_parser("chat-load", help="this host's finished chat-provider calls over the trailing minutes: calls, "
                                          "refusals (429, 503, 529), errors and refusal rate, in total, by priority "

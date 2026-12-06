@@ -378,3 +378,60 @@ def test_rule_gone_rematch_keeps_a_stored_item_that_stands_nowhere_so_the_rule_i
            (json.dumps({"msg": a, "items": stale, "matcher": 1}), time.time() - 3600, rm.KV + str(a)))
     assert rm.gone(p, p.db, msg=a) == []
     assert p.db.kv(rm.KV + str(a) + rm.GONE) is not None
+
+
+def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env):
+    from ttp import rulematch as rm
+    p = _rm_project(env)
+    p.add_memory("box01 runs the nightly report.", kind="decision")
+    wrapped = ('User (verbatim): "try model-3!" (chat: model-3 is available). '
+               'Last day on box01 the report took 35 minutes; change the nightly report timeout.')
+    mid = p.db.post("in", wrapped, chat=None, kind="user")
+    rm.note(p.db, p.db.one("SELECT * FROM messages WHERE id=?", (mid,)))
+    assert p.db.kv(rm.KV + str(mid))["items"] == []
+    old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
+               for e in p._memory_entries() if "box01" in e["body"])
+    p.db.set_kv(rm.KV + str(mid), {"msg": mid, "items": [old], "matcher": rm.MATCHER - 1})
+    assert rm.digest_lines(p.db) == []
+    assert p.db.kv(rm.KV + str(mid))["items"] == []
+
+
+def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env):
+    from ttp import rulematch as rm
+    p = make(env)
+    p.add_memory("box01 runs the nightly report every 24 h.", kind="decision")
+    p.add_memory("Report the median and p90 turn latency.", kind="decision")
+    p.add_memory("The orion driver status report lists completed rows.", kind="decision")
+    assert rm.older(p, p.db, "box01 has not answered for 35 minutes; find out why") == []
+    assert rm.older(p, p.db, "Per-turn medians were 7 s, p90 3-4.5 min") == []
+    assert rm.older(p, p.db, "orion driver status: 4 rows") == []
+
+
+def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monkeypatch):
+    from ttp import rulematch as rm
+    p = _rm_project(env)
+    monkeypatch.setattr(p, "config", lambda: {"bench": {"timeout_s": 3600, "test_timeout_s": 900}})
+    monkeypatch.setattr(rm.correction, "_common", lambda db: set())
+    order = "look into opt-bench and keep terminalbench, augmenting bench test timeouts with other benchmarks"
+    assert not [g for g in rm.older(p, p.db, order) if g["where"] == "config"]
+    got = rm.older(p, p.db, "set bench.timeout_s to 30 min for each benchmark")
+    assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
+
+
+def test_rule_gone_keep_closes_a_false_match_with_its_reason_across_rematch(env, monkeypatch, capsys):
+    from ttp import cli, rulematch as rm
+    p = _rm_project(env)
+    mid = _rm_flag(p)
+    assert rm.digest_lines(p.db)
+    monkeypatch.chdir(p.root)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["rule-gone", "--msg", str(mid), "--keep", "the message only asks for a measurement"])
+    assert e.value.code == 0
+    mark = p.db.kv(rm.KV + str(mid) + rm.GONE)
+    assert mark["keep"] == "the message only asks for a measurement"
+    assert "the message only asks for a measurement" in capsys.readouterr().out
+    monkeypatch.setattr(rm, "MATCHER", rm.MATCHER + 1)
+    assert rm.digest_lines(p.db) == []
+    assert rm.digest_lines(p.db, time.time() + rm.OVERDUE_S + 60) == []
+    assert p.db.kv(rm.KV + str(mid) + rm.GONE) == mark
+    assert rm.daily_line(p.db).startswith("Rules retired today: 0")
