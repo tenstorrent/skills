@@ -357,7 +357,7 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, 
 
 
 def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkeypatch):
-    """A wait that disappears and returns keeps its original episode and doubling schedule."""
+    """A wake run between two waits on one condition keeps their episode and doubling schedule."""
     from ttp import blockledger, detach, progress, queuewait
     p = make(env)
     now = time.time()
@@ -369,10 +369,13 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkey
     cfg = {"coordinator": {}}
     assert queuewait.scan(p, cfg, now, {}) == [] and _qw_events(p) == []
     assert not [r for r in blockledger.rows(p.db, now - 3600, now + 60) if r["source"] == "queue"]
-    p.db.update_task(tid, result=json.dumps({"status": "done"}))
+    pending_line = queuewait.daily_line(p.db, cfg, now + 20 * 60)
+    p.db.update_task(tid, status="running", result=json.dumps({"status": "done"}))
+    p.db.x("INSERT INTO runs(task,role,started,ended,status) VALUES(?,?,?,?,?)",
+           (tid, "worker", now + 30, now + 50, "done"))
     assert queuewait.scan(p, cfg, now + 60, {}) == []
     hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 5 * 60}
-    p.db.update_task(tid, result=json.dumps(hand))
+    p.db.update_task(tid, status="queued", result=json.dumps(hand))
     assert len(queuewait.scan(p, cfg, now + 5 * 60, {})) == 1
     assert [r for r in blockledger.rows(p.db, now - 3600, now + 6 * 60) if r["source"] == "queue"]
     mode["job"] = "running"
@@ -390,6 +393,7 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env, monkey
     assert len(queuewait.scan(p, cfg, now + 20 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
+    assert pending_line.startswith("queue_wait_over: no queue wait")
 
 
 def test_queue_wait_a_parked_acted_episode_stays_settled(env):

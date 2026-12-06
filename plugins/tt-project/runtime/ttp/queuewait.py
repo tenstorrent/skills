@@ -327,12 +327,12 @@ def _push_since(p, tid: int, marks: list, fallback) -> float | None:
 
 
 def _began(p, rec: dict, host: dict) -> bool:
-    """Episode `rec`'s run started (or ended): a worker run of the task since the wait began, its checks
+    """Episode `rec`'s run started (or ended): a worker run for a worker-capacity wait, its checks
     holding a host slot or past their slot wait, or its push out of the queue. Its mark closes then,
-    not after GRACE_S."""
+    not after GRACE_S. An urgent probe wait keeps its episode through the wake run that may re-wait it."""
     from . import cli
     db, tid, q, since = p.db, rec["task"], rec.get("queue"), float(rec.get("since") or 0)
-    if q in ("workers",) + URGENT_QUEUES:
+    if q == "workers":
         return bool(db.one("SELECT 1 FROM runs WHERE task=? AND role!='coordinator' AND started>=?", (tid, since)))
     if q == "checks":
         held = list(host["held"]) if "held" in host else [
@@ -873,7 +873,7 @@ def daily_line(db, cfg: dict | None = None, now: float | None = None, window_s: 
     st = db.kv(KV) or {}
     eps = [h for h in st.get("hist", []) if now - float(h.get("end") or now) <= window_s] \
         + list((st.get("open") or {}).values())
-    eps = [e for e in eps if float(e.get("end") or now) - float(e["since"]) >= thr]
+    eps = [e for e in eps if not e.get("pending") and float(e.get("end") or now) - float(e["since"]) >= thr]
     if not eps:
         return f"queue_wait_over: no queue wait over {thr / 60:g} min in the last {window_s / 3600:g} h"
     waits = sorted((float(e.get("end") or now) - float(e["since"])) / 60 for e in eps)
