@@ -126,9 +126,13 @@ def _names_change(text: str, value: str) -> bool:
                 right = min((i for i in (sentence.find(",", v.end()), sentence.find(";", v.end()))
                              if i >= 0), default=len(sentence))
                 clause = sentence[left:right]
-                if any(m.group(0).casefold() != "reports"
-                       or clause[:m.start()].rstrip().casefold().endswith(value.casefold())
-                       for m in _REPORT.finditer(clause)):
+                reported = False
+                for m in _REPORT.finditer(clause):
+                    if m.group(0).casefold() == "reports" \
+                            and not clause[:m.start()].rstrip().casefold().endswith(value.casefold()):
+                        continue   # a report noun, not a report verb about this value
+                    reported = True
+                if reported:
                     continue
                 if phrase in ("no longer", "instead of") or "anymore" in phrase:
                     if left <= change.start() and change.end() <= right:
