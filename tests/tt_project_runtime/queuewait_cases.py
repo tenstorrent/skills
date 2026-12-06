@@ -272,12 +272,12 @@ def test_queue_wait_raises_an_urgent_own_wait_at_the_configured_mark_and_on_a_us
     assert held and "held by a user pause: boxB" in held[0]["text"]
 
 
-def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc", probe_at=None):
+def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc", probe_at=None, minutes=40):
     from ttp import progress
     tid = p.db.add_task(title, "urgent: user asked", kind="code")
     p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its detached job" + NT,
                      result=json.dumps({"status": "waiting", "retry_when": probe,
-                                        "waiting_since": now - 40 * 60}))
+                                        "waiting_since": now - minutes * 60}))
     progress.note_probe(p.db, tid, probe, rc, reason, now=probe_at or now - 60)
     return tid
 
@@ -295,14 +295,17 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     _qw_own_detached(p, now, "diagnostic", 1, "job: running; failed step counter unavailable")
     _qw_own_detached(p, now, "zero", 1, "job: running; 0 failed steps, last at noon: none")
     stale = _qw_own_detached(p, now, "stale", 4, "job: gone without an exit code", probe_at=now - 50 * 60)
+    held = _qw_own_detached(p, now, "held", 1, "job: running (pid 42)")
+    p.db.update_task(held, labels=json.dumps(["resource:boxA"]))
+    p.db.set_kv("paused_resources", {"boxA": {"reason": "hold", "since": now, "by": "user"}})
     raised = queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
     raised += queuewait.scan(p, QW_CFG, now + 1, {"limit": 0, "running": [], "queued": []})
     tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
-    assert tasks == {dead, error, deadline, stale} and live not in tasks
-    assert len(raised) == 4
+    assert tasks == {dead, error, deadline, stale, held} and live not in tasks
+    assert len(raised) == 5
     probe = "ttp detach --check /runs/job.rc"
-    assert not queuewait.own_job(probe)
-    assert not queuewait.own_job(probe, {"probe": "sh other", "rc": 1, "last": now}, now - 60)
+    assert queuewait.own_job(probe)
+    assert not queuewait._live_own_job(probe, {"probe": "sh other", "rc": 1, "last": now}, now - 60)
 
 
 def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
@@ -325,15 +328,16 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
 
 
 def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
-    """A live-own interval neither ends the episode nor resets its next raise to the new hand-off's start."""
+    """A below-threshold start and a live interval keep the original episode and its doubling schedule."""
     from ttp import progress, queuewait
     p = make(env)
     now = time.time()
-    tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code")
+    tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code", minutes=10)
     other = _qw_own_detached(p, now, "other live job", 1, "job: running (pid 42)")
-    assert len(queuewait.scan(p, QW_CFG, now, {})) == 1
-    assert {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)} == {tid} and other != tid
+    assert queuewait.scan(p, QW_CFG, now, {}) == [] and _qw_events(p) == [] and other != tid
     probe = "ttp detach --check /runs/job.rc"
+    progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 20 * 60)
+    assert len(queuewait.scan(p, QW_CFG, now + 20 * 60, {})) == 1
     hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 31 * 60}
     p.db.update_task(tid, not_before=now + 32 * 60, result=json.dumps(hand))
     progress.note_probe(p.db, tid, probe, 1, "job: running (pid 42)", now=now + 31 * 60)
@@ -345,9 +349,9 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
     assert queuewait.scan(p, QW_CFG, now + 32 * 60, {}) == []
     assert len(_qw_events(p, "queued")) == 1
     p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
-    assert len(queuewait.scan(p, QW_CFG, now + 40 * 60, {})) == 1
+    assert len(queuewait.scan(p, QW_CFG, now + 50 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
-    assert rec["since"] == now - 40 * 60 and rec["raise"]["n"] == 2
+    assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
 
 
 def test_queue_wait_skips_running_checks_and_finished_tasks(env):

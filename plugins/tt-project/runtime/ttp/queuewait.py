@@ -103,15 +103,18 @@ def classify(probe: str, reason: str, device: set | frozenset = frozenset()) -> 
     return None
 
 
-def own_job(probe: str, state: dict | None = None, since: float = 0) -> bool:
-    """Whether a current probe record shows only the task's own detached jobs running without a failed step.
-    Missing, mismatched or stale state is not evidence of a healthy job and takes the normal escalation path."""
+def own_job(probe: str) -> bool:
+    """Whether a wait probe waits only on the task's own detached jobs (`ttp detach --check`): work in progress."""
     from .unblock import wait_probes
     got = wait_probes(probe or "")
+    return bool(got and got[0] and not got[1])
+
+
+def _live_own_job(probe: str, state: dict | None, since: float) -> bool:
+    """Whether current probe evidence shows only the task's own detached jobs running without a failed step."""
     current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
     failed = current and re.search(r"(?:^|;)\s*[1-9]\d* failed steps?, last at ", str(state.get("reason") or ""))
-    live = current and state.get("rc") == 1 and not failed
-    return bool(got and got[0] and not got[1]) and live
+    return own_job(probe) and current and state.get("rc") == 1 and not failed
 
 
 def _task_of(label: str, project: str) -> int | None:
@@ -208,7 +211,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
         add(t["id"], "producer" if stalled else "own", ",".join(sorted(task_resources(t))), since,
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str(state.get("reason") or "")[:200],
-             "own_job": not stalled and own_job(probe, state, float(since))})
+             "own_job": not stalled and _live_own_job(probe, state, float(since))})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])
@@ -586,21 +589,25 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     paused = db.paused_resources()
     for w in collect(p, cfg, now, host, device, hold):
         ep = episode(w)
-        if (rec := opened.get(ep)) is not None:   # the same wait: its earliest start, seen now
+        rec = opened.get(ep)
+        if rec is None and w["queue"] in URGENT_QUEUES:
+            rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
+                                         "opened": int(now), "seen": now, "acted": None})
+        if rec is not None:   # the same wait: its earliest start, seen now
             live.add(ep)
             rec["since"], rec["seen"] = min(float(rec["since"]), w["since"]), now
             if w.get("dir"):
                 rec["dir"] = w["dir"]
             w = {**w, "since": rec["since"]}
-        if w.get("own_job"):
-            if rec is not None and not rec.get("parked"):
-                rec["parked"] = _park(db, ep)
-            continue   # its own detached job is live; keep an existing episode fresh without raising it
-        if rec is not None and (parked := rec.pop("parked", None)):
-            db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
         if w["queue"] in URGENT_QUEUES:   # urgent: at the configured mark, at once on a user-held resource
             held = [r for r in w["res"].split(",") if (paused.get(r) or {}).get("by") == "user"]
             w["held"] = f"held by a user pause: {', '.join(held)}" if held else ""
+        if w.get("own_job") and not w.get("held"):
+            if not rec.get("parked"):
+                rec["parked"] = _park(db, ep)
+            continue   # its own detached job is live; keep the episode fresh without raising it
+        if rec is not None and (parked := rec.pop("parked", None)):
+            db.x("UPDATE events SET status='queued' WHERE id=? AND status='handled'", (parked,))
         if now - w["since"] >= (0 if w["queue"] in URGENT_QUEUES and w["held"] else urgent_thr if w["queue"] in URGENT_QUEUES else thr):
             waits.append(w)
     waits.sort(key=lambda w: w["since"])
@@ -608,9 +615,11 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     for w in waits:
         ep = episode(w)
         live.add(ep)
-        rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
-                                     "opened": int(now), "seen": now, "acted": None,
-                                     **({"dir": w["dir"]} if w.get("dir") else {})})
+        rec = opened.get(ep)
+        if rec is None:
+            rec = opened.setdefault(ep, {"task": w["task"], "queue": w["queue"], "res": w["res"], "since": w["since"],
+                                         "opened": int(now), "seen": now, "acted": None,
+                                         **({"dir": w["dir"]} if w.get("dir") else {})})
         if w["queue"] in URGENT_QUEUES:
             rec["probe"] = w.get("probe") or ""   # its current probe: the blocked-time ledger's rule for it
             if unstarted.OUTSIDE.search(rec["probe"]):
