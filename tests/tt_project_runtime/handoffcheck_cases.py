@@ -494,8 +494,10 @@ def test_the_review_of_a_harness_hand_off_in_another_repo_names_that_repo_and_co
     spec = p.db.task(rid)["spec"]
     assert queued and "in the repository /work/scripts: its hand-off names abc1234" in spec
     assert "harness repo" not in spec.split("\n")[0]
-    p.db.update_task(tid, result=json.dumps({"summary": "done", "commit": "abc1234"}))
     p.db.update_task(rid, status="cancelled")
+    _commit_in_harness_tree(p.harness, "prompts/x.md", "x\n", "x")   # a harness commit beside a stray `repo`
+    mine = _hgit(p.harness, "rev-parse", "HEAD").strip()
+    p.db.update_task(tid, result=json.dumps({"summary": "done", "commit": mine, "repo": "/work/scripts"}))
     rid2, queued = d._auto_review_harness(p.db.task(tid))
     assert queued and "this project's harness repo" in p.db.task(rid2)["spec"].split("\n")[0]
 

@@ -21334,7 +21334,7 @@ class Daemon:
             return None
         h, b = self.p.harness, harnesstree.branch(task["id"])
         ahead, named = harnesstree.unmerged(self.p, task["id"]), harnesstree.named_commits(task)
-        other = str(load_result(task.get("result")).get("repo") or "") if not ahead and named else ""
+        other = str(load_result(task.get("result")).get("repo") or "") if not ahead and named and not harnesstree.merged_commit(self.p, task) else ""
         where = (f"its worktree branch {b} has commits not merged into the harness yet (`git -C {h} log -p HEAD..{b}`)"
                  if ahead else f"its hand-off names {', '.join(named[:5])}" if named
                  else f"its hand-off names no commit: find its commits with `git -C {h} log`")
