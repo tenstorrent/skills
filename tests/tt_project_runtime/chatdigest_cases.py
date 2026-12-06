@@ -985,10 +985,11 @@ def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_co
     _finish_blocked(p, own)
     text = _cd_hand_offs([_cd_due(p, own)])[0]
     assert "Needs from you" not in text
+    assert "waits on the coordinator: waiting for the user's go-ahead" in text
     from ttp import handback
-    line = handback.need_line(own, "waiting for the user's go-ahead",
+    line = handback.need_line(own, "Which layout should we use? Also decide whether to retry.",
                               {"kind": "coordinator", "text": "waits on the coordinator"})
-    assert line == "\nTask #%d waits on the coordinator: waiting for the user's go-ahead." % own
+    assert line == f"\nTask #{own} waits on the coordinator: Which layout should we use?"
 
 
 def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
@@ -1052,10 +1053,19 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
         board = {t["id"]: t["wait"] for t in web.state_payload(p, p.db)["tasks"]}[tid]
         if kind in ("user", "owed"):
             assert w["kind"] == board["kind"] == "user" and text == f"\nNeeds from you: {reason}", (w, board, text)
+            if kind == "owed":
+                assert w["text"].endswith("the user's reply"), w
         else:
             assert w["kind"] == board["kind"] and w["kind"] not in ("user", "coordinator"), (w, board)
             assert text == f"\nTask #{tid} {w['text']}; nothing is needed from you." and what in text, text
             assert "coordinator" not in text, text
+    explicit = p.db.add_task("explicit resource", "s", kind="work", status="blocked",
+                             labels=["waits:resource:board"])
+    p.db.update_task(explicit, blocked_reason="still waiting after 25 tries: the user's reply",
+                     result=json.dumps({"status": "blocked", "waiting_for": "the user's reply"}))
+    obligations.add(p, f"deliverable of #{explicit}", owners=[explicit])
+    assert handback.need_wait(p.db, explicit, p.db.task(explicit)["blocked_reason"])["kind"] == "resource"
+
     # the daemon's other give-up reason, on the hand-off that waited on your sign-in: still yours
     what = "your sign-in on the device page"
     stale = (f"no progress after 3 wakes waiting for {what}: needs a re-plan (a probe that tells when the wait is "

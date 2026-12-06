@@ -162,7 +162,7 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
     if db is not None:
         from .daemon import STALE_WAIT_NOTE, WAITS_SPENT_NOTE
         reason = str(task.get("blocked_reason") or "")
-        expired = reason.startswith((WAITS_SPENT_NOTE, STALE_WAIT_NOTE))
+        expired = not lab and not linked and reason.startswith((WAITS_SPENT_NOTE, STALE_WAIT_NOTE))
         if kind == "resource" or expired:
             from .db import load_result
             res = load_result(task.get("result"))
@@ -173,7 +173,7 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
             elif expired:
                 from .progress import user_hold
                 if user_hold(db, cfg, task, res, probe, root):
-                    kind = "user"
+                    kind, detail = "user", str(res.get("waiting_for") or "your step")
     if kind == "time" and re.fullmatch(r"[0-9]+(\.[0-9]+)?", detail):
         text = "waits until " + timefmt.long(float(detail), where)
     elif kind in ("resource", "time") and detail:
