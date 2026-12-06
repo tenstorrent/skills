@@ -364,7 +364,7 @@ def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env, 
 
 
 def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_reworded_rewait(env, monkeypatch):
-    """A wake and reworded probe keep the episode, including a legacy record without probe text."""
+    """A wake and reworded probe keep a raised legacy episode and its doubling schedule."""
     from ttp import blockledger, detach, progress, queuewait
     p = make(env)
     now = time.time()
@@ -372,41 +372,43 @@ def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_reworded_rewait(en
     monkeypatch.setattr(detach, "state", lambda rc: (mode.get(rc.stem, "lost"), ""))
     monkeypatch.setattr(detach, "step_failures", lambda rc: [])
     tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code", minutes=10)
-    probe = "ttp detach --check /runs/job.rc"
     cfg = {"coordinator": {"queue_wait_escalate_min": 15}}
     assert queuewait.scan(p, cfg, now, {}) == [] and _qw_events(p) == []
     assert not [r for r in blockledger.rows(p.db, now - 3600, now + 60) if r["source"] == "queue"]
     pending_line = queuewait.daily_line(p.db, cfg, now + 20 * 60)
+    assert len(queuewait.scan(p, cfg, now + 10 * 60, {})) == 1
+    assert [r for r in blockledger.rows(p.db, now - 3600, now + 11 * 60) if r["source"] == "queue"]
     p.db.update_task(tid, status="running", result=json.dumps({"status": "done"}))
     p.db.x("INSERT INTO runs(task,role,started,ended,status) VALUES(?,?,?,?,?)",
-           (tid, "worker", now + 30, now + 50, "done"))
-    assert queuewait.scan(p, cfg, now + 60, {}) == []
+           (tid, "worker", now + 11 * 60, now + 11 * 60 + 20, "done"))
+    assert queuewait.scan(p, cfg, now + 11 * 60 + 30, {}) == []
     st = p.db.kv(queuewait.KV)
-    st["open"][f"{tid}:own"].pop("probe")   # an episode recorded before probes were kept
+    st["open"][f"{tid}:own"].pop("probe")   # a raised episode recorded before probes were kept
     p.db.set_kv(queuewait.KV, st)
     reworded = "ttp detach --check /runs/reworded.rc"
-    hand = {"status": "waiting", "retry_when": reworded, "waiting_since": now + 5 * 60}
+    hand = {"status": "waiting", "retry_when": reworded, "waiting_since": now + 15 * 60}
     p.db.update_task(tid, status="queued", result=json.dumps(hand))
-    assert len(queuewait.scan(p, cfg, now + 5 * 60, {})) == 1
-    assert [r for r in blockledger.rows(p.db, now - 3600, now + 6 * 60) if r["source"] == "queue"]
+    assert queuewait.scan(p, cfg, now + 15 * 60, {}) == []
+    rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
+    assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 1
+    assert rec["probe"] == reworded and p.db.kv(queuewait.KV)["hist"] == []
     mode["reworded"] = "running"
-    hand["waiting_since"] = now + 6 * 60
+    hand["waiting_since"] = now + 16 * 60
     p.db.update_task(tid, result=json.dumps(hand))
-    progress.note_probe(p.db, tid, reworded, 1, "job: running", now=now + 6 * 60)
-    assert queuewait.scan(p, cfg, now + 6 * 60, {}) == []
+    progress.note_probe(p.db, tid, reworded, 1, "job: running", now=now + 16 * 60)
+    assert queuewait.scan(p, cfg, now + 16 * 60, {}) == []
     mode["reworded"] = "lost"
-    hand["waiting_since"] = now + 7 * 60
+    hand["waiting_since"] = now + 17 * 60
     p.db.update_task(tid, result=json.dumps(hand))
-    progress.note_probe(p.db, tid, reworded, 4, "job: gone without an exit code", now=now + 7 * 60)
-    assert queuewait.scan(p, cfg, now + 7 * 60, {}) == []
+    progress.note_probe(p.db, tid, reworded, 4, "job: gone without an exit code", now=now + 17 * 60)
+    assert queuewait.scan(p, cfg, now + 17 * 60, {}) == []
     p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
-    assert queuewait.scan(p, cfg, now + 19 * 60, {}) == []
-    assert len(queuewait.scan(p, cfg, now + 20 * 60, {})) == 1
+    assert queuewait.scan(p, cfg, now + 29 * 60, {}) == []
+    assert len(queuewait.scan(p, cfg, now + 30 * 60, {})) == 1
     rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
     assert rec["since"] == now - 10 * 60 and rec["raise"]["n"] == 2
     assert pending_line.startswith("queue_wait_over: no queue wait")
-    assert rec["probe"] == reworded
-    assert p.db.kv(queuewait.KV)["hist"] == []
+    assert rec["probe"] == reworded and p.db.kv(queuewait.KV)["hist"] == []
 
 
 def test_queue_wait_a_producer_keeps_the_episode_across_a_wake_run(env, monkeypatch):

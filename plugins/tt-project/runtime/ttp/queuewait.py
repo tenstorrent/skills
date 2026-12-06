@@ -64,11 +64,11 @@ NAMES = {"checks": "checks queue", "push": "push queue", "workers": "worker slot
 ALIASES = {"checks": ("host-wide checks slot", "checks slot", "checks queue")}
 
 
-def threshold_s(cfg: dict, default: float = DEFAULT_MIN) -> float:
+def threshold_s(cfg: dict) -> float:
     try:
-        return max(0.0, float((cfg.get("coordinator") or {}).get("queue_wait_escalate_min", default) or 0)) * 60
+        return max(0.0, float((cfg.get("coordinator") or {}).get("queue_wait_escalate_min", DEFAULT_MIN) or 0)) * 60
     except (TypeError, ValueError):
-        return default * 60
+        return DEFAULT_MIN * 60
 
 
 # A worker's own checks waiting for a slot, as its `ttp checks --result` probe's line says it (cli.checks_result).
