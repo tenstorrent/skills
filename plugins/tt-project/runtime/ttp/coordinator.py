@@ -3110,7 +3110,7 @@ def _application_order(actions: list) -> list[tuple[int, dict]]:
             return ordinary
         if a.get("type") in ("reply", "notify") and placeholders.has_action(a.get("text")):
             return ordinary + 1
-        return first.get(str(a.get("type")), ordinary)
+        return first.get(str(a.get("type")), 2)
 
     return sorted(enumerate(actions), key=priority)
 
