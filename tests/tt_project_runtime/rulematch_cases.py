@@ -438,7 +438,7 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("Keep worker.slots at 3 while soak tests run.", kind="decision")
     assert [g["value"] for g in rm.older(p, p.db, "lower worker.slots for the soak runs")
             if g["name"].startswith("decision-keep-worker-slots")] == ["worker.slots"]
-    p.add_memory("Nightly report retention is 7 days.", kind="decision")
+    p.add_memory("Nightly report Retention is 7 days.", kind="decision")
     for report in ("3 orion drops since the swap", "3 orion dropped since the swap",
                    "3 orion changes reported since the swap", "3 orion report since the swap",
                    "orion reports 3 drops since the swap",
@@ -450,9 +450,12 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     assert rm.older(p, p.db, "3 orion drops since the swap") == []
     p.add_memory("box01 is dropped only after results are saved.", kind="decision")
     p.add_memory("Record box01 results after each run.", kind="decision")
-    orders = ("box01 should be dropped", "no longer use box01, results recorded there are bad",
-              "change the nightly reports retention to 14 days")
-    assert not [order for order in orders if not rm.older(p, p.db, order)]
+    got = rm.older(p, p.db, "box01 should be dropped")
+    assert any(g["name"].startswith("decision-box01-is-dropped") and g["value"] == "box01" for g in got)
+    got = rm.older(p, p.db, "no longer use box01, results recorded there are bad")
+    assert any(g["name"].startswith("decision-record-box01-results") and g["value"] == "box01" for g in got)
+    got = rm.older(p, p.db, "change the nightly reports retention to 14 days")
+    assert any(g["name"].startswith("decision-nightly-report-retention") and g["value"] == "Retention" for g in got)
     assert rm.older(p, p.db, "box01 = box02") == []
     for order in ("box01 = box02 for the nightly report", "set box01 to box02 for the nightly report"):
         got = rm.older(p, p.db, order)
@@ -478,7 +481,8 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     separate = "Change the nightly report; measure bench.timeout_s and REPORT_TIMEOUT_S during the 3600 s run"
     assert not [g for g in rm.older(p, p.db, separate) if g["where"] in ("config", "code")]
     for order in ("bench.timeout_s 30 min for each benchmark",
-                  "increase bench.timeout_s from 3600 to 7200"):
+                  "increase bench.timeout_s from 3600 to 7200",
+                  "set bench.timeout_s to 7200, recorded in the change log"):
         got = rm.older(p, p.db, order)
         assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
 

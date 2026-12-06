@@ -195,11 +195,12 @@ def _replacement(text: str, name: str, assignment: bool = False) -> bool:
     key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
     operator = r"=|to" if assignment else r"=|to|is"
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
-        if re.search(rf"{key}\s+(?:{operator})\s+(?!currently\b)\S+", sentence, re.I) \
-                and not _REPORT.search(sentence):
-            return True
-        if not assignment and re.search(rf"{key}\s+\d", sentence, re.I) and not _REPORT.search(sentence):
-            return True
+        for clause in re.split(r"[,;]", sentence):
+            if re.search(rf"{key}\s+(?:{operator})\s+(?!currently\b)\S+", clause, re.I) \
+                    and not _REPORT.search(clause):
+                return True
+            if not assignment and re.search(rf"{key}\s+\d", clause, re.I) and not _REPORT.search(clause):
+                return True
     return False
 
 
