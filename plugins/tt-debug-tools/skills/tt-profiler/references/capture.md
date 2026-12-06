@@ -1,22 +1,19 @@
 # Capture paths and post-processing
 
-Streaming sink options, then the device profiler's capture paths. The device
-profiler is the fallback where the checkout has no streaming profiler (SKILL.md,
-"Which profiler").
-
 ## Streaming sinks
 
-| Variable | Effect |
-|---|---|
-| `TT_METAL_STREAMING_PROFILER_TRACY=1` | Feed the Tracy GUI (off by default: costly) |
-| `TT_METAL_STREAMING_PROFILER_OPS_CSV=<path>` | Per-op CSV at that path |
-| `TT_METAL_STREAMING_PROFILER_ZONE_CSV=<path>` | Per-zone CSV at that path |
-| `TT_METAL_STREAMING_PROFILER_DRAM_MB` | Per-relay spool ring in device DRAM, MiB (default 128; 0 pushes directly) |
-| `TT_METAL_STREAMING_PROFILER_FIFO_MB` | Host FIFO per device-to-host socket, MiB (default 128): slack for a slow callback |
-| `TT_METAL_STREAMING_PROFILER_INLINE_ENABLED=0` | For kernels with too many zones to inline |
+Prefix each variable with `TT_METAL_STREAMING_PROFILER_`.
 
-Or register a callback in the host program (SKILL.md, "Host API"); batches
-arrive while the program runs, with no drain call. Full option list:
+| Suffix | Effect |
+|---|---|
+| `TRACY=1` | Tracy GUI (off by default: costly) |
+| `OPS_CSV=<path>` | Per-op CSV |
+| `ZONE_CSV=<path>` | Per-zone CSV |
+| `DRAM_MB` | Per-relay DRAM spool, MiB (default 128; 0 pushes directly) |
+| `FIFO_MB` | Host FIFO per socket, MiB (default 128): slack for a slow callback |
+| `INLINE_ENABLED=0` | For kernels with too many zones to inline |
+
+Callback: `SKILL.md`, "Host API" (no drain call). Full options:
 `tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md`.
 
 ## Device profiler

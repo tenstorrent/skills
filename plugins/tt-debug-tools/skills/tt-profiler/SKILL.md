@@ -57,10 +57,9 @@ Build with `./build_metal.sh` (Tracy is on by default). A plain
 `TT_METAL_STREAMING_PROFILER=1` run writes nothing: pick an output (`_OPS_CSV`,
 `_ZONE_CSV`, `_TRACY=1` or a host callback). Sink options are in
 `references/capture.md`. For op names and a headless Tracy capture, see
-`references/op-report.md`. It uses idle Ethernet cores, and it cannot run under
-`python -m tracy` with device profiling on (the default; `--no-device` turns it
-off): tracy then sets `TT_METAL_DEVICE_PROFILER=1`, and setting both is a fatal
-error at startup. Options and the callback API:
+`references/op-report.md`. It uses idle Ethernet cores. Under `python -m tracy`,
+pass `--no-device`: setting both profilers is a fatal error. Options and the
+callback API:
 [STREAMING_PROFILER_DETAILED.md](https://github.com/tenstorrent/tt-metal/blob/main/tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md).
 
 ### Host API
@@ -68,7 +67,6 @@ error at startup. Options and the callback API:
 Include `<tt-metalium/experimental/streaming_profiler.hpp>`, namespace
 `tt::tt_metal::experimental::streaming_profiler`. Register a callback to compute
 the numbers you need:
-
 
 ```c++
 using namespace tt::tt_metal::experimental::streaming_profiler;
@@ -100,24 +98,38 @@ including `_SYNC_EVENTS` and `_SYNC_CHECK`.
 Seen on device runs, tested on a 32-chip Blackhole Galaxy (as of 2026-11-20,
 check current behaviour):
 
+- **On a full model, profile the steady part of the run and check that every op
+  is on every chip before trusting per-op numbers.** The ops CSV can miss
+  frames with no sign in its rows; the only sign is
+  `[streaming profiler] consumer "ops-csv" missed N bytes of frames` in the log.
+  On a full model run (about 37k ops on each of 32 chips) it missed 28 of the
+  63 GB captured, all on the first clip: 46% of that clip's ops were missing on
+  some or all chips. The steady clip after it was complete on all 32 chips
+  (12,576 ops); a 10-op run dropped nothing. So profile only the steady part, or
+  run it last; check the log for the warning; and check that every
+  `GLOBAL CALL COUNT` in your span appears on every chip before you sum. Whether
+  the loss always falls early in a run is not tested.
 - The first run recompiles every kernel with `-DPROFILE_STREAMING`; time the second.
-- Read the CSVs only after the mesh closes; they are written then, in one go.
-  On a full model run (about 37k ops on each of 32 chips) the ops CSV stayed
-  0 bytes until teardown ended, 474 s after the test passed. A job ended early
-  leaves it empty: seen twice, with a hang watchdog stopping the job about
-  5 min after PASSED. Give the job about 10 min for teardown, let the process
-  exit by itself, then read the CSV.
-- `[streaming profiler] consumer "ops-csv" missed N bytes of frames` in the log
-  means the ops CSV is partial. On that full run it missed about 28 GB of the
-  63 GB captured, and each chip's CSV held about 75% of its ops; a 10-op run
-  dropped nothing. Check the log for it; when every op must be counted,
-  profile a shorter span (not tested).
+- The CSVs are written in one go when the mesh closes, and teardown is a slow
+  drain, not a deadlock: 474 s for 63 GB of frames, about 13 s per 1,000 ops on
+  32 chips, with the ops CSV at 0 bytes until it ended. A job runner's hang
+  timeout must allow for it: two jobs stopped about 5 min after PASSED lost all
+  output. Let the process exit by itself, then read the CSV.
+- Ops-CSV durations are spans that include waits on other chips, and
+  `EXECUTION` 1 rows add to their op (`references/csv-format.md`). Summed per-op
+  time still matched a device-bound stage's wall time within 0.5%.
 - The steady step time was the same with the profiler on and off (2.25 s).
 - Too few idle Ethernet cores for the sync is a `TT_FATAL` at bring-up.
 - The zone CSV is about 1,000 rows per op per chip: on a full model write only
   the ops CSV.
 
 Known gaps as of 2026-11-19 (check their current status):
+
+- tt-metal #64832 — the ops and zone CSVs carry per-chip cycles, not synced times.
+- tt-metal #64712 — perf-test timing through the streaming profiler; instrumented
+  kernels can overflow the kernel-config buffer.
+- tt-metal #61277 — on a non-Tracy build, setting `TT_METAL_STREAMING_PROFILER`
+  or `TT_METAL_DEVICE_PROFILER` to any value, even `0`, is a `TT_FATAL`.
 
 The **device profiler** below is the fallback: Wormhole, a checkout without the
 streaming profiler, or when you need the ops-perf CSV (tt-perf-report, perf
@@ -204,9 +216,8 @@ significant on-chip SRAM and conflict. Upstream is explicit that
 `TT_METAL_DPRINT_CORES`, `TT_METAL_WATCHER` and `TT_METAL_DEVICE_PROFILER` must
 not be set simultaneously.
 
-**Tracy needs a build with it enabled.** A no-Tracy build silently produces no
-Tracy timeline; `tracy -r` then has nothing to show. Rebuild with Tracy enabled
-rather than retrying the capture.
+**Tracy needs a build with it enabled.** See the non-Tracy-build known gap above;
+rebuild with Tracy enabled rather than retrying the capture.
 
 **Read once, at the end.** Call `tt::tt_metal::detail::ReadDeviceProfilerResults(device)`
 after the program of interest.

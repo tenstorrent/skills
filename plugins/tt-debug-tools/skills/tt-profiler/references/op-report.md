@@ -10,9 +10,8 @@ op dominates?" rather than "what did the kernel do at nanosecond N?".
 pip install tt-perf-report
 ```
 
-Once per venv. Verify against
-`docs/source/tt-metalium/tools/tracy_profiler.rst` for the recommended
-version pin at the workspace's ref.
+Install once per venv, using the version recommended at your checkout's
+`docs/source/tt-metalium/tools/tracy_profiler.rst`.
 
 ## Run
 
@@ -38,16 +37,12 @@ by mtime.
 
 ## First-iter caveat
 
-The first run through a test populates the program cache and its host times
-are inflated. The test has to iterate at least twice; analyse only the
-second iteration. This is not a `tt-perf-report` flag — it is how the test
-must be written.
+The first iteration populates the program cache and inflates host times. Write
+the test to iterate at least twice and analyse a later iteration.
 
-Device columns also count one-time weight preparation (permutes, tilizes),
-which can lead a whole-process ranking though it ran once. To keep only the
-warm window, mark where it starts with a Tracy signpost
-(`from tracy import signpost`; `signpost(header="warm")`) or keep rows whose
-`HOST START TS` is after the warm-up.
+Device columns also include one-time weight preparation (permutes, tilizes).
+Mark the warm window with a Tracy signpost (`from tracy import signpost`;
+`signpost(header="warm")`) or keep rows whose `HOST START TS` is after warm-up.
 
 ## Analyse
 
@@ -119,9 +114,7 @@ wait "$capture_pid" || exit 1   # run.tracy is complete only once it exits
 ./build/tools/profiler/bin/tracy-csvexport -m -s ";" run.tracy
 ```
 
-On a full model run, give teardown about 10 minutes before reading `ops.csv`,
-and check the log for `missed N bytes of frames` (a partial CSV): see the
-streaming-profiler findings in `SKILL.md`.
+For full models, follow `SKILL.md`'s steady-part and per-chip checks.
 
 Read the `TT_DNN_DEVICE_OP` messages. Each one's last number is
 `(GLOBAL CALL COUNT << 10) + DEVICE ID`, which names its ops-CSV row.
