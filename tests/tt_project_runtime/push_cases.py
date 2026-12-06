@@ -19484,8 +19484,8 @@ def test_a_push_check_pass_normalizes_only_an_automatic_git_ceiling(env, monkeyp
     ids = []
     for wt in wts:
         cmd = push.Check("true")
-        cmd.env = (("GIT_CEILING_DIRECTORIES", push._GIT_CEILING_INHERIT + str(wt)),)
-        ids.append(pushpass.env_id(wts[0], cmd, cenv, "tip"))
+        cmd.env = (("GIT_CEILING_DIRECTORIES", push._GIT_CEILING_INHERIT + str(wt.parent)),)
+        ids.append(pushpass.env_id(wt, cmd, cenv, "tip"))
     assert ids[0] != ids[1]
 
 

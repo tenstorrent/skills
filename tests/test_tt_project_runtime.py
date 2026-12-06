@@ -7675,6 +7675,19 @@ def _ssh_sessions(monkeypatch, cwd, sessions, calls):
 _BROKEN_PIPE = "client_loop: send disconnect: Broken pipe\n"
 
 
+def test_remote_listen_owns_its_ssh_connection(monkeypatch):
+    from ttp import cli
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kw:
+                        calls.append(args) or _Session(args, [], 0, "", kw))
+    assert cli._ssh_relay({"host": "box", "dir": "/x"},
+                          ["listen", "demo", "--chat", "c1", "--once"], set()).returncode == 0
+    assert len(calls) == 1
+    assert ["-o", "ControlMaster=no", "-o", "ControlPath=none"] == calls[0][-7:-3], calls[0]
+    assert calls[0][-3:-1] == ["--", "box"], calls[0]
+    assert "ControlMaster=no" not in cli._ssh_cmd({"host": "box", "dir": "/x"}, ["status", "demo"])
+
+
 def test_remote_listen_once_ack_reconnects_after_an_ssh_drop_and_acks_once(env, monkeypatch, capsys):
     """The reported bug: `ttp listen --once --ack N` forwarded over ssh said "will keep retrying"
     after a broken pipe and then exited. It reconnects, shows the new reply once and acks only N."""

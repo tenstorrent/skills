@@ -40,7 +40,7 @@ from .db import (CHANGES_NEEDED, OPEN_TASKS, REPLIES_ONLY, SUPERSEDED, TERMINAL_
 from . import links, outbox, redact
 from .devq import unmask_devices
 from .detach import VERDICT_SH as _DETACH_VERDICT_SH
-from . import chatgone, checksqueue, checkwait, hoststate, runnerenv, setupfault, sshcmd, syntaxfault, timefmt, workerloss
+from . import chatgone, checksqueue, checkwait, hoststate, remotecheck, runnerenv, setupfault, sshcmd, syntaxfault, timefmt, workerloss
 from . import schedule as sched
 from .project import here, run_tmp_refusal
 from .project import (NAME_RE, Project, hostname, load_registry, load_secrets, register, save_secret,
@@ -241,7 +241,7 @@ def forward_listen(entry: dict, argv: list[str], name: str | None = None) -> int
         delay = min(delay * 2, 120.0)
 
 
-def _ssh_cmd(entry: dict, argv: list[str]) -> list[str]:
+def _ssh_cmd(entry: dict, argv: list[str], direct: bool = False) -> list[str]:
     cmd = sshcmd.remote_cmd(entry, argv)
     try:
         host = sshcmd.host(entry)
@@ -250,7 +250,8 @@ def _ssh_cmd(entry: dict, argv: list[str]) -> list[str]:
     # Keepalives: a connection that died quietly (a laptop asleep, a changed network) ends within
     # about a minute instead of hanging until TCP gives up.
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=4", "--", host, cmd]
+            "-o", "ServerAliveCountMax=4",
+            *(remotecheck.DIRECT if direct else []), "--", host, cmd]
 
 
 def _ssh(entry: dict, argv: list[str], capture: bool = False) -> subprocess.CompletedProcess:
@@ -262,7 +263,7 @@ def _ssh_relay(entry: dict, argv: list[str], shown: set[int]) -> subprocess.Comp
     """Run argv there, passing its output through line by line, minus messages already in `shown`
     (a message line starts `[#<id> `; the lines after it belong to it)."""
     with tempfile.TemporaryFile("w+") as err:
-        proc = subprocess.Popen(_ssh_cmd(entry, argv), stdout=subprocess.PIPE, stderr=err, text=True)
+        proc = subprocess.Popen(_ssh_cmd(entry, argv, direct=True), stdout=subprocess.PIPE, stderr=err, text=True)
         skip = False
         for line in proc.stdout:
             m = _MSG_LINE.match(line)

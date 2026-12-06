@@ -14,8 +14,9 @@ Each line starts with the message id: `[#<id> coordinator] <text>`.
 
 ## Remote projects and dropped connections
 
-- For a project on another machine the listener runs there over ssh. A dropped connection is
-  retried (5 s, doubling to 2 min) until it is back; each message prints once per listener.
+- For a project on another machine the listener runs there over ssh with `-o ControlMaster=no
+  -o ControlPath=none`, so the long-lived session does not use a shared connection. A dropped
+  connection is retried (5 s, doubling to 2 min) until it is back; each message prints once per listener.
 - With `--once`, a batch that arrived before a drop ends the listener normally (exit 0).
 - It prints only what the user should see: this chat's replies, asks and high alerts at once;
   other alerts together after up to `relay.batch_s` (120 s; `--batch S` per listener). Routine
