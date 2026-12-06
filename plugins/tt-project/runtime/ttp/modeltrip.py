@@ -92,8 +92,8 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
         if (s := out[r["task"]]) is None:
             continue
         if s["side"] == "routed" and r["provider"] != TO:
-            s["bad"] |= checks_failed(p, r["id"])   # a core retry's checks still count against its routed pick
-            continue   # it does not replace the last chat run's neutral state
+            s["bad"] |= not neutral_run(db, r["id"]) and checks_failed(p, r["id"])
+            continue   # its checks count, but it does not replace the last chat run's neutral state
         s["neutral"] = neutral_run(db, r["id"])
         s["own"] |= not s["neutral"]
         s["bad"] |= not s["neutral"] and checks_failed(p, r["id"])

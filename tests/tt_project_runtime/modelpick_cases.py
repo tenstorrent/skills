@@ -439,6 +439,8 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     dispatch_off = _trip_task(p, "routed", provider="chat")
     bad_then_neutral = _trip_task(p, "routed", bad=True, checks=False, provider="chat")
     reviewed = _trip_task(p, "routed", provider="chat")
+    core_neutral = _trip_task(p, "routed", provider="chat")
+    core_then_neutral = _trip_task(p, "routed", provider="chat")
 
     def later_run(tid, checks=None, dispatch=True, provider="chat"):
         first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
@@ -454,11 +456,15 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     later_run(mixed, checks=False)
     later_run(dispatch_off, checks=False, dispatch=False)
     later_run(bad_then_neutral)
+    later_run(core_neutral, checks=False, dispatch=False, provider="claude")
+    later_run(core_then_neutral, checks=False, dispatch=False, provider="claude")
+    later_run(core_then_neutral, dispatch=False)
     for tid in (marked, earlier, mixed, dispatch_off, reviewed):
         rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
         p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
-    rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id DESC", (bad_then_neutral,))["id"]
-    p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
+    for tid in (bad_then_neutral, core_neutral, core_then_neutral):
+        rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id DESC", (tid,))["id"]
+        p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
     rv = p.db.add_task(f"Review #{reviewed}", "s", kind="review", origin="daemon", labels=[f"auto_review:{reviewed}"])
     p.db.x("INSERT INTO review_stats(task,ts,outcome) VALUES(?,?,?)", (rv, now - 300, "changes_needed"))
     got = modeltrip.samples(p, p.config(), now - 86400, now)
@@ -469,6 +475,8 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     assert got[dispatch_off]["bad"], "a retry without a dispatch note is still the last run"
     assert got[bad_then_neutral]["bad"], "an earlier model fault outweighs a later neutral end"
     assert reviewed not in got, "a failed review of work that ended on our side stays neutral"
+    assert core_neutral in got and not got[core_neutral]["bad"], "a neutral core retry clears its own checks"
+    assert core_then_neutral not in got, "a neutral last chat run settles an earlier core retry's failed checks"
 
 
 def test_model_trip_counts_only_tasks_open_to_routing(env):
