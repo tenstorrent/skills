@@ -5977,27 +5977,50 @@ def worktree_there(repo: Path) -> None:
 GONE_CAUSE = "worktree_gone"
 
 
-def _requeue_gone(marker: Path, repo: Path) -> bool:
-    """Queue again, for the daemon to start (_tend_one), a push whose worktree was removed while it ran, with the
-    worktree made afresh at the head it was queued with, while its retries last. False to record it as failed."""
-    m = read_dict(marker)
-    common, head = str(m.get("git_common") or ""), str(m.get("head") or "")
-    if m.get("cancel_requested") or m.get("on_branch") or not (common and head and _restartable(m)) \
-            or len(_retries(m)) >= retries_of(m.get("retry_max")) or not Path(common).is_dir():
-        return False
-    _git(Path(common), "worktree", "prune")
-    if _git(Path(common), "worktree", "add", "--detach", str(repo), head).returncode:
-        return False
-    for k in ("pid", "alive", "started"):
-        m.pop(k, None)
-    m.update(status="queued", queued=time.time())
-    m = _note_retry(marker, m, GONE_CAUSE, f"worktree {repo} was removed while the push ran: made again at {head[:10]}")
+def _requeue(marker: Path, m: dict, cause: str, wording: str, *, held: bool = False,
+             prepare: Callable[[dict], bool] | None = None) -> bool:
+    """Queue a dead running push again under its run lock, while its retries last. A taken lock means
+    another caller is handling it; a marker no longer running means one already did. `prepare` checks
+    the cause and makes anything the retry needs after the marker is re-read."""
+    lock = None if held else locks.try_take([_run_lock(marker)], f"detached push {m.get('id')}", f"requeue: {cause}")
+    if not held and lock is None:
+        return True
     try:
-        _log_line(Path(m["log"]), f"worktree {repo} was removed while this push ran: made again at {head[:10]} and "
-                                  f"queued for the daemon ({retry_words(m)})")
-    except OSError:
-        pass
-    return True
+        m = read_dict(marker)
+        if m.get("status") != "running":
+            return True
+        if m.get("cancel_requested") or not _restartable(m) or \
+                len(_retries(m)) >= retries_of(m.get("retry_max")) or (prepare is not None and not prepare(m)):
+            return False
+        for k in ("pid", "alive", "started"):
+            m.pop(k, None)
+        m.update(status="queued", queued=time.time())
+        m = _note_retry(marker, m, cause, wording)
+        try:
+            _log_line(Path(m["log"]), f"{wording}: queued again for the daemon ({retry_words(m)})")
+        except OSError:
+            pass
+        return True
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _requeue_gone(marker: Path, repo: Path, *, held: bool = False) -> bool:
+    """Queue again, for the daemon to start (_tend_one), a push whose worktree was removed while it ran,
+    with the worktree made afresh at its queued head under the run lock."""
+    m = read_dict(marker)
+    head = str(m.get("head") or "")
+
+    def remake(fresh: dict) -> bool:
+        common, head = str(fresh.get("git_common") or ""), str(fresh.get("head") or "")
+        if fresh.get("on_branch") or not (common and head) or not Path(common).is_dir() or Path(repo).is_dir():
+            return False
+        _git(Path(common), "worktree", "prune")
+        return not _git(Path(common), "worktree", "add", "--detach", str(repo), head).returncode
+
+    wording = f"worktree {repo} was removed while this push ran: made again at {head[:10]}"
+    return _requeue(marker, m, GONE_CAUSE, wording, held=held, prepare=remake)
 
 
 class _Upgraded(Exception):
@@ -6134,7 +6157,7 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
     if rc and not repo.is_dir():   # whatever the last step said, its worktree went: not the change's fault
         rc, reason = GONE, str(Gone(repo))
         print(f"ttp push: {reason}; a harness fault, not the change's", file=sys.stderr, flush=True)
-        if _requeue_gone(marker, repo):
+        if _requeue_gone(marker, repo, held=True):
             _forget_lock(marker)
             if output is not None:
                 checkdirs.release(output)
@@ -6272,35 +6295,13 @@ def _retries_spent(m: dict) -> str:
 
 
 def _requeue_rebooted(marker: Path, m: dict) -> bool:
-    """Queue again, for the daemon to start (_tend_one), the push of `marker` that a host reboot cut
-    short, while its retries last. True when it is queued (or another process is handling it right now:
-    its run lock is taken), False to record it as failed."""
-    if m.get("cancel_requested") or not (_rebooted(m) and _restartable(m)):
-        return False
-    if len(_retries(m)) >= retries_of(m.get("retry_max")):
-        return False
-    lock = locks.try_take([_run_lock(marker)], f"detached push {m.get('id')}", "requeue after a reboot")
-    if lock is None:
-        return True
-    with lock:
-        m = read_dict(marker)
-        if m.get("status") != "running" or not _rebooted(m):
-            return True
-        for k in ("pid", "alive", "started"):
-            m.pop(k, None)
-        m.update(status="queued", queued=time.time())
-        m = _note_retry(marker, m, REBOOT, "the host rebooted while it ran")
-        try:
-            _log_line(Path(m["log"]), f"the host rebooted while this push ran: queued again for the daemon "
-                                      f"({retry_words(m)})")
-        except OSError:
-            pass
-    return True
+    """Queue a push cut short by a host reboot again through the same locked rule as a gone worktree."""
+    return _requeue(marker, m, REBOOT, "the host rebooted while this push ran", prepare=_rebooted)
 
 
-def _gone_requeued(marker: Path, m: dict) -> bool:
+def _gone_requeued(marker: Path, m: dict, *, held: bool = False) -> bool:
     """`_requeue_gone` for a push the daemon found dead or could not start because its worktree is gone."""
-    return bool(m.get("repo")) and not Path(m["repo"]).is_dir() and _requeue_gone(marker, Path(m["repo"]))
+    return bool(m.get("repo")) and _requeue_gone(marker, Path(m["repo"]), held=held)
 
 
 def _settle(marker: Path) -> dict:
@@ -6383,7 +6384,7 @@ def _tend_one(p: Project, marker: Path) -> dict:
         except checkdirs.Busy:
             pass   # it stays queued: the next tick tries again
         except OSError as e:   # its worktree went, say: made again while retries last, else recorded
-            if _gone_requeued(marker, m):
+            if _gone_requeued(marker, m, held=True):
                 return read_dict(marker)
             m.update(status="failed", exit=None, ended=time.time(),
                      reason=f"the daemon could not start the push: {e}")

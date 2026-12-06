@@ -24807,11 +24807,8 @@ def test_a_push_whose_worktree_vanished_says_so_and_exits_as_a_harness_fault(env
     assert push.GONE not in (push.REFUSED, push.CONFLICT, push.CHECKS_FAILED, push.REJECTED, push.BUSY)
 
 
-def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_again(env):
-    """The worktree made afresh at the queued head, the marker queued for the daemon with the cause
-    recorded; with its retries spent it is left to be recorded as failed."""
+def _gone_push_marker(p):
     from ttp import push
-    p = make(env)
     head = _git_out(p.root, "rev-parse", "HEAD")
     wt = p.worktrees / "t5-review"
     _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt), head)
@@ -24823,16 +24820,66 @@ def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_agai
     m = {"id": "t5-1", "status": "running", "pid": 1, "repo": str(wt), "head": head, "git_common": common,
          "log": str(log), "check_run_dir": str(folder), "env": {}, "retry_max": 1}
     marker.write_text(json.dumps(m))
+    return wt, marker, m
+
+
+def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_again(env):
+    """The worktree made afresh at the queued head, the marker queued for the daemon with the cause
+    recorded; with its retries spent it is left to be recorded as failed."""
+    from ttp import push
+    p = make(env)
+    wt, marker, m = _gone_push_marker(p)
     assert push._requeue_gone(marker, wt)
     m2 = json.loads(marker.read_text())
     assert m2["status"] == "queued" and "pid" not in m2 and [r["cause"] for r in m2["retries"]] == [push.GONE_CAUSE]
-    assert _git_out(wt, "rev-parse", "HEAD") == head and "was removed while this push ran" in log.read_text()
+    assert _git_out(wt, "rev-parse", "HEAD") == m["head"] and \
+        "was removed while this push ran" in Path(m["log"]).read_text()
     shutil.rmtree(wt)
+    marker.write_text(json.dumps({**m, "retries": [{"cause": push.GONE_CAUSE}]}))
     assert not push._requeue_gone(marker, wt) and not wt.exists(), "retries spent: recorded as failed"
     marker.write_text(json.dumps({**m, "retry_max": 3, "on_branch": "feature"}))
     assert not push._requeue_gone(marker, wt) and not wt.exists(), "a branch tree is never made again detached"
     marker.write_text(json.dumps({**m, "retry_max": 3}))
     assert push._settle(marker)["status"] == "queued" and wt.is_dir(), "a push dead in its removed worktree"
+
+
+def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_went(env, monkeypatch):
+    """Both settlers read the running marker before one requeues it; the other must re-read its queued
+    state under the run lock rather than writing its stale running copy over it as failed."""
+    from ttp import push
+    p = make(env)
+    wt, marker, _ = _gone_push_marker(p)
+    both_read, remade = threading.Barrier(2), threading.Event()
+    rebooted, gone = push._requeue_rebooted, push._gone_requeued
+
+    def synced_rebooted(mark, m):
+        result = rebooted(mark, m)
+        both_read.wait(timeout=10)
+        return result
+
+    def synced_gone(mark, m):
+        if threading.current_thread().name == "second":
+            assert remade.wait(timeout=10)
+        result = gone(mark, m)
+        if threading.current_thread().name == "first":
+            remade.set()
+        return result
+
+    monkeypatch.setattr(push, "_requeue_rebooted", synced_rebooted)
+    monkeypatch.setattr(push, "_gone_requeued", synced_gone)
+    results = {}
+
+    def settle():
+        results[threading.current_thread().name] = push._settle(marker)["status"]
+
+    threads = [threading.Thread(target=settle, name=name) for name in ("first", "second")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == {"first": "queued", "second": "queued"}
+    assert json.loads(marker.read_text())["status"] == "queued" and wt.is_dir()
 
 
 def test_a_push_whose_worktree_went_exits_gone_with_its_reason_and_claims_no_remote_write(env, capsys, monkeypatch):
