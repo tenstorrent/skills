@@ -147,7 +147,7 @@ def user_gate(probe: object, cfg: dict | None = None) -> list[str]:
     return got
 
 
-def _path(raw: str, root: Path | str | None) -> Path | None:
+def _resolve_tested_path(raw: str, root: Path | str | None) -> Path | None:
     """A tested path resolved where the probe runs, or None when a variable or missing root leaves it unknown."""
     path = os.path.expanduser(os.path.expandvars(raw))
     if "$" in path:
@@ -162,7 +162,7 @@ def _path(raw: str, root: Path | str | None) -> Path | None:
 
 def _gate_paths(probe: object, cfg: dict | None, root: Path | str | None) -> list[Path]:
     """The known user-marker paths `probe` requires (user_gate), relative ones from `root`."""
-    return [p for raw in user_gate(probe, cfg) if (p := _path(raw, root)) is not None]
+    return [p for raw in user_gate(probe, cfg) if (p := _resolve_tested_path(raw, root)) is not None]
 
 
 def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None = None) -> bool:
@@ -173,7 +173,7 @@ def user_gated(probe: object, cfg: dict | None = None, root: Path | str | None =
         text = _TAIL.sub("", str(probe or ""), count=1)
         parts = _OP.split(text)
         paths = iter(tested_paths(probe))
-        present = lambda raw: (p := _path(raw, root)) is not None and p.exists()
+        present = lambda raw: (p := _resolve_tested_path(raw, root)) is not None and p.exists()
         passed = present(next(paths))
         for op in parts[1::2]:
             value = present(next(paths))
