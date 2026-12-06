@@ -394,12 +394,9 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
               (f'{relay.VERBATIM}: "try model-3!"\n{relay.CONTEXT}: {context}', None),
               (f'try model-3!\n{relay.MARK}\n{context}', None)]
     assert relay.split('say "go" now')[0] == 'say "go" now'
-    quoted = r'User (verbatim): "say \"go\" now" (chat: model-3)'
-    assert relay.split(quoted)[0] == 'say "go" now'
+    quoted = r'User (verbatim): "say \"go\" then C:\\temp" (chat: model-3)'
     trailing = 'User (verbatim): "increase the cap" and send me the diff'
     assert relay.split(trailing)[0] == trailing
-    for text, extra in shapes:
-        assert relay.split(text, extra)[0] == "try model-3!"
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
                for e in p._memory_entries() if "box01" in e["body"])
     for text, extra in shapes:
@@ -411,12 +408,15 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
         assert p.db.kv(rm.KV + str(mid))["items"] == []
     from ttp import cli
     monkeypatch.chdir(env["tmp"])
-    cli.main(["say", p.name, "--chat", "c1", "--", trailing])
-    assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == trailing
+    for text in (trailing, quoted):
+        cli.main(["say", p.name, "--chat", "c1", "--", text])
+        assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == text
+    assert rm._verbatim(quoted, None) == 'say "go" then C:\\temp'
 
 
-def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env):
+def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env, monkeypatch):
     from ttp import rulematch as rm
+    monkeypatch.setattr(rm.correction, "_common", lambda db: set())
     p = make(env)
     p.add_memory("box01 runs the nightly report every 24 h.", kind="decision")
     p.add_memory("Report the median and p90 turn latency.", kind="decision")
@@ -425,6 +425,8 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.charter_path.write_text("# Charter\n\n## Policies\n- The driver cache must stay small; see worker.slots.\n")
     assert rm.older(p, p.db, "box01 has not answered for 35 minutes; find out why") == []
     assert rm.older(p, p.db, "Per-turn medians were 7 s, p90 3-4.5 min") == []
+    assert not [g for g in rm.older(p, p.db, "lower it; driver status")
+                if "orion" in g["name"]]
     assert rm.older(p, p.db, "orion driver status: 4 rows") == []
     assert rm.older(p, p.db, "worker.slots") == []
     p.add_memory("Keep worker.slots at 3 while soak tests run.", kind="decision")
@@ -439,12 +441,17 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     p = _rm_project(env)
     monkeypatch.setattr(p, "config", lambda: {"bench": {"timeout_s": 3600, "test_timeout_s": 900}})
     monkeypatch.setattr(rm.correction, "_common", lambda db: set())
+    monkeypatch.setattr(rm, "_constants", lambda *a, **kw: [("sample.py:1", "REPORT_TIMEOUT_S", "3600")])
     order = "look into opt-bench and keep terminalbench, augmenting bench test timeouts with other benchmarks"
     assert not [g for g in rm.older(p, p.db, order) if g["where"] == "config"]
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s during the 3600 s run")
                 if g["where"] == "config"]
-    got = rm.older(p, p.db, "bench.timeout_s 30 min for each benchmark")
-    assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
+    separate = "Change the nightly report; measure bench.timeout_s and REPORT_TIMEOUT_S during the 3600 s run"
+    assert not [g for g in rm.older(p, p.db, separate) if g["where"] in ("config", "code")]
+    for order in ("bench.timeout_s 30 min for each benchmark",
+                  "increase bench.timeout_s from 3600 to 7200"):
+        got = rm.older(p, p.db, order)
+        assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
 
 
 def test_rule_gone_keep_closes_a_false_match_with_its_reason_across_rematch(env, monkeypatch, capsys):

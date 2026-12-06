@@ -59,17 +59,11 @@ _PIN_TERM = re.compile(r"^(?:[a-z]+(?:-[a-z]+)*-\d{1,2}(?:[.-][\w.-]+)?|xhigh)$"
 _EFFORTS = {"low", "medium", "high", "xhigh", "max"}   # 'high' is no typo of 'xhigh': another level
 _NOT_TERMS = {"auto", "default"}   # config model values that are plain words
 _WORD = re.compile(r"[a-z0-9][a-z0-9._-]*")
-_QUOTED_USER = re.compile(rf'^\s*(?:User \(verbatim\)|{re.escape(VERBATIM)})\s*:\s*"((?:\\.|[^"\\])*)"(?P<context>.*)',
-                          re.I | re.S)
-_WRAPPER_CONTEXT = re.compile(rf'^\s*(?:\((?:chat|slack)\b|Context:|{re.escape(CONTEXT)})', re.I)
 
 
 def split(text: str, context: str | None = None) -> tuple[str, str]:
-    """(the user's verbatim words, the relayer's context): `context`, a MARK suffix or a complete quoted wrapper."""
+    """(the user's verbatim words, the relayer's context): `context` plus anything after a MARK line."""
     head, sep, tail = (text or "").partition(MARK)
-    m = _QUOTED_USER.match(head)
-    if m and (not m["context"].strip() or _WRAPPER_CONTEXT.match(m["context"])):
-        head = m.group(1).replace('\\"', '"')
     parts = [x for x in ((context or "").strip(), tail.strip() if sep else "") if x]
     return head.strip(), "\n".join(parts)
 

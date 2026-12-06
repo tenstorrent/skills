@@ -107,7 +107,8 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
 
 
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
-                     r"|\bset\b|\bwrong\b|\blower\b|\btoo (?:long|short)\b|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+                     r"|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
+                     r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
 def _names_change(text: str, value: str) -> bool:
@@ -116,14 +117,17 @@ def _names_change(text: str, value: str) -> bool:
                for s in re.split(r"(?<=[.;!?])\s+|\n+", text or ""))
 
 
+def _rule_change(text: str, name: str, words: set[str]) -> bool:
+    """Change evidence in the sentence naming the item, or naming its topic when its literal name is absent."""
+    terms = (name,) if name.casefold() in text.casefold() else words
+    return any(_names_change(text, term) for term in terms)
+
+
 def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[int, str]:
-    """(`_same_topic` count, shared term) of `item` for the message `text`; 0 when the term is a machine, project or
-    model alias (`alias:` anchor) that `text` does not change."""
+    """(`_same_topic` count, shared term) when the sentence sharing that term changes or ends it, else 0."""
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
-    named = bool(both) and all(a.startswith("alias:") for a in both)
-    generic = not _CHANGE.search(text)
-    return (0 if n and (generic or named and not _names_change(text, value)) else n), value
+    return (n if n and _names_change(text, value) else 0), value
 
 
 def _seconds(v) -> int | None:
@@ -168,7 +172,6 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     if not said:
         return []
     cfg, found, named = p.config(), [], set()
-    changed = _CHANGE.search(text)
     for e in p._memory_entries():
         n, value = _alias_match(text, said, anc, e["body"])
         if n:
@@ -190,7 +193,7 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
         words = said & ({reask._stem(w) for w in re.split(r"[._]", key)} | _words(key))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
         replacement = _replacement(text, key)
-        if shared and (shared >= 2 or dur or replacement) and (changed or replacement):   # a named value change, not merely the same topic
+        if shared and (shared >= 2 or dur or replacement) and (_rule_change(text, key, words) or replacement):   # a named value change, not merely the same topic
             n = shared + 2 * dur
             found.append((n, {"where": "config", "name": key, "line": f"{key} = {json.dumps(v)}", "value": str(v)}))
     for loc, name, v in _constants(p, cfg):
@@ -198,10 +201,27 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
         n = shared + (name in named) + 2 * dur
         replacement = _replacement(text, name)
-        if shared and (shared >= 2 or name in named or dur or replacement) and (changed or replacement):
+        if shared and (shared >= 2 or name in named or dur or replacement) and (_rule_change(text, name, words) or replacement):
             found.append((n, {"where": "code", "name": name, "line": f"{loc} {name} = {v}",
                                                 "value": v}))
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
+
+
+_QUOTED_USER = re.compile(rf'^\s*(?:User \(verbatim\)|{re.escape(relay.VERBATIM)})\s*:\s*'
+                          rf'("(?:\\.|[^"\\])*")(?P<context>.*)', re.I | re.S)
+_WRAPPER_CONTEXT = re.compile(rf'^\s*(?:\((?:chat|slack)\b|Context:|{re.escape(relay.CONTEXT)})', re.I)
+
+
+def _verbatim(text: str, context: str | None) -> str:
+    """Only the user's words for matching; a complete quoted wrapper is decoded without changing stored messages."""
+    own = relay.split(text, context)[0]
+    m = _QUOTED_USER.match(own)
+    if m and (not m["context"].strip() or _WRAPPER_CONTEXT.match(m["context"])):
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
+    return own
 
 
 def note(db, m: dict) -> None:
@@ -210,7 +230,7 @@ def note(db, m: dict) -> None:
         return
     try:
         from .project import Project
-        items = older(Project(Path(db.path).parent.parent), db, relay.split(m.get("text") or "", m.get("context"))[0])
+        items = older(Project(Path(db.path).parent.parent), db, _verbatim(m.get("text") or "", m.get("context")))
     except Exception:
         return
     db.set_kv(KV + str(m["id"]), {"msg": int(m["id"]), "items": items, "matcher": MATCHER})   # kept even with none: one look per message
@@ -281,7 +301,7 @@ def _rematch(db, rec: dict) -> dict:
         m = db.one("SELECT text, context FROM messages WHERE id=?", (rec["msg"],))
         if m is None:
             return rec
-        found, had = older(p, db, relay.split(m["text"] or "", m["context"])[0], cap=None), {(i["where"], i["name"]) for i in rec["items"]}
+        found, had = older(p, db, _verbatim(m["text"] or "", m["context"]), cap=None), {(i["where"], i["name"]) for i in rec["items"]}
         nowhere = [i for i in rec["items"] if not _numeric(str(i["value"])) and not remaining(p, items=[i])]
         out = {(i["where"], i["name"]) for i in nowhere}
         keep = [i for i in found if (i["where"], i["name"]) in had - out] + nowhere
