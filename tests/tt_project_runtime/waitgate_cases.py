@@ -135,12 +135,10 @@ def test_the_wake_gate_rules_skip_only_what_is_mechanically_still_pending(env, m
 
 def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_path):
     p = make(env)
-    from ttp import waitgate
+    from ttp import probewake, waketier, waitgate
     out = "job finished rc=0 at 10:01:02"
-    hand = {"status": "waiting", "waiting_for": "the job", "retry_when": "exit 0"}
-    seen = waitgate.evidence(0, out)
-    tid = _gate_task(p, tmp_path, "exit 0", note={"wake_gate": {"seen": seen, "key": waitgate.wait_key(hand)}},
-                     woke="probe passed")
+    note = {"woke_probe": probewake.record("exit 0", 0, out, time.time())}
+    tid = _gate_task(p, tmp_path, "exit 0", note=note, woke="probe passed")
     # The same answer (its clock time masked): the last turn saw it and handed the same wait back.
     d = _gate_decide(p, tid, probe=(0, "job finished rc=0 at 10:31:40"))
     assert not d.wake and d.by == "rule" and "already saw" in d.reason, d
@@ -148,11 +146,13 @@ def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_pat
     assert d.wake and d.by == "event" and d.reason == "its probe passed", d
     _gate_set(p, tid, waiting_for="another job")   # the last turn waited on something else
     assert _gate_decide(p, tid, probe=(0, out)).wake
+    wakes = waketier.stats(p.db, "UTC")
+    assert wakes["same_answer_skips"] == 1
+    assert "same answer: 1 model-free skip" in waketier.text(wakes)
 
 
-def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path):
-    """Replay of the recorded chains: a probe that kept passing with the answer the last turn saw was
-    skipped until the cap woke it and the turn found work every time. Now only the first pass is skipped."""
+def test_the_wake_gate_skips_every_repeated_probe_pass_with_the_same_answer(env, tmp_path):
+    """A passing probe whose answer adds no evidence stays model-free until its answer or deadline changes."""
     p = make(env)
     from ttp import waitgate
     out = "gate open"
@@ -161,15 +161,19 @@ def test_the_wake_gate_skips_a_repeated_probe_pass_once_then_wakes(env, tmp_path
                                                                 "key": waitgate.wait_key(hand)}},
                      woke="probe passed")
     woke = []
-    for _ in range(4):   # the same pass, due again after each skip
+    for _ in range(3):   # the same pass, due again after each skip
         d = _gate_decide(p, tid, probe=(0, out))
         woke.append(d.wake)
         if d.wake:
             break
         prev = json.loads(p.db.task(tid)["result"])
         p.db.update_task(tid, result=json.dumps({**waitgate.skipped(prev, d, time.time()), "woke": "probe passed"}))
-    assert woke == [False, True], woke
-    assert d.by == "event" and "again" in d.reason, d
+    assert woke == [False, False, False], woke
+    assert d.by == "rule" and d.reason == waitgate.SAME_ANSWER, d
+    p.db.x("UPDATE runs SET ended=? WHERE task=?", (time.time() - 25 * 3600, tid))
+    assert _gate_decide(p, tid, probe=(0, out)).by == "cap", "the wait's deadline still wakes it"
+    _gate_set(p, tid, escalated_wake=True)
+    assert _gate_decide(p, tid, probe=(0, out)).wake, "an urgent wake still runs"
 
 
 @pytest.mark.parametrize("ended", ["limit", "auth", "lost", "killed"])

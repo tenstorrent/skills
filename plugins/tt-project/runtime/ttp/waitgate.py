@@ -21,9 +21,8 @@ passed, or another wake path made it due). In this order:
    model-free shell tests in its probe, only while its log advances within `checks_stall_s` or its
    processes' CPU time grew since the last look, read from /proc/<pid>/stat alone; a quiet, idle job's
    live process says nothing of its cells), and a probe that passed with the
-   same answer the last turn already saw and handed the same wait back on (no new evidence), once: the
-   next pass of it in a row is a real turn. A planned check that no rule or Jev judged sleeps once the
-   same way; its next blind sleep runs the plan's own check as a turn.
+   same answer the last turn already saw and handed the same wait back on (no new evidence). A planned
+   check with the same pending answer sleeps the same way.
    A wait on its own `ttp checks --result` run is held before the events of step 1 (checks_hold): while
    those checks are queued, or run and their log still advances (within `waiting.wake_gate.checks_stall_s`), a
    timer, a planned check, a spec change or a changed progress line starts no turn (a spec change
@@ -58,7 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from . import budget as bud
-from . import jevuse, jobuse, locks, probematch
+from . import jevuse, jobuse, locks, probematch, probewake
 from .db import DB
 from .util import read_dict
 from .liveness import pid_alive
@@ -430,20 +429,21 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             d.reason = f"at the cap ({capped}): {got.reason}"[:300]
     elif woke == "probe passed":
         lg = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
+        rec = probewake.of_run(last_run["note"]) if last_run else None
+        hand = read_dict(Path(last_run["dir"], "result.json")) if last_run and last_run["dir"] else {}
+        same_probe = rec and hand.get("status") == "waiting" and \
+            " ".join(str(rec.get("cmd") or "").split()) == " ".join(str(hand.get("retry_when") or "").split())
+        last_seen = lg.get("seen") or (evidence(rec["rc"], rec.get("out")) if same_probe else "")
+        last_key = lg.get("key") or (wait_key(hand) if same_probe else "")
         ends = str((last_run or {}).get("status") or "")
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
             d = Decision(True, "event", "its probe passed and its spec changed since the last turn")
-        elif seen and lg.get("seen") == seen and ends != "ok":
+        elif seen and last_seen == seen and ends != "ok":
             # A turn cut off (quota, logout, lost, killed) never acted on the answer it saw: every
             # recorded same-answer skip followed one and either missed work or only delayed a turn that
             # ran anyway on the same answer.
             d = Decision(True, "event", f"its probe passed and its last turn ended {ends or 'unknown'}, not ok")
-        elif seen and lg.get("seen") == seen and lg.get("key") == wait_key(prev) and gate.get("reason") == SAME_ANSWER:
-            # A probe that keeps passing is the wait's own condition holding, not news the last turn
-            # missed: skipped once, its next pass is a real turn (recorded skips of it all ended in a
-            # cap wake that found work).
-            d = Decision(True, "event", "its probe passed again with the answer the gate already skipped once")
-        elif seen and lg.get("seen") == seen and lg.get("key") == wait_key(prev):
+        elif seen and last_seen == seen and last_key == wait_key(prev):
             d = Decision(False, "rule", SAME_ANSWER)
         else:
             d = Decision(True, "event", "its probe passed")

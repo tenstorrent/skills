@@ -300,7 +300,11 @@ def stats(db: DB, tz: str, days: float = 7, now: float | None = None) -> dict:
                 row["rewaited"] += 1
         except (OSError, TypeError, ValueError, AttributeError):
             pass
-    return {"days": days, "per_day": dict(sorted(out.items())), "escalation": escalation_stats(db)}
+    from . import waitgate
+    same = db.one("SELECT COUNT(*) n FROM wake_gate WHERE ts>=? AND decision='skip' AND reason=?",
+                  (now - days * 86400, waitgate.SAME_ANSWER))
+    return {"days": days, "per_day": dict(sorted(out.items())), "escalation": escalation_stats(db),
+            "same_answer_skips": int((same or {}).get("n") or 0)}
 
 
 def text(s: dict) -> str:
@@ -313,6 +317,9 @@ def text(s: dict) -> str:
             lines.append(f"  {why}: {v['wakes']} wakes, ${v['usd']:.2f}, {v['rewaited']} handed the wait back ({by})")
     if not s["per_day"]:
         lines.append("  no task wakes recorded")
+    if s.get("same_answer_skips"):
+        n = s["same_answer_skips"]
+        lines.append(f"  same answer: {n} model-free skip{'s' if n != 1 else ''}")
     for e in s.get("escalation") or []:
         lines.append(f"light wakes that escalated, {e['kind']}/{e['reason']}: {e['escalated']}/{e['cases']} ({e['share']:.0%})")
     return "\n".join(lines)
