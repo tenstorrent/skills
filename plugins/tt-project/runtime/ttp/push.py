@@ -5977,7 +5977,7 @@ def worktree_there(repo: Path) -> None:
 GONE_CAUSE = "worktree_gone"
 
 
-def _requeue(marker: Path, m: dict, cause: str, wording: str, *, held: bool = False,
+def _requeue_dead(marker: Path, m: dict, cause: str, wording: str, *, held: bool = False,
              expected: tuple[str, ...] = ("running",), prepare: Callable[[dict], bool] | None = None) -> bool:
     """Queue a dead running push again under its run lock, while its retries last. A taken lock means
     another caller is handling it; a marker no longer running means one already did. `prepare` checks
@@ -6021,7 +6021,7 @@ def _requeue_gone(marker: Path, repo: Path, *, held: bool = False,
         return not _git(Path(common), "worktree", "add", "--detach", str(repo), head).returncode
 
     wording = f"worktree {repo} was removed while this push ran: made again at {head[:10]}"
-    return _requeue(marker, m, GONE_CAUSE, wording, held=held, expected=expected, prepare=remake)
+    return _requeue_dead(marker, m, GONE_CAUSE, wording, held=held, expected=expected, prepare=remake)
 
 
 class _Upgraded(Exception):
@@ -6302,7 +6302,7 @@ def _requeue_rebooted(marker: Path, m: dict) -> bool:
     """Queue a push cut short by a host reboot again through the same locked rule as a gone worktree."""
     if not _rebooted(m):
         return False
-    return _requeue(marker, m, REBOOT, "the host rebooted while this push ran", prepare=_rebooted)
+    return _requeue_dead(marker, m, REBOOT, "the host rebooted while this push ran", prepare=_rebooted)
 
 
 def _gone_requeued(marker: Path, m: dict, *, held: bool = False,
