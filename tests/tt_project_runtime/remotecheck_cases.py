@@ -13,7 +13,7 @@ _RC_FAKE_SSH = r'''#!/bin/sh
 # the session while the count lasts, and the link drops (exit 255); <file>.log gets "shared" or "direct".
 # The host's tt-project folder (its mirrors) is FAKE_REMOTE_TMP/../host-home. FAKE_SSH_NOGIT=1: git there
 # is unusable. FAKE_SSH_SLOW=<text>:<s> sleeps <s> before a script holding <text> (a slow link), only on host
-# FAKE_SSH_SLOW_HOST when that is set.
+# FAKE_SSH_SLOW_HOST when that is set. FAKE_SSH_STALLED=<file> records that the delay started.
 all="$*"
 while [ "$1" = "-o" ]; do shift 2; done
 host=$1
@@ -46,7 +46,9 @@ if [ -n "$FAKE_SSH_NOGIT" ]; then
   chmod +x "$FAKE_REMOTE_TMP/../nogit/git" && export PATH="$FAKE_REMOTE_TMP/../nogit:$PATH"
 fi
 if [ -n "$FAKE_SSH_SLOW" ]; then
-  [ -z "$FAKE_SSH_SLOW_HOST" ] || [ "$host" = "$FAKE_SSH_SLOW_HOST" ] && case "$1$fed" in *"${FAKE_SSH_SLOW%:*}"*) sleep "${FAKE_SSH_SLOW##*:}";; esac
+  [ -z "$FAKE_SSH_SLOW_HOST" ] || [ "$host" = "$FAKE_SSH_SLOW_HOST" ] && case "$1$fed" in *"${FAKE_SSH_SLOW%:*}"*)
+    [ -z "$FAKE_SSH_STALLED" ] || : > "$FAKE_SSH_STALLED"
+    sleep "${FAKE_SSH_SLOW##*:}";; esac
 fi
 if [ -n "$FAKE_SSH_MUX" ]; then
   case "$1$fed" in *"${FAKE_SSH_MUX_ON:-ttp-remote-rc}"*)
@@ -888,11 +890,14 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
     lane = _spill_lane(p, repo)
 
     real_slot_take = cli._checks_slot_take
-    moved = False
+    waits, moved = 0, False
 
     def hosts_set_after_wait(*args, **kw):
-        nonlocal moved
+        nonlocal waits, moved
+        waits += 1
+        before = p.config()["delivery"].get("checks_spill_hosts")
         slot = real_slot_take(*args, **kw)
+        assert p.config()["delivery"].get("checks_spill_hosts") == before, "one wait changes no spill settings"
         if slot is None and not moved:   # the real wait bound ended; the next bound rereads the settings
             moved = True
             (repo / "a.txt").write_text("moved\n")
@@ -905,6 +910,7 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
         cli.main(["checks", "--fresh"])
     finally:
         lane.close()
+    assert moved and waits == 1, "the settings changed after the first real wait bound"
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
     assert rec["head"] == head, rec
@@ -5798,15 +5804,15 @@ def test_a_spill_host_whose_tree_copy_timed_out_is_kept_off_at_once_and_the_reru
     monkeypatch.setenv("FAKE_SSH_SLOW", "ttp-send:20")
     monkeypatch.setenv("FAKE_SSH_SLOW_HOST", "slow-host")
     monkeypatch.setenv("FAKE_SSH_ARGS", str(calls))
+    stalled = tmp_path / "stalled"
+    monkeypatch.setenv("FAKE_SSH_STALLED", str(stalled))
     monkeypatch.setenv(remotecheck.COPY_TIMEOUT_ENV, "1")
 
     def copy_clock():
-        # The slow host's copy is the event that advances the deadline. A healthy host's copy gets no
-        # wall-clock budget, however long a loaded test host takes to schedule it.
-        lines = calls.read_text().splitlines() if calls.exists() else []
-        return 100.0 if any("slow-host" in c and "ttp-send" in c for c in lines) else 0.0
+        # Observing the stall advances virtual time past its deadline. A healthy copy gets no wall-clock
+        # budget, however long a loaded test host takes to schedule it.
+        return 100.0 if stalled.exists() else 0.0
 
-    import types
     monkeypatch.setattr(remotecheck, "time", types.SimpleNamespace(
         **{**vars(time), "monotonic": copy_clock}))
     p.set_config("delivery.push_checks", ["true"])
