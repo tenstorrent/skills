@@ -78,7 +78,9 @@ def refusal(command: str, cwd: str = "", run_dir: str = "", env=None) -> str | N
             return bool(hook.secret_read(cmd, segs, cwd) or credguard.bash_refusal(cmd, segs, cwd=cwd))
         # named only in python code the run-time judge watches (a test file edit naming a key): it refuses a real read
         # as it runs, so the text is no read
-        if secret(command) and secret(glmguard.code_text(command, judged=e, only_judged=True)):
+        # only when that python is the line's one program: its output piped on (`| sh`) runs outside the judge
+        alone = len([w for w in hook._all_segments(hook._split(command)[0]) if w and w[0] != "cd"]) == 1
+        if secret(command) and (not alone or secret(glmguard.code_text(command, judged=e, only_judged=True))):
             # before a redirect (`cp <key> /tmp/k`: the scratch write is the lesser fault)
             # named only in a quoted heredoc a file gets (a script's test string): still never run, but a redirect
             return glmguard.SECRET_TEXT_WHY if not secret(glmguard.code_text(command, interp=True)) \

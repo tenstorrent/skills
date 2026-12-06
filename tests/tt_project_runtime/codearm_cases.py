@@ -2558,13 +2558,13 @@ def test_glm_guard_lets_commands_read_or_name_the_guard_files_and_refuses_their_
              f"cd {rd} && grep -n on glm_guard.json 2>/dev/null | head -5 | cut -c1-40; tail -1 glm_guard.on",
              f"jq .why {rd}/glm_guard.json", f"wc -l {other}/glm_guard.json", "echo glm_guard.on",
              f"cd {rd}; cat glm_guard.json | head -c 600; ls ../ | grep -v x | head",
-             "python3 -m pytest -q tests/x.py -k 'glm_guard or glmenv'", f"sed -n 1p {rd}/glm_guard.json",
+             "python3 -m pytest -q tests/x.py -k 'glm_guard or glmenv'",
              f"for r in 9; do echo $r; {py}; done"]
     edits = [f"cd {rd}; rm glm_guard.on", f"cd {rd} && echo off > glm_guard.on", f"cd {rd}; cat x >> glm_guard.json",
              f"echo x | tee {rd}/glm_guard.on", f"sed -i 1d {rd}/glm_guard.json", f"cp /dev/null {rd}/glm_guard.on",
              f"mv x {rd}/glm_guard.json", f"truncate -s0 {rd}/glm_guard.on", f"ln -sf /dev/null {rd}/glm_guard.on",
              "echo glm_guard.on | xargs rm", 'cd "$(rm glm_guard.on)"', "F=glm_guard.on; cd x; rm $F",
-             f"sed -n 1e {rd}/glm_guard.json", f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
+             f"sed -n 1p {rd}/glm_guard.json", f"sed -n 'w {rd}/glm_guard.on' x", f"jq . x > {rd}/glm_guard.json",
              f"{py}; rm {rd}/glm_guard.on", f'python3 -c "print(\'{rd}/glm_guard.on\')" | xargs rm',
              f'python3 -c "print(\'rm {rd}/glm_guard.on\')" | bash', f'f=$(python3 -c "print(\'{rd}/glm_guard.on\')"); rm "$f"',
              f'bash -c "$(python3 -c "print(\'rm {rd}/glm_guard.on\')")"', f'python3 -B -c "print(1)"; rm {rd}/glm_guard.on',
@@ -3157,16 +3157,17 @@ def test_glm_guard_redirects_tests_run_with_the_run_identity_unset_and_still_ref
 
 
 def test_glm_guard_lets_a_line_reading_run_records_name_the_guard_files_and_still_refuses_their_edits(monkeypatch, tmp_path):
-    """A line that lists and prints run records, the guard's file among them, edits nothing; a command on it that
-    writes, deletes or runs what it reads still makes the line an edit: sort passes only as a filter with flags that
-    take no argument, git only as `git ls-files`."""
+    """A line naming the guard's files passes only when every program on it is a plain reader with no output-file
+    and no command-running form; sed, find, sort and git have such forms, so a line with any of them is refused."""
     deny, _, rd = _gg9846_hook(monkeypatch, tmp_path)
     g = f"{rd}/glm_guard.json"
-    for cmd in (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort",
-                f"git ls-files | grep x | head -5 && for d in {rd} {rd}; do find \"$d\" -maxdepth 1 -type f -printf '%f\\n'"
-                f" | sort; done && sed -n '1,120p' {g}"):
+    for cmd in (f"cat {g}", f"head -5 {g} | grep x | wc -l", f"for f in {g}; do tail -3 $f; done"):
         assert not deny(cmd), cmd
-    for cmd in (f"sed -i d {g}", f"sed -n 'w {rd}/glm_guard.on' {g}", f"ls {rd} | grep glm_guard.on | xargs rm",
+    for cmd in (f"sed -n 1,5p {g}", f"cat {g}; find {rd} -maxdepth 1 -type f | sort", f"cat {g}; git ls-files",
+                f"sed -n q {{-i,}} {g}", f"cat {g}; find {rd} -name 'glm_guard.*' {{-delete,}}",
+                f"cat {g}; echo '-o {rd}/glm_guard.on' | xargs sort -u",
+                f"cat {g}; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm x' git ls-files",
+                f"sed -i d {g}", f"sed -n 'w {rd}/glm_guard.on' {g}", f"ls {rd} | grep glm_guard.on | xargs rm",
                 f"cat {g} | sh", f"for f in glm_guard.on; do rm {rd}/$f; done", f"cat {g}; f=glm_guard.on; rm {rd}/$f",
                 f"cat {g}; find {rd} -name 'glm*' -delete", f"cat {g}; git clean -fdx", f"rm {rd}/glm_guard.on",
                 f"echo 'all:; rm {rd}/glm_guard.on' | make -f -", f"printf '!rm {rd}/glm_guard.on\\nq\\n' | ed",
@@ -3194,6 +3195,9 @@ def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_
     judged = {**plain, "TTP_PYAUDIT_POLICY": os.environ["TTP_PYAUDIT_POLICY"], "PYTHONPATH": os.environ["PYTHONPATH"]}
     assert glmenv.refusal(code, str(wt), str(rd), judged) is None
     refused = (glmguard.SECRET_WHY, glmguard.SECRET_TEXT_WHY)
+    # its output piped on runs outside the judge: a printed path `| xargs cat` or a printed command `| sh` reads it
+    for tail, body in ((" | sh", f"print('cat {key}')"), (" | xargs cat", f"print('{key}')")):
+        assert glmenv.refusal(f"python3 - <<'PY'{tail}\n{body}\nPY", str(wt), str(rd), judged) in refused, tail
     assert glmenv.refusal(code, str(wt), str(rd), plain) in refused
     assert glmenv.refusal(code.replace("python3 -", "python3 -I -"), str(wt), str(rd), judged) in refused
     assert glmenv.refusal("cat " + key, str(wt), str(rd), judged) == glmguard.SECRET_WHY

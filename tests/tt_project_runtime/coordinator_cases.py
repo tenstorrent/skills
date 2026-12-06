@@ -24863,3 +24863,8 @@ def test_a_scoped_exception_ignores_general_words_only_inside_the_owners_quote(e
     hidden = text.replace('the owner said "all hosts need this test"', '"all hosts" may run it too')
     errors = coord.apply(p, [{**act, "text": hidden, "source": source}], turn=3, user_turn=True, messages=mids)
     assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors
+    p.charter_path.write_text(_SCOPED_BANS)   # a quoted word the user said only inside a longer word ("allow")
+    mids, source = _turn_said(p, "Allow workers to power cycle host-a with `cycle_test.sh`.")
+    inside = 'Workers may power cycle "all" hosts with `cycle_test.sh`.'
+    errors = coord.apply(p, [{**act, "text": inside, "source": source}], turn=4, user_turn=True, messages=mids)
+    assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors

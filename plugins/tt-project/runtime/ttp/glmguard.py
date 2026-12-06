@@ -125,22 +125,6 @@ TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
     + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
-def _find_reads(w: list[str]) -> bool:
-    """A `find` that only lists: no action that deletes, runs or writes."""
-    return os.path.basename(w[0]) == "find" and not GUARD_FILE.search(" ".join(w)) and not any(
-        re.fullmatch(r"-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)", a) for a in w[1:])
-
-
-def _sed_reads(w: list[str]) -> bool:
-    """A `sed` that prints lines and nothing else (`sed -n 1,120p <file>`): its one script is a line range and `p`
-    or `q`, the same argv shape every time, with no in-place or script-file option."""
-    if os.path.basename(w[0]) != "sed" or any(re.match(r"-[^-]*[ifeE]|--(?:in-place|file|expression)", a) for a in w[1:]):
-        return False
-    words = [a for a in w[1:] if not re.fullmatch(r"-[nsuz]+|--(?:quiet|silent)", a)]
-    return bool(words) and bool(re.fullmatch(r"(?:(?:\d+|\$)(?:,(?:\d+|\$))?)?[pq]", words[0])) \
-        and not any(a.startswith("-") for a in words[1:])
-
-
 # A run identity unset for a test run (`env -u TTP_RUN_DIR python3 -m pytest ...`): still an edit (the run's own test
 # code would then run as no run), but a redirect with a hint, not a hand-back (UNSET_TEST_WHY)
 UNSET_FOR_TESTS = re.compile(
@@ -1680,9 +1664,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
             return f"{GUARD_WHY}: {why}"
     if TAMPER.search(same) or GUARD_FILE.search(same) and not all(
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
-            or _sed_reads(w) or _find_reads(w) or w[:2] == ["git", "ls-files"]
-            # sort only as a filter: flags that take no argument, so no output file, temp folder or helper program
-            or w[0] == "sort" and all(re.fullmatch(r"-[bdfghiMnRrsuVz]+", a) for a in w[1:]) or (
+            or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
                 and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
