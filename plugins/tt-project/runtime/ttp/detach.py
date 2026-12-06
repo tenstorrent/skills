@@ -18,7 +18,7 @@ check is gone. A job gone without an exit code gets <name>.lost holding why, so 
 run read the reason, never a bare "gone".
 
 Each request carries an id, which <name>.queued names too. The queue folder's .lock serializes
-publishing a request (enqueue), settling one (_settle) and telling whether one is pending (pending):
+publishing a request (enqueue), settling one (_settle_request) and telling whether one is pending (pending):
 a newer request that arrives while the daemon starts an older one is never deleted with it, and a
 marker whose request is gone (a crash between the two writes) is cleared instead of hiding the result.
 
@@ -143,7 +143,7 @@ def guard_or(probe: str) -> str:
     return "".join(parts) + probe[stop:]
 
 
-def _checked(probe: str, cwd=None) -> list[Path]:
+def _checked_rc_paths(probe: str, cwd=None) -> list[Path]:
     """The local .rc paths a probe's `detach --check` names, relative to `cwd` (none for a --host one)."""
     words = shlex.split(probe or "")
     for i, w in enumerate(words):
@@ -165,7 +165,7 @@ def last_progress(probe: str, cwd=None) -> float | None:
     if "--host" in (probe or ""):
         return _remote_progress(probe, cwd)
     try:
-        return rcs_progress(_checked(probe, cwd))
+        return rcs_progress(_checked_rc_paths(probe, cwd))
     except ValueError:   # unbalanced quotes: no job to read, the wait counts as before
         return None
 
@@ -243,7 +243,7 @@ def failed_why(probe: str, rc, cwd=None) -> str:
     """How a failed check reads: "job rc=N" (the first failed job's exit code, read from the rc files the
     probe's `detach --check` names, relative to `cwd`), else "probe exit 4": 4 is the probe's, not the job's."""
     try:
-        for path in _checked(probe, cwd):
+        for path in _checked_rc_paths(probe, cwd):
             st, why = state(path)
             if st == "ended" and why != "0":
                 stop = stopped(path)
@@ -293,7 +293,7 @@ def take_step_failures(probe: str, cwd=None) -> list[tuple[Path, list[dict]]]:
     A job that ended is left out: its own exit code, not a step, is then the check's verdict."""
     taken = []
     try:
-        jobs = _checked(probe, cwd)
+        jobs = _checked_rc_paths(probe, cwd)
     except ValueError:
         return []
     for rc in jobs:
@@ -328,6 +328,13 @@ def _json_line(ln: str) -> dict | None:
 ERROR_RE = re.compile(r"Traceback \(most recent call last\)|\b\w*Error\b|\berror\b|\bERROR\b|\bFAIL(?:ED)?\b")
 ERROR_SCAN_BYTES = 8 * 1024 * 1024   # first_error reads at most this much of a log's start
 LOG_EXCERPT_CHARS = 4000             # failed_logs' whole text, every job's together
+ERROR_LINE_CHARS = 300               # one matched error line or log-read error, in a failure excerpt
+MIN_JOB_LOG_CHARS = 400              # a failed job's minimum share of the excerpt
+LOG_TAIL_LINES = 20                  # lines quoted from each failed job's log
+LOG_ERROR_RESERVE_CHARS = 450        # room beside the tail for the first-error line and heading
+MIN_LOG_TAIL_CHARS = 200             # a tail's minimum size when several jobs share an excerpt
+LOG_TAIL_LINE_WIDTH = 200            # folded width of each quoted log line
+EXIT_CODE_MAX = 255                  # largest exit code a shell command can return
 
 
 def first_error(log: Path) -> tuple[int, str] | None:
@@ -338,7 +345,7 @@ def first_error(log: Path) -> tuple[int, str] | None:
         for n, raw in enumerate(f, 1):
             line = raw.decode(errors="replace")
             if ERROR_RE.search(line):
-                return n, clean_line(line.rstrip("\n"), 300)
+                return n, clean_line(line.rstrip("\n"), ERROR_LINE_CHARS)
             seen += len(raw)
             if seen >= ERROR_SCAN_BYTES:
                 return None
@@ -351,24 +358,25 @@ def failed_logs(probe: str, cwd=None, limit: int = LOG_EXCERPT_CHARS) -> str:
     look for them; one short line for a log that is missing or unreadable. '' when none applies."""
     from .project import file_tail
     try:
-        jobs = [rc for rc in _checked(probe, cwd) if (st := state(rc))[0] == "lost"
+        jobs = [rc for rc in _checked_rc_paths(probe, cwd) if (st := state(rc))[0] == "lost"
                 or st[0] == "ended" and st[1] != "0"]
     except (OSError, ValueError):
         return ""
     if not jobs:
         return ""
-    each = max(limit // len(jobs), 400)
+    each = max(limit // len(jobs), MIN_JOB_LOG_CHARS)
     parts = []
     for rc in jobs:
         log = rc.with_suffix(".log")
         try:
             hit = first_error(log)
-            tail = file_tail(log, 20, max(each - 450, 200), 200)
+            tail = file_tail(log, LOG_TAIL_LINES, max(each - LOG_ERROR_RESERVE_CHARS, MIN_LOG_TAIL_CHARS),
+                          LOG_TAIL_LINE_WIDTH)
         except FileNotFoundError:
             parts.append(f"{log.name}: no log at {log}")
             continue
         except OSError as e:
-            parts.append(f"{log.name}: its log could not be read ({type(e).__name__}: {e.strerror or e})"[:300])
+            parts.append(f"{log.name}: its log could not be read ({type(e).__name__}: {e.strerror or e})"[:ERROR_LINE_CHARS])
             continue
         first = (f"first error line (line {hit[0]}): {hit[1]}" if hit
                  else "no line matches Traceback, *Error, error, ERROR or FAIL")
@@ -437,7 +445,7 @@ def retry_argv(retry, codes, delay, cmd: list) -> list:
         return cmd
     if retry is None or retry < 1:
         raise ValueError("--retry-rc and --retry-delay go with --retry N (N at least 1)")
-    if not codes or not re.fullmatch(r"\d{1,3}(,\d{1,3})*", codes) or any(int(c) > 255 for c in codes.split(",")):
+    if not codes or not re.fullmatch(r"\d{1,3}(,\d{1,3})*", codes) or any(int(c) > EXIT_CODE_MAX for c in codes.split(",")):
         raise ValueError("--retry needs --retry-rc RC[,RC...] (exit codes 0-255): no code retries by default")
     if 0 in map(int, codes.split(",")):
         raise ValueError("--retry-rc cannot list 0: the job ends at once on a 0, retry or not")
@@ -485,7 +493,7 @@ def tmp_dir(record: Path) -> Path:
     return Path(named) if shorttmp.owned(named) else Path(record)
 
 
-def _drop(record: Path) -> None:
+def _drop_job_dir(record: Path) -> None:
     shorttmp.remove(tmp_dir(record))
     shutil.rmtree(record, ignore_errors=True)
 
@@ -497,7 +505,7 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
     job whose cwd went with its push starts in its work dir; any other job's gone cwd fails it. Returns its pid."""
     record = scratch(rc)
     if record.exists() and not record.is_symlink():   # left by an earlier start of it that never ran
-        _drop(record)
+        _drop_job_dir(record)
     record.mkdir(mode=0o700, parents=True)
     tmp = shorttmp.make() or record
     if tmp != record:
@@ -558,7 +566,7 @@ def enqueue(state: Path, rc: Path, log: Path, cmd: list, cwd: str, env: dict, *,
     keep = _kept_env(env)
     rid = uuid.uuid4().hex
     now = time.time()
-    with _locked(q.parent):
+    with _queue_locked(q.parent):
         durable_write(queued(rc), f"{q}\n{rid}\n")
         write_json(q, {"rc": str(rc), "log": str(log), "command": cmd, "cwd": cwd, "env": keep, "id": rid,
                        "queued": now, **({"checks": checks} if checks is not None else {}),
@@ -599,7 +607,7 @@ def bound(p: Project, now: float | None = None) -> None:
     for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
             b = json.loads(f.read_text())
-            rc, marker, until = Path(b["rc"]), b.get("marker"), _num(b.get("until"))
+            rc, marker, until = Path(b["rc"]), b.get("marker"), _job_time(b.get("until"))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             f.unlink(missing_ok=True)
             continue
@@ -1096,7 +1104,7 @@ _held = threading.local()
 
 
 @contextmanager
-def _locked(folder: Path):
+def _queue_locked(folder: Path):
     """Hold the queue folder's lock (briefly: never while a job starts). Re-entrant within a thread,
     so a nested take never deadlocks on the thread's own lock."""
     key = str(folder)
@@ -1134,7 +1142,7 @@ def _request_id(q: Path) -> str | None:
 def pending(rc: Path) -> bool:
     """Whether a queued request of this job waits for the daemon (or is being started). A marker
     whose queue file is gone is an orphan: it is removed, so the job's own result answers again. The
-    daemon removes a request it consumed together with its marker (_settle), so an orphan of a job that
+    daemon removes a request it consumed together with its marker (_settle_request), so an orphan of a job that
     never started had its request taken out of the queue: it is recorded lost, else nothing would ever
     answer for it."""
     rc = Path(rc)
@@ -1142,13 +1150,13 @@ def pending(rc: Path) -> bool:
     if q is None:
         return False
     try:
-        with _locked(q.parent):
+        with _queue_locked(q.parent):
             q, rid = _marker(rc)
             if q is None:
                 return False
             if q.exists():
                 return True
-            if not _began(rc, rid):
+            if not _request_began(rc, rid):
                 _mark_lost_first(rc, REMOVED)
             queued(rc).unlink(missing_ok=True)
             return False
@@ -1159,7 +1167,7 @@ def pending(rc: Path) -> bool:
 REMOVED = "its queued request was taken out of the daemon's queue before it started"
 
 
-def _began(rc: Path, rid: str | None) -> bool:
+def _request_began(rc: Path, rid: str | None) -> bool:
     """Whether the job of request `rid` started or ended: its exit code, its started marker or running
     lock, or detached checks that recorded that request."""
     if rc.exists() or started(rc).exists() or lost(rc).exists():
@@ -1175,7 +1183,7 @@ def withdraw(rc: Path) -> None:
     q, _ = _marker(rc)
     if q is None:
         return
-    with _locked(q.parent):
+    with _queue_locked(q.parent):
         q.unlink(missing_ok=True)
         queued(rc).unlink(missing_ok=True)
 
@@ -1190,9 +1198,9 @@ def withdraw_unstarted(rc: Path, why: str = WITHDRAWN) -> bool:
     here, under that lock, a held job lock means it is claimed."""
     rc = Path(rc)
     q, _ = _marker(rc)
-    with _locked(q.parent) if q is not None else nullcontext():
+    with _queue_locked(q.parent) if q is not None else nullcontext():
         q, rid = _marker(rc)
-        if _began(rc, rid):
+        if _request_began(rc, rid):
             return False
         if q is not None:
             if q.exists() and _request_id(q) == rid:
@@ -1204,15 +1212,15 @@ def withdraw_unstarted(rc: Path, why: str = WITHDRAWN) -> bool:
 
 def _still_queued(q: Path, rid: str | None) -> bool:
     """Whether request `rid` is still in the queue: tend's claim, made while it holds the job's lock."""
-    with _locked(q.parent):
+    with _queue_locked(q.parent):
         return q.exists() and _request_id(q) == rid
 
 
-def _settle(q: Path, rc: Path, rid: str | None, lost_why: str = "") -> None:
+def _settle_request(q: Path, rc: Path, rid: str | None, lost_why: str = "") -> None:
     """Remove the request the daemon consumed, and its marker, only while they still name it: a
     newer request queued meanwhile stays for the next tick. `lost_why` records why it did not start,
     again only for a request not replaced."""
-    with _locked(q.parent):
+    with _queue_locked(q.parent):
         if q.exists() and _request_id(q) != rid:
             return   # replaced: the newer request and its marker stay
         if lost_why:
@@ -1342,12 +1350,12 @@ def tend(p: Project) -> None:
             # A restart after launch but before settlement must not expire checks already
             # started, even when the daemon was down longer than QUEUED_S.
             if rid and _read_checks_pid(rc.parent).get("req") == rid:
-                _settle(q, rc, rid)
+                _settle_request(q, rc, rid)
                 continue
-        elif _superseded(rc, m):
-            _settle(q, rc, rid)
+        elif _superseded_job(rc, m):
+            _settle_request(q, rc, rid)
             continue
-        if m.get("start_by") is not None and time.time() > _num(m["start_by"]):
+        if m.get("start_by") is not None and time.time() > _job_time(m["start_by"]):
             why = ("the daemon did not start it by its start deadline; its caller had stopped waiting "
                    "for it, so it never ran")
         elif time.time() - float(m.get("queued") or 0) > QUEUED_S:
@@ -1385,11 +1393,11 @@ def tend(p: Project) -> None:
                     why = f"the daemon could not start it: {e}"
                 finally:
                     lock.close()
-        _settle(q, rc, rid, why)
+        _settle_request(q, rc, rid, why)
     bound(p)
 
 
-def _num(v) -> float:
+def _job_time(v) -> float:
     """A queue entry's time; a damaged one reads as long past, so its request never starts."""
     try:
         return float(v)
@@ -1397,7 +1405,7 @@ def _num(v) -> float:
         return 0.0
 
 
-def _superseded(rc: Path, m: dict) -> bool:
+def _superseded_job(rc: Path, m: dict) -> bool:
     """Whether a queued job already runs, or the daemon relaunched it since it was queued (a
     --resumable job queued before a reboot): its request is spent, never a lost job, however old."""
     r = read_resume(rc)
@@ -1418,7 +1426,7 @@ def sweep(state: Path) -> None:
             continue
         rc = Path(state) / ("runs" if m[1] else "check-reports") / (m[1] or m[2]) / f"{m[3]}.rc"
         if lost(rc).exists() or locks.any_free([locks.job_lock(rc)]):
-            _drop(d)
+            _drop_job_dir(d)
 
 
 def job_rc(rc) -> Path:
@@ -1743,7 +1751,7 @@ def mirror_probe(host: str, pre: str, d=None, rows: str | None = None, timeout: 
     """One ssh call for a remote job: the rows count (with `rows`), its log tail when mirroring into
     folder `d`, and the check's verdict (cli._REMOTE_CHECK). (r, lines): r is None or exits 255 when
     ssh failed; lines are its answer less the tail, which is mirrored into `d` already."""
-    from .cli import _REMOTE_CHECK, _REMOTE_ROWS, _ssh_sh
+    from .cli import _REMOTE_CHECK, _REMOTE_ROWS, SSH_FAILED, _ssh_sh
     name = mirror_name(pre)
     seen = (mirror_read(d, name, host, pre) or {}).get("size", "") if d else ""
     # With a mirror the verdict is read before the tail and printed after it, so a job that ends between
@@ -1752,7 +1760,7 @@ def mirror_probe(host: str, pre: str, d=None, rows: str | None = None, timeout: 
     script = ((_REMOTE_ROWS if rows is not None else "") + check
               + (_REMOTE_TAIL % MIRROR_TAIL_BYTES + 'printf "%s\\n" "$v"\n' if d else ""))
     r = _ssh_sh(host, script, [pre, rows or "", seen] if d else [pre, rows] if rows is not None else [pre], timeout)
-    if r is None or r.returncode == 255:
+    if r is None or r.returncode == SSH_FAILED:
         return r, []
     lines, tail = _split_tail(r.stdout)
     if d and tail:
