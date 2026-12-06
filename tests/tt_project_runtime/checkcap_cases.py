@@ -5472,6 +5472,15 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
+def _reexec_check_command(tmp_path, scenario, ran, fds):
+    if scenario == "check-oserror":
+        command = tmp_path / "check-program"
+        command.write_text("#!/bin/sh\n")
+        command.chmod(0o755)
+        return [str(command)], True
+    return ["sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true"], False
+
+
 def _reexec_holders(scenario, monkeypatch, checkcap, testslots):
     if scenario != "parked":
         return [checkcap.acquire("other")]
@@ -5577,12 +5586,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     pid = None
     try:
         fds = tmp_path / "fds"
-        failing_check = scenario == "check-oserror"
-        command = [str(tmp_path / "check-program")] if failing_check else [
-            "sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true"]
-        if failing_check:
-            pathlib.Path(command[0]).write_text("#!/bin/sh\n")
-            pathlib.Path(command[0]).chmod(0o755)
+        command, failing_check = _reexec_check_command(tmp_path, scenario, ran, fds)
         if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure"):
             monkeypatch.setenv("TTP_TASK", "7")   # re-entry must not join its own first registration
         pid = _detached_checks(run, capsys, *command)
