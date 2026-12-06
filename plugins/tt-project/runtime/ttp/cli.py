@@ -8309,7 +8309,7 @@ def _checks_child(a) -> int:
                 print(f"ttp checks: harness fault after the runtime re-execution ({e}); "
                       "restarting before any check ran", file=sys.stderr, flush=True)
     except OSError as e:
-        if reexecuted:
+        if reexecuted and not (rc_file.parent / CHECKS_RUNNING).exists():
             print(f"ttp checks: harness fault after the runtime re-execution: {e}", file=sys.stderr, flush=True)
             code = UPGRADE_BUSY
         else:
