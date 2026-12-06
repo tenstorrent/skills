@@ -363,7 +363,7 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     n = len(started)
     d.dispatch()
     assert len(started) == n + 1, ("the planned check started", started[n:])
-    assert started[-1][1]["check_model"]["took"] is False and started[-1][1]["check_model"]["why"], started[-1]
+    assert started[-1][1]["check_model"]["took"] is False and started[-1][1]["check_model"]["why"] == "route paced", started[-1]
     # an escalated check is no planned check on the check model: the note's condition is _check_model's, so it carries no record
     planned = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check"}))
     esc = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check", "escalated_wake": True}))

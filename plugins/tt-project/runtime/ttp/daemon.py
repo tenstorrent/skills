@@ -14235,7 +14235,8 @@ class Daemon:
                     took = bool(alt.get("to")) and _check_model_matches(check, alt["to"]) and bool(routed) and run_prov == routed["to"]   # the check model itself, started there, not another alternate or the core fallback
                     note[CHECK_MODEL_KEY] = {"model": check, "took": took,
                         "why": (alt.get("why") if took else None) or held.get("why")
-                        or (f"route {routed.get('fallback')}" if routed else "no route")}
+                        or ((f"not on the check model; routed to {routed['to']}" if routed["fallback"] == "none"
+                             else f"route {routed['fallback']}") if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
                 # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
