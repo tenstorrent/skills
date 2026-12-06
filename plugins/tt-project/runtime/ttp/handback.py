@@ -64,9 +64,11 @@ def need_line(task_id, need, wait: dict | None = None) -> str:
         return ""
     if machine_need(need):
         return f"\nTask #{task_id} needs another run; nothing is needed from you."
+    if wait and wait.get("kind") == "coordinator":
+        from .waits import _clip
+        return f"\nTask #{task_id} waits on the coordinator: {_clip(need, 160)}."
     if wait and wait.get("kind") != "user":
-        tail = "" if wait.get("kind") == "coordinator" else "; nothing is needed from you"
-        return f"\nTask #{task_id} {wait.get('text') or 'waits on the coordinator'}{tail}."
+        return f"\nTask #{task_id} {wait.get('text')}; nothing is needed from you."
     return f"\nNeeds from you: {need}"
 
 

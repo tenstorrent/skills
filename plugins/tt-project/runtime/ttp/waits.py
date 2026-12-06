@@ -159,19 +159,21 @@ def wait_kind(task: dict, open_asks: list[dict], now: float | None = None, where
                                      task.get("status") or "")
     if kind == "resource" and (name := _user_paused(detail, paused)):
         kind, detail = "user", f"{name}, which you paused"
-    elif kind == "resource" and db is not None:
-        from .db import load_result
-        from .progress import user_hold
-        res = load_result(task.get("result"))
-        held_probe = anchor(task)
-        probe = held_probe[1] if held_probe and held_probe[0] == "when" else str(res.get("retry_when") or "")
-        if userpause.user_gated(probe, cfg, root):
-            kind, detail = "user", "the marker file your word creates"
-        else:
-            from .daemon import STALE_WAIT_NOTE, WAITS_SPENT_NOTE
-            reason = str(task.get("blocked_reason") or "")
-            if reason.startswith((WAITS_SPENT_NOTE, STALE_WAIT_NOTE)) and user_hold(db, cfg, task, res, probe, root):
-                kind = "user"
+    if db is not None:
+        from .daemon import STALE_WAIT_NOTE, WAITS_SPENT_NOTE
+        reason = str(task.get("blocked_reason") or "")
+        expired = reason.startswith((WAITS_SPENT_NOTE, STALE_WAIT_NOTE))
+        if kind == "resource" or expired:
+            from .db import load_result
+            res = load_result(task.get("result"))
+            held_probe = anchor(task)
+            probe = held_probe[1] if held_probe and held_probe[0] == "when" else str(res.get("retry_when") or "")
+            if kind == "resource" and userpause.user_gated(probe, cfg, root):
+                kind, detail = "user", "the marker file your word creates"
+            elif expired:
+                from .progress import user_hold
+                if user_hold(db, cfg, task, res, probe, root):
+                    kind = "user"
     if kind == "time" and re.fullmatch(r"[0-9]+(\.[0-9]+)?", detail):
         text = "waits until " + timefmt.long(float(detail), where)
     elif kind in ("resource", "time") and detail:

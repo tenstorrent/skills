@@ -962,6 +962,8 @@ def test_a_reply_chat_blocked_finish_survives_a_wait_classifier_error(env, monke
     _finish_blocked(p, tid)
     ev = _cd_due(p, tid)
     assert ev and json.loads(ev["data"])["facts"]["wait"] is None
+    text = _cd_hand_offs([ev])[0]
+    assert "Needs from you" not in text and "waits on the coordinator" in text
 
 
 def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_coordinator_need(env):
@@ -983,7 +985,10 @@ def test_the_daemons_blocked_reply_due_text_uses_the_real_user_gate_and_keeps_co
     _finish_blocked(p, own)
     text = _cd_hand_offs([_cd_due(p, own)])[0]
     assert "Needs from you" not in text
-    assert "waiting for the user's go-ahead" in text
+    from ttp import handback
+    line = handback.need_line(own, "waiting for the user's go-ahead",
+                              {"kind": "coordinator", "text": "waits on the coordinator"})
+    assert line == "\nTask #%d waits on the coordinator: waiting for the user's go-ahead." % own
 
 
 def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
@@ -1030,6 +1035,7 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
         if kind == "user":
             user_tid = tid
         if kind == "owed":
+            owed_tid = tid
             from ttp import obligations
             obligations.add(p, f"deliverable of #{tid}", owners=[tid])
         run_dir = p.base / f"spent-{tid}"
@@ -1056,3 +1062,6 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
              f"over, or another route)")
     w = handback.need_wait(p.db, user_tid, stale)
     assert w["kind"] == "user" and handback.need_line(user_tid, stale, w) == f"\nNeeds from you: {stale}", w
+    owed_stale = stale.replace(what, "the user's reply")
+    w = handback.need_wait(p.db, owed_tid, owed_stale)
+    assert w["kind"] == "user" and handback.need_line(owed_tid, owed_stale, w) == f"\nNeeds from you: {owed_stale}", w
