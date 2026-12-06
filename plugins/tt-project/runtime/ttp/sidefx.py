@@ -871,16 +871,16 @@ SPEC_DIR = re.compile(r"(?<![\w.~/$-])(?:~|/)[\w.@+-]+(?:/[\w.@+-]+)+")
 
 
 def spec_roots(spec: str, home: str) -> list[str]:
-    """The existing folders a task's spec names (`write ~/out/bench/a.json`: ~/out/bench), its own output
-    folders: never a top-level folder, the home folder or one holding it, a folder in or holding a
-    protected path, or a project's tt-project folder."""
+    """The existing folders in the home folder a task's spec names (`write ~/out/bench/a.json`: ~/out/bench),
+    its own output folders: never a system folder outside home, the home folder itself, a folder in or
+    holding a protected path, or a project's tt-project folder."""
     from . import glmguard, pathguard
-    rts, out = pathguard.roots(), []
+    rts, out, inner = pathguard.roots(), [], os.path.realpath(home).rstrip("/") + "/"
     for m in dict.fromkeys(SPEC_DIR.findall(spec or "")):
         q = Path(os.path.expanduser(m))
         d = os.path.realpath(q if q.is_dir() else q.parent)
-        if (".." in m.split("/") or d in out or len(Path(d).parts) < 3 or not os.path.isdir(d)
-                or _inside(home, [d]) or pathguard._holds(d, rts)
+        if (".." in m.split("/") or d in out or not d.startswith(inner) or not os.path.isdir(d)
+                or pathguard._holds(d, rts)
                 or glmguard.holds_project(Path(d), Path(home).resolve())):
             continue
         out.append(d)

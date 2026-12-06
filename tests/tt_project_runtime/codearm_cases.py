@@ -3200,6 +3200,9 @@ def test_glmenv_lets_python_the_judge_watches_name_a_key_path_and_still_refuses_
         assert glmenv.refusal(f"python3 - <<'PY'{tail}\n{body}\nPY", str(wt), str(rd), judged) in refused, tail
     assert glmenv.refusal(code, str(wt), str(rd), plain) in refused
     assert glmenv.refusal(code.replace("python3 -", "python3 -I -"), str(wt), str(rd), judged) in refused
+    # only code read from stdin or -c is judged: a script path or /dev/stdin runs unwatched
+    for argv in ("python3 /dev/stdin", "python3 x.py"):
+        assert glmenv.refusal(code.replace("python3 -", argv), str(wt), str(rd), judged) in refused, argv
     assert glmenv.refusal("cat " + key, str(wt), str(rd), judged) == glmguard.SECRET_WHY
     # the judge's list keeps the default store when a variable moves it (a run's own empty GH_CONFIG_DIR)
     from ttp import credguard

@@ -997,13 +997,19 @@ OPENER_RE = re.compile(
     r"|socket|http\w*|curl|wget|getline|\w*(?:Stream|Sync))\b|`")
 
 
+def _judged_argv(w: list[str]) -> bool:
+    """A python call whose code the run-time judge watches: code from stdin or -c, never a script path."""
+    return w[1:2] in ([], ["-c"], ["-"])
+
+
 def code_text(cmd: str, interp: bool = False, py_code: bool = False, judged=None, only_judged: bool = False) -> str:
     """`cmd` without the heredoc bodies that are only data: a quoted body (`<<'EOF'`, no expansion) only written to a
     file (`cat > t.py <<'EOF' ... project.db ...`) opens nothing; an unquoted one runs its `$(...)` and backticks,
     and one a shell or interpreter reads runs, so they stay. `interp`: a quoted body that a script interpreter reads
     (python, node, perl) also goes when it has no call that opens a file (OPENER_RE): a test string naming a key.
     `py_code`: a quoted body python reads keeps only its code (_py_without_text). `judged` (the run's env): a
-    quoted body a python reads also goes where the run-time judge (pyaudit) watches that python, which refuses its
+    quoted body a python reads as its code (_judged_argv) also goes where the run-time judge (pyaudit) watches
+    that python, which refuses its
     reads and writes of these files as it runs; nothing before it on the command line may drop the judge.
     `only_judged`: only those bodies go."""
     from . import hook, pathguard
@@ -1012,8 +1018,10 @@ def code_text(cmd: str, interp: bool = False, py_code: bool = False, judged=None
     def data(i: int, pos: int, body: list[str]) -> bool:
         if hook._data_body(lines, i, pos) and not only_judged:
             return True
+        piece = hook._piece_at(lines[i], pos)[0]
         if judged is not None and hook.HEREDOC_RE.match(lines[i], pos)[2] \
-                and re.fullmatch(r"python[\d.]*", hook._first_word(hook._piece_at(lines[i], pos)[0])):
+                and re.fullmatch(r"python[\d.]*", hook._first_word(piece)) \
+                and _judged_argv((hook._all_segments(hook._split(piece)[0]) or [[]])[0]):
             before = "\n".join(lines[:i + 1])   # what starts this python: a later command cannot change its env
             if not _no_judge(before, judged) and not _STAND_IN.search(before):
                 return True
@@ -1666,7 +1674,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
             os.path.basename(w[0]) in GUARD_READERS | {"echo", "printf", "for", "cd", "read"}
             or (
                 judged and re.fullmatch(r"python[\d.]*", w[0])
-                and (w[1:2] in ([], ["-c"], ["-"]) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
+                and (_judged_argv(w) or w[1:3] == ["-m", "json.tool"] and re.fullmatch(r"\d?", "".join(w[3:]))))
             for w in hook._all_segments(hook._split(same)[0]) if w):
         # only a script's text names them (`cat > f.py <<'EOF'` then `python3 -I f.py`): say why it is not judged
         line = SELF_ID.sub("", SAME_ID.sub(lambda m: "" if m[3] and m[3] == e.get(m[1]) else m[0], words))

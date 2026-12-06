@@ -838,13 +838,14 @@ def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_writte
 
 
 def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(tmp_path, scratch_home, monkeypatch):
-    """The run folder and the folders the task's spec names are not outside effects, on any model; an
-    unnamed folder still is, and so is a credential folder the spec names."""
+    """The run folder and the folders in home the task's spec names are not outside effects, on any model; an
+    unnamed folder still is, and so is a credential folder or a folder outside home the spec names."""
     from ttp import sidefx
-    wt, rd, out, key = tmp_path / "wt", tmp_path / "run", tmp_path / "output", scratch_home / ".ssh"
-    for d in (wt, rd, out, key):
-        d.mkdir()
-    spec = f"Write the table to {out}/result.txt and leave {key}/config as it is."
+    wt, rd, out, key = tmp_path / "wt", tmp_path / "run", scratch_home / "bench" / "output", scratch_home / ".ssh"
+    etc = tmp_path / "etc"
+    for d in (wt, rd, out, key, etc):
+        d.mkdir(parents=True)
+    spec = f"Write the table to {out}/result.txt, install {etc}/unit.service and leave {key}/config as it is."
     calls = (("Write", {"file_path": str(rd / "notes.md"), "content": "notes"}),
              ("Bash", {"command": f"echo done > {out}/result.txt"}))
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
@@ -855,8 +856,9 @@ def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(t
     assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec) == ([], [])
     assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home))] == [f"{out}/result.txt"]
     outside = tmp_path / "elsewhere" / "result.txt"
-    calls += (("Bash", {"command": f"echo done > {outside}"}), ("Bash", {"command": f"echo x > {key}/config"}))
+    calls += (("Bash", {"command": f"echo done > {outside}"}), ("Bash", {"command": f"echo x > {key}/config"}),
+              ("Bash", {"command": f"echo u > {etc}/unit.service"}))
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
-    assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [str(outside), f"{key}/config"]
+    assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [str(outside), f"{key}/config", f"{etc}/unit.service"]
     effects, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec)
     assert effects == [] and len(false) == 1 and str(outside) in false[0][1]
