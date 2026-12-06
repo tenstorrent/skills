@@ -318,6 +318,45 @@ def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_its_arm_and_its
 
 
 def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):
+
+def test_model_quota_a_glm_code_arms_planned_check_takes_the_check_model_before_its_core_keep(env, monkeypatch):
+    """A GLM code arm's mechanical check takes the check model even when its own keep-core rule holds the worker run."""
+    from ttp import codearm, modelquota
+    p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
+    p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True, "person_writeup": False})
+    p.set_config("waiting.check_plan", {"model": "alt-a"})
+    d._load_config()
+    now = time.time()
+
+    def task(tid=7, wake="plan_check"):
+        return {"id": tid, "kind": "code", "priority": 5, "spec": "Goal: fix the parser.", "reply_chat": "c1",
+                "result": json.dumps({"status": "waiting", "wake_reason": wake})}
+
+    def record(tid, arm):
+        p.db.set_kv(f"{codearm.ARM_KV}{tid}", {"arm": arm, "why": "coin", "seed": "", "ts": now})
+
+    record(7, "glm")
+    arm = codearm.choose(p.db, d.cfg, task(), "light")
+    assert arm["arm"] == "glm" and arm["run"] == "claude" and arm["why"] == "person", arm
+    got = d._route(task(), "light", None, now, cls="worker_wake")
+    assert got["model"] == "vendor/alt-a" and got["fallback"] == "none", got
+    assert got[modelquota.KEY]["to"] == "vendor/alt-a", got
+    assert d._route(task(wake="timer"), "light", None, now, cls="worker_wake") is None, "ordinary wakes keep the arm's route"
+    modelquota.mark("vendor/alt-a")
+    assert d._route(task(), "light", None, now, cls="worker_wake") is None, "no check-model room: the core keep still decides"
+
+    record(8, "claude")
+    assert d._route(task(8), "light", None, now, cls="worker_wake") is None, "a Claude-arm check stays on core"
+    record(9, "glm")
+    monkeypatch.setattr(codearm, "bounced", lambda db, tid: "needs Opus")
+    assert codearm.choose(p.db, d.cfg, task(9), "light")["run"] == "opus"
+    assert d._route(task(9), "light", None, now, cls="worker_wake") is None, "a bounced task keeps every check on Opus"
+    record(10, "glm")
+    device = {**task(10), "spec": "Goal: reset the device with tt-smi and run the test", "resources": ["board-device"]}
+    assert d._route(device, "light", None, now, cls="worker_wake") is None, "a device check keeps device routing"
+
+
+def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):
     from ttp import budget as bud
     from ttp import coordinator as coord
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
