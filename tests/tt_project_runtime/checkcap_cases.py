@@ -5315,40 +5315,66 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
         t.join(30)
 
 
-def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
+def _reexec_release_probe(tmp_path, mode):
     from ttp import checkcap, cli, locks, testslots
-    slot_path = tmp_path / "slot"
-    slot_file = locks.try_take([slot_path], "slot")
-    assert slot_file is not None
+    lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
+    lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
+    assert lane is not None and slot_file is not None
+    lost = mode == "lost"
+    lane_spec = "not json" if lost else testslots.keep_lanes(testslots.Grant(0, [lane]))
     slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
+    fds = (slot_file.fileno(),) if lost else (lane.fileno(), slot_file.fileno())
     marker = tmp_path / "released"
     code = f"""
-import io, os, pathlib, sys, time, types
+import io, json, os, pathlib, sys, time, types
 from ttp import checkcap, cli, testslots
 def run_checks(_):
     lanes = testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, ""))
     slot = checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, ""))
-    if slot is not None and lanes is None:
-        slot.close()
+    if {mode!r} == "lost":
+        if slot is not None and lanes is None:
+            slot.close()
+    else:
+        checkcap.slot_dir().mkdir(parents=True, exist_ok=True)
+        slot.again = {{}}
+        assert slot.allow_yield()
+        req = pathlib.Path(slot.yield_stem + ".one.req")
+        req.write_text(json.dumps({{"at": time.time(), "want": "yield", "pid": os.getpid(), "id": "one"}}))
+        checkcap.serve_yield(slot)
+        assert slot.yielded and slot.f is None
+        lanes.close()
     pathlib.Path({str(marker)!r}).write_text("released")
     time.sleep(60)
 cli.cmd_checks = run_checks
 sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(b"go\\n"))
 raise SystemExit(cli._checks_child(types.SimpleNamespace(rc={str(tmp_path / cli.CHECKS_RC)!r})))
 """
-    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(RUNTIME), pass_fds=(slot_file.fileno(),),
+    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(RUNTIME), pass_fds=fds,
                             env={**os.environ, "PYTHONPATH": str(RUNTIME), checkcap.REEXEC_ENV: "99.0.0",
                                  "TTP_RUN_DIR": str(tmp_path), "TTP_CHECK_OUTPUT_DIR": str(tmp_path),
-                                 testslots.LANE_ENV: "not json", checkcap.KEPT_ENV: slot_spec})
+                                 testslots.LANE_ENV: lane_spec, checkcap.KEPT_ENV: slot_spec})
+    lane.close()
     slot_file.close()
     try:
         assert proc.poll() is None and _wait_for(marker.exists), "the child adopted and released its locks"
-        probe = locks.try_take([slot_path], "slot probe")
-        assert probe is not None, "lost lanes release the kept host slot to the next process"
-        probe.close()
+        lane_probe = None if lost else locks.try_take([lane_path], "lane probe")
+        return lane_probe, locks.try_take([slot_path], "slot probe")
     finally:
         proc.kill()
         proc.wait(30)
+
+
+def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
+    _, slot = _reexec_release_probe(tmp_path, "lost")
+    assert slot is not None, "lost lanes release the kept host slot to the next process"
+    slot.close()
+
+
+def test_reexec_without_a_fault_frees_locks_when_it_yields(tmp_path):
+    lane, slot = _reexec_release_probe(tmp_path, "yield")
+    assert lane is not None and slot is not None, "a live yielded re-exec lets another process take both locks"
+    lane.close()
+    slot.close()
 
 
 def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, monkeypatch):
