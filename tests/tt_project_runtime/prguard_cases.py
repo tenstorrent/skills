@@ -874,6 +874,19 @@ def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_r
     assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1
 
 
+def test_pr_body_edits_from_stdin_or_naming_several_issues_check_only_the_pr(env, tmp_path):
+    gh, run, live = _body_race(env, tmp_path, pulls="13")
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", "/dev/stdin", stdin="piped text")
+    assert rc == 0 and len(ran) == 1, err
+    live.write_text("piped text")   # its own piped write does not make the next edit stale
+    assert gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 0
+    assert gh("issue", "edit", "12", "14", "-R", "acme/widgets", "--body", "x")[0] == 0   # plain issues
+    rc, err, ran = gh("issue", "edit", "12", "13", "-R", "acme/widgets", "--body", "x")
+    assert rc == 1 and ran == [] and (run / "pr-body-acme-widgets-13.md").exists(), err   # 13 is a PR, unread
+    assert gh("issue", "edit", "12", "13", "-R", "acme/widgets", "--body", "x")[0] == 0
+
+
 def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     import threading

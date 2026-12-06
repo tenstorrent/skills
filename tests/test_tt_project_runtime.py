@@ -29723,8 +29723,8 @@ def _gh_runner(p, tmp_path, run_dir=None, cwd=None, body=None, pulls=None):
     if pulls is not None:   # the issue numbers that are PRs ("offline": the lookup fails)
         env["FAKE_GH_PULLS"] = pulls
 
-    def gh(*args, head=None):
-        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, cwd=cwd,
+    def gh(*args, head=None, stdin=None):
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, cwd=cwd, input=stdin,
                            env={**env, **({"FAKE_GH_HEAD": head} if head else {})})
         ran = log.read_text().splitlines()
         log.write_text("")

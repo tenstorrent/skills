@@ -33,7 +33,7 @@ def _call(real: str, args: list[str]) -> tuple[str, str] | None:
     from . import ghroute
     from .prguard import pr_key
     try:
-        out = subprocess.run(ghroute.routed(args) or [real, *args], capture_output=True, text=True,
+        out = subprocess.run(ghroute.command(real, args), capture_output=True, text=True,
                              timeout=60, stdin=subprocess.DEVNULL)
         got = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -45,34 +45,41 @@ def _call(real: str, args: list[str]) -> tuple[str, str] | None:
 def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, list[str], str | None] | str | None:
     """("read" | "edit", the gh call fetching the PR's live body, the body an edit sets), a refusal, or
     None. An issue edit is checked unless the issue reads as a plain issue."""
-    from .prbody import (API_ISSUE_RE, EDIT_VALUES, ISSUE_URL_RE, _graphql_bodies, _repo_host, _repo_name,
-                         _rest_bodies, _scan, _sets_body, is_pull)
+    from .prbody import (API_ISSUE_RE, EDIT_VALUES, ISSUE_URL_RE, _Unread, _graphql_bodies, _read, _repo_host,
+                         _repo_name, _rest_bodies, _scan, _sets_body, is_pull)
     from .prguard import REST_PR_RE, _api_target, _opts, api_host
     if args[:2] in (["pr", "view"], ["pr", "edit"], ["issue", "edit"]):
         opts, pos = _scan(args[2:], VIEW_VALUES if args[1] == "view" else EDIT_VALUES)
         repo = [k for k in ("-R", "--repo") if k in opts][-1:]
-        fetch = ["pr", "view", *pos[:1], *(r for k in repo for r in (k, opts[k])), "--json", "url,body"]
+
+        def fetch(target: str) -> list[str]:
+            return ["pr", "view", *([target] if target else []), *(r for k in repo for r in (k, opts[k])),
+                    "--json", "url,body"]
         if args[1] == "view":
             jq = [opts[k] for k in ("-q", "--jq", "-t", "--template") if k in opts]
             shown = "body" in (opts.get("--json") or "body") and "body" in (jq or ["body"])[-1]
-            return ("read", fetch, None) if shown and not {"-w", "--web"} & set(args) else None
+            return ("read", fetch((pos or [""])[0]), None) if shown and not {"-w", "--web"} & set(args) else None
         if not _sets_body(opts):
             return None
-        if len(pos) > 1:
-            return "refused: edit one PR body per call in a run, so each is checked against its live body"
         given = opts[repo[0]] if repo else os.environ.get("GH_REPO", "")
-        url = ISSUE_URL_RE.match(pos[0] if pos else "")
-        host, path, number = (url[1], f"repos/{url[2]}/{url[3]}", url[5]) if url else \
-            (_repo_host(given), f"repos/{_repo_name(given) or '{owner}/{repo}'}", (pos or [""])[0].lstrip("#"))
-        if args[0] == "issue" and is_pull(real, path, number, ["--hostname", host] if host else []) is False:
-            return None   # a plain issue, not a PR
+
+        def maybe_pr(target: str) -> bool:
+            url = ISSUE_URL_RE.match(target)
+            host, path, number = (url[1], f"repos/{url[2]}/{url[3]}", url[5]) if url else \
+                (_repo_host(given), f"repos/{_repo_name(given) or '{owner}/{repo}'}", target.lstrip("#"))
+            return args[0] == "pr" or is_pull(real, path, number, ["--hostname", host] if host else []) is not False
+        prs = [t for t in pos or [""] if maybe_pr(t)]   # gh issue edit takes several issues
+        if not prs:
+            return None   # plain issues, not PRs
+        if len(prs) > 1:
+            return "refused: edit one PR body per call in a run, so each is checked against its live body"
         files = [opts[k] for k in ("--body-file", "-F") if k in opts]
         try:
-            body = (stdin_text if files[-1] == "-" else Path(files[-1]).read_text()) if files else \
+            body = _read(files[-1], stdin_text, None, "body file") if files else \
                 [opts[k] for k in ("--body", "-b") if k in opts][-1]
-        except (OSError, UnicodeDecodeError):
+        except _Unread:
             body = None
-        return "edit", fetch, body
+        return "edit", fetch(prs[0]), body
     if args[:1] != ["api"]:
         return None
     rest = args[1:]
