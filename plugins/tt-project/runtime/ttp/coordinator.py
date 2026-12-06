@@ -9254,7 +9254,7 @@ CHARTER_GUARD_FUNCS = ("_reject_contradicting_append", "_append_conflicts", "_ov
                        "_charter_approval", "_ask_charter_approval", "_conflict_reason", "_scope_names",
                        "_scoped_exception", "_excepted_item", "_orders_banned",
                        "_same_target", "_delivery_names", "_undelivered", "_edit_overlaps", "_bans_in_scope", "_near_scope")
-CHARTER_GUARD_PIN = (26, "8eaa1bc3addf8e49a08d065babd3cfdf9e9f069687234bfe154ecd2d9d114674")
+CHARTER_GUARD_PIN = (26, "ba1f4ccff2e2bd229f9989c6da8906ac6078e7747ed1c8740c52d2ead645265b")
 CHARTER_RERAISE_KEY = "charter_reraise"   # kv: {"version", "ts"} of the last re-raise pass
 
 
