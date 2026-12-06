@@ -1128,8 +1128,8 @@ def test_a_plain_user_pause_stops_gating_as_soon_as_its_marker_exists(env):
     (p.root / "state").mkdir()
     (p.root / "state" / "user-resume").touch()
     assert not userpause.user_gated(probe, p.config(), p.root)
-    assert not userpause.user_gated("test -e $NO_SUCH_VAR_T11061/user-resume", None, p.root)
-    assert not userpause.user_gated("test -e state/user-resume", None, None)
+    assert userpause.user_gated("test -e $NO_SUCH_VAR_T11061/user-resume", None, p.root)
+    assert userpause.user_gated("test -e state/user-resume", None, None)
     alternate = "test -e state/user-resume || test -e state/job-done"
     (p.root / "state" / "job-done").touch()
     assert userpause.user_gated(alternate, p.config(), p.root)
