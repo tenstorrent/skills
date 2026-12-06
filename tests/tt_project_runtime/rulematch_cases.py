@@ -391,7 +391,13 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     context = "Last day on box01 the report took 35 minutes; change the nightly report bench timeout."
     shapes = [('User (verbatim): "try model-3!" (chat: model-3 is available). ' + context, None),
               (f'{relay.VERBATIM}: "try model-3!"', context),
+              (f'{relay.VERBATIM}: "try model-3!"\n{relay.CONTEXT}: {context}', None),
               (f'try model-3!\n{relay.MARK}\n{context}', None)]
+    assert relay.split('say "go" now')[0] == 'say "go" now'
+    quoted = r'User (verbatim): "say \"go\" now" (chat: model-3)'
+    assert relay.split(quoted)[0] == 'say "go" now'
+    for text, extra in shapes:
+        assert relay.split(text, extra)[0] == "try model-3!"
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
                for e in p._memory_entries() if "box01" in e["body"])
     for text, extra in shapes:
@@ -409,9 +415,17 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("box01 runs the nightly report every 24 h.", kind="decision")
     p.add_memory("Report the median and p90 turn latency.", kind="decision")
     p.add_memory("The orion driver status report lists completed rows.", kind="decision")
+    p.add_memory("The driver cache must stay small; see worker.slots.", kind="decision")
+    p.charter_path.write_text("# Charter\n\n## Policies\n- The driver cache must stay small; see worker.slots.\n")
     assert rm.older(p, p.db, "box01 has not answered for 35 minutes; find out why") == []
     assert rm.older(p, p.db, "Per-turn medians were 7 s, p90 3-4.5 min") == []
     assert rm.older(p, p.db, "orion driver status: 4 rows") == []
+    assert rm.older(p, p.db, "worker.slots") == []
+    p.add_memory("Keep worker.slots at 3 while soak tests run.", kind="decision")
+    assert [g["value"] for g in rm.older(p, p.db, "lower worker.slots for the soak runs")
+            if g["name"].startswith("decision-keep-worker-slots")] == ["worker.slots"]
+    p.add_memory("Nightly report retention is 7 days.", kind="decision")
+    assert rm.older(p, p.db, "make nightly report retention 14 days")
 
 
 def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monkeypatch):
@@ -421,6 +435,8 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     monkeypatch.setattr(rm.correction, "_common", lambda db: set())
     order = "look into opt-bench and keep terminalbench, augmenting bench test timeouts with other benchmarks"
     assert not [g for g in rm.older(p, p.db, order) if g["where"] == "config"]
+    assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s during the 3600 s run")
+                if g["where"] == "config"]
     got = rm.older(p, p.db, "set bench.timeout_s to 30 min for each benchmark")
     assert ("config", "bench.timeout_s") in {(g["where"], g["name"]) for g in got}
 

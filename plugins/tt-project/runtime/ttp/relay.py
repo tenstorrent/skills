@@ -64,12 +64,8 @@ _WORD = re.compile(r"[a-z0-9][a-z0-9._-]*")
 def split(text: str, context: str | None = None) -> tuple[str, str]:
     """(the user's verbatim words, the relayer's context): `context` plus anything after a MARK line."""
     head, sep, tail = (text or "").partition(MARK)
-    if m := re.match(r'^\s*User \(verbatim\):\s*"(.*?)"', head, re.S):
-        head = m.group(1)
-    elif m := _VERBATIM_PART.search(head):
-        head = m.group(1).strip()
-        if len(head) >= 2 and head[0] == head[-1] == '"':
-            head = head[1:-1]
+    if m := re.match(r'^\s*(?:User \(verbatim\)|user[’\']s words \(verbatim\))\s*:\s*"((?:\\.|[^"\\])*)"', head, re.I | re.S):
+        head = m.group(1).replace('\\"', '"')
     parts = [x for x in ((context or "").strip(), tail.strip() if sep else "") if x]
     return head.strip(), "\n".join(parts)
 

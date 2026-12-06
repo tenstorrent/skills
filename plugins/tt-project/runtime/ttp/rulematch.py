@@ -107,7 +107,7 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
 
 
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
-                     r"|\bset\b|\bwrong\b|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+                     r"|\bset\b|\bwrong\b|\blower\b|\btoo (?:long|short)\b|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
 
 
 def _names_change(text: str, value: str) -> bool:
@@ -122,7 +122,7 @@ def _alias_match(text: str, said: set[str], anc: set[str], item: str) -> tuple[i
     n, words, both = _same_topic(said, anc, item)
     value = _value(item, words, both)
     named = bool(both) and all(a.startswith("alias:") for a in both)
-    generic = not both and not _CHANGE.search(text) and not durations(text)
+    generic = not _CHANGE.search(text) and not (len(words) >= 2 and durations(text) - durations(item))
     return (0 if n and (generic or named and not _names_change(text, value)) else n), value
 
 
@@ -162,7 +162,7 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     if not said:
         return []
     cfg, found, named = p.config(), [], set()
-    changed = _CHANGE.search(text) or durations(text)
+    changed = _CHANGE.search(text)
     for e in p._memory_entries():
         n, value = _alias_match(text, said, anc, e["body"])
         if n:
@@ -183,14 +183,14 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     for key, v in _flat(cfg):
         words = said & ({reask._stem(w) for w in re.split(r"[._]", key)} | _words(key))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
-        if shared and (dur or shared >= 2 and changed):   # a named value change, not merely the same topic
+        if shared and (shared >= 2 or dur) and changed:   # a named value change, not merely the same topic
             n = shared + 2 * dur
             found.append((n, {"where": "config", "name": key, "line": f"{key} = {json.dumps(v)}", "value": str(v)}))
     for loc, name, v in _constants(p, cfg):
         words = said & ({reask._stem(w) for w in name.lower().split("_")} | _words(name))
         dur, shared = any(s == _seconds(v) and words & near for s, near in timed), len(words)
         n = shared + (name in named) + 2 * dur
-        if shared and (dur or (shared >= 2 or name in named) and changed):
+        if shared and (shared >= 2 or name in named or dur) and changed:
             found.append((n, {"where": "code", "name": name, "line": f"{loc} {name} = {v}",
                                                 "value": v}))
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
