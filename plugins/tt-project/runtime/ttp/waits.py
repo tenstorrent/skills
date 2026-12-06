@@ -2,7 +2,7 @@
 
 A task blocked on the user (an open ask that names it, a `waits:user:...` label, a coordinator hold
 anchored on an ask still open, `waits:ask:<id>`, a resource the user paused, a hold on a marker file only the
-user's word creates, or a wait on a step of theirs that ran out of tries) belongs under 'Waiting on you'.
+user's word creates, or a wait on a step of theirs that ran out of tries or stopped moving) belongs under 'Waiting on you'.
 Every other stuck task is the project's to move: it waits on a resource, budget, a review, the coordinator or a
 time, and the user is shown that, not asked. An unknown reason is the coordinator's, never the user's.
 `ttp status`, `ttp overview`, the web app and the relay all count through `split`, so they cannot disagree."""
@@ -73,12 +73,15 @@ def _from_reason(reason: str, handoff: dict | None = None) -> tuple[str, str]:
     """(kind, detail) from a blocked_reason the daemon writes; a worker's own words go to the
     coordinator, which decides or asks the user. `handoff` is the task's last hand-off: a wait that ran
     out of tries is the user's only when that hand-off waited on a step of theirs (unblock.classify_wait)."""
-    from .daemon import (LOGGED_OUT_NOTE, NET_HELD_NOTE, PAUSED_NOTE, BRANCH_HELD_NOTE, WAITS_SPENT_NOTE,
-                         WORKSPACE_RETRY_NOTE)
+    from .daemon import (LOGGED_OUT_NOTE, NET_HELD_NOTE, PAUSED_NOTE, BRANCH_HELD_NOTE, STALE_WAIT_NOTE,
+                         WAITS_SPENT_NOTE, WORKSPACE_RETRY_NOTE)
+    from .unblock import classify_wait
     r = reason.strip()
-    if r.startswith(WAITS_SPENT_NOTE) and ": " in r:
-        from .unblock import classify_wait
-        return ("user" if classify_wait(handoff)[0] == "user" else "resource"), r.split(": ", 1)[1].strip()
+    if m := re.match(rf"{WAITS_SPENT_NOTE} \d+ tries: (.+)", r, re.S):   # still waits on the same thing
+        return ("user" if classify_wait(handoff)[0] == "user" else "resource"), m.group(1).strip()
+    if (m := re.match(rf"{STALE_WAIT_NOTE} \d+ wakes waiting for (.+?): needs a re-plan", r, re.S)) \
+            and classify_wait(handoff)[0] == "user":   # a stuck wait on the user's step is still theirs
+        return "user", m.group(1).strip()
     if r.startswith(BRANCH_HELD_NOTE):
         return "time", "#" + r[len(BRANCH_HELD_NOTE):].split("; it starts once")[0].strip() + " to end"
     if r.startswith(PAUSED_NOTE):

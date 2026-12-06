@@ -8876,7 +8876,7 @@ class Daemon:
             elif waits > int(self.cfg["budget"].get("max_waits", 24)):
                 new, reason = "blocked", f"{WAITS_SPENT_NOTE} {waits} tries: {what}"
             elif max_stale and stale >= max_stale:
-                new, reason = "blocked", (f"no progress after {stale} wakes waiting for {what}: needs a "
+                new, reason = "blocked", (f"{STALE_WAIT_NOTE} {stale} wakes waiting for {what}: needs a "
                                           f"re-plan (a probe that tells when the wait is over, or another route)")
             elif rebooted and not orderly and result.get("survives_reboot") is not True and (
                     n := self._reboot_losses(task["id"]) + wakes) >= int(
@@ -24160,6 +24160,7 @@ LOGGED_OUT_NOTE = "held: logged out"
 NET_HELD_NOTE = "held: network,"
 BRANCH_HELD_NOTE = "held: waits for #"   # Daemon._branch_clash: another live task uses its branch or worktree
 WAITS_SPENT_NOTE = "still waiting after"   # a wait past budget.max_waits tries: "<note> N tries: <what it waits on>"
+STALE_WAIT_NOTE = "no progress after"   # a wait that stopped moving: "<note> N wakes waiting for <what>: needs a re-plan ..."
 PREEMPT_HOLD_S = 120.0   # a task preempted for an urgent one is not started again while that one still waits
 
 

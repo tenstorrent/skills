@@ -880,10 +880,10 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
         return handback.need_line(tid, need, w), w
     mine = "waiting on its own detached replay drivers to finish"
     text, w = line(own, mine)
-    assert "Needs from you" not in text and "nothing is needed from you" in text and w["kind"] != "user", text   # (1)
+    assert "Needs from you" not in text and w["kind"] != "user", text                                       # (1)
     for reason in ("waiting for the checks to finish", "waiting for the deploy lock", "its dependency #3 failed"):
         text, w = line(own, reason)                                                                              # (4)
-        assert "Needs from you" not in text and "nothing is needed from you" in text, text
+        assert "Needs from you" not in text and text.startswith(f"\nTask #{own} waits on"), text
     text, w = line(asked, "needs your call on the plan")
     assert text == "\nNeeds from you: needs your call on the plan" and w["kind"] == "user"                       # (2)
     p.db.x("UPDATE tasks SET status='blocked', labels=? WHERE id=?",   # a hold's anchor lives only on a blocked task
@@ -892,7 +892,7 @@ def test_a_wait_on_our_own_jobs_never_reads_as_needs_from_you(env):
     assert w["kind"] == "user" and text.startswith("\nNeeds from you:"), text
     item = {"task": own, "title": "replay"}
     fb = chatdigest.outcome_line(item, {"need": mine, "wait": handback.need_wait(p.db, own, mine)})
-    assert "Needs from you" not in fb and "nothing is needed from you" in fb, fb
+    assert "Needs from you" not in fb and f"Task #{own} waits on" in fb, fb
 
 
 def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
@@ -903,6 +903,7 @@ def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
     p = make(env)
     _nl_gate(p, "shut", "test -e marks/user-shut || exit 1")                  # a user pause: waits on you
     _nl_gate(p, "opened", "test -e marks/user-opened && test -e marks/job.rc")   # the user's word is given
+    _nl_gate(p, "gone", "test -e marks/user-gone && test -e marks/job.rc")       # not given (found from its root)
     (p.root / "marks").mkdir()
     (p.root / "marks" / "user-opened").touch()
     good = p.state / "project.last-good.json"
@@ -912,7 +913,7 @@ def test_the_overview_reads_a_projects_user_markers_without_writing_to_it(env):
             p.db.x("PRAGMA wal_checkpoint(TRUNCATE)")
         good.unlink(missing_ok=True)
         row = overview.project_status("demo", {"dir": str(p.root)}, now, "here", "unknown", (now - 86400, now))
-        assert not good.exists() and row["wait_tasks"] == 1, row
+        assert not good.exists() and row["wait_tasks"] == 2, row
 
 
 def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them(env):
@@ -943,3 +944,8 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
             assert w["kind"] == board["kind"] and w["kind"] not in ("user", "coordinator"), (w, board)
             assert text == f"\nTask #{tid} {w['text']}; nothing is needed from you." and what in text, text
             assert "coordinator" not in text, text
+    # the daemon's other give-up reason, on the hand-off that waited on your sign-in: still yours
+    stale = (f"no progress after 3 wakes waiting for {what}: needs a re-plan (a probe that tells when the wait is "
+             f"over, or another route)")
+    w = handback.need_wait(p.db, tid, stale)
+    assert w["kind"] == "user" and handback.need_line(tid, stale, w) == f"\nNeeds from you: {stale}", w
