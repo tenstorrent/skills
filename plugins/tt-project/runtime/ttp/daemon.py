@@ -14859,15 +14859,6 @@ class Daemon:
             return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
                     **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)
-            # ... except a planned check of a Sonnet-arm or user-ordered task; a bounce, the holdout and every keep-core stay keep their model
-            if check and (arm["run"] == "sonnet" or arm["why"] == "user_ordered") and not (
-                    glmwork.settings(self.cfg) and glmwork.keeps_core(self.p.db, self.cfg, task, tier, cls, picked)):
-                alt = self._check_alt(task, "", check, now, tier)
-                e = self._route_entry(task, tier, route.TO, alt["to"], now, cls=cls, arm=True, glm=True, check=check) if alt else None
-                if e and e["fallback"] == "none":
-                    return e
-                held["why"] = f"check model: {e['fallback']}" if e else "no check model with room"
-                return None
             held["why"] = f"code arm: {arm.get('why') or arm.get('run')}"   # a planned check's run note says why it stayed
             return None
         if glmwork.settings(self.cfg) or glmwork.device_only(self.cfg) and deviceplan.device(task, self.cfg):

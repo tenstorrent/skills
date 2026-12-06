@@ -300,38 +300,24 @@ def test_model_quota_a_planned_check_names_its_model_short_and_user_ordered_task
     assert (routed(origin="user") or {}).get("model") != "vendor/alt-a", "no room: the usual route decides"
 
 
-def test_model_quota_a_planned_check_of_a_sonnet_arm_or_user_ordered_code_task_takes_the_check_model_but_a_keep_does_not(env, monkeypatch):
-    """check-model: a Sonnet-arm or user-ordered code task's planned check tries the check model; a bounce to Opus, the
-    holdout, a device follow-up and its other runs (timer wake, escalated check) keep their model, each with its reason."""
+def test_model_quota_a_planned_check_of_a_code_arm_task_stays_on_its_arm_and_its_route_reason_says_why(env, monkeypatch):
+    """check-model: the code arm owns every run of its code task (the live glm_work arms: GLM, or Claude for a keep-core
+    stay or the holdout), so a planned check of a Claude or Opus arm takes no check model; its reason names the arm's why."""
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
     p.set_config("route.glm_work", {"on": True, "model": _RT_MODEL, "quota_alt": True})
     p.set_config("waiting.check_plan", {"model": "alt-a"})
     d._load_config()
-    now = time.time()
-    check = json.dumps({"status": "waiting", "wake_reason": "plan_check"})
-    t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.", "result": check}
-
-    def route(task, run, why, **k):
+    t = {"id": 7, "kind": "code", "priority": 1, "spec": "Goal: fix the parser.",
+         "result": json.dumps({"status": "waiting", "wake_reason": "plan_check"})}
+    for run, why in (("claude", "device"), ("claude", "holdout: coin"), ("claude", "follows #5 (device)"), ("opus", "needs Opus: design")):
         held = {}
-        got = d._route(task, "light", None, now, cls="worker_wake", arm={"arm": "glm", "run": run, "why": why}, held=held, **k)
-        return got, held
-
-    for run, why in (("sonnet", "coin at share 1"), ("claude", "user_ordered")):
-        got, held = route(t, run, why)
-        assert got and got["fallback"] == "none" and got["model"] == "vendor/alt-a", (run, why, got, held)
-    for run, why in (("opus", "needs Opus: design"), ("claude", "holdout: coin")):
-        got, held = route(t, run, why)
+        got = d._route(t, "light", None, time.time(), cls="worker_wake", arm={"arm": "glm", "run": run, "why": why}, held=held)
         assert got is None and held["why"] == f"code arm: {why}", (run, why, got, held)
-    device = dict(t, spec="Goal: reset the device with tt-smi and run the test on the board", resources=["board-device"])
-    got, held = route(device, "sonnet", "coin at share 1")
-    assert got is None and held["why"].startswith("code arm"), (got, held)
-    for other in (dict(t, result=json.dumps({"status": "waiting", "wake_reason": "timer"})),
-                  dict(t, result=json.dumps({"status": "waiting", "wake_reason": "plan_check", "escalated_wake": True}))):
-        got, held = route(other, "sonnet", "coin at share 1")
-        assert got is None and held["why"].startswith("code arm"), (other["result"], got, held)
+    got = d._route(t, "light", None, time.time(), cls="worker_wake", arm={"arm": "glm", "run": "glm", "why": "work route"})
+    assert got and got["fallback"] == "none" and got["model"] == "vendor/alt-a", got   # the GLM arm's planned check takes the check model
 
 
-def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note_and_run_json(env, monkeypatch):
+def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its_note(env, monkeypatch):
     from ttp import budget as bud
     from ttp import coordinator as coord
     p, d = _mq_paced(env, monkeypatch, alternates=("vendor/alt-a",), served=("vendor/alt-a",))
@@ -353,6 +339,18 @@ def test_model_quota_a_planned_check_run_records_the_check_model_it_tried_in_its
     prov, note = started[-1]
     assert prov == "chat" and note["check_model"]["took"] is True and note["check_model"]["model"] == "alt-a", started
     assert note["check_model"]["why"].startswith("a planned check runs on vendor/alt-a"), note["check_model"]
+    # a second planned check while the check model has no room: it does not take it, and its note says why
+    from ttp import modelquota
+    modelquota.mark("vendor/alt-a")
+    assert coord.apply(p, [{"type": "task_add", "title": "watch two", "spec": "Goal: watch the other job.\nconclusion: the table",
+                            "tier": "light", "kind": "work", "priority": 5}]) == []
+    two = p.db.one("SELECT * FROM tasks ORDER BY id DESC LIMIT 1")
+    p.db.x("UPDATE tasks SET result=? WHERE id=?", (json.dumps({"status": "waiting", "woke": "check", "plan_tier": "light",
+                                                                "wake_reason": "plan_check"}), two["id"]))
+    n = len(started)
+    d.dispatch()
+    assert len(started) == n + 1, ("the planned check started", started[n:])
+    assert started[-1][1]["check_model"]["took"] is False and started[-1][1]["check_model"]["why"], started[-1]
     # an escalated check is no planned check on the check model: the note's condition is _check_model's, so it carries no record
     planned = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check"}))
     esc = dict(task, result=json.dumps({"status": "waiting", "wake_reason": "plan_check", "escalated_wake": True}))
