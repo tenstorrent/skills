@@ -922,12 +922,12 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
         time.sleep(0.1)   # both unlocked readers parse before either can write
         return seen
 
-    monkeypatch.setattr(prread, "_call", live)
+    monkeypatch.setattr(prread, "_gh_fetch", live)
     monkeypatch.setattr(prread.json, "loads", slow_loads)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert list(pool.map(lambda n: prread.gate(["pr", "view", n], "gh", None), ("7", "8"))) == [None, None]
+        assert list(pool.map(lambda n: prread.gate_body_edit(["pr", "view", n], "gh", None), ("7", "8"))) == [None, None]
     assert loads((run / prread.STATE).read_text()) == {
-        f"acme/widgets#{n}": prread._hash(f"body {n}") for n in ("7", "8")}
+        f"acme/widgets#{n}": prread._body_hash(f"body {n}") for n in ("7", "8")}
 
 
 
@@ -963,12 +963,12 @@ def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monk
             time.sleep(0.2)   # unlocked, the older live body overwrites the newer saved one
         write(path, text)
 
-    monkeypatch.setattr(prread, "_call", live)
+    monkeypatch.setattr(prread, "_gh_fetch", live)
     monkeypatch.setattr(prread, "durable_write", ordered_write)
     refused = []
 
     def edit():
-        why = prread.gate(["pr", "edit", "7", "--body", "mine"], "gh", None)
+        why = prread.gate_body_edit(["pr", "edit", "7", "--body", "mine"], "gh", None)
         refused.append(bool(why and "changed" in why))
 
     threads = [threading.Thread(name=n, target=edit) for n in ("A", "B")]
@@ -978,4 +978,4 @@ def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monk
         thread.join(timeout=10)
     assert all(not thread.is_alive() for thread in threads) and refused == [True, True]
     assert (run / "pr-body-acme-widgets-7.md").read_text() == "B"
-    assert prread.read_dict(run / prread.STATE) == {"acme/widgets#7": prread._hash("B")}
+    assert prread.read_dict(run / prread.STATE) == {"acme/widgets#7": prread._body_hash("B")}

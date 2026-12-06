@@ -24,11 +24,11 @@ STATE = "pr-bodies.json"
 GQL_EDIT_RE = re.compile(r"\b(updatePullRequest|updateIssue)\b")
 
 
-def _hash(body: str) -> str:
+def _body_hash(body: str) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _call(real: str, args: list[str]) -> tuple[str, str] | None:
+def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
     """(owner/repo#n, live body) of the PR `args` fetch, or None when it cannot be read."""
     from . import ghroute
     from .prguard import pr_key
@@ -42,7 +42,7 @@ def _call(real: str, args: list[str]) -> tuple[str, str] | None:
     return (key, str(got.get("body") or "")) if key and isinstance(got, dict) else None
 
 
-def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, list[str], str | None] | str | None:
+def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, list[str], str | None] | str | None:
     """("read" | "edit", the gh call fetching the PR's live body, the body an edit sets), a refusal, or
     None. An issue edit is checked unless the issue reads as a plain issue."""
     from .prbody import (API_ISSUE_RE, EDIT_VALUES, ISSUE_URL_RE, _Unread, _graphql_bodies, _read, _repo_host,
@@ -105,15 +105,15 @@ def _target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, li
     return "edit", fetch, bodies[-1]
 
 
-def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
+def gate_body_edit(args: list[str], real: str, stdin_text: str | None) -> str | None:
     """Record a run's PR body read, or refuse a body edit made on a stale or missing read (None: let
     it through). Outside a run, nothing."""
     run = os.environ.get("TTP_RUN_DIR")
-    what = run and _target(args, stdin_text, real)
+    what = run and _edit_target(args, stdin_text, real)
     if not what or isinstance(what, str):
         return what or None
     kind, fetch, body = what
-    live = _call(real, fetch)
+    live = _gh_fetch(real, fetch)
     state = Path(run) / STATE
     if live is None:
         return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
@@ -121,8 +121,8 @@ def gate(args: list[str], real: str, stdin_text: str | None) -> str | None:
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
     with flocked(state.with_name(f"{STATE}.lock")):
         seen = read_dict(state)
-        stale = kind != "read" and seen.get(key) != _hash(text)
-        seen[key] = _hash(text if kind == "read" or stale or body is None else body)
+        stale = kind != "read" and seen.get(key) != _body_hash(text)
+        seen[key] = _body_hash(text if kind == "read" or stale or body is None else body)
         durable_write(state, json.dumps(seen))
         if stale:
             durable_write(saved, text)
