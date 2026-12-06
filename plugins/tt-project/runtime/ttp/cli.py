@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import contextlib
 import datetime as _dt
 import errno
 import getpass
@@ -21,6 +22,7 @@ import secrets as pysecrets
 import shlex
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -33,7 +35,8 @@ from pathlib import Path
 _STARTED_BY = (os.getpid(), os.getppid())
 
 from . import __version__, poll_s  # noqa: E402
-from .db import CHANGES_NEEDED, REPLIES_ONLY, SUPERSEDED, chat_floor, task_outcome
+from .db import (CHANGES_NEEDED, OPEN_TASKS, REPLIES_ONLY, SUPERSEDED, TERMINAL_TASK_STATES, UnknownField, chat_floor,
+                 pick_fields, task_outcome)
 from . import links, outbox, redact
 from .devq import unmask_devices
 from .detach import VERDICT_SH as _DETACH_VERDICT_SH
@@ -2351,10 +2354,9 @@ def cmd_project_status(a) -> None:
         print(redact.scrub(hourly.table(p)))
         return
     if a.json:
-        from .web import UnknownField, state_payload
+        from .web import state_payload
         try:
-            payload = state_payload(p, p.db, links_show_base(p, None),
-                                    None if fields is None else {f.strip() for f in fields.split(",") if f.strip()})
+            payload = state_payload(p, p.db, links_show_base(p, None), None if fields is None else fields.split(","))
         except UnknownField as e:
             die(str(e))
         print(redact.scrub(json.dumps(payload, default=str, indent=1)))
@@ -12152,19 +12154,40 @@ TASK_LIST_LIMIT = 50   # newest tasks `ttp task list` shows when given no --stat
 
 def list_tasks(p, a) -> tuple[list[dict], int, int | None]:
     """The rows `ttp task list` shows, newest first, how many matched and the cap applied (None: none).
-    --status filters on the shown status (changes_needed included) before any cap, and with no --limit
-    returns every match; with no filter only the newest TASK_LIST_LIMIT are shown unless --all."""
-    cols = "SELECT id,status,kind,result,tier,title,labels,not_before,blocked_reason,depends_on FROM tasks"
+    --status filters on the shown status (changes_needed included; open: not done, failed or cancelled)
+    before any cap, and with no --limit returns every match; with no filter only the newest TASK_LIST_LIMIT
+    are shown unless --all. --fields and --full read whole records through one read-only connection."""
+    if a.fields is not None or a.full:
+        from .globalcap import connect_ro
+        with contextlib.closing(connect_ro(p.state / "project.db")) as conn:
+            conn.row_factory = sqlite3.Row
+            known = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]
+            keys = known if a.full else [k for k in known if k in pick_fields(a.fields.split(","), known)]
+            rows, total, limit = _list_tasks(a, lambda sql, args=(): [dict(r) for r in conn.execute(sql, list(args))], "*")
+            return [{k: task_outcome(t) if k == "status" else t[k] for k in keys} for t in rows], total, limit
+    return _list_tasks(a, p.db.q, "id,status,kind,result,tier,title,labels,not_before,blocked_reason,depends_on")
+
+
+def _list_tasks(a, q, cols: str) -> tuple[list[dict], int, int | None]:
     want = {s.strip() for s in (a.status or "").split(",") if s.strip()}
     limit = None if a.all else a.limit if a.limit is not None else None if want else TASK_LIST_LIMIT
+    where, args = [], []
     if want:
-        stored = sorted(want | ({"failed"} if want & {CHANGES_NEEDED, SUPERSEDED} else set()))
-        rows = [t for t in p.db.q(f"{cols} WHERE status IN ({','.join('?' * len(stored))}) ORDER BY id DESC",
-                                  stored) if task_outcome(t) in want]
+        stored = sorted((want - {"open"}) | ({"failed"} if want & {CHANGES_NEEDED, SUPERSEDED} else set()))
+        where.append("(" + " OR ".join(([f"status IN ({','.join('?' * len(stored))})"] if stored else [])
+                                       + ([OPEN_TASKS] if "open" in want else [])) + ")")
+        args += stored
+    if a.kind is not None:
+        where += ["kind = ?"]
+        args += [a.kind]
+    sql = f"SELECT {cols} FROM tasks" + (" WHERE " + " AND ".join(where) if where else "")
+    if want:
+        rows = [t for t in q(f"{sql} ORDER BY id DESC", args)
+                if task_outcome(t) in want or "open" in want and t["status"] not in TERMINAL_TASK_STATES]
         return rows[:limit] if limit is not None else rows, len(rows), limit
-    total = p.db.one("SELECT COUNT(*) AS n FROM tasks")["n"]
-    return p.db.q(f"{cols} ORDER BY id DESC" + (" LIMIT ?" if limit is not None else ""),
-                  [limit] if limit is not None else []), total, limit
+    total = q(sql.replace(f"SELECT {cols}", "SELECT COUNT(*) AS n", 1), args)[0]["n"]
+    return q(f"{sql} ORDER BY id DESC" + (" LIMIT ?" if limit is not None else ""),
+             args + ([limit] if limit is not None else [])), total, limit
 
 
 def cmd_task(a) -> None:
@@ -12187,8 +12210,12 @@ def cmd_task(a) -> None:
         die("--on-pass-cmd goes with set-when")
     if a.action != "superseded" and (a.ref is not None or a.repo is not None or a.by_review is not None):
         die("--ref, --repo and --by-review go with superseded")
-    if a.action != "list" and (a.status, a.all, a.limit) != (None, False, None):
-        die("--status, --all and --limit go with list")
+    if a.action != "list" and (a.status, a.all, a.limit, a.fields, a.full) != (None, False, None, None, False):
+        die("--status, --all, --limit, --fields and --full go with list")
+    if (a.fields is not None or a.full) and not a.json:
+        die("--fields and --full need --json")
+    if a.fields is not None and a.full:
+        die("--fields and --full do not go together")
     if a.all and a.limit is not None:
         die("--all and --limit do not go together")
     if a.limit is not None and a.limit < 1:
@@ -12200,11 +12227,18 @@ def cmd_task(a) -> None:
             die(str(e))
         print(f"task #{tid} queued" + note)
     elif a.action == "list":
-        rows, total, limit = list_tasks(p, a)
+        try:
+            rows, total, limit = list_tasks(p, a)
+        except UnknownField as e:
+            die(str(e))
         if limit is not None and total > limit:   # never cut silently: a caller would miss older tasks
             print(f"showing newest {limit} of {total} tasks; use --all, --limit N or --status", file=sys.stderr)
         from . import blindreview
         title = blindreview.scrub if blindreview.caller_blind() else str   # a blind review sees no model names
+        if a.fields is not None or a.full:   # whole records, or the asked columns of them, read in one go
+            print(json.dumps([{k: title(v) if k in ("title", "spec") and v else v for k, v in t.items()} for t in rows],
+                             indent=2, default=str))
+            return
         from .coordinator import starts_text   # a queued task held to a later start says when and why
         starts = {t["id"]: starts_text(t, plain=True, where=p, db=p.db) for t in rows if t["status"] == "queued"}
         if a.json:
@@ -12425,7 +12459,7 @@ def add_task(p, a) -> tuple[int, str]:
         raise ValueError("--budget is a dollar amount above 0")
     after, when = _start_args(d, {}, p)
     from .budget import task_default_usd
-    tid = p.db.add_task(a.title, a.spec or "", kind=a.kind, tier=a.tier, priority=a.priority, origin="user",
+    tid = p.db.add_task(a.title, a.spec or "", kind=a.kind or "work", tier=a.tier, priority=a.priority, origin="user",
                         budget_usd=budget if budget is not None else task_default_usd(p.config(), a.tier),
                         labels=defer_labels(after, when, start_why(d, {}, when, after)), not_before=after)
     stale = marker_only_probe(when, p.root)
@@ -18405,15 +18439,19 @@ def ttp_parser():
                    "its last allowed attempt, again (a deliberate decision; scripts requeueing failed or waiting "
                    "work leave it off)")
     s.add_argument("--status", help="list: only tasks in these statuses, comma-separated (queued,running,waiting,"
-                   "blocked,review,done,failed,changes_needed,superseded,cancelled, ...); filtered before any cap, so every match "
+                   "blocked,review,done,failed,changes_needed,superseded,cancelled, ...; open: every one not done, failed "
+                   "or cancelled); filtered before any cap, so every match "
                    "shows unless --limit is given")
     s.add_argument("--holder", help=argparse.SUPPRESS)   # the relayer listening (relayers.holder_id)
     s.add_argument("--all", action="store_true", help="list: every task, not only the newest 50")
     s.add_argument("--limit", type=int, help="list: at most this many, newest first (default 50 with no --status; "
                    "a cut list says so on stderr)")
     s.add_argument("--spec", help="add: what the task should do, in full (the worker reads only this)")
-    s.add_argument("--kind", default="work",
-                   help="add: one of " + ", ".join(TASK_KINDS) + " (default work)")
+    s.add_argument("--kind", help="add: one of " + ", ".join(TASK_KINDS) + " (default work); list: only tasks of this kind")
+    s.add_argument("--fields", help="list, with --json: only these comma-separated columns of each task record "
+                   "(e.g. id,status,kind,title,spec,depends_on,blocked_reason), read in one call; an unknown one is refused "
+                   "with the list of valid ones")
+    s.add_argument("--full", action="store_true", help="list, with --json: each task's whole record")
     s.add_argument("--tier", default="standard",
                    help="add: one of " + ", ".join(TASK_TIERS) + ", the model's effort (default standard)")
     s.add_argument("--priority", type=int, default=3, help="add: 1 (most urgent) to 5 (default 3)")

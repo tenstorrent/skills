@@ -257,6 +257,21 @@ CREATE INDEX IF NOT EXISTS review_stats_ts ON review_stats(ts);
 """
 
 TERMINAL_TASK_STATES = ("done", "failed", "cancelled")
+
+
+class UnknownField(ValueError):
+    """A `--fields` name the command does not return."""
+
+
+def pick_fields(asked: Iterable[str], known: Iterable[str]) -> set[str]:
+    """The `--fields` names a command builds alone (`ttp status --json`, `ttp task list --json`); an
+    unknown name, or none at all, is refused with the names it knows."""
+    known = list(known)
+    got = {f.strip() for f in asked if f.strip()}
+    if not got or got - set(known):
+        raise UnknownField(f"unknown field(s): {', '.join(sorted(got - set(known))) or '(none given)'}; "
+                           f"known: {', '.join(known)}")
+    return got
 # The WHERE term the partial index tasks_open serves (see SCHEMA): use it, not bound parameters, in reads
 # of the open tasks that run every tick.
 OPEN_TASKS = "status NOT IN ('done','failed','cancelled')"

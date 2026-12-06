@@ -203,6 +203,7 @@ def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subpro
     # stdin /dev/null: a command that reads it gets EOF, never the daemon's own stdin (an open pipe would
     # hold it to its timeout)
     run, env = probespawn.hidden(cmd, env)
+    started = time.monotonic()
     proc = subprocess.Popen(run, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, cwd=cwd, env=env, start_new_session=True)
     spawned(proc.pid)
@@ -219,12 +220,12 @@ def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subpro
                 out, err = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:   # a child that left the group still holds the pipes
                 pass
-            keep_run(env, f"timed out after {timeout:g} s", out, err)
+            keep_run(env, f"timed out after {timeout:g} s", out, err, time.monotonic() - started)
             raise
     finally:
         ended(proc.pid)
         check_stopped()
-    keep_run(env, proc.returncode, out, err)
+    keep_run(env, proc.returncode, out, err, time.monotonic() - started)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
@@ -236,9 +237,10 @@ def runs_file(state: Path, name: str) -> Path:
     return state / "schedule-runs" / (re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".json")
 
 
-def keep_run(env: dict | None, rc, out: str | None, err: str | None) -> None:
-    """Keep what a command schedule's run printed (env names the schedule and the project) with the last
-    RUNS_KEPT runs of that schedule, so a blip's start and end can be read back. Never raises."""
+def keep_run(env: dict | None, rc, out: str | None, err: str | None, took: float | None = None) -> None:
+    """Keep what a command schedule's run printed (env names the schedule and the project) and how many
+    seconds it ran with the last RUNS_KEPT runs of that schedule, so a blip's start and end, and a run
+    time that grows with its input, can be read back. Never raises."""
     name, base = (env or {}).get(schedjobs.ENV), (env or {}).get("TTP_PROJECT")
     if not name or not base:
         return
@@ -246,7 +248,7 @@ def keep_run(env: dict | None, rc, out: str | None, err: str | None) -> None:
         from .project import Project, durable_write
         f = runs_file(Project(base).state, name)
         run = {"at": time.time(), "rc": rc, "out": (out or "")[-RUN_OUT_CHARS:],
-               "err": (err or "")[-RUN_OUT_CHARS // 4:]}
+               "err": (err or "")[-RUN_OUT_CHARS // 4:], **({"s": round(took, 1)} if took is not None else {})}
         f.parent.mkdir(parents=True, exist_ok=True)
         durable_write(f, json.dumps((recent_runs(f.parent.parent, name) + [run])[-RUNS_KEPT:]), sync=False)
     except Exception:
@@ -254,9 +256,26 @@ def keep_run(env: dict | None, rc, out: str | None, err: str | None) -> None:
 
 
 def recent_runs(state: Path, name: str) -> list[dict]:
-    """The kept runs of command schedule `name`, oldest first: {at, rc, out, err}; [] when none or unreadable."""
+    """The kept runs of command schedule `name`, oldest first: {at, rc, out, err, s}; [] when none or unreadable."""
     try:
         got = json.loads(runs_file(state, name).read_text())
         return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
     except (OSError, ValueError):
         return []
+
+
+def timeout_note(state: Path, name: str, command: str, errors: list[str]) -> str:
+    """The lines a command schedule's fix task gets when its runs timed out: how long the last one ran
+    before the kill and how long its kept runs took, oldest first, so a grown input (a longer queue) shows
+    as the cause at once; and, since the runner records no unkilled rerun, the timed rerun by hand to
+    make. "" when no error is a timeout."""
+    limits = [float(m.group(1)) for e in errors if (m := re.search(r"timed out after (\d+(?:\.\d+)?) s", e))]
+    if not limits:
+        return ""
+    took = [f"{r['s']:g} s" + (" (killed)" if isinstance(r.get("rc"), str) else "")
+            for r in recent_runs(state, name)[-8:] if isinstance(r.get("s"), (int, float))]
+    return (f"It timed out: its last run was killed after {limits[-1]:g} s, its limit."
+            + (f" Its kept runs took, oldest first: {', '.join(took)}." if took else "")
+            + f" No rerun without the limit is on record: first time one by hand with a longer one "
+              f"(`time timeout {3 * limits[-1]:g} {command}`) and put in your hand-off how long it took or that "
+              f"it never ended.")

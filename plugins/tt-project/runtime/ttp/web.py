@@ -13,6 +13,7 @@ import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterable
 from urllib.parse import parse_qs, urlparse
 
 from . import alerts, awake, chatgone, configwho
@@ -25,7 +26,7 @@ from . import pauseends, selfreview, spendproj, startgate, sweepskip, timefmt, t
 from .daemon import (AUTH_PROBE_S, HEARTBEAT_STALE_S, KV_LOCAL_ONLY, KV_WORKTREES_DIRTY, LOGGED_OUT_NOTE, NET_HELD_NOTE,
                      SLACK_ERROR_KEY, WAIT_KEYS, heartbeat, idle_wake)
 from .alerts import cleared  # noqa: F401  (readers import it from here)
-from .db import (DB, NOT_ABANDONED_SQL, SEVERITY_RANK, chat_floor, continues_id, deferral, dependency_ids, dump_result, host_line,
+from .db import (DB, NOT_ABANDONED_SQL, SEVERITY_RANK, pick_fields, chat_floor, continues_id, deferral, dependency_ids, dump_result, host_line,
                  load_result, task_outcome)
 from .project import Project, durable_write, secrets_state
 from .providers import get_provider
@@ -751,11 +752,7 @@ def web_seen(db: DB, seen: int) -> None:
         pass
 
 
-class UnknownField(ValueError):
-    """A `fields` name state_payload does not build."""
-
-
-def state_payload(p: Project, db: DB, base: str = "", fields: set[str] | None = None) -> dict:
+def state_payload(p: Project, db: DB, base: str = "", fields: Iterable[str] | None = None) -> dict:
     """`base`: what this payload's links are built on: "" (the page's own origin) for a browser,
     the decided base for a payload read outside one (`ttp status --json`). `fields`: build only these
     top-level keys (`ttp status --json --fields`), so a script on a loaded host skips the slow ones;
@@ -801,9 +798,7 @@ def state_payload(p: Project, db: DB, base: str = "", fields: set[str] | None = 
                                  "GROUP BY provider, account ORDER BY last DESC"),
         "now": lambda: now,
     }
-    if fields is not None and (not fields or fields - parts.keys()):
-        raise UnknownField(f"unknown field(s): {', '.join(sorted(fields - parts.keys())) or '(none given)'}; "
-                           f"known: {', '.join(parts)}")
+    fields = None if fields is None else pick_fields(fields, parts)
     return {k: build() for k, build in parts.items() if fields is None or k in fields}
 
 

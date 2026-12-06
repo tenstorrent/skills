@@ -10440,9 +10440,12 @@ class Daemon:
         if not fix:
             payload = json.loads(s["payload"] or "{}")
             errors = [x for x in (s["last_status"], status) if x]
+            took = schedrun.timeout_note(self.p.state, name, payload.get("command") or "", errors) \
+                if s["kind"] == "command" else ""
             spec = (f"Schedule `{name}` ({s['kind']}, every {s['every_s']} s) failed twice in a row and does "
                     f"nothing until fixed. Its command: {payload.get('command') or payload.get('prompt') or '(none)'}"
-                    f"\nLast errors: {' | '.join(errors)}\n\nFind out why and fix it: the schedule's definition "
+                    f"\nLast errors: {' | '.join(errors)}\n" + (f"{took}\n" if took else "")
+                    + f"\nFind out why and fix it: the schedule's definition "
                     f"is in harness/schedules.json (the daemon applies it), the command's own script or config, "
                     f"or what it needs. Run the command once by hand to show it now passes. If it cannot be "
                     f"fixed here, say exactly what is missing.")
