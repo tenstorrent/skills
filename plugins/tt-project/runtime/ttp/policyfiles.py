@@ -109,6 +109,8 @@ def task_reason(patterns: list[str], task: dict) -> str:
 
 
 RANGE = re.compile(r"\b([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\b")   # a commit range a spec names (a re-apply or revert)
+GIT_TIMEOUT_S = 120
+_RANGE_CACHE_MAX = 256
 
 
 _RANGE_PATHS: OrderedDict[tuple[str, str, str], tuple[str, ...]] = OrderedDict()
@@ -120,12 +122,12 @@ def _commit_range_paths(root: str, a: str, b: str) -> tuple[str, ...]:
         _RANGE_PATHS.move_to_end(key)
         return _RANGE_PATHS[key]
     got = gitmemo.run(["git", "-C", root, "diff", "--name-only", f"{a}..{b}"],
-                      capture_output=True, text=True, timeout=120)
+                      capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
     if got.returncode:
         return ()   # an unreadable range stays fail-open and is retried on the next peek
-    paths = tuple(got.stdout.strip().splitlines()[:200])
+    paths = tuple(got.stdout.strip().splitlines())
     _RANGE_PATHS[key] = paths
-    if len(_RANGE_PATHS) > 256:
+    if len(_RANGE_PATHS) > _RANGE_CACHE_MAX:
         _RANGE_PATHS.popitem(last=False)
     return paths
 
@@ -148,7 +150,7 @@ def with_range_paths(root, task: dict) -> dict:
 
 
 def _git(cwd, *args: str) -> str:
-    got = gitmemo.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
+    got = gitmemo.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
     return got.stdout.strip() if got.returncode == 0 else ""
 
 
