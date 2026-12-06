@@ -359,16 +359,16 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         return None
     db = p.db
     key = (str(getattr(db, "path", "")), int(task["id"]))
-    # The wake's reason is part of it: a planned check due soon after an event wake on the same wait is
-    # judged by its plan, never handed that event's cached wake.
+    seen = evidence(*probe) if probe else ""
+    # The wake's reason and probe answer are part of it: a planned check due soon after an event wake on
+    # the same wait is judged by its plan and latest evidence, never handed that event's cached wake.
     fp = (prev.get("waiting_since"), wait_key(prev), spec_sha, last_run["id"] if last_run else None,
-          prev.get("wake_reason"), prev.get("plan_by"), str(prev.get("woke") or "")[:200],
+          prev.get("wake_reason"), prev.get("plan_by"), str(prev.get("woke") or "")[:200], seen,
           hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest())   # a settings change re-decides
     if (got := _WOKE.get(key)) and got[0] == fp and now - got[1] < float(s["max_backoff_s"] or 3600):
         return Decision(**{**got[2].__dict__, "extra": {**got[2].extra, "repeat": True}})
     gate = prev.get("wake_gate") if isinstance(prev.get("wake_gate"), dict) else {}
     skips = list(gate.get("log") or [])
-    seen = evidence(*probe) if probe else ""
     try:
         last = json.loads(last_run["note"] or "{}") if last_run else {}
     except (ValueError, TypeError):

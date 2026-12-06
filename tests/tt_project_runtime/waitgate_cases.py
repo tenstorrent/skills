@@ -275,6 +275,14 @@ def test_a_planned_check_wakes_on_new_errors_and_follows_a_live_job_to_its_end(e
     assert d.wake and d.by == "event", d
 
 
+def test_a_changed_probe_answer_never_reuses_the_wake_memo(env, tmp_path):
+    p = make(env)
+    tid = _gate_task(p, tmp_path, str(tmp_path / "waitall.sh"), plan_by="plain")
+    assert _gate_decide(p, tid, probe=(4, "job failed")).wake
+    d = _gate_decide(p, tid, probe=(1, "still running"))
+    assert not d.wake and d.by == "rule", "a changed answer must be decided, not replayed from the memo"
+
+
 def test_a_planned_check_ignores_a_baseline_from_another_wait(env, tmp_path):
     from ttp import waitgate
     p = make(env)
