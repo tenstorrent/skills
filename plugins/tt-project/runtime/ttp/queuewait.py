@@ -104,13 +104,13 @@ def classify(probe: str, reason: str, device: set | frozenset = frozenset()) -> 
 
 
 def own_job(probe: str, state: dict | None = None, since: float = 0) -> bool:
-    """Whether a probe waits only on the task's own detached jobs, still running without a failed step.
-    `state` is its latest progress probe record; omitted or stale, the probe shape alone is classified."""
+    """Whether a current probe record shows only the task's own detached jobs running without a failed step.
+    Missing, mismatched or stale state is not evidence of a healthy job and takes the normal escalation path."""
     from .unblock import wait_probes
     got = wait_probes(probe or "")
     current = bool(state) and state.get("probe") == probe and float(state.get("last") or 0) >= since
-    failed = current and re.search(r"(?:^|;)\s*\d+ failed steps?, last at ", str(state.get("reason") or ""))
-    live = not current or (state.get("rc") == 1 and not failed)
+    failed = current and re.search(r"(?:^|;)\s*[1-9]\d* failed steps?, last at ", str(state.get("reason") or ""))
+    live = current and state.get("rc") == 1 and not failed
     return bool(got and got[0] and not got[1]) and live
 
 

@@ -293,11 +293,16 @@ def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_dea
     deadline = _qw_own_detached(p, now, "deadline", 1, "job: running (pid 42)",
                                 'ttp detach --check /runs/job.rc || test "$(date +%s)" -ge 123')
     _qw_own_detached(p, now, "diagnostic", 1, "job: running; failed step counter unavailable")
-    _qw_own_detached(p, now, "stale", 4, "job: gone without an exit code", probe_at=now - 50 * 60)
+    _qw_own_detached(p, now, "zero", 1, "job: running; 0 failed steps, last at noon: none")
+    stale = _qw_own_detached(p, now, "stale", 4, "job: gone without an exit code", probe_at=now - 50 * 60)
     raised = queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
+    raised += queuewait.scan(p, QW_CFG, now + 1, {"limit": 0, "running": [], "queued": []})
     tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
-    assert tasks == {dead, error, deadline} and live not in tasks
-    assert len(raised) == 3
+    assert tasks == {dead, error, deadline, stale} and live not in tasks
+    assert len(raised) == 4
+    probe = "ttp detach --check /runs/job.rc"
+    assert not queuewait.own_job(probe)
+    assert not queuewait.own_job(probe, {"probe": "sh other", "rc": 1, "last": now}, now - 60)
 
 
 def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
