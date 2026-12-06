@@ -154,6 +154,18 @@ def test_the_wake_gate_skips_a_probe_pass_its_last_turn_already_saw(env, tmp_pat
     assert waketier.stats(p.db, "UTC")["same_answer_skips"] == 0
 
 
+def test_a_same_answer_from_a_different_probe_does_not_skip_a_probe_pass(env, tmp_path):
+    p = make(env)
+    from ttp import probewake, waitgate
+    hand = {"status": "waiting", "waiting_for": "the job", "retry_when": "test -e /b"}
+    for note in ({"woke_probe": probewake.record("test -e /a", 0, "", time.time())},
+                 {"woke_probe": probewake.record("test -e /a", 0, "", time.time()),
+                  "wake_gate": {"seen": waitgate.evidence(0, ""), "key": waitgate.wait_key(hand)}}):
+        tid = _gate_task(p, tmp_path, "test -e /b", note=note, woke="probe passed")
+        d = _gate_decide(p, tid, probe=(0, ""))
+        assert d.wake and d.by == "event", d
+
+
 def test_the_wake_gate_skips_every_repeated_probe_pass_with_the_same_answer(env, tmp_path):
     """A passing probe whose answer adds no evidence stays model-free until its answer or deadline changes."""
     p = make(env)
@@ -220,6 +232,9 @@ def test_the_wake_gate_sleeps_every_unchanged_planned_check(env, tmp_path, plan_
                                                  "plan_by": plan_by}))
     assert woke == [False, False, False], woke
     assert d.by == "rule", d
+    _gate_set(p, tid, probe_match={"wait": "still running", "fail": "Traceback"})
+    d = _gate_decide(p, tid, probe=(1, "still running: 3/10"))
+    assert not d.wake and "probe_match wait" in d.reason, d
     d = _gate_decide(p, tid, probe=(1, "still running\nTraceback (most recent call last):"))
     assert d.wake and d.by == "event", d
     d = _gate_decide(p, tid, probe=(4, "job is gone"))
@@ -1160,8 +1175,11 @@ def test_at_the_hard_ceiling_a_broken_probe_a_pass_or_no_answer_still_wakes(env,
 
 @pytest.mark.parametrize("by", ["plain", "jev"])
 @pytest.mark.parametrize("ended_h, skips", [(5.0, 0), (30.0, 0), (1.0, 6)])
-def test_a_planned_check_at_the_deadline_wakes_even_with_an_unchanged_probe(env, tmp_path, by, ended_h, skips):
-    """An unchanged planned check reaches its age deadline; a changed answer, pass or failure wakes sooner."""
+def test_a_planned_check_past_the_cap_on_an_unchanged_not_yet_probe_starts_no_turn(env, tmp_path, by, ended_h, skips):
+    """[note e12db02988af9727] A planned (late) check due past the gate's cap (max_skip_h since the last
+    turn, max_skips or the hard ceiling) on a probe still saying "not yet" with the answer the gate last
+    saw is no event: with no Jev verdict it sleeps, never the cap's paid wake. A changed answer, a pass
+    or a failure still wakes it, and a due wake with no plan still takes the cap."""
     from ttp import waitgate
     p = make(env)
     tid = _gate_task(p, tmp_path, "ttp ack-wait probe --from peer --hash abc --terminal", ended_ago=ended_h * 3600)
@@ -1170,7 +1188,8 @@ def test_a_planned_check_at_the_deadline_wakes_even_with_an_unchanged_probe(env,
     plan = dict(woke="its planned late check (3 of 3): ...", wake_reason="plan_check", plan_by=by, plan_tier="light")
     _gate_set(p, tid, **plan)
     d = _gate_decide(p, tid, jev=None, probe=(1, "pending: no terminal reply yet"))
-    assert d.wake and d.by == "cap", d
+    assert not d.wake and d.by == "rule", d
+    assert d.delay_s >= (600 if ended_h >= 24 else 60), d   # past the ceiling: its backoff, not each minute
     # the other side: a new answer, a pass or a failure wakes it
     assert _gate_decide(p, tid, jev=None, probe=(1, "pending: 1 reply, not terminal")).wake
     assert _gate_decide(p, tid, jev=None, probe=(0, "terminal reply")).wake

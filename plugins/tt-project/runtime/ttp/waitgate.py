@@ -12,7 +12,8 @@ passed, or another wake path made it due). In this order:
    a probe that answered anything but "not yet" (its pass or failed job keeps its model-free path),
    and the cap (`max_skips` skips in a row, or `max_skip_h` hours since the last real turn; past the
    `cap_hard_h` ceiling only when its probe gave no "not yet" answer: a pending one sleeps). A planned
-   check reaches the same age deadline. A plain spec change is no event: it applies at the next
+   check with an unchanged pending answer sleeps past these caps; its own planned end still wakes.
+   A plain spec change is no event: it applies at the next
    real wake; its wake_now or `urgent:` line wakes through the daemon's spec wake (escalated).
 2. Model-free rules re-defer what is mechanically still pending: a local detached job (`ttp detach
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
@@ -383,9 +384,10 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     capped = f"{len(skips)} skip(s), {(now - ended) / 3600:.1f} h since its last turn"
     matchwait = bool(probe and probe[0] in _not_yet() and probematch.verdict(prev, probe[1] if match_out is None else match_out) == "wait")
     hard = now - ended >= max(float(s["cap_hard_h"]), float(s["max_skip_h"])) * 3600
-    # The cap is the gate's own re-ask of a wait it keeps skipping, including a planned check whose
-    # answer has not changed by its age deadline.
-    cap = over
+    # The cap is the gate's own re-ask of a wait it keeps skipping. A planned check is no event, so a
+    # due one past the cap still takes its plan's rule (an unchanged "not yet" sleeps); its probe's
+    # pass, failure or changed answer wakes it below as before. [note e12db02988af9727]
+    cap = over and not planby
     try:
         held = None if prev.get("escalated_wake") or woke else checks_hold(cfg, prev.get("retry_when"), now, probe)
     except Exception:   # a rule that cannot tell holds nothing
@@ -406,10 +408,8 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     # A plain spec edit is no event: it sleeps with the task and applies at the next real wake (a probe
     # pass, even with an answer its last turn saw). Its wake_now or `urgent:` line wakes through the
     # daemon's spec wake (escalated). [note 304aeeb6c165c1df]
-    elif gate.get("seen") and seen and gate["seen"] != seen and (not matchwait or planby):
+    elif gate.get("seen") and seen and gate["seen"] != seen and not matchwait:
         d = Decision(True, "event", "its probe's answer changed since the gate's last skip")
-    elif cap and planby:
-        d = Decision(True, "cap", capped)
     elif cap and hard and woke != "probe passed" and probe and probe[0] in _not_yet():
         # An age-only re-check of a wait its probe still calls pending is no paid turn: the probe's pass,
         # failure or broken exit still wakes it, and the daemon's one wait_stale line tells the coordinator.
@@ -431,8 +431,11 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     elif woke == "probe passed":
         last_seen, last_key = last_gate.get("seen"), last_gate.get("key")
         rec = probewake.of_run(last_run["note"]) if last_run else None
+        if rec and rec.get("cmd") != prev.get("retry_when"):
+            last_seen = None
         hand = read_dict(Path(last_run["dir"], "result.json")) if last_run and last_run["dir"] else {}
-        if not last_seen and rec and rec.get("seen") and hand.get("status") == "waiting":
+        if not last_seen and rec and rec.get("seen") and rec.get("cmd") == prev.get("retry_when") \
+                and hand.get("status") == "waiting":
             last_seen, last_key = rec["seen"], wait_key(hand)
         ends = str((last_run or {}).get("status") or "")
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
