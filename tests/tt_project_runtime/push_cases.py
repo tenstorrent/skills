@@ -24843,6 +24843,23 @@ def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_agai
     assert push._settle(marker)["status"] == "queued" and wt.is_dir(), "a push dead in its removed worktree"
 
 
+def test_the_daemon_remakes_a_gone_worktree_when_starting_a_queued_push_fails(env, monkeypatch):
+    """An OSError before the daemon's child starts leaves its marker queued; the held-lock gone path
+    still remakes the worktree and queues the retry instead of leaving the next start to fail again."""
+    from ttp import push
+    p = make(env)
+    wt, marker, m = _gone_push_marker(p)
+    marker.write_text(json.dumps({**m, "status": "queued", "queued": time.time()}))
+
+    def fail_start(*args):
+        raise OSError("the worktree is gone")
+
+    monkeypatch.setattr(push, "_start", fail_start)
+    settled = push._tend_one(p, marker)
+    assert settled["status"] == "queued" and wt.is_dir()
+    assert [r["cause"] for r in settled["retries"]] == [push.GONE_CAUSE]
+
+
 def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_went(env, monkeypatch):
     """Both settlers read the running marker before one requeues it; the other must re-read its queued
     state under the run lock rather than writing its stale running copy over it as failed."""
@@ -24850,12 +24867,12 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
     p = make(env)
     wt, marker, _ = _gone_push_marker(p)
     both_read, remade = threading.Barrier(2), threading.Event()
-    rebooted, gone = push._requeue_rebooted, push._gone_requeued
+    any_free, gone = push.locks.any_free, push._gone_requeued
 
-    def synced_rebooted(mark, m):
-        result = rebooted(mark, m)
+    def synced_any_free(paths):
+        free = any_free(paths)
         both_read.wait(timeout=10)
-        return result
+        return free
 
     def synced_gone(mark, m):
         if threading.current_thread().name == "second":
@@ -24865,7 +24882,7 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
             remade.set()
         return result
 
-    monkeypatch.setattr(push, "_requeue_rebooted", synced_rebooted)
+    monkeypatch.setattr(push.locks, "any_free", synced_any_free)
     monkeypatch.setattr(push, "_gone_requeued", synced_gone)
     results = {}
 
