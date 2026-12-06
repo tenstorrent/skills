@@ -83,7 +83,7 @@ PUBLISH = re.compile(
     r"|\bpush\s+(?:[\w-]+\s+){0,3}?(?:to|onto)\s+(?:the\s+)?(?:same|pr|pull\s+request|contributor'?s|fork'?s?|"
     r"external|upstream|their)\b[^\n.]{0,20}?\bbranch\b"
     r"|\bpush\s+(?:(?:a|an|the|its|this|that|our)\s+)?(?:[\w-]+\s+){0,2}?(?:branch|commit|change|fix|head)e?s?\s+"
-    r"(?:to|onto)\s+(?:the\s+)?[\w.-]+/[\w.-]+"
+    r"(?:[\w./-]+\s+)?(?:\([\w.-]+\)\s+)?(?:to|onto)\s+(?:the\s+)?[\w.-]+/[\w.-]+"
     r"|\b(?:with|by|as|through)\s+(?:a\s+|one\s+)?fast[\s-]forward(?:[\s-]only)?\s+push(?:es)?\b"
     rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
     rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
@@ -466,9 +466,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     The design and judgment keepers read the title and own_spec; the publish
     and device keepers the title and own_spec with quoted words kept (a quoted command is the task's own),
     besides its resources."""
-    from . import codearm, deviceplan, effort, glmguard, modelpick, untrusted, urgent
+    from . import codearm, effort, modelpick, untrusted, urgent
     kind = str(task.get("kind") or "")
-    text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
     if cls == "coordinator" or kind in ("plan", "review"):
         return kind if kind in ("plan", "review") else "coordinator"
     labels = task_labels(task)
@@ -487,6 +486,23 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     # only with the outward-drafts redirect off (else the post is a draft the Opus coordinator relays, glmguard.py).
     if task.get("reply_chat") and not person_writeup(cfg):
         return "person"
+    if why := spec_keeps(task, cfg, db):
+        return why
+    s = settings(cfg) or {}
+    if s.get("keep_urgent") and urgent.is_urgent(task):
+        return "urgent"
+    if kind not in s.get("kinds", KINDS):
+        return f"kind {kind or 'none'}"
+    return ""
+
+
+def spec_keeps(task: dict, cfg: dict, db=None) -> str:
+    """The keepers of keeps_core that read only the task (its title, spec and resources) and `cfg`, in its order: why
+    the router keeps `task` on core from what it says ('' when none does). Without `db` a device task is read from its
+    own words and resources only. A bounce of a task this keeps was a routing miss, not the arm's (glmshare.quality)."""
+    from . import codearm, deviceplan, glmguard
+    kind = str(task.get("kind") or "")
+    text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
     if PERSON.search(text) and not drafts_on(cfg) or any(map(PERSON.match, _goal_line(task).splitlines())):
         return "person"   # a task whose goal line opens with an outward post runs on Opus whatever the redirect
     if kind in ("question", "work") and REVIEW_TITLE.search(str(task.get("title") or "")):
@@ -507,17 +523,12 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     where = "\n".join(WHERE_LINE.findall(str(task.get("spec") or "")))   # a Where line below Context counts too
     if _unnegated(glmguard.GUARD_FILE, text) or _unnegated(GUARD_SOURCE, f"{text}\n{where}"):
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
-    if not deviceplan.on(cfg) and (_device(task, cfg) or _follows_device(db, task, cfg)):
+    if not deviceplan.on(cfg) and (_device(task, cfg) or db is not None and _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     step = next((w for pos, w in glmguard.named_steps(text, not deviceplan.on(cfg))
                  if not NEGATED.search(text[max(0, pos - 40):pos])), "")
     if step:
         return f"guard: the task needs a step the GLM guard refuses ({step}), so it runs on Opus"
-    s = settings(cfg) or {}
-    if s.get("keep_urgent") and urgent.is_urgent(task):
-        return "urgent"
-    if kind not in s.get("kinds", KINDS):
-        return f"kind {kind or 'none'}"
     return ""
 
 

@@ -364,12 +364,15 @@ def _end(run_dir, marker: str, result: dict, why: str, kind: str, detail: str) -
 
 
 def hit_kind(run_dir) -> str:
-    """The kind (hit()) the guard recorded when it ended the run as a hand-back to Opus, '' when it did not."""
+    """The kind (hit()) the guard recorded when it ended the run as a hand-back to Opus, '' when it did not. A hit
+    from before the guard_timeout class whose reason is TIMEOUT_WHY is TIMED_OUT too."""
     try:
         got = json.loads((Path(run_dir) / HIT).read_text()) if run_dir else None
     except (OSError, ValueError, TypeError):
         return ""
-    return str(got.get("kind") or "") if isinstance(got, dict) else ""
+    if not isinstance(got, dict):
+        return ""
+    return TIMED_OUT if str(got.get("why") or "") == TIMEOUT_WHY else str(got.get("kind") or "")
 
 
 def hit_reason(run_dir, marker: str = HIT) -> str:
@@ -675,7 +678,7 @@ def cli_refusal(cmd: str, action: str = "", flags=(), words=(), ledger: bool = F
 
 _TTP_MENTION = re.compile(r"(?<![\w/.-])ttp\s+([^\n`;|&<>()\"']*)")
 # A device step in a task's words: the guard's `device` rule (reset, power cycle, flash, firmware) with a device named
-_RUNS_IT = re.compile(r"(?i)(?:\$\s|\b(?:run|runs|running|execute|issue|invoke|use|via|with)\s+`?)$")
+_RUNS_IT = re.compile(r"(?i)(?:\$\s|:\s*`|\b(?:run|runs|running|execute|issue|invoke|use|via|with)\s+`?)$")
 _DEVICE_STEP = re.compile(
     r"(?i)\bpower[- ]?cycl\w*|\btt-smi\s+(?:-r\b|--reset\b)|\bfirmware\b|\bflash(?:ing)?\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b"
     r"|\b(?:device|chip|card|board)s?\s+(?:\w+\s+){0,2}(?:reset|flash)\b|\breset\w*\s+(?:the\s+)?(?:\w+\s+){0,2}(?:device|chip|card|board)s?\b")

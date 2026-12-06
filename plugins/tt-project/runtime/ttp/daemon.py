@@ -14876,6 +14876,8 @@ class Daemon:
         try:
             policy = policyfiles.load(self.p.harness)   # the project's own list; none: no live arm (codearm.refusal)
             codearm.log_refusal(self.p.db, self.cfg, lambda m: log(self.p, m), policy)   # once per setting
+            if policy and (paths := policyfiles.range_paths(self.p.root, task)):   # a re-applied range's files count as named
+                task = {**task, "spec": f"{task.get('spec') or ''}\nWhere: {' '.join(paths)}"}
             return codearm.choose(self.p.db, self.cfg, task, tier, picked, peek=peek, policy=policy)
         except Exception as e:   # the arm must never hold a task back: in doubt, Claude
             log(self.p, f"task {task.get('id')}: code arm not chosen: {type(e).__name__}: {e}"[:300])

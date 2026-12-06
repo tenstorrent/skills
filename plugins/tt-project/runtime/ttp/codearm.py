@@ -262,6 +262,7 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
     """Why `task` stays on Claude now ('' when the arm may take it): the Sonnet route's own stays
     (runclass.code_route), a resource (not on device work the glm_device route takes), a protected class (a `conclusion:` line alone is
     none), the force line, a user order,
+    what the GLM work route keeps from the task's own words (glmwork.spec_keeps),
     a policy-class spec (policyfiles.task_reason against the project's list `policy`, model-free), an unsupported
     harness. A task the user ordered onto the arm (user_arm) skips the user-order and policy-class checks. A project
     the GLM work route covers has no policy-class stay: GLM writes those files too and the review checks them."""
@@ -299,6 +300,8 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
             return why   # a `conclusion:` line alone keeps nothing: the coordinator reads the hand-off, Opus reviews it
     except Exception:   # in doubt, Claude
         return "unchecked"
+    if why := glmwork.spec_keeps(task, cfg, db):   # a step GLM never takes (a post, a publish, a refused step) bounces on any route
+        return why
     if policy and not ordered and (why := policyfiles.task_reason(policy, task)):
         return f"policy: {why}"
     s = settings(cfg) or {}

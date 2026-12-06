@@ -114,6 +114,12 @@ def calls(run_dir) -> list[dict]:
     return rows(Path(run_dir) / LOG)
 
 
+def timed_out(run_dir) -> bool:
+    """Whether the run's last call timed out (its LOG row's error): a hand-back after it is no fault of the run."""
+    got = calls(run_dir)
+    return bool(got) and str(got[-1].get("error") or "").startswith("TimeoutExpired")
+
+
 def hours(run_dir) -> float:
     """The run's advisor hours (they count on the Claude side, not the GLM side)."""
     return sum(float(r.get("minutes") or 0) for r in calls(run_dir)) / 60

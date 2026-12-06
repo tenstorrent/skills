@@ -352,9 +352,11 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     before its fix went live is not counted: a task whose every bounce that is lands in q["not_counted"]. A
     task of the GLM arm that bounced and whose last run finished on the core provider keeps only its bounce
     count (a retry after GLM's own failed or reopened work still counts against GLM): its outcome is Opus's,
-    not GLM's, so it moves none of the outcome metrics. `mine(run)`: whether a run is the judged arm's (default:
-    on GLM)."""
-    from . import effort, glmguard, rollout
+    not GLM's, so it moves none of the outcome metrics. A bounce that is our own fault counts against no arm:
+    one of a task the router now keeps on core from its own words (glmwork.spec_keeps, a routing miss; its
+    deep hand-back too) or of a run whose guard or advisor timed out (_infra_bounce). `mine(run)`: whether a run is
+    the judged arm's (default: on GLM)."""
+    from . import effort, glmwork, rollout
     mine = mine or row_on_glm
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
          "bounces": 0, "decided": 0, "glm_runs": 0, "incidents": 0}
@@ -365,7 +367,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
             continue
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
-        counted = [r for r in bounced if glmguard.hit_kind(r["dir"]) != glmguard.TIMED_OUT]   # a guard that timed out is no GLM fault
+        wants = effort.wants_deep(t.get("result"))
+        kept = arm == "glm" and (bounced or wants) and glmwork.spec_keeps(t, cfg)   # a routing miss: the router keeps it on core now
+        counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"])]
         if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
             continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
@@ -381,7 +385,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
                 q["fix_rounds"] += fixes.get(tid, 0)
             q["decided"] += _outcome_at(t, rv, rs) is not None
         off = [f for r in counted if (f := rollout.not_counted(fixed or {}, r["id"], r["ended"] or r["started"]))]
-        deep = effort.wants_deep(t.get("result"))
+        deep = wants and not kept
         q["not_counted"] += off if off and len(off) == len(counted) and not deep else []   # the task's bounce it took out
         q["bounces"] += len(off) < len(counted) or deep
         glm_runs += [r for r in rs if mine(r)]
@@ -394,6 +398,15 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     q["bounce_pct"] = rate(q["bounces"], q["tasks"])
     q["done_per_day"] = round(q["done"] / days, 2) if days > 0 else None
     return q
+
+
+def _infra_bounce(run_dir) -> bool:
+    """Whether a bounce of the run in `run_dir` was the harness's own fault, which counts against no arm:
+    its guard timed out (glmguard.TIMED_OUT), or its last Opus advisor call did (glmassist.timed_out) and no
+    guard refusal followed."""
+    from . import glmassist, glmguard
+    kind = glmguard.hit_kind(run_dir)
+    return kind == glmguard.TIMED_OUT or not kind and bool(run_dir) and glmassist.timed_out(run_dir)
 
 
 def _requeued(db, since: float) -> set[int]:

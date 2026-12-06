@@ -107,6 +107,18 @@ def task_reason(patterns: list[str], task: dict) -> str:
     return ""
 
 
+RANGE = re.compile(r"\b([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\b")   # a commit range a spec names (a re-apply or revert)
+
+
+def range_paths(root, task: dict) -> list[str]:
+    """The paths the commit ranges named in `task`'s spec change, read in `root` ([] when none resolves): a post-landing
+    fix that re-applies landed work names its range, not its files, so the pre-route reads them here. Model-free."""
+    out: list[str] = []
+    for a, b in RANGE.findall(str(task.get("spec") or "")):
+        out += [x for x in _git(root, "diff", "--name-only", f"{a}..{b}").splitlines() if x not in out]
+    return out[:200]
+
+
 def _git(cwd, *args: str) -> str:
     got = gitmemo.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
     return got.stdout.strip() if got.returncode == 0 else ""

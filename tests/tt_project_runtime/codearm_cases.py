@@ -54,6 +54,9 @@ def test_code_arm_keeps_resources_chat_conclusions_forces_pins_devices_and_judgm
         assert codearm.stays(p.db, cfg, _ca_task(p, spec), "standard") == "judgment", spec
     assert codearm.stays(p.db, cfg, _ca_task(p, "drop the stale lock after use; the spec decided the design"), "standard") == ""
     assert codearm.stays(p.db, cfg, _ca_task(p, model="opus"), "standard") == "user_pin"
+    # Replays a recorded glm_code bounce: a step the GLM guard refuses stays on Claude on this route too.
+    assert codearm.stays(p.db, cfg, _ca_task(p, "Land it. Then record it: `ttp rollout fixed glm_work p --fix 5`."),
+                         "standard").startswith("guard:")
     assert codearm.stays(p.db, cfg, _ca_task(p, "optimize the kernel's throughput"), "standard") != ""
     assert codearm.stays(p.db, cfg, _ca_task(p), "deep") == "tier"
     rv = p.db.task(p.db.add_task("Review #1: x", "", kind="review", tier="standard", priority=3, budget_usd=1.0))
@@ -1714,6 +1717,37 @@ def test_a_project_without_a_policy_list_cannot_run_the_arm_live_and_logs_it_onc
     codearm.log_refusal(p.db, cfg, logged.append, [])
     assert len(logged) == 1
     assert codearm.choose(p.db, cfg, _ca_task(p), "standard", policy=[]) is None   # every task keeps its route
+
+
+def test_a_fix_that_re_applies_a_landed_range_touching_a_policy_file_is_policy_class_before_it_runs(tmp_path):
+    """Replays a recorded bounce: a post-landing fix names the commit range it re-applies, not its files; the GLM run
+    changed a listed file and bounced after the run. The pre-route reads the range's files, so it starts on Claude."""
+    import inspect
+    import subprocess
+    from ttp import daemon, policyfiles
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout.strip()
+    repo = tmp_path / "repo"
+    (repo / "rt").mkdir(parents=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    (repo / "rt/prguard.py").write_text("a = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    a = git("rev-parse", "HEAD")
+    (repo / "rt/prguard.py").write_text("a = 2\n")
+    git("commit", "-qam", "landed")
+    b = git("rev-parse", "HEAD")
+    task = {"title": "Fix #5 ttp/t5-x: post-landing tests fail",
+            "spec": f"Re-apply only {a[:10]}..{b[:10]} on top of the revert with its fix."}
+    assert policyfiles.task_reason(["rt/prguard.py"], task) == ""   # the words alone name no file
+    paths = policyfiles.range_paths(repo, task)
+    assert paths == ["rt/prguard.py"]
+    assert policyfiles.task_reason(["rt/prguard.py"], {**task, "spec": f"{task['spec']}\nWhere: {' '.join(paths)}"})
+    assert policyfiles.range_paths(repo, {"spec": "Fix the flaky test."}) == []
+    assert "policyfiles.range_paths(self.p.root, task)" in inspect.getsource(daemon.Daemon._code_arm)
 
 
 def test_a_diff_that_touches_a_policy_file_is_refused_with_its_tip_kept_and_the_branch_reset(tmp_path):

@@ -595,6 +595,17 @@ def test_glm_work_keeps_a_publish_to_an_outside_branch_on_core_from_the_goal_onl
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_keeps_the_recorded_bounced_publish_and_colon_step_wordings_on_core(env):
+    """Two wordings behind recorded GLM bounces: a push of a named branch (with its sha) to an outside repo, and a
+    refused `ttp` step given after a colon. Both keep core up front; the same `ttp` call only mentioned does not."""
+    p = make(env)
+    assert _gw9846_kc(p, "Push repo-x branch feat/parallel-open-1 (d89e5207) to org/repo-x.").startswith("publish")
+    assert _gw9846_kc(p, "3. All pass: `ttp push --move-tag rel/x-dogfood <T>`.")
+    from ttp import glmguard
+    assert glmguard.named_steps("All pass: `ttp rollout arm glm_work`")
+    assert not glmguard.named_steps("the log said `ttp rollout arm glm_work` failed")
+
+
 def test_glm_work_keeps_merging_landing_or_promoting_a_branch_on_core(env):
     """cells: merge-route
     Work that merges, lands or promotes a branch (onto main, a release or rollout branch, or a canary's promote)

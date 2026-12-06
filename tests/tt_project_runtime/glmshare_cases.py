@@ -746,6 +746,36 @@ def test_a_guard_that_timed_out_is_no_bounce_in_the_glm_work_judge_and_a_real_re
     assert q["bounces"] == 1, "the guard's timeout is not a bounce; its refusal is"
 
 
+def test_the_glm_work_judge_counts_no_bounce_that_is_our_own_fault_and_still_counts_a_real_one(env, tmp_path):
+    """Replays the recorded bounce kinds behind the glm_work rollbacks (wall caps and routing bounces are
+    our faults): an old guard hit whose reason is the guard's own timeout, a run whose last Opus advisor call
+    timed out and a task whose spec names a refused `ttp` step after a colon (the router keeps it on core now) count
+    against no arm; a real refusal still counts, also after an advisor timeout."""
+    import json
+    from ttp import glmassist, glmguard, glmshare, route
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now, (1,) * 5)
+    p.db.x("UPDATE tasks SET spec=? WHERE id=?",
+           ("Move the channel tag.\n3. All pass: `ttp push --move-tag rel/x-dogfood <T>`.", glm[2]))
+    for i, tid in enumerate(glm):
+        run = _gs_run(p, tid, t0 + 7200, 1, note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+        d = tmp_path / str(run)
+        d.mkdir()
+        p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), run))
+        if i == 0:
+            glmguard.hit(d, glmguard.TIMEOUT_WHY, "guard")   # recorded before the guard_timeout kind existed
+        elif i == 1:
+            (d / glmassist.LOG).write_text(json.dumps({"error": "TimeoutExpired: 600 s"}) + "\n")
+        elif i in (3, 4):
+            glmguard.hit(d, "writes another project's state", "guard")
+        if i == 4:
+            (d / glmassist.LOG).write_text(json.dumps({"error": "TimeoutExpired: 600 s"}) + "\n")
+    assert glmguard.hit_kind(tmp_path / str(run - 4)) == glmguard.TIMED_OUT
+    tasks, runs = glmshare._tasks(p.db, glm), glmshare._worker_runs(p.db, glm)
+    q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
+    assert q["bounces"] == 2, q
+
+
 def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(env):
     from ttp import glmshare
     p = make(env)
