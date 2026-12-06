@@ -4,4 +4,4 @@
 
 `tt-project`:
 
-- checks: a queued detached run now re-executes through the runtime launcher, so an upgrade's whole-runtime hold protects it from a partially rewritten live tree. A failed exec still continues on the old runtime; an unrecoverable pre-check error after a successful re-exec is reported as a harness fault (exit 75), never a failed check.
+- checks: a queued detached run re-executes through the runtime launcher and restores its recorded worktree if its old working directory was deleted. A pre-check error after re-execution restarts the checks once in the same process, keeping their lane and arrival. If that restart also fails, exit 75 raises a harness-fault event to the coordinator without waking the task as failed checks; errors from a started check remain ordinary check failures.

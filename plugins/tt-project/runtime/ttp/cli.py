@@ -6204,6 +6204,7 @@ CHECKS_HANDOVER = ("every host-wide checks slot stayed busy, so they did not run
                    "detached instead, in the same place in the queue (exit 75): hand off waiting with the "
                    "retry_when above")
 CHECKS_SLOT_WAIT = "checks-slot.wait"   # in the run's directory while its checks wait for a host-wide slot
+CHECKS_HARNESS_FAULT = "checks.harness-fault"   # one restart after re-exec also failed before checks ran
 CHECKS_RUNNING = "checks.running"   # in the run's directory once its checks run on a host ({since, pid,
 #   started, boot, pidns, detached}); the process that wrote it adds {ended, rc} however it ends
 #   (_checks_running_end), and `ttp checks --result` reads one whose process is gone as ended incomplete.
@@ -8210,6 +8211,7 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
         env.update(dict.fromkeys(('TMPDIR', 'TMP', 'TEMP'), checkdirs.scratch(env)))
         env[checkcap.ARRIVED_ENV] = repr(arrived)
         (run_dir / CHECKS_RC).unlink(missing_ok=True)
+        (run_dir / CHECKS_HARNESS_FAULT).unlink(missing_ok=True)
         (run_dir / CHECKS_SLOT_WAIT).unlink(missing_ok=True)
         (run_dir / CHECKS_SLOT_CANCEL).unlink(missing_ok=True)
         (run_dir / CHECKS_DROPPED).unlink(missing_ok=True)
@@ -8267,6 +8269,27 @@ def _checks_released(go: bytes, run_dir: Path) -> bool:
     return info.get("pid") == os.getpid() and bool(info.get("started")) and info.get("started") == proc_start(os.getpid())
 
 
+def _checks_running_this_launch(run_dir: Path) -> bool:
+    """Whether this process started a check after this launch was recorded, not in an earlier launch."""
+    try:
+        marker = json.loads((run_dir / CHECKS_RUNNING).read_text())
+        return marker.get("pid") == os.getpid() and float(marker.get("since")) >= float(
+            _read_checks_pid(run_dir).get("ts"))
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _checks_restore_cwd(run_dir: Path) -> None:
+    """A re-exec outlives its old cwd: enter the worktree this launch recorded instead."""
+    try:
+        os.getcwd()
+    except OSError:
+        worktree = _read_checks_pid(run_dir).get("worktree")
+        if not worktree:
+            raise
+        os.chdir(worktree)
+
+
 def _checks_child(a) -> int:
     """The detached `ttp checks`: run them, then write the exit code to `--rc` however it ends."""
     rc_file = Path(a.rc)
@@ -8292,17 +8315,30 @@ def _checks_child(a) -> int:
             print("ttp checks: not started: the launcher ended before it recorded this process", flush=True)
             return 1
         from . import checkdirs
-        output = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
-        cmd_checks(argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
-                                         "check_run_dir": output, "tmp_fd": tmp_fd}))
-        code = 0
-    except OSError as e:
-        if reexecuted and not (rc_file.parent / CHECKS_RUNNING).exists():
-            print(f"ttp checks: harness fault after the runtime re-execution: {e}", file=sys.stderr, flush=True)
-            code = UPGRADE_BUSY
-        else:
-            print(f"ttp checks: {e}", file=sys.stderr, flush=True)
-            code = 1
+        restarted = False
+        while True:
+            try:
+                if reexecuted:
+                    _checks_restore_cwd(rc_file.parent)
+                output = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
+                cmd_checks(argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
+                                                 "check_run_dir": output, "tmp_fd": tmp_fd}))
+                code = 0
+            except OSError as e:
+                if reexecuted and not _checks_running_this_launch(rc_file.parent):
+                    print(f"ttp checks: harness fault after the runtime re-execution: {e}",
+                          file=sys.stderr, flush=True)
+                    if not restarted:
+                        restarted = True
+                        print("ttp checks: restarting before any check ran, keeping its lane and arrival",
+                              file=sys.stderr, flush=True)
+                        continue
+                    durable_write(rc_file.parent / CHECKS_HARNESS_FAULT, f"{e}\n")
+                    code = UPGRADE_BUSY
+                else:
+                    print(f"ttp checks: {e}", file=sys.stderr, flush=True)
+                    code = 1
+            break
     except ChecksKilled:
         code = "killed"   # the probe answers and the waits run them again, no failed attempt counted
     except SystemExit as e:
@@ -8575,6 +8611,15 @@ def _checks_result(run_dir: Path, as_json: bool = False) -> int:
     return rc
 
 
+def _checks_harness_fault(run_dir: Path) -> bool:
+    """An unrecoverable pre-check fault after re-exec, never a check command's failure."""
+    try:
+        return (run_dir / CHECKS_RC).read_text().strip() == str(UPGRADE_BUSY) and \
+            (run_dir / CHECKS_HARNESS_FAULT).is_file()
+    except OSError:
+        return False
+
+
 def _checks_report(run_dir: Path) -> int:
     """`retry_when` probe of the run's checks, detached or foreground: 0 once checks.rc exists or the
     checks died without writing it (it then writes `killed` there), or a foreground run ended
@@ -8615,6 +8660,9 @@ def _checks_report(run_dir: Path) -> int:
     if not rc_file.exists() and alive:
         print(_checks_wait_line(run_dir, info))
         return 1
+    if _checks_harness_fault(run_dir):
+        print("ttp checks: harness fault after runtime re-execution and one restart; raising it to the coordinator")
+        return 0
     if rc_file.exists() and rc_file.read_text().strip() == "75" and (fault := envfault.marker_open(run_dir)):
         # Stopped at a runner the host lacks: asleep until it is back, then the task runs them again.
         print(f"ttp checks: waiting: {envfault.line(fault)}")

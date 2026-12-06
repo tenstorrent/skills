@@ -19322,6 +19322,9 @@ class Daemon:
         except Exception as e:   # a wake is always safe; a broken check must not keep the task asleep
             log(self.p, f"task {task['id']}: could not read its checks: {type(e).__name__}: {e}")
             got = None
+        if got and got[0] == "harness":
+            self._checks_harness_event(task, got[3])
+            return
         if got and got[0] == "pass" and load_result(task["result"]).get("on_pass_cmd") is not None:
             # Its on_pass_cmd (a publish step, say) takes precedence: on_pass is recorded only once
             # that command exits 0 without writing a hand-off of its own; a failure wakes the task.
@@ -20207,11 +20210,32 @@ class Daemon:
                 continue   # not an on_pass_cmd's: its run's finish files them
             self._file_queued_notes(r["id"], r["task"], d)
 
+    def _checks_harness_event(self, task: dict, run_dir: Path) -> None:
+        """Raise an unrecoverable checks startup fault once, without waking the task as failed checks."""
+        from .cli import CHECKS_HARNESS_FAULT
+        marker = run_dir / CHECKS_HARNESS_FAULT
+        try:
+            fault = marker.read_text().strip()
+            stamp = marker.stat().st_mtime_ns
+        except OSError:
+            return
+        fp = f"checks_harness_fault:{task['id']}:{run_dir}:{stamp}"
+        db = self.p.db
+        if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+            return
+        db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
+             (time.time(), "daemon", "checks_harness_fault", fp, "normal",
+              f"#{task['id']} {task['title']}: its checks hit a harness fault after runtime re-execution and one "
+              f"restart: {fault}. The task stays waiting; repair or rerun the checks, not as a test failure.",
+              "queued", task["id"]))
+        log(self.p, f"task {task['id']}: checks harness fault after re-execution; raised to the coordinator")
+
     def _checks_wait(self, task: dict) -> tuple | None:
         """What a passed `ttp checks --result <run dir>` probe of one of this task's runs settles:
-        ("pass", run row, run dir, on_pass, head), ("fail", rc, tail), ("unclear", why), or None when
+        ("pass", run row, run dir, on_pass, head), ("fail", rc, tail), ("harness", rc, tail), ("unclear", why),
+        or None when
         the wait is not on such checks or they left no exit code. A "fail" also carries the run dir."""
-        from .cli import CHECKS_OUT, CHECKS_RC
+        from .cli import CHECKS_OUT, CHECKS_RC, _checks_harness_fault
         prev = load_result(task["result"])
         if task["status"] != "queued" or prev.get("status") != "waiting":
             return None
@@ -20230,6 +20254,8 @@ class Daemon:
             rc = (run_dir / CHECKS_RC).read_text().strip()
         except OSError:
             return None
+        if _checks_harness_fault(run_dir):
+            return "harness", rc, "", run_dir
         if rc == "killed" or re.fullmatch(r"-?[1-9][0-9]*", rc):
             try:
                 lines = (run_dir / CHECKS_OUT).read_text(errors="replace").splitlines()[-20:]

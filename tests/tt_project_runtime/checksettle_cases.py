@@ -97,6 +97,27 @@ def test_a_checks_settle_wait_wakes_on_failure_and_records_nothing_for_another_h
     assert len(p.db.q("SELECT id FROM runs WHERE task=?", (tid,))) == 1
 
 
+def test_a_reexec_harness_fault_raises_one_coordinator_event_never_a_failed_checks_wake(
+        env, monkeypatch, tmp_path):
+    p = make(env)
+    from ttp import cli
+    from ttp import daemon as dmod
+    monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
+    d = dmod.Daemon(p.base)
+    tid, _ = _checks_wait_task(p, tmp_path, rc="75")
+    run_dir = tmp_path / f"run-{tid}"
+    (run_dir / cli.CHECKS_HARNESS_FAULT).write_text("forced startup fault\n")
+    _settle_probe(d, tid)
+    task = p.db.task(tid)
+    result = load_result(task["result"])
+    assert task["status"] == "queued" and not _ready(p, tid), (result.get("woke"), task["not_before"], time.time())
+    assert "checks failed" not in json.dumps(result)
+    events = p.db.q("SELECT * FROM events WHERE kind='checks_harness_fault' AND task=?", (tid,))
+    assert len(events) == 1 and "harness fault" in events[0]["text"]
+    _settle_probe(d, tid)
+    assert len(p.db.q("SELECT id FROM events WHERE kind='checks_harness_fault' AND task=?", (tid,))) == 1
+
+
 def test_checks_settle_writes_only_on_a_pass_of_the_named_head_of_the_waiting_hand_off(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import checksettle

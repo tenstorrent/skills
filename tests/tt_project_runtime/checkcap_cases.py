@@ -5424,7 +5424,8 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
-@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "check-oserror"])
+@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "persistent-startup-failure",
+                                      "deleted-cwd", "check-oserror"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
         env, tmp_path, monkeypatch, capsys, scenario):
     # The whole path: a detached child waits for the checks slot while an upgrade replaces its live
@@ -5464,18 +5465,32 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         selected_cli.write_text(selected_cli.read_text().replace(
             "    rc_file = Path(a.rc)",
             '    print(f"ttp checks: runtime module {__file__}", flush=True)\n    rc_file = Path(a.rc)', 1))
-        if scenario == "startup-failure":
+        if scenario in ("startup-failure", "persistent-startup-failure"):
+            # An earlier launch left its ended marker: it must not make this launch's startup fault a check failure.
+            (run / cli.CHECKS_RUNNING).write_text(json.dumps({"pid": pid, "since": 1, "ended": 2, "rc": 0}))
             selected_dirs = selected / "ttp" / "checkdirs.py"
+            injection = '    raise OSError(2, "forced re-exec startup fault")'
+            if scenario == "startup-failure":
+                injection = (f'    if not Path({str(run / "startup-retried")!r}).exists():\n'
+                             f'        Path({str(run / "startup-retried")!r}).touch()\n'
+                             '        raise OSError(2, "forced re-exec startup fault")')
             selected_dirs.write_text(selected_dirs.read_text().replace(
                 '    """Fail before launching a check if its output directory is missing, linked or unwritable."""',
                 '    """Fail before launching a check if its output directory is missing, linked or unwritable."""\n'
-                '    raise OSError(2, "forced re-exec startup fault")', 1))
+                + injection, 1))
         init = rt / "ttp" / "__init__.py"
         init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
         if scenario == "old-hold":
             (rt / "ttp" / "cli.py").unlink()   # the partial new tree cannot take over; use its old hold
         assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
-        if scenario != "startup-failure":
+        if scenario == "deleted-cwd":
+            # The child still has the old inode as its cwd. The recorded worktree path is a valid replacement.
+            monkeypatch.chdir(tmp_path)
+            moved = tmp_path / "removed-worktree"
+            repo.rename(moved)
+            shutil.copytree(moved, repo)
+            shutil.rmtree(moved)
+        if scenario not in ("startup-failure", "persistent-startup-failure"):
             assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
             assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
             assert "keeping its checks lane" in (run / "checks.log").read_text()
@@ -5485,7 +5500,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
         held.close()
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
-        want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "75", "check-oserror": "1"}[scenario]
+        want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "persistent-startup-failure": "75",
+                "deleted-cwd": "0", "check-oserror": "1"}[scenario]
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
         assert ran.exists() is (want == "0")
         if ran.exists():
@@ -5493,8 +5509,13 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         log, out = (run / "checks.log").read_text(), (run / "checks.out").read_text()
         assert log.count("re-executing with it") == 1
         assert f"runtime module {selected / 'ttp' / 'cli.py'}" in out
-        assert out.count("harness fault") == (scenario == "startup-failure")
-        assert scenario == "startup-failure" or scenario == "check-oserror" or testslots.SUITE not in fds.read_text()
+        assert out.count("harness fault") == (2 if scenario == "persistent-startup-failure" else
+                                                scenario == "startup-failure")
+        if scenario in ("startup-failure", "persistent-startup-failure"):
+            assert out.count("restarting before any check ran") == 1
+        assert (run / cli.CHECKS_HARNESS_FAULT).exists() is (scenario == "persistent-startup-failure")
+        assert scenario in ("startup-failure", "persistent-startup-failure", "check-oserror") or \
+            testslots.SUITE not in fds.read_text()
     finally:
         held.close()
         if pid and not _gone_pid(pid):
