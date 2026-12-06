@@ -191,6 +191,23 @@ def test_a_lowercase_action_placeholder_is_filled():
     from ttp import placeholders
     assert placeholders.has_action("see #action0")
     assert placeholders.filled("See task #action0.", [{"type": "task_add"}], {0: 7}) == "See task #7."
+    assert placeholders.filled("See _task #ACTION0_.", [{"type": "task_add"}], {0: 7}) == "See _task #7_."
+
+
+def test_waits_on_ask_new_names_the_ask_listed_before_it_when_messages_move(env):
+    import json
+    from ttp import anchors, coordinator as coord
+    p = make(env)
+    p.db.x("UPDATE messages SET handled=1 WHERE direction='in'")
+    tid = p.db.add_task("needs access", "x", kind="work")
+    ask = {"type": "ask_user", "severity": "high", "blocking": "merge", "recommendation": "yes"}
+    actions = [dict(ask, text="Merge the parser fix?"), dict(ask, text="Merge the docs fix?"),
+               {"type": "task_update", "id": tid, "status": "blocked", "text": "needs access", "waits_on": "ask:new"},
+               {"type": "reply", "chat": "c1", "text": "Queued task #ACTION4."}, _ph_task()]
+    probs = coord.apply(p, actions)
+    asks = [r["id"] for r in p.db.q("SELECT id FROM messages WHERE kind='ask' ORDER BY id")]
+    labels = json.loads(p.db.task(tid)["labels"] or "[]")
+    assert probs == [] and len(asks) == 2 and anchors.label("ask", str(asks[1])) in labels, (probs, asks, labels)
 
 
 def test_a_reordered_reply_passes_only_unapplied_actions_to_the_onhost_check(env, monkeypatch):

@@ -3097,6 +3097,14 @@ def plain_fields(a: dict) -> dict:
     return a
 
 
+def _turn_ask(turn_asks: list[tuple[int, int]], order: list, k: int) -> int | None:
+    """The ask `waits_on ask:new` at order position k names once the turn's asks are sent: the newest one
+    the batch listed before it, else the first listed after it (_application_order may send them later)."""
+    i = order[k][0]
+    before = [mid for at, mid in turn_asks if order[at][0] < i]
+    return before[-1] if before else next((mid for at, mid in turn_asks if order[at][0] > i), None)
+
+
 def _application_order(actions: list) -> list[tuple[int, dict]]:
     """Batch indexes in application order: config_set, charter_update, then the rest as listed. When a
     message (reply, notify, ask_user) names `#ACTION<n>`, every message goes after the other actions, in the
@@ -4880,7 +4888,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
         on_action(None)
     plans = _apply_due_moves(p, actions, due_moves, failed, problems, notes, started, plan_before)
     for k, before, upd in new_ask_holds:
-        ask = next((mid for at, mid in turn_asks if at > k), None)
+        ask = _turn_ask(turn_asks, order, k)
         now_labels = json.loads((db.task(before["id"]) or before)["labels"] or "[]")
         if ask is not None:
             db.update_task(before["id"], labels=anchors.without(now_labels) + [anchors.label("ask", str(ask))])
@@ -4889,7 +4897,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
             problems.append(f"task_update: #{before['id']} rejected: it waits_on ask:new, but no ask_user of this "
                             f"turn went through")
     for k, item, tid in deferred_new_asks:   # its replay has no later ask_user: it waits on the one sent here
-        ask = next((mid for at, mid in turn_asks if at > k), None)
+        ask = _turn_ask(turn_asks, order, k)
         if ask is not None:
             actdefer.repoint(db, item, f"ask:{ask}")
         else:

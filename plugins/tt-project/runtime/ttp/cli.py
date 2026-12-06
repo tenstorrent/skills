@@ -3368,7 +3368,11 @@ def cmd_urgent_reply(a) -> None:
         die("ttp urgent-reply: the text is empty")
     if why := msgparts.too_long(text, "ttp urgent-reply"):
         die(why)
-    from . import pendingask, quotefull, waits
+    from . import pendingask, placeholders, quotefull, waits
+    try:   # the coordinator's own text only: an open ask expanded below is quoted as it was sent
+        text = placeholders.filled(text, [], {}, "urgent reply")
+    except ValueError as e:
+        die(str(e))
     asks: list[dict] | None = None
     try:   # as coordinator._pending_checked: a fault expanding asks never loses the urgent reply
         asks = waits.open_asks(p.db)

@@ -13,7 +13,7 @@ import re
 from . import links
 
 CODE = links.CODE
-ACTION = re.compile(r"(?:\btask\s+)?#ACTION(\d+)\b", re.I)
+ACTION = re.compile(r"(?:(?<![A-Za-z0-9])task\s+)?#ACTION(\d+)", re.I)   # `_task #ACTION0_` (italics) too
 TOKEN = re.compile(r"<id>|%s\b|\{task\}")
 MESSAGES = {"reply": ("text",), "notify": ("text",), "ask_user": ("text", "least_disruptive", "recommendation")}
 
@@ -48,7 +48,7 @@ def filled(text: str, actions: list, new_tasks: dict[int, int], what: str = "rep
                 return f"task #{new_tasks[n]}"
             action = actions[n] if 0 <= n < len(actions) else None
             task_add = isinstance(action, dict) and action.get("type") == "task_add"
-            bad.append(f"{m.group(0)}: " + ("its task_add was not applied (it was rejected)"
+            bad.append(f"{m.group(0)}: " + ("its task_add was not applied this turn (its own note says why)"
                                             if task_add else "action %d is no task_add" % n))
             return m.group(0)
         return TOKEN.sub(lambda m: bad.append(f"{m.group(0)}: an unfilled template token") or m.group(0),
