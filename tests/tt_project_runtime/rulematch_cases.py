@@ -392,6 +392,7 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     shapes = [('User (verbatim): "try model-3!" (chat: model-3 is available). ' + context, None),
               (f'{relay.VERBATIM}: "try model-3!"', context),
               (f'{relay.VERBATIM}: "try model-3!"\n{relay.CONTEXT}: {context}', None),
+              (f'chat message\n{relay.VERBATIM}: try model-3!\n  {relay.CONTEXT}: {context}', None),
               (f'try model-3!\n{relay.MARK}\n{context}', None)]
     assert relay.split('say "go" now')[0] == 'say "go" now'
     quoted = r'User (verbatim): "say \"go\" then C:\\temp" (chat: model-3)'
@@ -446,6 +447,7 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
     assert not [g for g in rm.older(p, p.db, order) if g["where"] == "config"]
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s during the 3600 s run")
                 if g["where"] == "config"]
+    assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s 3600") if g["where"] == "config"]
     separate = "Change the nightly report; measure bench.timeout_s and REPORT_TIMEOUT_S during the 3600 s run"
     assert not [g for g in rm.older(p, p.db, separate) if g["where"] in ("config", "code")]
     for order in ("bench.timeout_s 30 min for each benchmark",

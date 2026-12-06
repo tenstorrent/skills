@@ -163,7 +163,12 @@ def _constants(p, cfg: dict, ref: str | None = None, pat: str = r"^\s*[A-Z][A-Z0
 def _replacement(text: str, name: str) -> bool:
     """Whether `name` is directly given a new value (`key 30 min`, `key = 1800`, `key to fast`)."""
     key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
-    return bool(re.search(rf"{key}\s+(?:=|to|is)\s+\S+|{key}\s+\d", text, re.I))
+    for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
+        if re.search(rf"{key}\s+(?:=|to|is)\s+\S+", sentence, re.I):
+            return True
+        if re.search(rf"{key}\s+\d", sentence, re.I) and not re.search(r"\bmeasur\w*", sentence, re.I):
+            return True
+    return False
 
 
 def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
@@ -221,7 +226,8 @@ def _verbatim(text: str, context: str | None) -> str:
             return json.loads(m.group(1))
         except json.JSONDecodeError:
             pass
-    return own
+    part = relay._VERBATIM_PART.search(own)
+    return part.group(1).strip() if part else own
 
 
 def note(db, m: dict) -> None:
@@ -338,7 +344,7 @@ def daily_line(db, now: float | None = None) -> str:
     """Rules retired in the last 24 h (the message to its `gone` mark, median hours) and those overdue."""
     now = time.time() if now is None else now
     hours = []
-    for r in db.q("SELECT key, value, ts FROM kv WHERE key LIKE ? AND ts>=?", (KV + "%" + GONE, now - 86400)):
+    for r in db.q("SELECT key, value, ts FROM kv WHERE key LIKE ? AND ts>=?", (KV + "%" + GONE, now - OVERDUE_S)):
         if (json.loads(r["value"] or "{}")).get("keep"):
             continue
         m = db.one("SELECT ts FROM messages WHERE id=?", (r["key"].removeprefix(KV).removesuffix(GONE),))
