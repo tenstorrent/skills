@@ -965,12 +965,12 @@ def rearm_refusal(a) -> tuple[str, dict]:
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
         return f"{project} runs {commit[:12]}, which does not contain fix task #{fix}", {}
-    why = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
+    why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
     if why:
         return why, {}
     return "", {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
                 "run_task": os.environ.get("TTP_TASK") or "", "fix": fix, "deployed": commit,
-                "replay": replay}
+                "replay": replay, "replay_file": replay_file}
 
 
 def rearm_deployed(target) -> tuple[dict | None, str]:
@@ -986,42 +986,45 @@ def rearm_deployed(target) -> tuple[dict | None, str]:
     return receipt, why
 
 
-def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) -> str:
-    """Why `--replay REF` is no evidence of a passed replay ("" when it is): REF is a result.json
-    path, or a run id. An id in both the re-armed project's runs and this project's reads the run of
-    the `--fix` task, else refuses naming both files. The run's hand-off must say the replay passed
-    ("done"), or "waiting" with its task done (a run that went into a model-free wait keeps that
-    status; the task's own end is its final one), and have ended after `not_before` (the rollback it
-    answers: an older passing run is no evidence the cause is fixed). Each refusal names the file read."""
+def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) -> tuple[str, str]:
+    """(why, file read): why `--replay REF` is no evidence of a passed replay ("" when it is). REF is a
+    result.json path, or a run id. An id in both the re-armed project's runs and this project's reads
+    the run of the `--fix` task (a task of this project), else refuses naming both files. The run's
+    hand-off must say the replay passed ("done"), or "waiting" with its task done and this its last run
+    (a run that went into a model-free wait keeps that status; the task's own outcome is the final one),
+    and the run must have ended after `not_before` (the rollback it answers: an older passing run is no
+    evidence the cause is fixed). Each answer names the file read."""
     from pathlib import Path
-    path, owner = Path(ref), None
+    path = Path(ref)
     if not path.is_file() and ref.isdigit():
-        seen = {q.runs / ref / "result.json": q for q in (target, p)}
-        found = [(f, q) for f, q in seen.items() if f.is_file()]
+        found = list({q.runs / ref / "result.json": q for q in (target, p)}.items())
+        found = [(f, q) for f, q in found if f.is_file()]
         if len(found) > 1:
-            own = [(f, q) for f, q in found if _run_task(q, ref) == str(fix)]
-            if len(own) != 1:
-                return (f"no passing replay: run {ref} exists in more than one project ("
-                        + ", ".join(str(f) for f, _ in found) + f"); pass the result.json path of fix task #{fix}'s run")
-            found = own
-        path, owner = found[0] if found else (path, None)
+            found = [(f, q) for f, q in found if q.runs == p.runs and _run_task(q, ref) == str(fix)]
+            if not found:
+                both = ", ".join(str(q.runs / ref / "result.json") for q in (target, p))
+                return (f"no passing replay: run {ref} exists in more than one project ({both}) and "
+                        f"none is fix task #{fix}'s; pass the result.json path of its run"), ""
+        path = found[0][0] if found else path
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
-        return f"no passing replay: {ref} names neither a result file nor a run here"
+        return f"no passing replay: {ref} names neither a result file nor a run here", ""
     except ValueError:
-        return f"no passing replay: {ref} is not a result record ({path})"
+        return f"no passing replay: {ref} is not a result record ({path})", ""
     status = data.get("status") if isinstance(data, dict) else "nothing"
     ended = path.stat().st_mtime
-    if status == "waiting" and owner is not None and (row := owner.db.one(
-            "SELECT t.status, t.updated FROM runs r JOIN tasks t ON t.id = r.task WHERE r.id = ?", (int(ref),))) \
-            and row["status"] == "done":
-        status, ended = "done", float(row["updated"] or ended)
+    owner = next((q for q in (target, p) if path.parent.parent == q.runs and path.parent.name.isdigit()), None)
+    row = owner and owner.db.one(
+        "SELECT r.ended, t.status FROM runs r JOIN tasks t ON t.id = r.task WHERE r.id = ? "
+        "AND r.id = (SELECT MAX(id) FROM runs WHERE task = r.task)", (int(path.parent.name),))
+    if status == "waiting" and row and row["status"] == "done":
+        status, ended = "done", float(row["ended"] or ended)
     if status != "done":
-        return f"no passing replay: {ref} did not pass (its result says {status}; read {path})"
+        return f"no passing replay: {ref} did not pass (its result says {status}; read {path})", ""
     if ended < not_before:
-        return f"no passing replay: {ref} finished before the rollback it must answer (read {path})"
-    return ""
+        return f"no passing replay: {ref} finished before the rollback it must answer (read {path})", ""
+    return "", str(path)
 
 
 def _run_task(q, run_id: str) -> str:

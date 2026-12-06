@@ -1543,6 +1543,7 @@ def test_a_run_re_arms_one_project_on_evidence_and_records_it_in_the_ledger(env,
     assert (rec["op"], rec["project"], rec["by"]) == ("project_arm", target.name, "run")
     assert (rec["run"], rec["run_task"], rec["fix"]) == ("55", "77", fix)
     assert rec["deployed"] == head and rec["replay"] == "7" and rec["run_project"] == str(p.base)
+    assert rec["replay_file"] == str(target.runs / "7" / "result.json"), "the ledger names the file it read"
     code, out = _roll(capsys, "status")
     assert code == 0 and f"last re-armed in {target.name} by a run: fix #{fix}" in out and "replay 7" in out
 
@@ -1760,48 +1761,53 @@ def test_a_run_never_clears_or_sets_the_coordinators_level(env, capsys, monkeypa
         assert e.value.code and "coordinator_max_level" not in str(rollout.settings())
 
 
-def _rearm_run_row(q, run_id, task, status, updated=None):
-    """A run `run_id` of project `q` on `task`, with a result.json saying `status`, finished now."""
+def _rearm_run_row(q, run_id, task, status, ended=None):
+    """A run `run_id` of project `q` on `task`, with a result.json saying `status`, ended at `ended` (now)."""
     d = q.runs / str(run_id)
     d.mkdir(parents=True, exist_ok=True)
     (d / "result.json").write_text(json.dumps({"status": status, "summary": "the replay"}))
     q.db.x("INSERT INTO runs(id, task, role, status, started, ended) VALUES(?,?,?,?,?,?)",
-           (run_id, task, "worker", "ok", time.time() - 5, time.time()))
+           (run_id, task, "worker", "ok", time.time() - 5, ended or time.time()))
     return d / "result.json"
 
 
 def test_a_bare_replay_id_in_two_projects_reads_the_fix_tasks_run_or_refuses_naming_both(env, monkeypatch):
-    """The same run id can exist in the re-armed project and in this one: the run of the --fix task is
-    read, an id neither side's fix run owns is refused with both files named, and every answer says the file."""
+    """The same run id can exist in the re-armed project and in this one: the run of the --fix task (a task
+    of this project) is read, an id none owns is refused with both files named, and every answer names a file."""
     from ttp import rollout
     p, target, fix, head, older = _rearm_setup(env, monkeypatch)
     theirs = _rearm_run_row(target, 24, p.db.add_task("their own work", "s", status="done"), "failed")
     mine = _rearm_run_row(p, 24, fix, "done")
-    assert rollout.rearm_replay("24", target, p, time.time() - 60, fix) == "", "the fix task's run, not the target's"
+    assert rollout.rearm_replay("24", target, p, time.time() - 60, fix) == ("", str(mine)), "the fix task's run"
     other = p.db.add_task("another fix", "s", status="done")
-    why = rollout.rearm_replay("24", target, p, time.time() - 60, other)
-    assert "more than one project" in why and str(theirs) in why and str(mine) in why, why
+    why, read = rollout.rearm_replay("24", target, p, time.time() - 60, other)
+    assert "more than one project" in why and str(theirs) in why and str(mine) in why and not read, why
+    target.db.x("UPDATE runs SET task=? WHERE id=24", (other,))
     p.db.x("UPDATE runs SET task=? WHERE id=24", (other,))
     target.db.x("UPDATE runs SET task=? WHERE id=24", (fix,))
-    assert rollout.rearm_replay("24", target, p, time.time() - 60, fix) != "", "the target's run is the fix task's here"
-    assert str(theirs) in rollout.rearm_replay("24", target, p, time.time() - 60, fix)
+    why, read = rollout.rearm_replay("24", target, p, time.time() - 60, fix)
+    assert "more than one project" in why, "the target numbers its tasks on its own: its task #fix is not ours"
     only = _rearm_run_row(target, 31, 9999, "failed")
-    assert f"read {only}" in rollout.rearm_replay("31", target, p, time.time() - 60, fix)
-    assert "finished before the rollback" in rollout.rearm_replay(str(mine), target, p, time.time() + 600, fix)
-    assert str(mine) in rollout.rearm_replay(str(mine), target, p, time.time() + 600, fix)
+    assert f"read {only}" in rollout.rearm_replay("31", target, p, time.time() - 60, fix)[0]
+    p.db.x("UPDATE runs SET task=? WHERE id=24", (fix,))
+    why, read = rollout.rearm_replay("24", target, p, time.time() + 600, fix)
+    assert "finished before the rollback" in why and str(mine) in why
 
 
 def test_a_replay_that_ended_in_a_model_free_wait_passes_once_its_task_is_done(env, monkeypatch):
-    """A run that went into a model-free wait keeps "waiting" in its result.json: it is evidence once its
-    task is done, measured on the task's final end; a task still open or a run read by path is not."""
+    """A run that went into a model-free wait keeps "waiting" in its result.json: it is evidence once its task
+    is done and it was the task's last run, measured on the run's end (a later edit of the task changes
+    nothing); an open task or a later run is not, and a result path reads the same as the run id."""
     from ttp import rollout
     p, target, fix, head, older = _rearm_setup(env, monkeypatch)
     res = _rearm_run_row(p, 40, fix, "waiting")
+    assert rollout.rearm_replay("40", target, p, time.time() - 60, fix) == ("", str(res))
+    assert rollout.rearm_replay(str(res), target, p, time.time() - 60, fix) == ("", str(res)), "a path is the same run"
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() + 5, fix))
+    assert "finished before the rollback" in rollout.rearm_replay("40", target, p, time.time() + 1, fix)[0], \
+        "the task's later edit is not the replay's end"
     task = p.db.add_task("still open", "s", status="waiting")
     _rearm_run_row(p, 41, task, "waiting")
-    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() - 3600, fix))
-    assert "finished before the rollback" in rollout.rearm_replay("40", target, p, time.time() - 60, fix)
-    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time(), fix))
-    assert rollout.rearm_replay("40", target, p, time.time() - 60, fix) == ""
-    assert "its result says waiting" in rollout.rearm_replay("41", target, p, 0.0, fix)
-    assert "its result says waiting" in rollout.rearm_replay(str(res), target, p, 0.0, fix), "a path has no task"
+    assert "its result says waiting" in rollout.rearm_replay("41", target, p, 0.0, fix)[0]
+    _rearm_run_row(p, 42, fix, "done")   # the task was run again and finished there: run 40 is not its outcome
+    assert "its result says waiting" in rollout.rearm_replay("40", target, p, 0.0, fix)[0]
