@@ -71,7 +71,7 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
     from .modeldemote import neutral_outcome, neutral_run
     from .route import TO
     db, opts = p.db, modelpick.options(cfg)
-    out: dict[int, dict | None] = {}   # None: the task's first pick was forced to core by the rules
+    out: dict[int, dict | None] = {}   # None: the first selected run was not open to routed sampling
     for r in db.q("SELECT r.id, r.task, r.started, r.note, r.provider, t.kind, t.labels, t.status "
                   "FROM runs r JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND r.started>=? AND r.started<? "
                   "AND (r.note LIKE ? OR r.provider=?) AND t.status IN ('done','failed') ORDER BY r.id",
@@ -82,6 +82,7 @@ def samples(p, cfg: dict, since: float, until: float) -> dict[int, dict]:
             except (TypeError, ValueError, AttributeError):
                 dp = None
             if not isinstance(dp, dict):
+                out[r["task"]] = None
                 continue
             if dp.get("by") == "jev" or (dp.get("by") == "rules" and dp.get("why") in OPEN_WHY):
                 side = "routed" if (opts.get(str(dp.get("pick") or "")) or {}).get("provider") == TO else "core"

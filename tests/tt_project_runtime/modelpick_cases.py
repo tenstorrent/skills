@@ -480,6 +480,18 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     assert core_marked not in got, "a neutral core sample drops out too"
 
 
+def test_model_trip_a_noteless_first_chat_run_excludes_later_retries(env):
+    from ttp import modeltrip
+    p = make(env)
+    _mp_config(p)
+    tid = _trip_task(p, "routed", provider="chat")
+    first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
+    p.db.x("UPDATE runs SET note='' WHERE task=?", (tid,))
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,note) VALUES(?,'worker','chat','ok',?,?)",
+           (tid, time.time() - 1800, first["note"]))
+    assert tid not in modeltrip.samples(p, p.config(), 0, time.time() + 60)
+
+
 def test_model_trip_counts_only_tasks_open_to_routing(env):
     """Starts the rules force to core (hard, device, urgent, ...) are riskier by design: they count on
     neither side, so they cannot hide a worse routed rate behind an inflated core one."""

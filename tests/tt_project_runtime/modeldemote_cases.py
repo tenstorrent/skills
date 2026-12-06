@@ -307,6 +307,13 @@ def test_a_coordinator_rearm_resets_samples_without_pinning_the_detector(env, mo
     assert modeldemote.set_state(p.db, "m-c", modeldemote.ANY, "unpark", coordinator, now) == ""
     assert modeldemote.set_state(p.db, "m-c", modeldemote.ANY, "park", harness, at) == "", \
         "a coordinator unpark resets the evidence but does not pin automatic parking"
+    for action in ("demote", "park"):
+        model = f"m-{action}"
+        assert modeldemote.set_state(p.db, model, modeldemote.ANY, action, coordinator, now) == ""
+        logged = p.db.kv(modeldemote.LOG_KEY)
+        assert "only the coordinator" in modeldemote.set_state(
+            p.db, model, modeldemote.ANY, action, harness, at)
+        assert p.db.kv(modeldemote.LOG_KEY) == logged, "a refused harness action writes no automatic action"
 
 
 def test_a_neutral_mark_makes_a_run_ours_and_only_the_coordinator_or_user_sets_it(env, monkeypatch):
