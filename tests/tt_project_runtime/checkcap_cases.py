@@ -5660,6 +5660,16 @@ def _reexec_without_cwd(monkeypatch, tmp_path, repo):
     shutil.rmtree(moved)
 
 
+def _reexec_free_holders(scenario, run, pid, p, held):
+    # The other holders let go; a parked run first waits on them, a retried one holds nothing.
+    if scenario == "parked":
+        _park_reexec(run, pid, p, held)
+    for g in held:
+        g.close()
+    if scenario == "granted-startup-failure":
+        _reexec_retry_released(run, pid, p)
+
+
 @pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure", "cleanup-failure",
                                       "persistent-startup-failure", "deleted-cwd", "check-oserror", "parked"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
@@ -5703,13 +5713,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             assert [r.get("pid") for r in lanes] == [pid], "its lane is held by the same process"
             if failing_check:
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
-        if scenario == "parked":
-            _park_reexec(run, pid, p, held)
-        for g in held:
-            g.close()
+        _reexec_free_holders(scenario, run, pid, p, held)
         held = []
-        if scenario == "granted-startup-failure":
-            _reexec_retry_released(run, pid, p)
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
         want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "granted-startup-failure": "0",
                 "cleanup-failure": "75", "persistent-startup-failure": "75", "deleted-cwd": "0",
