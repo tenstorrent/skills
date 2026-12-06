@@ -11,6 +11,12 @@ metadata:
       ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
       path: docs/source/tt-metalium/tools/tracy_profiler.rst
     - repo: tenstorrent/tt-metal
+      ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
+      path: tt_metal/tools/profiler/kernel_profiler.hpp
+    - repo: tenstorrent/tt-metal
+      ref: 058b93d450f21b9b86a6ddf58f6f8f2c7744f8f1
+      path: tt_metal/llrt/rtoptions.cpp
+    - repo: tenstorrent/tt-metal
       ref: 8b53dfa87b68638895c1f48ad5eef24f62d54808
       path: tools/tracy/perf_counter_multipass.py
     - repo: tenstorrent/tt-metal
@@ -57,9 +63,10 @@ Build with `./build_metal.sh` (Tracy is on by default). A plain
 `TT_METAL_STREAMING_PROFILER=1` run writes nothing: pick an output (`_OPS_CSV`,
 `_ZONE_CSV`, `_TRACY=1` or a host callback). Sink options are in
 `references/capture.md`. For op names and a headless Tracy capture, see
-`references/op-report.md`. It uses idle Ethernet cores. Under `python -m tracy`,
-pass `--no-device`: setting both profilers is a fatal error. Options and the
-callback API:
+`references/op-report.md`. It uses idle Ethernet cores. `python -m tracy` sets
+`TT_METAL_DEVICE_PROFILER=1` unless given `--no-device`, and setting both
+profilers is a fatal error. Options (including
+`_SYNC_EVENTS` and `_SYNC_CHECK`) and the callback API:
 [STREAMING_PROFILER_DETAILED.md](https://github.com/tenstorrent/tt-metal/blob/main/tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md).
 
 ### Host API
@@ -90,10 +97,6 @@ DeviceZoneScopedN("NAME");                    // a timed scope
 DeviceTimestampedData("NAME", uint64_value);  // a value at a point in time
 DeviceRecordEvent("NAME");                    // an event; the name is compile-time
 ```
-
-Docs in the checkout: `tt_metal/tools/profiler/STREAMING_PROFILER.md` and
-`STREAMING_PROFILER_DETAILED.md`. The latter's section 1 lists the options,
-including `_SYNC_EVENTS` and `_SYNC_CHECK`.
 
 Seen on device runs, tested on a 32-chip Blackhole Galaxy (as of 2026-11-20,
 check current behaviour):
@@ -172,7 +175,8 @@ per-RISC bottleneck tags, and profiling a warm forward rather than model load:
 (not the estimated `PM FPU UTIL (%)`): `references/perf-counters.md`. NoC, DRAM
 and Ethernet bandwidth columns, which need tt-npe: `references/noc-bandwidth.md`.
 
-In-kernel, after `#include <tools/profiler/kernel_profiler.hpp>`:
+In-kernel, after `#include <tools/profiler/kernel_profiler.hpp>` (older checkouts;
+current ones use `"api/debug/kernel_profiler.hpp"`):
 
 ```c++
 void kernel_main() {
@@ -216,11 +220,9 @@ significant on-chip SRAM and conflict. Upstream is explicit that
 `TT_METAL_DPRINT_CORES`, `TT_METAL_WATCHER` and `TT_METAL_DEVICE_PROFILER` must
 not be set simultaneously.
 
-**Tracy needs a build with it enabled.** See the non-Tracy-build known gap above;
-rebuild with Tracy enabled rather than retrying the capture.
-
-**Read once, at the end.** Call `tt::tt_metal::detail::ReadDeviceProfilerResults(device)`
-after the program of interest.
+**Device profiler: results are read at device close.** Nothing lands until
+`CloseDevice`, and past roughly 1000 kernel runs the buffer needs draining sooner —
+`detail::ReadDeviceProfilerResults(device)` after the program of interest.
 
 **`DeviceZoneScopedN` costs time.** Timings from heavily annotated code include
 the annotation overhead. Instrument selectively, and do not compare an annotated

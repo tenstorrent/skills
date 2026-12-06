@@ -10,8 +10,9 @@ op dominates?" rather than "what did the kernel do at nanosecond N?".
 pip install tt-perf-report
 ```
 
-Install once per venv, using the version recommended at your checkout's
-`docs/source/tt-metalium/tools/tracy_profiler.rst`.
+Once per venv. Verify against
+`docs/source/tt-metalium/tools/tracy_profiler.rst` for the recommended
+version pin at the workspace's ref.
 
 ## Run
 
@@ -37,12 +38,16 @@ by mtime.
 
 ## First-iter caveat
 
-The first iteration populates the program cache and inflates host times. Write
-the test to iterate at least twice and analyse a later iteration.
+The first run through a test populates the program cache and its host times
+are inflated. The test has to iterate at least twice; analyse only the
+second iteration. This is not a `tt-perf-report` flag — it is how the test
+must be written.
 
-Device columns also include one-time weight preparation (permutes, tilizes).
-Mark the warm window with a Tracy signpost (`from tracy import signpost`;
-`signpost(header="warm")`) or keep rows whose `HOST START TS` is after warm-up.
+Device columns also count one-time weight preparation (permutes, tilizes),
+which can lead a whole-process ranking though it ran once. To keep only the
+warm window, mark where it starts with a Tracy signpost
+(`from tracy import signpost`; `signpost(header="warm")`) or keep rows whose
+`HOST START TS` is after the warm-up.
 
 ## Analyse
 
@@ -102,19 +107,15 @@ above — it names the op-level bound.
 
 ## Streaming profiler: op names
 
-The streaming CSVs carry no op names. To get them (tested as of 2026-11-19):
+The streaming CSVs carry no op names; Tracy's `TT_DNN_DEVICE_OP` messages do
+(`csv-format.md`). Tested as of 2026-11-19:
 
 ```bash
 ./build/tools/profiler/bin/tracy-capture -o run.tracy -f -p <port> &   # headless
-capture_pid=$!
-trap 'kill "$capture_pid" 2>/dev/null' EXIT   # no capture left holding the port
+cap=$!
+trap 'kill "$cap" 2>/dev/null' EXIT   # frees the port
 TTNN_OP_PROFILER=1 TRACY_PORT=<port> TT_METAL_STREAMING_PROFILER=1 \
   TT_METAL_STREAMING_PROFILER_OPS_CSV=ops.csv pytest <test id> || exit 1   # ops.csv: 0 bytes until teardown ends
-wait "$capture_pid" || exit 1   # run.tracy is complete only once it exits
+wait "$cap" || exit 1   # run.tracy is complete only once it exits
 ./build/tools/profiler/bin/tracy-csvexport -m -s ";" run.tracy
 ```
-
-For full models, follow `SKILL.md`'s steady-part and per-chip checks.
-
-Read the `TT_DNN_DEVICE_OP` messages. Each one's last number is
-`(GLOBAL CALL COUNT << 10) + DEVICE ID`, which names its ops-CSV row.
