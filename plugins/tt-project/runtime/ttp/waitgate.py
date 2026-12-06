@@ -11,9 +11,8 @@ passed, or another wake path made it due). In this order:
    whose exit or output changed since the gate's last skip,
    a probe that answered anything but "not yet" (its pass or failed job keeps its model-free path),
    and the cap (`max_skips` skips in a row, or `max_skip_h` hours since the last real turn; past the
-   `cap_hard_h` ceiling only when its probe gave no "not yet" answer: a pending one sleeps). A
-   planned check (`waiting.check_plan`) is never capped: past the cap it still takes its plan's rule,
-   so an unchanged "not yet" starts no turn. A plain spec change is no event: it applies at the next
+   `cap_hard_h` ceiling only when its probe gave no "not yet" answer: a pending one sleeps). A planned
+   check reaches the same age deadline. A plain spec change is no event: it applies at the next
    real wake; its wake_now or `urgent:` line wakes through the daemon's spec wake (escalated).
 2. Model-free rules re-defer what is mechanically still pending: a local detached job (`ttp detach
    --check`) still running with no exit code, a lock (`ttp lock --probe`) still held by a live
@@ -373,6 +372,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         last = json.loads(last_run["note"] or "{}") if last_run else {}
     except (ValueError, TypeError):
         last = {}
+    last_gate = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
     woke = str(prev.get("woke") or "").strip().rstrip(".")
     planby = prev.get("plan_by") if prev.get("plan_by") in ("jev", "plain") else None
     if planby:   # a planned check the gate judges (waketier): no event on its own
@@ -383,10 +383,9 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     capped = f"{len(skips)} skip(s), {(now - ended) / 3600:.1f} h since its last turn"
     matchwait = bool(probe and probe[0] in _not_yet() and probematch.verdict(prev, probe[1] if match_out is None else match_out) == "wait")
     hard = now - ended >= max(float(s["cap_hard_h"]), float(s["max_skip_h"])) * 3600
-    # The cap is the gate's own re-ask of a wait it keeps skipping. A planned check is no event, so a
-    # due one past the cap still takes its plan's rule (an unchanged "not yet" sleeps); its probe's
-    # pass, failure or changed answer wakes it below as before. [note e12db02988af9727]
-    cap = over and not planby
+    # The cap is the gate's own re-ask of a wait it keeps skipping, including a planned check whose
+    # answer has not changed by its age deadline.
+    cap = over
     try:
         held = None if prev.get("escalated_wake") or woke else checks_hold(cfg, prev.get("retry_when"), now, probe)
     except Exception:   # a rule that cannot tell holds nothing
@@ -407,8 +406,10 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     # A plain spec edit is no event: it sleeps with the task and applies at the next real wake (a probe
     # pass, even with an answer its last turn saw). Its wake_now or `urgent:` line wakes through the
     # daemon's spec wake (escalated). [note 304aeeb6c165c1df]
-    elif gate.get("seen") and seen and gate["seen"] != seen and not matchwait:
+    elif gate.get("seen") and seen and gate["seen"] != seen and (not matchwait or planby):
         d = Decision(True, "event", "its probe's answer changed since the gate's last skip")
+    elif cap and planby:
+        d = Decision(True, "cap", capped)
     elif cap and hard and woke != "probe passed" and probe and probe[0] in _not_yet():
         # An age-only re-check of a wait its probe still calls pending is no paid turn: the probe's pass,
         # failure or broken exit still wakes it, and the daemon's one wait_stale line tells the coordinator.
@@ -428,20 +429,16 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             d = got
             d.reason = f"at the cap ({capped}): {got.reason}"[:300]
     elif woke == "probe passed":
-        lg = last.get("wake_gate") if isinstance(last.get("wake_gate"), dict) else {}
+        last_seen, last_key = last_gate.get("seen"), last_gate.get("key")
         rec = probewake.of_run(last_run["note"]) if last_run else None
         hand = read_dict(Path(last_run["dir"], "result.json")) if last_run and last_run["dir"] else {}
-        same_probe = rec and hand.get("status") == "waiting" and \
-            " ".join(str(rec.get("cmd") or "").split()) == " ".join(str(hand.get("retry_when") or "").split())
-        last_seen = lg.get("seen") or (evidence(rec["rc"], rec.get("out")) if same_probe else "")
-        last_key = lg.get("key") or (wait_key(hand) if same_probe else "")
+        if not last_seen and rec and rec.get("seen") and hand.get("status") == "waiting":
+            last_seen, last_key = rec["seen"], wait_key(hand)
         ends = str((last_run or {}).get("status") or "")
         if spec_sha and last.get("spec_sha") and last["spec_sha"] != spec_sha:
             d = Decision(True, "event", "its probe passed and its spec changed since the last turn")
         elif seen and last_seen == seen and ends != "ok":
-            # A turn cut off (quota, logout, lost, killed) never acted on the answer it saw: every
-            # recorded same-answer skip followed one and either missed work or only delayed a turn that
-            # ran anyway on the same answer.
+            # A turn cut off (quota, logout, lost, killed) never acted on the answer it saw.
             d = Decision(True, "event", f"its probe passed and its last turn ended {ends or 'unknown'}, not ok")
         elif seen and last_seen == seen and last_key == wait_key(prev):
             d = Decision(False, "rule", SAME_ANSWER)
@@ -464,23 +461,17 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             if d and d.extra.get("pending") and gate.get("pending"):   # one wait for an answer per wait, never a loop
                 d = Decision(True, "fallback", "Haiku gave no answer within a minute", extra={"unanswered": True})
             if planby and (d is None or d.by == "fallback"):
-                # A planned check is no event: with no Jev verdict it takes the plain rule, and with
-                # no rule either it sleeps; the probe's pass or failure still wakes it on its own path.
-                # A blind sleep looks at nothing, so a repeated one cannot see the wait move: the
-                # plan's own check is the turn that looks. Recorded chains: every wait whose
-                # interim check slept blind and then slept again missed the work it found later.
-                # The wait may have become mechanically pending again since the blind sleep: a
-                # pending() call is free, so look before the wake.
+                # A planned check with the answer its last run waited on sleeps; without that baseline
+                # there is no evidence that this check would only hand the same wait back.
                 try:
                     why = None if planby == "plain" else pending(p, cfg, prev.get("retry_when"), ended, now)
                 except Exception:
                     why = None
-                if gate.get("blind_plan"):   # the gate lives on one wait chain: a fresh wait starts no skips
-                    d = Decision(False, "rule", why) if why else \
-                        Decision(True, "event", "its planned check came due again with no rule or Jev verdict")
-                else:
-                    d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else ""),
-                                 extra={"blind_plan": not why})
+                known = gate.get("seen") or last_gate.get("seen")
+                key = gate.get("seen") and wait_key(prev) or last_gate.get("key")
+                same = bool(seen and known == seen and key == wait_key(prev))
+                d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else "")) if same else \
+                    Decision(True, "event", "its planned check has a new or unrecorded probe answer")
             if (d is None or d.by == "fallback") and probe and probe[0] in _not_yet():
                 # No verdict (a timeout, Jev off, no rule) is no news: the probe still says not yet, so
                 # the wait stays and is looked at again later; the skip cap still wakes it in the end.
@@ -545,8 +536,6 @@ def skipped(prev: dict, d: Decision, now: float) -> dict:
         out["wake_gate"]["end_skips"] = int(gate.get("end_skips") or 0) + bool(d.extra.get("ended"))
     if prev.get("plan_by") or gate.get("plan_skips"):   # a planned check's skip brings no cap wake closer
         out["wake_gate"]["plan_skips"] = int(gate.get("plan_skips") or 0) + bool(prev.get("plan_by"))
-    if d.extra.get("blind_plan") or gate.get("blind_plan"):   # one blind sleep per wait, not per skip
-        out["wake_gate"]["blind_plan"] = True
     return out
 
 

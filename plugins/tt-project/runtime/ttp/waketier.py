@@ -278,9 +278,10 @@ def stats(db: DB, tz: str, days: float = 7, now: float | None = None) -> dict:
     import json as _json
     from . import timefmt
     now = time.time() if now is None else now
+    since = now - days * 86400
     out: dict = {}
     for r in db.q("SELECT started, cost_usd, note, dir FROM runs WHERE role!='coordinator' AND started>=? "
-                  "AND note LIKE '%\"wake\"%'", (now - days * 86400,)):
+                  "AND note LIKE '%\"wake\"%'", (since,)):
         try:
             note = _json.loads(r["note"] or "{}")
         except ValueError:
@@ -301,8 +302,9 @@ def stats(db: DB, tz: str, days: float = 7, now: float | None = None) -> dict:
         except (OSError, TypeError, ValueError, AttributeError):
             pass
     from . import waitgate
-    same = db.one("SELECT COUNT(*) n FROM wake_gate WHERE ts>=? AND decision='skip' AND reason=?",
-                  (now - days * 86400, waitgate.SAME_ANSWER))
+    same = db.one("SELECT COUNT(*) n FROM wake_gate WHERE ts>=? AND decision='skip' AND reason=? "
+                  "AND COALESCE(outcome, '') != 'miss'",
+                  (since, waitgate.SAME_ANSWER))
     return {"days": days, "per_day": dict(sorted(out.items())), "escalation": escalation_stats(db),
             "same_answer_skips": int((same or {}).get("n") or 0)}
 

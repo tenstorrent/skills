@@ -31,8 +31,9 @@ def record(cmd: str, rc, out: str, at: float) -> dict:
     raw = (out or "").encode("utf-8", errors="replace")
     cut = len(raw) > OUT_BYTES
     text = raw[:OUT_BYTES].decode("utf-8", errors="ignore") if cut else (out or "")
+    from . import waitgate   # local: waitgate reads these records
     return {"cmd": str(cmd or "")[:CMD_CHARS], "rc": rc if isinstance(rc, int) else str(rc)[:200],
-            "out": text, "cut": cut, "at": float(at)}
+            "out": text, "cut": cut, "at": float(at), "seen": waitgate.evidence(rc, out)}
 
 
 _ACK_RE = re.compile(r"\back-wait\s+probe\b")

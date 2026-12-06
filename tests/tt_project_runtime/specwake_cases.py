@@ -980,13 +980,17 @@ def test_reply_of_reads_an_ack_wait_probes_peer_cursor_and_satisfying_reply():
 def test_a_planned_check_due_under_a_dormant_spec_update_starts_no_run_and_the_update_waits_for_the_wait_end(
         env, monkeypatch, tmp_path):
     # A gate-judged planned check is no spec wake: the pending update neither escalates it nor is marked seen.
-    from ttp import waketier as wt
+    from ttp import waitgate, waketier as wt
     p = make(env)
     d, tid, flag, runs, idle = _deferred_flow(p, monkeypatch, tmp_path)
     slept_on = json.loads(p.db.task(tid)["result"])["spec_seen"]
     _edit_spec(p, tid, "also report the peak memory", wake_now=False)
     d.tick()
     res = json.loads(p.db.task(tid)["result"])
+    last = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+    note = json.loads(last["note"])
+    note["wake_gate"] = {"seen": waitgate.evidence(1, ""), "key": waitgate.wait_key(res)}
+    p.db.x("UPDATE runs SET note=? WHERE id=?", (json.dumps(note), last["id"]))
     _gate_set(p, tid, **{wt.PLAN: {**res[wt.PLAN], "at": [time.time() - 1, res[wt.PLAN]["at"][1]]}})
     d._probe_rc[tid] = (1, time.time(), res["retry_when"])   # its probe still says "not yet": the check is due
     d.probe_waiting()

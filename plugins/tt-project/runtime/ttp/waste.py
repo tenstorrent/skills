@@ -22,6 +22,7 @@ its own runs. Each run that ended in the window counts once, in the first bucket
                  waiting hand-off that is not its previous run's again, or a commit inside it: the run stop's
                  runcap.committed) is a continuation: listed apart with its rank and the limit, not avoidable.
                  A repeated hand-off, a self-wait's poll too, is no new result
+  no_op_planned  a planned check that ended by handing its wait back
   costly_wake    the part of a coordinator wake over `waste.wake_usd`, unless the host slept SLEPT_COLD_S since
                  the wake before (no prompt cache outlives that: its cold rewrite is the sleep's)
 
@@ -35,21 +36,23 @@ retained. The ledger
 only reads; it never closes a task, an obligation or a promise."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
-from . import budget, chainprio, runcap, supersede
+from . import budget, chainprio, runcap, supersede, waitgate
 from .db import CHANGES_NEEDED, load_result
 from .reviewreuse import FORCED_LABEL, HEAD_LABEL, PAYLOAD_LABEL
 from .util import task_labels
 
 BUCKETS = ("stand_in", "superseded", "failed_owner", "failed_task", "rejected", "duplicate", "rereview", "review_rounds", "crashed",
-           "over_runs", "costly_wake")
+           "over_runs", "no_op_planned", "costly_wake")
 LABELS = {"stand_in": "stand-in after a move", "superseded": "cancelled or superseded work",
           "failed_owner": "failed tasks whose work was kept",
           "failed_task": "failed tasks", "rejected": "rejected changes", "duplicate": "duplicate tasks", "rereview": "re-reviews of a same head",
           "review_rounds": "review rounds past the limit", "crashed": "crashed or timed-out runs",
-          "over_runs": "runs past the per-task limit", "costly_wake": "coordinator wakes over the limit"}
+          "over_runs": "runs past the per-task limit", "no_op_planned": "no-op planned checks",
+          "costly_wake": "coordinator wakes over the limit"}
 DEFAULTS = {"target_share": 0.10, "wake_usd": 1.0, "max_runs": 4, "review_rounds": 2, "fix_task": True}
 DUP_WINDOW_S = 7 * 86400
 SLEPT_COLD_S = 3600      # the longest prompt cache life (1h)
@@ -189,6 +192,18 @@ def _new_result(db, p, r: dict, prev: dict | None) -> bool:
     return runcap.committed(p, db.one("SELECT * FROM tasks WHERE id=?", (r["task"],)) or {}, r) is True
 
 
+def _no_op_planned(r: dict, prev: dict | None) -> bool:
+    """Whether a planned-check run's only outcome was the previous run's wait again."""
+    try:
+        note = json.loads(r["note"] or "{}")
+    except (TypeError, ValueError):
+        return False
+    wake = note.get("wake") if isinstance(note, dict) else None
+    hand = runcap.handoff(r)
+    return isinstance(wake, dict) and wake.get("reason") == "plan_check" and hand.get("status") == "waiting" \
+        and waitgate.wait_key(hand) == waitgate.wait_key(runcap.handoff(prev) if prev else {})
+
+
 def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dict:
     """{total, avoidable, retained, share, buckets: {name: {usd, runs, run_ids, tasks, retained_usd,
     retained_tasks}}, continued: {usd, runs: [{run, task, rank}], limit}} for runs that ended in [since, now).
@@ -244,6 +259,8 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
             got = "rereview"
         elif task in sets["review_rounds"]:
             got = "review_rounds"
+        elif _no_op_planned(r, prev.get(r["id"])) and not _new_result(db, p, r, prev.get(r["id"])):
+            got = "no_op_planned"
         elif task in sets["done"] and budget.wasted(r):
             got = "crashed"
         elif max_runs and rank.get(r["id"], 0) > max_runs and cost > 0:

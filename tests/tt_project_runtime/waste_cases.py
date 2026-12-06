@@ -40,6 +40,61 @@ def _waste_run(p, task, cost, now, status="done", role="worker", started=None, n
            (task, role, "claude", status, started, started + 60, cost, note))
 
 
+def test_waste_counts_a_planned_check_that_only_handed_its_wait_back(env, tmp_path, monkeypatch):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    tid = _waste_task(p, "watch a job", status="queued", kind="work")
+    previous_dir = tmp_path / "previous"
+    run_dir = tmp_path / "planned-check"
+    previous_dir.mkdir()
+    run_dir.mkdir()
+    hand = {"status": "waiting", "summary": "still running", "retry_when": "exit 1"}
+    (previous_dir / "result.json").write_text(json.dumps(hand))
+    (run_dir / "result.json").write_text(json.dumps(hand))
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "ok", now - 120, now - 60, 0.1, "{}", str(previous_dir)))
+    note = json.dumps({"wake": {"reason": "plan_check", "tier": "light"}})
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "ok", now - 60, now, 0.25, note, str(run_dir)))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 1
+    assert rep["buckets"]["no_op_planned"]["usd"] == 0.25
+    assert any(line.startswith("no-op planned checks: $0.25") for line in waste.lines(rep))
+    (run_dir / "result.json").write_text(json.dumps({**hand, "summary": "the wait changed"}))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a changed hand-off is not a no-op"
+    (run_dir / "result.json").write_text(json.dumps({**hand, "retry_when": "exit 0"}))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "a changed wait is not a no-op"
+    (run_dir / "result.json").write_text(json.dumps(hand))
+    monkeypatch.setattr(waste.runcap, "committed", lambda *args: True)
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0, "committed work is not a no-op"
+
+
+def test_a_cancelled_tasks_planned_check_stays_in_its_task_state_bucket(env, tmp_path):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    tid = _waste_task(p, "cancelled watch", status="cancelled", kind="work")
+    previous_dir = tmp_path / "cancelled-previous"
+    run_dir = tmp_path / "cancelled-planned"
+    previous_dir.mkdir()
+    run_dir.mkdir()
+    hand = {"status": "waiting", "summary": "still running", "retry_when": "exit 1"}
+    for directory in (previous_dir, run_dir):
+        (directory / "result.json").write_text(json.dumps(hand))
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "ok", now - 120, now - 60, 0.1, "{}", str(previous_dir)))
+    note = json.dumps({"wake": {"reason": "plan_check", "tier": "light"}})
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "ok", now - 60, now, 0.25, note, str(run_dir)))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["superseded"]["runs"] == 2
+    assert rep["buckets"]["no_op_planned"]["runs"] == 0
+
+
 def test_waste_ledger_counts_each_run_once_in_its_first_bucket(env):
     from ttp import waste
     p = make(env)
