@@ -106,10 +106,26 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
     return rulecite._clip(text, 60)
 
 
-_REPORT = re.compile(r"\b(?:measur\w*|observ\w*|record(?:ed|ing)|report(?:s|ed))\b", re.I)
+_REPORT = re.compile(r"\b(?:measur\w*|observ\w*|record(?:ed|ing|s)?|report(?:s|ed)?)\b", re.I)
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
                      r"|\bchang(?:e|es|ed|ing)\b|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
                      r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
+
+
+def _reported(clause: str, value: str) -> bool:
+    """Whether a report verb in this clause describes `value`, rather than a report noun beside it."""
+    for m in _REPORT.finditer(clause):
+        word = m.group(0).casefold()
+        if word in ("measurement", "measurements", "observation", "observations"):
+            continue
+        before = clause[:m.start()].rstrip().casefold()
+        after = clause[m.end():].lstrip()
+        if word in ("report", "record") and not re.match(rf"{re.escape(value)}\b", after, re.I):
+            continue
+        if word == "reports" and not before.endswith(value.casefold()):
+            continue
+        return True
+    return False
 
 
 # Recall is intentional: a status report naming an alias may match; close a false line with rule-gone --keep.
@@ -126,13 +142,7 @@ def _names_change(text: str, value: str) -> bool:
                 right = min((i for i in (sentence.find(",", v.end()), sentence.find(";", v.end()))
                              if i >= 0), default=len(sentence))
                 clause = sentence[left:right]
-                reported = False
-                for m in _REPORT.finditer(clause):
-                    if m.group(0).casefold() == "reports" \
-                            and not clause[:m.start()].rstrip().casefold().endswith(value.casefold()):
-                        continue   # a report noun, not a report verb about this value
-                    reported = True
-                if reported:
+                if _reported(clause, value):
                     continue
                 if phrase in ("no longer", "instead of") or "anymore" in phrase:
                     if left <= change.start() and change.end() <= right:
@@ -201,9 +211,9 @@ def _replacement(text: str, name: str, assignment: bool = False) -> bool:
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
         for clause in re.split(r"[,;]", sentence):
             if re.search(rf"{key}\s+(?:{operator})\s+(?!currently\b)\S+", clause, re.I) \
-                    and not _REPORT.search(clause):
+                    and not _reported(clause, name):
                 return True
-            if not assignment and re.search(rf"{key}\s+\d", clause, re.I) and not _REPORT.search(clause):
+            if not assignment and re.search(rf"{key}\s+\d", clause, re.I) and not _reported(clause, name):
                 return True
     return False
 

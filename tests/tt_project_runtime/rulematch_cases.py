@@ -454,8 +454,13 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     assert any(g["name"].startswith("decision-box01-is-dropped") and g["value"] == "box01" for g in got)
     got = rm.older(p, p.db, "no longer use box01, results recorded there are bad")
     assert any(g["name"].startswith("decision-record-box01-results") and g["value"] == "box01" for g in got)
-    got = rm.older(p, p.db, "change the nightly reports retention to 14 days")
-    assert any(g["name"].startswith("decision-nightly-report-retention") and g["value"] == "Retention" for g in got)
+    for order in ("change the nightly reports retention to 14 days",
+                  "change the nightly measurement retention to 14 days"):
+        got = rm.older(p, p.db, order)
+        assert any(g["name"].startswith("decision-nightly-report-retention") and g["value"] == "Retention"
+                   for g in got), order
+    assert rm._names_change("orion should be dropped", "orion")
+    assert rm._names_change("no longer use orion, results recorded there are bad", "orion")
     assert rm.older(p, p.db, "box01 = box02") == []
     for order in ("box01 = box02 for the nightly report", "set box01 to box02 for the nightly report"):
         got = rm.older(p, p.db, order)
@@ -476,7 +481,8 @@ def test_rulematch_a_bench_order_needs_a_named_value_change_for_config(env, monk
                 if g["where"] == "config"]
     assert not [g for g in rm.older(p, p.db, "measure bench.timeout_s 3600") if g["where"] == "config"]
     for report in ("bench.timeout_s is currently 3600", "observed bench.timeout_s 3600",
-                   "recorded REPORT_TIMEOUT_S 3600"):
+                   "recorded REPORT_TIMEOUT_S 3600", "report bench.timeout_s 3600",
+                   "record bench.timeout_s 3600"):
         assert not [g for g in rm.older(p, p.db, report) if g["where"] in ("config", "code")]
     separate = "Change the nightly report; measure bench.timeout_s and REPORT_TIMEOUT_S during the 3600 s run"
     assert not [g for g in rm.older(p, p.db, separate) if g["where"] in ("config", "code")]
