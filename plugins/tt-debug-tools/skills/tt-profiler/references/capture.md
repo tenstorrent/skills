@@ -1,10 +1,26 @@
 # Capture paths and post-processing
 
-This page covers the device profiler, the fallback where the checkout has no
-streaming profiler (SKILL.md, "Which profiler"). Three ways in, and they are not
-alternatives so much as layers.
+## Streaming sinks
 
-## 1. The environment variable alone
+Prefix each variable with `TT_METAL_STREAMING_PROFILER_`.
+
+| Suffix | Effect |
+|---|---|
+| `TRACY=1` | Tracy GUI (off by default: costly) |
+| `OPS_CSV=<path>` | Per-op CSV |
+| `ZONE_CSV=<path>` | Per-zone CSV |
+| `DRAM_MB` | Per-relay DRAM spool, MiB (default 128; 0 pushes directly) |
+| `FIFO_MB` | Host FIFO per socket, MiB (default 128): slack for a slow callback |
+| `INLINE_ENABLED=0` | For kernels with too many zones to inline |
+
+Callback: `SKILL.md`, "Host API" (no drain call). Full options:
+`tt_metal/tools/profiler/STREAMING_PROFILER_DETAILED.md`.
+
+## Device profiler
+
+Three ways in, and they are not alternatives so much as layers.
+
+### 1. The environment variable alone
 
 ```bash
 TT_METAL_DEVICE_PROFILER=1 ./your_program
@@ -14,7 +30,7 @@ Device zones only, written to the CSV at device close. No host-side timeline, no
 GUI, nothing to install. This is the one to reach for when you want numbers
 rather than a picture.
 
-## 2. `python -m tracy`
+### 2. `python -m tracy`
 
 The Python wrapper. It sets `TT_METAL_DEVICE_PROFILER=1` itself and captures host
 and device together, so you get one timeline rather than two artifacts.
@@ -34,7 +50,7 @@ The viewer outlives the run; later runs on the same port reuse it. Newer
 tt-metal turns it off with `--no-web-server` or `TRACY_NO_WEB_SERVER=1`; the
 058b93d pin lacks both.
 
-## 3. `tracy-capture`
+### 3. `tracy-capture`
 
 The client that writes a `.tracy` file for later, rather than serving a viewer.
 Built with Tracy enabled, and it must be started **before** the application.
@@ -45,7 +61,7 @@ Built with Tracy enabled, and it must be started **before** the application.
 
 The output compresses well; compress before copying it anywhere.
 
-## Post-processing knobs
+### Post-processing knobs
 
 All read at runtime, all optional:
 
@@ -66,7 +82,7 @@ All read at runtime, all optional:
 instrumentation running and no output anywhere — a combination worth
 double-checking if a profiled run produces nothing.
 
-## Reading results early
+### Reading results early
 
 Results are collected when the device closes. Past roughly a thousand kernel
 runs the on-device buffer needs draining sooner:
