@@ -1845,8 +1845,6 @@ def test_spill_broker_job_rows_are_read_from_lists_counts_or_one_job():
     for quiet in ({}, [], "x", None, {"jobs": 3}, {"jobs": ["a"]}, {"running": False}, {"active_job": True},
                   {"running_jobs": []}, {"jobs": [{"id": "a", "state": "failed"}]}):
         assert rj(quiet) == "", quiet
-
-
 def test_spill_probe_device_holder_scan_names_outside_holders_and_reports_a_scan_that_did_not_read():
     """_device_holders on fake probe output: a holder the scan names makes the host busy with its pid and
     command name (more than DEVICE_HOLDERS_SHOWN are counted, a cut scan's holders still count); a scan that
@@ -6202,3 +6200,80 @@ def test_ttp_checks_runs_again_once_after_the_runs_guard_refused_the_spill_ssh_t
     assert rec["passed"] is passed
     assert rec.get("infra_fault") is None
     assert checkspill._strikes(p.db).get("hosts", {}).get("check-host-a", {}).get("n", 0) == 0
+def test_spill_probe_retries_a_timeout_then_spills_and_closes_the_claim(env, tmp_path, monkeypatch):
+    from ttp import checkspill, postland, push
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    cmd, said = push.check_list(["true"])[0], []
+    calls, original = [], checkspill.subprocess.run
+    def transient(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(args[0], checkspill.PROBE_TIMEOUT_S)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(checkspill.subprocess, "run", transient)
+    monkeypatch.setattr(checkspill.time, "sleep", lambda seconds: None)
+    claim, sent = postland._spill(p, cmd, "a" * 40, said.append)
+    assert claim is not None and claim.host == "check-host-a" and len(calls) == 2
+    assert sent.spilled
+    monkeypatch.setattr(checkspill.subprocess, "run", original)
+    try:
+        got = {}
+        got["ran"], rc = push._run_or_here(sent, repo, dict(os.environ), said.append, got, None, p)
+        assert rc == 0 and got["ran"] is sent
+    finally:
+        claim.close()
+    assert not checkspill.holders(p.name)
+
+
+def test_post_land_deadline_cut_probes_fall_back_but_full_timeouts_back_off(env, tmp_path, monkeypatch):
+    from ttp import checkspill, postland, push
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    cmd, calls, clock, said = push.check_list(["true"])[0], [], [0.0], []
+    def timeout(*args, **kwargs):
+        calls.append(args)
+        clock[0] += 10.0
+        raise subprocess.TimeoutExpired(args[0], checkspill.PROBE_TIMEOUT_S)
+    monkeypatch.setattr(checkspill.subprocess, "run", timeout)
+    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(checkspill.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
+    monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 1.0)
+    claim, sent = postland._spill_while_loaded(p, cmd, "a" * 40, said.append, "")
+    assert claim is None and sent == cmd
+    assert 0 < len(calls) <= 2, "one bounded pass probes each host at most once"
+    assert checkspill.host_state("check-host-a") == {}
+    assert checkspill.host_state("check-host-b") == {}
+    assert checkspill.LAST_BUSY == [], "a deadline-cut host is not busy and needs no retry"
+    assert any("falling back locally" in line for line in said), said
+    calls.clear()
+    free, why, note = checkspill.probe("check-host-a")
+    assert free == 0 and "timed out" in why
+    assert len(calls) == checkspill.PROBE_TIMEOUT_TRIES
+    assert checkspill.host_state("check-host-a")["fails"] == 1
+
+
+def test_post_land_loaded_host_bounds_always_failing_probes_then_stops_the_local_run(env, tmp_path, monkeypatch):
+    from ttp import checkcap, checkspill, gatejudge, postland, push
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    cmd, calls, said = push.check_list(["sleep 5"])[0], [], []
+    monkeypatch.setattr(postland, "_slot_budget", lambda *args: 0.0)
+    def timeout(*args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args[0], checkspill.PROBE_TIMEOUT_S)
+    monkeypatch.setattr(checkspill.subprocess, "run", timeout)
+    monkeypatch.setattr(checkcap, "cores", lambda: 8)
+    monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
+    monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 0.05)
+    monkeypatch.setattr(postland, "LOCAL_SPILL_POLL_S", 0.01)
+    monkeypatch.setattr(checkspill, "PROBE_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(checkspill, "PROBE_RETRY_DELAY_S", 0.001)
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    monkeypatch.setattr(push, "CHECK_POLL_S", 0.01)
+    rc = postland._here_run(p, cmd, "a" * 40, repo, dict(os.environ), said.append, {}, 1)
+    assert rc == gatejudge.BUSY and calls, (rc, len(calls))
+    assert any("falling back locally" in line and "load is near" in line for line in said), said
+    assert any("slot budget" in line and "re-queue" in line for line in said), said
