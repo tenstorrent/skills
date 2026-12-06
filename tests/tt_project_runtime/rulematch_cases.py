@@ -150,9 +150,10 @@ def test_rule_gone_digest_closes_the_line_and_reads_overdue_after_a_day(env):
     mid = _rm_flag(p)
     now = time.time()
     assert rm.digest_lines(p.db, now) and all("may retire" in l for l in rm.digest_lines(p.db, now))
+    assert all(f"ttp rule-gone --msg {mid} --keep WHY" in line for line in rm.digest_lines(p.db, now))
     late = rm.digest_lines(p.db, now + rm.OVERDUE_S + 60)
     assert len(late) == 1 and late[0].startswith(f"- overdue: user msg {mid} rule still at ")
-    assert "charter" in late[0]
+    assert "charter" in late[0] and f"ttp rule-gone --msg {mid} --keep WHY" in late[0]
     _rm_retire(p)
     rm.gone(p, p.db, msg=mid)
     assert rm.digest_lines(p.db, now) == [] and rm.digest_lines(p.db, now + rm.OVERDUE_S + 60) == []
@@ -392,12 +393,13 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     shapes = [('User (verbatim): "try model-3!" (chat: model-3 is available). ' + context, None),
               (f'{relay.VERBATIM}: "try model-3!"', context),
               (f'{relay.VERBATIM}: "try model-3!"\n{relay.CONTEXT}: {context}', None),
+              ('User (verbatim): "try model-3!" This is about model-4 and widens my earlier order. ' + context, None),
               (f'chat message\n{relay.VERBATIM}: try model-3!\n  {relay.CONTEXT}: {context}', None),
               (f'try model-3!\n{relay.MARK}\n{context}', None)]
     assert relay.split('say "go" now')[0] == 'say "go" now'
     quoted = r'User (verbatim): "say \"go\" then C:\\temp" (chat: model-3)'
     trailing = 'User (verbatim): "increase the cap" and send me the diff'
-    assert relay.split(trailing)[0] == trailing
+    assert relay.split(trailing) == ("increase the cap and send me the diff", "")
     old = next({"where": "memory", "name": e["name"], "line": e["body"], "value": "box01"}
                for e in p._memory_entries() if "box01" in e["body"])
     for text, extra in shapes:
@@ -411,7 +413,7 @@ def test_rulematch_reads_only_the_users_verbatim_words_on_note_and_rematch(env, 
     monkeypatch.chdir(env["tmp"])
     for text in (trailing, quoted):
         cli.main(["say", p.name, "--chat", "c1", "--", text])
-        assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == text
+        assert p.db.one("SELECT text FROM messages WHERE id=(SELECT MAX(id) FROM messages)")["text"] == relay.split(text)[0]
     assert rm._verbatim(quoted, None) == 'say "go" then C:\\temp'
 
 
@@ -434,6 +436,9 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     assert [g["value"] for g in rm.older(p, p.db, "lower worker.slots for the soak runs")
             if g["name"].startswith("decision-keep-worker-slots")] == ["worker.slots"]
     p.add_memory("Nightly report retention is 7 days.", kind="decision")
+    p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
+    p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
+    assert rm.older(p, p.db, "3 orion drops since the swap") == []
     assert rm.older(p, p.db, "Change the nightly report")
     assert rm.older(p, p.db, "make nightly report retention 14 days")
 

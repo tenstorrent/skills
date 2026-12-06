@@ -34,6 +34,7 @@ else (events, notes from other projects, PR comments, logs: none are messages an
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -59,12 +60,27 @@ _PIN_TERM = re.compile(r"^(?:[a-z]+(?:-[a-z]+)*-\d{1,2}(?:[.-][\w.-]+)?|xhigh)$"
 _EFFORTS = {"low", "medium", "high", "xhigh", "max"}   # 'high' is no typo of 'xhigh': another level
 _NOT_TERMS = {"auto", "default"}   # config model values that are plain words
 _WORD = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_QUOTED_USER = re.compile(rf'^\s*(?:User \(verbatim\)|{re.escape(VERBATIM)})\s*:\s*'
+                          rf'("(?:\\.|[^"\\])*")(?P<context>.*)', re.I | re.S)
+_CONTINUATION = re.compile(r"^(?:and|but|or)\b", re.I)
 
 
 def split(text: str, context: str | None = None) -> tuple[str, str]:
-    """(the user's verbatim words, the relayer's context): `context` plus anything after a MARK line."""
+    """(the user's verbatim words, the relayer's context), decoding a leading quoted-user wrapper."""
     head, sep, tail = (text or "").partition(MARK)
-    parts = [x for x in ((context or "").strip(), tail.strip() if sep else "") if x]
+    extra = ""
+    if m := _QUOTED_USER.match(head):
+        try:
+            own = json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
+        else:
+            extra = m["context"].strip()
+            if extra and _CONTINUATION.match(extra):
+                own += " " + extra
+                extra = ""
+            head = own
+    parts = [x for x in ((context or "").strip(), extra, tail.strip() if sep else "") if x]
     return head.strip(), "\n".join(parts)
 
 

@@ -29,7 +29,7 @@ KV = "rulematch:"   # + message id: {"msg", "items": [older()'s rows]}
 GONE = ":gone"   # kv rulematch:<msg id>:gone {"ts"}: the rule is gone
 CHECKED = "rulematch-checked:"   # + message id: {"at", "left"}: the last overdue check of a message's rules
 CHECK_S = 3600
-MATCHER = 4   # bump when older() changes: each stored record is re-matched once by the new matcher
+MATCHER = 5   # bump when older() changes: each stored record is re-matched once by the new matcher
 MAX = 5
 OPEN_S = 48 * 3600
 OVERDUE_S = 24 * 3600
@@ -112,9 +112,20 @@ _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\b
 
 
 def _names_change(text: str, value: str) -> bool:
-    """Whether a sentence naming `value` changes or ends it; a nearby measurement is not a rule change."""
-    return any(value.casefold() in s.casefold() and _CHANGE.search(s)
-               for s in re.split(r"(?<=[.;!?])\s+|\n+", text or ""))
+    """Whether `value` is the object of a change or the subject of a change predicate."""
+    for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
+        values = list(re.finditer(re.escape(value), sentence, re.I))
+        for change in _CHANGE.finditer(sentence):
+            phrase = change.group(0).casefold()
+            if phrase in ("no longer", "instead of") or "anymore" in phrase:
+                if values:
+                    return True
+            status = phrase in ("wrong", "too long", "too short")
+            predicate = status or "back" in phrase or bool(
+                re.fullmatch(r"(?:replac|chang|drop|lift|lower|increas)(?:ed|ing)|set", phrase))
+            if any(change.start() < v.start() or (v.end() <= change.start() and predicate) for v in values):
+                return True
+    return False
 
 
 def _rule_change(text: str, name: str, words: set[str]) -> bool:
@@ -212,20 +223,9 @@ def older(p, db, text: str, cap: int | None = MAX) -> list[dict]:
     return [x for _, x in sorted(found, key=lambda f: -f[0])[:cap]]
 
 
-_QUOTED_USER = re.compile(rf'^\s*(?:User \(verbatim\)|{re.escape(relay.VERBATIM)})\s*:\s*'
-                          rf'("(?:\\.|[^"\\])*")(?P<context>.*)', re.I | re.S)
-_WRAPPER_CONTEXT = re.compile(rf'^\s*(?:\((?:chat|slack)\b|Context:|{re.escape(relay.CONTEXT)})', re.I)
-
-
 def _verbatim(text: str, context: str | None) -> str:
-    """Only the user's words for matching; a complete quoted wrapper is decoded without changing stored messages."""
+    """Only the user's words for matching, with relay wrappers decoded."""
     own = relay.split(text, context)[0]
-    m = _QUOTED_USER.match(own)
-    if m and (not m["context"].strip() or _WRAPPER_CONTEXT.match(m["context"])):
-        try:
-            return json.loads(m.group(1))
-        except json.JSONDecodeError:
-            pass
     part = relay._VERBATIM_PART.search(own)
     return part.group(1).strip() if part else own
 
@@ -360,6 +360,7 @@ def digest_lines(db, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     out = []
     for rec in _records(db, now):
+        keep = f"close a false match with `ttp rule-gone --msg {rec['msg']} --keep WHY`"
         if db.kv(KV + str(rec["msg"]) + GONE) is not None:
             continue
         if now - rec["ts"] >= OVERDUE_S and rec.get("items"):
@@ -373,8 +374,9 @@ def digest_lines(db, now: float | None = None) -> list[str]:
                 except Exception:
                     left = [f"{i['where']} {i['name']}" for i in rec["items"][:MAX]]
                 db.set_kv(CHECKED + str(rec["msg"]), {"at": now, "left": left[:MAX]})
-            out += [f"- overdue: user msg {rec['msg']} rule still at {'; '.join(x.split(':')[0] for x in left[:MAX])}"] if left else []
+            out += [f"- overdue: user msg {rec['msg']} rule still at {'; '.join(x.split(':')[0] for x in left[:MAX])}; "
+                    f"{keep}"] if left else []
             continue
         out += [f"- user msg {rec['msg']} may retire: {i['where']} {i['name']} = {i['value']}; retire or rewrite it "
-                f"today" for i in rec.get("items", [])[:MAX]]
+                f"today; {keep}" for i in rec.get("items", [])[:MAX]]
     return out
