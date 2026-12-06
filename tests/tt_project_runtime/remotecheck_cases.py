@@ -6281,3 +6281,18 @@ def test_post_land_loaded_host_bounds_always_failing_probes_then_stops_the_local
     assert rc == gatejudge.BUSY and calls, (rc, len(calls))
     assert any("falling back locally" in line and "load is near" in line for line in said), said
     assert any("slot budget" in line and "re-queue" in line for line in said), said
+
+
+def test_a_spill_probe_with_too_little_of_its_window_left_is_not_probed_and_never_a_host_failure(monkeypatch):
+    """Under PROBE_MIN_LEFT_S of the re-probe window left, probe() starts no ssh and says not probed; the host
+    is never recorded as failed for a probe the deadline cut."""
+    from ttp import checkspill
+    ssh, failed = [], []
+    monkeypatch.setattr(checkspill.subprocess, "run", lambda *a, **k: ssh.append(a) or (_ for _ in ()).throw(OSError("x")))
+    monkeypatch.setattr(checkspill, "_failed", lambda *a: failed.append(a) or (0, "failed", ""))
+    token = checkspill.PROBE_DEADLINE.set(time.monotonic() + checkspill.PROBE_MIN_LEFT_S / 2)
+    try:
+        assert checkspill.probe("h") == (0, "its spill re-probe window ended; not probed", "")
+    finally:
+        checkspill.PROBE_DEADLINE.reset(token)
+    assert ssh == [] and failed == []

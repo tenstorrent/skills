@@ -766,3 +766,15 @@ def test_glm_work_a_harness_task_writing_outside_its_worktree_runs_on_core(env):
     assert kc("Goal: add one rule to notes/worker-rules.md.", kind="code") == ""
     assert kc("Goal: fix the script; do not edit notes/worker-rules.md.") == ""
     assert kc("Goal: fix the script.\n\nContext:\n- Add a rule to notes/worker-rules.md later.") == ""
+
+
+def test_a_task_on_the_glm_guards_source_starts_on_core_but_one_naming_it_only_in_context_may_go(env):
+    """The guard's source files (glmguard.py, sidefx.py, ttp/hook.py) in a task's own words or its Where line keep
+    it on core with the guard reason; named only in its Context lines, the task stays GLM-eligible."""
+    from ttp import glmwork
+    p = make(env)
+    kc = lambda spec: glmwork.keeps_core(p.db, _gw_cfg(), _gw_task(p, spec, kind="code"), "standard")
+    why = "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
+    assert kc("Narrow the shell reader in runtime/ttp/sidefx.py and add a test.") == why
+    assert kc("Fix the refusal wording.\nContext: earlier runs met it.\nWhere: runtime/ttp/glmguard.py refusal()") == why
+    assert kc("Fix the status line.\nContext: glmguard.py refused a run here before; hook.py logged it.") == ""

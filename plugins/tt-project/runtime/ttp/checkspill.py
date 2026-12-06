@@ -168,6 +168,7 @@ FAULT_VOIDS_S = 3600   # a spill host's own fault (exit 75) voids the failures r
 PROBE_TIMEOUT_S = 30
 PROBE_TIMEOUT_TRIES = 3
 PROBE_RETRY_DELAY_S = 3.0
+PROBE_MIN_LEFT_S = 2.0   # less of a re-probe window left than this: not probed, never a failure of the host
 PROBE_DEADLINE = contextvars.ContextVar("checks_spill_probe_deadline", default=None)
 LOAD_NEAR = 0.75   # default checks.spill_load_near (load_near): no check starts on a spill host whose 1-minute load,
 # with this machine's runs granted there and not yet in it, is this x its cores
@@ -1175,7 +1176,7 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
     deadline = PROBE_DEADLINE.get()
     for attempt in range(PROBE_TIMEOUT_TRIES):
         left = None if deadline is None else deadline - time.monotonic()
-        if left is not None and left <= 0:
+        if left is not None and left < PROBE_MIN_LEFT_S:
             return 0, "its spill re-probe window ended; not probed", ""
         try:
             r = subprocess.run(remotecheck._ssh(alias, _probe_script()), stdin=subprocess.DEVNULL,

@@ -120,6 +120,11 @@ def publishes(text: str) -> bool:
 GOAL_END = re.compile(r"(?im)^[ \t#>*-]*(?:context|restrictions)\b(?:\s*\([^)\n]*\))?\**\s*:")
 
 
+# the GLM guard's own source (its rules, side-effect reader and tool hook): a task working on them runs on core
+GUARD_SOURCE = re.compile(r"\b(?:glmguard|sidefx)\.py\b|\bttp/hook\.py\b")
+WHERE_LINE = re.compile(r"^\s*Where:.*$", re.M)
+
+
 def goal_spec(spec) -> str:
     """The spec above its first Context or Restrictions line (the whole spec without one): quoted user words,
     findings and restated rules below it name no design or device work of the task's own."""
@@ -455,7 +460,7 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
     them on, Opus writes the words and GLM does the work; a task whose goal line opens with a post goes to Opus either way), a task titled as a review of another, optimization or
     design work, a publish to an outside branch (publishes) or a merge, land or promote of one (MERGES), a commit
     in the harness tree (HARNESS_COMMIT: the guard refuses every such write; a harness task's notes-file edit or temporary-worktree removal, OUTSIDE_WORKTREE), the GLM guard's own files
-    (glmguard.GUARD_FILE: a run that works on them meets the guard's tamper rule), any other step the guard refuses a GLM run
+    (glmguard.GUARD_FILE, its source files GUARD_SOURCE in the own words or a Where line: a run that works on them meets the guard's tamper rule), any other step the guard refuses a GLM run
     (glmguard.named_steps: a ttp control call, the project's database, a device reset), device work (a broker job, a smoke on a named host, or an ssh or machine-ledger
     command too, REMOTE_CMD and MACHINES_CALL; with glm_device on it runs on GLM under an Opus plan, deviceplan.py), urgent (only with keep_urgent), a kind off the list.
     The design and judgment keepers read the title and own_spec; the publish
@@ -499,7 +504,8 @@ def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, pic
         return "harness: the run commits in the harness tree, which its worktree does not hold"
     if kind == "harness" and _unnegated(OUTSIDE_WORKTREE, own_words(task)):
         return "harness: the run writes outside its worktree, which the guard refuses"
-    if _unnegated(glmguard.GUARD_FILE, text):
+    where = "\n".join(WHERE_LINE.findall(str(task.get("spec") or "")))   # a Where line below Context counts too
+    if _unnegated(glmguard.GUARD_FILE, text) or _unnegated(GUARD_SOURCE, f"{text}\n{where}"):
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
     if not deviceplan.on(cfg) and (_device(task, cfg) or _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
