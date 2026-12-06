@@ -8324,7 +8324,11 @@ def _checks_restore_cwd(run_dir: Path) -> None:
 
 
 def _checks_unblock_stop(rc_file: Path) -> None:
-    """Capture each pending stop's sender before letting the child's signal handler run."""
+    """Unblock stops for the handler after capturing each pending stop's sender.
+
+    A stop blocked in the launcher would otherwise stay blocked in the checks and their commands,
+    so they could never be stopped and the stop would record their exit code instead.
+    """
     if not _checks_name_senders(rc_file):
         signal.pthread_sigmask(signal.SIG_UNBLOCK, _CHECK_STOP_SIGNALS)
 
@@ -8355,7 +8359,8 @@ def _checks_child(a) -> int:
     from . import checkcap
     reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
     _CHECK_RETRY.update(arrived=None, slot=None)
-    retry_env = _checks_retry_env(os.environ) if reexecuted else {}
+    # Duplicate lock descriptors only for a real retry: a no-fault run must release them normally.
+    retry_env = dict(os.environ) if reexecuted else {}
     _CHECK_STOP["stopped"] = None
     for sig in _CHECK_STOP_SIGNALS:
         signal.signal(sig, _checks_stop)

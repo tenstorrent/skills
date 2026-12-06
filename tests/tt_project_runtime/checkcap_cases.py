@@ -5315,6 +5315,66 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
         t.join(30)
 
 
+def _reexec_release_probe(tmp_path, lost_lanes):
+    """A live re-executed child releases its adopted locks; its parent tries them independently."""
+    from ttp import checkcap, cli, locks, testslots
+    lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
+    lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
+    assert lane is not None and slot_file is not None
+    lane_spec = "not json" if lost_lanes else testslots.keep_lanes(testslots.Grant(0, [lane]))
+    slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
+    fds = () if lost_lanes else (lane.fileno(),)
+    fds += (slot_file.fileno(),)
+    marker = tmp_path / "released"
+    code = f"""
+import io, os, pathlib, sys, time, types
+from ttp import checkcap, cli, testslots
+def run_checks(_):
+    lanes = testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, ""))
+    slot = checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, ""))
+    if slot is not None and lanes is None:
+        slot.close()
+        slot = None
+    if lanes is not None:
+        lanes.close()
+    if slot is not None:
+        slot.let_go()
+    pathlib.Path({str(marker)!r}).write_text("released")
+    time.sleep(60)
+cli.cmd_checks = run_checks
+sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(b"go\\n"))
+raise SystemExit(cli._checks_child(types.SimpleNamespace(rc={str(tmp_path / cli.CHECKS_RC)!r})))
+"""
+    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(RUNTIME), pass_fds=fds,
+                            env={**os.environ, "PYTHONPATH": str(RUNTIME), checkcap.REEXEC_ENV: "99.0.0",
+                                 "TTP_RUN_DIR": str(tmp_path), "TTP_CHECK_OUTPUT_DIR": str(tmp_path),
+                                 testslots.LANE_ENV: lane_spec, checkcap.KEPT_ENV: slot_spec})
+    lane.close()
+    slot_file.close()
+    try:
+        assert proc.poll() is None and _wait_for(marker.exists), "the re-executed child adopted and released its locks"
+        lane_probe = None if lost_lanes else locks.try_take([lane_path], "lane probe")
+        slot_probe = locks.try_take([slot_path], "slot probe")
+        return lane_probe, slot_probe
+    finally:
+        proc.kill()
+        proc.wait(30)
+
+
+def test_reexec_without_a_fault_frees_its_lane_and_slot_when_it_parks_or_yields(tmp_path):
+    lane, slot = _reexec_release_probe(tmp_path, lost_lanes=False)
+    assert lane is not None, "the next process takes the released lane without waiting"
+    assert slot is not None, "the next process takes the yielded host slot without waiting"
+    lane.close()
+    slot.close()
+
+
+def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
+    _, slot = _reexec_release_probe(tmp_path, lost_lanes=True)
+    assert slot is not None, "lost lanes release the kept host slot to the next process"
+    slot.close()
+
+
 def test_a_kept_checks_slot_is_freed_when_the_reexec_fails_or_its_process_dies(env, tmp_path, monkeypatch):
     import threading
     from ttp import checkcap, cli, testslots
