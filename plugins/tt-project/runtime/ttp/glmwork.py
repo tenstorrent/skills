@@ -277,7 +277,11 @@ def size_check(advisor: bool = False) -> str:
             "The reviewer tries to break your change: an input the new logic mishandles, a spec step done in a "
             "weaker form (another source, no refresh, no recheck after a failure), a pattern matching more than it "
             "must, two tasks or callers sharing one record, a stale cache or ref, an older peer rejecting a new "
-            "flag, a file any run can write trusted as a grant, a secret reaching text others read. " + ask +
+            "flag, a file any run can write trusted as a grant, a secret reaching text others read. Follow every "
+            "changed option, message and value through its real caller: `git grep` callers and old spellings, run "
+            "the real parser or command, and reject a fixture the real path cannot produce. When deleting or "
+            "condensing tests, compare their assertions and behaviour coverage with the base; line coverage alone "
+            "cannot show a lost assertion. " + ask +
             "Reread your diff as that reviewer and put the 3 inputs most likely to break it in your self_check. Add "
             "a test that fails before the fix for each real one, fix it and commit."
             "\n\n## Before you hand off: the size review (your change is failed on these)\n"

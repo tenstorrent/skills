@@ -525,6 +525,8 @@ def test_a_glm_code_run_spends_an_opus_advisor_call_on_a_correctness_review_of_i
         assert ("| ttp advise -`" in step[1]) is advisor and ("not through `ttp advise`" in step[1]) is advisor
         # The self-review is there with the advisor on too, so a run whose advisor calls are used up still has it.
         assert "Reread your diff as that reviewer" in step[1] and "most likely to break it in your self_check" in step[1]
+        assert "`git grep` callers and old spellings" in step[1] and "real parser or command" in step[1]
+        assert "compare their assertions and behaviour coverage with the base" in step[1]
 
 
 def _gw9846_kc(p, spec, kind="code", title=None):
