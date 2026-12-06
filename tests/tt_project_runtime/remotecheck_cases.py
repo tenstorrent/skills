@@ -6211,7 +6211,8 @@ def test_spill_probe_retries_a_timeout_then_spills_and_closes_the_claim(env, tmp
             raise subprocess.TimeoutExpired(args[0], checkspill.PROBE_TIMEOUT_S)
         return original(*args, **kwargs)
     monkeypatch.setattr(checkspill.subprocess, "run", transient)
-    monkeypatch.setattr(checkspill.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(checkspill, "time", types.SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=lambda seconds: None))
     claim, sent = postland._spill(p, cmd, "a" * 40, said.append)
     assert claim is not None and claim.host == "check-host-a" and len(calls) == 2
     assert sent.spilled
@@ -6234,8 +6235,11 @@ def test_post_land_deadline_cut_probes_fall_back_but_full_timeouts_back_off(env,
         clock[0] += 10.0
         raise subprocess.TimeoutExpired(args[0], checkspill.PROBE_TIMEOUT_S)
     monkeypatch.setattr(checkspill.subprocess, "run", timeout)
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(checkspill.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    fake_time = types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(postland, "time", fake_time)
+    monkeypatch.setattr(checkspill, "time", fake_time)
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 1.0)
     claim, sent = postland._spill_while_loaded(p, cmd, "a" * 40, said.append, "")

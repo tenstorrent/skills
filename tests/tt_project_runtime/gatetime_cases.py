@@ -946,8 +946,9 @@ def test_post_land_retry_after_a_spill_host_fault_keeps_that_host_off(env, tmp_p
     clock = [0.0]
     monkeypatch.setattr(checkcap, "cores", lambda: 8)
     monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     postland.tend(p, p.config())
     assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
     assert offs[:2] == ["", ""] and offs[-1].startswith("check-host-a:fault."), offs
@@ -1340,8 +1341,9 @@ def test_post_land_drive_budget_releases_slot_and_retries_spill(env, tmp_path, m
     granted = time.time()
     monkeypatch.setattr(checkcap, "cores", lambda: 8)
     monkeypatch.setattr(checkcap, "sustained_load", lambda: load[0])
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     def spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
         if not freed:
             return None, cmds
@@ -1388,7 +1390,8 @@ def test_post_land_loaded_fallback_uses_a_claim_won_after_its_deadline(env, monk
     cmd, clock, closed, got, seen = push.check_list(["true"])[0], [0.0], [], {}, {}
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 1.0)
-    monkeypatch.setattr(postland.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=time.sleep))
     def late_claim(*args):
         clock[0] = 2.0
         cmd.spilled = True
@@ -1418,7 +1421,9 @@ def test_post_land_loaded_fallback_honors_spill_refusals_without_waiting(env, mo
     said = []
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     monkeypatch.setattr(postland, "_spill", lambda *args: pytest.fail("a refused spill was retried"))
-    monkeypatch.setattr(postland.time, "sleep", lambda seconds: pytest.fail("a refused spill waited"))
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=time.monotonic,
+        sleep=lambda seconds: pytest.fail("a refused spill waited")))
     claim, sent = postland._spill_while_loaded(p, "cmd", "a" * 40, said.append, off)
     assert claim is None and sent == "cmd"
     assert any(reason in line and "falling back locally" in line for line in said), said
