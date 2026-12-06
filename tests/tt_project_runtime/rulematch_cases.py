@@ -427,7 +427,8 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     p.add_memory("Report the median and p90 turn latency.", kind="decision")
     p.add_memory("The orion driver status report lists completed rows.", kind="decision")
     p.add_memory("The driver cache must stay small; see worker.slots.", kind="decision")
-    p.charter_path.write_text("# Charter\n\n## Policies\n- The driver cache must stay small; see worker.slots.\n")
+    p.charter_path.write_text("# Charter\n\n## Policies\n- The driver cache must stay small; see worker.slots.\n"
+                              "- The orion driver status report lists completed rows.\n")
     assert rm.older(p, p.db, "box01 has not answered for 35 minutes; find out why") == []
     assert rm.older(p, p.db, "Per-turn medians were 7 s, p90 3-4.5 min") == []
     assert not [g for g in rm.older(p, p.db, "lower it; driver status")
@@ -438,12 +439,15 @@ def test_rulematch_an_alias_or_generic_topic_without_a_change_does_not_match(env
     assert [g["value"] for g in rm.older(p, p.db, "lower worker.slots for the soak runs")
             if g["name"].startswith("decision-keep-worker-slots")] == ["worker.slots"]
     p.add_memory("Nightly report retention is 7 days.", kind="decision")
-    p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
-    p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
     for report in ("3 orion drops since the swap", "3 orion dropped since the swap",
-                   "3 orion changes reported since the swap",
+                   "3 orion changes reported since the swap", "3 orion report since the swap",
+                   "orion reports 3 drops since the swap",
                    "orion reports 3 drops, no longer use the other host"):
         assert rm.older(p, p.db, report) == []
+    assert rm.older(p, p.db, "box01 is offline for the nightly report") == []
+    p.add_memory("Keep orion drops below 5 after the swap.", kind="decision")
+    p.charter_path.write_text("# Charter\n\n## Policies\n- Keep orion drops below 5 after the swap.\n")
+    assert rm.older(p, p.db, "3 orion drops since the swap") == []
     assert rm.older(p, p.db, "box01 = box02") == []
     for order in ("box01 = box02 for the nightly report", "set box01 to box02 for the nightly report"):
         got = rm.older(p, p.db, order)

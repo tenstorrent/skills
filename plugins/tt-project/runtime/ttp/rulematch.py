@@ -106,7 +106,7 @@ def _value(text: str, words: set[str], both: set[str]) -> str:
     return rulecite._clip(text, 60)
 
 
-_REPORT = re.compile(r"\b(?:measur\w*|observ\w*|record(?:ed|ing)|reported)\b", re.I)
+_REPORT = re.compile(r"\b(?:measur\w*|observ\w*|record(?:ed|ing)|report(?:s|ed))\b", re.I)
 _CHANGE = re.compile(r"\bno longer\b|\binstead of\b|\breplac(?:e|es|ed|ing)\b|\bdrop(?:s|ped|ping)?\b|\blifted\b"
                      r"|\bchang(?:e|es|ed|ing)\b|\bset\b|\bwrong\b|\blower\b|\bincreas(?:e|es|ed|ing)\b|\btoo (?:long|short)\b"
                      r"|\bmake\b(?=[^.;!?\n]*\d)|\bhand(?:s|ed)? (?:it |them )?back\b|\bnot\b[^.;!?\n]*\banymore\b", re.I)
@@ -189,8 +189,9 @@ def _constants(p, cfg: dict, ref: str | None = None, pat: str = r"^\s*[A-Z][A-Z0
 def _replacement(text: str, name: str, assignment: bool = False) -> bool:
     """Whether `name` gets a new value; `assignment` excludes numeric shorthand such as `key 30 min`."""
     key = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
+    operator = r"=|to" if assignment else r"=|to|is"
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
-        if re.search(rf"{key}\s+(?:=|to|is)\s+(?!currently\b)\S+", sentence, re.I) \
+        if re.search(rf"{key}\s+(?:{operator})\s+(?!currently\b)\S+", sentence, re.I) \
                 and not _REPORT.search(sentence):
             return True
         if not assignment and re.search(rf"{key}\s+\d", sentence, re.I) and not _REPORT.search(sentence):
