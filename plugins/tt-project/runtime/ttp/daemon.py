@@ -14262,8 +14262,8 @@ class Daemon:
                                            **({"unpinned": unpinned} if unpinned else {})}
                 if routed:
                     note[route.KEY] = routed
-                elif held.get("why") and not arm:   # the arm's own why is in its entry (codearm.KEY)
-                    note[route.CORE_WHY] = held["why"]
+                elif not (arm and arm.get("why")):   # the arm's own why is in its entry (codearm.KEY)
+                    note[route.CORE_WHY] = held.get("why") or route.NO_WHY   # every unrouted start records one
                 if wake and (check := self._check_model(task)):
                     # a planned check's route reason, also in run.json: the check model it tried and why it did or did not start on it
                     alt = (routed or {}).get(modelquota.KEY) or {}

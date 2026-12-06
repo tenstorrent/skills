@@ -77,6 +77,13 @@ def window(cfg: dict, routed: dict, since: float, now: float, live: bool = True)
     return since + max_s(cfg)
 
 
+def room_in(cfg: dict, routed: dict, now: float) -> float:
+    """Seconds until GLM's window opens for this start's fallback (`window`), 0 when it is open now: stored as
+    `window_s` on a start that stays on its core model, so a skip that was not needed shows up afterwards. A
+    fallback with no known window counts as closed for the wait bound (glmshare.room_at_start)."""
+    return round(max(0.0, window(cfg, routed, now, now) - now), 1)
+
+
 def _then(cfg: dict) -> str:
     from . import glmwork
     fb = (((cfg.get("route") or {}).get(glmwork.KEY) or {}).get("fallback") or {})
@@ -137,6 +144,7 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
         _record(db, project, task, routed, w, now, "exempt" if exempt else routed["fallback"])
     if cause := fallback_stay_cause(routed, exempt, enabled, bool(w) or left <= 0, until > now + left):
         routed["capacity_cause"] = cause
+        routed["window_s"] = room_in(cfg, routed, now)
     return None
 
 

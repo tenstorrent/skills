@@ -106,6 +106,7 @@ from .util import task_labels
 TO = "chat"                 # the provider a tier can be routed to
 KEY = "route"               # the run note's entry
 CORE_WHY = "core_why"       # the run note's entry when no route took it: the rule that kept it on core
+NO_WHY = "no route reason"   # CORE_WHY's value when a start no route took left no rule to name (a path to fix)
 ROUTES = "routes"           # providers.chat.routes: the ordered rule list (match)
 RULE_KEYS = ("kinds", "tiers", "labels_any", "labels_none", "model", "effort", "route_timeout_s")
 # Labels (or `<label>:...`) the rule list never routes, on top of each rule's labels_none (kept_core).

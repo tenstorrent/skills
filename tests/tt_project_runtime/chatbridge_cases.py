@@ -1048,6 +1048,17 @@ def test_tier_routing_unset_changes_nothing(env, monkeypatch):
     assert route.of(None) is None and route.of("{}") is None
 
 
+def test_an_unrouted_start_records_a_reason_even_when_routing_gave_none(env, monkeypatch):
+    from ttp import route
+    from ttp.daemon import Daemon
+    p = make(env)
+    _route_config(p, route=None)
+    d = Daemon(p.base)
+    monkeypatch.setattr(d, "_route", lambda *a, **k: None)   # a path that returns without naming why
+    _, _, note = _route_dispatch(p, d, monkeypatch)
+    assert route.KEY not in note and note[route.CORE_WHY] == route.NO_WHY
+
+
 def test_a_routed_tier_starts_on_chat_unless_pinned_reviewed_or_retried(env, monkeypatch):
     from ttp import route
     from ttp.daemon import Daemon

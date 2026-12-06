@@ -414,7 +414,8 @@ KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True,
            "person:conclusion": True, "holdout": True, "untrusted": True, "pin": True,
            "bounced": True, "device": True, "policy files": False, "lineage misses": False, "rerun after a fallback": False,
            "conclusion floor": False, "verdict wording": False, "retry": False, "urgent": False, "kind off the list": False,
-           "unrecorded": False, CAPACITY_KEEPER: False}
+           "unrecorded": False, "quota split": False, CAPACITY_KEEPER: False}
+SKIPS = ("wait_skipped_urgent", "wait_skipped_exempt")   # capacity causes where the start did not wait for GLM's window
 CAPACITY = ("quota", "paced", "busy_wait_expired")   # route fallbacks for GLM having no room, not a rule keeping it off
 _WHY = (("policy", "policy files"), ("lineage", "lineage misses"), ("needs opus", "needs_opus bounce"),
         ("needs_opus", "needs_opus bounce"), ("person", "person"), ("untrusted", "untrusted"),
@@ -462,6 +463,8 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
     if ent.get("capacity_cause"):
         return str(ent["capacity_cause"]), True
     started = float(run.get("started") or 0)
+    if ent.get(modelquota.KEY) and ent.get("fallback") not in CAPACITY:   # served by a listed alternate: it did not fall back
+        return "quota_alternate", False
     if ent.get("to") and run.get("provider") == ent["to"]:
         return MIDRUN, False
     if ent.get("waited_s") is not None or any(t == run.get("task") and abs(s - started) < WAIT_MATCH_S for t, s in waits):
@@ -470,6 +473,27 @@ def capacity_cause(run: dict, ent: dict, task: dict | None, waits: list[tuple], 
         return "wait_skipped_urgent", False
     beyond = glmwait.window(cfg, ent, started, started, live=False) > started + glmwait.max_s(cfg)
     return ("window_beyond_bound" if beyond else "other"), False
+
+
+def room_at_start(run: dict, ent: dict) -> bool | None:
+    """Whether GLM had room when a capacity-skip run started (True: the skip was not needed), None when it cannot
+    be told. The entry's own `window_s` (glmwait.gate: seconds until GLM's window opened, 0 when open) decides;
+    an older entry is read back from its quota record's `until` when the fallback was `quota`."""
+    if ent.get("window_s") is not None:
+        return float(ent["window_s"]) <= 0
+    if ent.get("fallback") == "quota" and isinstance(ent.get(modelquota.KEY), dict):
+        return float(ent[modelquota.KEY].get("until") or 0) <= float(run.get("started") or 0)
+    return None
+
+
+def _quota_alt_keeper(ent: dict) -> str:
+    """The keeper of a run a listed quota alternate served instead of GLM (modelquota record on its route entry):
+    the capacity fallback while GLM's bucket was empty or minute-capped, else `quota split` (GLM had room and the
+    alternate had more); '' for a run with no such record."""
+    alt = ent.get(modelquota.KEY)
+    if not isinstance(alt, dict) or not alt:
+        return ""
+    return CAPACITY_KEEPER if float(alt.get("until") or 0) > 0 or alt.get("minute") else "quota split"
 
 
 def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
@@ -495,9 +519,13 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
         why = ""   # picked for GLM: "coin at holdout 0.1" names the coin, not the holdout arm; its route says why not
     if not why and ent.get("fallback") in CAPACITY:
         return CAPACITY_KEEPER
+    if not why and (named := _quota_alt_keeper(ent)):
+        return named
     if not why and ent.get("fallback"):
         why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback"}.get(
             str(ent["fallback"]), "")
+    if not why and ent.get("fallback") not in (None, "none", "rerun", route.ESCALATED, *CAPACITY):
+        return f"route fallback: {ent['fallback']}"   # auth, down, busy, flash, a cool-down, a run's own end: the route's own words
     if not why:   # the rule the daemon recorded when no route took the run (route.core_why)
         why = str(note.get(route.CORE_WHY) or "").lower()
     if m := re.match(r"lineage of #(\d+)", why):   # an older follow-up: the rule that put its root on Claude
@@ -548,9 +576,17 @@ def held(p, since: float, now: float) -> dict:
             c["runs"] += 1
             c["hours"] += h
             c["recorded"] += kept
+            if why in SKIPS:   # a skip's start-time room, recorded or read back: how many were not needed
+                room = room_at_start(r, note.get(route.KEY) if isinstance(note.get(route.KEY), dict) else {})
+                c.setdefault("room", {"checked": 0, "open": 0, "open_hours": 0.0})
+                c["room"]["checked"] += room is not None
+                c["room"]["open"] += bool(room)
+                c["room"]["open_hours"] += h * bool(room)
     out = {k: {"runs": v["runs"], "hours": round(v["hours"], HOURS_DP), "tasks": len(v["tasks"]), "user_rule": v["user_rule"],
                "hour_pct": round(100.0 * v["hours"] / total, 1) if total else None,
-               **({"causes": {c: {**x, "hours": round(x["hours"], HOURS_DP)} for c, x in sorted(
+               **({"causes": {c: {**x, "hours": round(x["hours"], HOURS_DP),
+                                  **({"room": {**x["room"], "open_hours": round(x["room"]["open_hours"], HOURS_DP)}} if "room" in x else {})}
+                              for c, x in sorted(
                    v["causes"].items(), key=lambda kv: -kv[1]["hours"])}} if v["causes"] else {})}
            for k, v in groups.items()}
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["hours"]))
@@ -846,8 +882,11 @@ def text(s: dict) -> str:
         lines.append("  held off GLM by rule (model-h, runs; * = the user's own rule):")
         for k, v in s["held"].items():
             lines.append(f"    {k}{'*' if v['user_rule'] else ''}: {v['hours']:.2f} h ({pct(v['hour_pct'])} of the window), {v['runs']} runs")
-            lines += [f"      {c}: {x['hours']:.2f} h, {x['runs']} runs ({x['recorded']} recorded, {x['runs'] - x['recorded']} read back)"
-                      for c, x in v.get("causes", {}).items()]
+            for c, x in v.get("causes", {}).items():
+                lines.append(f"      {c}: {x['hours']:.2f} h, {x['runs']} runs ({x['recorded']} recorded, {x['runs'] - x['recorded']} read back)")
+                if r := x.get("room"):   # a skip's start-time check: GLM had room, so the skip was not needed
+                    lines.append(f"        GLM had room at the start (skip not needed): {r['open']} of {r['checked']} checked "
+                                 f"({r['open_hours']:.2f} h); {x['runs'] - r['checked']} could not be told")
             if any(x["runs"] > x["recorded"] for x in v.get("causes", {}).values()):
                 lines.append("      read back: wait_skipped_exempt and wait_off count as other; an exempt start with a far "
                              "window counts as window_beyond_bound; a paced start with the quota exhausted counts as other; no run inherits a capacity route (a rerun is its own rule); "

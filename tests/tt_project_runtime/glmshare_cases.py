@@ -1111,6 +1111,60 @@ def test_glm_share_splits_the_capacity_fallback_by_cause_with_recorded_and_read_
     assert "      start_wait_expired: 8.00 h, 2 runs (0 recorded, 2 read back)" in text
 
 
+def test_glm_share_names_a_keeper_for_every_route_path_and_leaves_none_unrecorded(env):
+    """cells: unrecorded"""
+    from ttp import glmshare, modelquota, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t = now - 23 * 3600
+    paths = {   # a route entry per way a run stays off GLM: (the entry, the keeper that must name it)
+        "bucket empty, alternate served": ({"fallback": "none", modelquota.KEY: {"from": "glm", "until": t + 900, "to": "alt-a"}},
+                                           glmshare.CAPACITY_KEEPER),
+        "minute cap, alternate served": ({"fallback": "none", modelquota.KEY: {"until": 0.0, "minute": True, "to": "alt-a"}},
+                                         glmshare.CAPACITY_KEEPER),
+        "alternate shared the load": ({"fallback": "timeout", modelquota.KEY: {"until": 0.0, "to": "alt-b", "n": 2}}, "quota split"),
+        "endpoint logged out": ({"fallback": "auth"}, "route fallback: auth"),
+        "endpoint down": ({"fallback": "down"}, "route fallback: down"),
+        "model missing": ({"fallback": "model_missing"}, "route fallback: model_missing"),
+        "run ended without a hand-off": ({"fallback": "no_handoff"}, "route fallback: no_handoff"),
+    }
+    for entry, _ in paths.values():
+        _gs_run(p, _gs_task(p), t, 1, provider="chat", model="alt-a", note={
+            "code_arm": {"arm": "glm", "run": "glm", "why": "coin at holdout 0.1"}, route.KEY: {"to": "chat", **entry}})
+    _gs_run(p, _gs_task(p, kind="work"), t, 1, provider="claude", model="opus", note={route.CORE_WHY: route.NO_WHY})
+    got = glmshare.held(p, now - 86400, now)
+    assert "unrecorded" not in got, got
+    assert {k for k in got} == {want for _, want in paths.values()} | {route.NO_WHY}, got
+    assert got[glmshare.CAPACITY_KEEPER]["causes"]["quota_alternate"]["runs"] == 2   # not read as a mid-run refusal
+
+
+def test_glm_share_reads_back_whether_a_capacity_skip_was_needed(env):
+    """cells: capacity-skip-read-back"""
+    from ttp import glmshare, modelquota, route
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    t = now - 23 * 3600
+
+    def run(hours, entry, task=None):
+        _gs_run(p, task or _gs_task(p), t, hours, provider="claude", model="sonnet", note={
+            "code_arm": {"arm": "glm", "why": "coin at holdout 0.1"}, route.KEY: {"to": "chat", **entry}})
+
+    run(0.1, {"fallback": "quota", "capacity_cause": "wait_skipped_exempt", "window_s": 0.0})     # recorded: GLM had room
+    run(0.2, {"fallback": "quota", "capacity_cause": "wait_skipped_exempt", "window_s": 1800.0})  # recorded: it was closed
+    run(0.4, {"fallback": "quota", "capacity_cause": "wait_skipped_urgent", "window_s": 0.0})
+    urgent = _gs_task(p)
+    p.db.x("UPDATE tasks SET priority=1 WHERE id=?", (urgent,))
+    run(0.8, {"fallback": "quota", modelquota.KEY: {"until": t - 60}}, task=urgent)               # an older row: read back, open
+    run(1.6, {"fallback": "paced"}, task=urgent)                                                    # an older row: cannot be told
+    got = glmshare.held(p, now - 86400, now)[glmshare.CAPACITY_KEEPER]["causes"]
+    assert got["wait_skipped_exempt"]["room"] == {"checked": 2, "open": 1, "open_hours": 0.1}, got
+    assert got["wait_skipped_urgent"]["room"] == {"checked": 2, "open": 2, "open_hours": 1.2}, got
+    s = {"project": "p", "days": 1, "total": {"hour_pct": 1, "hours": 1, "run_pct": 1, "runs": 1}, "roles": {}, "arms": {},
+         "held": {glmshare.CAPACITY_KEEPER: {**glmshare.held(p, now - 86400, now)[glmshare.CAPACITY_KEEPER], "user_rule": False}},
+         "claude_usd_per_day": 0, "corrections": {"n": 0}}
+    assert "GLM had room at the start (skip not needed): 1 of 2 checked (0.10 h); 0 could not be told" in glmshare.text(s)
+
+
 def test_glm_share_counts_a_run_that_started_on_glm_and_was_refused_mid_run_as_its_own_cause(env):
     """cells: capacity-causes"""
     from ttp import glmshare, route
