@@ -8292,22 +8292,10 @@ def _checks_child(a) -> int:
             print("ttp checks: not started: the launcher ended before it recorded this process", flush=True)
             return 1
         from . import checkdirs
-        args = argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
-                                     "check_run_dir": None, "tmp_fd": tmp_fd})
-        restarted = False
-        while True:
-            try:
-                args.check_run_dir = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
-                cmd_checks(args)
-                code = 0
-                break
-            except OSError as e:
-                started = (rc_file.parent / CHECKS_RUNNING).exists()
-                if not reexecuted or restarted or started:
-                    raise
-                restarted = True
-                print(f"ttp checks: harness fault after the runtime re-execution ({e}); "
-                      "restarting before any check ran", file=sys.stderr, flush=True)
+        output = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
+        cmd_checks(argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
+                                         "check_run_dir": output, "tmp_fd": tmp_fd}))
+        code = 0
     except OSError as e:
         if reexecuted and not (rc_file.parent / CHECKS_RUNNING).exists():
             print(f"ttp checks: harness fault after the runtime re-execution: {e}", file=sys.stderr, flush=True)

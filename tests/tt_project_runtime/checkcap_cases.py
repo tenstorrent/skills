@@ -5424,12 +5424,12 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
-@pytest.mark.parametrize("check_fails", [False, True], ids=["checks-pass", "check-oserror"])
+@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "check-oserror"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
-        env, tmp_path, monkeypatch, capsys, check_fails):
+        env, tmp_path, monkeypatch, capsys, scenario):
     # The whole path: a detached child waits for the checks slot while an upgrade replaces its live
-    # runtime. The launcher takes the upgrade's whole old-runtime hold, never a partial new tree, and
-    # re-executes as the same process (checks.pid still names it, so it runs without a new `go`).
+    # runtime. Its launcher takes a whole hold or the complete new tree, and a startup fault is never
+    # confused with an OSError from the check command itself.
     import signal
     from ttp import checkcap, cli, locks, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
@@ -5447,86 +5447,58 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     pid = None
     try:
         fds = tmp_path / "fds"
-        command = [str(tmp_path / "check-program")] if check_fails else [
+        failing_check = scenario == "check-oserror"
+        command = [str(tmp_path / "check-program")] if failing_check else [
             "sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true"]
-        if check_fails:
+        if failing_check:
             pathlib.Path(command[0]).write_text("#!/bin/sh\n")
             pathlib.Path(command[0]).chmod(0o755)
         pid = _detached_checks(run, capsys, *command)
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
-        hold = rt.parent / ".git" / "ttp-runtime-hold-check"
-        shutil.copytree(rt, hold, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        (hold / ".pid").write_text(str(os.getpid()))
-        held_cli = hold / "ttp" / "cli.py"
-        held_cli.write_text(held_cli.read_text().replace(
+        selected = rt
+        if scenario == "old-hold":
+            selected = rt.parent / ".git" / "ttp-runtime-hold-check"
+            shutil.copytree(rt, selected, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            (selected / ".pid").write_text(str(os.getpid()))
+        selected_cli = selected / "ttp" / "cli.py"
+        selected_cli.write_text(selected_cli.read_text().replace(
             "    rc_file = Path(a.rc)",
             '    print(f"ttp checks: runtime module {__file__}", flush=True)\n    rc_file = Path(a.rc)', 1))
-        held_dirs = hold / "ttp" / "checkdirs.py"
-        injection = ("    fault = Path(os.environ[\"TTP_RUN_DIR\"]) / \"reexec-startup-fault\"\n"
-                     "    if os.environ.get(\"TTP_CHECKS_REEXEC\") and not fault.exists():\n"
-                     "        fault.write_text(\"1\")\n"
-                     "        raise OSError(2, \"forced re-exec startup fault\")\n")
-        held_dirs.write_text(held_dirs.read_text().replace(
-            '    """Fail before launching a check if its output directory is missing, linked or unwritable."""',
-            '    """Fail before launching a check if its output directory is missing, linked or unwritable."""\n' + injection, 1))
+        if scenario == "startup-failure":
+            selected_dirs = selected / "ttp" / "checkdirs.py"
+            selected_dirs.write_text(selected_dirs.read_text().replace(
+                '    """Fail before launching a check if its output directory is missing, linked or unwritable."""',
+                '    """Fail before launching a check if its output directory is missing, linked or unwritable."""\n'
+                '    raise OSError(2, "forced re-exec startup fault")', 1))
         init = rt / "ttp" / "__init__.py"
         init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
-        (rt / "ttp" / "cli.py").unlink()   # the new tree cannot take over; its launcher must use the hold
+        if scenario == "old-hold":
+            (rt / "ttp" / "cli.py").unlink()   # the partial new tree cannot take over; use its old hold
         assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
-        assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists()), "the held runtime waits again"
-        assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
-        assert "keeping its checks lane" in (run / "checks.log").read_text()
-        lanes = locks.holder_records(testslots.lane_paths(p.name, None, None))
-        assert [r.get("pid") for r in lanes] == [pid], "its lane stayed held by the same process"
-        if check_fails:
-            pathlib.Path(command[0]).unlink()   # its OSError happens after checks.running, in the check itself
+        if scenario != "startup-failure":
+            assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
+            assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
+            assert "keeping its checks lane" in (run / "checks.log").read_text()
+            lanes = locks.holder_records(testslots.lane_paths(p.name, None, None))
+            assert [r.get("pid") for r in lanes] == [pid], "its lane stayed held by the same process"
+            if failing_check:
+                pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
         held.close()
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
-        want = "1" if check_fails else "0"
+        want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "75", "check-oserror": "1"}[scenario]
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
-        assert ran.read_text() == "x\n" if not check_fails else not ran.exists()
+        assert ran.exists() is (want == "0")
+        if ran.exists():
+            assert ran.read_text() == "x\n"
         log, out = (run / "checks.log").read_text(), (run / "checks.out").read_text()
-        assert log.count("re-executing with it") == 1 and "restarting before any check ran" in out
-        assert f"runtime module {hold / 'ttp' / 'cli.py'}" in out, "the old runtime hold took over, not the partial new tree"
-        assert out.count("harness fault") == 1, "a check's own OSError is not another harness fault"
-        assert check_fails or testslots.SUITE not in fds.read_text(), "the commands do not inherit the lane"
+        assert log.count("re-executing with it") == 1
+        assert f"runtime module {selected / 'ttp' / 'cli.py'}" in out
+        assert out.count("harness fault") == (scenario == "startup-failure")
+        assert scenario == "startup-failure" or scenario == "check-oserror" or testslots.SUITE not in fds.read_text()
     finally:
         held.close()
         if pid and not _gone_pid(pid):
             os.killpg(pid, signal.SIGKILL)
-
-
-@pytest.mark.parametrize(("started", "failures", "want"), [
-    (False, 1, 0), (False, 2, 75), (True, 1, 1),
-], ids=["restarts", "harness-fault", "never-reruns-a-started-check"])
-def test_a_reexecuted_checks_child_retries_only_a_pre_check_harness_fault(
-        env, tmp_path, monkeypatch, capsys, started, failures, want):
-    from ttp import checkcap, cli
-    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    calls = []
-
-    def checks(_args):
-        calls.append(1)
-        if len(calls) <= failures:
-            raise OSError(2, "No such file or directory")
-
-    monkeypatch.setattr(cli, "cmd_checks", checks)
-    monkeypatch.setattr(cli.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"go\n")))
-    monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(run))
-    monkeypatch.setenv(checkcap.REEXEC_ENV, "99.0.0")
-    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
-    if started:
-        (run / cli.CHECKS_RUNNING).write_text("{}")
-    handlers = {sig: signal.getsignal(sig) for sig in cli._CHECK_STOP_SIGNALS}
-    try:
-        code = cli._checks_child(types.SimpleNamespace(rc=str(run / cli.CHECKS_RC)))
-    finally:
-        for sig, handler in handlers.items():
-            signal.signal(sig, handler)
-    assert code == want and (run / cli.CHECKS_RC).read_text().strip() == str(want)
-    assert len(calls) == (1 if started else 2)
-    err = capsys.readouterr().err
-    assert ("harness fault" in err) is not started and ("restarting" in err) is not started
 
 
 def _received_rows(run):
