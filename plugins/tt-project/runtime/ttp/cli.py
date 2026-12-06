@@ -7311,8 +7311,13 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
         f.flush()
     namer = _CHECK_NAMER["on"] and _CHECK_NAMER["rc"]
     _checks_names_off(unblock=False)   # a stop it took ends these checks here, not lost in the exec
+    launcher = PLUGIN_ROOT / "bin" / "ttp"
+    argv = [sys.executable, str(launcher), *sys.argv[1:]] if launcher.is_file() \
+        else [sys.executable, "-m", "ttp", *sys.argv[1:]]
     try:
-        os.execv(sys.executable, [sys.executable, "-m", "ttp", *sys.argv[1:]])
+        # The launcher selects a whole runtime hold while an upgrade rewrites the live tree. Plain
+        # `-m ttp` bypasses it and can start against a mixture of old and new files.
+        os.execv(sys.executable, argv)
     except OSError as e:
         if namer:
             _checks_name_senders(namer)
@@ -8269,6 +8274,8 @@ def _checks_child(a) -> int:
     released = False
     code: int | str = 1
 
+    from . import checkcap
+    reexecuted = bool(os.environ.get(checkcap.REEXEC_ENV))
     _CHECK_STOP["stopped"] = None
     for sig in _CHECK_STOP_SIGNALS:
         signal.signal(sig, _checks_stop)
@@ -8285,13 +8292,29 @@ def _checks_child(a) -> int:
             print("ttp checks: not started: the launcher ended before it recorded this process", flush=True)
             return 1
         from . import checkdirs
-        output = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
-        cmd_checks(argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
-                                         "check_run_dir": output, "tmp_fd": tmp_fd}))
-        code = 0
+        args = argparse.Namespace(**{**vars(a), "rc": None, "detach": False, "own_group": True,
+                                     "check_run_dir": None, "tmp_fd": tmp_fd})
+        restarted = False
+        while True:
+            try:
+                args.check_run_dir = checkdirs.writable(os.environ.get("TTP_CHECK_OUTPUT_DIR"))
+                cmd_checks(args)
+                code = 0
+                break
+            except OSError as e:
+                started = (rc_file.parent / CHECKS_RUNNING).exists()
+                if not reexecuted or restarted or started:
+                    raise
+                restarted = True
+                print(f"ttp checks: harness fault after the runtime re-execution ({e}); "
+                      "restarting before any check ran", file=sys.stderr, flush=True)
     except OSError as e:
-        print(f"ttp checks: {e}", file=sys.stderr, flush=True)
-        code = 1
+        if reexecuted:
+            print(f"ttp checks: harness fault after the runtime re-execution: {e}", file=sys.stderr, flush=True)
+            code = UPGRADE_BUSY
+        else:
+            print(f"ttp checks: {e}", file=sys.stderr, flush=True)
+            code = 1
     except ChecksKilled:
         code = "killed"   # the probe answers and the waits run them again, no failed attempt counted
     except SystemExit as e:

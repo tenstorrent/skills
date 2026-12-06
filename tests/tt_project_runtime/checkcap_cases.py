@@ -5044,7 +5044,8 @@ def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_k
         t.join(30)
         assert not t.is_alive() and ended == ["exec"] and not ran.exists()
         (path, argv, envs, lanes), = execs
-        assert path == sys.executable and argv == [sys.executable, "-m", "ttp", *sys.argv[1:]]
+        launcher = cli.PLUGIN_ROOT / "bin" / "ttp"
+        assert path == sys.executable and argv == [sys.executable, str(launcher), *sys.argv[1:]]
         assert envs[checkcap.REEXEC_ENV] == "99.0.0" and not envs[checkspill.OFF_ENV], "spill hosts stay allowed"
         log = (run / "checks.log").read_text()
         assert log.count("re-executing with it") == 1, log
@@ -5423,16 +5424,17 @@ def test_test_slots_waiter_queues_at_its_arrival_and_a_stop_ends_its_wait_leavin
             th.join(10)
 
 
-def test_a_real_detached_checks_child_reexecutes_in_place_after_an_install_and_still_writes_its_rc(
+def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
         env, tmp_path, monkeypatch, capsys):
-    # The whole path: a detached child started from an installed runtime waits for the checks slot; a new
-    # version is installed there; it re-executes as the same process (checks.pid still names it, so it
-    # runs without a new `go`), waits on with the new code and writes checks.rc once its commands ran.
+    # The whole path: a detached child waits for the checks slot while an upgrade replaces its live
+    # runtime. The launcher takes the upgrade's whole old-runtime hold, never a partial new tree, and
+    # re-executes as the same process (checks.pid still names it, so it runs without a new `go`).
     import signal
     from ttp import checkcap, cli, locks, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    rt = tmp_path / "installed"
+    rt = tmp_path / "installed" / "runtime"
     shutil.copytree(pathlib.Path(cli.__file__).parents[1], rt, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(RUNTIME.parent / "bin", rt.parent / "bin")
     cc = rt / "ttp" / "checkcap.py"
     cc.write_text(cc.read_text().replace("UPGRADE_SETTLE_S = 10.0", "UPGRADE_SETTLE_S = 0.2", 1))
     monkeypatch.setattr(cli, "__file__", str(rt / "ttp" / "cli.py"))   # the child imports the installed copy
@@ -5446,8 +5448,12 @@ def test_a_real_detached_checks_child_reexecutes_in_place_after_an_install_and_s
         fds = tmp_path / "fds"
         pid = _detached_checks(run, capsys, "sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true")
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
+        hold = rt.parent / ".git" / "ttp-runtime-hold-check"
+        shutil.copytree(rt, hold, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        (hold / ".pid").write_text(str(os.getpid()))
         init = rt / "ttp" / "__init__.py"
         init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "99.0.0"', init.read_text()))
+        (rt / "ttp" / "cli.py").unlink()   # the new tree cannot take over; its launcher must use the hold
         assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
         assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists()), "it waits again, with the new code"
         assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
@@ -5463,6 +5469,39 @@ def test_a_real_detached_checks_child_reexecutes_in_place_after_an_install_and_s
         held.close()
         if pid and not _gone_pid(pid):
             os.killpg(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(("started", "failures", "want"), [
+    (False, 1, 0), (False, 2, 75), (True, 1, 75),
+], ids=["restarts", "harness-fault", "never-reruns-a-started-check"])
+def test_a_reexecuted_checks_child_retries_only_a_pre_check_harness_fault(
+        env, tmp_path, monkeypatch, capsys, started, failures, want):
+    from ttp import checkcap, cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    calls = []
+
+    def checks(_args):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise OSError(2, "No such file or directory")
+
+    monkeypatch.setattr(cli, "cmd_checks", checks)
+    monkeypatch.setattr(cli.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"go\n")))
+    monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(run))
+    monkeypatch.setenv(checkcap.REEXEC_ENV, "99.0.0")
+    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
+    if started:
+        (run / cli.CHECKS_RUNNING).write_text("{}")
+    handlers = {sig: signal.getsignal(sig) for sig in cli._CHECK_STOP_SIGNALS}
+    try:
+        code = cli._checks_child(types.SimpleNamespace(rc=str(run / cli.CHECKS_RC)))
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+    assert code == want and (run / cli.CHECKS_RC).read_text().strip() == str(want)
+    assert len(calls) == (1 if started else 2)
+    err = capsys.readouterr().err
+    assert "harness fault" in err and ("restarting" in err) is not started
 
 
 def _received_rows(run):
