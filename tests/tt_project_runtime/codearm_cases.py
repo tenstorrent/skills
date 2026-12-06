@@ -55,7 +55,7 @@ def test_code_arm_keeps_resources_chat_conclusions_forces_pins_devices_and_judgm
     assert codearm.stays(p.db, cfg, _ca_task(p, "drop the stale lock after use; the spec decided the design"), "standard") == ""
     assert codearm.stays(p.db, cfg, _ca_task(p, model="opus"), "standard") == "user_pin"
     # Replays a recorded glm_code bounce: a step the GLM guard refuses stays on Claude on this route too.
-    assert codearm.stays(p.db, cfg, _ca_task(p, "Land it. Then record it: `ttp rollout fixed glm_work p --fix 5`."),
+    assert codearm.stays(p.db, cfg, _ca_task(p, "Land it. Then: `ttp rollout fixed glm_work p --fix 5`."),
                          "standard").startswith("guard:")
     assert codearm.stays(p.db, cfg, _ca_task(p, "optimize the kernel's throughput"), "standard") != ""
     assert codearm.stays(p.db, cfg, _ca_task(p), "deep") == "tier"
