@@ -198,10 +198,10 @@ def blocked(db, now: float | None = None, where=None, ages: bool = True) -> tupl
     tasks = db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY priority, id")
     now = time.time() if now is None else now
     return split(tasks, open_asks(db), now, where, db.paused_resources(),
-                 entered_map(db, tasks, now) if ages else None, _project(db)[0])
+                 entered_map(db, tasks, now) if ages else None, config_root(db)[0])
 
 
-def _project(db) -> tuple[dict, object]:
+def config_root(db) -> tuple[dict, object]:
     """(settings, root) of the project that owns `db`, for the user-marker tests: ({}, None) when unreadable."""
     try:
         from pathlib import Path
@@ -212,22 +212,13 @@ def _project(db) -> tuple[dict, object]:
         return {}, None
 
 
-def need_wait(db, task_id: int, need: str) -> dict:
-    """What a hand-off that ends blocked on `need` waits on, as {"kind", "text"} (wait_kind's): the chat's
-    need line is 'Needs from you' only for kind "user"; a wait on the project's own work is a plain wait."""
-    cfg, _ = _project(db)
-    t = {**(db.task(task_id) or {"id": task_id}), "status": "blocked", "blocked_reason": need}
-    w = wait_kind(t, open_asks(db), paused=db.paused_resources(), cfg=cfg)
-    return {"kind": w["kind"], "text": w["text"]}
-
-
 def gated_on_ask(db, asks: list[dict] | None = None) -> list[dict]:
     """Queued tasks deferred on a start gate (`start_when`) that only the user's word can pass: one an open
     ask names as #<id>, or one that needs a user marker file (userpause) still missing. A gate on the
     project's own jobs, a time or a check is no such task."""
     from .db import deferral
     asks = open_asks(db) if asks is None else asks
-    cfg, root = _project(db)
+    cfg, root = config_root(db)
     return [t for t in db.q("SELECT * FROM tasks WHERE status='queued' ORDER BY priority, id")
             if (when := deferral(t).get("when"))
             and (asks_for(t["id"], asks) or userpause.user_gated(when, cfg, root))]
