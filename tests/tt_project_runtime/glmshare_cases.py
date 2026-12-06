@@ -1123,6 +1123,7 @@ def test_glm_share_names_a_keeper_for_every_route_path_and_leaves_none_unrecorde
         "minute cap, alternate served": ({"fallback": "none", modelquota.KEY: {"until": 0.0, "minute": True, "to": "alt-a"}},
                                          glmshare.CAPACITY_KEEPER),
         "alternate shared the load": ({"fallback": "timeout", modelquota.KEY: {"until": 0.0, "to": "alt-b", "n": 2}}, "quota split"),
+        "bounced to Opus": ({"fallback": route.BOUNCE}, "needs_opus bounce"),
         "endpoint logged out": ({"fallback": "auth"}, "route fallback: auth"),
         "endpoint down": ({"fallback": "down"}, "route fallback: down"),
         "model missing": ({"fallback": "model_missing"}, "route fallback: model_missing"),

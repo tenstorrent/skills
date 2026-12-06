@@ -392,3 +392,30 @@ def test_a_start_that_does_not_wait_carries_the_cause_it_fell_back_for(env, monk
     assert cause(11, _gw_routed("quota", now - 60)) == "other", "its window already ended"
     p.db.set_kv(glmwait.KV_TOTAL, {"12": {"s": 16 * 60, "ts": now}})   # most of the bound spent
     assert cause(12, _gw_routed("quota", now + 20 * 60)) == "window_beyond_bound", "past the wait left, within the full bound"
+
+
+def test_a_skipped_wait_records_whether_glm_had_room_for_each_fallback(env, monkeypatch):
+    """cells: skip-room-quota, skip-room-paced, skip-room-busy"""
+    from ttp import glmquota, glmshare, glmwait
+    p = make(env)
+    now = 1_000_000.0
+
+    def start(fallback, until=None, view=None, exempt="wait_skipped_urgent"):
+        monkeypatch.setattr(glmquota, "view", lambda cfg, now=None: view or {})
+        routed = _gw_routed(fallback, until)
+        assert glmwait.gate(p.db, {}, "proj", {"id": 1}, routed, now, exempt, True) is None
+        assert routed["capacity_cause"] == exempt
+        return routed, glmshare.room_at_start({"started": now}, routed)
+
+    r, room = start("quota", now + 1800)           # the bucket refills in 30 minutes: the skip was needed
+    assert r["window_s"] == 1800.0 and room is False
+    r, room = start("quota", now - 5)              # it had refilled: the skip was not needed
+    assert r["window_s"] == 0.0 and room is True
+    r, room = start("paced", view={"exhausted": True, "short": True, "reset": now + 900})
+    assert r["window_s"] == 900.0 and room is False
+    r, room = start("paced", view={"exhausted": False, "short": False, "reset": now + 900}, exempt="wait_skipped_exempt")
+    assert r["window_s"] == 0.0 and room is True
+    r, room = start("paced")                        # the quota cannot be read: cannot tell
+    assert "window_s" not in r and room is None
+    r, room = start("busy_wait_expired")            # full slots say nothing of GLM's quota
+    assert "window_s" not in r and room is None

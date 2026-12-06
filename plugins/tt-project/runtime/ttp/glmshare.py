@@ -522,8 +522,8 @@ def keeper(p, cfg: dict, run: dict, task: dict | None, dev: dict) -> str:
     if not why and (named := _quota_alt_keeper(ent)):
         return named
     if not why and ent.get("fallback"):
-        why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback"}.get(
-            str(ent["fallback"]), "")
+        why = {"escalated": str(ent.get("escalated") or "escalated"), "rerun": "rerun after a fallback",
+               route.BOUNCE: route.BOUNCE}.get(str(ent["fallback"]), "")
     if not why and ent.get("fallback") not in (None, "none", "rerun", route.ESCALATED, *CAPACITY):
         return f"route fallback: {ent['fallback']}"   # auth, down, busy, flash, a cool-down, a run's own end: the route's own words
     if not why:   # the rule the daemon recorded when no route took the run (route.core_why)
@@ -890,7 +890,8 @@ def text(s: dict) -> str:
             if any(x["runs"] > x["recorded"] for x in v.get("causes", {}).values()):
                 lines.append("      read back: wait_skipped_exempt and wait_off count as other; an exempt start with a far "
                              "window counts as window_beyond_bound; a paced start with the quota exhausted counts as other; no run inherits a capacity route (a rerun is its own rule); "
-                             "wait_skipped_urgent is judged by the task's priority now, not at its start")
+                             "wait_skipped_urgent is judged by the task's priority now, not at its start; "
+                             "quota_alternate is a run a listed alternate served, not a fallback")
     for a, q in s["arms"].items():
         lines.append(f"  {a}: {q['tasks']} tasks, {q['done']} done ({q['done_per_day'] or 0:g}/day), {q['failed']} failed, "
                      f"{q['reopened']} reopened, first review passed {pct(q['first_pass_pct'])} of {q['reviewed']}, "

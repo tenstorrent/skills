@@ -77,11 +77,24 @@ def window(cfg: dict, routed: dict, since: float, now: float, live: bool = True)
     return since + max_s(cfg)
 
 
-def room_in(cfg: dict, routed: dict, now: float) -> float:
-    """Seconds until GLM's window opens for this start's fallback (`window`), 0 when it is open now: stored as
-    `window_s` on a start that stays on its core model, so a skip that was not needed shows up afterwards. A
-    fallback with no known window counts as closed for the wait bound (glmshare.room_at_start)."""
-    return round(max(0.0, window(cfg, routed, now, now) - now), 1)
+def room_in(cfg: dict, routed: dict, now: float) -> float | None:
+    """Seconds until GLM had room at this start, 0 when it had room now, None when that cannot be told: stored
+    as `window_s` on a start that stays on its core model, so a skip that was not needed shows up afterwards.
+    A quota fallback reads its bucket's refill; a paced one reads GLM's live quota (short: the wait to its
+    reset, else the next UTC hour); a busy_wait_expired start is about full slots, not GLM's quota, and
+    stays None."""
+    from . import glmquota, modelquota
+    if routed.get("fallback") == "quota":
+        until = float((routed.get(modelquota.KEY) or {}).get("until") or 0)
+        return round(max(0.0, until - now), 1) if until else None
+    if routed.get("fallback") == "paced":
+        v = glmquota.view(cfg, now)
+        if not v:
+            return None
+        if not v.get("short"):
+            return 0.0
+        return round(max(0.0, window(cfg, routed, now, now) - now), 1)
+    return None
 
 
 def _then(cfg: dict) -> str:
@@ -144,7 +157,8 @@ def gate(db, cfg: dict, project: str, task: dict, routed: dict, now: float, exem
         _record(db, project, task, routed, w, now, "exempt" if exempt else routed["fallback"])
     if cause := fallback_stay_cause(routed, exempt, enabled, bool(w) or left <= 0, until > now + left):
         routed["capacity_cause"] = cause
-        routed["window_s"] = room_in(cfg, routed, now)
+        if (room := room_in(cfg, routed, now)) is not None:
+            routed["window_s"] = room
     return None
 
 
