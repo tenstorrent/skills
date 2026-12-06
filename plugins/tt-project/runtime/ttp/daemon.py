@@ -14894,7 +14894,9 @@ class Daemon:
                 and (s := codearm.settings(self.cfg)):
             e = self._route_entry(task, tier, s["provider"], s["model"], now, cls=cls, arm=True,
                                   glm=s["glm_work"], check=check)
-            if arm["run"] == "glm" or _check_model_matches(check, str(e["model"])):
+            if arm["run"] == "claude" and _check_model_matches(check, str(e["model"])):
+                return e   # a check-model run is not a GLM-arm start: its own cap and run accounting do not apply
+            if arm["run"] == "glm":
                 return {**e, codearm.KEY: "glm", **({glmwork.KEY: "glm"} if s["glm_work"] else {}),
                         **({"pick_effort": s["effort"]} if s["effort"] else {})}
         if arm:   # the arm owns every run of its code task: the tier route never moves one (light wakes included)

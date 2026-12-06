@@ -396,8 +396,8 @@ def test_model_quota_a_glm_code_checks_note_matches_the_provider_that_actually_s
     d.dispatch()
     assert started, "the planned check started"
     prov, note = started[-1]
-    assert note["check_model"]["took"] is (not full), note
-    if full:
+    assert note["check_model"]["took"] is (full != "chat"), note
+    if full == "chat":
         assert prov == d.cfg.get("core_provider", "claude") and note["check_model"]["why"] == "route busy_wait_expired", note
     else:
         want = _RT_MODEL if check_is_base else "vendor/alt-a"
