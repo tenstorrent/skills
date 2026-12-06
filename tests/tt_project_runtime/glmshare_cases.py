@@ -1187,6 +1187,12 @@ def test_guard_fires_excludes_non_refusal_stops_from_guard_bounces(tmp_path):
         run.mkdir()
         glmguard.hit(run, "stopped outside a guard refusal", kind=kind)
         assert glmshare.guard_fires(run)["guard_bounces"] == 0, kind
+    for back, want in ((True, 1), (False, 0)):   # a refusal counts only when it handed the run back
+        run = tmp_path / f"refusal-{back}"
+        run.mkdir()
+        glmguard.hit(run, "refused", kind="guard")
+        (run / glmguard.REFUSALS).write_text(json.dumps({"rule": "credentials", "why": "w", "back": back}) + "\n")
+        assert glmshare.guard_fires(run)["guard_bounces"] == want, back
 
 
 def test_guard_bounces_count_tt_runs_a_refusal_sent_back_with_the_claude_hours_that_followed(env):

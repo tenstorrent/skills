@@ -432,6 +432,57 @@ def test_a_diverged_harness_branch_or_an_unknown_commit_is_refused_with_steps_th
     assert got == "refused" and f"neither in the harness HEAD nor on branch ttp/harness-t{tid}" in why
 
 
+def test_a_harness_hand_off_may_name_a_commit_in_another_local_repo_its_spec_names(env):
+    from ttp import harnesstree
+    p = make(env)
+    tid, own, log = _hc_harness(env, p)
+    other = env["tmp"] / "scripts-checkout"
+    other.mkdir()
+    _hgit(other, "init", "-q", "-b", "main")
+    _commit_in_harness_tree(other, "run.sh", "echo hi\n", "script")
+    sha = _hgit(other, "rev-parse", "HEAD").strip()
+    _hgit(other, "checkout", "-q", "-b", "side")
+    _commit_in_harness_tree(other, "side.sh", "echo s\n", "side")
+    off = _hgit(other, "rev-parse", "HEAD").strip()
+    _hgit(other, "checkout", "-q", "main")
+    p.db.update_task(tid, spec=f"edit the scripts in {other}, commit there")
+    task = p.db.task(tid)
+
+    def verdict(**res):
+        return harnesstree.handoff_landing(p, dict(task, result=json.dumps({"status": "done", **res})))
+
+    got, why = verdict(repo=str(other), commit=sha)
+    assert got == "merged" and sha[:10] in why and str(other) in why
+    # the hand-off check sees the same verdict
+    t = _hc_hand_off(env, p, tid, {"status": "done", "summary": "x", "repo": str(other), "commit": sha})
+    assert t["status"] != "queued", t["result"]
+    assert log.read_text().splitlines() == [f"merged|{why}"]
+    # each failed check is refused and named
+    got, why = harnesstree.handoff_landing(p, dict(task, spec="edit some scripts", result=json.dumps(
+        {"repo": str(other), "commit": sha})))
+    assert got == "refused" and "not an absolute path the task's spec names" in why
+    got, why = harnesstree.handoff_landing(p, dict(task, spec=f"edit {other}-more", result=json.dumps(
+        {"repo": str(other), "commit": sha})))
+    assert got == "refused" and "spec names" in why
+    got, why = verdict(repo="scripts-checkout", commit=sha)
+    assert got == "refused" and "spec names" in why
+    got, why = verdict(repo=str(other), commit="deadbeefdeadbeef")
+    assert got == "refused" and "no commit" in why
+    got, why = verdict(repo=str(other), commit=off)
+    assert got == "refused" and "not reachable from the HEAD" in why
+    plain = env["tmp"] / "plain-dir"
+    plain.mkdir()
+    got, why = harnesstree.handoff_landing(p, dict(task, spec=f"in {plain}", result=json.dumps(
+        {"repo": str(plain), "commit": sha})))
+    assert got == "refused" and "not a git repository" in why
+    # the harness repo stays the default: its own commit passes with a stray `repo`, no `repo` is as before
+    _commit_in_harness_tree(own, "prompts/extra.md", "more\n", "prompt")
+    mine = _hgit(own, "rev-parse", "HEAD").strip()
+    assert verdict(commit=mine)[0] == "lands" and verdict(repo=str(other), commit=mine)[0] == "lands"
+    got, why = verdict(commit=sha)
+    assert got == "refused" and "names no commit of the harness" in why
+
+
 def test_a_harness_hand_off_with_commit_none_lands_as_no_change_unless_its_branch_holds_unmerged_work(env):
     from ttp import harnesstree
     p = make(env)

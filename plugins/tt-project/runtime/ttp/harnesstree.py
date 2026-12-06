@@ -448,6 +448,24 @@ def land_stranded(p: Project, task: dict) -> tuple[str, list[tuple[str, list[str
     return outcome, alone
 
 
+def _other_repo_landing(task: dict, repo: str, commit: str) -> tuple[str, str]:
+    """handoff_landing's verdict for a hand-off whose `repo` is another local git repository (the project's
+    own scripts checkout, say) and whose `commit` is there: ("merged", why) when `repo` is an absolute path
+    the task's spec names, is a git repository, and has `commit` reachable from its HEAD; else ("refused",
+    which of those failed)."""
+    named = repo.startswith("/") and re.search(rf"(?<![\w./-]){re.escape(repo)}(?![\w-])", str(task.get("spec") or ""))
+    if not named:
+        return "refused", (f"the hand-off's `repo` {repo} is not an absolute path the task's spec names: a harness "
+                           f"task's commit is in the harness repo or in a repository its spec names")
+    full = _git(Path(repo), "rev-parse", "--verify", "-q", f"{commit}^{{commit}}") if SHA_RE.fullmatch(commit) else None
+    if full is None or full.returncode != 0:
+        return "refused", f"{repo} is not a git repository or has no commit {commit[:10]!r}: name a commit made there"
+    sha = full.stdout.strip()
+    if _git(Path(repo), "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
+        return "refused", f"commit {sha[:10]} is not reachable from the HEAD of {repo}: commit it on the branch checked out there"
+    return "merged", f"{sha[:10]} in the HEAD of {repo}"
+
+
 def handoff_landing(p: Project, task: dict) -> tuple[str, str]:
     """Whether harness task `task`'s hand-off commits land, for a hand-off check (handoffcheck): ("merged",
     why) when each named commit the harness has is in its HEAD; ("lands", why) when some are only on the
@@ -457,7 +475,7 @@ def handoff_landing(p: Project, task: dict) -> tuple[str, str]:
     branch has no commit HEAD lacks; ("refused", what the worker can do) for no named commit the harness
     has, one on neither, a "none:" hand-off whose branch still holds commits HEAD lacks (that work would be
     lost), or a branch that neither fast-forwards HEAD nor is in it; ("", "") with no
-    harness repo. Unlike merged_commit, which lets dependents start, "lands" is not merged yet."""
+    harness repo. With no commit the harness has, a hand-off's `repo` takes over (_other_repo_landing). Unlike merged_commit, which lets dependents start, "lands" is not merged yet."""
     if not _is_repo(p):
         return "", ""
     b, own, main = branch(task["id"]), path(p, task["id"]), main_branch(p) or "the harness's main line"
@@ -494,6 +512,8 @@ def handoff_landing(p: Project, task: dict) -> tuple[str, str]:
                                f"that commit in the hand-off")
         lands = True
     if not found:
+        if repo := str(load_result(task.get("result")).get("repo") or "").strip():
+            return _other_repo_landing(task, repo, commit)
         return "refused", (f"the hand-off names no commit of the harness: put the commit on {b} (or in the "
                            f"harness HEAD) in its `commit` field")
     if lands or (fwd and unmerged(p, task["id"]) > 0):   # its branch has more for the daemon to merge
