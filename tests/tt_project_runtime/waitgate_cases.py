@@ -290,6 +290,8 @@ def test_a_changed_probe_answer_never_reuses_the_wake_memo(env, tmp_path, plan_b
     assert elapsed.wake and elapsed.extra.get("repeat") and elapsed.log_id == repeated.log_id, elapsed
     changed = _gate_decide(p, tid, probe=(4, "job failed with exit 7 after 2 seconds"))
     assert changed.wake and not changed.extra.get("repeat"), changed
+    rc_changed = _gate_decide(p, tid, probe=(5, "job failed with exit 7 after 2 seconds"))
+    assert rc_changed.wake and not rc_changed.extra.get("repeat"), rc_changed
 
 
 def test_time_only_probe_output_reuses_a_jev_planned_wake_memo(env, tmp_path):
@@ -318,9 +320,12 @@ def test_a_changed_probe_match_output_never_reuses_the_wake_memo(env, tmp_path, 
     now = time.time()
     dm._probe_rc[tid] = (1, now, probe)
     dm._probe_out[tid] = ("still running", now, probe)
-    dm._match_out[tid] = ("Traceback", probe)
+    dm._match_out[tid] = ("Traceback after 1 second", probe)
     held, note = dm._wake_gate(p.db.task(tid))
     assert not held and note["seen"] == waitgate.evidence(1, "still running"), note
+    dm._match_out[tid] = ("Traceback after 2 seconds", probe)
+    held, repeated = dm._wake_gate(p.db.task(tid))
+    assert not held and repeated == note, "time-only match output must reuse the memo"
     dm._match_out[tid] = ("still running", probe)
     assert dm._wake_gate(p.db.task(tid)) == (True, None), "changed match output must be re-decided"
 
