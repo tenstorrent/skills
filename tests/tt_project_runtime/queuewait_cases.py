@@ -241,9 +241,9 @@ def test_queue_wait_classifies_each_queue(probe, reason, want):
     assert queuewait.classify(probe, reason, {"dev0"}) == want
 
 
-def test_queue_wait_raises_an_urgent_own_wait_after_15_min_and_at_once_on_a_user_held_resource(env):
-    """An urgent task waiting on its own probe (a smoke, a cluster job) no queue explains is raised after
-    15 min, naming its probe's last words and resources; a routine one is not; a resource a user pause
+def test_queue_wait_raises_an_urgent_own_wait_at_the_configured_mark_and_on_a_user_held_resource(env):
+    """An urgent task waiting on its own probe (a smoke, a cluster job) no queue explains is raised at the
+    configured mark, naming its probe's last words and resources; a routine one is not; a resource a user pause
     holds raises it at once, with routes around it."""
     from ttp import progress, queuewait
     p = make(env)
@@ -259,7 +259,7 @@ def test_queue_wait_raises_an_urgent_own_wait_after_15_min_and_at_once_on_a_user
         return tid
 
     early = waiting("early", "urgent: user asked", 10)
-    late = waiting("late", "urgent: user asked", 20, ["resource:boxA"])
+    late = waiting("late", "urgent: user asked", 40, ["resource:boxA"])
     waiting("routine", "s", 50)
     assert len(queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})) == 1
     ev = _qw_events(p)
@@ -270,6 +270,72 @@ def test_queue_wait_raises_an_urgent_own_wait_after_15_min_and_at_once_on_a_user
     assert queuewait.scan(p, QW_CFG, now + 1, {"limit": 0, "running": [], "queued": []})
     held = [e for e in _qw_events(p) if f"qwait-{early}-own" in e["text"]]
     assert held and "held by a user pause: boxB" in held[0]["text"]
+
+
+def _qw_own_detached(p, now, title, rc, reason, probe="ttp detach --check /runs/job.rc"):
+    from ttp import progress
+    tid = p.db.add_task(title, "urgent: user asked", kind="code")
+    p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its detached job" + NT,
+                     result=json.dumps({"status": "waiting", "retry_when": probe,
+                                        "waiting_since": now - 40 * 60}))
+    progress.note_probe(p.db, tid, probe, rc, reason, now=now - 60)
+    return tid
+
+
+def test_queue_wait_a_live_own_detached_job_is_quiet_but_a_dead_job_error_or_deadline_raises(env):
+    """A running detached job needs no queue-wait wake; its end, a failed step or a deadline probe does."""
+    from ttp import queuewait
+    p = make(env)
+    now = time.time()
+    live = _qw_own_detached(p, now, "live", 1, "job: running (pid 42)")
+    dead = _qw_own_detached(p, now, "dead", 4, "job: gone without an exit code")
+    error = _qw_own_detached(p, now, "error", 1, "job: running; 1 failed step, last at noon: row failed")
+    deadline = _qw_own_detached(p, now, "deadline", 1, "job: running (pid 42)",
+                                'ttp detach --check /runs/job.rc || test "$(date +%s)" -ge 123')
+    raised = queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
+    tasks = {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)}
+    assert tasks == {dead, error, deadline} and live not in tasks
+    assert len(raised) == 3
+
+
+def test_queue_wait_an_urgent_own_wait_uses_the_configured_escalation_mark(env):
+    """The configured escalation mark replaces the shorter fixed mark for an urgent own wait."""
+    from ttp import progress, queuewait
+    p = make(env)
+    now = time.time()
+    tid = p.db.add_task("own", "urgent: user asked", kind="code")
+    hand = {"status": "waiting", "retry_when": "sh probe.sh", "waiting_since": now - 20 * 60}
+    p.db.update_task(tid, not_before=now + 300, result=json.dumps(hand))
+    progress.note_probe(p.db, tid, "sh probe.sh", 1, "still waiting", now=now - 60)
+    cfg = {"coordinator": {"queue_wait_escalate_min": 45}}
+    assert queuewait.scan(p, cfg, now, {}) == []
+    hand["waiting_since"] = now - 50 * 60
+    p.db.update_task(tid, result=json.dumps(hand))
+    assert len(queuewait.scan(p, cfg, now + 60, {})) == 1
+
+
+def test_queue_wait_a_live_own_job_keeps_the_episode_across_a_rewait(env):
+    """A live-own interval neither ends the episode nor resets its next raise to the new hand-off's start."""
+    from ttp import progress, queuewait
+    p = make(env)
+    now = time.time()
+    tid = _qw_own_detached(p, now, "job", 4, "job: gone without an exit code")
+    other = _qw_own_detached(p, now, "other live job", 1, "job: running (pid 42)")
+    assert len(queuewait.scan(p, QW_CFG, now, {})) == 1
+    assert {json.loads(e["data"])["must_act"]["tasks"][0] for e in _qw_events(p)} == {tid} and other != tid
+    p.db.x("UPDATE events SET status='handled' WHERE kind='queue_wait'")
+    probe = "ttp detach --check /runs/job.rc"
+    hand = {"status": "waiting", "retry_when": probe, "waiting_since": now + 31 * 60}
+    p.db.update_task(tid, not_before=now + 32 * 60, result=json.dumps(hand))
+    progress.note_probe(p.db, tid, probe, 1, "job: running (pid 42)", now=now + 31 * 60)
+    assert queuewait.scan(p, QW_CFG, now + 31 * 60, {}) == []
+    hand["waiting_since"] = now + 32 * 60
+    p.db.update_task(tid, not_before=now + 33 * 60, result=json.dumps(hand))
+    progress.note_probe(p.db, tid, probe, 4, "job: gone without an exit code", now=now + 32 * 60)
+    assert queuewait.scan(p, QW_CFG, now + 32 * 60, {}) == []
+    assert len(queuewait.scan(p, QW_CFG, now + 40 * 60, {})) == 1
+    rec = p.db.kv(queuewait.KV)["open"][f"{tid}:own"]
+    assert rec["since"] == now - 40 * 60 and rec["raise"]["n"] == 2
 
 
 def test_queue_wait_skips_running_checks_and_finished_tasks(env):
@@ -920,8 +986,8 @@ def test_queue_wait_skips_a_push_whose_own_run_holds_the_push_lock(env):
 
 
 def _qw_landing(p, now, status, ends, monkeypatch):
-    """An urgent task gated by `landed:#<producer>` that has waited 20 min, and its producer in `status` whose
-    estimated finish is `ends` seconds from now, or already overrun when negative (the estimate is pinned: it is not
+    """An urgent task gated by `landed:#<producer>` past the escalation mark, and its producer in `status`
+    whose estimated finish is `ends` seconds from now, or already overrun when negative (the estimate is pinned: it is not
     what these tests cover; a real one never ends before now, it flags `overrun`)."""
     from ttp import eta, progress
     prod = p.db.add_task("producer", "s", kind="code")
@@ -930,7 +996,7 @@ def _qw_landing(p, now, status, ends, monkeypatch):
                         if ends is not None else {"why": "no estimate"})
     tid = p.db.add_task("consumer", "urgent: user asked", kind="code")
     p.db.update_task(tid, labels=json.dumps([f"start_when:landed:#{prod}"]))
-    progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 20 * 60)
+    progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 40 * 60)
     progress.note_probe(p.db, tid, f"landed:#{prod}", 1, f"producer #{prod} {status}", now=now - 60)
     return prod, tid
 
