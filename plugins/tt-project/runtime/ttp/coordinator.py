@@ -3102,11 +3102,12 @@ def _application_order(actions: list) -> list[tuple[int, dict]]:
     message (reply, notify, ask_user) names `#ACTION<n>`, every message goes after the other actions, in the
     order the batch listed them: the placeholder finds its task_add and numbered parts keep their order."""
     first = {"config_set": 0, "charter_update": 1}
+    ordinary = len(first)
     late = any(placeholders.names_action(a) for a in actions)
 
     def priority(ia):
         t = str(ia[1].get("type")) if isinstance(ia[1], dict) else ""
-        return first.get(t, 3 if late and t in placeholders.MESSAGES else 2)
+        return first.get(t, ordinary + 1 if late and t in placeholders.MESSAGES else ordinary)
 
     return sorted(enumerate(actions), key=priority)
 

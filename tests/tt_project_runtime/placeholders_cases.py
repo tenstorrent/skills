@@ -190,7 +190,7 @@ def test_an_ask_user_placeholder_is_filled_and_a_template_token_is_refused(env):
 def test_a_lowercase_action_placeholder_is_filled():
     from ttp import placeholders
     assert placeholders.has_action("see #action0")
-    assert placeholders.filled("See task #action0.", [{"type": "task_add"}], {0: 42}) == "See task #42."
+    assert placeholders.filled("See task #action0.", [{"type": "task_add"}], {0: 7}) == "See task #7."
 
 
 def test_a_reordered_reply_passes_only_unapplied_actions_to_the_onhost_check(env, monkeypatch):
