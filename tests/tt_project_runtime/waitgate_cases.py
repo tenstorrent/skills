@@ -281,6 +281,10 @@ def test_a_changed_probe_answer_never_reuses_the_wake_memo(env, tmp_path):
     assert _gate_decide(p, tid).wake
     d = _gate_decide(p, tid, probe=(1, "still running"))
     assert not d.wake and d.by == "rule", "a changed answer must be decided, not replayed from the memo"
+    d = _gate_decide(p, tid, probe=(4, "job failed"))
+    repeated = _gate_decide(p, tid, probe=(4, "job failed"))
+    assert d.wake and not d.extra.get("repeat"), d
+    assert repeated.wake and repeated.extra.get("repeat") and repeated.log_id == d.log_id, repeated
 
 
 def test_a_planned_check_ignores_a_baseline_from_another_wait(env, tmp_path):
