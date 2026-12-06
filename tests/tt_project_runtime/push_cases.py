@@ -24860,6 +24860,36 @@ def test_the_daemon_remakes_a_gone_worktree_when_starting_a_queued_push_fails(en
     assert [r["cause"] for r in settled["retries"]] == [push.GONE_CAUSE]
 
 
+def test_a_detached_push_requeues_its_gone_worktree_without_reacquiring_its_run_lock(env, monkeypatch):
+    """The detached process already holds its inherited run lock: a failed push whose tree went reuses
+    that lock to remake the tree and queue its retry, then releases its restored check output."""
+    import io
+    from ttp import checkdirs, locks, push
+    p = make(env)
+    wt, marker, _ = _gone_push_marker(p)
+    run_lock = locks.try_take([push._run_lock(marker)], "inherited detached push lock")
+    assert run_lock is not None
+    out = p.state / "out"
+    released = []
+    monkeypatch.setattr(push, "keep_run_lock_here", lambda: None)
+    monkeypatch.setattr(push, "_marker_here", None)
+    monkeypatch.setattr(push, "pool_status", None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(push.signal, "signal", lambda *a: None)
+    monkeypatch.setenv("TTP_RUN_DIR", str(out))
+    monkeypatch.setattr(checkdirs, "restore", lambda state, value: out)
+    monkeypatch.setattr(checkdirs, "reports", lambda output: output)
+    monkeypatch.setattr(checkdirs, "release", released.append)
+    monkeypatch.setattr(push, "_run_retrying", lambda *a: (1, "checks failed"))
+    try:
+        assert push.run_detached(p, wt, marker) == push.GONE
+        m = json.loads(marker.read_text())
+        assert m["status"] == "queued" and [r["cause"] for r in m["retries"]] == [push.GONE_CAUSE]
+        assert wt.is_dir() and released == [out]
+    finally:
+        run_lock.close()
+
+
 def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_went(env, monkeypatch):
     """Both settlers read the running marker before one requeues it; the other must re-read its queued
     state under the run lock rather than writing its stale running copy over it as failed."""
@@ -24874,10 +24904,10 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
         both_read.wait(timeout=10)
         return free
 
-    def synced_gone(mark, m):
+    def synced_gone(mark, m, **kwargs):
         if threading.current_thread().name == "second":
             assert remade.wait(timeout=10)
-        result = gone(mark, m)
+        result = gone(mark, m, **kwargs)
         if threading.current_thread().name == "first":
             remade.set()
         return result
@@ -24897,6 +24927,7 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
     assert not any(thread.is_alive() for thread in threads)
     assert results == {"first": "queued", "second": "queued"}
     assert json.loads(marker.read_text())["status"] == "queued" and wt.is_dir()
+    assert push._settle(marker)["status"] == "queued"
 
 
 def test_a_push_whose_worktree_went_exits_gone_with_its_reason_and_claims_no_remote_write(env, capsys, monkeypatch):

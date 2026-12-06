@@ -6155,8 +6155,11 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
         print(f"ttp push: {type(e).__name__}: {e}", file=sys.stderr)
         reason = str(e) if isinstance(e, _Stopped) else None
         rc = 1
-    if rc and not repo.is_dir():   # whatever the last step said, its worktree went: not the change's fault
-        rc, reason = GONE, str(Gone(repo))
+    try:
+        if rc:
+            worktree_there(repo)
+    except Gone as e:   # whatever the last step said, its worktree went: not the change's fault
+        rc, reason = GONE, str(e)
         print(f"ttp push: {reason}; a harness fault, not the change's", file=sys.stderr, flush=True)
         if _requeue_gone(marker, repo, held=True):
             _forget_lock(marker)
