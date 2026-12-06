@@ -258,6 +258,14 @@ def user_arm(db, task: dict) -> tuple[int, str]:
     return mid, ""
 
 
+def policy_stay(policy: list | None, task: dict, ordered: bool = False) -> str:
+    """'policy: <why>' when `task` (its spec read with its named commit ranges' files, policyfiles.with_range_paths)
+    is policy-class against the project's list `policy`, else ''; a task the user ordered onto the arm is never kept."""
+    from . import policyfiles
+    why = "" if ordered or not policy else policyfiles.task_reason(policy, task)
+    return f"policy: {why}" if why else ""
+
+
 def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, policy: list | None = None) -> str:
     """Why `task` stays on Claude now ('' when the arm may take it): the Sonnet route's own stays
     (runclass.code_route), a resource (not on device work the glm_device route takes), a protected class (a `conclusion:` line alone is
@@ -266,7 +274,7 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
     a policy-class spec (policyfiles.task_reason against the project's list `policy`, model-free), an unsupported
     harness. A task the user ordered onto the arm (user_arm) skips the user-order and policy-class checks. A project
     the GLM work route covers has no policy-class stay: GLM writes those files too and the review checks them."""
-    from . import deviceplan, glmwork, policyfiles, route, runclass, tierfloor, urgent
+    from . import deviceplan, glmwork, route, runclass, tierfloor, urgent
     ordered = user_arm(db, task)[0]
     if (task.get("kind") or "") != "code":
         return "not_code"
@@ -302,8 +310,8 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
         return "unchecked"
     if why := glmwork.spec_keeps(task, cfg, db):   # a step GLM never takes (a post, a publish, a refused step) bounces on any route
         return why
-    if policy and not ordered and (why := policyfiles.task_reason(policy, task)):
-        return f"policy: {why}"
+    if why := policy_stay(policy, task, ordered):
+        return why
     s = settings(cfg) or {}
     if s.get("harness") not in HARNESSES:
         return "harness_unsupported"

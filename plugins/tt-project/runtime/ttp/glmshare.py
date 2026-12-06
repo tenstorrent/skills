@@ -347,15 +347,15 @@ def _incidents(db, cfg: dict, runs: list[dict], tasks: dict, until: float) -> in
 
 
 def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: dict, requeued: set,
-            days: float, until: float, fixed: dict | None = None, arm: str = "glm", mine=None) -> dict:
+            days: float, until: float, fixed: dict | None = None, arm: str = "glm", mine=None, keeps=None) -> dict:
     """One arm's quality over tasks `tids` (the module doc); a bounce `fixed` (rollout.fixed_stops) lists from
     before its fix went live is not counted: a task whose every bounce that is lands in q["not_counted"]. A
     task of the GLM arm that bounced and whose last run finished on the core provider keeps only its bounce
     count (a retry after GLM's own failed or reopened work still counts against GLM): its outcome is Opus's,
     not GLM's, so it moves none of the outcome metrics. A bounce that is our own fault counts against no arm:
     one of a task the router now keeps on core from its own words (glmwork.spec_keeps, a routing miss; its
-    deep hand-back too) or of a run whose guard or advisor timed out (_infra_bounce). `mine(run)`: whether a run is
-    the judged arm's (default: on GLM)."""
+    deep hand-back too; `keeps(task)`: a stay the code arm adds, its policy class) or of a run whose guard or advisor
+    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: on GLM)."""
     from . import effort, glmwork, rollout
     mine = mine or row_on_glm
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
@@ -368,7 +368,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
         wants = effort.wants_deep(t.get("result"))
-        kept = arm == "glm" and (bounced or wants) and glmwork.spec_keeps(t, cfg)   # a routing miss: the router keeps it on core now
+        kept = arm == "glm" and (bounced or wants) and (glmwork.spec_keeps(t, cfg) or keeps and keeps(t))   # a routing miss: the router keeps it on core now
         counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"])]
         if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
             continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
@@ -398,6 +398,15 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     q["bounce_pct"] = rate(q["bounces"], q["tasks"])
     q["done_per_day"] = round(q["done"] / days, 2) if days > 0 else None
     return q
+
+
+def _policy_keeps(p):
+    """`keeps` for the code arm's tasks: whether the arm's policy-class check (codearm.policy_stay, the spec read with
+    its named commit ranges' files) keeps a task on Claude now, in the project's own policy list."""
+    from . import codearm, policyfiles
+    policy = policyfiles.load(p.harness)
+    return lambda t: bool(codearm.policy_stay(policy, policyfiles.with_range_paths(p.root, t),
+                                              codearm.user_arm(p.db, t)[0]))
 
 
 def _infra_bounce(run_dir) -> bool:
@@ -1208,7 +1217,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     days = max((now - t0) / 86400, 1e-9)
     fixed = rollout.fixed_stops(getattr(p, "name", ""), "glm_work", "glm_code")
     mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else None   # noqa: E731
-    g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine)
+    g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine, keeps=_policy_keeps(p) if code else None)
     mine = mine or row_on_glm   # noqa: E731
     g["incidents"] += _incidents(db, cfg, [r for t in dev_glm for r in runs.get(t, []) if mine(r)], tasks, now)
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
