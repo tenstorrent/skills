@@ -8335,9 +8335,15 @@ def _checks_unblock_stop(rc_file: Path) -> None:
 
 def _checks_prepare_retry(retry_env: dict) -> dict:
     """Keep this launch's arrival and owned locks while its checks retry once in process."""
-    from . import checkcap, checkjoin
+    from . import checkcap, checkjoin, testslots
     if base := os.environ.get("TTP_PROJECT"):
         checkjoin.forget(Project(base).state)
+    for key in (testslots.LANE_ENV, checkcap.KEPT_ENV):
+        # Adoption pops these and may release them; never duplicate a stale startup descriptor.
+        if key in os.environ:
+            retry_env[key] = os.environ[key]
+        else:
+            retry_env.pop(key, None)
     retry_env = _checks_retry_env(retry_env, _CHECK_RETRY["slot"])
     if _CHECK_RETRY["slot"] is not None:
         _CHECK_RETRY["slot"].close()   # test slots queue again; duplicate locks stay

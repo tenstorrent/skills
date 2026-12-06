@@ -5315,16 +5315,12 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
         t.join(30)
 
 
-def _reexec_release_probe(tmp_path, lost_lanes):
-    """A live re-executed child releases its adopted locks; its parent tries them independently."""
+def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
     from ttp import checkcap, cli, locks, testslots
-    lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
-    lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
-    assert lane is not None and slot_file is not None
-    lane_spec = "not json" if lost_lanes else testslots.keep_lanes(testslots.Grant(0, [lane]))
+    slot_path = tmp_path / "slot"
+    slot_file = locks.try_take([slot_path], "slot")
+    assert slot_file is not None
     slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
-    fds = () if lost_lanes else (lane.fileno(),)
-    fds += (slot_file.fileno(),)
     marker = tmp_path / "released"
     code = f"""
 import io, os, pathlib, sys, time, types
@@ -5334,45 +5330,37 @@ def run_checks(_):
     slot = checkcap.adopt_slot(os.environ.pop(checkcap.KEPT_ENV, ""))
     if slot is not None and lanes is None:
         slot.close()
-        slot = None
-    if lanes is not None:
-        lanes.close()
-    if slot is not None:
-        slot.let_go()
     pathlib.Path({str(marker)!r}).write_text("released")
     time.sleep(60)
 cli.cmd_checks = run_checks
 sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(b"go\\n"))
 raise SystemExit(cli._checks_child(types.SimpleNamespace(rc={str(tmp_path / cli.CHECKS_RC)!r})))
 """
-    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(RUNTIME), pass_fds=fds,
+    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(RUNTIME), pass_fds=(slot_file.fileno(),),
                             env={**os.environ, "PYTHONPATH": str(RUNTIME), checkcap.REEXEC_ENV: "99.0.0",
                                  "TTP_RUN_DIR": str(tmp_path), "TTP_CHECK_OUTPUT_DIR": str(tmp_path),
-                                 testslots.LANE_ENV: lane_spec, checkcap.KEPT_ENV: slot_spec})
-    lane.close()
+                                 testslots.LANE_ENV: "not json", checkcap.KEPT_ENV: slot_spec})
     slot_file.close()
     try:
-        assert proc.poll() is None and _wait_for(marker.exists), "the re-executed child adopted and released its locks"
-        lane_probe = None if lost_lanes else locks.try_take([lane_path], "lane probe")
-        slot_probe = locks.try_take([slot_path], "slot probe")
-        return lane_probe, slot_probe
+        assert proc.poll() is None and _wait_for(marker.exists), "the child adopted and released its locks"
+        probe = locks.try_take([slot_path], "slot probe")
+        assert probe is not None, "lost lanes release the kept host slot to the next process"
+        probe.close()
     finally:
         proc.kill()
         proc.wait(30)
 
 
-def test_reexec_without_a_fault_frees_its_lane_and_slot_when_it_parks_or_yields(tmp_path):
-    lane, slot = _reexec_release_probe(tmp_path, lost_lanes=False)
-    assert lane is not None, "the next process takes the released lane without waiting"
-    assert slot is not None, "the next process takes the yielded host slot without waiting"
-    lane.close()
-    slot.close()
-
-
-def test_reexec_with_lost_lanes_frees_its_kept_slot(tmp_path):
-    _, slot = _reexec_release_probe(tmp_path, lost_lanes=True)
-    assert slot is not None, "lost lanes release the kept host slot to the next process"
-    slot.close()
+def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, monkeypatch):
+    from ttp import checkcap, cli, locks, testslots
+    lane = locks.try_take([tmp_path / "lane"], "lane")
+    retry_env = {testslots.LANE_ENV: testslots.keep_lanes(testslots.Grant(0, [lane]))}
+    lane.close()   # adoption released it and popped its environment entry
+    monkeypatch.delenv(testslots.LANE_ENV, raising=False)
+    monkeypatch.delenv(checkcap.KEPT_ENV, raising=False)
+    monkeypatch.setattr(cli, "_CHECK_RETRY", {"arrived": None, "slot": None})
+    retried = cli._checks_prepare_retry(retry_env)
+    assert testslots.LANE_ENV not in retried and checkcap.KEPT_ENV not in retried
 
 
 def test_a_kept_checks_slot_is_freed_when_the_reexec_fails_or_its_process_dies(env, tmp_path, monkeypatch):
@@ -5513,6 +5501,13 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
             cap.write_text(cap.read_text().replace(
                 "    def close(self) -> None:\n        self.let_go()",
                 "    def close(self) -> None:\n        raise OSError(2, 'forced retry cleanup fault')\n        self.let_go()", 1))
+    if scenario == "parked":
+        where = '            _CHECK_RETRY["slot"] = slot'
+        selected_cli.write_text(selected_cli.read_text().replace(where, where + f"""
+            if os.environ.get(checkcap.REEXEC_ENV) and not Path({str(run / 'park-once')!r}).exists():
+                Path({str(run / 'park-once')!r}).touch()
+                raise checksqueue.Parked()
+""", 1))
     if scenario == "deleted-cwd":
         selected_cli.write_text(selected_cli.read_text().replace(
             '    where = os.path.realpath(getattr(a, "worktree", None) or str(Path.cwd()))',
@@ -5535,14 +5530,14 @@ def _reexec_without_cwd(monkeypatch, tmp_path, repo):
 
 
 @pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure", "cleanup-failure",
-                                      "persistent-startup-failure", "deleted-cwd", "check-oserror"])
+                                      "persistent-startup-failure", "deleted-cwd", "check-oserror", "parked"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
         env, tmp_path, monkeypatch, capsys, scenario):
     # The whole path: a detached child waits for the checks slot while an upgrade replaces its live
     # runtime. Its launcher takes a whole hold or the complete new tree, and a startup fault is never
     # confused with an OSError from the check command itself.
     import signal
-    from ttp import checkcap, cli, locks, testslots
+    from ttp import checkcap, checksqueue, cli, locks, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     rt = tmp_path / "installed" / "runtime"
     shutil.copytree(pathlib.Path(cli.__file__).parents[1], rt, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -5552,8 +5547,12 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     monkeypatch.setattr(cli, "__file__", str(rt / "ttp" / "cli.py"))   # the child imports the installed copy
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
+    if scenario == "parked":
+        monkeypatch.setenv("TTP_TEST_POOL", "2")
+        monkeypatch.setattr(testslots, "pool_room", lambda *a, **k: True)
     monkeypatch.delenv(checkcap.REEXEC_ENV, raising=False)
-    held = checkcap.acquire("other")
+    held = ([testslots.acquire("other 1", project_name="px"), testslots.acquire("other 2", project_name="px")]
+            if scenario == "parked" else [checkcap.acquire("other")])
     ran = tmp_path / "ran"
     pid = None
     try:
@@ -5582,11 +5581,26 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             assert [r.get("pid") for r in lanes] == [pid], "its lane stayed held by the same process"
             if failing_check:
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
-        held.close()
+        if scenario == "parked":
+            info = json.loads((run / cli.CHECKS_PID).read_text())
+            (run / checksqueue.PARK).write_text(json.dumps({"pid": pid, "started": info["started"]}))
+            for g in held:
+                g.close()
+            held = []
+            assert _wait_for(lambda: json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked"))
+            lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
+            slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
+            assert lane_probe is not None and slot_probe is not None, "a parked re-exec holds no lane or host slot"
+            lane_probe.close()
+            slot_probe.close()
+            (run / checksqueue.PARK).unlink()
+        for g in held:
+            g.close()
+        held = []
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
         want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "granted-startup-failure": "0",
                 "cleanup-failure": "75", "persistent-startup-failure": "75", "deleted-cwd": "0",
-                "check-oserror": "1"}[scenario]
+                "check-oserror": "1", "parked": "0"}[scenario]
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
         assert ran.exists() is (want == "0")
         if ran.exists():
@@ -5613,7 +5627,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
                             "persistent-startup-failure", "check-oserror") or \
             testslots.SUITE not in fds.read_text()
     finally:
-        held.close()
+        for g in held:
+            g.close()
         if pid and not _gone_pid(pid):
             os.killpg(pid, signal.SIGKILL)
 
