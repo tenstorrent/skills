@@ -472,8 +472,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                 except Exception:
                     why = None
                 known = gate.get("seen") or (last_gate.get("seen") if last_gate.get("key") == wait_key(prev) else None)
-                key = gate.get("seen") and wait_key(prev) or last_gate.get("key")
-                same = bool(seen and probe[0] in _not_yet() and (not known or known == seen and key == wait_key(prev)))
+                same = bool(seen and probe[0] in _not_yet() and (not known or known == seen))
                 d = Decision(False, "rule", why or PLAN_SLEEP + (f" ({d.reason})" if d else "")) if same else \
                     Decision(True, "event", "its planned check has a new or unrecorded probe answer")
             if (d is None or d.by == "fallback") and probe and probe[0] in _not_yet():
