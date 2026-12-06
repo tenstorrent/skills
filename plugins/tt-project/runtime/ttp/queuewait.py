@@ -23,7 +23,8 @@ item on the same queue was acted on with) folds into it: one act per queue cause
 The coordinator acts in that turn (mustact.acted: a config_set, a task_add or task_update naming the item's
 key or updating the task, or a reply or notify naming the key and the safety rule that holds it). A task and
 queue is one episode (`<task>:<queue>`) from its earliest start, so a start that flips between two sources
-never reopens it; it ends only after GRACE_S with no sign of the wait. Not acted on, it is raised again only
+never reopens it; it ends when the task closes, an urgent wait changes queue, or GRACE_S passes with no sign
+of the wait. Not acted on, it is raised again only
 when its cause (queue, resource, host-held, options left) changes or the wait has doubled since the last raise.
 A checks wait the host-wide checks slots hold (host_held: no coordinator action lifts it) is raised at normal
 and rides along (alerts.RIDE_ALONG). With no option left the user is told once. Once the episode ends its
@@ -49,7 +50,7 @@ KIND = "queue_wait"
 KV = "queue_wait"   # {"open": {episode: {task, queue, since, opened, seen, acted, raise, ans}}, "hist": [ended], "told": [episode],
 #                     "answers": {"<queue>:<res>": {key, cause, depth, wait, at, keys}}}
 DEFAULT_MIN = 30.0
-URGENT_OWN_S = 15 * 60
+PRODUCER_CAP_S = 15 * 60
 GRACE_S = 1800.0   # a wait not seen this long ends its episode; a shorter gap is the same wait
 HIST_KEEP_S = 7 * 86400.0
 HIST_MAX = 300
@@ -642,7 +643,7 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
         if rec is not None and not rec.get("acted") and rec.get("parked"):
             _park_event(db, ep, rec.pop("parked"))
         urgent_limit = 0 if w["queue"] in URGENT_QUEUES and w["held"] else \
-            (thr if w["queue"] == "own" else min(thr, URGENT_OWN_S)) if w["queue"] in URGENT_QUEUES else thr
+            (thr if w["queue"] == "own" else min(thr, PRODUCER_CAP_S)) if w["queue"] in URGENT_QUEUES else thr
         if rec is not None and now - w["since"] >= urgent_limit:
             rec.pop("pending", None)
         if now - w["since"] >= urgent_limit:
