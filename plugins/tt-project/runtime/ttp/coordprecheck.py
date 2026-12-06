@@ -58,7 +58,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
     # The statuses this batch's task_updates set: apply runs them in order, so a dependency requeued
     # or a duplicate cancelled earlier in the batch counts as such (no refusal apply would not make).
     states = {r["id"]: r["status"] for r in db.q("SELECT id, status FROM tasks")}
-    accepted: set[int] = set()   # task_add action indexes that passed this read-only precheck
+    candidates: set[int] = set()   # task_add indexes not refused here; apply alone decides their application
     messages: list[tuple[int, dict, str]] = []   # checked after every task_add, whichever order they were sent
 
     def dead(deps: list):
@@ -158,7 +158,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
                         raise ValueError(f"{why}: drop it from this answer; you are woken then to add it if it is "
                                          f"still needed (STATE's budget lines show the caps)")
                     left[review] -= 1
-                accepted.add(i)
+                candidates.add(i)
             elif t == "sweep":
                 _sweep(p, db, a, home)
             elif t in ("reply", "notify"):
@@ -190,7 +190,10 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
             out.append((i, str(e).replace(f" {coord.INFO_MARK}", "")))
     for i, a, t in messages:
         try:
-            placeholders.filled(a["text"], actions, {n: None for n in accepted}, t)
+            # Stand-in ids remove validated authored references; any placeholder left after expansion is new.
+            text = placeholders.filled(a["text"], actions, {n: -1 for n in candidates}, t)
+            expanded, _ = coord._pending_checked(p, text, [], t)
+            placeholders.filled(expanded, [], {}, t)
         except ValueError as e:
             out.append((i, str(e)))
     return sorted(out)

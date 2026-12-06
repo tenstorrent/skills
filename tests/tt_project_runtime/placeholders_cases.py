@@ -25,10 +25,12 @@ def test_action_placeholder_is_filled_with_the_batch_tasks_id(env, kind):
     assert len(out) == 1 and "ACTION" not in out[0] and f"task #{tid}" in out[0], out
 
 
-def test_action_placeholder_is_filled_when_the_reply_is_listed_before_its_task_add(env):
+@pytest.mark.parametrize("kind", ["reply", "notify"])
+def test_action_placeholder_is_filled_when_the_reply_is_listed_before_its_task_add(env, kind):
     from ttp import coordinator as coord
     p = make(env)
-    probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Task #ACTION1 is queued."}, _ph_task()])
+    extra = {"chat": "c1"} if kind == "reply" else {}
+    probs = coord.apply(p, [{"type": kind, "text": "Task #ACTION1 is queued.", **extra}, _ph_task()])
     tid = p.db.q("SELECT id FROM tasks ORDER BY id DESC LIMIT 1")[0]["id"]
     assert probs == [], probs
     assert f"task #{tid}" in _ph_posted(p)[0] and "ACTION" not in _ph_posted(p)[0]
@@ -110,3 +112,66 @@ def test_the_structured_output_precheck_refuses_a_placeholder_in_the_same_turn(e
     bad = {"tool_input": {"actions": [dict(_ph_task(), kind="nonsense"), reply]}}
     why = coordprecheck.refusal(bad)
     assert why and "#ACTION0" in why, why
+
+
+
+def test_action_placeholder_uses_the_normalized_action_type(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    old = p.db.add_task("Fix the parser", "Fix it.", kind="code")
+    p.db.update_task(old, status="done")
+    update = {"type": "task_update", "id": old, "pr_branch": "fix-parser-2"}
+    reply = {"type": "reply", "chat": "c1", "text": "Task #ACTION0 is queued."}
+    probs = coord.apply(p, [update, reply])
+    new = p.db.one("SELECT id FROM tasks WHERE id > ?", (old,))
+    assert probs == [] and new, (probs, new)
+    assert f"task #{new['id']}" in _ph_posted(p)[0]
+
+    p = make(env)
+    old = p.db.add_task("t", "x", kind="work")
+    before = [r["id"] for r in p.db.q("SELECT id FROM tasks")]
+    probs = coord.apply(p, [_ph_task(), reply])
+    assert any("#ACTION0" in x and "no task_add" in x for x in probs), probs
+    assert [r["id"] for r in p.db.q("SELECT id FROM tasks")] == before
+
+
+def test_a_malformed_action_at_the_placeholder_index_refuses_the_reply():
+    from ttp import placeholders
+    with pytest.raises(ValueError) as e:
+        placeholders.filled("Task #ACTION0", ["not an action"], {})
+    assert "#ACTION0" in str(e.value) and "no task_add" in str(e.value)
+
+
+def test_precheck_defers_a_late_application_rejection_to_apply(env):
+    from ttp import coordinator as coord, coordprecheck
+    p = make(env)
+    actions = [_ph_task(), {"type": "reply", "chat": "c1", "text": "Task #ACTION0 is queued."}]
+    assert coordprecheck.problems(p, actions) == []
+    probs = coord.apply(p, actions, skip_actions={0})
+    assert any("#ACTION0" in x and "not applied" in x for x in probs), probs
+    assert not _ph_posted(p)
+
+
+def test_precheck_also_refuses_a_placeholder_brought_in_by_an_open_ask(env):
+    from ttp import coordprecheck
+    p = make(env)
+    ask = p.db.post("out", "Open task #ACTION0?", chat=None, kind="ask", severity="high")
+    p.db.x("UPDATE messages SET ref='blocking:restriction' WHERE id=?", (ask,))
+    reply = {"type": "reply", "chat": "c1", "text": f"Ask {ask} is still open."}
+    probs = coordprecheck.problems(p, [_ph_task(), reply])
+    assert any("#ACTION0" in why for _, why in probs), probs
+
+
+def test_a_reordered_reply_passes_only_unapplied_actions_to_the_onhost_check(env, monkeypatch):
+    from ttp import coordinator as coord
+    p = make(env)
+    seen = []
+    original = coord._onhost_checked
+
+    def checked(project, text, chat, action, rest, *args):
+        seen.append(rest)
+        return original(project, text, chat, action, rest, *args)
+
+    monkeypatch.setattr(coord, "_onhost_checked", checked)
+    probs = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "Task #ACTION1 is queued."}, _ph_task()])
+    assert probs == [] and seen == [[]], (probs, seen)

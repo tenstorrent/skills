@@ -3097,6 +3097,16 @@ def plain_fields(a: dict) -> dict:
     return a
 
 
+def _application_order(actions: list) -> list[tuple[int, dict]]:
+    """Batch indexes in application order: configuration, charter, ordinary actions, then messages.
+    A reply or notify goes last so its `#ACTION<n>` finds the task_add wherever the batch listed it."""
+    first = {"config_set": 0, "charter_update": 1}
+    ordinary = len(first)
+    first.update(dict.fromkeys(("reply", "notify"), ordinary + 1))
+    return sorted(enumerate(actions), key=lambda ia: first.get(str(ia[1].get("type")), ordinary)
+                  if isinstance(ia[1], dict) else ordinary)
+
+
 def apply(p: Project, actions: list[dict], default_chat: str | None = None, user_turn: bool = False,
           turn: int | None = None, messages: list[int] | None = None, lean: bool = False,
           applied: list | None = None, skip_actions: frozenset | set = frozenset(),
@@ -3144,14 +3154,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     explicit: set[int] = set()   # replies naming `owners` or `delivers`: their promise is never auto-attached
     claimed: list[tuple[int, str | None, list]] = []   # (message, chat, claims) of replies and notifies
     new_tasks: dict[int, int] = {}   # action index -> the task its task_add created (a claim's `action`)
-    # config_set goes first so a cap raised in this turn counts for this turn's task_add actions, then
-    # charter_update so a task added or updated in this turn reads the new charter.
-    # The index stays the original one so replay keys do not change.
-    # A reply or notify goes last, so its `#ACTION<n>` finds the task_add whatever the order the batch lists them.
-    first = {"config_set": 0, "charter_update": 1}
-    first.update(dict.fromkeys(("reply", "notify"), len(first) + 1))
-    indexed = list(enumerate(actions))
-    order = sorted(indexed, key=lambda ia: first.get(str((ia[1] or {}).get("type")), 2))
+    order = _application_order(actions)
     announced = charterpromise.announcing(actions)   # named in a refused charter_update's charter_retry
     turn_asks: list[tuple[int, int]] = []   # (position in order, ask id) of this turn's asks, for `waits_on ask:new`
     new_ask_holds: list[tuple[int, dict, dict]] = []   # (position, task before, update) waiting for a later ask
@@ -3184,7 +3187,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
         try:
             a = plain_fields(normalize_action(a))
             if t == "reply":
-                a["text"] = placeholders.filled(a["text"], as_sent, new_tasks, "reply")
+                a["text"] = placeholders.filled(a["text"], actions, new_tasks, "reply")
                 if why := msgparts.too_long(a["text"], "reply"):
                     raise ValueError(why)
                 chat = a.get("chat") or default_chat
@@ -3200,7 +3203,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 cites = turnrules.check_cites(db, a, chat, notes)
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
-                a["text"] = _onhost_checked(p, a["text"], None if chat in (None, "all") else chat, a, indexed[i + 1:],
+                a["text"] = _onhost_checked(p, a["text"], None if chat in (None, "all") else chat, a, order[k + 1:],
                                             batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "reply")
@@ -4148,7 +4151,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 prguard.approve(db, str(a.get("text") or a.get("value") or ""), int(a.get("id") or 0),
                                 str(a.get("quote") or ""), slack=from_config(cfg), project=p.name)
             elif t == "notify":
-                a["text"] = placeholders.filled(a["text"], as_sent, new_tasks, "notify")
+                a["text"] = placeholders.filled(a["text"], actions, new_tasks, "notify")
                 why = _owned_fix_question(a["text"]) or _false_login_ask(db, a["text"], cfg) \
                     or ghroute.login_ask(a["text"]) \
                     or (outagemsg.bare(a["text"]) if a.get("outage") is True else "")
@@ -4164,7 +4167,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     notes += obligations.check_claims(a["claims"], p)
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
-                a["text"] = _onhost_checked(p, a["text"], None, a, indexed[i + 1:], batch_tasks, notes)
+                a["text"] = _onhost_checked(p, a["text"], None, a, order[k + 1:], batch_tasks, notes)
                 a["text"] = _wakemode_checked(p, a["text"], notes)
                 a["text"], asks = _pending_checked(p, a["text"], notes, "notify")
                 a["text"] = placeholders.filled(a["text"], [], {}, "notify")

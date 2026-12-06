@@ -36,7 +36,8 @@ def filled(text: str, actions: list, new_tasks: dict[int, int | None], what: str
             n = int(m.group(1))
             if n in new_tasks:
                 return m.group(0) if new_tasks[n] is None else f"task #{new_tasks[n]}"
-            task_add = 0 <= n < len(actions) and (actions[n] or {}).get("type") == "task_add"
+            action = actions[n] if 0 <= n < len(actions) else None
+            task_add = isinstance(action, dict) and action.get("type") == "task_add"
             bad.append(f"{m.group(0)}: " + ("its task_add was not applied (it was rejected)"
                                             if task_add else "action %d is no task_add" % n))
             return m.group(0)
