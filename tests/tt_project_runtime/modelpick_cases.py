@@ -425,7 +425,6 @@ def test_model_trip_counts_each_kind_of_bad_outcome(env):
     assert got[good]["side"] == "routed" and got[fixed]["side"] == "core"
 
 
-
 def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     from ttp import modeldemote, modeltrip
     from ttp.prguard import CHECKS_FILE
@@ -441,6 +440,7 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     reviewed = _trip_task(p, "routed", provider="chat")
     core_neutral = _trip_task(p, "routed", provider="chat")
     core_then_neutral = _trip_task(p, "routed", provider="chat")
+    core_marked = _trip_task(p, "core", bad=True, checks=False)
 
     def later_run(tid, checks=None, dispatch=True, provider="chat"):
         first = p.db.one("SELECT note FROM runs WHERE task=?", (tid,))
@@ -451,15 +451,15 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
             (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
             (p.runs / str(rid) / CHECKS_FILE).write_text(json.dumps({"passed": checks}))
 
-    later_run(marked, dispatch=False, provider="claude")
+    later_run(marked, provider="claude")
     later_run(earlier)
     later_run(mixed, checks=False)
     later_run(dispatch_off, checks=False, dispatch=False)
     later_run(bad_then_neutral)
-    later_run(core_neutral, checks=False, dispatch=False, provider="claude")
-    later_run(core_then_neutral, checks=False, dispatch=False, provider="claude")
+    later_run(core_neutral, checks=False, provider="claude")
+    later_run(core_then_neutral, checks=False, provider="claude")
     later_run(core_then_neutral, dispatch=False)
-    for tid in (marked, earlier, mixed, dispatch_off, reviewed):
+    for tid in (marked, earlier, mixed, dispatch_off, reviewed, core_marked):
         rid = p.db.one("SELECT id FROM runs WHERE task=? ORDER BY id", (tid,))["id"]
         p.db.set_kv(f"{modeldemote.NEUTRAL_RUN}{rid}", {"at": now, "by": {"role": "user"}, "why": "our fault"})
     for tid in (bad_then_neutral, core_neutral, core_then_neutral):
@@ -476,7 +476,8 @@ def test_model_trip_neutral_runs_drop_out_and_only_the_last_run_decides(env):
     assert got[bad_then_neutral]["bad"], "an earlier model fault outweighs a later neutral end"
     assert reviewed not in got, "a failed review of work that ended on our side stays neutral"
     assert core_neutral in got and not got[core_neutral]["bad"], "a neutral core retry clears its own checks"
-    assert core_then_neutral not in got, "a neutral last chat run settles an earlier core retry's failed checks"
+    assert got[core_then_neutral]["bad"], "an earlier core retry fault outweighs a later neutral chat run"
+    assert core_marked not in got, "a neutral core sample drops out too"
 
 
 def test_model_trip_counts_only_tasks_open_to_routing(env):
