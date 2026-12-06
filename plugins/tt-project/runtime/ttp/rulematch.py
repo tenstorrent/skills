@@ -128,7 +128,15 @@ def _reported(clause: str, value: str) -> bool:
     return False
 
 
-# Recall is intentional: a status report naming an alias may match; close a false line with rule-gone --keep.
+# Known gaps (accepted):
+# - Recall first: a status or measurement report naming an alias may still match
+#   ('orion is dropping 3 packets', 'since we changed the cable, 3 orion drops').
+#   The coordinator closes such a line with `ttp rule-gone --keep`.
+# - Some nouns that look like report verbs hide an order in their clause: 'records',
+#   'recording', 'observer', 'measures'. For example, 'change the records retention
+#   to 14 days' does not match.
+# - The detector is advisory only: a missed match never blocks work. Do not add more
+#   word heuristics; change the design instead.
 def _names_change(text: str, value: str) -> bool:
     """Whether `value` is the object of a change or the subject of a change predicate."""
     for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text or ""):
