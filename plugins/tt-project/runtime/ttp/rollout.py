@@ -997,7 +997,29 @@ def rearm_refusal(a) -> tuple[str, dict]:
                 "replay": replay, "replay_file": replay_file}
     if model_note:
         evidence["model_check"] = model_note
+    if cut := _replay_slice(_read_replay(replay_file)):
+        evidence["replay_slice"] = cut
     return "", evidence
+
+
+def _read_replay(replay_file: str) -> dict:
+    """The replay result record read from `replay_file` ({} when it is not a JSON object)."""
+    try:
+        data = json.loads(open(replay_file, encoding="utf-8", errors="replace").read())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _replay_slice(data: dict) -> dict:
+    """A bench's per-class slice (no status; integer k and n above 0, a numeric bar) as {model, k, n, bar},
+    else {}."""
+    k, n, bar = data.get("k"), data.get("n"), data.get("bar")
+    if "status" in data or any(isinstance(v, bool) for v in (k, n, bar)):
+        return {}
+    if not (isinstance(k, int) and isinstance(n, int) and n > 0 and isinstance(bar, (int, float))):
+        return {}
+    return {"model": str(data.get("model") or ""), "k": k, "n": n, "bar": bar}
 
 
 def _rearm_replay_owner(path, target, p):
@@ -1009,7 +1031,9 @@ def _rearm_replay_owner(path, target, p):
 
 def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     """(why, skip notice): a replay must use a model that served the target's recent TT runs. The replay
-    itself is excluded from those runs, so it cannot make its otherwise unused model look live."""
+    itself is excluded from those runs, so it cannot make its otherwise unused model look live. The model
+    a result declares it replayed (`replay_model`, or a slice's `model`) is the replay's model; else the
+    model that served the run which drove it."""
     from pathlib import Path
     from . import glmshare
     now = time.time()
@@ -1030,7 +1054,10 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     if total < REARM_MIN_RUNS:
         return ("", f"recent TT-model check skipped: {total} runs in the last 2 days "
                 f"(need {REARM_MIN_RUNS})")
-    model = glmshare.served_model(row["model"], row["note"], row["dir"]) if row else ""
+    data = _read_replay(replay_file)
+    model = str(data.get("replay_model") or _replay_slice(data).get("model") or "")
+    if not model and row:
+        model = glmshare.served_model(row["model"], row["note"], row["dir"])
     if model not in counts:
         used = ", ".join(f"{m} ({n})" for m, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
         return (f"replay model {model or 'unrecorded'} served none of {target.name}'s {total} recent TT-model runs "
@@ -1055,7 +1082,8 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     """(why, file read): why `--replay REF` is no evidence of a passed replay ("" when it is). REF is a
     result.json path, or a run id. An id in both the re-armed project's runs and this project's reads
     the run of the `--fix` task (a task of this project), else refuses naming both files. The run's
-    hand-off must say the replay passed ("done"), or "waiting" with its task done and this its last run
+    hand-off must say the replay passed ("done"; a bench's slice, which has no status, passes when 100*k/n
+    reaches its bar), or "waiting" with its task done and this its last run
     (a run that went into a model-free wait keeps that status; the task's own outcome is the final one),
     and the run must have ended after `not_before` (the rollback it answers: an older passing run is no
     evidence the cause is fixed). Each answer names the file read."""
@@ -1079,6 +1107,13 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     except ValueError:
         return f"no passing replay: {ref} is not a result record ({path})", ""
     status = data.get("status") if isinstance(data, dict) else "nothing"
+    if cut := _replay_slice(data) if isinstance(data, dict) else {}:   # a bench's slice has no status: its bar decides
+        if not cut["model"]:
+            return f"no passing replay: {ref} is a slice that names no model (read {path})", ""
+        if 100 * cut["k"] < cut["bar"] * cut["n"]:
+            return (f"no passing replay: {ref} did not pass ({cut['k']}/{cut['n']} is below its bar "
+                    f"{cut['bar']}; read {path})"), ""
+        status = "done"
     ended = path.stat().st_mtime
     owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one(

@@ -1695,6 +1695,66 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     assert not why and "skipped: 4 runs" in note
 
 
+def _rearm_declared_setup(env, monkeypatch, capsys):
+    """A rollback of glm_device in `target`, five recent TT runs on model-b and model-c, a replay run driven
+    by model-a: (project, target, fix, the replay run's result.json)."""
+    from ttp import project, rollout
+    p, target, fix, head, older = _rearm_setup(env, monkeypatch)
+    _roll(capsys, "set", "glm_device", "2")
+    project.set_account_setting("rollout.run_rearm", True)
+    _rearm_daemon(target, head)
+    monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
+    for run_id, model in enumerate(("model-b", "model-b", "model-c", "model-c", "model-c"), 100):
+        _rearm_tt_run(target, run_id, model)
+    replay = _rearm_runs(target, "done")
+    _rearm_tt_run(target, int(replay), "model-a")
+    rollout.stop_project("glm_device", target.name, "a quality regression")
+    return p, target, fix, target.runs / replay / "result.json"
+
+
+def _rearm_with(capsys, target, fix, path):
+    return _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", str(path))
+
+
+def test_a_rearm_replay_judges_the_model_a_result_declares_not_the_run_that_drove_it(env, monkeypatch, capsys):
+    from ttp import rollout
+    p, target, fix, res = _rearm_declared_setup(env, monkeypatch, capsys)
+    code, out = _rearm_with(capsys, target, fix, res)
+    assert code == 2 and "model-a served none" in out, "nothing declared: the driving run's model decides"
+    for model, ok in (("model-z", False), ("model-b", True)):
+        res.write_text(json.dumps({"status": "done", "summary": "the replay", "replay_model": model}))
+        after = time.time() + 1
+        os.utime(res, (after, after))
+        code, out = _rearm_with(capsys, target, fix, res)
+        assert (code == 0) is ok, out
+        assert ok or f"replay model {model} served none" in out
+    assert target.name not in rollout.rolled_back("glm_device")
+
+
+def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monkeypatch, capsys, tmp_path):
+    from ttp import rollout
+    p, target, fix, res = _rearm_declared_setup(env, monkeypatch, capsys)
+    cut = tmp_path / "result-single_defect.json"
+
+    def write(**fields):
+        cut.write_text(json.dumps({"class": "single_defect", "k": 22, "n": 24, "bar": 56.6,
+                                   "model": "model-b", **fields}))
+        after = time.time() + 1
+        os.utime(cut, (after, after))
+        return _rearm_with(capsys, target, fix, cut)
+
+    code, out = write(k=13)   # 54.2% is below 56.6
+    assert code == 2 and "13/24 is below its bar" in out
+    code, out = write(model="")
+    assert code == 2 and "names no model" in out
+    code, out = write(model="model-z")
+    assert code == 2 and "model-z served none" in out
+    code, out = write()
+    assert code == 0 and "re-armed in " + target.name in out
+    assert rollout.ledger("glm_device")[-1]["replay_slice"] == {"model": "model-b", "k": 22, "n": 24, "bar": 56.6}
+    assert target.name not in rollout.rolled_back("glm_device")
+
+
 def _push_landed_fix(p, repo, title, path):
     """Another fix task landed on the push branch the way _rearm_setup's is: (task, landed head)."""
     fix = p.db.add_task(title, "s", kind="code", status="done", branch=f"ttp/t-{path}")
