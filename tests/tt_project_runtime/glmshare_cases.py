@@ -133,38 +133,39 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     # Inside a wider rollback margin but past the advance margin: the wave holds.
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 3, "min_base": 5, "rollback_pts": 50}}}, now)
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
-def test_an_exhausted_tail_budget_rejects_a_stale_cache_entry(tmp_path, monkeypatch):
-    from ttp import glmshare
-    output = tmp_path / "output.jsonl"
+
+def test_a_run_s_served_model_is_read_from_its_tail_once_across_restarts(tmp_path, monkeypatch):
+    import importlib
+    from ttp import glmshare, route
+    run = tmp_path / "run"
+    run.mkdir()
+    output = run / "output.jsonl"
     output.write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
-    glmshare._TAILS.clear()
-    assert glmshare._last_model(output) == _GS_GLM
-    output.write_text(json.dumps({"message": {"model": "replacement-model-with-a-new-size"}}) + "\n")
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 0)
+    reads = []
+    real_open = open
 
-    @glmshare._tail_budget
-    def read():
-        return glmshare._last_model(output), glmshare._TAIL_STATE.partial
+    def counted_open(file, mode="r", *args, **kwargs):
+        if str(file).endswith("output.jsonl"):
+            reads.append(str(file))
+        return real_open(file, mode, *args, **kwargs)
 
-    assert read() == ("", True)
-    glmshare._TAILS.clear()
-
-
-
-def test_tail_cache_tolerates_eviction_by_a_concurrent_judge(tmp_path, monkeypatch):
-    from ttp import glmshare
-    output = tmp_path / "output.jsonl"
-    output.write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
-
-    class Evicted(dict):
-        def pop(self, key, *args):
-            self.clear()   # a concurrent judge evicts the selected entry before this judge removes it
-            return super().pop(key, *args)
-
-    monkeypatch.setattr(glmshare, "_TAIL_CAP", 1)
-    monkeypatch.setattr(glmshare, "_TAILS", Evicted(old=((0, 0), "old")))
-    assert glmshare._last_model(output) == _GS_GLM
-
+    monkeypatch.setattr("builtins.open", counted_open)
+    assert glmshare.served_model("asked", "{}", str(run)) == _GS_GLM
+    importlib.reload(glmshare)   # a daemon restart keeps nothing in memory
+    assert glmshare.served_model("asked", "{}", str(run)) == _GS_GLM and len(reads) == 1
+    assert not glmshare.row_on_tt({"provider": "claude", "model": "asked", "note": "{}", "dir": str(run)})
+    assert len(reads) == 1   # a row off the chat provider never reads its tail
+    with real_open(output, "a") as f:
+        f.write(json.dumps({"message": {"model": "replacement-model"}}) + "\n")
+    assert glmshare.served_model("asked", "{}", str(run)) == "replacement-model" and len(reads) == 2
+    # A run that ends now records its model in its note, so no judge reads its tail.
+    note, done = {}, tmp_path / "done"
+    done.mkdir()
+    (done / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+    glmshare.record_served(_GS_GLM, note, done)
+    assert note[glmshare.MODEL_USED] == _GS_GLM and not (done / glmshare.SERVED_FILE).exists()
+    assert glmshare.row_on_tt({"provider": route.TO, "model": _GS_GLM, "note": json.dumps(note), "dir": str(done)})
+    assert len(reads) == 3
 
 
 def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatch):
@@ -184,7 +185,8 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
         p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     expected = glmshare.judge(p, cfg, now)
     assert expected["state"] == "worse"
-    glmshare._TAILS.clear()
+    for kept in tmp_path.glob(f"*/{glmshare.SERVED_FILE}"):
+        kept.unlink()   # a cold start: no run's served model read yet
     reads = []
     real_open = open
 
@@ -236,7 +238,7 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
     p.db.set_kv(glmwork.HELD_KV, changed)
     assert loop_pass(judge_due=False) == changed   # a real judge-settings change drops the old verdict
     assert d._glm_work_out is None
-    glmshare._TAILS.clear()
+    assert len(reads) == 6   # later judges found each run's served model kept
 
 
 def test_a_glm_judge_exception_keeps_the_last_verdict(env, monkeypatch):
@@ -978,13 +980,8 @@ def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_w
         p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     v = glmshare.judge_code(p, _GS_CFG, now)
     assert v["state"] == "worse", v
-    glmshare._TAILS.clear()
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 2)
-    partial = glmshare.judge_code(p, _GS_CFG, now)
-    assert partial["state"] == "wait" and "incomplete" in partial["why"]
-    complete = glmshare.judge_code(p, _GS_CFG, now)
-    assert complete == v
-    glmshare._TAILS.clear()
+    monkeypatch.setattr(glmshare, "TAIL_BYTES", None)   # a tail read now would fail
+    assert glmshare.judge_code(p, _GS_CFG, now) == v   # each run's served model was kept by the first pass
     assert "worse than the Claude baseline past the rollback margin: first review pass rate" in v["why"]
     assert {s["signal"] for s in v["signals"]} == {"first review pass rate", "bounce rate", "tasks done per day"}
     assert _gs_verdict(v, "first review pass rate") == "worse"
@@ -1113,8 +1110,7 @@ def test_glm_share_probe_window_ignores_rollout_changes_that_leave_the_project_c
     assert glmshare.probes_on_since(p) == 0.0
 
 
-def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_baseline(
-        env, tmp_path, monkeypatch):
+def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_baseline(env, monkeypatch):
     from ttp import glmshare, modelquota, project, rollout, route
     monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-quota-home")
     p = make(env)
@@ -1130,22 +1126,8 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
         alt = {"from": _GS_GLM, "to": m, "n": 1, "why": "empty", "until": now}
         _gs_run(p, tid, t0 + 3600 * (i + 1), 1, model=m, note={route.KEY: {"to": "chat", "model": m, modelquota.KEY: alt}})
         _gs_review(p, tid, "done" if ok else "failed")
-        d = tmp_path / f"alternate-{tid}"
-        d.mkdir()
-        (d / "output.jsonl").write_text(json.dumps({"message": {"model": m}}) + "\n")
-        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     v = glmshare.judge_quota(p, _GS_CFG, now)
     assert (v["state"], v["model"]) == ("worse", "alt-a"), v
-    glmshare._TAILS.clear()
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 2)
-    partial = glmshare.judge_quota(p, _GS_CFG, now)
-    assert partial["state"] == "wait" and "incomplete" in partial["why"]
-    later = [glmshare.judge_quota(p, _GS_CFG, now) for _ in range(4)]
-    assert later[-1] == v
-    first_worse = next(i for i, got in enumerate(later) if got["state"] == "worse")
-    assert all(got == v for got in later[first_worse:])   # an incomplete alternate never replaces a completed worse
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 64)
-    glmshare._TAILS.clear()
     assert v["why"].startswith("alternate alt-a: worse than the Claude baseline") and "Claude baseline 4 with" in v["why"]
     # An alternate's runs are its own by the model they ran on, not by a GLM name (alt-a has none).
     tasks, runs = glmshare._tasks(p.db, tids), glmshare._worker_runs(p.db, tids)

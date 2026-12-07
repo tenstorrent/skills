@@ -71,11 +71,9 @@ from __future__ import annotations
 
 import bisect
 import datetime
-import functools
 import json
 import math
 import re
-import threading
 from collections import Counter
 from pathlib import Path
 
@@ -149,58 +147,45 @@ def row_on_glm(r: dict) -> bool:
 def row_on_tt(r: dict) -> bool:
     """A runs row was served by its requested TT model, a recorded alternate or stand-in, not a core fallback."""
     from . import ctxfork, modelquota, modelrank
+    if r.get("provider") != route.TO:
+        return False
     asked = str(r.get("model") or "")
     served = served_model(asked, r.get("note"), r.get("dir"))
     standin_for = modelrank.ran(asked, r.get("note"))[1]
     core = lambda m: any(ctxfork.same_model(m, f) for f in ctxfork.FAMILIES)   # noqa: E731
-    return bool(served) and r.get("provider") == route.TO and not core(asked) and not core(served) and (
+    return bool(served) and not core(asked) and not core(served) and (
         served == asked or served == modelquota.served_by(r.get("note")) or bool(standin_for))
 
 
-_TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
-_TAIL_CAP = 512                 # entries kept: a tail is re-read at most once per changed file
-_TAIL_READS = 64                # uncached tail reads one judge pass may make; cached tails are free
-_TAIL_STATE = threading.local() # this thread's judge pass: reads left, and whether a complete pass still needs reads
-
-
-def _tail_budget(fn):
-    """Bound a judge pass's uncached tail reads; nested judges share the budget and later passes resume."""
-    @functools.wraps(fn)
-    def call(*args, **kwargs):
-        if getattr(_TAIL_STATE, "left", None) is not None:
-            return fn(*args, **kwargs)
-        _TAIL_STATE.left, _TAIL_STATE.partial = _TAIL_READS, False
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _TAIL_STATE.left, _TAIL_STATE.partial = None, False
-    return call
+SERVED_FILE = "served-model.json"   # a run folder's record of the model its output.jsonl tail names
 
 
 def record_served(model: str, note: dict, run_dir) -> None:
-    """Record the model that served a chat run in its note when its row's model is not it: an endpoint
-    that falls back for capacity serves another model while the row keeps the asked-for one."""
-    m = _last_model(Path(run_dir) / "output.jsonl")
+    """Record the model that served a chat run in its note, so judges never read its tail again: the last
+    model its output.jsonl names when an endpoint that falls back for capacity served another model while the
+    row keeps the asked-for one, else the session-reported or asked-for model."""
+    m = _last_model(Path(run_dir) / "output.jsonl", keep=False)
     if m and m != str(model or "") and str(note.get(MODEL_USED) or model or "") == str(model or ""):
         note[MODEL_USED] = m   # the session-reported model was only the asked-for one
+    elif not note.get(MODEL_USED) and model:
+        note[MODEL_USED] = str(model)
 
 
-def _last_model(path: Path) -> str:
+def _last_model(path: Path, keep: bool = True) -> str:
     """The model the run's last main-thread answer names, from its output.jsonl tail (bounded: the last
-    TAIL_BYTES); "" when it names none. The tail of a finished run does not change, so it is cached."""
+    TAIL_BYTES); "" when it names none. A run that ended before its note recorded this keeps the answer in
+    its folder's SERVED_FILE, keyed by the output's size and mtime, so each tail is read once across restarts."""
     try:
         st = path.stat()
     except OSError:
         return ""
-    hit = _TAILS.get(str(path))
-    if hit and hit[0] == (st.st_size, st.st_mtime):
-        return str(hit[1])
-    left = getattr(_TAIL_STATE, "left", None)
-    if left is not None:
-        if not left:
-            _TAIL_STATE.partial = True
-            return ""
-        _TAIL_STATE.left = left - 1
+    key, kept = [st.st_size, st.st_mtime], path.with_name(SERVED_FILE)
+    try:
+        hit = json.loads(kept.read_text())
+        if hit.get("key") == key:
+            return str(hit.get("model") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
     out = ""
     try:
         with open(path, "rb") as f:
@@ -219,10 +204,12 @@ def _last_model(path: Path) -> str:
                     out = str(m)
     except OSError:
         return ""
-    if len(_TAILS) >= _TAIL_CAP:
-        for old in list(_TAILS)[:1]:
-            _TAILS.pop(old, None)   # another judge may have evicted it already
-    _TAILS[str(path)] = ((st.st_size, st.st_mtime), out)
+    try:
+        if keep:   # a note that records it makes the file needless
+            from .project import write_json
+            write_json(kept, {"key": key, "model": out})
+    except OSError:
+        pass   # read again next time
     return out
 
 
@@ -1188,14 +1175,12 @@ def _failing_first(sig: list[dict]) -> list[dict]:
     return sorted(sig, key=lambda s: rank.get(s["verdict"], 2))
 
 
-@_tail_budget
 def judge(p, cfg: dict, now: float) -> dict:
     """{"state": "ok" | "worse" | "wait", "why", "n", "signals"}: the project's GLM arm against its own Claude
     baseline (the module doc); n is the GLM tasks with an outcome."""
     return _judge_arms(p, cfg, now, False)
 
 
-@_tail_budget
 def judge_code(p, cfg: dict, now: float) -> dict:
     """The glm_code flag's judge: the project's code-arm tasks (codearm's records) against its own Claude
     baseline on the metrics the flag owns: first review pass rate, bounce rate and tasks done per day. It waits
@@ -1208,7 +1193,6 @@ def judge_code(p, cfg: dict, now: float) -> dict:
     return _judge_arms(p, cfg, now, True)
 
 
-@_tail_budget
 def judge_quota(p, cfg: dict, now: float) -> dict:
     """The glm_quota_alt wave judge: each quota alternate's tasks in this project (first run there) against its own
     Claude baseline; the worst alternate's verdict, naming it in `model` (rollout rolls back `<project>:<model>`)."""
@@ -1281,8 +1265,6 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     out = lambda state, why: {"state": state, "why": f"{why}; {nums}", "n": n, "signals": sig,   # noqa: E731
                               "glm_pct": g["first_pass_pct"], "base_pct": b["first_pass_pct"],
                               "base_window": [round(lo, 3), round(now, 3)]}
-    if getattr(_TAIL_STATE, "partial", False):
-        return out("wait", "served-model evidence is incomplete; deferring the verdict to a complete pass")
     if g["incidents"]:
         return out("worse", f"{g['incidents']} device incident(s) on {who} runs")
     if n < st["min_tasks"] or b["decided"] < st["min_base"]:

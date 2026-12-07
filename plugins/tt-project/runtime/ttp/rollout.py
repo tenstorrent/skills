@@ -713,11 +713,6 @@ def wave_tick(now: float | None = None, judge=None, projects: dict | None = None
     rolled back for that flag alone (the others stay); at auto, when every project left in the current wave is ok
     (and none went worse), the next wave opens. The ledger records each move; returns those records. The hour limit
     and the lock make a call from every project's daemon safe; judging runs outside the lock."""
-    from . import glmshare
-    return glmshare._tail_budget(_wave_tick)(now=now, judge=judge, projects=projects, by=by)
-
-
-def _wave_tick(now: float | None = None, judge=None, projects: dict | None = None, by: str = "daemon") -> list[dict]:
     from .project import write_json
     now = time.time() if now is None else now
     cfg = settings()

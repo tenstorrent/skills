@@ -1432,6 +1432,7 @@ class Daemon:
         self._rank_job: threading.Thread | None = None   # the chat model ranking refresh (refresh_model_ranking)
         self._rank_tried, self._rank_out = 0.0, None
         self._glm_work_job: threading.Thread | None = None   # the run-tail-reading judge, applied by a later loop pass
+        self._wave_job: threading.Thread | None = None   # the release-wave judges (rollout.wave_tick)
         self._glm_work_out: tuple[dict, dict] | None = None
         self._scores_job: threading.Thread | None = None   # the model scoreboard (refresh_model_scores)
         self._scores_tried = 0.0
@@ -2733,12 +2734,23 @@ class Daemon:
                 log(self.p, f"code arm tick failed: {type(e).__name__}: {e}"[:300])
         # Release waves (rollout.wave_tick): the account-wide gate, hourly per flag under the rollout lock, then
         # this project's own wave moves, rollbacks and overrides as coordinator events (rollout.project_events).
+        # The judges read every project's runs, so the gate runs in a thread; the loop only starts it.
         if now - getattr(self, "_rollout_waves_checked", 0.0) >= 300:
             self._rollout_waves_checked = now
             try:
-                for rec in rollout.wave_tick(now, by=f"daemon:{self.p.name}"):
-                    log(self.p, f"rollout: {rec['flag']} {rec['op']} {rec.get('wave', rec.get('project'))}: "
-                                f"{rec.get('why')}"[:300])
+                if self._wave_job is None or not self._wave_job.is_alive():
+                    name = self.p.name
+
+                    def waves() -> None:
+                        try:
+                            for rec in rollout.wave_tick(now, by=f"daemon:{name}"):
+                                log(self.p, f"rollout: {rec['flag']} {rec['op']} "
+                                            f"{rec.get('wave', rec.get('project'))}: {rec.get('why')}"[:300])
+                        except Exception as e:   # the ledger keeps the last verdicts
+                            log(self.p, f"rollout wave tick failed: {type(e).__name__}: {e}"[:300])
+
+                    self._wave_job = threading.Thread(target=waves, name="rollout-waves", daemon=True)
+                    self._wave_job.start()
                 rollout.project_events(self.p, now)
             except Exception as e:   # never holds the loop
                 log(self.p, f"rollout wave tick failed: {type(e).__name__}: {e}"[:300])

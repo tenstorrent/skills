@@ -913,9 +913,10 @@ def test_the_one_paste_rollout_is_harmless_to_paste_again_and_keeps_the_current_
     assert rollout.level("glm_work") == rollout.AUTO and rollout.wave_at("glm_work") == 1
     assert len(rollout.ledger("glm_work")) == entries, "a second paste records nothing"
 
-def test_wave_tick_bounds_cold_tail_reads_and_defers_until_the_verdict_is_complete(
-        env, capsys, tmp_path, monkeypatch):
+def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, capsys, tmp_path, monkeypatch):
     from ttp import glmshare, rollout
+    from ttp.daemon import Daemon
+    from ttp.project import Project
     now = 1_000_000_000.0 + 60 * 86400
     t0 = now - 5 * 86400
     cfg = {"route": {"glm_work": {"min_tasks": 6, "min_base": 4, "worse_p": 1.0}}}
@@ -930,40 +931,36 @@ def test_wave_tick_bounds_cold_tail_reads_and_defers_until_the_verdict_is_comple
             (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
             p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
         p.set_config("route.glm_work", {**cfg["route"]["glm_work"], "model": _GS_GLM})
-    expected = glmshare.judge(projs["alpha"], cfg, now)
-    assert expected["state"] == "worse"
-    glmshare._TAILS.clear()
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 2, raising=False)
+    # A cold start: no run's served model read yet. The wave thread opens each project itself: a sqlite connection serves only the thread that made it.
+    monkeypatch.setattr(rollout, "local_projects", lambda: {n: Project(p.base) for n, p in projs.items()})
     reads = []
     real_open = open
 
     def slow_open(file, mode="r", *args, **kwargs):
         if str(file).endswith("output.jsonl") and "b" in mode:
             reads.append(str(file))
-            time.sleep(0.05)
+            time.sleep(0.1)
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)
     _roll(capsys, "waves", "glm_work", "alpha,beta")
     _roll(capsys, "set", "glm_work", "auto")
+    daemon = Daemon(projs["alpha"].base)
+    daemon._load_config()
+    monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
+    daemon._device_ab_checked = daemon._glm_work_judged = now
     started = time.monotonic()
-    assert rollout.wave_tick(now, glmshare.judge, projs) == []
-    elapsed = time.monotonic() - started
-    assert len(reads) == 2 and elapsed < 0.5, (len(reads), elapsed)
-    for i in (1,):
-        assert rollout.wave_tick(now + i * 3600, glmshare.judge, projs) == []
-        assert len(reads) == 2 * (i + 1)
-    recs = rollout.wave_tick(now + 7200, glmshare.judge, projs)
-    assert [(r["op"], r["project"]) for r in recs] == [("project_rollback", "alpha")]
-    assert len(reads) == 6 and expected["why"][:200] in rollout.rolled_back("glm_work")["alpha"]["why"]
-    for i in (4, 5):
-        assert rollout.wave_tick(now + i * 3600, glmshare.judge, projs) == []
-        assert len(reads) == 2 * i
-    recs = rollout.wave_tick(now + 21600, glmshare.judge, projs)
-    assert [(r["op"], r["project"]) for r in recs] == [("project_rollback", "beta")]
-    assert len(reads) == 12
-    glmshare._TAILS.clear()
-
+    daemon.watch_run_classes()
+    assert time.monotonic() - started < 0.5 and len(reads) < 12
+    job = daemon._wave_job
+    daemon._run_class_checked = daemon._rollout_waves_checked = 0.0
+    daemon.watch_run_classes()
+    assert daemon._wave_job is job   # one wave pass at a time
+    job.join(timeout=30)
+    assert not job.is_alive() and len(reads) == 12
+    assert "worse than the Claude baseline" in rollout.rolled_back("glm_work")["alpha"]["why"]
+    rollout.wave_tick(now + 3600, glmshare.judge, projs)
+    assert len(reads) == 12   # a later pass, as after a restart, reads no tail again
 
 
 def test_the_wave_gate_waits_then_advances_once_every_project_of_the_wave_is_ok_once_an_hour(env, capsys, tmp_path):
