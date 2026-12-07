@@ -9352,6 +9352,8 @@ def cmd_leftover_procs(a) -> None:
     """A hand-off check (worker.handoff_checks): exit 1 while a done hand-off's task still has live
     processes in its own worktree (leftoverprocs.py), 0 when it has none, 2 when it cannot tell."""
     from . import leftoverprocs
+    if a.orphans:
+        sys.exit(_leftover_orphans(a))
     if a.stop is not None:
         sys.exit(_leftover_stop(a))
     path = a.result or os.environ.get("TTP_RESULT_JSON") or ""
@@ -9369,6 +9371,27 @@ def cmd_leftover_procs(a) -> None:
     if msg:
         print(msg)
     sys.exit(rc)
+
+
+def _leftover_orphans(a) -> int:
+    """`ttp leftover-procs --orphans [--stop] [--dry-run]`: list this project's orphaned processes (leftoverstop.
+    orphans), or with --stop end them. 0 when none is left alone, 2 when a device user is (reported, kept)."""
+    from . import leftoverstop
+    p = Project(os.environ["TTP_PROJECT"]) if os.environ.get("TTP_PROJECT") else here()
+    if p is None:
+        die("ttp leftover-procs --orphans: no project here; run it from the project root")
+    if not leftoverstop.PROC.is_dir():
+        print("ttp leftover-procs --orphans: no /proc on this host: nothing can be attributed", file=sys.stderr)
+        return REFUSED_RC
+    stop = a.stop is not None and not a.dry_run
+    r = leftoverstop.stop_orphans(p, a.pid, dry=not stop)
+    for t in r["stopped"]:
+        print(f"{'stopped' if stop else 'orphan'} pid {t['pid']}: {t['cmd'] or '?'} ({t['why']})")
+    for t in r["kept"]:
+        print(f"left alone pid {t['pid']}: {t['cmd'] or '?'}: {t['why']}", file=sys.stderr)
+    if not r["stopped"] and not r["kept"]:
+        print("no orphaned processes of this project")
+    return REFUSED_RC if r["kept"] else 0
 
 
 def _leftover_stop(a) -> int:
@@ -18057,12 +18080,19 @@ def ttp_parser():
         "this user whose environment carries this project's TTP_PROJECT, the task's TTP_TASK and a TTP_RUN_DIR of "
         "one of its recorded runs. SIGTERM, then SIGKILL after 5 s; it prints each pid stopped and the locks "
         "freed, and writes a receipt to the feed. A running task's, another task's, project's or user's "
-        "process, a `ttp detach` job's, one using a device, and any it cannot attribute are refused (exit 2)."))
+        "process, a `ttp detach` job's, one using a device, and any it cannot attribute are refused (exit 2). "
+        "--orphans lists, and with --stop ends, this project's orphans: processes of this user in the project's own "
+        "service cgroup that no live run or daemon owns and whose owner is gone (their TTP_PROJECT folder no longer "
+        "exists, or their working directory is a deleted test sandbox). SIGTERM, then SIGKILL after 5 s, a receipt "
+        "in the feed. A device user is left alone and reported (exit 2); a process outside that cgroup is never touched."))
     s.add_argument("result", nargs="?", help="the hand-off's result.json (default: TTP_RESULT_JSON)")
     s.add_argument("--task", type=int, help="the task id (default: TTP_TASK_ID)")
-    s.add_argument("--stop", type=int, metavar="TASK", help="stop this ended task's own leftover processes")
+    s.add_argument("--stop", type=int, nargs="?", const=-1, metavar="TASK",
+                   help="stop this ended task's own leftover processes (with --orphans: no task)")
+    s.add_argument("--orphans", action="store_true", help="list this project's orphaned processes; with --stop, "
+                   "end them (see below)")
     s.add_argument("--pid", type=int, action="append", help="with --stop: only this pid (repeatable); "
-                                                            "refused unless it is the task's own")
+                                                            "refused unless it is the task's own (--orphans: an orphan)")
     s.add_argument("--dry-run", action="store_true", help="with --stop: list what it would stop and refuse")
     s.set_defaults(fn=cmd_leftover_procs)
 

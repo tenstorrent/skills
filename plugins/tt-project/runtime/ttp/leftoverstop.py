@@ -26,7 +26,15 @@ TERM_S, and one receipt event (task, pids, commands, locks freed) goes to the fe
 coordinator: all of the task's attributed processes, or only the named pids, each refused with its reason
 when it is not (another user's, another project's, another task's, a running task's, unattributable). A
 sandboxed caller, which cannot see the processes, queues the request (jobstop.QUEUE) for the daemon,
-which checks again. Linux only (/proc); elsewhere nothing is attributable and nothing is stopped."""
+which checks again. Linux only (/proc); elsewhere nothing is attributable and nothing is stopped.
+
+Orphans (orphans(), stop_orphans(), `ttp leftover-procs --orphans [--stop] [--dry-run]`, and the self-watch
+stop in daemon.check_self_watch): a process of this user in this project's own service cgroup that no live run
+or the daemon owns (none is among its ancestors in that cgroup) and whose owner is gone: its TTP_PROJECT
+folder no longer exists, or its working directory is a deleted test sandbox. It needs no task, and a
+`ttp detach` marker does not shield it. A device or device lock's user, and a broker client, is left alone and reported; a process
+outside the cgroup is never read as one. SIGTERM, SIGKILL after TERM_S, a leader's group whole only when
+every member is an orphan; one receipt event (ORPHAN_EVENT, low)."""
 from __future__ import annotations
 
 import json
@@ -196,13 +204,17 @@ def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) ->
 GUARDED = "the caller, one of its ancestors, a running worker or the daemon"
 
 
-def _untouchable(p: Project, pid: int, env: dict) -> str | None:
-    if env.get("TTP_DETACHED"):
-        return "a `ttp detach` job's process: stop it with `ttp detach --stop`"
+def _device_why(p: Project, pid: int) -> str | None:
     dl = lock_dirs(p)
     if any(f.startswith(DEVICE_PREFIX) or _device_lock(p, f, dl) for f in _fds(pid)):
         return "uses a device or holds a device lock: end it through the device's broker"
     return None
+
+
+def _untouchable(p: Project, pid: int, env: dict) -> str | None:
+    if env.get("TTP_DETACHED"):
+        return "a `ttp detach` job's process: stop it with `ttp detach --stop`"
+    return _device_why(p, pid)
 
 
 def _members(pgid: int) -> list[int]:
@@ -440,3 +452,77 @@ def serve(p: Project, m: dict) -> list[dict]:
     """The daemon's side of request(): check again and stop; the receipt goes to the feed."""
     r = stop(p, int(m["leftovers"]), m.get("pids"), by="ttp leftover-procs --stop (queued)")
     return [r] if r.get("stopped") else []
+
+
+ORPHAN_EVENT = "orphan_procs_stopped"
+SANDBOX = "ttp-pytest"   # the folder-name prefix of a test run's scratch sandbox
+SANDBOX_WHY = "its working folder is a deleted test sandbox"
+
+
+def _stale(pid: int, env: dict) -> str:
+    """Why `pid`'s owner is gone ("" when it is not): its TTP_PROJECT folder no longer exists, or its
+    working directory is a deleted test sandbox."""
+    if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]):
+        return "its project folder no longer exists"
+    try:
+        cwd = os.readlink(PROC / str(pid) / "cwd")
+    except OSError:
+        return ""
+    return SANDBOX_WHY if cwd.endswith(" (deleted)") and SANDBOX in cwd else ""
+
+
+def _under(pid: int, unit: str, guarded: set[int]) -> bool:
+    """Whether a guarded process (a live run, the daemon) is among `pid`'s ancestors inside `unit`."""
+    from . import churnwatch
+    up = churnwatch.ppid(pid, PROC)
+    for _ in range(64):
+        if not up or up <= 1 or churnwatch.owner(up, PROC) != unit:
+            return False
+        if up in guarded:
+            return True
+        up = churnwatch.ppid(up, PROC)
+    return False
+
+
+def orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[list[dict], list[dict]]:
+    """(this project's orphans, orphans left alone with why). An orphan runs as this user in the project's
+    own service cgroup, is no guarded process and under none, and its owner is gone (_stale). A device or
+    device lock's user or a broker client is left alone and reported. A leader's "pgid" is set so its group can go whole."""
+    from . import churnwatch, service
+    from .jobstop import _client
+    unit = service.unit_name(p)
+    guarded = _guarded(p) if guarded is None else guarded
+    found, kept = [], []
+    for pid in _uid_pids() if pids is None else pids:
+        if pid in guarded or churnwatch.owner(pid, PROC) != unit or (start := _start(pid)) is None:
+            continue
+        env = _read_env(pid)
+        if env is None or not (why := _stale(pid, env)) or _under(pid, unit, guarded):
+            continue
+        cmd = churnwatch.clean(_cmd(pid)[:CMD_CHARS])
+        if dev := _device_why(p, pid) or ("a device broker's client: end it through the broker"
+                                          if _client(_cmd(pid).split()) else None):
+            kept.append({"pid": pid, "cmd": cmd, "why": dev})
+        else:
+            found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,
+                          "pgid": pid if _pgrp(pid) == pid else None})
+    return found, kept
+
+
+def stop_orphans(p: Project, pids=None, by: str = "ttp leftover-procs --orphans --stop", dry: bool = False) -> dict:
+    """End this project's orphans (orphans()): SIGTERM, SIGKILL after TERM_S, a leader's group whole only
+    when every member is an orphan. One receipt event (ORPHAN_EVENT, low) names pids, commands and why.
+    {stopped, kept, text}."""
+    found, kept = orphans(p, pids)
+    if dry or not found:
+        return {"stopped": found, "kept": kept, "dry": dry}
+    # A group goes whole only while every member is an orphan right now, a child forked since the scan included.
+    stopped = end(found, group_ok=lambda g: bool(m := _members(g)) and {t["pid"] for t in orphans(p, m)[0]} >= set(m))
+    text = (f"stopped {len(stopped)} orphaned process{'es' if len(stopped) != 1 else ''} of this project ({by}): "
+            + "; ".join(f"pid {t['pid']}: {t['cmd'] or '?'} ({t['why']})" for t in stopped))
+    fp = f"{ORPHAN_EVENT}:" + ",".join(f"{t['pid']}@{t['start']}" for t in stopped)
+    if not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+        p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status) VALUES(?,?,?,?,?,?,?,?)",
+               (time.time(), "daemon" if by.startswith("daemon") else "ttp", ORPHAN_EVENT, fp, "low", text,
+                json.dumps({"pids": [t["pid"] for t in stopped], "by": by, "text": text}), "handled"))
+    return {"stopped": stopped, "kept": kept, "text": text}

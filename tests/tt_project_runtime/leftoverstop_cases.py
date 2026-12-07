@@ -397,3 +397,104 @@ def test_no_shipped_default_starts_a_sandbox(env, monkeypatch):
         assert Claude().launch_sandbox(argv) == ""
     assert coordtools.hook_settings()["sandbox"] == {"enabled": False}
     assert coordtools.hook_settings(full=True)["sandbox"] == {"enabled": False}
+
+
+def _orph_world(tmp_path, p, procs):
+    """A fake /proc (tmp_path/proc) from pid -> {ppid, pgid, cg (a unit name), env, cwd, fds}; a pid with no
+    "cg" is in a user slice outside any tt-project unit. Nothing in it is a real process."""
+    root = tmp_path / "proc"
+    for pid, s in procs.items():
+        d = root / str(pid)
+        (d / "fd").mkdir(parents=True)
+        (d / "stat").write_text(f"{pid} (x) S {s.get('ppid', 1)} {s.get('pgid', pid)} 0 0 0 0 0 0 0 0 1 0 0 0 20 0 1 0 {pid + 7} 0 256\n")
+        unit = f"/app.slice/{s['cg']}.service" if s.get("cg") else "/user.slice/session-1.scope"
+        (d / "cgroup").write_text(f"0::/user.slice{unit}\n")
+        (d / "cmdline").write_bytes(s.get("cmd", "sh -c loop").replace(" ", "\0").encode() + b"\0")
+        env = s.get("env")
+        if env is not None:
+            (d / "environ").write_bytes(b"\0".join(f"{k}={v}".encode() for k, v in env.items()) + b"\0")
+        if s.get("cwd"):
+            os.symlink(s["cwd"], d / "cwd")
+        for i, target in enumerate(s.get("fds", ())):
+            os.symlink(target, d / "fd" / str(i))
+    return root
+
+
+def _orph_procs(p, tmp_path):
+    from ttp import service
+    unit, gone = service.unit_name(p), str(tmp_path / "gone" / "tt-project")
+    sandbox = "/dev/shm/ttp-pytest-1-abc/pytest-of-u/pytest-0/test_x_0/repo (deleted)"
+    return {
+        100: {"cg": unit, "env": {"TTP_PROJECT": gone, "TTP_DETACHED": "1"}, "pgid": 100},   # a detach wrapper, owner gone
+        101: {"cg": unit, "env": {"TTP_PROJECT": gone}, "ppid": 100, "pgid": 100},           # its child
+        102: {"cg": unit, "env": {"TTP_PROJECT": str(p.base), "TTP_DETACHED": "1"}, "cwd": str(tmp_path), "pgid": 103},   # a live job
+        103: {"cg": unit, "env": {}, "cwd": sandbox},                                        # deleted test sandbox only
+        104: {"cg": "tt-project-other", "env": {"TTP_PROJECT": gone}, "cwd": sandbox},       # another project's unit
+        105: {"cg": unit, "env": {"TTP_RUN_ID": "7"}},                                       # a live run (guarded)
+        106: {"cg": unit, "env": {"TTP_PROJECT": gone}, "ppid": 105},                         # under that run
+        107: {"cg": unit, "env": {"TTP_PROJECT": gone}, "fds": ["/dev/tenstorrent/0"]},      # a device user
+        108: {"env": {"TTP_PROJECT": gone}, "cwd": sandbox},                                 # outside any unit
+        109: {"cg": unit, "env": None, "cwd": sandbox},                                      # environ unreadable
+        110: {"cg": unit, "env": {"TTP_PROJECT": gone}, "cmd": "tt-device-mcp run -- sleep 60"},   # a broker client
+    }
+
+
+def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, tmp_path, monkeypatch):
+    """In the project's own service cgroup: a process whose TTP_PROJECT folder is gone (even carrying a
+    detach marker) or whose cwd is a deleted test sandbox is an orphan, with its leader's group. A live
+    detached job, another unit's process, one outside any unit, a run's descendant and an unreadable one
+    are not; a device user is reported and kept."""
+    from ttp import leftoverstop
+    p = make(env)
+    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
+    found, kept = leftoverstop.orphans(p)
+    assert {t["pid"] for t in found} == {100, 101, 103}
+    assert [t["pid"] for t in kept] == [107, 110] and "device" in kept[0]["why"] and "broker" in kept[1]["why"]
+    assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103}
+    assert "deleted test sandbox" in next(t for t in found if t["pid"] == 103)["why"]
+    assert "no longer exists" in next(t for t in found if t["pid"] == 100)["why"]
+
+
+def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_path, capsys, monkeypatch):
+    """`ttp leftover-procs --orphans` and `--dry-run` only list; `--orphans --stop` ends each orphan (the
+    group whole when every member is one) and writes one low receipt event; a device user is left alone
+    (exit 2); the kill guard is not involved, no real process is signalled."""
+    from ttp import cli, leftoverstop
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
+    ended = []
+    monkeypatch.setattr(leftoverstop, "end", lambda t, term_s=0, group_ok=None: ended.append((t, group_ok)) or t)
+    for argv in (["--orphans"], ["--orphans", "--stop", "--dry-run"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["leftover-procs", *argv])
+        got = capsys.readouterr()
+        assert e.value.code == 2 and "orphan pid 100" in got.out and "left alone pid 107" in got.err and "left alone pid 110" in got.err and not ended
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--orphans", "--stop"])
+    out = capsys.readouterr().out
+    assert e.value.code == 2 and "stopped pid 103" in out and "stopped pid 107" not in out
+    (targets, group_ok), = ended
+    assert {t["pid"] for t in targets} == {100, 101, 103}
+    assert group_ok(100) and not group_ok(103)   # group 100 is all orphans; 103's holds a live job
+    from ttp import service
+    unit = service.unit_name(p)
+    _orph_world(tmp_path, p, {112: {"cg": unit, "env": {"TTP_PROJECT": str(tmp_path / "gone")}, "ppid": 100, "pgid": 100}})
+    assert group_ok(100), "a child of the orphan that forked after the listing is an orphan too"
+    _orph_world(tmp_path, p, {113: {"cg": unit, "env": {"TTP_PROJECT": str(p.base)}, "ppid": 1, "pgid": 100}})
+    assert not group_ok(100), "a live process that joined the group after the listing keeps the group from being signalled"
+    ev = p.db.one("SELECT severity, status, text FROM events WHERE kind=?", (leftoverstop.ORPHAN_EVENT,))
+    assert ev["severity"] == "low" and "pid 100" in ev["text"] and "pid 103" in ev["text"]
+
+
+def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkeypatch):
+    """No orphan: the route says so, stops nothing, exits 0."""
+    from ttp import cli, leftoverstop
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, {1: {"env": {}}}))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--orphans", "--stop"])
+    assert e.value.code == 0 and "no orphaned processes" in capsys.readouterr().out
