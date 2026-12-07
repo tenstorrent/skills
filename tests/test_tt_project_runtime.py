@@ -18125,7 +18125,6 @@ def test_endpoint_rate_limit_waits_extend_the_wall_clock_at_most_by_the_limit(tm
     assert info["stopped"] == "timeout" and elapsed < 2 * limit + _load_scaled(4), info
     assert info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info
     assert f"wall extended by {limit} s for endpoint rate-limit waits" in log
-    assert f"wall extended by {limit} s for endpoint rate-limit waits" in (tmp_path / "c/run/progress.md").read_text()
     # Capacity backoff counts too, also for a bridge with no quota counter; the two add up.
     info, _ = _run_with_quota_wait(tmp_path / "d", None, limit, 1.5 * limit, busy_s=limit)
     assert info["stopped"] is None and info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info

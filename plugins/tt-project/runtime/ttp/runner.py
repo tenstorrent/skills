@@ -824,10 +824,7 @@ def supervise(run_dir: Path) -> int:
             lim["quota"] = credit - min(held, credit)   # the part of the credit the endpoint's waits account for
             if lim["quota"] and (not st["quota_said"] or lim["quota"] - st["quota_said"] >= QUOTA_SAY_EVERY_S):
                 st["quota_said"] = lim["quota"]
-                said = f"wall extended by {lim['quota']:.0f} s for endpoint rate-limit waits"
-                print(f"runner: {said}", flush=True)
-                with project.open_append(run_dir / "progress.md") as pf:
-                    pf.write(f"{_clock(env)} {said}\n")
+                print(f"runner: wall extended by {lim['quota']:.0f} s for endpoint rate-limit waits", flush=True)
             wait = bridge.server_wait_s() if bridge is not None else 0.0
             lim["up"], lim["wait"] = up, wait
             hit = serverhealth.limit_hit(up, wait if agent_rule else 0.0, timeout_s,
