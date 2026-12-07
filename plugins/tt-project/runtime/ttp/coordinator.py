@@ -8877,13 +8877,19 @@ def _duplicate_refile(p: Project, entry: dict, why: str | None, user_turn: bool,
                       messages: list[int] | None) -> bool:
     """Whether the coordinator forgot `entry` as a re-filed duplicate: its `why` says so, or cites only where
     the rule came from (a user message posted before `entry` was written, which is no withdrawal); no explicit
-    user withdrawal (a quote of their words, or a cite of a later message); and every distinctive phrase
+    user withdrawal (a quote of their words, a cite of a later message, or for a user rule their later message
+    naming it); and every distinctive phrase
     restated in other live entries. Only that whole case softens an inferred withdrawal."""
     from .project import USER_CITE
-    if not (_REFILE_WHY.search(why or "") or USER_CITE.search(why or "")) or _withdrawn(
-            p.db, entry["body"], user_turn, why, messages=messages, since=_stamp_ts(entry["created"]),
-            inferred=False):
+    why, born = why or "", _stamp_ts(entry["created"])
+    if not (_REFILE_WHY.search(why) or USER_CITE.search(why)) or _withdrawn(
+            p.db, entry["body"], user_turn, why, messages=messages, since=born, inferred=False):
         return False
+    if not _own_decision(entry) and messages:   # a user rule: their later message naming it still withdraws it
+        later = [r["id"] for r in p.db.q(f"SELECT id FROM messages WHERE ts>=? AND id IN ({','.join('?' * len(messages))})",
+                                         [born, *messages])]
+        if later and _withdrawn(p.db, entry["body"], user_turn, why, messages=later, since=born):
+            return False
     live = {e["name"]: echoes._flat(e["body"]) for e in p._memory_entries() if e["name"] != entry["name"]}
     rec = {"old": entry["body"], "source": ""}
     phrases = echoes.phrases(entry["body"])

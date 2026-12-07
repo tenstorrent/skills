@@ -442,11 +442,12 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
     p = make(env)
     rule = "Use `archive-queue` for scheduled exports (user msg #5)."
     def forget(why, old_text=rule, live_text=rule, cite_after=False):
+        said = _echo_said(p, old_text)   # the user's turn: their message, then the coordinator's entries
+        __import__("time").sleep(0.01)
         old = p.add_memory(old_text, kind="fact")
         live = p.add_memory(live_text, kind="restriction", standing=True)
-        said = _echo_said(p, old_text)
         if cite_after:   # the user's message posted after the entry: citing it is their withdrawal
-            why = f"{why}; user msg #{said} withdrew it"
+            why = f"{why}; user msg #{_echo_said(p, 'Drop it.')} withdrew it"
         p.db.set_kv(echoes.RETIRED_KEY, [])
         coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": why}], user_turn=True, turn=1,
                     messages=[said])
@@ -467,6 +468,15 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
         assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
     rec, hits = forget("dropped", old_text=rule, live_text=rule, cite_after=True)
     assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
+    # A user rule with two copies, one forgotten as a duplicate, after the user's later message naming it: theirs.
+    a, b = p.add_memory("Hold deploys during the `quiet-window` each Friday.", kind="preference"), \
+        p.add_memory("Hold deploys during the `quiet-window` each Friday. ", kind="preference")
+    p.db.set_kv(echoes.RETIRED_KEY, [])
+    said = _echo_said(p, "Forget the quiet-window each Friday, deploy any day.")
+    coord.apply(p, [{"type": "memory_forget", "name": a.stem, "why": "duplicate"}], user_turn=True, turn=1,
+                messages=[said])
+    assert [r["kind"] for r in echoes.records(p)] == [echoes.WITHDRAWN]
+    p.forget_memory(b.stem)
     mixed = "Use `archive-queue` and `legacy-export` for scheduled exports (user msg #5)."
     for why in ("duplicate of the standing entry", "re-filed as a standing restriction"):
         rec, hits = forget(why, old_text=mixed)   # a phrase no live entry restates: still the user's rule
