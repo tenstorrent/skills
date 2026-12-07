@@ -14219,15 +14219,17 @@ def test_a_run_held_by_the_start_gate_lets_go_of_the_load_pass_it_took_at_its_ga
     load = [20.0]
     _fake_load1(monkeypatch, load)
     floor = [checkcap.slot_dir() / f"{testslots.LOAD_FLOOR}.lock"]
-    took, got = threading.Event(), []
+    took, go, got = threading.Event(), threading.Event(), []
 
     def run():
         testslots._RESERVED.grant = locks.try_take(floor, "held", "load-guard pass")
         took.set()
+        go.wait(5)   # the pass is read as held before the run reaches its slot wait
         got.append(testslots.acquire("held", wait_s=10))
     t = threading.Thread(target=run)
     t.start()
     assert took.wait(5) and locks.try_take(floor, "early", "load-guard pass") is None
+    go.set()
     other, end = None, time.time() + 5
     while other is None and time.time() < end:
         time.sleep(0.05)
