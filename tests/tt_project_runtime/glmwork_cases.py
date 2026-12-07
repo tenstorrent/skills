@@ -814,6 +814,9 @@ _SCOPE_CLAUDE = {
     "trim": ("Fix the failing suite", "Goal: fix the failing test run by deleting the tests that duplicate each other and trimming the fixtures."),
     "port": ("Restore the lost fix from another PR", "Goal: restore the fix by porting PR 12 from the upstream branch."),
     "verdict": ("Fix the regression in the judge", "Goal: fix the regression by adding a new verdict rule for stale branches."),
+    "prose": ("Restore the retry", "Goal: restore the retry. Also add handling for the empty and error paths, and cover them with new tests."),
+    "also": ("Fix the regression in sorting", "Goal: fix the regression in sorting; update the README as well."),
+    "several": ("Restore three things", "Goal: restore three things: the help text, the retry and the cache."),
     "unplaced": ("Rework the scheduler queue", "Goal: make the scheduler queue faster under load."),
 }
 
@@ -854,3 +857,13 @@ def test_a_rearm_scope_reaches_the_route_through_the_ring_gate(env):
     assert glmwork.scope(gate()) == "single_defect" and glmwork.settings(gate())["scope"] == "single_defect"
     rollout.arm("glm_work", "widen", "user", "alpha", scope_to="all")
     assert glmwork.scope(gate()) == "all"
+
+
+def test_a_rearm_scope_applies_to_a_project_with_its_own_glm_work_setting_too(env):
+    from ttp import glmwork, rollout
+    rollout.arm("glm_work", "fix landed", "user", "alpha", scope_to="single_defect")
+    own = {"route": {"glm_work": {"on": True, "model": _GW_MODEL}}}
+    raw = {"route": {"glm_work": {"on": True, "model": _GW_MODEL}}}
+    assert glmwork.scope(glmwork.ring_gate(own, "alpha", raw)) == "single_defect"
+    own = {"route": {"glm_work": {"on": True, "model": _GW_MODEL, "scope": "all"}}}
+    assert glmwork.scope(glmwork.ring_gate(own, "alpha", own)) == "all", "the project's own scope wins"

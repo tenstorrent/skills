@@ -328,18 +328,24 @@ def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
     from . import deviceplan, rollout
     try:
         if rollout.own_setting(raw, rollout.FLAGS[KEY]["key"]):
-            return deviceplan.gate(cfg, project, raw)
+            return _scoped(deviceplan.gate(cfg, project, raw), project)
         on = rollout.on(KEY, project, raw)
     except Exception:
         on = False
     g = {**_raw(cfg), "on": on}
-    if on and "scope" not in g:
-        g["scope"] = rollout.scope(KEY, project)   # a re-arm's scope; the project's own `scope` wins
     g.pop("device_only", None)
     cfg["route"] = {**(cfg.get("route") or {}), KEY: g}
     deviceplan.gate(cfg, project, raw)
     if not on and deviceplan.settings(cfg)["on"]:
         cfg["route"][KEY] = {**_raw(cfg), "device_only": True}
+    return _scoped(cfg, project)
+
+
+def _scoped(cfg: dict, project: str) -> dict:
+    """`cfg` with the scope a re-arm gave `project` (rollout.scope) unless its own `route.glm_work.scope` is set."""
+    from . import rollout
+    if covered(cfg) and "scope" not in _raw(cfg):
+        cfg["route"] = {**cfg["route"], KEY: {**_raw(cfg), "scope": rollout.scope(KEY, project)}}
     return cfg
 
 
@@ -482,10 +488,13 @@ SINGLE_FIX = re.compile(
     r"|fix(?:es|ing)?\b[^\n.]{0,30}?\b(?:regression|off-by-one|failing|broken|crash))\b")
 # A numbered or `Part N` step line: two of them are several requirements, not one defect.
 STEP_LINE = re.compile(r"(?im)^[ \t>*#-]*(?:\d+[.)]|(?:part|step)\s+\d+\b)")
+# Prose that adds a second requirement: also, as well, both, edge or error paths, or a count of things to fix.
+MORE_WORK = re.compile(r"(?i)\b(?:also|additionally|as\s+well|in\s+addition|both|edge\s+cases?|error\s+paths?"
+                       r"|(?:two|three|four|several|multiple|many|each|every)\s+(?:things|defects|bugs|issues|fixes|cases|places))\b")
 # The cuts to the test suite, new rule or verdict logic and outside-repo input that make a change more than a repair.
 TEST_TRIM = re.compile(r"(?i)\b(?:delet\w+|remov\w+|drop\w*|trim\w*|prun\w+|cut)\b[^\n.]{0,50}?\b(?:tests?|test\s+cases?|assertions?)\b"
                        r"|\bnet\s+test\s+(?:deletion|removal|loss)\b")
-NEW_LOGIC = re.compile(r"(?i)\b(?:add|adds|introduce|implement|create|new)\b[^\n.]{0,40}?"
+NEW_LOGIC = re.compile(r"(?i)\b(?:add|adds|adding|introduc\w+|implement\w*|creat\w+|new)\b[^\n.]{0,40}?"
                        r"\b(?:rules?|verdicts?|gates?|classifiers?|detectors?|heuristics?|polic(?:y|ies))\b|\bverdict\s+logic\b")
 OUTSIDE_INPUT = re.compile(r"(?i)\b(?:port|cherry-?pick|backport|salvage)\w*\b[^\n.]{0,60}?\b(?:pr|pull\s+request|patch|diff|branch|upstream)\b"
                            r"|/pull/\d+|\bpull\s+request\s+#?\d+|\bPR\s*#?\d+|https?://")
@@ -494,13 +503,13 @@ OUTSIDE_INPUT = re.compile(r"(?i)\b(?:port|cherry-?pick|backport|salvage)\w*\b[^
 def scope_keeps(task: dict, cfg: dict) -> str:
     """Why the project's scope keeps a code `task` on Claude ('' when it fits or the scope is `all`). With scope
     `single_defect` only a one-defect repair goes to the TT arm: its title or goal restores, deflakes or fixes one
-    nit (SINGLE_FIX), and its own words hold no second requirement (STEP_LINE), test deletion (TEST_TRIM), new rule
+    nit (SINGLE_FIX), and its own words hold no second requirement (STEP_LINE, MORE_WORK), test deletion (TEST_TRIM), new rule
     or verdict logic (NEW_LOGIC) or outside-repo input such as a PR to port (OUTSIDE_INPUT). A task none of these
     places goes to Claude. Model-free; other kinds are not read."""
     if scope(cfg) != "single_defect" or str(task.get("kind") or "") != "code":
         return ""
     text, own = f"{task.get('title') or ''}\n{own_spec(task.get('spec'))}", own_spec(task.get("spec"))
-    if len(STEP_LINE.findall(own)) > 1:
+    if len(STEP_LINE.findall(own)) > 1 or _unnegated(MORE_WORK, text):
         return "scope: more than one requirement, not a single defect"
     for rx, what in ((TEST_TRIM, "removes tests"), (NEW_LOGIC, "adds rule or verdict logic"),
                      (OUTSIDE_INPUT, "takes input from outside the repo")):
