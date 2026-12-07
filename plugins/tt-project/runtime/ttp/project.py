@@ -3706,10 +3706,20 @@ def account_keys() -> list[str]:
     return sorted([f"{s}.{k}" for s, ks in ACCOUNT_KEYS.items() for k in ks] + list(ACCOUNT_NESTED_KEYS))
 
 
+def account_key_problem(dotted: str) -> str | None:
+    """Why `ttp config --account <dotted> VALUE` is refused (not an account-level key), else None. A key a
+    project reads gets its per-project form first, so a cut message still says how to set it."""
+    sec, _, key = dotted.partition(".")
+    if key in ACCOUNT_KEYS.get(sec, set()) or dotted in ACCOUNT_NESTED_KEYS:
+        return None
+    per = f"; it is set per project: ttp config <project> {dotted} VALUE" if unknown_key_hint(dotted) is None else ""
+    return f"{dotted} is not an account-level setting{per}; the account-level ones are: {', '.join(account_keys())}"
+
+
 def set_account_setting(dotted: str, value: Any) -> None:
     sec, _, key = dotted.partition(".")
-    if key not in ACCOUNT_KEYS.get(sec, set()) and dotted not in ACCOUNT_NESTED_KEYS:
-        raise ValueError(f"{dotted} is not an account-level setting; those are: {', '.join(account_keys())}")
+    if why := account_key_problem(dotted):
+        raise ValueError(why)
     data = load_account_settings()
     for k in sorted(ACCOUNT_NESTED_KEYS | {dotted}):   # load_account_settings leaves these out: keep them
         v = value if k == dotted else account_value(k)

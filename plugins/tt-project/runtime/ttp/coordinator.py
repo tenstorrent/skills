@@ -48,6 +48,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     charterpromise,
     ghroute,
     chartertemplate,
+    configquote,
     configwho,
     coordfix,
     convgate,
@@ -3209,7 +3210,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     if (b or {}).get("type") == "reply" and (b.get("chat") or default_chat) == chat])
                 if why := pointers.refused(a["text"], "reply", later):
                     raise ValueError(why)
-                if why := handback.refused(a["text"], "reply"):
+                if why := handback.refused(a["text"], "reply") or configquote.refused(a["text"], "reply"):
                     raise ValueError(why)
                 if a.get("claims"):
                     notes += obligations.check_claims(a["claims"], p)
@@ -4013,6 +4014,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 for f in placeholders.MESSAGES["ask_user"]:
                     if a.get(f):
                         a[f] = placeholders.filled(a[f], actions, new_tasks, "ask_user")
+                        if why := configquote.refused(a[f], "ask_user"):
+                            raise ValueError(why)
                 least = str(a.get("least_disruptive") or "").strip()
                 text = a["text"].strip()
                 # Gates that judge only the form or a likely overlap send the ask with a flag (a note and
@@ -4175,7 +4178,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     raise ValueError(why)
                 later = pointers.later_parts(a["text"], [
                     str(b.get("text") or "") for _, b in order[k + 1:] if (b or {}).get("type") == "notify"])
-                if why := pointers.refused(a["text"], "notify", later):
+                if why := pointers.refused(a["text"], "notify", later) or configquote.refused(a["text"], "notify"):
                     raise ValueError(why)
                 if a.get("claims"):
                     notes += obligations.check_claims(a["claims"], p)
