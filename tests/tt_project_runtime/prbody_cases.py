@@ -411,6 +411,10 @@ def test_pr_body_check_covers_graphql_update_issue_on_a_pr(env, tmp_path, monkey
     rc, err, ran = gh("api", "graphql", "-f", "query=" + upd % "I_kwDOdef")
     assert rc == 0 and ran and seen() == [], err
     assert len(asked()) == 1
+    from ttp import prguard
+    query = 'mutation($body:String!){updateIssue(input:{id:"I_kwDOdef",body:$body}){issue{url}}}'
+    args = ["api", "graphql", "-f", "query=" + query, "-f", "body=" + "word " * 400]
+    assert prguard.form_problem(args, cfg=p.config()) is None
 
 
 def test_pr_body_check_covers_repository_id_paths(env, tmp_path, monkeypatch):

@@ -297,7 +297,7 @@ API_PULLS_RE = re.compile(r"^/?(?:repos/([^/]+)/([^/]+)|repositories/(\d+))/pull
 API_ISSUE_RE = re.compile(r"^/?(?:repos/([^/]+)/([^/]+)|repositories/(\d+))/issues/(\d+)/?$")
 GQL_PR_RE = re.compile(r"\b(createPullRequest|updatePullRequest|updateIssue)\b")
 GQL_PR_ONLY_RE = re.compile(r"\b(createPullRequest|updatePullRequest)\b")
-GQL_ID_RE = re.compile(r'\b(?:id|pullRequestId)\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\$(\w+))')
+GQL_ID_RE = re.compile(r'\bid\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\$(\w+))')
 # A `body:` argument: a block string, a string or a variable.
 GQL_BODY_RE = re.compile(r'\bbody\s*:\s*(?:"""((?:[^"\\]|\\.|"(?!""))*)"""|"((?:[^"\\\n]|\\.)*)"|\$(\w+))')
 GQL_INPUT_VAR_RE = re.compile(r"\binput\s*:\s*\$(\w+)")
@@ -424,9 +424,7 @@ def graphql_bodies_any(args: list[str], stdin_text: str | None, cwd: str | None,
 
 
 def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, real: str | None = None,
-                    host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True,
-                    edits: list[tuple[str, str]] | None = None,
-                    tagged: list[tuple[str, str]] | None = None) -> tuple[str, list[str]]:
+                    host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True) -> tuple[str, list[str]]:
     """The action and the PR bodies a GraphQL createPullRequest or updatePullRequest sets, and an
     updateIssue's unless every node it names is a plain issue (`issues`). Only the queries `match`
     keeps are read."""
@@ -462,63 +460,32 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
     for q in queries:
         if issues and not GQL_PR_ONLY_RE.search(q) and _plain_issues(q, variable, value, real, host):
             continue
-        found = [(m.start(), "body", m) for m in GQL_BODY_RE.finditer(q)]
-        found += [(m.start(), "input", m) for m in GQL_INPUT_VAR_RE.finditer(q)]
-        for pos, kind, m in sorted(found):
-            operation_action, operation = _graphql_operation_at(q, pos)
-            if kind == "input":   # the whole input object passed as a variable
-                v = variable(m.group(1))
-                if not isinstance(v, dict) or "body" not in v:
-                    continue
-                body = _text(value(v["body"]))
-            else:
-                block, string, var = m.groups()
-                if var:
-                    body = _text(variable(var))
-                elif string or not block:
-                    try:
-                        body = json.loads(f'"{string}"')
-                    except ValueError:
-                        body = string
-                else:
-                    body = textwrap.dedent(block.replace('\\"""', '"""')).strip("\n")
-            bodies.append(body)
-            if tagged is not None:
-                tagged.append((operation_action, body))
-            if edits is not None and operation_action == "edit":
+        for block, string, var in GQL_BODY_RE.findall(q):
+            if var:
+                bodies.append(_text(variable(var)))
+            elif string or not block:
                 try:
-                    nodes = _graphql_ids(operation, variable, value)
-                except _Unread:
-                    nodes = []
-                edits.append((nodes[0] if len(nodes) == 1 else "", body))
+                    bodies.append(json.loads(f'"{string}"'))
+                except ValueError:
+                    bodies.append(string)
+            else:
+                bodies.append(textwrap.dedent(block.replace('\\"""', '"""')).strip("\n"))
+        for var in GQL_INPUT_VAR_RE.findall(q):   # the whole input object passed as a variable
+            v = variable(var)
+            if isinstance(v, dict) and "body" in v:
+                bodies.append(_text(value(v["body"])))
     return action, bodies
-
-
-def _graphql_operation_at(q: str, pos: int) -> tuple[str, str]:
-    operations = list(GQL_PR_RE.finditer(q))
-    before = [m for m in operations if m.start() <= pos]
-    current = before[-1] if before else None
-    if not current:
-        return "edit", q
-    later = [m for m in operations if m.start() > current.start()]
-    end = later[0].start() if later else len(q)
-    return ("create" if current.group(1) == "createPullRequest" else "edit"), q[current.start():end]
-
-
-def _graphql_ids(q: str, variable, value) -> list[str]:
-    nodes = [_text(variable(var)) if var else string for string, var in GQL_ID_RE.findall(q)]
-    for var in GQL_INPUT_VAR_RE.findall(q):
-        v = variable(var)
-        if isinstance(v, dict):
-            nodes += [_text(value(v[k])) for k in ("id", "pullRequestId") if k in v]
-    return nodes
 
 
 def _plain_issues(q: str, variable, value, real: str | None, host: list[str]) -> bool:
     """Every node an updateIssue query names (`id:` inline, in a variable or in its input object) is a
     plain issue, as the real gh tells it. None named, or one not told: False (the body is checked)."""
+    nodes = []
     try:
-        nodes = _graphql_ids(q, variable, value)
+        nodes += [_text(variable(var)) if var else string for string, var in GQL_ID_RE.findall(q)]
+        for var in GQL_INPUT_VAR_RE.findall(q):
+            v = variable(var)
+            nodes.append(_text(value(v.get("id"))) if isinstance(v, dict) else "")
     except _Unread:
         return False
     return bool(nodes) and all(node_type(real, n, host) == "Issue" for n in nodes)

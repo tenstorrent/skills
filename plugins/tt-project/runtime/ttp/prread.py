@@ -4,8 +4,8 @@ The gh wrapper (prguard.main) records a hash of each PR body a run reads (`gh pr
 the PR) in the run folder, and before each body edit (`gh pr edit --body/--body-file`, a REST PATCH
 setting `body`, the same on an issue that is a PR) fetches the live body: changed, or never read in
 this run, the edit is refused and the live text saved for the run to merge its change into. The body
-itself is compared, not updatedAt. A GraphQL edit fetches its PR by node id for the same check; gh
-aliases are not covered.
+itself is compared, not updatedAt. A GraphQL edit setting a PR body is refused in a run (`gh pr edit`
+checks it); gh aliases are not covered.
 """
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ def _body_hash(body: str) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _gh_fetch(real: str, args: list[str]) -> tuple[str, str, str] | None:
-    """(owner/repo#n, live body, node id) of the PR `args` fetch, or None when it cannot be read."""
+def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
+    """(owner/repo#n, live body) of the PR `args` fetch, or None when it cannot be read."""
     from . import ghroute
     from .prguard import pr_key
     try:
@@ -40,9 +40,7 @@ def _gh_fetch(real: str, args: list[str]) -> tuple[str, str, str] | None:
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     key = pr_key(str((got or {}).get("url") or ""))
-    if key and isinstance(got, dict):
-        return key, str(got.get("body") or ""), str(got.get("id") or got.get("node_id") or "")
-    return None
+    return (key, str(got.get("body") or "")) if key and isinstance(got, dict) else None
 
 
 def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[str, list[str], str | None] | str | None:
@@ -59,7 +57,7 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
             url = ISSUE_URL_RE.match(target)
             target = f"https://{url[1]}/{url[2]}/{url[3]}/pull/{url[5]}" if url else target
             return ["pr", "view", *([target] if target else []), *(r for k in repo for r in (k, opts[k])),
-                    "--json", "url,body,id"]
+                    "--json", "url,body"]
         if args[1] == "view":
             jq = [opts[k] for k in ("-q", "--jq", "-t", "--template") if k in opts]
             shown = "body" in (opts.get("--json") or "body") and "body" in (jq or ["body"])[-1]
@@ -90,23 +88,14 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
     rest = args[1:]
     endpoint, method = _api_target(rest)
     if is_graphql(endpoint):
-        edits = []
-        bodies = _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search,
-                                 edits=edits)[1]
-        if not bodies:
-            return None
-        if len(edits) != 1 or not edits[0][0]:
-            return "refused: edit one PR body per call in a run, so each is checked against its live body"
-        node, body = edits[0]
-        query = "query=query($id:ID!){node(id:$id){... on PullRequest {url body id}}}"
-        fetch = ["api", *api_host(rest), "graphql", "-f", query, "-f", f"id={node}",
-                 "--jq", ".data.node | {url, body}"]
-        return "edit", fetch, body
+        if _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search)[1]:
+            return "refused: edit a PR body with `gh pr edit --body-file`, which checks it against the live body"
+        return None
     m = REST_PR_RE.match(endpoint) or API_ISSUE_RE.match(endpoint)
     if not m or not m.group(4):
         return None
     pulls = re.sub(r"/issues/(\d+)/?$", r"/pulls/\1", endpoint)
-    fetch = ["api", *api_host(rest), pulls, "--jq", "{url: .html_url, body: .body, id: .node_id}"]
+    fetch = ["api", *api_host(rest), pulls, "--jq", "{url: .html_url, body: .body}"]
     if method == "GET":
         jq = _opts(rest, ("-q", "--jq", "-t", "--template"))
         return ("read", fetch, None) if pulls == endpoint and (not jq or "body" in jq[-1]) else None
@@ -121,23 +110,6 @@ def _fetch_alias(fetch: list[str]) -> str:
     return "fetch:" + _body_hash(json.dumps(fetch))
 
 
-def _fetch_host(fetch: list[str]) -> str:
-    """The GitHub host a live-body fetch targets, defaulting as gh does."""
-    from .prbody import _repo_host
-    from .prguard import api_host
-    default = os.environ.get("GH_HOST", "github.com").lower()
-    if fetch[:1] == ["api"]:
-        host = api_host(fetch[1:])
-        return host[-1].lower() if host else default
-    repo = next((fetch[i + 1] for i, x in enumerate(fetch[:-1]) if x in ("-R", "--repo")), "")
-    target = fetch[2] if fetch[2:] and not fetch[2].startswith("-") else ""
-    return _repo_host(target) or _repo_host(repo) or default
-
-
-def _node_alias(fetch: list[str], node: str) -> str:
-    return f"node:{_fetch_host(fetch)}:{node}"
-
-
 def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     """The live body this run recorded for this edit's exact target, if it read it."""
     run = os.environ.get("TTP_RUN_DIR")
@@ -145,12 +117,20 @@ def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     if not what or isinstance(what, str) or what[0] != "edit":
         return None
     fetch = what[1]
-    aliases = [_fetch_alias(fetch)]
-    aliases += [_node_alias(fetch, x[3:]) for x in fetch if x.startswith("id=")]
+    from .prbody import ISSUE_URL_RE
+    if fetch[:2] == ["pr", "view"]:
+        target = fetch[2] if fetch[2:] and not fetch[2].startswith("-") else ""
+        if not ISSUE_URL_RE.match(target) and not {"-R", "--repo"} & set(fetch):
+            return None   # a number without -R or a URL follows the caller's repository
+    elif fetch[:1] == ["api"]:
+        from .prguard import _api_target
+        endpoint, _ = _api_target(fetch[1:])
+        if "{" in endpoint:
+            return None
     state = Path(run) / STATE
     with flocked(state.with_name(f"{STATE}.lock")):
         records = read_dict(Path(run) / LIVE_STATE)
-        return next((records[k] for k in aliases if k in records), None)
+        return records.get(_fetch_alias(fetch))
 
 def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
                    live_body: list[str] | None = None, allow=None) -> str | None:
@@ -170,14 +150,14 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
         if kind == "edit":
             return "refused: could not read the PR's live body to check this edit against it"
         return allow() if allow else None
-    key, text, node = live
+    key, text = live
     if live_body is not None:
         live_body.append(text)
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
     lock_path = state.with_name(f"{STATE}.lock")
     with flocked(lock_path):
         records = read_dict(Path(run) / LIVE_STATE)
-        records.update({_fetch_alias(fetch): text, **({_node_alias(fetch, node): text} if node else {})})
+        records[_fetch_alias(fetch)] = text
         durable_write(Path(run) / LIVE_STATE, json.dumps(records))
         seen = read_dict(state)
         stale = kind != "read" and seen.get(key) != _body_hash(text)

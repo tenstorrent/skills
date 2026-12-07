@@ -732,7 +732,7 @@ def _form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict |
 
 
 def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
-                      live_body: str | None = None, real: str | None = None) -> str | None:
+                      live_body: str | None = None) -> str | None:
     """body_form_problem for a PR body a `gh api` call writes: a REST POST/PATCH to a pulls endpoint
     (`body` field, --input JSON) or a GraphQL createPullRequest/updatePullRequest."""
     from . import prbody
@@ -740,21 +740,13 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
     rest = REST_PR_RE.match(endpoint) and method in ("POST", "PATCH")
     if not rest and not prbody.is_graphql(endpoint):
         return None
-    tagged = []
     try:
-        bodies = prbody._rest_bodies(args, stdin_text, None) if rest else \
-            prbody._graphql_bodies(args, stdin_text, None, real, api_host(args), tagged=tagged)[1]
+        bodies = (prbody._rest_bodies(args, stdin_text, None) if rest else
+                  prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False)[1])
     except prbody._Unread:
         return None   # gh cannot send what it cannot read either
-    if rest:
-        tagged = [("edit", b) for b in bodies]
     config = _project_config() if cfg is None else cfg
-    for action, body in tagged:
-        why = body_form_problem([body], config, live_body=live_body if action == "edit" else None)
-        if why:
-            return why
-    return None
-
+    return body_form_problem(bodies, config, live_body=live_body if rest and method == "PATCH" else None)
 
 def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None = None,
                  cfg: dict | None = None) -> str | None:
@@ -1074,7 +1066,7 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
             return why
     if cmd == "api":
         return (_check_api(rest, real, db, stdin_text, allowed, seen)
-                or _api_form_problem(rest, stdin_text, cfg, live_body, real)
+                or _api_form_problem(rest, stdin_text, cfg, live_body)
                 or _api_body_problem(rest, real, stdin_text, cfg))
     return None
 

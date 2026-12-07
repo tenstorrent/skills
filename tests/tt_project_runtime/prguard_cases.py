@@ -34,15 +34,6 @@ def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
     # A host-stripped GHE endpoint keeps its api/ prefix: is_graphql reads it, no caller needs a rewrite.
     assert [prguard._api_target([e])[0] for e in _GHE_GRAPHQL] == ["api/graphql", "API/GraphQL/"]
 
-    from ttp import prread
-    create = 'createPullRequest(input:{draft:true,body:$new}){clientMutationId}'
-    edit = 'updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}'
-    for mutation in (create + edit, edit + create):
-        args = ["api", "graphql", "-f", "query=mutation{" + mutation + "}",
-                "-f", "new=create", "-f", "body=edit"]
-        kind, fetch, body = prread._edit_target(args, None, "")
-        assert kind == "edit" and body == "edit" and "id=node1" in fetch
-
 
 def test_workers_gh_marks_ready_over_every_api_route_only_with_the_users_approval(env, tmp_path, monkeypatch):
     """Each gh api spelling that takes a PR out of draft gets gh pr ready's decision: refused without the
@@ -516,7 +507,7 @@ def test_pr_body_internal_refs_are_ids_not_github_refs_counts_or_versions():
         assert internal_refs(text) == [], (text, internal_refs(text))
 
 
-def test_pr_body_word_cap_skips_comments_code_and_template_lines(env, tmp_path, monkeypatch):
+def test_pr_body_word_cap_skips_comments_code_and_template_lines(tmp_path):
     from ttp.prguard import body_form_problem, prose_words
     repo = tmp_path / "repo"
     (repo / ".github").mkdir(parents=True)
@@ -533,26 +524,6 @@ def test_pr_body_word_cap_skips_comments_code_and_template_lines(env, tmp_path, 
     assert body_form_problem([long], {"delivery": {"pr_body_max_words": "lots"}}, str(repo))   # bad value: default
     assert body_form_problem([long], {}, str(tmp_path)) and body_form_problem(["", "  "], {}) is None
 
-    from ttp import prguard
-    p = make(env)
-    p.set_config("delivery.pr_body_max_words", 360)
-    run, live = tmp_path / "run", tmp_path / "live.md"
-    run.mkdir()
-    live.write_text("word\n" * 385)
-    gh = _gh_runner(p, tmp_path, run_dir=run, body=live, pulls="7")
-    monkeypatch.setenv("TTP_PROJECT", str(p.base))
-    monkeypatch.setenv("TTP_RUN_DIR", str(run))
-    same = "changed\n" + "word\n" * 384
-    plain_issue = ["issue", "edit", "12", "--body", same]
-    assert prguard.form_problem(plain_issue, str(tmp_path), cfg=p.config()) is None
-    monkeypatch.setenv("GH_REPO", "acme/widgets")
-    for other in ("other/repo", "ghe.example/acme/widgets"):
-        assert gh("pr", "view", "7", "-R", other)[0] == 0
-        added = ["pr", "edit", "7", "--body", same + "added\n"]
-        why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
-        assert why and "386 words of prose, over the cap of 360" in why, (other, why)
-
-
 
 def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_path, monkeypatch):
     p = make(env)
@@ -562,12 +533,24 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     live.write_text("word\n" * 385)
     gh = _gh_runner(p, tmp_path, run_dir=run, body=live, pulls="7")
 
-    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
-    edit = tmp_path / "edit.md"
-    same = "changed\n" + "word\n" * 384
-    edit.write_text(same)
+    from ttp import prguard
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    same = "changed\n" + "word\n" * 384
+    plain_issue = ["issue", "edit", "12", "--body", same]
+    assert prguard.form_problem(plain_issue, str(tmp_path), cfg=p.config()) is None
+    for other in ("other/repo", "ghe.example/acme/widgets"):
+        monkeypatch.setenv("GH_REPO", other)
+        assert gh("pr", "view", "7")[0] == 0
+        monkeypatch.setenv("GH_REPO", "acme/widgets")
+        added = ["pr", "edit", "7", "--body", same]
+        why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
+        assert why and "385 words of prose, over the cap of 360" in why, (other, why)
+    monkeypatch.delenv("GH_REPO")
+
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    edit = tmp_path / "edit.md"
+    edit.write_text(same)
     from ttp import hook
 
     def hook_result(args):
@@ -592,26 +575,6 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
         hook_allows(args)
         rc, err, ran = gh(*args)
         assert rc == 0 and ran, (args, err)
-
-    for operation, key in (("updatePullRequest", "pullRequestId"), ("updateIssue", "id")):
-        query = f'query=mutation{{{operation}(input:{{{key}:"node1",body:$body}}){{clientMutationId}}}}'
-        for body, wanted in ((same, 0), (same + "added\n", 1)):
-            assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
-            args = ("api", "graphql", "-f", query, "-f", f"body={body}")
-            if wanted == 0:
-                hook_allows(args)
-            rc, err, ran = gh(*args)
-            assert rc == wanted, (wanted, err)
-            if wanted:
-                assert ran == [] and "386 words of prose, over the cap of 360" in err, err
-
-    mixed = 'query=mutation{createPullRequest(input:{draft:true,body:$new}){clientMutationId} updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
-    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
-    mixed_args = ("api", "graphql", "-f", mixed, "-f", "new=short", "-f", f"body={same}")
-    hook_allows(mixed_args)
-    mixed_args = ("api", "graphql", "-f", mixed, "-f", "new=" + "word\n" * 361, "-f", f"body={same}")
-    out = hook_result(mixed_args)
-    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny", out
 
     edit.write_text(same + "added\n")
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
@@ -992,7 +955,7 @@ def test_a_pr_body_edit_whose_live_body_cannot_be_read_or_goes_over_graphql_is_r
     query = 'query=mutation{updatePullRequest(input:{pullRequestId:"PR_kwDOabc123",body:"x"}){clientMutationId}}'
     for ep in ("graphql", "/graphql", "graphql/", "GraphQL", *_GHE_GRAPHQL):
         rc, err, ran = gh("api", ep, "-f", query)
-        assert rc == 1 and ran == [] and "could not read" in err, ep
+        assert rc == 1 and ran == [] and "gh pr edit --body-file" in err, ep
     assert gh("issue", "edit", "7", "-R", "acme/widgets", "--body", "x")[0] == 1   # a PR, unreadable
     assert gh("pr", "edit", "7", "8", "-R", "acme/widgets", "--body", "x")[0] == 1   # one PR per edit
     gh = _body_race(env, tmp_path / "plain", pulls="")[0]   # issue 7 is a plain issue
@@ -1041,7 +1004,7 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
 
     def live(real, args):
         both.wait(timeout=5)
-        return f"acme/widgets#{args[2]}", f"body {args[2]}", ""
+        return f"acme/widgets#{args[2]}", f"body {args[2]}"
 
     loads = prread.json.loads
 
@@ -1081,7 +1044,7 @@ def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monk
         both.wait(timeout=5)
         if text == "B":
             time.sleep(0.05)   # A records its live body first
-        return "acme/widgets#7", text, ""
+        return "acme/widgets#7", text
 
     write = prread.durable_write
 
