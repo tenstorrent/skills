@@ -2233,8 +2233,9 @@ class Daemon:
                 self._step_where = _stopped_at(e.__traceback__)
             if name in self._step_at:
                 self._step_cursor[name] = self._step_at[name]
-            if self._cut_step == name:   # cut for an urgent message, not slow: no stuck count, no long pass
+            if self._cut_step == name:   # cut for an urgent message, not slow: no stuck count
                 log(self.p, f"tick step {name} cut for an urgent message ({e})")
+                self._step_long.pop(name, None)   # a long pass it was on is granted again
             else:
                 log(self.p, f"tick step {name} stopped at its budget ({e})")
             try:
@@ -2284,17 +2285,19 @@ class Daemon:
 
     def _watch_urgent(self, every_s: float = URGENT_POLL_S) -> None:
         """A thread that reads new inbound messages every `every_s` on its own read-only connection and,
-        on an urgent one, cuts the tick step running (urgent_arrived): a slow routine pass (a digest
-        build, a long pass) never holds an urgent turn for minutes."""
+        on an urgent one, cuts the tick step running (urgent_arrived): a slow routine pass (a long pass)
+        never holds an urgent turn for minutes. A critical section (a digest build) still ends first."""
         def watch() -> None:
-            conn = None
+            conn, last = None, ""
             while not self.stopping:
                 try:
                     if conn is None:
-                        conn = sqlite3.connect(f"file:{self.p.db.path}?mode=ro", uri=True, timeout=1)
+                        conn = sqlite3.connect(Path(self.p.db.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
                     self.urgent_arrived(conn)
-                except Exception:   # never in the way of the tick; the tick's own urgent step still runs
-                    log(self.p, "urgent watch error: " + traceback.format_exc().replace("\n", " | ")[:1000])
+                except Exception as e:   # never in the way of the tick; the tick's own urgent step still runs
+                    if (kind := f"{type(e).__name__}: {e}") != last:   # each new error once, not every poll
+                        log(self.p, "urgent watch error: " + traceback.format_exc().replace("\n", " | ")[:1000])
+                    last = kind
                     if conn is not None:
                         conn.close()
                     conn = None
@@ -2318,8 +2321,12 @@ class Daemon:
             return False
         self._urgent_due = True
         step = self._step_name if self._step_began is not None else ""
-        if step and step != "watch_urgent_messages" and stepclock.preempt(step, URGENT_CUT_GRACE_S):
-            self._cut_step = step
+        if step and step != "watch_urgent_messages":
+            self._cut_step = step   # before the cut, so the stop it lands is read as a cut
+            if not stepclock.preempt(step, URGENT_CUT_GRACE_S):
+                if self._cut_step == step:
+                    self._cut_step = ""
+                return True
             log(self.p, f"urgent message {rows[-1][0]}: cutting tick step {step} so its turn starts now")
         return True
 
