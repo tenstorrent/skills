@@ -731,3 +731,26 @@ def test_urgent_a_message_after_an_old_unanswered_episode_starts_a_new_one(env):
     msgurgent.tick(p, p.config(), now=later + 1)
     assert not msgurgent.records(p.db)[str(b)].get("fold") and msgurgent.records(p.db)[str(a)].get("covers") is None
     assert len(_urg_outs(p, "urgent_ack")) == 2
+
+
+def _big_charter(n):
+    """A charter whose Restrictions section has 2n items that share no words (the pair lint's worst case:
+    every item pair is looked at, none is flagged)."""
+    items = []
+    for i in range(n):
+        items.append(f"- Never push to branch zq{i}x of org/repo{i} or open pull requests against service-q{i}y (user msg #{i}).")
+        items.append(f"- Machine host{i}z may run checks for project p{i}w, each one at a time (user msg #{i + 1000}).")
+    return "# demo\n\n## Restrictions\n" + "\n".join(items) + "\n"
+
+
+def test_urgent_a_large_charter_does_not_hold_the_urgent_turn_behind_the_pair_lint(env, monkeypatch):
+    """The charter pair lint ran several times per coordinator pass and cost minutes on a charter with
+    about a thousand Restrictions items, so an urgent message waited for the whole pass. The pass is now
+    seconds on 800 items: the urgent step starts the turn at once (fake clock) and within 10 s of real time."""
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    p.charter_path.write_text(_big_charter(400))
+    _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+    began = time.perf_counter()
+    d.watch_urgent_messages()
+    assert len(starts) == 1 and starts[0] - clock[0] < 10, "the urgent turn did not start within seconds"
+    assert time.perf_counter() - began < 10, "the routine pass over a large charter held the urgent turn"
