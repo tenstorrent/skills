@@ -482,3 +482,46 @@ def test_a_forced_removal_keeps_a_folder_whose_git_it_cannot_read(env, git):
     with pytest.raises(RuntimeError, match="is not a working tree"):
         worktree.remove_path(p.root, wt, force=True)
     assert (wt / "work.txt").read_text() == "theirs"
+
+
+def test_a_stray_worktree_an_open_tasks_job_script_names_is_kept_until_that_task_closes(env, tmp_path):
+    """A done task's stray worktree whose build an open task's job script runs by path stays while
+    that task is open, and goes once it closes; an open task's spec naming it keeps it too."""
+    import subprocess as sp
+    from pathlib import Path
+    p = make(env)
+    from ttp import worktree
+    from ttp.daemon import Daemon
+    remote = tmp_path / "remote.git"
+    sp.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    _git_out(p.root, "remote", "add", "origin", str(remote))
+    _git_out(p.root, "push", "-q", "origin", "HEAD:refs/heads/main")
+    _git_out(p.root, "fetch", "-q", "origin")
+    done = p.db.add_task("built it", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(done, status="done")
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (1.0, done))
+    wt = p.worktrees / f"t{done}-land"
+    _git_out(p.root, "worktree", "add", "-q", "--detach", str(wt))
+    user = p.db.add_task("runs the build", "s", kind="work", tier="light", origin="user")
+    p.db.update_task(user, status="waiting")
+    (p.base / f"t{user}").mkdir()
+    (p.base / f"t{user}" / "job.sh").write_text(f"#!/bin/sh\nLD_LIBRARY_PATH={wt.resolve()}/build/lib ./run\n")
+    (p.base / f"t{user}" / "other.sh").write_text(f"cd {wt.resolve()}-copy\n")   # another folder's path
+
+    def swept():
+        return {Path(r["path"]): r for r in Daemon(p.base).prune_worktrees(every_s=0, force=True) if r.get("stray")}
+    kept = swept()[wt.resolve()]
+    assert kept["held"] and kept["why"] == f"named by open task #{user} (t{user}/job.sh)", kept
+    assert wt.exists()
+    log = (p.logs / "daemon.log").read_text()
+    assert f"stray worktree {wt.resolve()} (task {done}) kept: named by open task #{user}" in log, log
+
+    (p.base / f"t{user}" / "job.sh").unlink()
+    spec = p.db.add_task("reads it", f"run {wt.resolve()}/build/run", kind="work", tier="light", origin="user")
+    assert f"task #{spec} " in swept()[wt.resolve()]["why"] and wt.exists()
+
+    (p.base / f"t{user}" / "job.sh").write_text(f"{wt.resolve()}/build/run\n")
+    for t in (user, spec):
+        p.db.update_task(t, status="cancelled")
+    gone = swept()[wt.resolve()]
+    assert gone["why"] is None and not wt.exists(), gone

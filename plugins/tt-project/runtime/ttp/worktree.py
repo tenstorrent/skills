@@ -1632,6 +1632,36 @@ def run_worktrees(p: Project) -> list[dict]:
 STRAY_NAME = re.compile(r"(?:wt-|t|r)(\d+)(?!\d)")   # a stray worktree's folder name: its task id first
 STRAY_ARCHIVE_DIR = "archive/worktrees"   # under state/: a stray worktree's dirty files, by folder name
 STRAY_ARCHIVE_MAX_MB = 5   # a stray worktree with more dirty files than this is kept, not archived
+NAMED_SCAN_MAX_FILES = 1000   # files read per open task's folder when checking whether it names a stray worktree
+NAMED_SCAN_MAX_BYTES = 1 << 20   # a larger file there (a log, a build output) is not read for the path
+
+
+def named_by(p: Project, paths, open_tasks: list[dict]) -> str | None:
+    """'named by open task #<id> (<where>)' when an open task's spec or a file in its task folder
+    (<project folder>/t<id>/, where workers keep job scripts) names one of `paths`, else None: a job
+    that runs a build out of a worktree by path keeps that worktree until its task closes. Reads at
+    most NAMED_SCAN_MAX_FILES files of at most NAMED_SCAN_MAX_BYTES each per task; symlinks are skipped."""
+    pat = re.compile(b"(?:" + b"|".join(re.escape(str(x).encode()) for x in sorted(set(map(str, paths))))
+                     + rb")(?![\w.-])")
+    for t in open_tasks:
+        if pat.search((t.get("spec") or "").encode()):
+            return f"named by open task #{t['id']} (its spec)"
+        n = 0
+        for dirpath, _dirs, files in os.walk(p.base / f"t{t['id']}"):
+            for name in files:
+                n += 1
+                if n > NAMED_SCAN_MAX_FILES:
+                    break
+                fp = Path(dirpath) / name
+                try:
+                    if fp.is_symlink() or fp.stat().st_size > NAMED_SCAN_MAX_BYTES or not pat.search(fp.read_bytes()):
+                        continue
+                except OSError:
+                    continue
+                return f"named by open task #{t['id']} ({fp.relative_to(p.base)})"
+            if n > NAMED_SCAN_MAX_FILES:
+                break
+    return None
 
 
 def stray_worktrees(p: Project) -> list[dict]:
@@ -1675,7 +1705,8 @@ def stray_worktrees(p: Project) -> list[dict]:
 def _sweep_stray(p: Project, w: dict, open_tasks: list[dict], now: float, older_than_s: float,
                  entries: list, dry_run: bool, pushes: list[dict] | None = None) -> dict:
     """Sweep one stray worktree (see stray_worktrees): it goes once its task is done or cancelled, no
-    run, process or other task holds it (held_by) and its HEAD is on a remote branch. Its dirty files
+    run, process or other task holds it (held_by), no open task names its path (named_by) and its
+    HEAD is on a remote branch. Its dirty files
     (changed tracked and untracked ones, and hand-off artifacts) are first copied to
     state/archive/worktrees/<folder name>/ with a patch of the tracked changes, when they total at
     most STRAY_ARCHIVE_MAX_MB; more keeps it. A worktree of an open task is never touched."""
@@ -1696,7 +1727,8 @@ def _sweep_stray(p: Project, w: dict, open_tasks: list[dict], now: float, older_
     elif p.db.one("SELECT id FROM runs WHERE task=? AND status='running' LIMIT 1", (task["id"],)):
         why = held = f"a run of task #{task['id']} is still going"
     else:
-        why = held = held_by(p, task, open_tasks, now, path=path, pushes=pushes)
+        why = held = (held_by(p, task, open_tasks, now, path=path, pushes=pushes)
+                      or named_by(p, {path, Path(rec["path"])}, open_tasks))
     users = [] if why else _users(path)
     if users:
         why = held = f"process {users[0]} runs in it" + (f" (+{len(users) - 1} more)" if len(users) > 1 else "")
