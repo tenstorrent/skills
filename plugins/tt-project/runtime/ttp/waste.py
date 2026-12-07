@@ -224,9 +224,9 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     prev: dict[int, dict] = {}
     last: dict[int, dict] = {}
     ids = sorted({r["task"] for r in runs if r["task"] is not None})
-    if p is None and runs and Path(db.path).parent.parent.name == "tt-project":
-        from .project import Project
-        p = Project(Path(db.path).parent.parent)
+    if p is None and runs:
+        from .project import of_db
+        p = of_db(db)
     if p is not None:
         from . import landed
         for tid in set(ids) & sets.get("superseded", set()):

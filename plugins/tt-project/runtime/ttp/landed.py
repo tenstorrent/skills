@@ -1338,7 +1338,8 @@ def _revived_shas(db, tid: int) -> set[str]:
     return {r["sha"] for r in db.q("SELECT sha FROM task_dropped WHERE task=?", (tid,))} - gone
 
 
-def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bool = False) -> list[str]:
+def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bool = False,
+         unheld: bool = False) -> list[str]:
     """Record that the landings `shas` recorded for task `tid` do not carry its change (a successor's rebase or
     batch left its commits out, a forward revert took them off): recorded,
     landed_at and the tried ledger stop counting them, and `landed:#<id>` waits, naming `why`. A later landing
@@ -1351,7 +1352,7 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
         tip = _commit(p.root, ref)
     except ValueError:
         ref, tip = "", ""
-    head = integrate.member_head(p.root, tid)
+    head = integrate.member_head(p.root, tid) if unheld else ""
     exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
     files = _unheld_files(p.root, head, shas, tip, exclude) if head and tip else []
     if files:
@@ -1366,7 +1367,7 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
                "ON CONFLICT(task, sha) DO UPDATE SET why=excluded.why, ts=excluded.ts",
                (int(tid), sha, why, now))
     fp = f"{DROP_EVENT}:{int(tid)}:{min(live, default='')[:12]}"   # a later drop of a re-landed change wakes again
-    ref = ref or "the-push-branch"
+    ref = ref or "<push branch>"
     if event and live and not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
                (now, "daemon", DROP_EVENT, fp, "normal",
@@ -1462,7 +1463,7 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
     touched = _pushed_files(repo, own) if own else None
     if own and touched and _unheld_files(repo, head, own, tip, exclude, touched) == []:
         return ""
-    if rebased or push.kept_off(p.db.task(tid) or {}, None, (p.config() or {}).get("delivery") or {}):
+    if rebased or push.kept_off(p.db.task(tid) or {}, None, (p.config() or {}).get("delivery") or {}, p):
         return ""
     return (f"{src or 'its landing'} ({', '.join(s[:10] for s in shas)}) does not hold its own head "
             f"{head[:10]}, which is on no push branch tip")
@@ -1525,7 +1526,7 @@ def drops(p, days: float = 14, record: bool = True, skip: set[int] | None = None
             raise SweepCut(out)
         judged += 1
         if why := carried(p, repo, tid, tip, shas, src, rows):
-            if record and not drop(p, tid, shas, why, recheck=True):
+            if record and not drop(p, tid, shas, why, recheck=True, unheld=True):
                 skip.add(tid)   # a supersession recorded after its drop keeps the sha landed
             else:
                 out.append((tid, why))

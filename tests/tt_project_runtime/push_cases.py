@@ -24869,6 +24869,15 @@ def test_a_no_push_hand_off_is_not_a_dropped_landing(env, monkeypatch, flag, kep
     assert bool(landed.drops(p, record=False)) is not kept
 
 
+@pytest.mark.parametrize("spec,kept", [("", True), ("no_push: false", False)])
+def test_a_no_push_continuation_and_its_override_follow_the_landing_sweep(env, monkeypatch, spec, kept):
+    from ttp import landed
+    p, tid, _, _, _ = _notes_setup(env, monkeypatch, land_code=False)
+    root = p.db.add_task("local notes", "no_push: keep these notes local", kind="code", origin="user")
+    p.db.update_task(tid, spec=spec, labels=json.dumps([f"continues:{root}"]))
+    assert bool(landed.drops(p, record=False)) is not kept
+
+
 def test_own_push_evidence_uses_retired_tips_and_never_accepts_a_failed_scan(env, monkeypatch):
     from ttp import landed
     p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
@@ -24885,6 +24894,34 @@ def test_own_push_evidence_uses_retired_tips_and_never_accepts_a_failed_scan(env
     assert [t for t, _ in landed.drops(p)] == [tid]
     ev = p.db.one("SELECT text FROM events WHERE kind='landing_dropped' AND task=?", (tid,))
     assert ev and "unheld-file scan failed" in ev["text"]
+
+
+def test_own_push_evidence_reads_a_real_detached_marker(env, monkeypatch, capsys):
+    from ttp import integrate, landed
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    tid, path, branch = _code_task(p, "code and notes")
+    p.set_config("delivery.push_exclude_paths", "NOTES.md")
+    _commit(path, "feature.txt", "a code line that is long enough to be counted\n" * 3)
+    head = _git_out(path, "rev-parse", "HEAD")
+    rid = p.db.add_task(f"Review #{tid}: code and notes", "spec", kind="review", origin="daemon",
+                        depends_on=[tid], labels=[f"auto_review:{tid}"])
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, created, updated) "
+           "VALUES(?, ?, ?, 'origin/proj', 'approved', ?, ?)", (rid, branch, head, now, now))
+    monkeypatch.setenv("TTP_TASK", str(tid))
+    monkeypatch.chdir(path)
+    assert _ttp("push", "--detach") == 0
+    out = capsys.readouterr().out
+    lines = dict(ln.split(": ", 1) for ln in out.splitlines() if ln.startswith(("marker: ", "retry_when: ")))
+    marker = pathlib.Path(lines["marker"])
+    assert _probe_until_done(p, lines["retry_when"]).returncode == 0
+    m = json.loads(marker.read_text())
+    assert m["status"] == "pushed" and m["task"] == str(tid) and m["repo"] == str(path)
+    landed.reconcile_pushes(p, tid)
+    _commit(path, "NOTES.md", "notes that stay off the push branch\n")
+    integrate.record_member_head(repo, tid, _git_out(path, "rev-parse", "HEAD"))
+    assert landed.own_pushed(p, tid) == [head]
+    assert landed.drops(p, record=False) == []
 
 
 def test_own_push_evidence_reads_a_local_push_marker(env, monkeypatch, tmp_path):
@@ -24919,8 +24956,8 @@ def test_an_empty_own_push_diff_and_a_branchless_task_follow_the_same_rules(env,
     assert landed.superseded(p.db, [bare]) == {bare: [("", pushed)]}
 
 
-def test_an_abandoned_task_with_its_own_push_is_not_waste_and_its_facts_say_landed(env, monkeypatch):
-    from ttp import landed, taskfacts, waste
+def test_an_abandoned_task_with_its_own_push_is_not_waste_and_its_facts_say_landed(env, monkeypatch, capsys):
+    from ttp import cli, landed, taskfacts, waste
     p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
     p.set_config("delivery.push_exclude_paths", "")
     landed.drops(p)
@@ -24929,6 +24966,9 @@ def test_an_abandoned_task_with_its_own_push_is_not_waste_and_its_facts_say_land
     p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
            (tid, "worker", "claude", "ok", now - 10, now, 2.0, "{}"))
     rep = waste.report(p.db, now - 20, now + 1, p.config())
+    assert rep["buckets"]["superseded"]["runs"] == 0
+    cli.main(["waste", p.name, "--json"])
+    rep = json.loads(capsys.readouterr().out)
     assert rep["buckets"]["superseded"]["runs"] == 0
     facts = taskfacts.fact_line(p, tid)
     assert "no push or landing recorded" not in facts and pushed[:10] in facts
