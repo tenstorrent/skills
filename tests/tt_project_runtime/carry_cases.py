@@ -558,6 +558,39 @@ def test_an_inline_review_verdict_metric_keeps_the_carry_on_its_own_round(env, m
         assert "guard the empty list" in prompt
 
 
+def test_a_changes_needed_inline_verdict_leaves_the_code_tasks_picks_open(env, monkeypatch):
+    from ttp import effort, modelpick
+    s = _inline(env, monkeypatch)
+    for use, decision in ((effort.JEV_USE, {}), (modelpick.JEV_USE, {"routed": False})):
+        s.p.db.x("INSERT INTO jev_calls(ts,use,ref,decision,outcome) VALUES(?,?,?,?,NULL)",
+                 (1.0, use, f"task:{s.code}", json.dumps(decision)))
+    result = dict(_REVIEW_FAIL, status="done", metrics={"verdict": "changes_needed"})
+    _verdict(env, s, result)
+    rows = s.p.db.q("SELECT use,outcome FROM jev_calls WHERE ref=? ORDER BY use", (f"task:{s.code}",))
+    assert [(r["use"], r["outcome"]) for r in rows] == [("effort", None), ("model", None)]
+
+
+def test_a_needs_review_inline_verdict_is_not_requeued_by_the_review_sweep(env, monkeypatch):
+    from ttp import carry
+    from ttp.daemon import Daemon
+    s = _inline(env, monkeypatch)
+    t, _ = _verdict(env, s, {"status": "needs_review", "summary": "the coordinator must judge this"})
+    assert (t["status"], carry.state(s.p.db, s.code)["phase"]) == ("review", "review")
+    assert not s.p.db.q("SELECT id FROM tasks WHERE kind='review' AND labels LIKE ?",
+                        (f'%"auto_review:{s.code}"%',))
+    s.p.db.cancel(s.review)
+    s.p.set_config("review.sweep_after_s", 1)
+    d = Daemon(s.p.base)
+    d._review_swept = 0.0
+    d.sweep_reviews()
+    t = s.p.db.task(s.code)
+    assert (t["status"], carry.state(s.p.db, s.code)["phase"]) == ("review", "review")
+    assert not s.p.db.q("SELECT id FROM tasks WHERE kind='review' AND labels LIKE ?",
+                        (f'%"auto_review:{s.code}"%',))
+    ev, = s.p.db.q("SELECT * FROM events WHERE kind='review_unqueued' AND task=?", (s.code,))
+    assert ev["status"] == "queued"
+
+
 @pytest.mark.parametrize("verdict", ["changes_needed", "ready"])
 def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verdict):
     from ttp import carry
@@ -567,7 +600,7 @@ def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verd
     _verdict(env, s, result)
     # The stored shape the duplicate-review path left: its own phase says what runs next, while the
     # owner waits on a standalone Review. An open one still owns the wait; once cancelled, the carry resumes.
-    s.p.db.add_task(f"Review #{s.code}", "stray duplicate", kind="review", origin="daemon",
+    s.p.db.add_task(f"Review #{s.code}", f"stray duplicate at head {s.head[:12]}", kind="review", origin="daemon",
                     depends_on=[s.code], labels=[f"auto_review:{s.code}"])
     s.p.db.update_task(s.code, status="review")
     before = s.p.db.q("SELECT id FROM tasks ORDER BY id")
@@ -577,7 +610,7 @@ def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verd
     d.sweep_reviews()
     assert s.p.db.task(s.code)["status"] == "review", "an open review still owns the wait"
     for r in s.p.db.q("SELECT id FROM tasks WHERE kind='review'"):
-        s.p.db.update_task(r["id"], status="cancelled")
+        s.p.db.cancel(r["id"])
     d._review_swept = 0.0
     d.sweep_reviews()
     t = s.p.db.task(s.code)

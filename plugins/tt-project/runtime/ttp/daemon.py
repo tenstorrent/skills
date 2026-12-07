@@ -9240,8 +9240,9 @@ class Daemon:
             db.update_task(task["id"], **upd)
         if plan_line and (gate := plangate.stored(db.task(task["id"]))):   # tasks queued from it already
             plan_line += "".join(f"\n{n}" for n in plangate.hold_queued(self.p, db, task["id"], gate))
-        effort.settle(db, task["id"], "done" if rejects else new, attempts)
-        modelpick.settle(db, task["id"], "done" if rejects else new, attempts)
+        if not carry.is_review_run(task, r):   # an inline verdict is not the code task's terminal outcome
+            effort.settle(db, task["id"], "done" if rejects else new, attempts)
+            modelpick.settle(db, task["id"], "done" if rejects else new, attempts)
         try:   # the wake-gate decisions behind this run: a wake that only handed the wait back is a miss
             waitgate.settle_run(db, json.loads(r.get("note") or "{}"), load_result(task["result"]), result,
                                 isinstance(result, dict) and result.get("status") == "waiting")

@@ -70,10 +70,12 @@ def is_review_run(task: dict, run: dict) -> bool:
 
 
 def resume_from_review(daemon, task: dict) -> bool:
-    """A carry in the standard review status, with no open daemon review, resumes its own phase."""
+    """A cancelled daemon review of a carry resumes its own phase; any other review wait stays owned."""
     db = daemon.p.db
     s = state(db, task["id"])
     if not s or not enabled(daemon.cfg, task, db, daemon.p):
+        return False
+    if not daemon._cancelled_review(task, s["head"]):
         return False
     if db.one("SELECT id FROM tasks WHERE kind='review' AND status NOT IN ('done','failed','cancelled') "
               "AND labels LIKE ?", (f'%"auto_review:{task["id"]}"%',)):
