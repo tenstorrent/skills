@@ -389,7 +389,7 @@ def failed_logs(probe: str, cwd=None, limit: int = LOG_EXCERPT_CHARS) -> str:
 # secrets, which stay off disk (the daemon's own environment supplies them).
 # Also a check's fds (its scratch guard, a push's run lock) and its reaper token (checkreap.MARKER):
 # meaningless where the daemon starts the job, and the token would have the check's reaper end it.
-_SKIP_ENV = ("TTP_PIDNS", "TTP_CGROUP", "TTP_CHECKS_TMP_FD", "TTP_PUSH_RUN_LOCK_FD", "TTP_CHECK_SANDBOX")
+_SKIP_ENV = ("TTP_PIDNS", "TTP_CGROUP", "TTP_WORKER_CPU", "TTP_CHECKS_TMP_FD", "TTP_PUSH_RUN_LOCK_FD", "TTP_CHECK_SANDBOX")
 _SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|_KEY$|AUTH", re.I)
 # <name>.started (the wrapper's pid) and <name>.rc are written by rename, so a reader never sees one empty.
 # With TTP_ACTIVITY_LOG and TTP_ACTIVITY_ID set (unset before the job runs), the job's end is appended

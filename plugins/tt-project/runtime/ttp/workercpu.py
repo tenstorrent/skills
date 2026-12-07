@@ -6,14 +6,15 @@ daemons and coordinators of the projects on a shared host (nice does not help ac
 Every worker or reviewer run (runner.supervise), every check command (testslots.low_priority) and every
 job `ttp detach` starts for the daemon runs in a transient `systemd-run --user --scope` of its own with
 CPUQuota (runner.cpu_ceiling_pct of the CPUs the daemon may use, its affinity, per run) and CPUWeight
-WEIGHT. systemd puts that scope in app.slice, a sibling of the daemon's service group, whose weight is
-the default 100: under contention the daemon and the coordinator (never wrapped) get five times a run's
-share. The scope execs the command in place, so its pid and process group are the run's. The commands a
+WEIGHT. The scope sits in SLICE (below) or else app.slice, a sibling of the daemon's service group, and
+SLICE too has CPUWeight WEIGHT against the default 100: under contention the daemons and coordinators
+(never wrapped) get five times the workers' share. The scope execs the command in place, so its pid and process group are the run's. The commands a
 run starts stay in its scope, detached jobs included.
 
 All the scopes of all projects on the host sit in one parent slice, SLICE, whose CPUQuota is the account
 setting runner.host_cpu_pct (default HOST_PCT, 0 = no shared slice) of the host's cores, so their total
-load cannot pass the core count. Check commands start at CHECK_WEIGHT, the lowest weight. Device job
+load cannot pass the core count. Check commands the daemon starts get CHECK_WEIGHT, the lowest weight;
+those a run or job starts stay in its scope, under its quota, at checks.nice. Device job
 scopes, daemons and coordinators are outside it.
 
 Setting: runner.cpu_ceiling_pct, a whole number 1-100 (a share of the host's cores); 0 or false turns it
@@ -88,13 +89,32 @@ def host_pct() -> int:
     return HOST_PCT if v is None else (pct_of(v) or 0)
 
 
+_slice_set: tuple | None = None
+
+
 def _slice_quota(cores: int, pct: int) -> None:
-    """Set the parent slice's CPUQuota (below all the cores) for this boot; a failure leaves the old one."""
+    """Set the parent slice's CPUQuota (below all the cores) and weight for this boot, once per process and
+    value; a failure leaves the old one."""
+    global _slice_set
+    if _slice_set == (cores, pct):
+        return
+    _slice_set = (cores, pct)
     try:
-        subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE,
-                        f"CPUQuota={max(100, cores * pct)}%"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE, f"CPUQuota={max(100, cores * pct)}%",
+                        f"CPUWeight={WEIGHT}"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def scope_cgroup(cg: str | None, name: str, sliced: bool) -> str | None:
+    """The /proc/self/cgroup line of scope `name` (wrap) started by a process whose line is `cg`, under the
+    same systemd --user manager; None where `cg` is no cgroup v2 line under one."""
+    parts = cg[3:].split("/") if cg and cg.startswith("0::") and "\n" not in cg else []
+    at = next((i for i, x in enumerate(parts) if x.startswith("user@") and x.endswith(".service")), None)
+    if at is None:
+        return None
+    sl = SLICE[:-len(".slice")].split("-") if sliced else ["app"]   # a dash nests a slice in its prefix's
+    return "0::" + "/".join(parts[:at + 1] + ["-".join(sl[:i + 1]) + ".slice" for i in range(len(sl))] + [name + ".scope"])
 
 
 def _why_not() -> str | None:
@@ -158,7 +178,11 @@ def for_command(argv: list, env: dict, kind: str) -> list:
     if not pct:
         return list(argv)
     got = wrap(argv, pct, unit_name(kind), weight=CHECK_WEIGHT if kind == "check" else WEIGHT)[0]
-    if got[:1] != ["systemd-run"] and kind != "check" and shutil.which("nice"):   # checks have checks.nice
+    if kind == "check":   # checks have checks.nice
+        return got
+    if got[:1] == ["systemd-run"]:
+        env[ENV] = str(pct)   # its own checks and jobs stay in its scope
+    elif shutil.which("nice"):
         got = ["nice", "-n", str(LOW_NICE), *got]
     return got
 

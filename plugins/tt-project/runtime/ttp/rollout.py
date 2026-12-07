@@ -95,12 +95,12 @@ FLAGS: dict[str, dict[str, Any]] = {
     # A cost lever (costlevers.py): off until a ring turns it on.
     "coord_wake_settle": {"key": "coordinator.wake_settle", "area": "coordinator",
                           "code": _code("costlevers.py", "wakesettle.py", "daemon.py")},
-    # The run-time Python judge (pyaudit.py): a run's inline Python judges its own writes, reads and children
-    # as it runs. It changes every run's Python start-up, so a ring goes first.
     # Each worker run, check command and daemon-started job gets a CPU ceiling and a low CPU weight of its own,
     # so no run starves a daemon on a shared host. It changes how every run gets CPU, so a ring goes first.
     "worker_cpu_ceiling": {"key": "runner.cpu_ceiling_pct", "area": "worker",
                            "code": _code("workercpu.py", "runner.py", "daemon.py", "testslots.py", "detach.py")},
+    # The run-time Python judge (pyaudit.py): a run's inline Python judges its own writes, reads and children
+    # as it runs. It changes every run's Python start-up, so a ring goes first.
     "pyaudit": {"key": "guards.pyaudit", "area": "worker",
                 "code": _code("pyaudit.py", "daemon.py", "pathguard.py", "glmguard.py", "glmenv.py")
                 + ("plugins/tt-project/runtime/pyaudit/sitecustomize.py",)},

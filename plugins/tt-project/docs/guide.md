@@ -2639,9 +2639,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
 - A CPU ceiling for worker commands (`runner.cpu_ceiling_pct`, a share 1-100 of the CPUs the daemon
   may use, its affinity; 0 or false off): with it set, each worker or reviewer run, each check command
   and each `ttp detach` job runs in a `systemd-run --user --scope` of its own with that CPUQuota and a
-  low CPUWeight (20; checks 1, the lowest), so one run's test cannot starve the daemons and
-  coordinators of the projects on a shared host. The daemon and coordinator are never wrapped and keep
-  the default weight 100. All those scopes sit in one parent slice, `ttp-workers.slice`, whose quota is
+  low CPUWeight (20; checks the daemon starts 1, the lowest; a run's own checks and jobs stay in its
+  scope), so one run's test cannot starve the daemons and coordinators of the projects on a shared
+  host. The daemon and coordinator are never wrapped and keep the default weight 100, five times the
+  workers' slice. All those scopes sit in one parent slice, `ttp-workers.slice`, whose quota is
   the account setting `runner.host_cpu_pct` (default 85, 0 none) of the cores, so all projects' worker
   and check CPU together stays below the core count; device jobs stay outside it. A project that does
   not set it gets 50 while the `worker_cpu_ceiling` rollout flag is on for it (`ttp rollout`; off

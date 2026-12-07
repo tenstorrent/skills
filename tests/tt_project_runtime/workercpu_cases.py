@@ -15,6 +15,7 @@ def _fake_scope(tmp_path, monkeypatch, show_rc=0, controllers="cpu memory pids")
     monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
     monkeypatch.delenv(cpuquota.GROUP_ENV, raising=False)
     monkeypatch.setattr(workercpu, "_probe", (0.0, None))
+    monkeypatch.setattr(workercpu, "_slice_set", None)
     return log
 
 
@@ -53,7 +54,7 @@ def test_a_ceiling_scope_carries_a_quota_and_a_low_weight_or_the_command_runs_as
     assert "--unit=ttp-x-1.scope" in argv and argv[-3:] == ["--", "pytest", "-q"]
     assert "CPUQuota=1600%" in argv and f"CPUWeight={workercpu.WEIGHT}" in argv and workercpu.WEIGHT < 100
     assert label == "50% of 32 cores (CPUQuota=1600%, CPUWeight=20; all workers 85% of the cores)"
-    assert "--slice=ttp-workers.slice" in argv and "set-property --runtime ttp-workers.slice CPUQuota=2720%" in log.read_text()
+    assert "--slice=ttp-workers.slice" in argv and "set-property --runtime ttp-workers.slice CPUQuota=2720% CPUWeight=20" in log.read_text()
     assert workercpu.wrap(["a"], 1, "n")[0].count("CPUQuota=100%") == 1, "never below one core"
     # no ceiling: off, already in a check quota group, no cpu controller, no systemd --user manager
     assert workercpu.wrap(["a"], 0, "n") == (["a"], "no CPU ceiling (runner.cpu_ceiling_pct is off)")
@@ -86,13 +87,15 @@ def test_a_worker_run_goes_in_a_ceiling_scope_records_it_and_never_fails_for_the
         runner.supervise(run_dir)
         ex = json.loads((run_dir / "exit.json").read_text())
         assert ex["rc"] == 0, "the run itself never fails for the ceiling"
-        label = (run_dir / "cpu-ceiling.txt").read_text()
+        label = (run_dir / "cpu-ceiling.txt").read_text() if pct else ""
         out = (run_dir / "output.jsonl").read_text()
-        if pct and "cpu memory" in ctl:
+        if not pct:
+            assert not (run_dir / "cpu-ceiling.txt").exists() and "ceiling None" in out and kept == [], "off: no line"
+        elif "cpu memory" in ctl:
             assert "CPUQuota=" in label and "ceiling 40" in out and kept == []
         else:
             assert label.startswith("no CPU ceiling") and "ceiling None" in out
-            assert kept == ([workercpu.LOW_NICE] if pct else []), "no scope: the run and its sessions at the lowest priority"
+            assert kept == [workercpu.LOW_NICE], "no scope: the run and its sessions at the lowest priority"
     assert "CPUWeight=20" in log.with_suffix(".log.run").read_text()
 
 
@@ -118,8 +121,10 @@ def test_checks_and_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_ru
     argv = ["make", "test"]
     assert workercpu.for_command(argv, {}, "check") == argv, "no project in the environment: untouched"
     assert workercpu.for_command(argv, {"TTP_PROJECT": "x", workercpu.ENV: "25"}, "check") == argv
-    got = workercpu.for_command(argv, {"TTP_PROJECT": "x"}, "job")
+    env = {"TTP_PROJECT": "x"}
+    got = workercpu.for_command(argv, env, "job")
     assert got[:3] == ["systemd-run", "--user", "--scope"] and "CPUQuota=200%" in got and got[-2:] == argv
+    assert env[workercpu.ENV] == "25", "the job's own checks and jobs stay in its scope"
     assert any(a.startswith("--unit=ttp-job-") for a in got)
     monkeypatch.setattr(Fake, "raw_config", lambda self: 1 / 0)
     assert workercpu.for_command(argv, {"TTP_PROJECT": "x"}, "job") == argv, "an unreadable config leaves the command as it is"
@@ -180,3 +185,14 @@ def test_a_check_or_job_session_no_scope_holds_goes_to_the_lowest_priority(env, 
     assert nice == {7: workercpu.LOW_NICE}, "only a project's command that no scope holds"
     monkeypatch.setattr(workercpu, "lower", lambda pid: 1 / 0)
     workercpu.after_spawn(7, ["make"], {"TTP_PROJECT": "x"})   # never raises
+
+
+def test_a_scoped_runs_cgroup_is_its_scope_so_its_detached_jobs_start_in_place_and_the_daemon_drops_the_mark():
+    from ttp import detach, workercpu
+    cg = "0::/user.slice/user-1.slice/user@1.service/app.slice/tt-project-x.service"
+    assert workercpu.scope_cgroup(cg, "ttp-worker-1", True) == \
+        "0::/user.slice/user-1.slice/user@1.service/ttp.slice/ttp-workers.slice/ttp-worker-1.scope"
+    assert workercpu.scope_cgroup(cg, "n", False) == "0::/user.slice/user-1.slice/user@1.service/app.slice/n.scope"
+    assert workercpu.scope_cgroup("0::/system.slice/x.service", "n", True) is None
+    assert workercpu.scope_cgroup(None, "n", True) is None
+    assert workercpu.ENV in detach._SKIP_ENV, "a job the daemon starts from a run's saved env gets its own scope"
