@@ -5308,13 +5308,16 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
 
 @pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "environment-resetting-wrapper"])
-def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped):
+@pytest.mark.parametrize("inherited", [None, "", "populated"], ids=["unset", "empty", "populated"])
+def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped, inherited):
     """A remote check's pytest tree is inside the run directory its EXIT trap removes, on a pass or a stop."""
     from ttp import remotecheck
     q = tmp_path / "ttp-check.temp 0001"
     q.mkdir()
     subprocess.run(["git", "init", "-q", str(q)], check=True)
-    inherited = tmp_path / "inherited-ceiling"
+    inherited_ceiling = str(tmp_path / "inherited-ceiling") if inherited else ""
+    expected_ceilings = ([inherited_ceiling] if inherited_ceiling else []) + [
+        str(q / ".git" / "ttp-temp"), str(q / ".git")]
     host_tmp = tmp_path / "host-tmp"
     host_tmp.mkdir()
     seen, pidf = tmp_path / "temp-tree", tmp_path / "temp.pid"
@@ -5322,19 +5325,22 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapp
             "root=pathlib.Path(os.environ.get('PYTEST_DEBUG_TEMPROOT') or os.environ['TMPDIR']); "
             "tree=root/'pytest-of-check'/'pytest-0'; tree.mkdir(parents=True); "
             f"pathlib.Path({str(seen)!r}).write_text(str(tree)); "
-            f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); "
             "os.chdir(tempfile.gettempdir()); "
-            + ("time.sleep(60); " if stopped else "")
             + "assert os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep) == "
-            f"{[str(inherited), str(q / '.git' / 'ttp-temp'), str(q / '.git')]!r}, "
+            f"{expected_ceilings!r}, "
             "'remote check lost or corrupted its Git ceiling'; "
             "assert subprocess.run(['git','rev-parse','--git-dir'], stdout=subprocess.DEVNULL, "
-            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; ")
+            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; "
+            f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); "
+            + ("time.sleep(60); " if stopped else ""))
     script = remotecheck._run_script(shlex.quote(str(q)), "", shlex.join([sys.executable, "-c", code]),
                                      "ttp-remote-rc:", wrap=("env", "-i") if wrapped else ())
     env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(host_tmp)),
-           "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root"),
-           "GIT_CEILING_DIRECTORIES": str(inherited)}
+           "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root")}
+    if inherited is not None:
+        env["GIT_CEILING_DIRECTORIES"] = inherited_ceiling
+    else:
+        env.pop("GIT_CEILING_DIRECTORIES", None)
     env.pop("GIT_DIR", None)
     env.pop("GIT_WORK_TREE", None)
     shell = shutil.which("dash") or "sh"
