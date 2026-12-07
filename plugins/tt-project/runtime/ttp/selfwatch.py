@@ -32,7 +32,7 @@ running run, no live detached job or checks of it, no keeper hold and no held lo
 process and not under the daemon, is ended after LEAK_GRACE_S (Leaks, end_leaks: TERM, KILL after LEAK_TERM_S, one
 pid at a time and only while its start time is unchanged). Each end is audited (pid, task, command line, CPU,
 age) in an event and the log, and alerted once. Never selected by name, never another project's.
-Orphans (leftoverstop.orphans, Daemon._self_orphans): a process in this project's own service cgroup whose
+Orphans (leftoverstop.own_orphans, Daemon._self_orphans): a process in this project's own service cgroup whose
 project folder is gone, or whose working folder is a deleted test sandbox, with no live run or the daemon
 above it, is stopped at once (sandbox) or when it is the top forking parent at ORPHAN_SPAWN_S for two
 samples (needs the burst above); TERM, KILL after 5 s, by process group, one low receipt event. A process
@@ -74,7 +74,7 @@ LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 BROKER_FAST_N = 5.0     # broker jobs of one run that failed within BROKER_FAST_S ...
 BROKER_WINDOW_S = 600.0  # ... inside this window stop its task
 BROKER_FAST_S = 5.0     # a broker job that failed this quickly counts
-ORPHAN_SPAWN_S = 50.0   # an orphan (leftoverstop.orphans) of this project forking this fast for two samples is ended
+ORPHAN_SPAWN_S = 50.0   # an orphan (leftoverstop.own_orphans) of this project forking this fast for two samples is ended
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
             "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": BROKER_FAST_N,

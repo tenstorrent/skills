@@ -11398,7 +11398,7 @@ class Daemon:
         db.set_kv(selfwatch.KV, snap)
 
     def _self_orphans(self, snap: dict, s: dict, now: float) -> dict:
-        """Orphans of this project in its own service cgroup (leftoverstop.orphans): one whose working folder
+        """Orphans of this project in its own service cgroup (leftoverstop.own_orphans): one whose working folder
         is a deleted test sandbox is stopped at once, one that forks at or above
         selfwatch.orphan_spawn_s (0: off) in two samples in a row is stopped too (TERM, KILL after 5 s, by
         process group, one low receipt event and alert). The fork trigger needs the burst, which runs while
@@ -11408,7 +11408,7 @@ class Daemon:
         from . import leftoverstop, selfwatch
         db = self.p.db
         ended = [e for e in (db.kv(selfwatch.KV) or {}).get("orphans_ended") or [] if now - float(e.get("ts", 0)) < 3600]
-        found, kept = leftoverstop.orphans(self.p)
+        found, kept = leftoverstop.own_orphans(self.p)
         rate = {f["pid"]: f["spawn_s"] for f in snap.get("forkers") or []}
         hot = self.__dict__.setdefault("_orphan_hot", {})
         now_hot = {(t["pid"], t["start"]): hot.get((t["pid"], t["start"]), 0) + 1

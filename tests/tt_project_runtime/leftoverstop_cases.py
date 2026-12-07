@@ -453,7 +453,7 @@ def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, 
     p = make(env)
     monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
-    found, kept = leftoverstop.orphans(p)
+    found, kept = leftoverstop.own_orphans(p)
     assert {t["pid"] for t in found} == {100, 101, 103, 111, 115}
     assert [t["pid"] for t in kept] == [107, 110] and "device" in kept[0]["why"] and "broker" in kept[1]["why"]
     assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103, 111: 111, 115: 115}
@@ -480,7 +480,7 @@ def test_a_deleted_folder_in_a_running_test_session_is_not_a_deleted_sandbox(env
              119: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/elsewhere/repo (deleted)"}}
     monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, procs))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
-    found, _ = leftoverstop.orphans(p)
+    found, _ = leftoverstop.own_orphans(p)
     assert {t["pid"] for t in found} == {117, 118}, "a live session's deleted folder and any other deleted folder are not sandboxes"
 
 

@@ -47,7 +47,7 @@ daemon; when it belongs to another project or has no readable environment; or se
 `selfwatch_leak` event on the task, the daemon log and one alert; waiting and recently ended leftovers show in the
 status line. A daemon restart starts the grace again.
 
-Orphans (`leftoverstop.orphans`, `Daemon._self_orphans`): a process in this project's own service cgroup whose
+Orphans (`leftoverstop.own_orphans`, `Daemon._self_orphans`): a process in this project's own service cgroup whose
 project folder (`TTP_PROJECT`) no longer exists, or whose working folder is a deleted test sandbox (checked first, so a sandbox's own gone project
 folder still reads as the sandbox), and that sits
 under no guarded process (a live run or the daemon) of the same cgroup, is an orphan.

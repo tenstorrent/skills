@@ -28,7 +28,7 @@ when it is not (another user's, another project's, another task's, a running tas
 sandboxed caller, which cannot see the processes, queues the request (jobstop.QUEUE) for the daemon,
 which checks again. Linux only (/proc); elsewhere nothing is attributable and nothing is stopped.
 
-Orphans (orphans(), stop_orphans(), `ttp leftover-procs --orphans [--stop] [--dry-run]`, and the self-watch
+Orphans (own_orphans(), stop_orphans(), `ttp leftover-procs --orphans [--stop] [--dry-run]`, and the self-watch
 stop in daemon.check_self_watch): a process of this user in this project's own service cgroup that no live run
 or the daemon owns (none is among its ancestors in that cgroup) and that nothing owns: its TTP_PROJECT
 folder no longer exists or its working directory is a deleted test sandbox. It needs no task, and a `ttp detach`
@@ -86,7 +86,7 @@ def _uid(pid: int) -> int | None:
         return None
 
 
-def _argv(pid: int) -> list[str]:
+def _cmdline_args(pid: int) -> list[str]:
     try:
         return [a.decode(errors="replace") for a in (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]]
     except OSError:
@@ -497,7 +497,7 @@ def _stale(pid: int, env: dict) -> str:
     return "its project folder no longer exists" if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]) else ""
 
 
-def _under(pid: int, unit: str, guarded: set[int]) -> bool:
+def _below_guarded(pid: int, unit: str, guarded: set[int]) -> bool:
     """Whether a guarded process (a live run, the daemon) is among `pid`'s ancestors inside `unit`."""
     from . import churnwatch
     up = churnwatch.ppid(pid, PROC)
@@ -510,7 +510,7 @@ def _under(pid: int, unit: str, guarded: set[int]) -> bool:
     return False
 
 
-def orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[list[dict], list[dict]]:
+def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[list[dict], list[dict]]:
     """(this project's orphans, orphans left alone with why). An orphan runs as this user in the project's
     own service cgroup, is no guarded process and under none, and its owner is gone (_stale). A device or
     device lock's user or a broker client is left alone and reported. A leader's "pgid" is set so its group can go whole."""
@@ -523,11 +523,11 @@ def orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[lis
         if pid in guarded or churnwatch.owner(pid, PROC) != unit or (start := _start(pid)) is None:
             continue
         env = _read_env(pid)
-        if env is None or not (why := _stale(pid, env)) or _under(pid, unit, guarded):
+        if env is None or not (why := _stale(pid, env)) or _below_guarded(pid, unit, guarded):
             continue
         cmd = churnwatch.clean(_cmd(pid)[:CMD_CHARS])
         if dev := _device_why(p, pid) or ("a device broker's client: end it through the broker"
-                                          if _client(_argv(pid)) else None):
+                                          if _client(_cmdline_args(pid)) else None):
             kept.append({"pid": pid, "cmd": cmd, "why": dev})
         else:
             found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,
@@ -536,14 +536,14 @@ def orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[lis
 
 
 def stop_orphans(p: Project, pids=None, by: str = "ttp leftover-procs --orphans --stop", dry: bool = False) -> dict:
-    """End this project's orphans (orphans()): SIGTERM, SIGKILL after TERM_S, a leader's group whole only
+    """End this project's orphans (own_orphans()): SIGTERM, SIGKILL after TERM_S, a leader's group whole only
     when every member is an orphan. One receipt event (ORPHAN_EVENT, low) names pids, commands and why.
     {stopped, kept, text}."""
-    found, kept = orphans(p, pids)
+    found, kept = own_orphans(p, pids)
     if dry or not found:
         return {"stopped": found, "kept": kept, "dry": dry}
     # A group goes whole only while every member is an orphan right now, a child forked since the scan included.
-    stopped = end(found, group_ok=lambda g: bool(m := _members(g)) and {t["pid"] for t in orphans(p, m)[0]} >= set(m))
+    stopped = end(found, group_ok=lambda g: bool(m := _members(g)) and {t["pid"] for t in own_orphans(p, m)[0]} >= set(m))
     text = (f"stopped {len(stopped)} orphaned process{'es' if len(stopped) != 1 else ''} of this project ({by}): "
             + "; ".join(f"pid {t['pid']}: {t['cmd'] or '?'} ({t['why']})" for t in stopped))
     fp = f"{ORPHAN_EVENT}:" + ",".join(f"{t['pid']}@{t['start']}" for t in stopped)
