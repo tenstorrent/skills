@@ -2753,6 +2753,7 @@ class Daemon:
             got, cfg = out if out else (None, None)
             try:
                 if (got and glmwork.settings(cfg) == glmwork.settings(self.cfg)
+                        and glmshare.settings(cfg) == glmshare.settings(self.cfg)
                         and glmwork.mark_held(self.p.db, got, now)):
                     log(self.p, f"glm_work: holdout {glmwork.holdout(self.p.db, self.cfg):g} "
                                 f"(quality {got.get('state')}: {got.get('why')})"[:300])

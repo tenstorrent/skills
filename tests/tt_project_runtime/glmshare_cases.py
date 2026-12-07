@@ -215,7 +215,9 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
     d._glm_work_job.join(timeout=10)
     d.cfg = json.loads(json.dumps(enabled))
     d.cfg["route"]["glm_work"]["min_tasks"] += 1
-    assert loop_pass(judge_due=False) == complete   # a real settings change drops the old verdict
+    changed = {"state": "ok", "why": "verdict under the changed settings", "ts": now}
+    p.db.set_kv(glmwork.HELD_KV, changed)
+    assert loop_pass(judge_due=False) == changed   # a real judge-settings change drops the old verdict
     assert d._glm_work_out is None
     glmshare._TAILS.clear()
 

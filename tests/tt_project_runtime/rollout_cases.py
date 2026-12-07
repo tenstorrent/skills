@@ -916,20 +916,21 @@ def test_the_one_paste_rollout_is_harmless_to_paste_again_and_keeps_the_current_
 def test_wave_tick_bounds_cold_tail_reads_and_defers_until_the_verdict_is_complete(
         env, capsys, tmp_path, monkeypatch):
     from ttp import glmshare, rollout
-    p = make(env, "alpha")
     now = 1_000_000_000.0 + 60 * 86400
     t0 = now - 5 * 86400
     cfg = {"route": {"glm_work": {"min_tasks": 6, "min_base": 4, "worse_p": 1.0}}}
-    for _ in range(4):
-        _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
-    for i in range(6):
-        tid = _gs_decided(p, t0 + i * 3600, 0, arm="glm")
-        d = tmp_path / f"run-{tid}"
-        d.mkdir()
-        (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
-        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
-    p.set_config("route.glm_work", {**cfg["route"]["glm_work"], "model": _GS_GLM})
-    expected = glmshare.judge(p, cfg, now)
+    projs = {"alpha": make(env, "alpha"), "beta": _second_project(env, "beta")}
+    for name, p in projs.items():
+        for _ in range(4):
+            _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
+        for i in range(6):
+            tid = _gs_decided(p, t0 + i * 3600, 0, arm="glm")
+            d = tmp_path / name / f"run-{tid}"
+            d.mkdir(parents=True)
+            (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+            p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
+        p.set_config("route.glm_work", {**cfg["route"]["glm_work"], "model": _GS_GLM})
+    expected = glmshare.judge(projs["alpha"], cfg, now)
     assert expected["state"] == "worse"
     glmshare._TAILS.clear()
     monkeypatch.setattr(glmshare, "_TAIL_READS", 2, raising=False)
@@ -943,17 +944,24 @@ def test_wave_tick_bounds_cold_tail_reads_and_defers_until_the_verdict_is_comple
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)
-    _roll(capsys, "waves", "glm_work", "alpha")
+    _roll(capsys, "waves", "glm_work", "alpha,beta")
     _roll(capsys, "set", "glm_work", "auto")
     started = time.monotonic()
-    assert rollout.wave_tick(now, glmshare.judge, {p.name: p}) == []
+    assert rollout.wave_tick(now, glmshare.judge, projs) == []
     elapsed = time.monotonic() - started
     assert len(reads) == 2 and elapsed < 0.5, (len(reads), elapsed)
-    assert rollout.wave_tick(now + 3600, glmshare.judge, {p.name: p}) == []
-    assert len(reads) == 4
-    recs = rollout.wave_tick(now + 7200, glmshare.judge, {p.name: p})
+    for i in (1,):
+        assert rollout.wave_tick(now + i * 3600, glmshare.judge, projs) == []
+        assert len(reads) == 2 * (i + 1)
+    recs = rollout.wave_tick(now + 7200, glmshare.judge, projs)
     assert [(r["op"], r["project"]) for r in recs] == [("project_rollback", "alpha")]
     assert len(reads) == 6 and expected["why"][:200] in rollout.rolled_back("glm_work")["alpha"]["why"]
+    for i in (4, 5):
+        assert rollout.wave_tick(now + i * 3600, glmshare.judge, projs) == []
+        assert len(reads) == 2 * i
+    recs = rollout.wave_tick(now + 21600, glmshare.judge, projs)
+    assert [(r["op"], r["project"]) for r in recs] == [("project_rollback", "beta")]
+    assert len(reads) == 12
     glmshare._TAILS.clear()
 
 
