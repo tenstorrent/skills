@@ -410,7 +410,7 @@ coordinator with that evidence.
   `ttp detach` job's (use `ttp detach --stop`), one that uses a device, and any it cannot attribute.
   The daemon leaves processes the hand-off lists in `leftover_procs`; the command stops those too.
   `ttp leftover-procs --orphans [--stop] [--dry-run]` lists or stops orphans instead: processes in the project's own
-  service cgroup whose project folder is gone, whose working folder is a deleted test sandbox or that has no run, task or detach marker, with no live run
+  service cgroup whose project folder is gone, or whose working folder is a deleted test sandbox, with no live run
   or the daemon above them. Self-watch stops them by itself (a deleted sandbox at once, a
   fork rate at `selfwatch.orphan_spawn_s` or more in two samples) with one low `orphan_procs_stopped` receipt;
   a device user or a broker client is never stopped.

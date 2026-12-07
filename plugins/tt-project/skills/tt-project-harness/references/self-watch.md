@@ -48,8 +48,8 @@ daemon; when it belongs to another project or has no readable environment; or se
 status line. A daemon restart starts the grace again.
 
 Orphans (`leftoverstop.orphans`, `Daemon._self_orphans`): a process in this project's own service cgroup whose
-project folder (`TTP_PROJECT`) no longer exists, whose working folder is a deleted test sandbox, or that carries no run, task or detach marker
-(`TTP_RUN_ID`, `TTP_TASK`, `TTP_RUN_DIR`, `TTP_DETACHED`), and that sits
+project folder (`TTP_PROJECT`) no longer exists, or whose working folder is a deleted test sandbox (checked first, so a sandbox's own gone project
+folder still reads as the sandbox), and that sits
 under no guarded process (a live run or the daemon) of the same cgroup, is an orphan.
 It needs no task, and a detach marker does not shield it. The daemon ends one in a deleted sandbox at once, and one
 that forks at `selfwatch.orphan_spawn_s` or more for two samples in a row (this needs the pid burst,

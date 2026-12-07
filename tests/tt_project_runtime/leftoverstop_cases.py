@@ -437,25 +437,28 @@ def _orph_procs(p, tmp_path):
         108: {"env": {"TTP_PROJECT": gone}, "cwd": sandbox},                                 # outside any unit
         109: {"cg": unit, "env": None, "cwd": sandbox},                                      # environ unreadable
         110: {"cg": unit, "env": {"TTP_PROJECT": gone}, "cmd": "tt-device-mcp run -- sleep 60"},   # a broker client
-        111: {"cg": unit, "env": {"TTP_PROJECT": str(p.base)}, "argv": ["sh", "-c", "while :; do /x/tt-device-mcp run -- sleep 60; done"]},   # no marker: nothing owns it; a loop that only names the client
+        111: {"cg": unit, "env": {"TTP_PROJECT": gone}, "argv": ["sh", "-c", "while :; do /x/tt-device-mcp run -- sleep 60; done"]},   # a loop that only names the client
+        114: {"cg": unit, "env": {}, "ppid": 1},                                             # no marker, no project, no sandbox: not provably ours to end
+        115: {"cg": unit, "env": {"TTP_PROJECT": gone + "/in-sandbox"}, "cwd": sandbox},     # its own project went with the sandbox
     }
 
 
 def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, tmp_path, monkeypatch):
     """In the project's own service cgroup: a process whose TTP_PROJECT folder is gone (even carrying a
-    detach marker), whose cwd is a deleted test sandbox or that carries no run, task or detach marker is an
-    orphan, with its leader's group (a shell loop that only names the broker client is one, not a client). A live
-    detached job, another unit's process, one outside any unit, a run's descendant and an unreadable one
-    are not; a device user is reported and kept."""
+    detach marker), or whose cwd is a deleted test sandbox (named first, even when its own project folder went with
+    it) is an orphan, with its leader's group (a shell loop that only names the broker client is one, not a
+    client). A live detached job, a process with no marker at all, another unit's process, one outside any unit,
+    a run's descendant and an unreadable one are not; a device user is reported and kept."""
     from ttp import leftoverstop
     p = make(env)
     monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     found, kept = leftoverstop.orphans(p)
-    assert {t["pid"] for t in found} == {100, 101, 103, 111}
+    assert {t["pid"] for t in found} == {100, 101, 103, 111, 115}
     assert [t["pid"] for t in kept] == [107, 110] and "device" in kept[0]["why"] and "broker" in kept[1]["why"]
-    assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103, 111: 111}
+    assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103, 111: 111, 115: 115}
     assert "deleted test sandbox" in next(t for t in found if t["pid"] == 103)["why"]
+    assert "deleted test sandbox" in next(t for t in found if t["pid"] == 115)["why"]
     assert "no longer exists" in next(t for t in found if t["pid"] == 100)["why"]
 
 
@@ -480,7 +483,7 @@ def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_
     out = capsys.readouterr().out
     assert e.value.code == 2 and "stopped pid 103" in out and "stopped pid 107" not in out
     (targets, group_ok), = ended
-    assert {t["pid"] for t in targets} == {100, 101, 103, 111}
+    assert {t["pid"] for t in targets} == {100, 101, 103, 111, 115}
     assert group_ok(100) and not group_ok(103)   # group 100 is all orphans; 103's holds a live job
     from ttp import service
     unit = service.unit_name(p)

@@ -31,8 +31,9 @@ which checks again. Linux only (/proc); elsewhere nothing is attributable and no
 Orphans (orphans(), stop_orphans(), `ttp leftover-procs --orphans [--stop] [--dry-run]`, and the self-watch
 stop in daemon.check_self_watch): a process of this user in this project's own service cgroup that no live run
 or the daemon owns (none is among its ancestors in that cgroup) and that nothing owns: its TTP_PROJECT
-folder no longer exists, its working directory is a deleted test sandbox, or it carries no run, task, run
-folder or detach marker. It needs no task, and a `ttp detach` marker does not shield one whose folder is gone. A device or device lock's user, and a broker client, is left alone and reported; a process
+folder no longer exists or its working directory is a deleted test sandbox. It needs no task, and a `ttp detach`
+marker does not shield one whose folder is gone. A device or device lock's user, and a broker client, is left
+alone and reported; a process
 outside the cgroup is never read as one. SIGTERM, SIGKILL after TERM_S, a leader's group whole only when
 every member is an orphan; one receipt event (ORPHAN_EVENT, low)."""
 from __future__ import annotations
@@ -467,19 +468,15 @@ SANDBOX_WHY = "its working folder is a deleted test sandbox"
 
 
 def _stale(pid: int, env: dict) -> str:
-    """Why `pid` has no owner ("" when it has one): its TTP_PROJECT folder no longer exists, its working
-    directory is a deleted test sandbox, or it carries no run, task, run folder or detach marker at all."""
-    if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]):
-        return "its project folder no longer exists"
-    if not any(env.get(k) for k in ("TTP_RUN_ID", "TTP_TASK", "TTP_RUN_DIR", "TTP_DETACHED")):
-        why = "no run, task or detached job owns it"
-    else:
-        why = ""
+    """Why `pid` has no owner ("" when it has one): its working directory is a deleted test sandbox, or its
+    TTP_PROJECT folder no longer exists (a sandbox's own project is the usual case, so the sandbox is named first)."""
     try:
         cwd = os.readlink(PROC / str(pid) / "cwd")
     except OSError:
-        return why
-    return SANDBOX_WHY if cwd.endswith(" (deleted)") and SANDBOX in cwd else why
+        cwd = ""
+    if cwd.endswith(" (deleted)") and SANDBOX in cwd:
+        return SANDBOX_WHY
+    return "its project folder no longer exists" if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]) else ""
 
 
 def _under(pid: int, unit: str, guarded: set[int]) -> bool:
