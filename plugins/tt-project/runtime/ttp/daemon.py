@@ -26,7 +26,6 @@ import shlex
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 from typing import Iterator
 import sys
@@ -56,6 +55,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     rereap,
 )
 from . import landkeep
+from . import userwords
 from . import rolerestore
 from . import spawnwatch
 from . import workercpu
@@ -2293,7 +2293,7 @@ class Daemon:
             while not self.stopping:
                 try:
                     if conn is None:
-                        conn = sqlite3.connect(Path(self.p.db.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=URGENT_POLL_S)
+                        conn = userwords.open_ro(Path(self.p.db.path).absolute())
                     self.urgent_arrived(conn)
                 except Exception as e:   # never in the way of the tick; the tick's own urgent step still runs
                     if (kind := f"{type(e).__name__}: {e}") != last:   # each new error once, not every poll
