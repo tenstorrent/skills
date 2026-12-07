@@ -741,11 +741,12 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
     if not rest and not prbody.is_graphql(endpoint):
         return None
     try:
-        bodies = (prbody._rest_bodies(args, stdin_text, None) if rest else
-                  prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False)[1])
+        action, bodies = ("edit", prbody._rest_bodies(args, stdin_text, None)) if rest else \
+            prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False)
     except prbody._Unread:
         return None   # gh cannot send what it cannot read either
-    return body_form_problem(bodies, _project_config() if cfg is None else cfg, live_body=live_body)
+    return body_form_problem(bodies, _project_config() if cfg is None else cfg,
+                             live_body=live_body if action == "edit" else None)
 
 
 def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None = None,

@@ -29664,15 +29664,15 @@ if a[:2] == ["alias", "list"]:
     print("rdy: pr ready")
     print("rapi: api $1 --method PATCH")
     sys.exit(0)
-if os.environ.get("FAKE_GH_BODY") and (a[:2] == ["pr", "view"] and "url,body" in a
-                                      or a[-1:] == ["{{url: .html_url, body: .body}}"]
-                                      or a[:2] == ["api", "graphql"] and any("PullRequest {{url body}}" in x for x in a)):
+if os.environ.get("FAKE_GH_BODY") and (a[:2] == ["pr", "view"] and "url,body,id" in a
+                                      or a[-1:] == ["{{url: .html_url, body: .body, id: .node_id}}"]
+                                      or a[:2] == ["api", "graphql"] and any("PullRequest {{url body id}}" in x for x in a)):
     import json   # the PR's live body, from a file the test edits
     if a[0] == "pr" and any("/issues/" in x for x in a):
         sys.exit("no pull requests found for branch")   # gh pr view takes no /issues/ link
     n = ([x.rsplit("/", 1)[-1] for x in a[2:] if x.isdigit() or "/pull/" in x]
          or [a[1].rsplit("/", 1)[1] if a[:1] == ["api"] and "/" in a[1] else "7"])[0]
-    print(json.dumps({{"url": f"https://github.com/acme/widgets/pull/{{n}}", "body": open(os.environ["FAKE_GH_BODY"]).read()}}))
+    print(json.dumps({{"url": f"https://github.com/acme/widgets/pull/{{n}}", "body": open(os.environ["FAKE_GH_BODY"]).read(), "id": "node1", "node_id": "node1"}}))
     sys.exit(0)
 if a[:2] == ["pr", "view"]:
     pos = [x for x in a[2:] if not x.startswith("-") and "headRefOid" not in x][:1]

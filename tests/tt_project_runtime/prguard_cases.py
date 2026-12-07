@@ -540,26 +540,41 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     monkeypatch.setenv("TTP_RUN_DIR", str(run))
     from ttp import hook
-    out = hook._pre_tool_use({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {
-        "command": f"gh pr edit 7 -R acme/widgets --body-file {edit}"}})[0]
-    assert not (out and out["hookSpecificOutput"]["permissionDecision"] == "deny"), out
-    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+
+    def hook_allows(args):
+        out = hook._pre_tool_use({"tool_name": "Bash", "cwd": str(tmp_path),
+                                  "tool_input": {"command": shlex.join(("gh", *args))}})[0]
+        assert not (out and out["hookSpecificOutput"]["permissionDecision"] == "deny"), out
+
+    args = ("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+    hook_allows(args)
+    rc, err, ran = gh(*args)
     assert rc == 0 and len(ran) == 1, err
 
     live.write_text(same)
     for args in (("issue", "edit", "7", "-R", "acme/widgets", "--body", same),
                  ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", f"body={same}")):
         assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+        hook_allows(args)
         rc, err, ran = gh(*args)
         assert rc == 0 and ran, (args, err)
 
     query = 'query=mutation{updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
     for body, wanted in ((same, 0), (same + "added\n", 1)):
         assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
-        rc, err, ran = gh("api", "graphql", "-f", query, "-f", f"body={body}")
+        args = ("api", "graphql", "-f", query, "-f", f"body={body}")
+        if wanted == 0:
+            hook_allows(args)
+        rc, err, ran = gh(*args)
         assert rc == wanted, (wanted, err)
         if wanted:
             assert ran == [] and "386 words of prose, over the cap of 360" in err, err
+
+    mixed = 'query=mutation{createPullRequest(input:{draft:true,body:$new}){clientMutationId} updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
+    from ttp import prguard
+    why = prguard._api_form_problem(["graphql", "-f", mixed, "-f", "new=" + "word\n" * 361,
+                                     "-f", f"body={same}"], None, p.config(), live_body=live.read_text())
+    assert why and "361 words of prose, over the cap of 360" in why, why
 
     edit.write_text(same + "added\n")
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
