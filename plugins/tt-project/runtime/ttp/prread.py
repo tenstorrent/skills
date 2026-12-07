@@ -157,6 +157,7 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
     lock_path = state.with_name(f"{STATE}.lock")
     with flocked(lock_path):
         records = read_dict(Path(run) / LIVE_STATE)
+        # A refused edit also refreshes the hook's live body for the corrected retry.
         records[_fetch_alias(fetch)] = text
         durable_write(Path(run) / LIVE_STATE, json.dumps(records))
         seen = read_dict(state)

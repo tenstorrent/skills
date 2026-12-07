@@ -596,7 +596,6 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     assert rc == 0 and ran, err   # a plain issue is not a PR body
 
 
-
 def test_workers_gh_refuses_a_pr_body_with_internal_ids_or_over_the_cap_on_every_route(env, tmp_path):
     """Every project: nothing is sent, the refusal names each phrase and tells the run to rewrite."""
     p = make(env)
@@ -1051,12 +1050,32 @@ def test_concurrent_allowed_edits_recheck_the_recorded_body(tmp_path, monkeypatc
     assert sum(bool(why and "changed" in why) for why in refused) == 1, refused
 
 
+def test_a_refused_edit_refreshes_the_recorded_live_body(tmp_path, monkeypatch):
+    from ttp import prread
+
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    (run / prread.STATE).write_text(prread.json.dumps({"acme/widgets#7": prread._body_hash("live")}))
+    monkeypatch.setattr(prread, "_gh_fetch", lambda real, args: ("acme/widgets#7", "live"))
+    why = prread.gate_body_edit(["pr", "edit", "7", "--body", "new"], "gh", None,
+                                allow=lambda: "refused: cap")
+    assert why == "refused: cap"
+    assert list(prread.read_dict(run / prread.LIVE_STATE).values()) == ["live"]
+
+
 def test_a_non_object_pr_body_state_is_rebuilt(env, tmp_path):
+    from ttp import prread
     gh, run, live = _body_race(env, tmp_path)
-    for raw in ("null", "[]", '"text"'):
-        (run / "pr-bodies.json").write_text(raw)
+    for raw in ("null", "[]", '\"text\"'):
+        (run / prread.STATE).write_text(raw)
+        (run / prread.LIVE_STATE).write_text(raw)
         assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+        assert prread.read_dict(run / prread.LIVE_STATE)
         assert gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "merged")[0] == 0
+    live.write_text("changed remotely")
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "merged")
+    assert rc == 1 and ran == [] and "changed since this run last read" in err
 
 
 def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monkeypatch):
