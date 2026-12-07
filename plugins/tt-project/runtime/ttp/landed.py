@@ -1101,13 +1101,13 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
             return _record_branchless(p, tid, sha, ref, [*repos, p.root, *extra])
         branch, ref = ref, None
         repos += extra
-    from . import integrate   # late: integrate loads worktree, whose imports reach this module
+    from . import branchcap, integrate   # late: integrate loads worktree, whose imports reach this module
     recorded = str(load_result(task.get("result")).get("head") or "")
     checked, first = [], None
     for repo in dict.fromkeys([*repos, p.root]):
         head = _commit(repo, f"refs/heads/{branch}")
         if not head:
-            head = _commit(repo, f"refs/tags/archive/t{tid}-{branch}")
+            head = _commit(repo, branchcap.ARCHIVE + branch)
             head = head or (_commit(repo, recorded) if recorded else "") or integrate.member_head(repo, tid)
         if head and _commit(repo, sha):
             break

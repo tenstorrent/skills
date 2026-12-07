@@ -582,13 +582,13 @@ def test_superseded_ref_names_the_branch_of_a_done_task_whose_work_is_in_a_secon
 
 
 def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypatch, capsys):
-    """A consolidated task branch needs no temporary branch: its archive tag, or the head its hand-off
+    """A deleted task branch needs no temporary branch: its archive ref, or the head its hand-off
     recorded, supplies the old head while the usual landing gates check the carrying commit."""
-    from ttp import cli, integrate, landed
+    from ttp import branchcap, cli, integrate, landed
     p, repo, _, tid, path, branch, head = _landed_setup(env, monkeypatch)
     relanded = _git_out(repo, "rev-parse", "origin/proj")
-    tag = f"archive/t{tid}-{branch}"
-    _git_out(repo, "tag", tag, head)
+    archive = branchcap.ARCHIVE + branch
+    _git_out(repo, "update-ref", archive, head)
     _git_out(path, "checkout", "--detach", head)
     _git_out(repo, "branch", "-D", branch)
 
@@ -601,9 +601,9 @@ def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypat
         assert f"branch {branch} at {head[:10]}" in out
         assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
 
-    superseded()   # the archive tag alone suffices, with no member-head ref or hand-off head
+    superseded()   # the archive ref alone suffices, with no member-head ref or hand-off head
     p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
-    _git_out(repo, "tag", "-d", tag)
+    _git_out(repo, "update-ref", "-d", archive)
     p.db.update_task(tid, result=json.dumps({"status": "done", "head": head}))
     superseded()
     p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
@@ -692,17 +692,25 @@ def test_superseded_records_a_rebased_and_landed_branch_against_the_handed_off_h
     """A review rebased the task's branch onto the push-branch tip and the push queue landed that
     rebased tip, so the branch ref points at the landed commit itself: `ttp task superseded` accepts
     a sha that is in the task's branch and records it against the head the task handed off."""
-    from ttp import landed
+    from ttp import branchcap, landed
     p, repo, tid, hand, branch, rebased = _rebased_setup(env, monkeypatch)
     out = landed.record_superseded(p, tid, rebased[:12])
     assert "recorded as superseded" in out, out
     assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
     p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
-    _git_out(repo, "tag", f"archive/t{tid}-{branch}", rebased)
+    p.db.update_task(tid, result=json.dumps({"status": "done", "head": hand}))
+    _git_out(repo, "update-ref", branchcap.ARCHIVE + branch, rebased)
     _git_out(repo, "update-ref", "-d", f"refs/heads/{branch}")
+    heads = []
+    record_gates = landed._record_gates
+    def gates(*args):
+        heads.append(args[4])
+        return record_gates(*args)
+    monkeypatch.setattr(landed, "_record_gates", gates)
     out = landed.record_superseded(p, tid, rebased[:12])
     assert "recorded as superseded" in out, out
     assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
+    assert heads == [rebased]
 
 
 def test_superseded_refuses_an_old_commit_of_a_rebased_and_landed_branch(env, monkeypatch):
