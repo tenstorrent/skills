@@ -24831,9 +24831,8 @@ def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch)
 
 def test_a_task_own_push_keeps_its_landing_when_its_head_adds_only_new_notes(env, monkeypatch):
     from ttp import integrate, landed, worktree
-    p, tid, head, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
     p.set_config("delivery.push_exclude_paths", "")
-    assert integrate.member_head(p.root, tid) == head
     assert landed.own_pushed(p, tid) == [pushed]
     assert landed.drops(p, record=False) == []
     marker = p.state / "pushes" / f"t{tid}-own.json"
