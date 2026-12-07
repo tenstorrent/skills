@@ -565,18 +565,19 @@ def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verd
     s = _inline(env, monkeypatch)
     result = dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
     _verdict(env, s, result)
-    # The stored shape the duplicate-review path left: a completed inline verdict, its cancelled stray,
-    # and the owner in the standard review status while its own phase still says what must run next.
-    s.p.db.x("INSERT INTO runs(task, role, started, ended, status, session_id) VALUES(?,?,?,?,?,?)",
-             (s.code, "reviewer", 3.0, 4.0, "ok", "reviewer"))
+    # The stored shape the duplicate-review path left: its own phase says what runs next, while the
+    # owner waits on a standalone Review. An open one still owns the wait; once cancelled, the carry resumes.
     s.p.db.add_task(f"Review #{s.code}", "stray duplicate", kind="review", origin="daemon",
                     depends_on=[s.code], labels=[f"auto_review:{s.code}"])
-    for r in s.p.db.q("SELECT id FROM tasks WHERE kind='review'"):
-        s.p.db.update_task(r["id"], status="cancelled")
     s.p.db.update_task(s.code, status="review")
     before = s.p.db.q("SELECT id FROM tasks ORDER BY id")
     s.p.set_config("review.sweep_after_s", 1)
     d = Daemon(s.p.base)
+    d._review_swept = 0.0
+    d.sweep_reviews()
+    assert s.p.db.task(s.code)["status"] == "review", "an open review still owns the wait"
+    for r in s.p.db.q("SELECT id FROM tasks WHERE kind='review'"):
+        s.p.db.update_task(r["id"], status="cancelled")
     d._review_swept = 0.0
     d.sweep_reviews()
     t = s.p.db.task(s.code)
