@@ -546,7 +546,7 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
                                   "tool_input": {"command": shlex.join(("gh", *args))}})[0]
         assert not (out and out["hookSpecificOutput"]["permissionDecision"] == "deny"), out
 
-    args = ("pr", "edit", "7", "--body-file", str(edit))
+    args = ("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
     hook_allows(args)
     rc, err, ran = gh(*args)
     assert rc == 0 and len(ran) == 1, err
@@ -554,7 +554,9 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     live.write_text(same)
     for args in (("issue", "edit", "7", "-R", "acme/widgets", "--body", same),
                  ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", f"body={same}")):
-        assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+        read = ("pr", "view", "7", "-R", "acme/widgets") if args[0] == "issue" else \
+            ("api", "repos/acme/widgets/pulls/7")
+        assert gh(*read)[0] == 0
         hook_allows(args)
         rc, err, ran = gh(*args)
         assert rc == 0 and ran, (args, err)
@@ -594,6 +596,16 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     assert rc == 1 and ran == [] and "385 words of prose, over the cap of 360" in err, err
     rc, err, ran = no_record("issue", "edit", "12", "-R", "acme/widgets", "--body", same)
     assert rc == 0 and ran, err   # a plain issue is not a PR body
+
+    from ttp import prguard
+    plain_issue = ["issue", "edit", "12", "--body", same]
+    assert prguard.form_problem(plain_issue, str(tmp_path), cfg=p.config()) is None
+    monkeypatch.setenv("GH_REPO", "acme/widgets")
+    for other in ("other/repo", "ghe.example/acme/widgets"):
+        assert gh("pr", "view", "7", "-R", other)[0] == 0
+        added = ["pr", "edit", "7", "--body", same + "added\n"]
+        why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
+        assert why and "386 words of prose, over the cap of 360" in why, (other, why)
 
 def test_workers_gh_refuses_a_pr_body_with_internal_ids_or_over_the_cap_on_every_route(env, tmp_path):
     """Every project: nothing is sent, the refusal names each phrase and tells the run to rewrite."""

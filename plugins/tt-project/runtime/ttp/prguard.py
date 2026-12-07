@@ -764,7 +764,7 @@ def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None
     A body it cannot read yet (stdin, a file the same command writes) is left to the wrapper."""
     from . import prread
     live_body = prread.recorded_body(args, stdin_text)
-    if args[:2] in (["pr", "create"], ["pr", "edit"], ["issue", "edit"]):
+    if args[:2] in (["pr", "create"], ["pr", "edit"]):
         return _form_problem(args[1], args[2:], stdin_text, cfg, cwd, live_body)
     if args[:1] == ["api"]:
         return _api_form_problem(args[1:], stdin_text, cfg, live_body)

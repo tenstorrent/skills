@@ -120,36 +120,34 @@ def _fetch_alias(fetch: list[str]) -> str:
     return "fetch:" + _body_hash(json.dumps(fetch))
 
 
+def _fetch_host(fetch: list[str]) -> str:
+    """The GitHub host a live-body fetch targets, defaulting as gh does."""
+    from .prbody import _repo_host
+    from .prguard import api_host
+    default = os.environ.get("GH_HOST", "github.com").lower()
+    if fetch[:1] == ["api"]:
+        host = api_host(fetch[1:])
+        return host[-1].lower() if host else default
+    repo = next((fetch[i + 1] for i, x in enumerate(fetch[:-1]) if x in ("-R", "--repo")), "")
+    target = fetch[2] if fetch[2:] and not fetch[2].startswith("-") else ""
+    return _repo_host(target) or _repo_host(repo) or default
+
+
+def _node_alias(fetch: list[str], node: str) -> str:
+    return f"node:{_fetch_host(fetch)}:{node}"
+
+
 def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
-    """The live body this run recorded for this edit's PR or GraphQL node, if it read it."""
-    from .prbody import _repo_name
-    from .prguard import REST_PR_RE, pr_key
+    """The live body this run recorded for this edit's exact target, if it read it."""
     run = os.environ.get("TTP_RUN_DIR")
     what = run and _edit_target(args, stdin_text, "")
     if not what or isinstance(what, str) or what[0] != "edit":
         return None
     fetch = what[1]
-    aliases, number = [_fetch_alias(fetch)], ""
-    if fetch[:2] == ["pr", "view"]:
-        target = fetch[2] if fetch[2:] and not fetch[2].startswith("-") else ""
-        repo = next((fetch[i + 1] for i, x in enumerate(fetch[:-1]) if x in ("-R", "--repo")),
-                    os.environ.get("GH_REPO", ""))
-        number = target.lstrip("#") if target.lstrip("#").isdigit() else ""
-        if target.startswith(("http://", "https://")):
-            aliases.append(pr_key(target))
-        elif target and repo:
-            name = _repo_name(repo)
-            aliases.append(f"{name}#{target.lstrip('#')}" if name else "")
-    elif fetch[:1] == ["api"]:
-        aliases += [x[3:] for x in fetch if x.startswith("id=")]
-        matches = [REST_PR_RE.match(x) for x in fetch[1:]]
-        aliases += [f"{owner}/{name}#{number}".lower() for m in matches if m
-                    for owner, name, _, number in [m.groups()] if number]
+    aliases = [_fetch_alias(fetch)]
+    aliases += [_node_alias(fetch, x[3:]) for x in fetch if x.startswith("id=")]
     records = read_dict(Path(run) / LIVE_STATE)
-    matches = [v for k, v in records.items() if number and k.endswith("#" + number)]
-    return next((records[k] for k in aliases if k in records),
-                matches[0] if len(matches) == 1 else None)
-
+    return next((records[k] for k in aliases if k in records), None)
 
 def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
                    live_body: list[str] | None = None) -> str | None:
@@ -171,7 +169,7 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
     with flocked(state.with_name(f"{STATE}.lock")):
         records = read_dict(Path(run) / LIVE_STATE)
-        records.update({_fetch_alias(fetch): text, key: text, **({node: text} if node else {})})
+        records.update({_fetch_alias(fetch): text, **({_node_alias(fetch, node): text} if node else {})})
         durable_write(Path(run) / LIVE_STATE, json.dumps(records))
         seen = read_dict(state)
         stale = kind != "read" and seen.get(key) != _body_hash(text)
