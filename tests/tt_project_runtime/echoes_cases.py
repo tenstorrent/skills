@@ -441,10 +441,12 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
     from ttp import coordinator as coord, echoes
     p = make(env)
     rule = "Use `archive-queue` for scheduled exports (user msg #5)."
-    def forget(why, old_text=rule, live_text=rule):
+    def forget(why, old_text=rule, live_text=rule, cite_after=False):
         old = p.add_memory(old_text, kind="fact")
         live = p.add_memory(live_text, kind="restriction", standing=True)
         said = _echo_said(p, old_text)
+        if cite_after:   # the user's message posted after the entry: citing it is their withdrawal
+            why = f"{why}; user msg #{said} withdrew it"
         p.db.set_kv(echoes.RETIRED_KEY, [])
         coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": why}], user_turn=True, turn=1,
                     messages=[said])
@@ -454,12 +456,17 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
         p.forget_memory(live.stem, why="user msg #7 ended it")
         return rec, hits
 
-    for why in ("duplicate of the standing entry", "re-filed as a standing restriction"):
+    older = _echo_said(p, "Use `archive-queue` for scheduled exports.")   # where the rule came from
+    for why in ("duplicate of the standing entry", "re-filed as a standing restriction",
+                f"Stored by mistake as a non-standing fact; user msg #{older} resent as the standing entry"):
         rec, hits = forget(why)
-        assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"]
+        assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"], why
+    # The user's word: a cite of a message posted after the entry was written, or a quote of their words.
     for why in ("user msg #7 withdrew it", 'duplicate; the user said "Use `archive-queue` for scheduled exports"'):
         rec, hits = forget(why)
         assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
+    rec, hits = forget("dropped", old_text=rule, live_text=rule, cite_after=True)
+    assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
     mixed = "Use `archive-queue` and `legacy-export` for scheduled exports (user msg #5)."
     for why in ("duplicate of the standing entry", "re-filed as a standing restriction"):
         rec, hits = forget(why, old_text=mixed)   # a phrase no live entry restates: still the user's rule
