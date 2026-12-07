@@ -13541,10 +13541,13 @@ class Daemon:
                 parts, shown, whole = list(memo[2]), memo[3], list(memo[4])
             else:
                 whole = []   # the same build, uncollapsed (built once)
+                # Named, so a stop it held off, which lands on the next line after it, charges the build.
+                self._step_over("coordinator digest")
                 with stepclock.critical():
                     parts, shown = coord.digest_parts(self.p, gates, [e["id"] for e in evs], [m["id"] for m in msgs],
                                                       baseline, flagged, whole)
                     self._digest_memo = (key, time.monotonic(), list(parts), shown, list(whole))
+                self._step_over("")
             # The sections rendered from the prompt snapshot end the cached context block.
             cached, parts = coord.split_cached(parts)
             must = mustact.block(db, [e["id"] for e in evs])

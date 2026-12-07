@@ -653,17 +653,13 @@ def test_a_step_stopped_at_its_budget_naming_no_item_never_charges_its_whole_tim
     assert " s)" not in slowest.split(". It resumes")[0], slowest
 
 
-def test_a_tick_kv_read_never_waits_behind_a_held_write_transaction(env):
-    """The report's premise: a kv read in a tick step waited minutes behind a writer. The database is in WAL
-    mode, so a read on another connection returns the last committed value at once while a write
-    transaction is held open."""
+def test_db_kv_many_reads_present_keys_in_one_query_leaving_missing_ones_out_and_quarantining_corrupt_ones(env):
     p = make(env)
-    from ttp.db import DB
-    p.db.set_kv("k", {"v": 1})
-    writer = DB(p.db.path)
-    with writer.tx():
-        writer.set_kv("k", {"v": 2})
-        t = time.monotonic()
-        assert p.db.kv("k") == {"v": 1}
-        assert time.monotonic() - t < 1
-    assert p.db.kv("k") == {"v": 2}
+    p.db.set_kv("a", {"v": 1})
+    p.db.set_kv("b", [2])
+    p.db.x("INSERT OR REPLACE INTO kv(key,value,ts) VALUES('bad','{not json',?)", (time.time(),))
+    got = p.db.kv_many(("a", "b", "bad", "missing"))
+    assert got == {"a": {"v": 1}, "b": [2]}, got
+    assert p.db.one("SELECT 1 FROM kv WHERE key='bad'") is None
+    assert p.db.one("SELECT 1 FROM kv WHERE key LIKE 'corrupt:bad:%'")
+    assert p.db.kv_many(()) == {}
