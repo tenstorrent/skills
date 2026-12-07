@@ -646,7 +646,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
                                "complete list of failing tests: the run was cut short (or could not collect its "
                                "tests), so no test is known to fail and nothing is reverted"}
             rc, text = rc2, text2
-        again = gatejudge.failed_of(*run(sha, cmd, ids), ids, at="head")
+        again = _failed(run, cmd, sha, ids, "head")
         if again is None:
             return {"outcome": "undecided", "why": "the rerun could not tell", "ids": ids, "cmd": str(cmd)}
         flaky += [i for i in ids if i not in again]
@@ -656,7 +656,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         if not again:
             continue
         ids = sorted(again)
-        pre = gatejudge.failed_of(*run(job["good"], cmd, ids), ids) if job.get("good") else None
+        pre = _failed(run, cmd, job["good"], ids) if job.get("good") else None
         if pre is None or pre == set(ids):
             return {"outcome": "pre_existing" if pre else "undecided", "ids": ids, "cmd": str(cmd),
                     "why": "they fail before this landing too" if pre else
@@ -667,7 +667,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         if not ids:
             return {"outcome": "fixed", "ids": fixed, "cmd": str(cmd), "why": FIXED_WHY}
         try:
-            blame = _blame(points, ids, lambda at, sel: gatejudge.failed_of(*run(at, cmd, sel), sel))
+            blame = _blame(points, ids, lambda at, sel: _failed(run, cmd, at, sel))
         except Undecided as ex:
             return {"outcome": "undecided", "why": f"the rerun at {str(ex)[:10]} could not tell", "ids": ids,
                     "cmd": str(cmd)}
@@ -702,6 +702,12 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
     return {"outcome": "pass"} | ({"rerun": cut} if cut else {})
 
 
+def _failed(run, cmd, at: str, ids: list[str], where: str = "base") -> set[str] | None:
+    """gatejudge.failed_of for a rerun of `ids` at `at`, reading one pytest run's last summary section only."""
+    from . import gatejudge, push
+    return gatejudge.failed_of(*run(at, cmd, ids), ids, where, push.pytest_runs(cmd) == 1)
+
+
 def _failing_at_tip(job: dict, run, cmd, sha: str, ids: list[str]) -> list[str]:
     """The `ids` that still fail at the target's current tip, fetched (all of them when the tip is `sha` or cannot be
     read or judged). The last tip run is kept on `job` with the ids it ran and which of them failed, so a later call
@@ -719,7 +725,7 @@ def _failing_at_tip(job: dict, run, cmd, sha: str, ids: list[str]) -> list[str]:
         seen = {"tip": tip, "ran": [], "failed": []}
     new = [i for i in ids if i not in seen["ran"]]
     if new:
-        got = gatejudge.failed_of(*run(tip, cmd, new), new)
+        got = _failed(run, cmd, tip, new)
         seen["ran"] += new
         seen["failed"] += new if got is None else [i for i in new if i in got]
         job["tip_run"] = seen
@@ -761,7 +767,7 @@ def revert(p: Project, repo: Path, job: dict, e: dict, cmd, ids: list[str], run)
     start = e.get("base") or ""
     if not start or start == e["sha"]:
         return {"why": f"no commits of its own to revert ({start[:10] or 'no base'}..{e['sha'][:10]})"}
-    failed = lambda at, sel: gatejudge.failed_of(*run(at, cmd, sel), sel)
+    failed = lambda at, sel: _failed(run, cmd, at, sel)
     commits = _own_commits(repo, start, e["sha"])
     tries, why, found = [], [], {}
     if len(commits) > 1:

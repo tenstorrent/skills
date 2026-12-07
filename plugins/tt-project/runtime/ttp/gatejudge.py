@@ -139,12 +139,12 @@ def judgeable(rc: int | None, output: str, cfg: dict) -> list[str]:
     return ids if complete and ids and len(ids) <= s["max_ids"] else []
 
 
-def failed_of(rc: int | None, output: str, ids: list[str], at: str = "base") -> set[str] | None:
+def failed_of(rc: int | None, output: str, ids: list[str], at: str = "base", one_run: bool = False) -> set[str] | None:
     """Which of `ids` failed in a rerun of them: none on exit 0, or on exit 5 at the base (nothing
     selected: not there), those listed on exit 1 with a complete list, None when the rerun cannot
     tell. At the head the ids just failed, so a rerun that selected none of them, or whose summary
     reports fewer run (passed on exit 0, passed plus failed or errored on exit 1) than it reran (a
-    name selection that missed one), proves nothing."""
+    name selection that missed one), proves nothing. `one_run`: see sharedchecks.failing_ids."""
     if at == "head" and rc in (0, 1):
         s = sharedchecks.pytest_summary(output)
         if s is None or s[1].get("passed", 0) + (sharedchecks.failed(s[1]) if rc == 1 else 0) < len(set(ids)):
@@ -153,7 +153,7 @@ def failed_of(rc: int | None, output: str, ids: list[str], at: str = "base") -> 
         return set()
     if rc != 1:
         return None
-    got, complete = sharedchecks.failing_ids(output)
+    got, complete = sharedchecks.failing_ids(output, one_run)
     return set(ids) & set(got) if complete else None
 
 

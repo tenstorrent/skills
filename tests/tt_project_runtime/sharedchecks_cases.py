@@ -78,6 +78,10 @@ def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_
     got = postland._judge(None, {"sha": "x", "points": []}, ["python3 -m pytest -q a.py"],
                           lambda sha, cmd, ids=None: (1, nested) if ids is None else (0, ""), {})
     assert got.get("outcome") != "interrupted", got
+    # Its rerun fails again with the same captured lines: the rerun's list is read the same way, never "could not tell".
+    rerun = lambda at, cmd, ids: (1, nested)
+    assert postland._failed(rerun, "python3 -m pytest -q a.py", "x", ["a.py::t1"], "head") == {"a.py::t1"}
+    assert postland._failed(rerun, two, "x", ["a.py::t1"], "head") is None
 
 
 def test_failing_ids_reads_pytest_summaries_and_nothing_else():
