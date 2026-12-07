@@ -1021,6 +1021,36 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
         f"acme/widgets#{n}": prread._body_hash(f"body {n}") for n in ("7", "8")}
 
 
+def test_concurrent_allowed_edits_recheck_the_recorded_body(tmp_path, monkeypatch):
+    import threading
+    from ttp import prread
+
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    live = "acme/widgets#7", "live"
+    (run / prread.STATE).write_text(prread.json.dumps({"acme/widgets#7": prread._body_hash("live")}))
+    monkeypatch.setattr(prread, "_gh_fetch", lambda real, args: live)
+    both = threading.Barrier(2)
+
+    def allow():
+        both.wait(timeout=5)
+
+    def edit(body):
+        why = prread.gate_body_edit(["pr", "edit", "7", "--body", body], "gh", None, allow=allow)
+        refused.append(why)
+
+    refused = []
+    threads = [threading.Thread(target=edit, args=(body,)) for body in ("first", "second")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert all(not thread.is_alive() for thread in threads)
+    assert sum(why is None for why in refused) == 1, refused
+    assert sum(bool(why and "changed" in why) for why in refused) == 1, refused
+
+
 def test_a_non_object_pr_body_state_is_rebuilt(env, tmp_path):
     gh, run, live = _body_race(env, tmp_path)
     for raw in ("null", "[]", '"text"'):

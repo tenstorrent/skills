@@ -166,15 +166,19 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
             durable_write(state, json.dumps(seen))
         if stale:
             durable_write(saved, text)
+    if not stale and allow and (why := allow()):
+        return why
+    if not stale and kind == "edit":
+        with flocked(lock_path):
+            seen = read_dict(state)
+            # Another edit may have won while this edit's other guards ran.
+            stale = seen.get(key) != _body_hash(text)
+            if stale:
+                durable_write(saved, text)
+            else:
+                seen[key] = _body_hash(text if body is None else body)
+                durable_write(state, json.dumps(seen))
     if stale:
         return (f"refused: the PR body changed since this run last read it, or it never read it; the live body "
                 f"is in {saved}: merge your change into that text, then retry the edit")
-    if allow and (why := allow()):
-        return why
-    if kind == "edit":
-        with flocked(lock_path):
-            seen = read_dict(state)
-            # Save the new body only after every other guard accepts the edit.
-            seen[key] = _body_hash(text if body is None else body)
-            durable_write(state, json.dumps(seen))
     return None
