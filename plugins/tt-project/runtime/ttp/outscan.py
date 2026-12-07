@@ -514,8 +514,8 @@ def _fetch_stops(url: str, shas: list[str]) -> str:
     not. Only what the remote advertises is fetched, so stopping at it never skips a commit it lacks."""
     filt = ["--filter=blob:none"] if _git("config", "--get", "extensions.partialClone").stdout.strip() else []
     try:
-        r = subprocess.run(["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags",
-                            "--no-write-fetch-head", "--recurse-submodules=no", *filt, url, *shas],
+        r = subprocess.run(["git", "fetch", "--no-tags", "--no-write-fetch-head",
+                            "--recurse-submodules=no", *filt, url, *shas],
                            capture_output=True, text=True, errors="replace", timeout=STOP_FETCH_S,
                            stdin=subprocess.DEVNULL, env={**os.environ, **_LOOKUP_ENV})
     except subprocess.TimeoutExpired:

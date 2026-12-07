@@ -463,14 +463,23 @@ def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_hi
     assert subprocess.run(["git", "cat-file", "-e", moved], cwd=repo).returncode != 0, "the tip is missing here"
     lines = [f"refs/heads/work {work} refs/heads/work {'0' * 40}"]
     scanned, real_log = [], outscan._log_problem
+    fetches, real_run = [], outscan.subprocess.run
+
+    def run(args, *a, **kw):
+        if isinstance(args, list) and "fetch" in args:
+            fetches.append(args)
+        return real_run(args, *a, **kw)
 
     def spy(revs, *a, **kw):
         scanned.append(revs)
         return real_log(revs, *a, **kw)
     monkeypatch.setattr(outscan, "_log_problem", spy)
+    monkeypatch.setattr(outscan.subprocess, "run", run)
     # (i) the missing HEAD tip is fetched and the scan stops at it: the leak main already has is not read again
     assert outscan.push_problem(lines, str(origin), p) is None, scanned
     assert scanned == [f"{work}\n^{moved}\n"], scanned
+    assert fetches and all("fetch.negotiationAlgorithm=noop" not in cmd for cmd in fetches)
+    assert not (repo / ".git" / "shallow").exists()
     assert _git_out(repo, "cat-file", "-t", moved) == "commit"
     assert _git_out(repo, "rev-parse", "--abbrev-ref", "HEAD") == "work", "no ref of this repository moved"
     # (ii) a fetch that fails refuses fast, with nothing scanned and the fetch to run named

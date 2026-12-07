@@ -1101,9 +1101,14 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
             return _record_branchless(p, tid, sha, ref, [*repos, p.root, *extra])
         branch, ref = ref, None
         repos += extra
+    from . import integrate   # late: integrate loads worktree, whose imports reach this module
     checked, first = [], None
     for repo in dict.fromkeys([*repos, p.root]):
         head = _commit(repo, f"refs/heads/{branch}")
+        if not head:
+            tags = _git(repo, "for-each-ref", "--format=%(refname)",
+                        f"refs/tags/archive/t{tid}-*").stdout.splitlines()
+            head = _commit(repo, tags[0]) if tags else integrate.member_head(repo, tid)
         if head and _commit(repo, sha):
             break
         if head and not first:
@@ -1118,7 +1123,6 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
         raise ValueError(f"no commit {sha} in {repo}, the repository with branch {branch} "
                          f"(searched {', '.join(map(str, dict.fromkeys([*repos, p.root])))}; "
                          "run from the repository that has it, or pass --repo <path>)")
-    from . import integrate   # late: integrate loads worktree, whose imports reach this module
     handed = integrate.member_head(repo, tid)
     words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed, own)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off

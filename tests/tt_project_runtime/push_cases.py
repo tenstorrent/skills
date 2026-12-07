@@ -581,6 +581,27 @@ def test_superseded_ref_names_the_branch_of_a_done_task_whose_work_is_in_a_secon
     assert "superseded by" in landed.record_superseded(p, tid2, relanded, ref=f"ttp/t{tid2}-x")
 
 
+def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypatch):
+    """A consolidated task branch needs no temporary branch: its archive tag, or the head the task
+    handed off, supplies the old head while the usual landing gates check the carrying commit."""
+    from ttp import integrate, landed
+    p, repo, other, tid, path, branch, head = _landed_setup(env, monkeypatch)
+    relanded = _git_out(repo, "rev-parse", "origin/proj")
+    tag = f"archive/t{tid}-feature"
+    _git_out(repo, "tag", tag, head)
+    _git_out(path, "checkout", "--detach", head)
+    _git_out(repo, "branch", "-D", branch)
+
+    assert f"branch {branch} at {head[:10]}" in landed.record_superseded(p, tid, relanded)
+    assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
+
+    p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
+    _git_out(repo, "tag", "-d", tag)
+    integrate.record_member_head(repo, tid, head)
+    assert f"branch {branch} at {head[:10]}" in landed.record_superseded(p, tid, relanded)
+    assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
+
+
 def test_superseded_with_ref_records_a_task_that_never_had_a_branch(env, monkeypatch, capsys):
     """A done task with no branch (it never pushed): without --ref the record is refused with a hint;
     with --ref it is made from that ref and commit alone (head ""), answers `landed:#<id>`, and is
