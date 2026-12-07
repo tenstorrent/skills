@@ -1178,7 +1178,7 @@ def test_a_last_turns_copy_opens_on_a_user_turn_and_its_start_moves_only_in_step
     def copy(cap):
         (folder / f"{sid}.jsonl").write_text("\n".join(lines) + "\n")
         new = str(uuid.uuid4())
-        assert claude.fork_session(sid, "/w", None, new, tail_tokens=cap, src_cwd="/somewhere/else") == ""
+        assert claude.fork_session(sid, "/w", None, new, tail_tokens=cap, src_cwd="/src") == ""
         return [json.loads(x) for x in (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()]
 
     rows = copy(3000)

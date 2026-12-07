@@ -16094,7 +16094,7 @@ class Daemon:
         """A recent run's masking that was still searching every project folder for its session (redact
         WIDE_MARK "pending") when the daemon stopped starts again as a detached job, never in a step."""
         try:
-            rows = self.p.db.q("SELECT id, dir FROM runs WHERE ended>? AND role!='coordinator'",
+            rows = self.p.db.q("SELECT id, dir FROM runs WHERE ended>?",
                                (time.time() - 2 * 86400,))
             n = redact.resume_wide([self._run_dir(dict(r)) for r in rows], lambda d: d / "scrub.log")
             if n:

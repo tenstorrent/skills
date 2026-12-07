@@ -174,17 +174,14 @@ class Codex(Provider):
         # Rollouts are saved as sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME (the
         # run's own, when it had one). A version 7 id (Codex's own) names its day, so only that day and
         # the ones either side are looked in; the copy a fork writes has a random id and is in today's
-        # folder, so the last three days come first, and only such an id not found there looks in every
-        # day folder (session_paths_wide is the full search). A daemon step calls this. Not in the
+        # folder, so the last three days are looked in. Every day folder is session_paths_wide's search,
+        # off the loop. A daemon step calls this. Not in the
         # official docs: if the layout moves, this finds nothing and the lost run starts fresh.
         if not re.fullmatch(r"[A-Za-z0-9-]+", session_id or ""):
             return []
         days = _session_days(session_id)
-        found = [f for h in _codex_homes(env) for d in days or _recent_days()
-                 for f in (h / "sessions").glob(f"{d}/rollout-*-{session_id}.jsonl")]
-        if found or days:
-            return found
-        return [f for h in _codex_homes(env) for f in (h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl")]
+        return [f for h in _codex_homes(env) for d in days or _recent_days()
+                for f in (h / "sessions").glob(f"{d}/rollout-*-{session_id}.jsonl")]
 
     wide_session_search = True
 

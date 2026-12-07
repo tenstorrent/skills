@@ -44,7 +44,7 @@ MAX_FILE_BYTES = 256 << 20       # a run file bigger than this is left alone, an
 # reached within STEP_SCRUB_S of a run's scrub, is masked by a detached job (scrub_later), never read there.
 STEP_FILE_BYTES = 8 << 20
 WIDE_MARK = "scrub.wide"   # in a run folder: "pending" or "done" (the search of every project folder)
-WIDE_SCRUB_S = 120.0   # what that search may take, in its detached job
+WIDE_SCRUB_S = 1800.0   # what that search may take, in its detached job (a pass cut off stays "pending")
 STEP_SCRUB_S = 10.0
 SESSION_HEAD_BYTES = 4 << 20     # session_id reads no more of a run's output than this
 BUILTIN = ("jev", "slack")       # slots whose other fields (via, user_id, url) are not secret
@@ -294,13 +294,15 @@ def live_job_logs(files: list[Path]) -> set[Path]:
     return out
 
 
-def scrub_run(run_dir: Path, step: bool = False, left: list | None = None) -> int:
+def scrub_run(run_dir: Path, step: bool = False, left: list | None = None, wide: bool = False) -> int:
     """Masks private keys and stored secrets in every file of a finished run's folder (output, logs,
     hand-off) but the logs a detached job still writes (live_job_logs), and in the agent's own session
     transcript for that run. Returns how many it masked; safe to run twice.
 
     The files it did not mask go to `left`: each over MAX_FILE_BYTES, and in a daemon `step` each over
-    STEP_FILE_BYTES, or, once past STEP_SCRUB_S, the folder itself in place of all of them; for scrub_later."""
+    STEP_FILE_BYTES, or, once past STEP_SCRUB_S, the folder itself in place of all of them; for scrub_later.
+    Only a `wide` pass (the detached job) searches every project folder for a session its working directory
+    does not name; the others mark the run for it (WIDE_MARK)."""
     run_dir = Path(run_dir)
     cap, until = (STEP_FILE_BYTES, time.monotonic() + STEP_SCRUB_S) if step else (MAX_FILE_BYTES, None)
     left = [] if left is None else left
@@ -343,27 +345,32 @@ def scrub_run(run_dir: Path, step: bool = False, left: list | None = None) -> in
             if out_of_time():
                 return n
             n += scrub_file(p, cap, left)
-        n += _scrub_elsewhere(run_dir, prov, sid, spec, paths, step, left, cap)
+        n += _scrub_elsewhere(run_dir, prov, sid, spec, paths, step, wide, left, cap)
     return n
 
 
-def _scrub_elsewhere(run_dir: Path, prov, sid: str, spec: dict, paths: list, step: bool, left: list,
+def _scrub_elsewhere(run_dir: Path, prov, sid: str, spec: dict, paths: list, step: bool, wide: bool, left: list,
                      cap: int) -> int:
     """A session not in the folder its working directory names (moved, or not yet written): the search of
-    every project folder is too long for a daemon step, so a step marks the run (WIDE_MARK, "pending") and
-    leaves the folder for scrub_later, whose pass searches under WIDE_SCRUB_S and marks it "done"; a pass
-    that ran out of time leaves "pending", which the daemon's start picks up again (resume_wide)."""
+    every project folder is too long for a daemon step or the runner's exit, so they mark the run (WIDE_MARK,
+    "pending"; a step also leaves the folder for scrub_later) and the detached `wide` pass searches under
+    WIDE_SCRUB_S and marks it "done". A pass that ran out of time leaves "pending", which the daemon's
+    start picks up again (resume_wide)."""
     if prov is None or not getattr(prov, "wide_session_search", False) or any(p.name.endswith(f"{sid}.jsonl") for p in paths):
         return 0
     from .project import durable_write
     mark = run_dir / WIDE_MARK
-    if step:
-        if not mark.exists():
+    state = ""
+    with contextlib.suppress(OSError):
+        state = mark.read_text(errors="replace").strip()
+    if state == "done":
+        return 0
+    if not wide:
+        if not state:
             with contextlib.suppress(OSError):
                 durable_write(mark, "pending\n")
-                left.append(run_dir)
-        return 0
-    if mark.exists() and mark.read_text(errors="replace").strip() == "done":
+        if step:
+            left.append(run_dir)
         return 0
     try:
         found, finished = prov.session_paths_wide(sid, spec.get("env") or {}, time.monotonic() + WIDE_SCRUB_S)
@@ -408,7 +415,7 @@ def scrub_later(paths: list, log: Path) -> int | None:
 
 def main(argv: list[str]) -> int:
     left: list = []
-    n = sum(scrub_run(Path(a), left=left) if Path(a).is_dir() else scrub_file(Path(a), left=left) for a in argv)
+    n = sum(scrub_run(Path(a), left=left, wide=True) if Path(a).is_dir() else scrub_file(Path(a), left=left) for a in argv)
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} redact: masked {n} in {len(argv)} path(s)", flush=True)
     for f in left:
         print(f"redact: not masked, over {MAX_FILE_BYTES >> 20} MiB: {f}", flush=True)

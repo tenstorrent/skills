@@ -23,7 +23,10 @@ def _rollout_lines(sid, developer=True, answered=True, version="0.160.0", text=S
 
 
 def _write_rollout(home, sid, body):
-    roll = home / "sessions" / "2026" / "11" / "02" / f"rollout-2026-11-02T10-00-00-{sid}.jsonl"
+    # today's folder: the runner (its own process) looks in the last three days only
+    from datetime import datetime, timezone
+    day = datetime.now(timezone.utc).strftime("%Y/%m/%d")
+    roll = home / "sessions" / day / f"rollout-{day.replace('/', '-')}T10-00-00-{sid}.jsonl"
     roll.parent.mkdir(parents=True, exist_ok=True)
     roll.write_text(body)
     return roll
