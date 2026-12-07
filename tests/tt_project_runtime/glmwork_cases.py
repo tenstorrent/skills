@@ -417,6 +417,15 @@ def test_a_glm_hand_off_asking_for_opus_or_deep_bounces_fresh_to_opus_with_its_s
     assert "ttp slop --diff" in glmwork.size_check()
 
 
+def test_a_tt_arm_code_prompt_says_to_stay_in_the_given_worktree():
+    import inspect
+    from ttp import daemon, glmwork
+    got = glmwork.code_lines(True)
+    assert "git worktree add" in got and "under `/tmp`" in got and "worktree you were given" in got
+    assert glmwork.NO_COMMIT_LINE in got and glmwork.COMPARE_LINE in got   # the earlier lines still ride along
+    assert "glmwork.code_lines(" in inspect.getsource(daemon.Daemon)   # the daemon appends it for a TT run on code
+
+
 def _gw_run(p, task, status):
     p.db.x("INSERT INTO runs(task,role,dir,status) VALUES(?,'worker','d',?)", (task["id"], status))
 

@@ -240,6 +240,14 @@ COMPARE_LINE = ("\nTo read or run another commit's files, copy them into your sc
                 '"$TMPDIR/<name>"` or `mkdir -p "$TMPDIR/<dir>" && git archive <rev> [paths] | tar -x -C "$TMPDIR/<dir>"`, '
                 "then run there with `PYTHONPATH` set to it. Never use `git worktree`, `git checkout`, `git commit` or "
                 "`git stash` outside your own worktree, and keep scratch files under `$TMPDIR`, not `/tmp`.\n")
+# Work and commits stay in the worktree the run was given: one it makes itself is outside what the guard allows.
+WORKTREE_LINE = ("\nWork and commit only in the worktree you were given. Never run `git worktree add` or work in a copy "
+                 "under `/tmp`, even if the task text says to work in your own worktree.\n")
+
+
+def code_lines(advisor: bool = False) -> str:
+    """The prompt blocks a TT-arm run on a code task gets after the task text."""
+    return size_check(advisor) + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
 
 
 def empty_done(res, kind: str, fork: str, head: str) -> str:

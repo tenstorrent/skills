@@ -14361,7 +14361,7 @@ class Daemon:
                     note[glmassist.KEY] = assist
                     prompt += glmassist.prompt_lines(assist)
                 if on_glm and task.get("kind") == "code":
-                    prompt += glmwork.size_check(bool(assist and assist.get("advisor"))) + glmwork.NO_COMMIT_LINE + glmwork.COMPARE_LINE
+                    prompt += glmwork.code_lines(bool(assist and assist.get("advisor")))
                 prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
                 if glmguard.run_env(run_prov, note):   # its TMPDIR is a scratch folder of its own (start_run)
                     prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
