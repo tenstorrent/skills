@@ -164,13 +164,15 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
 
     monkeypatch.setattr("builtins.open", slow_open)
     d = Daemon(p.base)
-    d.cfg = {"route": {"glm_work": {**cfg["route"]["glm_work"], "on": True, "model": _GS_GLM}}}
+    enabled = {"route": {"glm_work": {**cfg["route"]["glm_work"], "on": True, "model": _GS_GLM}}}
+    d.cfg = enabled
     monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
     progressed = []
     monkeypatch.setattr(deviceab, "tick", lambda db, cfg, at: progressed.append(at) or {})
 
-    def loop_pass():
-        d._run_class_checked = d._glm_work_judged = d._device_ab_checked = 0.0
+    def loop_pass(judge_due=True):
+        d._run_class_checked = d._device_ab_checked = 0.0
+        d._glm_work_judged = 0.0 if judge_due else now
         d.watch_run_classes()
         return p.db.kv(glmwork.HELD_KV)
 
@@ -179,11 +181,36 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
     elapsed = time.monotonic() - started
     assert elapsed < 0.75, elapsed
     assert progressed == [now]
+    job = d._glm_work_job
+    assert loop_pass() is None and d._glm_work_job is job   # still running: no second judge, no partial verdict
+    job.join(timeout=10)
+    assert not job.is_alive() and len(reads) == 6
+    d.cfg = {}
+    assert loop_pass(judge_due=False) is None   # disabling the route drops the pending verdict
+    d.cfg = enabled
+    loop_pass()                  # re-enabling starts a fresh judge instead of applying the dropped one
     d._glm_work_job.join(timeout=10)
-    assert not d._glm_work_job.is_alive() and len(reads) == 6
-    complete = loop_pass()
+    d.cfg = dict(enabled)
+    assert loop_pass(judge_due=False) is None   # a replacement config never applies the previous snapshot's verdict
+    loop_pass()                  # its own snapshot gets a fresh verdict
+    d._glm_work_job.join(timeout=10)
+    assert not d._glm_work_job.is_alive()
+    complete = loop_pass(judge_due=False)
     assert complete["state"] == expected["state"]
-    assert complete["why"] == expected["why"][:300] and progressed == [now] * 2
+    assert complete["why"] == expected["why"][:300]
+
+    def fail_judge(*args):
+        raise RuntimeError("no verdict")
+
+    monkeypatch.setattr(glmshare, "judge", fail_judge)
+    previous = d._glm_work_job
+    loop_pass()
+    assert d._glm_work_job is not previous
+    d._glm_work_job.join(timeout=10)
+    assert not d._glm_work_job.is_alive()
+    assert d._glm_work_out is not None and d._glm_work_out[0]["state"] == "wait", d._glm_work_out
+    failed = loop_pass(judge_due=False)
+    assert failed["state"] == "wait" and "judge failed: RuntimeError" in failed["why"]
     glmshare._TAILS.clear()
 
 

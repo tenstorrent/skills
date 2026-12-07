@@ -1432,7 +1432,7 @@ class Daemon:
         self._rank_job: threading.Thread | None = None   # the chat model ranking refresh (refresh_model_ranking)
         self._rank_tried, self._rank_out = 0.0, None
         self._glm_work_job: threading.Thread | None = None   # the run-tail-reading judge, applied by a later loop pass
-        self._glm_work_out: dict | None = None
+        self._glm_work_out: tuple[dict, dict] | None = None
         self._scores_job: threading.Thread | None = None   # the model scoreboard (refresh_model_scores)
         self._scores_tried = 0.0
         self._bench_tried = 0.0   # the last hourly model bench owner check (run_model_bench)
@@ -2745,11 +2745,14 @@ class Daemon:
         # route.glm_work: the holdout drops from its in-wave share to its held share once this project's own
         # quality gate (glmshare.judge) says ok, and back while it does not (hourly, model-free). Its run-file
         # reads happen in a thread; only its completed verdict is applied here, so they cannot stall the loop.
-        if glmwork.settings(self.cfg):
+        if not glmwork.settings(self.cfg):
+            self._glm_work_out = None   # a verdict from an earlier route configuration never applies
+        else:
             from . import glmshare
-            got, self._glm_work_out = self._glm_work_out, None
+            out, self._glm_work_out = self._glm_work_out, None
+            got, cfg = out if out else (None, None)
             try:
-                if got and glmwork.mark_held(self.p.db, got, now):
+                if got and cfg is self.cfg and glmwork.mark_held(self.p.db, got, now):
                     log(self.p, f"glm_work: holdout {glmwork.holdout(self.p.db, self.cfg):g} "
                                 f"(quality {got.get('state')}: {got.get('why')})"[:300])
                 due = now - getattr(self, "_glm_work_judged", 0.0) >= 3600
@@ -2761,10 +2764,10 @@ class Daemon:
                     def work() -> None:
                         try:
                             own = Project(base)   # its own connection: a sqlite one serves only the thread that made it
-                            self._glm_work_out = glmshare.judge(own, cfg, now)
+                            self._glm_work_out = (glmshare.judge(own, cfg, now), cfg)
                         except Exception as e:   # a failed judge waits; it never rolls back or widens
-                            self._glm_work_out = {"state": "wait", "n": 0,
-                                                  "why": f"judge failed: {type(e).__name__}: {e}"[:200]}
+                            self._glm_work_out = ({"state": "wait", "n": 0,
+                                                   "why": f"judge failed: {type(e).__name__}: {e}"[:200]}, cfg)
 
                     self._glm_work_job = threading.Thread(target=work, name="glm-work-judge", daemon=True)
                     self._glm_work_job.start()
