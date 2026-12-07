@@ -183,7 +183,7 @@ def wall_credit(lock_wait_s: float, quota_wait_s: float, timeout_s: float) -> fl
 
 def limit_hit(up_s: float, wait_s: float, timeout_s: float, ceiling: float, credit_s: float = 0.0) -> str:
     """"" while the run is within its limits, "timeout" once the agent's own time passes the limit (plus the
-    lock wait `credit_s`), "ceiling" once the wall clock passes the ceiling (a hung or very slow server)."""
+    lock and endpoint rate-limit waits `credit_s`), "ceiling" once the wall clock passes the ceiling (a hung or very slow server)."""
     if ceiling and up_s > ceiling + credit_s:
         return "ceiling"
     if agent_s(up_s, wait_s) > float(timeout_s) + credit_s:
