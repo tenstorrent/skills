@@ -556,12 +556,9 @@ def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkey
 
 
 def test_the_test_session_folder_prefix_is_the_one_the_orphan_scan_looks_for():
-    import importlib.util
+    import conftest
     from ttp import leftoverstop
-    spec = importlib.util.spec_from_file_location("ttp_conftest_copy", Path(__file__).with_name("conftest.py"))
-    conf = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(conf)
-    assert conf.TMPFS_SESSION_PREFIX.startswith(leftoverstop.SANDBOX)
+    assert conftest.TMPFS_SESSION_PREFIX.startswith(leftoverstop.SANDBOX)
 
 
 def test_leftover_procs_orphans_refuses_a_sandboxed_caller(env, capsys, monkeypatch):
