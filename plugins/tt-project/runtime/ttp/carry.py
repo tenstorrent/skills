@@ -64,6 +64,24 @@ def state(db, task_id: int) -> dict | None:
     return db.one("SELECT * FROM carry_state WHERE task=?", (int(task_id),))
 
 
+def is_review_run(task: dict, run: dict) -> bool:
+    """Whether `run` is the inline reviewer of carry `task` (the persistent task remains kind code)."""
+    return task["kind"] == "code" and run.get("role") == ROLE
+
+
+def resume_from_review(daemon, task: dict) -> bool:
+    """A carry left in the standard review status resumes its own phase, never a duplicate Review task."""
+    s = state(daemon.p.db, task["id"])
+    if not s or not enabled(daemon.cfg, task, daemon.p.db, daemon.p):
+        return False
+    status = {REVIEW: "queued", FIX: "queued", QUEUED: "pushing"}.get(s["phase"])
+    if not status:
+        return False
+    daemon.p.db.update_task(task["id"], status=status, not_before=None)
+    log(daemon.p, f"task {task['id']}: its carry {s['phase']} phase resumes from review")
+    return True
+
+
 def advance(db, task: dict | int, phase: str, **fields) -> dict:
     """Put `task` in `phase`, with any of FIELDS, in one transaction that also writes the one `carry_phase`
     event (task, from, to, ts), a record that wakes nobody. A task with no state starts from None; the same phase with no field is no change."""

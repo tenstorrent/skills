@@ -536,6 +536,49 @@ def test_a_failed_inline_review_fixes_in_place_and_its_re_review_lists_the_earli
     assert "guard the empty list" in json.loads(st["note"])["spec"], "the re-review checks each earlier finding"
 
 
+@pytest.mark.parametrize("verdict", ["changes_needed", "ready"])
+def test_an_inline_review_verdict_metric_keeps_the_carry_on_its_own_round(env, monkeypatch, verdict):
+    from ttp import carry
+    s = _inline(env, monkeypatch)
+    before = s.p.db.q("SELECT id FROM tasks ORDER BY id")
+    result = dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
+    t, _ = _verdict(env, s, result)
+    st = carry.state(s.p.db, s.code)
+    assert s.p.db.q("SELECT id FROM tasks ORDER BY id") == before, "a verdict never queues a standalone Review or Fix"
+    assert t["branch"] == s.branch
+    if verdict == "ready":
+        assert (st["phase"], t["status"]) == ("queued", "pushing"), "a pass goes straight to landing"
+        assert [(r["head"], r["status"]) for r in s.p.db.q("SELECT * FROM push_queue")] == [(s.head, "approved")]
+    else:
+        assert (st["phase"], t["status"]) == ("fix", "queued"), "changes needed wakes the carry's fix round"
+        assert "guard the empty list" in t["spec"] and not s.p.db.q("SELECT * FROM push_queue")
+
+
+@pytest.mark.parametrize("verdict", ["changes_needed", "ready"])
+def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verdict):
+    from ttp import carry
+    from ttp.daemon import Daemon
+    s = _inline(env, monkeypatch)
+    result = dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
+    _verdict(env, s, result)
+    s.p.db.add_task(f"Review #{s.code}", "stray duplicate", kind="review", origin="daemon",
+                    depends_on=[s.code], labels=[f"auto_review:{s.code}"])
+    for r in s.p.db.q("SELECT id FROM tasks WHERE kind='review'"):
+        s.p.db.update_task(r["id"], status="cancelled")
+    s.p.db.update_task(s.code, status="review")
+    before = s.p.db.q("SELECT id FROM tasks ORDER BY id")
+    s.p.set_config("review.sweep_after_s", 1)
+    d = Daemon(s.p.base)
+    d._review_swept = 0.0
+    d.sweep_reviews()
+    t = s.p.db.task(s.code)
+    phase = "queued" if verdict == "ready" else "fix"
+    status = "pushing" if verdict == "ready" else "queued"
+    assert (carry.state(s.p.db, s.code)["phase"], t["status"]) == (phase, status)
+    assert s.p.db.q("SELECT id FROM tasks ORDER BY id") == before, "recovery never queues another review"
+    assert not s.p.db.q("SELECT id FROM events WHERE kind='review_unqueued' AND task=?", (s.code,))
+
+
 def test_a_second_failed_inline_review_caps_the_task_for_the_coordinator(env, monkeypatch):
     from ttp import carry
     s = _inline(env, monkeypatch)

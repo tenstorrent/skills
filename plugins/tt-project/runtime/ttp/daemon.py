@@ -8323,7 +8323,7 @@ class Daemon:
         task = db.task(r["task"]) if r["task"] else None
         if not task:
             return
-        if r.get("role") == carry.ROLE and task["kind"] == "code":
+        if carry.is_review_run(task, r):
             # An inline review's own worktree ends with its run, once this transaction has committed: the removal
             # is slow on a loaded host and neither holds the write lock nor spends the transaction's git budget.
             db.after_commit(lambda: carry.drop_tree(self.p, task))
@@ -8508,7 +8508,8 @@ class Daemon:
         # A project's own result rule (`done` plus a verdict): the change must not proceed. The task is
         # stored failed, so its fix and re-review follow and nothing is approved, but the review itself
         # worked: it shows as changes_needed and spends no attempt (db.CHANGES_NEEDED).
-        rejects = rstatus == "done" and task["kind"] == "review" and review_rejects(result)
+        rejects = rstatus == "done" and (task["kind"] == "review" or carry.is_review_run(task, r)) \
+            and review_rejects(result)
         kept = None   # checks passed on the head the lane read: its findings follow the landing (landgate)
         if rejects:
             rstatus, result = "failed", dict(result, status=CHANGES_NEEDED)
@@ -8764,7 +8765,7 @@ class Daemon:
                 topped = True
         else:
             new = "failed"
-        carry_run = r.get("role") == carry.ROLE and task["kind"] == "code"   # an inline review: never an attempt when it ends
+        carry_run = carry.is_review_run(task, r)   # an inline review: never an attempt when it ends
         # A fix run (the worker run after a failed inline review) is a plain worker run: its hand-off
         # replaces the review's, which already carries the work run's cells.
         fix_run = not carry_run and _in_fix_phase(db, task)
@@ -21171,6 +21172,8 @@ class Daemon:
             return
         if t["kind"] == "harness":
             self._sweep_harness_review(t, reviews, float(since.get(t["id"]) or 0), merged.get(str(t["id"])), now)
+            return
+        if carry.resume_from_review(self, t):
             return
         if not self._code_change(t):   # a work task whose branch changes nothing
             return
