@@ -924,6 +924,18 @@ END""")
             self._quarantine_kv(key, r["value"])
             return default
 
+    def kv_many(self, keys: Iterable[str]) -> dict:
+        """The values at kv `keys` from one query, decoded as kv() does; a key with no row (or a value that is
+        not JSON, quarantined) is left out. One snapshot for a tick step that reads the same keys in many places."""
+        keys = list(dict.fromkeys(keys))
+        got = {}
+        for r in self.q(f"SELECT key,value FROM kv WHERE key IN ({','.join('?' * len(keys))})", keys) if keys else ():
+            try:
+                got[r["key"]] = json.loads(r["value"])
+            except (TypeError, ValueError):
+                self._quarantine_kv(r["key"], r["value"])
+        return got
+
     def _quarantine_kv(self, key: str, raw: Any) -> None:
         """Move a kv value that is not JSON aside to `corrupt:<key>:<ts>`, so readers get their default
         and the next write starts fresh, with one line in the daemon's log and one low alert per key.

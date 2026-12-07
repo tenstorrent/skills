@@ -149,9 +149,10 @@ def ahead(db, cfg: dict, now: float, have: set) -> list[dict]:
     return [x for x in pending(db) if x["id"] not in have and x["at"] <= now + gap]
 
 
-def unchanged_since(db, t: float) -> list[dict]:
-    """Looks settled 'unchanged' (the default check) after `t`, for the next turn's digest."""
-    return [x for x in db.kv(DONE_KEY) or [] if x.get("status") == "unchanged" and x.get("settled", 0) > t]
+def unchanged_since(db, t: float, kv: dict | None = None) -> list[dict]:
+    """Looks settled 'unchanged' (the default check) after `t`, for the next turn's digest; from snapshot
+    `kv` (db.kv_many) when given."""
+    return [x for x in (db.kv(DONE_KEY) if kv is None else kv.get(DONE_KEY)) or [] if x.get("status") == "unchanged" and x.get("settled", 0) > t]
 
 
 def screen(db, base: Path, looks: list[dict], now: float, p=None) -> list[dict]:

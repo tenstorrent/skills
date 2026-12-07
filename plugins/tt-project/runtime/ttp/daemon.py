@@ -1383,6 +1383,7 @@ class Daemon:
         self._step_began: float | None = None   # monotonic: when the running tick step began (None: none runs)
         self._step_mark = 0.0   # and when its current item did
         self._step_holder, self._step_task = "", None   # the item it works on now (_step_over)
+        self._step_where = ""   # the code line a stop landed on when the step named no item (_stopped_at)
         self._step_worst: tuple[float, str, int | None] = (0.0, "", None)   # its slowest item so far
         self._step_cursor: dict[str, object] = {}   # step -> the last item done before its budget ran out
         self._digest_memo: tuple | None = None   # the coordinator digest a stopped pass built (_maybe_coordinate)
@@ -2199,7 +2200,7 @@ class Daemon:
         self._step_name = name
         self._step_began = self._step_mark = time.monotonic()
         self._step_holder, self._step_task, self._step_worst = "", None, (0.0, "", None)
-        self._step_killed = ""
+        self._step_killed, self._step_where = "", ""
         self._step_at.pop(name, None)
         result = default
         try:
@@ -2214,7 +2215,9 @@ class Daemon:
         except StepBudgetSpent as e:   # stopped where it was: next tick resumes after the item it was on
             self._step_killed = e.cmd or "-"
             if not self._step_holder and not e.cmd:   # it named no item: name the code line it was stopped on
-                self._step_holder = _stopped_at(e.__traceback__)
+                # Where the stop landed, never charged the step's time: under load the whole step is slow and
+                # the stop lands on whatever line runs then, so that line is not the step's slowest call.
+                self._step_where = _stopped_at(e.__traceback__)
             if name in self._step_at:
                 self._step_cursor[name] = self._step_at[name]
             log(self.p, f"tick step {name} stopped at its budget ({e})")
@@ -2291,7 +2294,7 @@ class Daemon:
         """Step `name` was stopped at its budget: one handled tick_step_stuck event naming the item when
         that was the same item STEP_STUCK_N times, counted per item so alternating slow items add up too
         (each item raises it once until the step finishes)."""
-        held = self._step_holder or ""
+        held = self._step_holder or self._step_where
         item = held.split(" < ")[0].split("; SQL:")[0]   # its innermost frame: callers and SQL differ per stop
         if not item:
             return
@@ -2373,10 +2376,12 @@ class Daemon:
             return
         self._step_slow_said[name] = now
         spent, holder, task = self._step_worst
-        held = (f"held longest by {holder} ({spent:.0f} s)" if holder
-                else "it names no item it works on")
         killed = getattr(self, "_step_killed", "")
-        held += ("; stopped at its budget" + (f", killed {killed}" if killed != "-" else "")) if killed else ""
+        if not holder and self._step_where:
+            held = f"it names no item it works on; stopped at its budget in {self._step_where}"
+        else:
+            held = f"held longest by {holder} ({spent:.0f} s)" if holder else "it names no item it works on"
+            held += ("; stopped at its budget" + (f", killed {killed}" if killed != "-" else "")) if killed else ""
         text = f"Daemon tick step {name} took {took:.0f} s (budget {self._step_budget():g} s): {held}."
         log(self.p, text)
         self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
@@ -2393,12 +2398,14 @@ class Daemon:
         o["at"] = [a for a in o["at"] if now - a < STEP_INCIDENT_WINDOW_S] + [now]
         if spent >= o["worst"][0] and (holder or not o["worst"][1]):
             o["worst"] = (spent, holder, task, killed if killed != "-" else "")
+        if self._step_where:   # the last line a stop landed on, when the step names no item
+            o["where"] = self._step_where
         if o["said"] or len(o["at"]) < STEP_INCIDENT_N or now - self._step_incident_said.get(name, 0.0) < STEP_SLOW_EVERY_S:
             return
         o["said"], self._step_incident_said[name] = True, now
         spent, holder, task, cmd = o["worst"]
         slowest = (f"{holder} ({spent:.0f} s" + (f", killed {cmd}" if cmd else "") + ")") if holder else \
-            "it names no item it works on"
+            "it names no item it works on" + (f"; last stopped at its budget in {o['where']}" if o.get("where") else "")
         text = (f"Daemon tick step {name} overran its {self._step_budget():g} s budget {len(o['at'])} times in "
                 f"{STEP_INCIDENT_WINDOW_S // 60:g} min; slowest call: {slowest}. It resumes where it stopped each "
                 f"tick; this is raised once per incident.")
@@ -13310,7 +13317,9 @@ class Daemon:
             log(self.p, "urgent message ordering failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
             urgent_msgs = set()
         # A failed resume or a note-only compaction's saved batch reruns at once: no hold or gate.
-        session_state = db.kv(coordsession.KEY) or {}
+        # One read of the kv keys the rest of this wake checks, not one per check (db.kv_many).
+        snap = db.kv_many((coordsession.KEY, "last_coordinator_turn", looks.DONE_KEY, coordroute.KEY))
+        session_state = snap.get(coordsession.KEY) or {}
         rerun = bool(session_state.get("rerun") or session_state.get("compact_note_requeued"))
         # Lead mode (leadmode.py): tasks wait for the coordinator itself, so a turn starts soon after the
         # last one ends, past the routine holds and gates; a turn that moved nothing backs it off.
@@ -13371,7 +13380,7 @@ class Daemon:
                 # A rejection no turn carried in coord.REJECTION_WAIT_S starts one, so none is dropped.
                 w, wake = {"due": coord.REJECTION_DUE}, db.kv("idle_wake", {}) or {}
             else:
-                last = float(db.kv("last_coordinator_turn", 0))
+                last = float(snap.get("last_coordinator_turn", 0))
                 if now - last <= min(float(c.get("idle_wake_s", 3000)), float(c.get("starve_wake_s", 300))):
                     return
                 w = idle_wake(self.p, self.cfg, {k: g.as_dict() for k, g in self.gates.items()}, now)
@@ -13545,7 +13554,7 @@ class Daemon:
             parts += [(slowcomplaint.SECTION, speed)] if speed else []
             # Looks due within the wake gap ride this turn, so none starts a wake of its own (look_trim).
             fire = fire + looks.ahead(db, self.cfg, now, {x["id"] for x in fire})
-            quiet_looks = looks.unchanged_since(db, float(db.kv("last_coordinator_turn", 0)))
+            quiet_looks = looks.unchanged_since(db, float(snap.get("last_coordinator_turn", 0)), snap)
             seen_looks = [("looks", looks.digest(fire, lambda t: timefmt.short(t, self.p), now, quiet_looks))] \
                 if fire or quiet_looks else []
             parts += seen_looks
@@ -13556,7 +13565,8 @@ class Daemon:
                 try:
                     routine, routine_why = coordroute.classify(
                         db, self.cfg, msgs=msgs, evs=evs, triggers=triggers, due=due, rerun=rerun,
-                        urgent=urgent_msgs, lead=lead, sweep_event=sweep_event, must=must, parts=parts, now=now)
+                        urgent=urgent_msgs, lead=lead, sweep_event=sweep_event, must=must, parts=parts, now=now,
+                        kv=snap)
                     needs = coordroute.idle_needs(evs, must)   # what an idle lane answer cannot settle
                 except Exception as e:   # what it cannot place goes to the coordinator's own session
                     routine, routine_why = False, [f"classifier failed: {type(e).__name__}"]

@@ -180,8 +180,9 @@ def settings(cfg: dict) -> dict:
             "max_turns": int(num_in(r.get("max_turns"), 1, 200, MAX_TURNS)), "why": why}
 
 
-def state(db) -> dict:
-    got = db.kv(KEY)
+def state(db, kv: dict | None = None) -> dict:
+    """The lane's state, from snapshot `kv` (db.kv_many) when given."""
+    got = db.kv(KEY) if kv is None else kv.get(KEY)
     return got if isinstance(got, dict) else {}
 
 
@@ -190,11 +191,13 @@ def _save(db, st: dict) -> None:
 
 
 def classify(db, cfg: dict, *, msgs=(), evs=(), triggers=(), due=None, rerun=False, urgent=(), lead=None,
-             sweep_event=None, must: str = "", parts=(), now: float | None = None) -> tuple[bool, list]:
-    """(routine, reasons): routine only when no reason names something for the coordinator's own session."""
+             sweep_event=None, must: str = "", parts=(), now: float | None = None,
+             kv: dict | None = None) -> tuple[bool, list]:
+    """(routine, reasons): routine only when no reason names something for the coordinator's own session.
+    `kv`: the tick's snapshot of KEY and coordsession.KEY (db.kv_many), read instead of the database."""
     from . import coordsession
     now = time.time() if now is None else now
-    s, st = settings(cfg), state(db)
+    s, st = settings(cfg), state(db, kv)
     why: list[str] = []
     if msgs:
         why.append("user or relayed message")
@@ -225,7 +228,7 @@ def classify(db, cfg: dict, *, msgs=(), evs=(), triggers=(), due=None, rerun=Fal
         why.append("heartbeat")
     elif len([t for t in st.get("turns") or [] if float(t.get("ts") or 0) > last]) >= s["max_turns"]:
         why.append("lane turn limit")
-    sess = db.kv(coordsession.KEY)
+    sess = db.kv(coordsession.KEY) if kv is None else kv.get(coordsession.KEY)
     if not isinstance(sess, dict) or not sess.get("id"):
         why.append("coordinator session not started")
     else:

@@ -1029,3 +1029,36 @@ def test_coordroute_the_lane_never_renews_a_device_hold_mute(env):
     ok, refused, _ = coordroute.filter_actions(acts, (), p)
     assert ok == [0, 2] and [w for _, w in refused] == ["observation_mute of a device hold"]
     assert coordroute.filter_actions(acts)[0] == [0, 1, 2]
+
+
+def test_coordroute_a_wake_reads_the_kv_keys_it_checks_once_up_to_the_lane_choice(env, monkeypatch):
+    """The case behind it: on a loaded host maybe_coordinate read the lane state, the coordinator session,
+    the settled looks and the last turn time each in its own kv query, the lane state twice. A wake reads
+    them in one query (db.kv_many) and passes that snapshot to coordroute.classify and looks.unchanged_since,
+    so up to the lane choice none of them is read again by the wake itself or those two."""
+    import sys
+    from ttp import coordroute, coordsession, looks
+    from ttp.db import DB
+    p, d = _cr_project(env, monkeypatch, "on")
+    _cr_event(p)
+    keys = {coordroute.KEY, coordsession.KEY, looks.DONE_KEY, "last_coordinator_turn"}
+    reads, at_choice = [], []
+    real_kv, real_classify = DB.kv, coordroute.classify
+
+    def kv(self, key, default=None):
+        f = sys._getframe(1)
+        if key in keys:
+            reads.append((key, os.path.basename(f.f_code.co_filename), f.f_code.co_name))
+        return real_kv(self, key, default)
+
+    def classify(*a, **k):
+        got = real_classify(*a, **k)
+        at_choice.append(list(reads))
+        return got
+    monkeypatch.setattr(DB, "kv", kv)
+    monkeypatch.setattr(coordroute, "classify", classify)
+    monkeypatch.setenv("TTP_FAKE_ACTIONS", json.dumps([{"type": "noop"}]))
+    _cs_wake(p, d)
+    assert at_choice, "the wake reached no lane choice"
+    own = [r for r in at_choice[0] if r[1] in ("coordroute.py", "looks.py") or r[2] == "_maybe_coordinate"]
+    assert not own, own

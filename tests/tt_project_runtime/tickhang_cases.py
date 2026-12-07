@@ -629,3 +629,41 @@ def test_a_step_stop_python_swallowed_in_a_weakref_callback_fires_again_outside_
     finally:
         stepclock.end()
     assert stopped and sys.unraisablehook is hook
+
+
+def test_a_step_stopped_at_its_budget_naming_no_item_never_charges_its_whole_time_to_that_line(env, monkeypatch):
+    """The case behind it: under load maybe_coordinate overran its budget and its incident named one kv read
+    as the slowest call, taking exactly the step's whole time (148 s of a 148 s step). The step named no item,
+    so the stop's line was charged from the step's start. It is now named as where the stop landed, with no
+    time, in the slow event and the incident."""
+    p = make(env)
+    from ttp import daemon as dmod, deslop, slop
+    d = dmod.Daemon(p.base)
+    monkeypatch.setattr(dmod, "STEP_BUDGET_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_HARD_SLACK_S", 0.05)
+    monkeypatch.setattr(dmod, "STEP_INCIDENT_N", 1)
+    monkeypatch.setattr(slop, "scan_files", lambda *a, **k: time.sleep(30))
+    d._run_step(lambda: deslop.plan(p, {"deslop": {"enabled": True}}), "slow_plan")
+    [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
+    assert "held longest" not in ev["text"], ev["text"]
+    assert "it names no item it works on; stopped at its budget in code at deslop.py:" in ev["text"], ev["text"]
+    [inc] = p.db.q("SELECT * FROM events WHERE kind='tick_step_incident'")
+    slowest = inc["text"].split("slowest call: ", 1)[1]
+    assert slowest.startswith("it names no item it works on; last stopped at its budget in code at deslop.py:"), slowest
+    assert " s)" not in slowest.split(". It resumes")[0], slowest
+
+
+def test_a_tick_kv_read_never_waits_behind_a_held_write_transaction(env):
+    """The report's premise: a kv read in a tick step waited minutes behind a writer. The database is in WAL
+    mode, so a read on another connection returns the last committed value at once while a write
+    transaction is held open."""
+    p = make(env)
+    from ttp.db import DB
+    p.db.set_kv("k", {"v": 1})
+    writer = DB(p.db.path)
+    with writer.tx():
+        writer.set_kv("k", {"v": 2})
+        t = time.monotonic()
+        assert p.db.kv("k") == {"v": 1}
+        assert time.monotonic() - t < 1
+    assert p.db.kv("k") == {"v": 2}
