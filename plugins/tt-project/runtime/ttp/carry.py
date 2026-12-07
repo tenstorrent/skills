@@ -71,13 +71,21 @@ def is_review_run(task: dict, run: dict) -> bool:
 
 def resume_from_review(daemon, task: dict) -> bool:
     """A carry left in the standard review status resumes its own phase, never a duplicate Review task."""
-    s = state(daemon.p.db, task["id"])
-    if not s or not enabled(daemon.cfg, task, daemon.p.db, daemon.p):
+    db = daemon.p.db
+    s = state(db, task["id"])
+    if not s or not enabled(daemon.cfg, task, db, daemon.p):
         return False
+    stray = db.one("SELECT id FROM tasks WHERE kind='review' AND status='cancelled' AND labels LIKE ?",
+                   (f'%"auto_review:{task["id"]}"%',))
+    if not stray:
+        return False
+    if s["phase"] == REVIEW and not db.one(
+            "SELECT id FROM runs WHERE task=? AND role=? AND status='ok' AND ended IS NOT NULL", (task["id"], ROLE)):
+        return False   # a review still to run has no verdict to recover
     status = {REVIEW: "queued", FIX: "queued", QUEUED: "pushing"}.get(s["phase"])
     if not status:
         return False
-    daemon.p.db.update_task(task["id"], status=status, not_before=None)
+    db.update_task(task["id"], status=status, not_before=None)
     log(daemon.p, f"task {task['id']}: its carry {s['phase']} phase resumes from review")
     return True
 

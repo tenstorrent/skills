@@ -552,6 +552,10 @@ def test_an_inline_review_verdict_metric_keeps_the_carry_on_its_own_round(env, m
     else:
         assert (st["phase"], t["status"]) == ("fix", "queued"), "changes needed wakes the carry's fix round"
         assert "guard the empty list" in t["spec"] and not s.p.db.q("SELECT * FROM push_queue")
+        from ttp.daemon import Daemon
+        (role, prompt, _, _, _, k), = _carry_dispatch(s.p, Daemon(s.p.base), monkeypatch)
+        assert role == "worker" and k["task"]["id"] == s.code and k["task"]["branch"] == s.branch
+        assert "guard the empty list" in prompt
 
 
 @pytest.mark.parametrize("verdict", ["changes_needed", "ready"])
@@ -561,6 +565,10 @@ def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verd
     s = _inline(env, monkeypatch)
     result = dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
     _verdict(env, s, result)
+    # The stored shape the duplicate-review path left: a completed inline verdict, its cancelled stray,
+    # and the owner in the standard review status while its own phase still says what must run next.
+    s.p.db.x("INSERT INTO runs(task, role, started, ended, status, session_id) VALUES(?,?,?,?,?,?)",
+             (s.code, "reviewer", 3.0, 4.0, "ok", "reviewer"))
     s.p.db.add_task(f"Review #{s.code}", "stray duplicate", kind="review", origin="daemon",
                     depends_on=[s.code], labels=[f"auto_review:{s.code}"])
     for r in s.p.db.q("SELECT id FROM tasks WHERE kind='review'"):
