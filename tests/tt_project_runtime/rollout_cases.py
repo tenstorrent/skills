@@ -913,6 +913,7 @@ def test_the_one_paste_rollout_is_harmless_to_paste_again_and_keeps_the_current_
     assert rollout.level("glm_work") == rollout.AUTO and rollout.wave_at("glm_work") == 1
     assert len(rollout.ledger("glm_work")) == entries, "a second paste records nothing"
 
+
 def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, capsys, tmp_path, monkeypatch):
     from ttp import glmshare, rollout
     from ttp.daemon import Daemon
@@ -961,6 +962,25 @@ def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, 
     assert "worse than the Claude baseline" in rollout.rolled_back("glm_work")["alpha"]["why"]
     rollout.wave_tick(now + 3600, glmshare.judge, projs)
     assert len(reads) == 12   # a later pass, as after a restart, reads no tail again
+
+
+def test_a_failing_wave_judge_is_logged_and_the_daemon_loop_carries_on(env, monkeypatch):
+    from ttp import rollout
+    from ttp.daemon import Daemon
+    p = make(env, "alpha")
+
+    def broken(*a, **k):
+        raise RuntimeError("judge broke")
+
+    monkeypatch.setattr(rollout, "wave_tick", broken)
+    daemon = Daemon(p.base)
+    daemon._load_config()
+    daemon.watch_run_classes()
+    daemon._wave_job.join(timeout=30)
+    assert "rollout wave tick failed: RuntimeError: judge broke" in (p.logs / "daemon.log").read_text()
+    daemon._run_class_checked = daemon._rollout_waves_checked = 0.0
+    daemon.watch_run_classes()   # the next pass starts a new judge
+    daemon._wave_job.join(timeout=30)
 
 
 def test_the_wave_gate_waits_then_advances_once_every_project_of_the_wave_is_ok_once_an_hour(env, capsys, tmp_path):

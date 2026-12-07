@@ -134,6 +134,7 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 3, "min_base": 5, "rollback_pts": 50}}}, now)
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
 
+
 def test_a_run_s_served_model_is_read_from_its_tail_once_across_restarts(tmp_path, monkeypatch):
     import importlib
     from ttp import glmshare, route

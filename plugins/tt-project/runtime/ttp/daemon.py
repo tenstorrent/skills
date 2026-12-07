@@ -2761,7 +2761,10 @@ class Daemon:
             self._glm_work_out = None   # a verdict from an earlier route configuration never applies
         else:
             from . import glmshare
-            out, self._glm_work_out = self._glm_work_out, None
+            running = self._glm_work_job is not None and self._glm_work_job.is_alive()
+            out = None if running else self._glm_work_out   # taken only once its thread has finished writing it
+            if not running:
+                self._glm_work_out = None
             got, cfg = out if out else (None, None)
             try:
                 if (got and glmwork.settings(cfg) == glmwork.settings(self.cfg)
@@ -2770,7 +2773,6 @@ class Daemon:
                     log(self.p, f"glm_work: holdout {glmwork.holdout(self.p.db, self.cfg):g} "
                                 f"(quality {got.get('state')}: {got.get('why')})"[:300])
                 due = now - getattr(self, "_glm_work_judged", 0.0) >= 3600
-                running = self._glm_work_job is not None and self._glm_work_job.is_alive()
                 if due and not running:
                     self._glm_work_judged = now
                     base, cfg = self.p.base, self.cfg
