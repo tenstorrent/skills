@@ -29665,6 +29665,9 @@ if a[:2] == ["alias", "list"]:
     print("rapi: api $1 --method PATCH")
     sys.exit(0)
 if os.environ.get("FAKE_GH_BODY") and (a[:2] == ["pr", "view"] and "url,body" in a or a[-1:] == ["{{url: .html_url, body: .body}}"]):
+    if os.environ.get("FAKE_GH_BODY_RC"):
+        print(os.environ.get("FAKE_GH_BODY_ERROR", "live-body read failed"), file=sys.stderr)
+        sys.exit(int(os.environ["FAKE_GH_BODY_RC"]))
     import json   # the PR's live body, from a file the test edits
     if a[0] == "pr" and any("/issues/" in x for x in a):
         sys.exit("no pull requests found for branch")   # gh pr view takes no /issues/ link

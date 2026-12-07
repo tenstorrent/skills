@@ -1461,15 +1461,17 @@ def main(argv: list[str], own_dir: str) -> int:
         print(f"gh (tt-project): {why}", file=sys.stderr)
         outscan.record("gh", why)
         return 1
-    db, allowed, seen = None, set(), []
+    db, allowed, seen, queued = None, set(), [], False
+    from . import prread
     try:
         db = _project_db()
-        from . import prread
         live = []
         why = prread.gate_body_edit(
             args, real, stdin_text, live,
             allow=lambda: check(args, real, db, stdin_text, allowed=allowed, seen=seen,
                                 live_body=live[-1] if live else None))
+    except prread.Queued as e:
+        why, queued = str(e), True
     except Exception as e:   # fails closed only for the calls it guards
         guarded = (args[:2] in (["pr", "ready"], ["pr", "create"]) or args[:1] == ["api"]
                    or os.environ.get("TTP_RUN_DIR") and (args[:1] == ["release"] or args[:2] in (
@@ -1480,12 +1482,12 @@ def main(argv: list[str], own_dir: str) -> int:
         if args[:2] == ["pr", "ready"] and "--undo" not in args:
             seen.append(("ready", sorted(pr_keys(" ".join(args)))))
     state = Path(db.path).parent if db is not None else None
+    from . import ghroute
     if why:
         if state is not None:
             log_call(state, seen, args, refused=True)
-        print(f"gh (tt-project): {why}", file=sys.stderr)
-        return 1
-    from . import ghroute
+        print(why if queued else f"gh (tt-project): {why}", file=sys.stderr)
+        return ghroute.HELD_RC if queued else 1
     if ghroute.wanted(args):   # no gh login here: on delivery.gh_route, else held or read publicly
         data = stdin_text.encode() if stdin_raw is None and stdin_text is not None else stdin_raw
         rc = ghroute.run(real, args, input=data)

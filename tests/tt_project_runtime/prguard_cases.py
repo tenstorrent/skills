@@ -945,6 +945,21 @@ def test_a_pr_body_edit_after_a_fresh_read_goes_through(env, tmp_path):
     assert gh("api", "-X", "PATCH", "repos/acme/widgets/issues/7", "-f", "body=y")[0] == 0
 
 
+def test_a_pr_body_edit_whose_live_body_read_is_queued_exits_75(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_BODY_RC", "75")
+    monkeypatch.setenv("FAKE_GH_BODY_ERROR", "gh (tt-project): `gh pr view` is queued for the user's workstation")
+    gh, _, _ = _body_race(env, tmp_path)
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")
+    assert rc == 75 and ran == [] and "is queued for the user's workstation" in err
+
+
+def test_a_pr_body_edit_whose_live_body_read_fails_still_refuses(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_BODY_RC", "1")
+    gh, _, _ = _body_race(env, tmp_path)
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")
+    assert rc == 1 and ran == [] and "could not read" in err
+
+
 def test_a_pr_body_edit_with_no_read_is_refused_once_then_passes(env, tmp_path):
     gh, run, live = _body_race(env, tmp_path)
     edit = ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", "body=new")

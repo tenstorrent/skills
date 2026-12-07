@@ -29,6 +29,10 @@ def _body_hash(body: str) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+class Queued(Exception):
+    """The route queued the live-body read; its message tells the caller to retry."""
+
+
 def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
     """(owner/repo#n, live body) of the PR `args` fetch, or None when it cannot be read."""
     from . import ghroute
@@ -36,6 +40,8 @@ def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
     try:
         out = subprocess.run(ghroute.command(real, args), capture_output=True, text=True,
                              timeout=FETCH_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        if out.returncode == ghroute.HELD_RC:
+            raise Queued(out.stderr.strip())
         got = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
