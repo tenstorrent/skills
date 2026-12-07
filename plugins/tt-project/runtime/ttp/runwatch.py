@@ -108,6 +108,10 @@ def _entry(p: Project, r: dict, old: dict, now: float, base: list[str]) -> dict:
     limit = spec.get("timeout_s")
     e["wall"] = {"elapsed_s": round(now - started), "limit_s": limit,
                  "share": round((now - started) / float(limit), 3) if limit else None}
+    try:
+        e["cpu"] = (run_dir / "cpu-ceiling.txt").read_text().strip()
+    except OSError:
+        pass
     e["steer"] = _steer(run_dir, r["provider"], spec)
     e["ended"] = ended(run_dir, r["provider"], now)
     return e
@@ -328,6 +332,8 @@ def text(data: dict, task: int | None = None) -> str:
         for label, val in (("note", e.get("note")), ("doing", doing(e)), ("checks", e.get("checks"))):
             if val:
                 lines.append(f"  {label}: {val}")
+        if e.get("cpu"):
+            lines.append(f"  cpu: {e['cpu']}")
         if e.get("files_n"):
             lines.append(f"  files ({e['files_n']}): {', '.join(e['files'][:8])}{' ...' if e['files_n'] > 8 else ''}")
         if e.get("flags"):

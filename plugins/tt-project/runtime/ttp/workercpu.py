@@ -1,0 +1,227 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""A CPU ceiling and a low CPU weight for the commands a worker run starts, so one run cannot starve the
+daemons and coordinators of the projects on a shared host (nice does not help across cgroups).
+
+Every worker or reviewer run (runner.supervise), every check command (testslots.low_priority) and every
+job `ttp detach` starts for the daemon runs in a transient `systemd-run --user --scope` of its own with
+CPUQuota (runner.cpu_ceiling_pct of the CPUs the daemon may use, its affinity, per run) and CPUWeight
+WEIGHT. systemd puts that scope in app.slice, a sibling of the daemon's service group, whose weight is
+the default 100: under contention the daemon and the coordinator (never wrapped) get five times a run's
+share. The scope execs the command in place, so its pid and process group are the run's. The commands a
+run starts stay in its scope, detached jobs included.
+
+All the scopes of all projects on the host sit in one parent slice, SLICE, whose CPUQuota is the account
+setting runner.host_cpu_pct (default HOST_PCT, 0 = no shared slice) of the host's cores, so their total
+load cannot pass the core count. Check commands start at CHECK_WEIGHT, the lowest weight. Device job
+scopes, daemons and coordinators are outside it.
+
+Setting: runner.cpu_ceiling_pct, a whole number 1-100 (a share of the host's cores); 0 or false turns it
+off. A project that does not set it gets DEFAULT_PCT while the `worker_cpu_ceiling` rollout flag is on for
+it (off until a ring arms it), else no ceiling.
+
+Where no scope can limit CPU (no systemd --user manager, the cpu controller not delegated to it, macOS)
+the command runs as it was and `label` says "no CPU ceiling" and why; a run never fails for it. Its
+processes go to LOW_NICE instead (a run's agent and so all it starts, a detached job; checks keep
+checks.nice): where user tasks share one cgroup, per-process nice is what lets the daemons run first. Where
+they sit in the root group with scheduler autogroups on, nice works only inside a session, and agents start
+every shell command in a session of its own, so each session a run or job starts also goes to LOW_NICE
+(keep_low, after_spawn). Neither is a quota: a burst still adds to the load.
+Same on every provider: the ceiling sits in the runner, not in a provider's code.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+
+from . import cpuquota
+
+FLAG = "worker_cpu_ceiling"
+ENV = "TTP_WORKER_CPU"   # set in a ceilinged run's environment: a job it starts adds no second scope
+DEFAULT_PCT = 50
+WEIGHT = 20              # CPUWeight of a scope; the daemon's group keeps systemd's default 100
+CHECK_WEIGHT = 1         # a check command's: the lowest, under the worker runs and far under the daemon
+SLICE = "ttp-workers.slice"   # parent of every scope: the host-wide quota
+HOST_PCT = 85            # default share of the host's cores for all scopes together
+LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
+LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
+SWEEP_S = 5              # how often keep_low looks for new sessions of a run
+
+_probe: tuple[float, str | None] = (0.0, None)
+
+
+def pct_of(v) -> int | None:
+    """A runner.cpu_ceiling_pct value as 0 (off) to 100, or None when it is no number in that range."""
+    if v is False:
+        return 0
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100:
+        return None
+    return max(1, int(v)) if v else 0
+
+
+def setting(raw: dict | None, project: str) -> int:
+    """The ceiling in percent of the host's cores for project `project` whose own project.json is `raw`:
+    its own runner.cpu_ceiling_pct (0 = off), else DEFAULT_PCT while the rollout flag is on, else 0."""
+    runner = (raw or {}).get("runner")
+    own = runner.get("cpu_ceiling_pct") if isinstance(runner, dict) else None
+    if own is not None:
+        return pct_of(own) or 0
+    from . import rollout
+    try:
+        return DEFAULT_PCT if rollout.on(FLAG, project, raw) else 0
+    except Exception:   # an unreadable rollout state leaves the ceiling off
+        return 0
+
+
+def problem(v) -> str | None:
+    """A config line when runner.cpu_ceiling_pct `v` is no number 0-100."""
+    return None if pct_of(v) is not None else (f"runner.cpu_ceiling_pct: {v!r} is not a number 0-100 "
+                                               "(a share of the host's cores, 0 off); no ceiling is used")
+
+
+def host_pct() -> int:
+    """Percent of the host's cores all workers' scopes may use together: account runner.host_cpu_pct, 0 = none."""
+    from .project import account_value
+    v = account_value("runner.host_cpu_pct")
+    return HOST_PCT if v is None else (pct_of(v) or 0)
+
+
+def _slice_quota(cores: int, pct: int) -> None:
+    """Set the parent slice's CPUQuota (below all the cores) for this boot; a failure leaves the old one."""
+    try:
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE,
+                        f"CPUQuota={max(100, cores * pct)}%"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _why_not() -> str | None:
+    """Why no scope can limit CPU here (cpuquota._systemd), asked at most once a minute."""
+    global _probe
+    now = time.monotonic()
+    if now - _probe[0] > 60 or not _probe[0]:
+        _probe = (now, cpuquota._systemd())
+    return _probe[1]
+
+
+def _cpus() -> int:
+    """The CPUs this process may run on (its affinity: a service pinned to part of the host gets its share
+    of those), else the host's count."""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT) -> tuple[list, str]:
+    """`argv` inside a ceiling scope named `name` at `pct` percent of the host's cores (and the label for
+    status), or as it is with a label saying why there is no ceiling."""
+    if not pct:
+        return list(argv), "no CPU ceiling (runner.cpu_ceiling_pct is off)"
+    if os.environ.get(cpuquota.GROUP_ENV):
+        return list(argv), "no extra CPU ceiling (the command already runs in a CPU-quota group)"
+    if why := _why_not():
+        return list(argv), f"no CPU ceiling ({why}); lowest CPU priority (nice {LOW_NICE})"
+    cores = _cpus()
+    quota = max(1, round(cores * pct / 100)) * 100
+    host = host_pct()
+    if host:
+        _slice_quota(cores, host)
+    cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope",
+           *([f"--slice={SLICE}"] if host else []), "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={weight}", "--", *argv]
+    return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={weight}"
+                 + (f"; all workers {host}% of the cores)" if host else ")"))
+
+
+def unit_name(kind: str) -> str:
+    return f"ttp-{kind}-{os.getpid()}-{time.time_ns() % 10**9}"
+
+
+def _pct(env: dict) -> int:
+    """The ceiling of the project in `env` (TTP_PROJECT) for a check or job, 0 when none applies: also when
+    `env` says a ceilinged run already holds it, or the config cannot be read."""
+    if env.get(ENV) or not env.get("TTP_PROJECT"):
+        return 0
+    try:
+        from .project import Project
+        p = Project(env["TTP_PROJECT"])
+        return setting(p.raw_config(), p.name)
+    except Exception:
+        return 0
+
+
+def for_command(argv: list, env: dict, kind: str) -> list:
+    """`argv` of a check or detached job in a ceiling scope when the project in `env` has one, else as it is."""
+    pct = _pct(env)
+    if not pct:
+        return list(argv)
+    got = wrap(argv, pct, unit_name(kind), weight=CHECK_WEIGHT if kind == "check" else WEIGHT)[0]
+    if got[:1] != ["systemd-run"] and kind != "check" and shutil.which("nice"):   # checks have checks.nice
+        got = ["nice", "-n", str(LOW_NICE), *got]
+    return got
+
+
+def lower(pid: int, nice: int = LOW_NICE) -> str:
+    """Put the session `pid` leads at autogroup nice `nice` (never raised): "" when done or already lower,
+    else why not (no autogroup here, the process gone)."""
+    from . import occupancy
+    now = occupancy._autogroup_get(pid)
+    if now is None:
+        return "no scheduler autogroup"
+    return "" if now >= nice else occupancy._autogroup_set(pid, nice)
+
+
+def after_spawn(pid: int, argv: list, env: dict) -> None:
+    """The fallback for a check or job started in a session of its own (`pid` leads it) that no scope holds;
+    never raises, so a started command is never left behind."""
+    try:
+        if argv[:1] != ["systemd-run"] and _pct(env) and _why_not():
+            lower(pid)
+    except Exception:
+        pass
+
+
+def _tree() -> dict[int, tuple[int, int]]:
+    """pid -> (parent pid, session id) of every process (Linux /proc), {} elsewhere."""
+    out = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for n in names:
+        if n.isdigit():
+            try:
+                with open(f"/proc/{n}/stat") as f:
+                    rest = f.read().rsplit(")", 1)[1].split()
+                out[int(n)] = (int(rest[1]), int(rest[3]))
+            except (OSError, IndexError, ValueError):
+                pass
+    return out
+
+
+def lower_tree(root: int, nice: int, done: set) -> int:
+    """Lower every session led by `root` or a process under it, once each (`done`); how many are at
+    `nice` or lower now."""
+    tree = _tree()
+    kids: dict[int, list] = {}
+    for pid, (ppid, _) in tree.items():
+        kids.setdefault(ppid, []).append(pid)
+    todo, n = [root], 0
+    while todo:
+        pid = todo.pop()
+        todo += kids.get(pid, [])
+        if pid in tree and tree[pid][1] == pid and pid not in done:
+            done.add(pid)
+            n += not lower(pid, nice)
+    return n
+
+
+def keep_low(child, nice: int) -> None:
+    """Runner thread for a run no scope holds: every SWEEP_S, until the agent `child` ends, each session it
+    or its commands start goes to autogroup nice `nice`. A process that left the run's tree is not seen."""
+    done: set = set()
+    while child.poll() is None:
+        lower_tree(child.pid, nice, done)
+        time.sleep(SWEEP_S)

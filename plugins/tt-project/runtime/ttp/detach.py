@@ -523,6 +523,8 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
         cwd = str(work)
     from . import chatjob
     cmd = chatjob.detached_argv(rc.parent, cmd)
+    from . import workercpu
+    cmd = workercpu.for_command(cmd, env, "job")   # a job the daemon starts (a worker's jobs stay in its scope)
     proc = subprocess.Popen(["/bin/sh", "-c", WRAPPER, "sh", str(log), str(rc), str(started(rc)), str(tmp),
                              str(record), sys.executable or "", _CLEAN_PY, str(lock.fileno()),
                              str(locks.job_lock(rc)), *cmd],
@@ -534,6 +536,7 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
     # Every reader takes the .rc first, so a leftover never makes an ended job look running; the kernel
     # frees the lock once the last of them ends, and lockreap leaves a lock labelled via "job" alone.
     locks.label_pid(lock, proc.pid, via="job")
+    workercpu.after_spawn(proc.pid, cmd, env)   # no scope: its session at the lowest CPU priority
     _children.append(proc)
     return proc.pid
 

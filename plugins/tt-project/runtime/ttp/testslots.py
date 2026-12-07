@@ -2510,7 +2510,11 @@ def low_priority(argv: list) -> list:
     cfg = _cfg()
     group = cpuquota.settings(cfg, project.load_account_settings())
     prio = priority_args(cfg)
-    if prio is None:
-        return cpuquota.wrap(argv, group)
-    nice, ionice = prio
-    return cpuquota.wrap((nice if shutil.which("nice") else []) + (ionice if shutil.which("ionice") else []) + list(argv), group)
+    if prio is not None:
+        nice, ionice = prio
+        argv = (nice if shutil.which("nice") else []) + (ionice if shutil.which("ionice") else []) + list(argv)
+    if group is None:   # no checks.cpu_quota: the run ceiling of workercpu, like a worker's own commands
+        from . import workercpu
+        return workercpu.for_command(argv, os.environ, "check")
+    return cpuquota.wrap(argv, group)
+

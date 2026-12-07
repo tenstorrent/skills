@@ -5205,6 +5205,8 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
                                         if check_limit_s is not None else {})},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=checkdirs.inherited(),
                                 start_new_session=True)
+        from . import workercpu
+        workercpu.after_spawn(proc.pid, argv, env)   # no scope: its session at the lowest CPU priority
     except BaseException:
         if mark:
             mark.close()

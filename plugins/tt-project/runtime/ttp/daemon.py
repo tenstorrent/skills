@@ -58,6 +58,7 @@ from . import (   # one name per line: two changes adding names merge without a 
 from . import landkeep
 from . import rolerestore
 from . import spawnwatch
+from . import workercpu
 from . import stalegates
 from . import blockledger
 from . import eta
@@ -4686,7 +4687,9 @@ class Daemon:
                     "private_files": private, "tmp_dir": tmp_env.get("TMPDIR"),
                     **({"env_files": env_files} if env_files else {}),   # the runner adds them to env
                     # Workers and reviewers run niced, and all they start with them; the coordinator not.
-                    "nice": nice_level(self.cfg.get("runner"))[0] if role != "coordinator" else 0}
+                    "nice": nice_level(self.cfg.get("runner"))[0] if role != "coordinator" else 0,
+                    # Their commands also get a CPU ceiling of their own, so none starves a daemon (workercpu).
+                    **({"cpu_ceiling_pct": workercpu.setting(self.p.raw_config(), self.p.name)} if role != "coordinator" else {})}
             if task and glmguard.arm_env(note) and codearm.harness(self.cfg) == glmharness.HARNESS:
                 # The arm's live harness: mini-swe-agent, its command layer the side-effect guard. A harness that
                 # cannot be had ends the run as a hand-back to Opus (apply wrote it), never a failed attempt.

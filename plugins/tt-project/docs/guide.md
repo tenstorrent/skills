@@ -2636,6 +2636,19 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   daemon's pushes run at low CPU priority, 10 nice levels below the daemon (`runner.nice`, 0-19;
   0 = normal priority), so they never slow the machine's own work. The daemon and the coordinator
   keep normal priority. Each run's `exit.json` records the level its agent ran at.
+- A CPU ceiling for worker commands (`runner.cpu_ceiling_pct`, a share 1-100 of the CPUs the daemon
+  may use, its affinity; 0 or false off): with it set, each worker or reviewer run, each check command
+  and each `ttp detach` job runs in a `systemd-run --user --scope` of its own with that CPUQuota and a
+  low CPUWeight (20; checks 1, the lowest), so one run's test cannot starve the daemons and
+  coordinators of the projects on a shared host. The daemon and coordinator are never wrapped and keep
+  the default weight 100. All those scopes sit in one parent slice, `ttp-workers.slice`, whose quota is
+  the account setting `runner.host_cpu_pct` (default 85, 0 none) of the cores, so all projects' worker
+  and check CPU together stays below the core count; device jobs stay outside it. A project that does
+  not set it gets 50 while the `worker_cpu_ceiling` rollout flag is on for it (`ttp rollout`; off
+  until a ring arms it). Where no scope can limit CPU (no systemd --user manager, the cpu controller
+  not delegated to it: it needs `Delegate=cpu` on user@.service; macOS) a run never fails for it: the
+  run and its jobs go to nice 19 instead (checks keep `checks.nice`), and status says
+  "no CPU ceiling" and why. `ttp status`, the run view and the web app show each run's line.
 - Parallel code tasks that build the same files: when a code task is added whose spec names repo
   paths another open code task's spec or branch names, or that a done task's branch still to land
   adds or changes, the task is still added, but its task_add result and its line in the coordinator's

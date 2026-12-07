@@ -2147,6 +2147,8 @@ def status_text(p: Project, verbose: bool = False) -> str:
                      + (f" [on {w['model']}]" if "(stand-in for " in str(w.get("model") or "") else "")
                      + (f" [{topup.words(topped[w['task']])}]" if w["task"] in topped else "")
                      + (f" — {w['note']}" if w["note"] else ""))
+        if w.get("cpu"):
+            lines.append(f"    cpu: {w['cpu']}")
     if stuck or h.get("drivers_stalled"):
         lines.append("stuck, the project is on it:")
     for t in stuck[:8]:

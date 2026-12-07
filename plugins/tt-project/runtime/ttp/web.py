@@ -517,6 +517,7 @@ def health(p: Project, db: DB, alive: bool = True, now: float | None = None, fix
         w["note"] = rw.get("note") or last_note(w.pop("dir"))
         w.pop("dir", None)
         w["doing"], w["checks"], w["files_n"] = runwatch.doing(rw), rw.get("checks") or "", rw.get("files_n") or 0
+        w["cpu"] = rw.get("cpu") or ""   # the run's CPU ceiling, or why it has none (workercpu)
         w["floor"] = run_floor(w["run_note"])
         w["wake"] = run_wake(w.pop("run_note"))
         w["batch"] = batchrun.view(db, w["task"])   # a batch run: one run, its member tasks (batchrun.py)

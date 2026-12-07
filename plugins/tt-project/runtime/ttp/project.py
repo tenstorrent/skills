@@ -1653,6 +1653,9 @@ def config_problems(raw: dict, root: Path | None = None, fetch: bool = False) ->
         out += worker_problems(raw["budget"])
     if isinstance(raw.get("runner"), dict) and "nice" in raw["runner"]:
         out += [why for why in [nice_level(raw["runner"])[1]] if why]
+    if isinstance(raw.get("runner"), dict) and "cpu_ceiling_pct" in raw["runner"]:
+        from .workercpu import problem
+        out += [why for why in [problem(raw["runner"]["cpu_ceiling_pct"])] if why]
     v = (raw.get("runner") or {}).get("prevent_idle_sleep") if isinstance(raw.get("runner"), dict) else None
     if v is not None and not isinstance(v, bool) and str(v).strip().lower() not in ("auto", "on", "off"):
         out.append(f"runner.prevent_idle_sleep: {v!r} is not auto, on or off; off is used")
@@ -3563,6 +3566,7 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
                 "rollout": {"flags", "rings", "excluded", "thresholds", "scratch_cap_usd", "waves", "wave_at",
                             "project_rollback", "project_scope", "run_rearm", "coordinator_max_level"},
                 "chat": {"max_inflight"},   # the host's chat-provider calls in flight at once (inflight.py)
+                "runner": {"host_cpu_pct"},   # all projects' worker runs and checks together, share of the host's cores (workercpu.host_pct)
                 "machine": {"max_workers"}}   # the user's worker ceiling for all projects on the machine (machinecap.ceiling)
 # Account keys a run may only clear (ttp config --account refuses setting them inside a run): remove them
 # ('') or set them to their off value (ACCOUNT_OFF_VALUE), which only reduces their reach.

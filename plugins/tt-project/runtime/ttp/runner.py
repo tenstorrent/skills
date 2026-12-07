@@ -706,6 +706,20 @@ def supervise(run_dir: Path) -> int:
             except OSError as e:   # the agent writes the file itself, masked at the end
                 ends[f] = f
                 print(f"runner: output goes unmasked until the run ends: {type(e).__name__}", flush=True)
+        cpu_low = 0
+        if "cpu_ceiling_pct" in spec:   # a worker or reviewer run: its own CPU-ceiling scope (workercpu)
+            from . import workercpu
+            pct = int(spec["cpu_ceiling_pct"] or 0)
+            argv, label = workercpu.wrap(argv, pct, workercpu.unit_name("worker"))
+            if argv[:1] == ["systemd-run"]:
+                env[workercpu.ENV] = str(pct)
+            elif pct and workercpu._why_not():   # no scope: the lowest priority instead (workercpu)
+                cpu_low = nice = max(nice, workercpu.LOW_NICE)
+                preexec, _ = _agent_preexec(nice)
+            try:
+                durable_write(run_dir / workercpu.LABEL_FILE, label + "\n")
+            except OSError:
+                pass
         try:
             child = subprocess.Popen(argv, stdin=prompt, stdout=ends[out], stderr=ends[err], cwd=cwd, env=env,
                                      start_new_session=True, preexec_fn=preexec)
@@ -715,6 +729,10 @@ def supervise(run_dir: Path) -> int:
                     os.close(end)
         for pump in pumps:
             pump.start()
+        if cpu_low:
+            from . import workercpu
+            threading.Thread(target=workercpu.keep_low, args=(child, cpu_low), name="cpu low",
+                             daemon=True).start()
     except OSError as e:
         # The agent never started (E2BIG: an argument or the whole command line past the kernel's
         # limit; a missing binary; a chat bridge that could not start): a harness fault the same
