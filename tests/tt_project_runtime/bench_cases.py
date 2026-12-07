@@ -2722,7 +2722,8 @@ def test_harbor_remote_engine_uses_one_forwarded_socket_per_host_and_ends_it(tmp
     (bin_dir / "ssh").write_text(_FAKE_FORWARD_SSH.format(py=sys.executable))
     (bin_dir / "ssh").chmod(0o755)
     agent, logins = socket.socket(socket.AF_UNIX), []
-    agent.bind(str(tmp_path / "agent.sock"))
+    agent_sock, drop_agent_sock = _short_sock_path("agent.sock")   # tmp_path may pass the socket path limit
+    agent.bind(agent_sock)
     agent.listen(16)
 
     def serve():
@@ -2733,7 +2734,7 @@ def test_harbor_remote_engine_uses_one_forwarded_socket_per_host_and_ends_it(tmp
                 return
     threading.Thread(target=serve, daemon=True).start()
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}")
-    monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "agent.sock"))
+    monkeypatch.setenv("SSH_AUTH_SOCK", agent_sock)
     monkeypatch.setenv("FAKE_SSH_LOG", str(log))
     env = dict(os.environ, DOCKER_HOST="ssh://bench@box:2222")
     try:
@@ -2769,6 +2770,7 @@ def test_harbor_remote_engine_uses_one_forwarded_socket_per_host_and_ends_it(tmp
     finally:
         harborslice.stop_forwards()
         agent.close()
+        drop_agent_sock()
 
 
 def test_harbor_trial_slots_keep_the_floor_grow_only_past_the_host_gate_and_count_a_remote_engine_apart(env):

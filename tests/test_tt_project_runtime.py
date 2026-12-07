@@ -19432,6 +19432,7 @@ _RESUME_TESTS = {
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_the_resume_plugin_skips_only_test_files_that_passed(env, tmp_path):
     """The pytest plugin records each file whose tests all passed; the next run skips those and runs
     the rest, and a run with every file recorded passes without running any."""

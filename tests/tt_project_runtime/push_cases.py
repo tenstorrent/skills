@@ -9764,6 +9764,7 @@ def test_ttp_checks_before_landing_skips_an_extra_that_post_land_checks_run(env,
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_ttp_checks_runs_an_extra_pytest_once_and_in_the_projects_venv(own_tempdir, env, tmp_path, monkeypatch, capsys):
     """Replays `ttp checks -- 'pytest -q --no-device-tests'` beside a project check that already runs
     it: it ran twice, the second time with the pytest on PATH, whose python lacked the project's

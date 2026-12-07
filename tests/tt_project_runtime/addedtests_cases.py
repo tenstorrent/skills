@@ -283,15 +283,19 @@ def test_added_tests_finds_new_functions_methods_and_cases_against_the_merge_bas
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_rerun_plugin_spreads_rounds_over_a_second_and_leaves_a_pytest_started_elsewhere_alone(tmp_path):
     # A test that fails in the second half of each second: of 2 rounds, started at fractions 0 and
-    # 0.5 of a second, one passes and one fails, however fast the test is.
+    # 0.5 of a second, one passes and one fails, however fast the test is. The run's clock is a test clock
+    # that only the plugin's sleep moves on, so a stall between that sleep and the test changes nothing.
     from ttp import addedtests
     root, other = tmp_path / "root", tmp_path / "other"
     for d in (root, other):
         d.mkdir()
         (d / "test_t.py").write_text("import time\n\ndef test_half():\n    assert time.time() % 1 < 0.5\n\n"
                                      "def test_kept():\n    pass\n")
+    (root / "conftest.py").write_text("import time\n\nnow = [1000.25]\ntime.time = lambda: now[0]\n"
+                                      "time.sleep = lambda s: now.__setitem__(0, now[0] + s)\n")
     base = {k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTHONPATH")}
     out = tmp_path / "rows.jsonl"
     env = addedtests.env([("test_t.py", "test_half")], out, {**base, "PWD": str(root)}, 2)
