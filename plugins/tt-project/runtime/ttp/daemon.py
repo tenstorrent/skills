@@ -11355,6 +11355,11 @@ class Daemon:
         except Exception:
             log(self.p, "self-watch leftovers: " + traceback.format_exc().replace("\n", " | ")[:1000])
         try:
+            snap.update(self._self_orphans(snap, s, now))
+            w.hunt = bool(snap.get("orphans"))
+        except Exception:
+            log(self.p, "self-watch orphans: " + traceback.format_exc().replace("\n", " | ")[:1000])
+        try:
             self._self_broker_loops(s, now)
         except Exception:
             log(self.p, "self-watch broker loops: " + traceback.format_exc().replace("\n", " | ")[:1000])
@@ -11391,6 +11396,38 @@ class Daemon:
             self.alert(f"selfwatch:runaway:{r['run']}", text, severity="normal", every_s=0)
             snap["stopped"] = {"ts": now, "run": r["run"], "task": r["task"], "why": r["why"]}
         db.set_kv(selfwatch.KV, snap)
+
+    def _self_orphans(self, snap: dict, s: dict, now: float) -> dict:
+        """Orphans of this project in its own service cgroup (leftoverstop.orphans): one whose working folder
+        is a deleted test sandbox is stopped at once, one that forks at or above
+        selfwatch.orphan_spawn_s (0: off) in two samples in a row is stopped too (TERM, KILL after 5 s, by
+        process group, one low receipt event and alert). The fork trigger needs the burst, which runs while
+        the host forks at selfwatch.spawn_s or more, or at orphan_spawn_s or more while an orphan exists
+        (selfwatch.Watch.hunt, set from the last result). A process holding a device is only reported.
+        Returns {orphans (found now), orphans_kept, orphans_ended (the last hour's)}."""
+        from . import leftoverstop, selfwatch
+        db = self.p.db
+        ended = [e for e in (db.kv(selfwatch.KV) or {}).get("orphans_ended") or [] if now - float(e.get("ts", 0)) < 3600]
+        found, kept = leftoverstop.orphans(self.p)
+        rate = {f["pid"]: f["spawn_s"] for f in snap.get("forkers") or []}
+        hot = self.__dict__.setdefault("_orphan_hot", {})
+        now_hot = {(t["pid"], t["start"]): hot.get((t["pid"], t["start"]), 0) + 1
+                   for t in found if s["orphan_spawn_s"] and rate.get(t["pid"], 0) >= s["orphan_spawn_s"]}
+        hot.clear()
+        hot.update(now_hot)
+        due = [t for t in found if t["why"] == leftoverstop.SANDBOX_WHY or hot.get((t["pid"], t["start"]), 0) >= 2]
+        if due and s["act"]:
+            done = leftoverstop.stop_orphans(self.p, pids=[t["pid"] for t in due], by="daemon self-watch")
+            if done.get("text"):
+                log(self.p, "self-watch: " + done["text"])
+                self.alert("selfwatch:orphans:" + ",".join(f"{t['pid']}@{t['start']}" for t in done["stopped"]),
+                           "Self-watch " + done["text"], severity="low", every_s=0)
+                ended += [{"ts": now, "pid": t["pid"], "cmd": t["cmd"], "why": t["why"]} for t in done["stopped"]]
+                found = [t for t in found if t["pid"] not in {x["pid"] for x in done["stopped"]}]
+        for t in kept:
+            self.alert(f"selfwatch:orphan-kept:{t['pid']}", f"Self-watch left orphaned pid {t['pid']} alone: {t['why']}",
+                       severity="low", every_s=86400)
+        return {"orphans": found, "orphans_kept": kept, "orphans_ended": ended[-5:]}
 
     def _self_broker_loops(self, s: dict, now: float) -> None:
         """A run of this project whose broker jobs keep failing within seconds (brokerloop): once it has

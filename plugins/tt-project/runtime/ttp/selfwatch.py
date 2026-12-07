@@ -14,7 +14,8 @@ is at or above the spawn limit, the watch also takes BURST_N quick pid listings 
 read only for new pids); a run's rate is the higher of its new pids per second since the last sample
 and its pids first seen in the burst per second of the burst. The host's fork rate is never shared
 out to a run: host churn at or above the spawn limit that the runs' own counted rates do not explain
-is shown as unattributed churn in the status line, a warning, never a stop. Known gap: a run's storm of
+is shown as unattributed churn in the status line, a warning, never a stop; the line then also names the top
+forking parent (its pid, rate, tt-project cgroup and command) wherever it lives. Known gap: a run's storm of
 processes that each live shorter than the gap between two listings (BURST_S / BURST_N) may be
 under-counted, and then shows only as unattributed churn.
 A run runs away when, at every sample for WINDOW_S, one limit holds: its spawn rate is at or above
@@ -31,10 +32,16 @@ running run, no live detached job or checks of it, no keeper hold and no held lo
 process and not under the daemon, is ended after LEAK_GRACE_S (Leaks, end_leaks: TERM, KILL after LEAK_TERM_S, one
 pid at a time and only while its start time is unchanged). Each end is audited (pid, task, command line, CPU,
 age) in an event and the log, and alerted once. Never selected by name, never another project's.
+Orphans (leftoverstop.orphans, Daemon._self_orphans): a process in this project's own service cgroup whose
+project folder is gone or whose working folder is a deleted test sandbox, with no live run or the daemon
+above it, is stopped at once (sandbox) or when it is the top forking parent at ORPHAN_SPAWN_S for two
+samples (needs the burst above); TERM, KILL after 5 s, by process group, one low receipt event. A process
+holding a device, a device broker's client, or outside the cgroup, is never touched, only reported. `ttp leftover-procs --orphans [--stop]
+[--dry-run]` is the same rule by hand.
 Broker loops (brokerloop): a run folder with broker_fast_n jobs that failed within broker_fast_s in the last
 broker_window_s has its task's live detached jobs stopped and one event raised; its other settings broker_logs.
 Settings: config `selfwatch.<key>` (every_s, window_s, spawn_s, procs, load_x, load_share, grace_s,
-leak_grace_s, leak_term_s, act), else env TTP_SELFWATCH_<KEY>; 0 turns a limit (leak_grace_s: the leftover reaper) off, act false only reports. The defaults sit
+leak_grace_s, leak_term_s, orphan_spawn_s, act), else env TTP_SELFWATCH_<KEY>; 0 turns a limit (leak_grace_s: the leftover reaper) off, act false only reports. The defaults sit
 well above a heavy build or test suite (make -j64 starts some hundreds of processes a second and keeps
 a few hundred alive; pytest -n 64 a few hundred) and well below a fork storm (thousands a second).
 The last snapshot goes to db kv KV; line() is its one line in ttp status, the web app and the
@@ -49,7 +56,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import brokerloop, procowner
+from . import brokerloop, churnwatch, procowner
 
 PROC = Path("/proc")
 KV = "selfwatch"
@@ -67,10 +74,12 @@ LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 BROKER_FAST_N = 5.0     # broker jobs of one run that failed within BROKER_FAST_S ...
 BROKER_WINDOW_S = 600.0  # ... inside this window stop its task
 BROKER_FAST_S = 5.0     # a broker job that failed this quickly counts
+ORPHAN_SPAWN_S = 50.0   # an orphan (leftoverstop.orphans) of this project forking this fast for two samples is ended
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
             "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": BROKER_FAST_N,
-            "broker_window_s": BROKER_WINDOW_S, "broker_fast_s": BROKER_FAST_S, "broker_logs": brokerloop.LOGS}
+            "broker_window_s": BROKER_WINDOW_S, "broker_fast_s": BROKER_FAST_S, "broker_logs": brokerloop.LOGS,
+            "orphan_spawn_s": ORPHAN_SPAWN_S}
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
@@ -143,6 +152,9 @@ class Watch:
         self.since: dict[str, float] = {}               # run -> first sample past a limit
         self.acted: set[str] = set()
         self.procs: dict[int, tuple] = {}               # the last scan (see scan())
+        self.parents: dict[int, int] = {}               # parent pid -> pids first seen under it in the last burst
+        self.forkers: list[dict] = []                   # the top parents of the last sample: {pid, spawn_s}
+        self.hunt = False                               # set by the daemon while orphans exist: burst at orphan_spawn_s too
 
     def _whose(self, pid: int, start: int, ppid: int, seen: dict) -> tuple:
         if (pid, start) not in self.env:
@@ -179,6 +191,7 @@ class Watch:
         seen: dict[int, tuple] = dict(procs)
         counts: dict = {}
         extra: dict = {}
+        self.parents = {}
         t0 = self.clock()
         for _ in range(BURST_N):
             self.sleep(BURST_S / BURST_N)
@@ -191,6 +204,7 @@ class Watch:
                     continue
                 seen[pid] = self._whose(pid, st[2], st[0], seen)
                 counts[seen[pid][1]] = counts.get(seen[pid][1], 0) + 1
+                self.parents[st[0]] = self.parents.get(st[0], 0) + 1
                 extra[(pid, st[2])] = st[3]
         # The sleeps alone take BURST_S; more only when listing took longer (never a shorter window).
         return counts, max(BURST_S, self.clock() - t0), extra
@@ -206,7 +220,8 @@ class Watch:
         forks_s = max(0.0, (h["forks"] - prev["forks"]) / dt) if prev.get("forks") is not None and h["forks"] is not None else None
         old = prev.get("procs", {})
         storm = bool(forks_s and s["spawn_s"] and forks_s >= s["spawn_s"])
-        seen_new, burst_s, extra = self.burst(procs) if storm and self.last else ({}, BURST_S, {})
+        watch = storm or bool(self.hunt and s["orphan_spawn_s"] and forks_s and forks_s >= s["orphan_spawn_s"])
+        seen_new, burst_s, extra = self.burst(procs) if watch and self.last else ({}, BURST_S, {})
         runs: dict[str, dict] = {}
         for pid, (who, run, task, _pp, pgid, start, ticks, rss) in procs.items():
             if not who:
@@ -243,7 +258,25 @@ class Watch:
         return {"ts": now, "host": {**h, "forks_s": None if forks_s is None else round(forks_s, 1)}, "tree": tree,
                 "top": _public(top) if top else None, "breach": [_public(r) for r in runs.values() if r["why"]],
                 "churn": "unattributed" if churn else None, "churn_s": churn,
+                "parent": self._parent(procs, old, dt, burst_s) if watch and prev else None,
+                "forkers": self.forkers if watch and prev else [],
                 "runaway": runaway, "sampled": bool(procs)}
+
+    def _parent(self, procs: dict, old: dict, dt: float, burst_s: float) -> dict | None:
+        """The parent that forked most in this sample, whoever's it is: {pid, spawn_s (the higher of its new
+        children per second since the last sample and its children first seen in the burst per second of
+        it), cgroup (its tt-project unit, None for any other), cmd}."""
+        new: dict[int, int] = {}
+        for pid, v in procs.items():
+            if (pid, v[5]) not in old:
+                new[v[3]] = new.get(v[3], 0) + 1
+        rate = {pp: max(new.get(pp, 0) / dt, self.parents.get(pp, 0) / burst_s) for pp in new.keys() | self.parents.keys()}
+        self.forkers = [{"pid": p, "spawn_s": round(r, 1)} for p, r in sorted(rate.items(), key=lambda kv: -kv[1])[:5] if p > 1]
+        pp = max(rate, key=rate.get, default=None)
+        if pp is None or pp <= 1:
+            return None
+        return {"pid": pp, "spawn_s": round(rate[pp], 1), "cgroup": churnwatch.owner(pp, self.proc),
+                "cmd": churnwatch.clean(_cmdline(self.proc, pp, 80))}
 
 
 def _past(r: dict, h: dict, s: dict) -> str:
@@ -426,6 +459,9 @@ def line(snap: dict | None, now: float | None = None) -> str:
     if snap.get("churn") == "unattributed":
         out += (f"; unattributed churn: {gb(snap.get('churn_s'))} new processes/s on the host that this project's "
                 "own counted processes do not explain (reported, not acted on)")
+        if (pr := snap.get("parent")) and pr["spawn_s"] >= 1:
+            out += (f"; top forking parent pid {pr['pid']} ({pr['spawn_s']:g}/s) in "
+                    f"{pr['cgroup'] or 'no tt-project'} cgroup: {pr['cmd'] or '(no command line)'}")
     from .selfaudit import line as audit_line
     if extra := audit_line(snap):   # held machines, installed entries, holdings (selfaudit)
         out += "; " + extra
@@ -438,6 +474,13 @@ def line(snap: dict | None, now: float | None = None) -> str:
             f"pid {x['pid']} (task #{x['task']}: {x['why']})" for x in snap["leaks_refused"][:2])
     for x in [e for e in snap.get("leaks_ended") or [] if now - float(e.get("ts", 0)) < 3600][-2:]:
         out += f"; ended leftover {leak_text(x)}"
+    if snap.get("orphans"):
+        out += (f"; {len(snap['orphans'])} orphaned process(es) of this project in its own cgroup: " + ", ".join(
+            f"pid {x['pid']} ({x['why']})" for x in snap["orphans"][:3]))
+    if snap.get("orphans_kept"):
+        out += "; orphans left alone: " + ", ".join(f"pid {x['pid']} ({x['why']})" for x in snap["orphans_kept"][:2])
+    for x in [e for e in snap.get("orphans_ended") or [] if now - float(e.get("ts", 0)) < 3600][-2:]:
+        out += f"; ended orphaned pid {x['pid']} ({x['cmd'] or '?'}: {x['why']})"
     last = snap.get("stopped") or {}
     if last and now - float(last.get("ts", 0)) < 3600:
         out += f"; stopped runaway run {last['run']} (task #{last.get('task')}): {last['why']}"

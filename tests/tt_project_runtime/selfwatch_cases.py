@@ -730,3 +730,88 @@ def test_the_daemon_only_reports_a_broker_loop_when_selfwatch_act_is_off_and_ign
 def test_a_missing_broker_log_folder_lists_no_failures(tmp_path):
     from ttp import brokerloop
     assert brokerloop.fast_failures(tmp_path / "none", tmp_path, time.time(), 600, 5) == {}
+
+
+def test_selfwatch_names_the_top_forking_parent_and_its_cgroup_in_the_unattributed_churn_line(tmp_path):
+    from ttp import selfwatch
+    s = dict(selfwatch.DEFAULTS)
+    root = tmp_path / "proc"
+    base, procs = _sw_world(tmp_path, 3)
+    _sw_proc(root, 0, procs)
+    w = selfwatch.Watch(base, proc=root, daemon_pid=100, cores=64, sleep=lambda _s: None)
+    w.step(s, 0.0)
+    other = {"TTP_PROJECT": str(tmp_path / "other")}
+    procs[20] = (1, 20, 10, other)
+    procs.update({20000 + i: (20, 900, 10, other) for i in range(4000)})
+    procs.update({30000 + i: (21, 901, 10, other) for i in range(40)})
+    procs[21] = (1, 21, 10, other)
+    _sw_proc(root, 120000, procs, load="158")
+    (root / "20" / "cgroup").write_text("0::/user.slice/app.slice/tt-project-demo.service\n")
+    (root / "20" / "cmdline").write_bytes(b"sh\0-c\0while :; do x; done\0")
+    snap = w.step(s, 30.0)
+    assert snap["parent"]["pid"] == 20 and snap["parent"]["cgroup"] == "tt-project-demo"
+    assert snap["parent"]["spawn_s"] >= 130 and "while :; do x; done" in snap["parent"]["cmd"]
+    text = selfwatch.line(snap, 30.0)
+    assert "top forking parent pid 20" in text and "tt-project-demo cgroup" in text
+    assert w.step(s, 60.0)["parent"] is None, "no storm in the next sample: no parent named"
+
+
+def test_the_daemon_stops_orphans_in_a_deleted_sandbox_at_once_and_forking_ones_after_two_samples(env, monkeypatch, tmp_path):
+    import shutil
+    from ttp import leftoverstop, selfwatch
+    from ttp.daemon import Daemon
+    p = make(env)
+    root = _orph_world(tmp_path, p, _orph_procs(p, tmp_path))
+    ended = []
+
+    def fake_end(targets, term_s=0, group_ok=None):
+        for t in targets:
+            ended.append(t["pid"])
+            shutil.rmtree(root / str(t["pid"]))
+        return targets
+    monkeypatch.setattr(leftoverstop, "PROC", root)
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
+    monkeypatch.setattr(leftoverstop, "end", fake_end)
+    d = Daemon(p.base)
+    s = dict(selfwatch.DEFAULTS)
+    fast = lambda pid, rate=60.0: {"forkers": [{"pid": 999, "spawn_s": 500.0}, {"pid": pid, "spawn_s": rate}]}
+    got = d._self_orphans(fast(100), {**s, "act": False}, 1000.0)
+    assert ended == [] and {x["pid"] for x in got["orphans"]} == {100, 101, 103}, "act off: reported only"
+    assert [x["pid"] for x in got["orphans_kept"]] == [107, 110], "a device user and a broker client are reported, never stopped"
+    got = d._self_orphans({}, s, 1010.0)
+    assert ended == [103] and {x["pid"] for x in got["orphans"]} == {100, 101}, "the sandbox one goes at once"
+    for snap in (fast(100), fast(100, 5.0), fast(100)):
+        d._self_orphans(snap, s, 1020.0)
+        assert ended == [103], "one fast sample, or fast samples with a slow one between: not yet"
+    got = d._self_orphans(fast(100), s, 1030.0)
+    assert ended == [103, 100] and [e["pid"] for e in got["orphans_ended"]] == [100]
+    assert set(ended) <= {100, 103}, "never a live job, a guarded run's child, another unit or a process outside any"
+    evs = p.db.q("SELECT severity, text FROM events WHERE kind=?", (leftoverstop.ORPHAN_EVENT,))
+    assert len(evs) == 2 and {e["severity"] for e in evs} == {"low"} and "daemon self-watch" in evs[0]["text"]
+    line = selfwatch.line({"sampled": True, "host": {"cores": 4}, "tree": {"procs": 0, "runs": 0, "spawn_s": 0, "cpu": 0, "rss_gb": 0},
+                           "orphans": got["orphans"], "orphans_kept": got["orphans_kept"], "orphans_ended": got["orphans_ended"]}, 1031.0)
+    assert "orphaned process(es)" in line and "orphans left alone: pid 107" in line and "ended orphaned pid 100" in line
+
+
+def test_selfwatch_lists_the_top_forkers_below_the_storm_rate_only_while_hunting_orphans(tmp_path):
+    from ttp import selfwatch
+    s = dict(selfwatch.DEFAULTS)
+    root = tmp_path / "proc"
+    base, procs = _sw_world(tmp_path, 3)
+    _sw_proc(root, 0, procs)
+    w = selfwatch.Watch(base, proc=root, daemon_pid=100, cores=64, sleep=lambda _s: None)
+    w.step(s, 0.0)
+    other = {"TTP_PROJECT": str(tmp_path / "other")}
+    procs[20] = (1, 20, 10, other)
+    procs.update({20000 + i: (20, 900, 10, other) for i in range(3000)})
+    _sw_proc(root, 3000, procs)
+    snap = w.step(s, 30.0)
+    assert snap["parent"] is None and snap["forkers"] == [], "100 forks/s is under the storm rate: no burst"
+    w.hunt = True
+    _sw_proc(root, 6000, procs)
+    snap = w.step(s, 60.0)
+    procs.update({40000 + i: (20, 900, 10, other) for i in range(3000)})
+    _sw_proc(root, 9000, procs)
+    snap = w.step(s, 90.0)
+    assert snap["forkers"] and snap["forkers"][0]["pid"] == 20 and snap["forkers"][0]["spawn_s"] >= s["orphan_spawn_s"]
+    assert snap["churn"] is None, "still no unattributed-churn warning below the storm rate"

@@ -22,6 +22,7 @@ A run past a limit at every sample for `selfwatch.window_s` (60 s) is a runaway:
 | `selfwatch.grace_s` | 5 s | between TERM and KILL |
 | `selfwatch.leak_grace_s` | 600 s | how long a leftover process of an ended task is left before it is ended (0: never) |
 | `selfwatch.leak_term_s` | 5 s | between TERM and KILL for a leftover process |
+| `selfwatch.orphan_spawn_s` | 50 new processes/s | an orphan (below) that forks at this rate for two samples in a row is ended (0: off) |
 | `selfwatch.act` | true | false only reports |
 
 Each also reads `TTP_SELFWATCH_<KEY>`; 0 turns a limit off. A runaway is stopped: the run's supervisor gets a
@@ -45,6 +46,18 @@ daemon; when it belongs to another project or has no readable environment; or se
 `selfwatch.act` false only reports. Each end is audited (pid, task, run, command line, CPU seconds, age) in one
 `selfwatch_leak` event on the task, the daemon log and one alert; waiting and recently ended leftovers show in the
 status line. A daemon restart starts the grace again.
+
+Orphans (`leftoverstop.orphans`, `Daemon._self_orphans`): a process in this project's own service cgroup whose
+project folder (`TTP_PROJECT`) no longer exists, or whose working folder is a deleted test sandbox, and that sits
+under no guarded process (a live run or the daemon) of the same cgroup, is an orphan.
+It needs no task, and a detach marker does not shield it. The daemon ends one in a deleted sandbox at once, and one
+that forks at `selfwatch.orphan_spawn_s` or more for two samples in a row (this needs the pid burst,
+which runs while the host forks at `selfwatch.spawn_s` or more, or at `orphan_spawn_s` while an orphan exists): TERM, then KILL after 5 s, by process group
+when every member is an orphan, one low `orphan_procs_stopped` receipt event and alert. A process holding a device or a device
+broker's client, and anything outside the project's own cgroup, is never touched, only listed. The unattributed-churn line names the
+top forking parent (pid, rate, cgroup, command), and orphans and the last hour's ends show in the status line.
+`ttp leftover-procs --orphans [--stop] [--dry-run]` applies the same rule by hand (exit 2 when something was left
+alone); the kill guard still refuses raw kills.
 
 The same line shows what the project holds and installed past its own host (runtime `selfaudit.py`):
 

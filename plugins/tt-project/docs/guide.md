@@ -409,6 +409,11 @@ coordinator with that evidence.
   coordinator. It refuses a running task's processes, another task's, project's or user's, a
   `ttp detach` job's (use `ttp detach --stop`), one that uses a device, and any it cannot attribute.
   The daemon leaves processes the hand-off lists in `leftover_procs`; the command stops those too.
+  `ttp leftover-procs --orphans [--stop] [--dry-run]` lists or stops orphans instead: processes in the project's own
+  service cgroup whose project folder is gone or whose working folder is a deleted test sandbox, with no live run
+  or the daemon above them. Self-watch stops them by itself (a deleted sandbox at once, a
+  fork rate at `selfwatch.orphan_spawn_s` or more in two samples) with one low `orphan_procs_stopped` receipt;
+  a device user or a broker client is never stopped.
   Neither ever stops the project's live daemon. A `ttp checks` command (whose `TTP_RUN_DIR` is its
   check-run folder) counts as its task's. A stopped process that leads a process group takes the
   group with it, unless a member is protected or another task's, project's or user's: then only the
@@ -3570,7 +3575,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   with any process not this project's gets only the owned members), their flock locks go with them, the task
   gets one `selfwatch_runaway` event with the numbers and the user one notify. 0 turns a limit off;
   `selfwatch.act: false` only reports. Host churn at or above the spawn limit that the runs' own counted rates do not
-  explain is shown as unattributed churn in the status line, never acted on. Known gap: a run's storm of processes
+  explain is shown as unattributed churn in the status line, naming the top forking parent and its cgroup, never acted on
+  (an orphan of the project's own cgroup is the exception: see `ttp leftover-procs --orphans`). Known gap: a run's storm of processes
   that each live shorter than the gap between two pid listings (about 50 ms) may be under-counted and then shows
   only as unattributed churn. The reaper sweeps right after a stop, and the stop text says how many of the run's
   locks were released. The same line also shows (selfaudit.py) a read-only probe about every 2 min (over ssh, or here
