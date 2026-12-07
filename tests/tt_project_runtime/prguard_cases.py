@@ -34,6 +34,11 @@ def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
     # A host-stripped GHE endpoint keeps its api/ prefix: is_graphql reads it, no caller needs a rewrite.
     assert [prguard._api_target([e])[0] for e in _GHE_GRAPHQL] == ["api/graphql", "API/GraphQL/"]
 
+    from ttp import prbody
+    query = r'query=mutation{updatePullRequest(input:{id:"node1",body:"""before \""" and body: "not another" after"""})}'
+    args = ["graphql", "-f", query]
+    assert prbody._graphql_bodies(args, None, None)[1] == ['before """ and body: "not another" after']
+
 
 def test_workers_gh_marks_ready_over_every_api_route_only_with_the_users_approval(env, tmp_path, monkeypatch):
     """Each gh api spelling that takes a PR out of draft gets gh pr ready's decision: refused without the
@@ -507,7 +512,7 @@ def test_pr_body_internal_refs_are_ids_not_github_refs_counts_or_versions():
         assert internal_refs(text) == [], (text, internal_refs(text))
 
 
-def test_pr_body_word_cap_skips_comments_code_and_template_lines(tmp_path):
+def test_pr_body_word_cap_skips_comments_code_and_template_lines(env, tmp_path, monkeypatch):
     from ttp.prguard import body_form_problem, prose_words
     repo = tmp_path / "repo"
     (repo / ".github").mkdir(parents=True)
@@ -523,6 +528,26 @@ def test_pr_body_word_cap_skips_comments_code_and_template_lines(tmp_path):
     assert body_form_problem([long], {"delivery": {"pr_body_max_words": 400}}, str(repo)) is None
     assert body_form_problem([long], {"delivery": {"pr_body_max_words": "lots"}}, str(repo))   # bad value: default
     assert body_form_problem([long], {}, str(tmp_path)) and body_form_problem(["", "  "], {}) is None
+
+    from ttp import prguard
+    p = make(env)
+    p.set_config("delivery.pr_body_max_words", 360)
+    run, live = tmp_path / "run", tmp_path / "live.md"
+    run.mkdir()
+    live.write_text("word\n" * 385)
+    gh = _gh_runner(p, tmp_path, run_dir=run, body=live, pulls="7")
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setenv("TTP_RUN_DIR", str(run))
+    same = "changed\n" + "word\n" * 384
+    plain_issue = ["issue", "edit", "12", "--body", same]
+    assert prguard.form_problem(plain_issue, str(tmp_path), cfg=p.config()) is None
+    monkeypatch.setenv("GH_REPO", "acme/widgets")
+    for other in ("other/repo", "ghe.example/acme/widgets"):
+        assert gh("pr", "view", "7", "-R", other)[0] == 0
+        added = ["pr", "edit", "7", "--body", same + "added\n"]
+        why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
+        assert why and "386 words of prose, over the cap of 360" in why, (other, why)
+
 
 
 def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_path, monkeypatch):
@@ -541,9 +566,12 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     monkeypatch.setenv("TTP_RUN_DIR", str(run))
     from ttp import hook
 
+    def hook_result(args):
+        return hook._pre_tool_use({"tool_name": "Bash", "cwd": str(tmp_path),
+                                   "tool_input": {"command": shlex.join(("gh", *args))}})[0]
+
     def hook_allows(args):
-        out = hook._pre_tool_use({"tool_name": "Bash", "cwd": str(tmp_path),
-                                  "tool_input": {"command": shlex.join(("gh", *args))}})[0]
+        out = hook_result(args)
         assert not (out and out["hookSpecificOutput"]["permissionDecision"] == "deny"), out
 
     args = ("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
@@ -573,18 +601,20 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
             assert ran == [] and "386 words of prose, over the cap of 360" in err, err
 
     mixed = 'query=mutation{createPullRequest(input:{draft:true,body:$new}){clientMutationId} updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
-    from ttp import prguard
-    why = prguard._api_form_problem(["graphql", "-f", mixed, "-f", "new=" + "word\n" * 361,
-                                     "-f", f"body={same}"], None, p.config(), live_body=live.read_text())
-    assert why and "361 words of prose, over the cap of 360" in why, why
-    why = prguard._api_form_problem(["graphql", "-f", mixed, "-f", "new=short",
-                                     "-f", f"body={same}"], None, p.config(), live_body=live.read_text())
-    assert why is None, why
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    mixed_args = ("api", "graphql", "-f", mixed, "-f", "new=short", "-f", f"body={same}")
+    hook_allows(mixed_args)
+    mixed_args = ("api", "graphql", "-f", mixed, "-f", "new=" + "word\n" * 361, "-f", f"body={same}")
+    out = hook_result(mixed_args)
+    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny", out
 
     edit.write_text(same + "added\n")
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
     rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
     assert rc == 1 and ran == [] and "386 words of prose, over the cap of 360" in err, err
+    edit.write_text(same)
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+    assert rc == 0 and len(ran) == 1, err   # a refusal must not make the corrected retry stale
 
     create = tmp_path / "create.md"
     create.write_text("word\n" * 361)
@@ -597,15 +627,7 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     rc, err, ran = no_record("issue", "edit", "12", "-R", "acme/widgets", "--body", same)
     assert rc == 0 and ran, err   # a plain issue is not a PR body
 
-    from ttp import prguard
-    plain_issue = ["issue", "edit", "12", "--body", same]
-    assert prguard.form_problem(plain_issue, str(tmp_path), cfg=p.config()) is None
-    monkeypatch.setenv("GH_REPO", "acme/widgets")
-    for other in ("other/repo", "ghe.example/acme/widgets"):
-        assert gh("pr", "view", "7", "-R", other)[0] == 0
-        added = ["pr", "edit", "7", "--body", same + "added\n"]
-        why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
-        assert why and "386 words of prose, over the cap of 360" in why, (other, why)
+
 
 def test_workers_gh_refuses_a_pr_body_with_internal_ids_or_over_the_cap_on_every_route(env, tmp_path):
     """Every project: nothing is sent, the refusal names each phrase and tells the run to rewrite."""
@@ -1014,7 +1036,7 @@ def test_concurrent_pr_body_reads_keep_every_hash(env, tmp_path, monkeypatch):
 
     def live(real, args):
         both.wait(timeout=5)
-        return f"acme/widgets#{args[2]}", f"body {args[2]}"
+        return f"acme/widgets#{args[2]}", f"body {args[2]}", ""
 
     loads = prread.json.loads
 
@@ -1054,7 +1076,7 @@ def test_concurrent_stale_edits_keep_the_saved_body_with_its_hash(tmp_path, monk
         both.wait(timeout=5)
         if text == "B":
             time.sleep(0.05)   # A records its live body first
-        return "acme/widgets#7", text
+        return "acme/widgets#7", text, ""
 
     write = prread.durable_write
 

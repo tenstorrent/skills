@@ -1475,10 +1475,10 @@ def main(argv: list[str], own_dir: str) -> int:
         db = _project_db()
         from . import prread
         live = []
-        why = prread.gate_body_edit(args, real, stdin_text, live)
-        if not why:
-            why = check(args, real, db, stdin_text, allowed=allowed, seen=seen,
-                        live_body=live[-1] if live else None)
+        why = prread.gate_body_edit(
+            args, real, stdin_text, live,
+            allow=lambda: check(args, real, db, stdin_text, allowed=allowed, seen=seen,
+                                live_body=live[-1] if live else None))
     except Exception as e:   # fails closed only for the calls it guards
         guarded = (args[:2] in (["pr", "ready"], ["pr", "create"]) or args[:1] == ["api"]
                    or os.environ.get("TTP_RUN_DIR") and (args[:1] == ["release"] or args[:2] in (

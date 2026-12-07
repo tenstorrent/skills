@@ -146,39 +146,54 @@ def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     fetch = what[1]
     aliases = [_fetch_alias(fetch)]
     aliases += [_node_alias(fetch, x[3:]) for x in fetch if x.startswith("id=")]
-    records = read_dict(Path(run) / LIVE_STATE)
-    return next((records[k] for k in aliases if k in records), None)
+    state = Path(run) / STATE
+    with flocked(state.with_name(f"{STATE}.lock")):
+        records = read_dict(Path(run) / LIVE_STATE)
+        return next((records[k] for k in aliases if k in records), None)
 
 def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
-                   live_body: list[str] | None = None) -> str | None:
+                   live_body: list[str] | None = None, allow=None) -> str | None:
     """Record a run's PR body read, or refuse a body edit made on a stale or missing read (None: let
     it through). Outside a run, nothing. `live_body` receives the fetched text for the caller's other
-    edit checks, without another fetch."""
+    edit checks, without another fetch; `allow` runs those checks before an edit's new hash is saved."""
     run = os.environ.get("TTP_RUN_DIR")
     what = run and _edit_target(args, stdin_text, real)
-    if not what or isinstance(what, str):
-        return what or None
+    if isinstance(what, str):
+        return what
+    if not what:
+        return allow() if allow else None
     kind, fetch, body = what
     live = _gh_fetch(real, fetch)
     state = Path(run) / STATE
     if live is None:
-        return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
+        if kind == "edit":
+            return "refused: could not read the PR's live body to check this edit against it"
+        return allow() if allow else None
     key, text, node = live
     if live_body is not None:
         live_body.append(text)
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
-    with flocked(state.with_name(f"{STATE}.lock")):
+    lock_path = state.with_name(f"{STATE}.lock")
+    with flocked(lock_path):
         records = read_dict(Path(run) / LIVE_STATE)
         records.update({_fetch_alias(fetch): text, **({_node_alias(fetch, node): text} if node else {})})
         durable_write(Path(run) / LIVE_STATE, json.dumps(records))
         seen = read_dict(state)
         stale = kind != "read" and seen.get(key) != _body_hash(text)
-        # An edit records its own body before it runs: if it then fails, the next edit is refused once and re-reads.
-        seen[key] = _body_hash(text if kind == "read" or stale or body is None else body)
-        durable_write(state, json.dumps(seen))
+        if kind == "read" or stale:
+            seen[key] = _body_hash(text)
+            durable_write(state, json.dumps(seen))
         if stale:
             durable_write(saved, text)
-    if not stale:
-        return None
-    return (f"refused: the PR body changed since this run last read it, or it never read it; the live body "
-            f"is in {saved}: merge your change into that text, then retry the edit")
+    if stale:
+        return (f"refused: the PR body changed since this run last read it, or it never read it; the live body "
+                f"is in {saved}: merge your change into that text, then retry the edit")
+    if allow and (why := allow()):
+        return why
+    if kind == "edit":
+        with flocked(lock_path):
+            seen = read_dict(state)
+            # Save the new body only after every other guard accepts the edit.
+            seen[key] = _body_hash(text if body is None else body)
+            durable_write(state, json.dumps(seen))
+    return None

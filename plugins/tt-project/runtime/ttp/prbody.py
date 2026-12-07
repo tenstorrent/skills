@@ -472,7 +472,7 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
                 except ValueError:
                     bodies.append(string)
             else:
-                bodies.append(textwrap.dedent(block.replace('\\\"\"\"', '"""')).strip("\n"))
+                bodies.append(textwrap.dedent(block.replace('\\"""', '"""')).strip("\n"))
             if tagged is not None:
                 tagged.append((_graphql_action_at(q, m.start()), bodies[-1]))
         for m in GQL_INPUT_VAR_RE.finditer(q):   # the whole input object passed as a variable
