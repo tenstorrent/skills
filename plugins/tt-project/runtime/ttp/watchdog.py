@@ -87,7 +87,7 @@ def stalled_step(p: Project, pid: int, since: float) -> str | None:
 
 
 def stall_load(p: Project, pid: int) -> str:
-    """The box load the stalled daemon pid named in STALL_FILE (boxload.describe), else ''."""
+    """The box load the stalled daemon pid named in STALL_FILE (boxload.box_load_text), else ''."""
     try:
         rec = json.loads((p.state / STALL_FILE).read_text())
         return str(rec.get("load") or "") if int(rec.get("pid") or 0) == pid else ""

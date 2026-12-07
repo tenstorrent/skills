@@ -2170,7 +2170,7 @@ class Daemon:
             fh.flush()
             faulthandler.dump_traceback(file=fh, all_threads=True)
         try:
-            load = boxload.describe(self.p.base)   # while it is still true: the box may calm down before the tick ends
+            load = boxload.box_load_text(self.p.base)   # while it is still true: the box may calm down before the tick ends
         except Exception:
             load = ""
         self._overrun = {"began": began, "moved": moved, "step": step, "stacks": str(path), "load": load,

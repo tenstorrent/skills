@@ -87,11 +87,11 @@ def test_box_load_names_load_against_cores_and_the_top_project_by_cgroup(tmp_pat
     def sleep(_):   # over the window: busy used 8 cores, quiet 1, the rest 3
         for pid, unit, cores in ((10, "tt-project-busy", 8), (11, "tt-project-quiet", 1), (12, None, 3)):
             _boxload_proc(root, pid, unit, 5, int(cores * 0.5 * hz))
-    text = boxload.describe(tmp_path, proc=root, cores=96, window=0.5, sleep=sleep)
+    text = boxload.box_load_text(tmp_path, proc=root, cores=96, window=0.5, sleep=sleep)
     assert text.startswith("box load 276.4 on 96 cores (2.9x); most CPU: tt-project-busy 8 cores, "), text
     assert "processes outside tt-project 3 cores" in text and "quiet" not in text
     (root / "loadavg").unlink()
-    assert boxload.describe(tmp_path, proc=root, cores=96, sleep=lambda _: None) == ""
+    assert boxload.box_load_text(tmp_path, proc=root, cores=96, sleep=lambda _: None) == ""
 
 
 def test_the_tick_overrun_alert_names_box_load_and_where_the_tick_time_went(env, monkeypatch):
@@ -100,7 +100,7 @@ def test_the_tick_overrun_alert_names_box_load_and_where_the_tick_time_went(env,
     p = make(env)
     d = dm.Daemon(p.base)
     d.cfg = p.config()
-    monkeypatch.setattr(boxload, "describe", lambda base: "box load 276 on 96 cores (2.9x); most CPU: tt-project-x 80 cores")
+    monkeypatch.setattr(boxload, "box_load_text", lambda base: "box load 276 on 96 cores (2.9x); most CPU: tt-project-x 80 cores")
     t = time.monotonic()
     d._tick_began, d._moved, d._step_name = t - dm.TICK_OVERRUN_S - 5, t, "route_machines"
     d._tick_steps = [("tend_pushes", 245.0), ("quick", 2.0), ("dispatch", 245.4), ("maybe_coordinate", 264.0)]
