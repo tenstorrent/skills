@@ -74,6 +74,9 @@ LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 BROKER_FAST_N = 5.0     # broker jobs of one run that failed within BROKER_FAST_S ...
 BROKER_WINDOW_S = 600.0  # ... inside this window stop its task
 BROKER_FAST_S = 5.0     # a broker job that failed this quickly counts
+ORPHAN_SAMPLES = 2       # samples in a row an orphan must fork above orphan_spawn_s to be ended
+ORPHAN_SHOWN_S = 3600.0  # an orphan receipt stays on the status line this long
+ORPHAN_CMD_CHARS = 80
 ORPHAN_SPAWN_S = 50.0   # an orphan (leftoverstop.own_orphans) of this project forking this fast for two samples is ended
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
@@ -276,7 +279,7 @@ class Watch:
         if pp is None or pp <= 1:
             return None
         return {"pid": pp, "spawn_s": round(rate[pp], 1), "cgroup": churnwatch.owner(pp, self.proc),
-                "cmd": churnwatch.clean(_cmdline(self.proc, pp, 80))}
+                "cmd": churnwatch.clean(_cmdline(self.proc, pp, ORPHAN_CMD_CHARS))}
 
 
 def _past(r: dict, h: dict, s: dict) -> str:
@@ -479,7 +482,7 @@ def line(snap: dict | None, now: float | None = None) -> str:
             f"pid {x['pid']} ({x['why']})" for x in snap["orphans"][:3]))
     if snap.get("orphans_kept"):
         out += "; orphans left alone: " + ", ".join(f"pid {x['pid']} ({x['why']})" for x in snap["orphans_kept"][:2])
-    for x in [e for e in snap.get("orphans_ended") or [] if now - float(e.get("ts", 0)) < 3600][-2:]:
+    for x in [e for e in snap.get("orphans_ended") or [] if now - float(e.get("ts", 0)) < ORPHAN_SHOWN_S][-2:]:
         out += f"; ended orphaned pid {x['pid']} ({x['cmd'] or '?'}: {x['why']})"
     last = snap.get("stopped") or {}
     if last and now - float(last.get("ts", 0)) < 3600:

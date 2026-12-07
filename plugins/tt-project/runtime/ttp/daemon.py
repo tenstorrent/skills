@@ -790,6 +790,7 @@ PRE_GRANT_RERAISE_S = 6 * 3600        # a broken pre-grant check is raised again
 STALE_HOLDS_KEY = "holds_stale"   # kv: run -> its hold alerted as kept for a closed task (Daemon.alert_stale_holds)
 CHAT_FALLBACK_CAP_KEY = "chat_fallback_cap_seen"   # kv: when Daemon._chat_fallback_cap last observed (one a day)
 CHAT_FALLBACK_CAP_EVERY_S = 86400
+ORPHAN_KEPT_EVERY_S = 86400   # a kept (device-user) orphan is re-alerted at most this often
 PLUGINS_DROPPED_KEY = "plugin_dirs_dropped"   # kv: provider -> [dirs, isolated] alerted as not loaded (Daemon._alert_plugins_dropped)
 WORKSPACE_RETRY_NOTE = "workspace retry"   # a queued task's note while its workspace is retried
 # A workspace refused on a held git lock file (.git/config.lock: another worktree being
@@ -11407,7 +11408,7 @@ class Daemon:
         Returns {orphans (found now), orphans_kept, orphans_ended (the last hour's)}."""
         from . import leftoverstop, selfwatch
         db = self.p.db
-        ended = [e for e in (db.kv(selfwatch.KV) or {}).get("orphans_ended") or [] if now - float(e.get("ts", 0)) < 3600]
+        ended = [e for e in (db.kv(selfwatch.KV) or {}).get("orphans_ended") or [] if now - float(e.get("ts", 0)) < selfwatch.ORPHAN_SHOWN_S]
         found, kept = leftoverstop.own_orphans(self.p)
         rate = {f["pid"]: f["spawn_s"] for f in snap.get("forkers") or []}
         hot = self.__dict__.setdefault("_orphan_hot", {})
@@ -11415,7 +11416,7 @@ class Daemon:
                    for t in found if s["orphan_spawn_s"] and rate.get(t["pid"], 0) >= s["orphan_spawn_s"]}
         hot.clear()
         hot.update(now_hot)
-        due = [t for t in found if t["why"] == leftoverstop.SANDBOX_WHY or hot.get((t["pid"], t["start"]), 0) >= 2]
+        due = [t for t in found if t["why"] == leftoverstop.SANDBOX_WHY or hot.get((t["pid"], t["start"]), 0) >= selfwatch.ORPHAN_SAMPLES]
         if due and s["act"]:
             done = leftoverstop.stop_orphans(self.p, pids=[t["pid"] for t in due], by="daemon self-watch")
             if done.get("text"):
@@ -11426,7 +11427,7 @@ class Daemon:
                 found = [t for t in found if t["pid"] not in {x["pid"] for x in done["stopped"]}]
         for t in kept:
             self.alert(f"selfwatch:orphan-kept:{t['pid']}", f"Self-watch left orphaned pid {t['pid']} alone: {t['why']}",
-                       severity="low", every_s=86400)
+                       severity="low", every_s=ORPHAN_KEPT_EVERY_S)
         return {"orphans": found, "orphans_kept": kept, "orphans_ended": ended[-5:]}
 
     def _self_broker_loops(self, s: dict, now: float) -> None:

@@ -463,6 +463,7 @@ def serve(p: Project, m: dict) -> list[dict]:
 
 
 ORPHAN_EVENT = "orphan_procs_stopped"
+ANCESTOR_DEPTH = 64   # the longest parent chain walked up from a process
 SANDBOX = "ttp-pytest"   # the folder-name prefix of a test run's scratch sandbox
 SANDBOX_WHY = "its working folder is a deleted test sandbox"
 
@@ -501,7 +502,7 @@ def _below_guarded(pid: int, unit: str, guarded: set[int]) -> bool:
     """Whether a guarded process (a live run, the daemon) is among `pid`'s ancestors inside `unit`."""
     from . import churnwatch
     up = churnwatch.ppid(pid, PROC)
-    for _ in range(64):
+    for _ in range(ANCESTOR_DEPTH):
         if not up or up <= 1 or churnwatch.owner(up, PROC) != unit:
             return False
         if up in guarded:
