@@ -135,6 +135,46 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
 
 
+def test_glm_judge_bounds_slow_tail_reads_and_defers_partial_verdicts(env, tmp_path, monkeypatch):
+    from ttp import glmshare
+    p = make(env)
+    now = 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    cfg = {"route": {"glm_work": {"min_tasks": 6, "min_base": 4, "worse_p": 1.0}}}
+    for _ in range(4):
+        _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
+    for i in range(6):
+        tid = _gs_decided(p, t0 + i * 3600, 0, arm="glm")
+        d = tmp_path / f"run-{tid}"
+        d.mkdir()
+        (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
+    expected = glmshare.judge(p, cfg, now)
+    assert expected["state"] == "worse", expected
+    glmshare._TAILS.clear()
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 2, raising=False)
+    reads = []
+    real_open = open
+
+    def slow_open(file, mode="r", *args, **kwargs):
+        if str(file).endswith("output.jsonl") and "b" in mode:
+            reads.append(str(file))
+            time.sleep(0.05)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", slow_open)
+    started = time.monotonic()
+    first = glmshare.judge(p, cfg, now)
+    elapsed = time.monotonic() - started
+    assert len(reads) == 2 and elapsed < 0.5, (len(reads), elapsed)
+    assert first["state"] == "wait" and "incomplete" in first["why"]
+    second = glmshare.judge(p, cfg, now)
+    assert len(reads) == 4 and second["state"] == "wait"
+    complete = glmshare.judge(p, cfg, now)
+    assert len(reads) == 6 and complete == expected
+    glmshare._TAILS.clear()
+
+
 _GS_CFG = {"route": {"glm_work": {"min_tasks": 4, "min_base": 4, "worse_p": 1.0}}}
 
 

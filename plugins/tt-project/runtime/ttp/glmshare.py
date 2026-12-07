@@ -71,9 +71,11 @@ from __future__ import annotations
 
 import bisect
 import datetime
+import functools
 import json
 import math
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -156,7 +158,25 @@ def row_on_tt(r: dict) -> bool:
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
-_TAIL_CAP = 512                 # entries kept: a tail is re-read at most once per changed file
+_TAIL_CAP = 512                 # entries kept outside a judge pass: a tail is re-read at most once per changed file
+_TAIL_READS = 64                # uncached tail reads one judge pass may make; cached tails are free
+_TAIL_STATE = threading.local() # this thread's judge pass: reads left, and whether a complete pass still needs reads
+
+
+def _tail_budget(fn):
+    """Bound a judge pass's uncached tail reads; its cache survives between passes so the next one resumes."""
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        _TAIL_STATE.left, _TAIL_STATE.partial = _TAIL_READS, False
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            partial = _TAIL_STATE.partial
+            _TAIL_STATE.left = None
+            if not partial:   # an incomplete pass keeps every new cache entry so the next one can finish
+                while len(_TAILS) > _TAIL_CAP:
+                    _TAILS.pop(next(iter(_TAILS)))
+    return call
 
 
 def record_served(model: str, note: dict, run_dir) -> None:
@@ -177,6 +197,12 @@ def _last_model(path: Path) -> str:
     hit = _TAILS.get(str(path))
     if hit and hit[0] == (st.st_size, st.st_mtime):
         return str(hit[1])
+    left = getattr(_TAIL_STATE, "left", None)
+    if left is not None:
+        if not left:
+            _TAIL_STATE.partial = True
+            return ""
+        _TAIL_STATE.left = left - 1
     out = ""
     try:
         with open(path, "rb") as f:
@@ -195,7 +221,7 @@ def _last_model(path: Path) -> str:
                     out = str(m)
     except OSError:
         return ""
-    if len(_TAILS) >= _TAIL_CAP:
+    if len(_TAILS) >= _TAIL_CAP and getattr(_TAIL_STATE, "left", None) is None:
         _TAILS.pop(next(iter(_TAILS)))
     _TAILS[str(path)] = ((st.st_size, st.st_mtime), out)
     return out
@@ -1163,12 +1189,14 @@ def _failing_first(sig: list[dict]) -> list[dict]:
     return sorted(sig, key=lambda s: rank.get(s["verdict"], 2))
 
 
+@_tail_budget
 def judge(p, cfg: dict, now: float) -> dict:
     """{"state": "ok" | "worse" | "wait", "why", "n", "signals"}: the project's GLM arm against its own Claude
     baseline (the module doc); n is the GLM tasks with an outcome."""
     return _judge_arms(p, cfg, now, False)
 
 
+@_tail_budget
 def judge_code(p, cfg: dict, now: float) -> dict:
     """The glm_code flag's judge: the project's code-arm tasks (codearm's records) against its own Claude
     baseline on the metrics the flag owns: first review pass rate, bounce rate and tasks done per day. It waits
@@ -1181,6 +1209,7 @@ def judge_code(p, cfg: dict, now: float) -> dict:
     return _judge_arms(p, cfg, now, True)
 
 
+@_tail_budget
 def judge_quota(p, cfg: dict, now: float) -> dict:
     """The glm_quota_alt wave judge: each quota alternate's tasks in this project (first run there) against its own
     Claude baseline; the worst alternate's verdict, naming it in `model` (rollout rolls back `<project>:<model>`)."""
@@ -1253,6 +1282,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     out = lambda state, why: {"state": state, "why": f"{why}; {nums}", "n": n, "signals": sig,   # noqa: E731
                               "glm_pct": g["first_pass_pct"], "base_pct": b["first_pass_pct"],
                               "base_window": [round(lo, 3), round(now, 3)]}
+    if _TAIL_STATE.partial:
+        return out("wait", "served-model evidence is incomplete; deferring the verdict to a complete pass")
     if g["incidents"]:
         return out("worse", f"{g['incidents']} device incident(s) on {who} runs")
     if n < st["min_tasks"] or b["decided"] < st["min_base"]:
