@@ -983,6 +983,43 @@ def test_a_glm_hand_off_is_sent_back_for_an_incident_comment_and_passes_once_it_
     assert handoffcheck.verdict(p, {}, glm, {"status": "done"}, None) == {}
 
 
+def test_a_glm_code_hand_off_missing_the_self_check_lines_goes_back_once_and_is_then_accepted(env, tmp_path):
+    """The three labelled lines are asked for once per run, of a GLM run's done hand-off only; the second
+    hand-off passes whatever it holds, and nothing else in the check counts it."""
+    from ttp import handoffcheck, route
+    p = make(env)
+    git = lambda *a: subprocess.run(["git", "-C", str(p.root), *a], check=True, capture_output=True)   # noqa: E731
+    git("checkout", "-q", "-b", "ttp/gw11279")
+    (p.root / "gw11279.py").write_text("def f():\n    return 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "a change")
+    git("checkout", "-q", "-")
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/gw11279")
+    claude = _gw9846_task(p, "claude", "opus", "ttp/gw11279")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    done = {"status": "done", "self_check": "all fine"}
+    got = handoffcheck.verdict(p, {}, glm, done, run_dir)
+    assert got["failed"]["name"] == handoffcheck.GLM_CHECK, got
+    assert all(f"`{x}:`" in got["failed"]["output"] for x in ("holds", "defined", "tests")), got
+    assert got["failed"][handoffcheck.SELF_FAILED]   # the daemon's send-back records it on the task
+    assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}   # asked once: the same hand-off now passes
+    other = tmp_path / "run2"
+    other.mkdir()
+    told = {**glm, "result": json.dumps({handoffcheck.SELF_KEY: True})}   # the send-back's new run dir has no marker
+    assert handoffcheck.verdict(p, {}, told, done, other) == {}
+    full = "holds: none\ndefined: none\ntests: tests/test_x.py 12 passed"
+    assert handoffcheck.verdict(p, {}, glm, {**done, "self_check": full}, other) == {}
+    assert not (other / handoffcheck.SELF_FILE).exists()
+    nocount = {**done, "self_check": "holds: none\ndefined: none\ntests: all pass"}   # a tests line needs its counts
+    assert "(with its counts)" in handoffcheck.verdict(p, {}, glm, nocount, other)["failed"]["output"]
+    third = tmp_path / "run3"
+    third.mkdir()
+    assert handoffcheck.verdict(p, {}, glm, {"status": "blocked"}, third) == {}   # only a done hand-off owes them
+    assert handoffcheck.verdict(p, {}, claude, done, third) == {}   # a Claude run owes none
+    assert not (third / handoffcheck.SELF_FILE).exists()
+
+
 def _probe_branch(p, rel, text):
     git = lambda *a: subprocess.run(["git", "-C", str(p.root), *a], check=True, capture_output=True)   # noqa: E731
     git("checkout", "-q", "-b", "ttp/probes")
@@ -1281,8 +1318,9 @@ def test_an_urgent_size_split_is_advice_not_a_send_back(env, monkeypatch):
     task = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/big-urgent")
     p.db.update_task(task["id"], priority=1)
     run_dir = _hc_session(env, p, task["id"], monkeypatch)
-    assert _hc_stop(monkeypatch, run_dir, {"status": "done"}) is None
-    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), {"status": "done"}, run_dir)
+    done = {"status": "done", "self_check": "holds: none\ndefined: none\ntests: tests/test_x.py 3 passed"}
+    assert _hc_stop(monkeypatch, run_dir, done) is None
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, run_dir)
     assert got["failed"] is None, got
     assert any("urgent" in n and "continue:" in n for n in got["notes"]), got
 

@@ -9128,6 +9128,8 @@ class Daemon:
                 extra["woke"] = handoffcheck.reason(bad, sent_back, cap)
                 if bad.get(handoffcheck.SIZE_FAILED):
                     extra[handoffcheck.SIZE_KEY] = True
+                if bad.get(handoffcheck.SELF_FAILED):
+                    extra[handoffcheck.SELF_KEY] = True
                 if (back := self._handoff_resume(r, task, usage, run_dir, extra["woke"])):
                     extra[HANDOFF_RESUME_KEY] = back   # the send-back continues its session (no Stop hook ran them)
                 reason = f"hand-off check '{bad['name']}' failed; sent back ({sent_back} of {cap})"

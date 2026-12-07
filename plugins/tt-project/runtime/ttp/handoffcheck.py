@@ -74,6 +74,9 @@ INPUT_FILE = "handoff_check.json"   # the hand-off checked, when it is not the r
 SENDBACKS_ENV = "TTP_HANDOFF_CHECK_SENDBACKS"   # "used/cap", set by the daemon on a task run
 STOP_FILE = "handoff_check.stops"   # in the run dir: the stops the hook refused on a failed check
 SIZE_STOP_FILE = "handoff_check.size"   # this run's Stop hook already sent the size split back
+SELF_FILE = "handoff_check.self"   # in the run dir: its hand-off was sent back once for the GLM self-check lines
+SELF_KEY = "handoff_check_self_told"   # on the task's result: the same, once a daemon send-back made a new run dir
+SELF_FAILED = "self_check_lines"   # in a built-in failure: it asks for the GLM self-check lines
 SIZE_FAILED = "size_split"   # in a built-in failure: its size gap, not text another check happens to quote
 AT_ENV = "TTP_HANDOFF_CHECK_AT"   # "stop" when the Stop hook runs the check in the worker's session
 STOP_BUDGET_S = 120               # all checks at a stop; one cut short is a timeout and never blocks
@@ -283,6 +286,33 @@ def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = Non
         out.append(f"Your self_check names no spec step {', '.join(missed)}: list each numbered step with done, or "
                    "not done and why.")
     return out
+
+
+def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None) -> str | None:
+    """The line a GLM code run's done hand-off owes when its `self_check` lacks one of the labelled lines
+    glmwork.SELF_LABELS names (a tests line also needs a count). It asks once per task (SELF_KEY on the task's
+    result after a daemon send-back, SELF_FILE for this run's Stop hook) and then accepts, so it never costs a
+    bounce or a failure."""
+    from .db import load_result
+    from .glmwork import SELF_LABELS
+    check = handoff.get("self_check")
+    if isinstance(check, dict):
+        check = "\n".join(f"{k}: {v}" for k, v in check.items())
+    lines = {m.group(1).lower(): m.group(2) for m in re.finditer(
+        rf"(?im)^[\s\-*`\"]*({'|'.join(SELF_LABELS)})[`\"]*\s*:\s*(.+)$", check if isinstance(check, str) else "")}
+    missing = [x for x in SELF_LABELS if not lines.get(x, "").strip()]
+    if lines.get(SELF_LABELS[2], "").strip() and not re.search(r"\d+\s*(?:passed|failed|tests?)\b", lines[SELF_LABELS[2]], re.I):
+        missing.append(f"{SELF_LABELS[2]} (with its counts)")
+    if not missing or run_dir is None or (run_dir / SELF_FILE).exists() or load_result(task.get("result")).get(SELF_KEY):
+        return None
+    try:
+        durable_write(run_dir / SELF_FILE, "1")
+    except OSError:   # an ask that cannot be counted is not made
+        return None
+    return ("Your self_check lacks the line(s) " + ", ".join(f"`{x}:`" for x in missing) + ": one line each, `holds:` "
+            "each \"do not\" spec line with the diff hunk showing it holds, `defined:` the file:line defining every "
+            "ref, tag, key or symbol you read or write, `tests:` the whole test file of each touched module run, with "
+            "counts. Asked once; add them and hand off again.")
 
 
 def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
@@ -613,13 +643,15 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         noisy = []
     noisy = [n for n in noisy if n["at"] not in listed]   # the slop gate's line already lists it
     bad = glm_test_hygiene(diff)
+    own_gap = selfcheck_gap(task, handoff, run_dir) if done else None
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
-        + [gap for gap in [probe_gap(p, task, handoff, diff), size] if gap] \
+        + [gap for gap in [probe_gap(p, task, handoff, diff), size, own_gap] if gap] \
         + [g for g in (cover, line) if g]
-    return ({"name": GLM_CHECK, "output": "\n".join(out), **({SIZE_FAILED: True} if size else {})},
+    return ({"name": GLM_CHECK, "output": "\n".join(out), **({SIZE_FAILED: True} if size else {}),
+             **({SELF_FAILED: True} if own_gap else {})},
             notes) if out else (None, notes)
 
 

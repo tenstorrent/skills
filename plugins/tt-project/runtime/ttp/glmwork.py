@@ -262,9 +262,22 @@ COMPARE_LINE = ("\nTo read or run another commit's files, copy them into your sc
 # Work and commits stay in the worktree the run was given: one it makes itself is outside what the guard allows.
 WORKTREE_LINE = ("\nWork and commit only in the worktree you were given. Never run `git worktree add` or work in a copy "
                  "under `/tmp`, even if the task text says to work in your own worktree.\n")
+# The three labelled lines a GLM code run's `self_check` carries (handoffcheck.selfcheck_gap reads the labels)
+SELF_LABELS = ("holds", "defined", "tests")
+SELF_CHECK_LINE = ("\n\n## Before you hand off: three lines in `self_check`\n"
+                   "Put each on its own line of `self_check`, with its label:\n"
+                   f"- `{SELF_LABELS[0]}:` each \"do not\" or \"no other change\" line of the spec, with the diff hunk "
+                   "that shows it holds (`none` when the spec has no such line).\n"
+                   f"- `{SELF_LABELS[1]}:` for every ref, tag, key or symbol your change reads or writes, the file:line "
+                   "where the harness defines it (`none` when it uses none).\n"
+                   f"- `{SELF_LABELS[2]}:` the whole test file of each module you touched, run, with its pass and fail "
+                   "counts.\n"
+                   "A hand-off without them goes back to you once.\n")
+
+
 def code_lines(advisor: bool = False) -> str:
     """The prompt blocks a TT-arm run on a code task gets after the task text."""
-    return size_check(advisor) + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
+    return size_check(advisor) + SELF_CHECK_LINE + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
 
 
 def empty_done(res, kind: str, fork: str, head: str) -> str:

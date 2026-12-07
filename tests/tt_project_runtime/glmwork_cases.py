@@ -426,6 +426,16 @@ def test_a_tt_arm_code_prompt_says_to_stay_in_the_given_worktree():
     assert "glmwork.code_lines(" in inspect.getsource(daemon.Daemon)   # the daemon appends it for a TT run on code
 
 
+def test_the_self_check_step_is_in_the_prompt_of_a_glm_code_run_only():
+    import inspect
+    from ttp import daemon, glmwork
+    got = glmwork.code_lines()
+    assert glmwork.SELF_CHECK_LINE in got and all(f"`{x}:`" in got for x in glmwork.SELF_LABELS)
+    src = inspect.getsource(daemon.Daemon)
+    assert 'if on_glm and task.get("kind") == "code":\n                    prompt += glmwork.code_lines(' in src
+    assert glmwork.SELF_CHECK_LINE not in glmwork.contract()   # a non-code GLM run gets none
+
+
 def _gw_run(p, task, status):
     p.db.x("INSERT INTO runs(task,role,dir,status) VALUES(?,'worker','d',?)", (task["id"], status))
 
