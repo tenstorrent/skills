@@ -40,6 +40,14 @@ def test_a_command_on_its_own_line_in_a_code_fence_is_checked_too():
     assert "ttp config <project> checks.spill_install" in configquote.refused(
         "Run:\n```\n$ ttp config --account checks.spill_install true\n```\n")
     assert configquote.refused("Run:\n```sh\nttp config myproject checks.spill_install true\n```\n") == ""
+    assert configquote.refused("Wrap commands in ``` fences.\nRun `ttp config --account checks.spill_install true`.\n"
+                               "See ```x```"), "a mid-line ``` hides no command"
+
+
+def test_a_shell_comment_or_a_following_command_is_not_read_as_arguments():
+    from ttp import configquote
+    assert configquote.refused("```\nttp config myproject checks.spill_install true  # turn it on\n```") == ""
+    assert configquote.refused("`ttp config myproject checks.spill_install true && ttp restart`") == ""
 
 
 def test_the_cli_error_names_the_per_project_form():

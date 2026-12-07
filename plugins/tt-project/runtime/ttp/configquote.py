@@ -13,7 +13,7 @@ import re
 import shlex
 
 QUOTED = re.compile(r"`(ttp config [^`\n]+)`")
-FENCE = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.S | re.M)   # fences open and close a line
 FENCED = re.compile(r"^\s*(?:\$\s*)?(ttp config [^\n]+)", re.M)
 KEY = re.compile(r"[a-z][\w.-]*")   # a real dotted key, not a placeholder such as <key> or KEY
 VALUED = ("--add", "--user-msg", "--why")
@@ -23,9 +23,13 @@ def problem(cmd: str) -> str | None:
     """Why `ttp config` would refuse the setting command `cmd` ("ttp config ..."), else None."""
     from .project import _known_keys, account_key_problem, host_wide_problem, unknown_key_hint
     try:
-        words = shlex.split(cmd)[2:]
+        words = shlex.split(cmd, comments=True)[2:]
     except ValueError:
         return None
+    for i, w in enumerate(words):
+        if w in ("&&", "||", ";", "|"):   # the next shell command is not this one's arguments
+            words = words[:i]
+            break
     pos, flags, add, it = [], set(), None, iter(words)
     for w in it:
         if not w.startswith("--"):
