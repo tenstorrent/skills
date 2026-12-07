@@ -520,6 +520,22 @@ def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_
     assert ev["severity"] == "low" and "pid 100" in ev["text"] and "pid 103" in ev["text"]
 
 
+def test_leftover_procs_orphans_refuses_a_pid_that_is_no_orphan(env, tmp_path, capsys, monkeypatch):
+    """`--pid` names only orphans: a live run's process or an unknown pid is reported and left alone (exit 2),
+    nothing is signalled."""
+    from ttp import cli, leftoverstop
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
+    monkeypatch.setattr(leftoverstop, "end", lambda *a, **k: pytest.fail("signalled a non-orphan"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--orphans", "--stop", "--pid", "105", "--pid", "4242"])
+    got = capsys.readouterr()
+    assert e.value.code == 2 and "left alone pid 105" in got.err and "left alone pid 4242" in got.err
+    assert "stopped" not in got.out and "no orphaned" not in got.out
+
+
 def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkeypatch):
     """No orphan: the route says so, stops nothing, exits 0."""
     from ttp import cli, leftoverstop

@@ -34,7 +34,7 @@ pid at a time and only while its start time is unchanged). Each end is audited (
 age) in an event and the log, and alerted once. Never selected by name, never another project's.
 Orphans (leftoverstop.own_orphans, Daemon._self_orphans): a process in this project's own service cgroup whose
 project folder is gone, or whose working folder is a deleted test sandbox, with no live run or the daemon
-above it, is stopped at once (sandbox) or when it is the top forking parent at ORPHAN_SPAWN_S for two
+above it, is stopped at once (sandbox) or when it forks at ORPHAN_SPAWN_S or more for two
 samples (needs the burst above); TERM, KILL after 5 s, by process group, one low receipt event. A process
 holding a device, a device broker's client, or outside the cgroup, is never touched, only reported. `ttp leftover-procs --orphans [--stop]
 [--dry-run]` is the same rule by hand.
@@ -156,7 +156,7 @@ class Watch:
         self.acted: set[str] = set()
         self.procs: dict[int, tuple] = {}               # the last scan (see scan())
         self.parents: dict[int, int] = {}               # parent pid -> pids first seen under it in the last burst
-        self.forkers: list[dict] = []                   # the top parents of the last sample: {pid, spawn_s}
+        self.forkers: list[dict] = []                   # the parents forking at 1/s or more in the last sample, fastest first: {pid, spawn_s}
         self.hunt = False                               # set by the daemon while orphans exist: burst at orphan_spawn_s too
 
     def _whose(self, pid: int, start: int, ppid: int, seen: dict) -> tuple:
@@ -274,7 +274,7 @@ class Watch:
             if (pid, v[5]) not in old:
                 new[v[3]] = new.get(v[3], 0) + 1
         rate = {pp: max(new.get(pp, 0) / dt, self.parents.get(pp, 0) / burst_s) for pp in new.keys() | self.parents.keys()}
-        self.forkers = [{"pid": p, "spawn_s": round(r, 1)} for p, r in sorted(rate.items(), key=lambda kv: -kv[1])[:5] if p > 1]
+        self.forkers = [{"pid": p, "spawn_s": round(r, 1)} for p, r in sorted(rate.items(), key=lambda kv: -kv[1]) if p > 1 and r >= 1]
         pp = max(rate, key=rate.get, default=None)
         if pp is None or pp <= 1:
             return None

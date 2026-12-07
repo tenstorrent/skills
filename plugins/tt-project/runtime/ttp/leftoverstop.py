@@ -512,7 +512,7 @@ def _below_guarded(pid: int, unit: str, guarded: set[int]) -> bool:
 
 
 def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[list[dict], list[dict]]:
-    """(this project's orphans, orphans left alone with why). An orphan runs as this user in the project's
+    """(this project's orphans, orphans left alone with why; with `pids`, each of them that is none, left alone too). An orphan runs as this user in the project's
     own service cgroup, is no guarded process and under none, and its owner is gone (_stale). A device or
     device lock's user or a broker client is left alone and reported. A leader's "pgid" is set so its group can go whole."""
     from . import churnwatch, service
@@ -533,6 +533,10 @@ def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple
         else:
             found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,
                           "pgid": pid if _pgrp(pid) == pid else None})
+    if pids is not None:   # a pid asked for by hand that is none of these is refused, not skipped
+        seen = {t["pid"] for t in found + kept}
+        kept += [{"pid": pid, "cmd": churnwatch.clean(_cmd(pid)[:CMD_CHARS]), "why": "not an orphan of this project"}
+                 for pid in pids if pid not in seen]
     return sorted(found, key=lambda t: t["pid"]), sorted(kept, key=lambda t: t["pid"])
 
 

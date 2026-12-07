@@ -815,3 +815,26 @@ def test_selfwatch_lists_the_top_forkers_below_the_storm_rate_only_while_hunting
     snap = w.step(s, 90.0)
     assert snap["forkers"] and snap["forkers"][0]["pid"] == 20 and snap["forkers"][0]["spawn_s"] >= s["orphan_spawn_s"]
     assert snap["churn"] is None, "still no unattributed-churn warning below the storm rate"
+def test_selfwatch_lists_every_fast_forker_not_only_the_five_fastest(tmp_path):
+    """A slower orphan still shows when more than five other parents fork faster: the daemon's two-sample
+    trigger reads this list."""
+    from ttp import selfwatch
+    s = dict(selfwatch.DEFAULTS)
+    root = tmp_path / "proc"
+    base, procs = _sw_world(tmp_path, 3)
+    _sw_proc(root, 0, procs)
+    w = selfwatch.Watch(base, proc=root, daemon_pid=100, cores=64, sleep=lambda _s: None)
+    w.step(s, 0.0)
+    w.hunt = True
+    other = {"TTP_PROJECT": str(tmp_path / "other")}
+    for pp in range(21, 27):
+        procs[pp] = (1, pp, 10, other)
+        procs.update({pp * 100000 + i: (pp, 900, 10, other) for i in range(6000)})
+    procs[20] = (1, 20, 10, other)
+    procs.update({20000 + i: (20, 900, 10, other) for i in range(1500)})
+    _sw_proc(root, 9000, procs)
+    snap = w.step(s, 30.0)
+    rates = {f["pid"]: f["spawn_s"] for f in snap["forkers"]}
+    assert set(rates) >= set(range(20, 27)) and rates[20] < min(rates[pp] for pp in range(21, 27))
+
+
