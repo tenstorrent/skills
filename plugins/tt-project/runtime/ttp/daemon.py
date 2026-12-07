@@ -426,6 +426,7 @@ REVIEW_DIFF_LEFT = 0.5
 STEP_HARD_SLACK_S = 5
 URGENT_POLL_S = 2.0   # the urgent watch thread reads new inbound messages this often (_watch_urgent)
 URGENT_CUT_GRACE_S = 3.0   # a step cut for an urgent message stops at its next safe point, or after this
+URGENT_SCAN_ROWS = 200   # new inbound messages the urgent watch reads per look; the rest wait for the next look
 STOP_FRAMES = 6         # code frames a stop names, innermost first (_stopped_at)
 STOP_SQL_CHARS = 200    # SQL text a stop inside a DB query names
 DIGEST_REUSE_S = 120    # a coordinator digest built by a pass that was stopped is reused this long
@@ -2292,7 +2293,7 @@ class Daemon:
             while not self.stopping:
                 try:
                     if conn is None:
-                        conn = sqlite3.connect(Path(self.p.db.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+                        conn = sqlite3.connect(Path(self.p.db.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=URGENT_POLL_S)
                     self.urgent_arrived(conn)
                 except Exception as e:   # never in the way of the tick; the tick's own urgent step still runs
                     if (kind := f"{type(e).__name__}: {e}") != last:   # each new error once, not every poll
@@ -2307,13 +2308,13 @@ class Daemon:
     def urgent_arrived(self, conn, now: float | None = None) -> bool:
         """New inbound messages since the last look (the first look only sets the mark): on an urgent one
         (msgurgent.any_urgent), the urgent watch runs before the next step (_urgent_first) and the step
-        running now is cut (stepclock.preempt: it stops at its next safe point, at most URGENT_CUT_GRACE_S
+        running now is cut (stepclock.cut_short: it stops at its next safe point, at most URGENT_CUT_GRACE_S
         on), its place kept for the next tick. Runs on the urgent watch thread, `conn` its own."""
         if self._urgent_seen is None:
             self._urgent_seen = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
             return False
         rows = conn.execute("SELECT id, ts, text, context FROM messages WHERE direction='in' AND id>? "
-                            "ORDER BY id LIMIT 200", (self._urgent_seen,)).fetchall()
+                            "ORDER BY id LIMIT ?", (self._urgent_seen, URGENT_SCAN_ROWS)).fetchall()
         if not rows:
             return False
         self._urgent_seen = int(rows[-1][0])
@@ -2323,7 +2324,7 @@ class Daemon:
         step = self._step_name if self._step_began is not None else ""
         if step and step != "watch_urgent_messages":
             self._cut_step = step   # before the cut, so the stop it lands is read as a cut
-            if not stepclock.preempt(step, URGENT_CUT_GRACE_S):
+            if not stepclock.cut_short(step, URGENT_CUT_GRACE_S):
                 if self._cut_step == step:
                     self._cut_step = ""
                 return True
