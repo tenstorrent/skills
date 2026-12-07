@@ -14,7 +14,7 @@ def _slot_setup(env, monkeypatch, tmp_path, slots):
     p.db.x("UPDATE tasks SET status='done'")
     p.set_config("budget.max_parallel_workers", slots)
     gate = tmp_path / "release-runs"
-    monkeypatch.setenv("TTP_FAKE_SHELL", f'while [ ! -e "{gate}" ]; do sleep 0.05; done')
+    monkeypatch.setenv("TTP_FAKE_SHELL", _wait_while_test_runs(shlex.quote(str(gate))))
     d = Daemon(p.base)
     d.cfg = p.config()
     d.update_gates()
@@ -34,6 +34,30 @@ def _slot_setup(env, monkeypatch, tmp_path, slots):
         assert not _slot_tasks(p), "a stand-in run did not end"
         gate.unlink()
     return p, d, drain, settle
+
+
+def test_a_stand_in_run_ends_once_its_test_process_is_gone(tmp_path):
+    """A worker killed at its time limit runs no cleanup, so the gate is never made: the stand-in run's
+    wait loop still ends once the test process that wrote it is gone, in its own session too."""
+    pidf = tmp_path / "waiter.pid"
+    child = os.fork()
+    if child == 0:   # the "test process": starts the waiter detached and dies without cleanup
+        try:
+            w = subprocess.Popen(["sh", "-c", _wait_while_test_runs(shlex.quote(str(tmp_path / "never")))],
+                                 start_new_session=True)
+            pidf.write_text(str(w.pid))
+        finally:
+            os._exit(0)
+    os.waitpid(child, 0)
+    waiter = int(pidf.read_text())
+    gone = lambda: not os.path.exists(f"/proc/{waiter}") or \
+        open(f"/proc/{waiter}/stat").read().rsplit(")", 1)[1].split()[0] == "Z"  # noqa: E731
+    deadline = time.monotonic() + 10
+    while not gone() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not gone():
+        os.kill(waiter, signal.SIGKILL)
+        pytest.fail("the waiter outlived its test process")
 
 
 def _slot_tasks(p):
@@ -291,7 +315,7 @@ def test_a_task_waiting_on_an_ended_detached_driver_holds_no_worker_slot(env, mo
         t = p.db.task(waiter)
         assert t["status"] == "queued" and json.loads(t["result"])["status"] == "waiting"
         monkeypatch.delenv("TTP_FAKE_RESULT")
-        monkeypatch.setenv("TTP_FAKE_SHELL", f'while [ ! -e "{tmp_path / "release-runs"}" ]; do sleep 0.05; done')
+        monkeypatch.setenv("TTP_FAKE_SHELL", _wait_while_test_runs(shlex.quote(str(tmp_path / "release-runs"))))
         nxt = p.db.add_task("next in line", "s", kind="work", tier="light", origin="user", priority=3)
         d.dispatch()
         assert _slot_tasks(p) == [nxt], "the waiting task still held the only slot"
@@ -308,8 +332,7 @@ def _board_setup(env, monkeypatch, tmp_path, board):
     g = shlex.quote(str(tmp_path))
     monkeypatch.setenv("TTP_FAKE_SHELL", f'G={g}; if [ -e "$G/result-$TTP_TASK.json" ]; then '
                                          f'cp "$G/result-$TTP_TASK.json" "$TTP_RUN_DIR/result.json"; exit 0; fi; '
-                                         f'while [ ! -e "$G/go-$TTP_TASK" ] && [ ! -e "$G/release-runs" ]; '
-                                         f'do sleep 0.05; done')
+                                         + _wait_while_test_runs('"$G/go-$TTP_TASK"', '"$G/release-runs"'))
     _board_slots(p, d, board)
 
     def go(tid):
@@ -2589,6 +2612,7 @@ def test_slow_diff_reads_never_hold_ready_reviews_past_one_step(env, monkeypatch
         assert len(_slot_tasks(p)) == 4, "every ready review starts within one step"
     finally:
         drain(d)
+        assert reap_tmp_processes(tmp_path) == [], "a stand-in run outlived the test"
 
 
 def test_diff_lines_reads_a_head_pair_once(env, monkeypatch, tmp_path):

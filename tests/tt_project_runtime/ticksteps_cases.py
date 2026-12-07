@@ -1241,7 +1241,7 @@ def test_outbound_skipped_by_a_stop_during_dispatch_is_delivered_once_after_the_
     _no_events(p)
     p.db.x("UPDATE tasks SET status='done'")
     gate = tmp_path / "release-runs"
-    monkeypatch.setenv("TTP_FAKE_SHELL", f'while [ ! -e "{gate}" ]; do sleep 0.05; done')
+    monkeypatch.setenv("TTP_FAKE_SHELL", _wait_while_test_runs(shlex.quote(str(gate))))
     tasks = [p.db.add_task(f"work {i}", "s", kind="work", tier="light", origin="user") for i in (1, 2)]
     msg = p.db.post("out", "the skipped alert", kind="alert", severity="high")
     real_workdir, starts = d._workdir_for, []

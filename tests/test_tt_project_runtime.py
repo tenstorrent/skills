@@ -15115,6 +15115,13 @@ def test_one_dispatch_tick_does_not_commit_past_the_caps(env):
 _NAP_FIFO: list[str] = []
 
 
+def _wait_while_test_runs(*gates):
+    """A shell loop that waits until one of `gates` (shell words) exists, or until this test's process
+    is gone: a test ended before its cleanup (killed at its time limit) leaves no waiter running."""
+    absent = " && ".join(f"[ ! -e {g} ]" for g in gates)
+    return f"while {absent} && kill -0 {os.getpid()} 2>/dev/null; do sleep 0.05; done"
+
+
 def _nap(seconds=0.05):
     """A wait loop's pause as a shell command that forks nothing under bash 4+: `read -t` on a FIFO
     nobody writes returns after `seconds`. Other shells (dash, bash 3) fail the read at once and take
