@@ -1582,7 +1582,12 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     assert code == 2 and "replay model unrecorded served none" in out
     assert target.name in rollout.rolled_back("glm_device")
 
-    _rearm_tt_run(target, int(replay), "model-a")
+    _rearm_tt_run(target, int(replay), "")
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
+    assert code == 2 and "replay model unrecorded served none" in out
+    assert target.name in rollout.rolled_back("glm_device")
+
+    target.db.x("UPDATE runs SET model='model-a' WHERE id=?", (int(replay),))
     served_b = json.dumps({"model_used": "model-b"})
     target.db.x("UPDATE runs SET note=? WHERE id=?", (served_b, int(replay)))
     code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
