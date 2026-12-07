@@ -115,6 +115,7 @@ IDLE_TIMEOUT_S = 120
 # (30 s at least), sets another.
 CALL_TIMEOUT_S = 420
 CALL_TIMEOUT_MIN_S = 30
+OPEN_MIN_S = 1.0   # the least a connection may be given to answer, however little is left of the call's time
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
 CHARS_PER_TOKEN = 4   # the rough size of a token in characters, for estimates when the upstream reports none
 MODEL_CHECK_TIMEOUT_S = 10   # the /models check a bare 404 gets (model_listed)
@@ -1619,7 +1620,7 @@ class Bridge:
         wait = self.idle_s if req.get("stream") and 0 < self.idle_s < self.timeout else self.timeout
         full = wait
         if left is not None:   # what is left of the call's own time (call_timeout_s), for the wait for the headers
-            wait = min(wait, max(left, 1.0))
+            wait = min(wait, max(left, OPEN_MIN_S))
         resp = urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=wait)
         if wait < full:   # the answer began: its reads are bound by the idle limit, not by what was left
             try:
@@ -1786,7 +1787,8 @@ class Bridge:
                 self._hung(e)
                 if self._swapped(used):
                     continue
-                late = isinstance(e, TimeoutError) and (self._call_left(h) or 9.0) <= 1.0   # the call limit's own cut
+                left = self._call_left(h)
+                late = isinstance(e, TimeoutError) and left is not None and left <= OPEN_MIN_S   # the call limit's own cut
                 h._reply(*error_for(0, f"the endpoint did not answer within {self.call_s:.0f} s" if late
                                     else self._scrub(str(getattr(e, "reason", e)))))
                 return None
