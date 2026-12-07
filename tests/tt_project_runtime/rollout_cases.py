@@ -1620,8 +1620,24 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     _rearm_tt_run(target, 200, "model-a", boundary_now - rollout.REARM_LOOKBACK_S)
     _rearm_tt_run(target, 201, "model-b", boundary_now - rollout.REARM_LOOKBACK_S - 1)
     monkeypatch.setattr(rollout.time, "time", lambda: boundary_now)
+    target.db.x("UPDATE runs SET model='replay-only', note=NULL WHERE id=?", (int(replay),))
     why, note = rollout.rearm_replay_model(target, p, str(target.runs / replay / "result.json"))
-    assert not why and "skipped: 4 runs" in note
+    assert not why and "skipped: 4 runs" in note, "the replay itself cannot make the sample reach five"
+
+    target.db.x("DELETE FROM runs WHERE id>=100")
+    replay_file = str(target.runs / replay / "result.json")
+    why, note = rollout.rearm_replay_model(target, p, replay_file)
+    assert not why and "skipped: 0 runs" in note
+    _rearm_tt_run(target, 300, "model-b")
+    for update in (
+        "UPDATE runs SET status='running' WHERE id=300",
+        "UPDATE runs SET status='ok', provider='claude' WHERE id=300",
+        "UPDATE runs SET provider='chat', model='opus' WHERE id=300",
+        f"UPDATE runs SET model='model-b', started={boundary_now + 1} WHERE id=300",
+    ):
+        target.db.x(update)
+        why, note = rollout.rearm_replay_model(target, p, replay_file)
+        assert not why and "skipped: 0 runs" in note, update
 
 
 def _push_landed_fix(p, repo, title, path):
