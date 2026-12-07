@@ -1668,13 +1668,15 @@ class Bridge:
         return None if end is None else end - time.monotonic()
 
     def _cut(self, h, used: str) -> bool:
-        """The call ran out of its time with no answer: a failed, slow call in the record, a hung fault (the client
-        retries, a few times), and the reply. False when a mid-run swap took over: the call goes again."""
+        """The call ran out of its time with no answer: a failed call row holding only the wait not yet recorded, a
+        hung fault (the client retries, a few times), and the reply. False when a mid-run swap took over: the call
+        goes again."""
         self._end_call(h, 0, "other")   # an attempt still open has its own row
         spent = max(time.monotonic() - getattr(h, "ttp_mark", time.monotonic()), 0.0)
         call = self.calls.begin()
         call.t0 -= spent   # a row as long as the wait not yet recorded (earlier attempts and sleeps have theirs)
         call.end(0, "stream")
+        h.ttp_mark = time.monotonic()
         self._fault(0)
         self._hung(TimeoutError())
         if self._swapped(used):

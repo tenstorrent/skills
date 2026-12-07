@@ -5840,6 +5840,7 @@ def test_chatbridge_a_swap_during_a_cut_goes_again_and_the_new_model_gets_a_fres
             if swaps:
                 return False
             swaps.append(used)
+            time.sleep(1.1)   # the first model's limit is used up: only a fresh one lets the new model answer
             with b._swap_lock:
                 b.model = "alt-model"
             return True
@@ -5847,7 +5848,6 @@ def test_chatbridge_a_swap_during_a_cut_goes_again_and_the_new_model_gets_a_fres
         cut = []
         real_cut = b._cut
         b._cut = lambda h, used: cut.append(real_cut(h, used)) or cut[-1]
-        b.call_s = 1
         code, text = _post(b, _HI)
         st = b.stats()
     assert cut == [False] and swaps == ["m"], (cut, swaps)   # the cut returned False: the call went again
