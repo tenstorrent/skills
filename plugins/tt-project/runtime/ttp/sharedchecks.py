@@ -124,11 +124,11 @@ def failed(counts: dict[str, int]) -> int:
     return sum(n for label, n in counts.items() if label.split()[-1] in ("failed", "error", "errors"))
 
 
-def ran_clean(output: str) -> str:
+def ran_clean(output: str, one_run: bool = False) -> str:
     """pytest's last summary line when it ran to its end with tests passed and none failed or in error, so a
     non-zero exit came after the tests (a session hook such as a conftest guard), else ''."""
     s = pytest_summary(output)
-    if not s or stopped_early(output) or failed(s[1]) or not s[1].get("passed"):
+    if not s or stopped_early(output, one_run) or failed(s[1]) or not s[1].get("passed"):
         return ""
     return s[0]
 

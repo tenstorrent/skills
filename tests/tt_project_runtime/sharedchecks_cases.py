@@ -1323,3 +1323,13 @@ def test_a_marked_checks_one_run_flag_survives_the_batch_detail_and_a_stopped_se
     cmd, tail = batch.Batch._known_fail(ns, carried)
     assert (str(cmd), tail) == ("make test", "t") and push.one_pytest_run(cmd) is True
 
+
+def test_a_postland_check_that_ran_every_test_ignores_a_nested_stop_line_before_its_last_summary_section():
+    """A one-pytest check that passed every test but exited non-zero after them is `ran_clean` though a test printed
+    a stop line of its own before the last summary section; read whole it is a stopped run."""
+    from ttp import sharedchecks
+    stop = "!" * 10 + " stopping after 1 failures " + "!" * 10 + "\n"
+    out = (stop + "=" * 10 + " short test summary info " + "=" * 10 + "\nSKIPPED [1] x.py:1: why\n"
+           + "=" * 10 + " 3 passed, 1 skipped in 0.10s " + "=" * 10 + "\n")
+    assert sharedchecks.ran_clean(out) == ""
+    assert sharedchecks.ran_clean(out, True).startswith("3 passed")
