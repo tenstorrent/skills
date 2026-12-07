@@ -983,6 +983,13 @@ def rearm_refusal(a) -> tuple[str, dict]:
     return "", evidence
 
 
+def _rearm_replay_owner(path, target, p):
+    """The project and run id owning a replay result path, or (None, "")."""
+    owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve()
+                  and path.parent.name.isdigit()), None)
+    return owner, path.parent.name if owner else ""
+
+
 def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     """(why, skip notice): a replay must use a model that served the target's recent TT runs. The replay
     itself is excluded from those runs, so it cannot make its otherwise unused model look live."""
@@ -990,9 +997,9 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     from . import glmshare
     now = time.time()
     path = Path(replay_file)
-    owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve() and path.parent.name.isdigit()), None)
+    owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
-                                 (int(path.parent.name),))
+                                 (int(run_id),))
     replay_id = row["id"] if owner is target and row else 0
     counts = {}
     rows = target.db.q("SELECT id, provider, model, note, dir FROM runs WHERE started>=? AND started<? "
@@ -1056,10 +1063,10 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
         return f"no passing replay: {ref} is not a result record ({path})", ""
     status = data.get("status") if isinstance(data, dict) else "nothing"
     ended = path.stat().st_mtime
-    owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve() and path.parent.name.isdigit()), None)
+    owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one(
         "SELECT r.ended, t.status FROM runs r JOIN tasks t ON t.id = r.task WHERE r.id = ? "
-        "AND r.id = (SELECT MAX(id) FROM runs WHERE task = r.task)", (int(path.parent.name),))
+        "AND r.id = (SELECT MAX(id) FROM runs WHERE task = r.task)", (int(run_id),))
     if status == "waiting" and row and row["status"] == "done":
         status, ended = "done", float(row["ended"] or ended)
     if status != "done":
