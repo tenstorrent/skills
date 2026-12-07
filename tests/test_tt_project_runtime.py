@@ -46056,20 +46056,50 @@ def test_detached_checks_recovery_preserves_scratch_after_supervisor_killed(env,
                     pass
 
 
-def test_foreground_checks_keep_worker_temporary_environment(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
+def test_local_check_pytest_temp_goes_with_its_managed_allocation(env, tmp_path, monkeypatch, stopped):
+    """A local command's pytest tree goes with its own allocation on a pass or a timeout kill."""
     from ttp import cli
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    scratch = run / "tmp"
-    scratch.mkdir()
+    monkeypatch.setenv("TTP_TEST_SHORT_TMP", str(tmp_path / "short-tmp"))
+    seen = tmp_path / "local-tree"
+    external = tmp_path / "inherited-external-root"
+    code = ("import os,pathlib,time; "
+            "root=pathlib.Path(os.environ.get('PYTEST_DEBUG_TEMPROOT') or os.environ['TMPDIR']); "
+            "tree=root/'pytest-of-check'/'pytest-0'; tree.mkdir(parents=True); "
+            f"pathlib.Path({str(seen)!r}).write_text(str(tree)); " + ("time.sleep(60)" if stopped else ""))
+    check_env = dict(os.environ)
     for key in ("TMPDIR", "TMP", "TEMP"):
-        monkeypatch.setenv(key, str(scratch))
-    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "inherited-external-root"))
-    code = ("import os, tempfile; "
-            f"assert tempfile.gettempdir() == {str(scratch)!r}; "
-            "assert all(os.environ[k] == tempfile.gettempdir() for k in ('TMPDIR', 'TMP', 'TEMP')); "
-            "assert os.environ['PYTEST_DEBUG_TEMPROOT'] == tempfile.gettempdir()")
-    cli.main(["checks", "--", shlex.join([sys.executable, "-c", code])])
-    assert scratch.exists() and not (run / cli.CHECKS_TMP).exists()
+        check_env.pop(key, None)
+    check_env.update(TTP_PROJECT=str(p.base), TTP_RUN_DIR=str(run), PYTEST_DEBUG_TEMPROOT=str(external))
+    argv = [sys.executable, "-c", code]
+    from ttp import checkdirs
+    stale = checkdirs.new(p.state)
+    owner = json.loads((stale / checkdirs.OWNER).read_text())
+    owner["pid"] = 2 ** 22 + 1
+    (stale / checkdirs.OWNER).write_text(json.dumps(owner))
+    live = checkdirs.new(p.state)
+    guard = checkdirs.take(live)
+    foreign = stale.parent / "another-tool"
+    foreign.mkdir()
+    (foreign / "keep").write_text("untouched")
+    try:
+        if stopped:
+            with pytest.raises(subprocess.TimeoutExpired):
+                cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=0.1)
+        else:
+            assert cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) == 0
+        tree = pathlib.Path(seen.read_text())
+        assert not tree.is_relative_to(external), "pytest inherited the external root"
+        assert not tree.exists(), "the local check's pytest tree outlived its command"
+        assert not stale.exists(), "the next check did not sweep a dead owner's allocation"
+        assert live.exists(), "the sweep removed a live owner's allocation"
+        assert (foreign / "keep").read_text() == "untouched"
+    finally:
+        guard.close()
+        checkdirs.finish(live)
 
 
 @pytest.mark.parametrize('linked', ['run', 'ancestor', 'lock'])
