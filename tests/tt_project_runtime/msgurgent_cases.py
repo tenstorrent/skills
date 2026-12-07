@@ -809,6 +809,38 @@ def test_urgent_message_cuts_a_slow_routine_step_and_its_turn_starts_within_seco
     assert "cut for an urgent message" in log_text and "stopped at its budget" not in log_text
 
 
+def test_urgent_message_is_acked_from_the_watch_thread_while_the_tick_step_is_stuck(env, monkeypatch):
+    """The ack waited for the tick's own urgent step, so a tick stuck in a step held it for minutes. The
+    urgent watch thread now posts it on its own connection before it cuts the step, once: the tick's
+    pass that follows finds it acked."""
+    from ttp import daemon as dmod
+    monkeypatch.setattr(dmod, "URGENT_CUT_GRACE_S", 0.5)
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    monkeypatch.setattr(d, "_step_allowance", lambda name: 300.0)
+    r0, t0 = time.perf_counter(), clock[0]
+
+    def stuck():   # a pure loop with no safe point, as the long pass of the cut test
+        while time.perf_counter() - r0 < 20:
+            clock[0] = t0 + (time.perf_counter() - r0)
+    d._step_long["maybe_coordinate"] = {"charter lint"}
+    th, came = _urgent_during(d, p, clock, "urgent: the live stream is down for a customer", at_s=0.3)
+    d._run_step(stuck, "maybe_coordinate")
+    th.join(5)
+    log_text = (p.state / "logs" / "daemon.log").read_text()
+    ack, cut = log_text.find("from the urgent watch"), log_text.find("cutting tick step")
+    assert 0 <= ack < cut, "the ack was not posted by the watch thread before the step was cut:\n" + log_text[-1500:]
+    assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
+    d.watch_urgent_messages()
+    assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1, "the tick posted a second ack"
+    assert msgurgent_records_acked(p)
+
+
+def msgurgent_records_acked(p):
+    from ttp import msgurgent
+    recs = msgurgent.records(p.db)
+    return bool(recs) and all(r.get("acked") for r in recs.values())
+
+
 def test_urgent_message_stops_a_looping_step_before_its_next_item(env, monkeypatch):
     """A step that loops over items stops before the next one once cut (_step_over), keeps its place for
     the next tick, and the urgent turn starts right after; a routine message cuts nothing."""

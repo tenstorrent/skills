@@ -138,6 +138,7 @@ from . import coordsession
 from . import thenwaits
 from . import probematch
 from . import chainprio
+from . import boxload
 from . import churnwatch
 from . import alerts
 from . import rampup
@@ -411,6 +412,7 @@ STEP_FAILING_KEY = "tick_steps_failing"   # kv: {step: since} of the alerted ste
 # A tick still running this long gets every thread's stack written to STACKS_FILE (faulthandler) and,
 # once it ends, an alert: a slow step that keeps telling the watchdogs it moves is never restarted.
 TICK_OVERRUN_S = 900
+TICK_STEP_LISTED_S = 30   # a finished step this slow is named in the tick-overrun alert
 # A tick with no progress this long gets its stacks written too: well before the watchdogs restart it
 # (WATCHDOG_S after the last progress they saw), so a step blocked in a call with no timeout leaves them.
 TICK_STALL_S = HEARTBEAT_STALE_S
@@ -1382,6 +1384,8 @@ class Daemon:
         self._progressed = 0.0   # when the daemon last told the watchdogs a tick step finished
         self._tick_began = 0.0   # when the running tick started, monotonic (0: between ticks)
         self._moved = 0.0        # when the running tick last made progress, monotonic
+        self._tick_ident = 0     # the thread running the tick (_running_at reads where it is)
+        self._tick_steps: list[tuple[str, float]] = []   # (step, seconds) of each step the running tick has finished
         self._push_budget: tuple[float, pushclaim.Budget] | None = None   # this tick's git time for push checks
         self._audit_done: dict = {}    # the push audit's settled refs while a capped round goes on
         self._push_carry: dict[str, tuple[float, dict]] = {}   # push checks' remote answers kept for later ticks
@@ -1396,6 +1400,7 @@ class Daemon:
         self._step_worst: tuple[float, str, int | None] = (0.0, "", None)   # its slowest item so far
         self._step_cursor: dict[str, object] = {}   # step -> the last item done before its budget ran out
         self._digest_memo: tuple | None = None   # the coordinator digest a stopped pass built (_maybe_coordinate)
+        self._urgent_db = None   # the urgent watch thread's own connection for its ack (_ack_urgent_now)
         self._urgent_seen: int | None = None   # the last inbound message id the urgent watch read (urgent_arrived)
         self._urgent_due = False   # an urgent message came in: the urgent watch runs before the next step
         self._cut_step = ""   # the step urgent_arrived cut: its stop is no budget overrun
@@ -2164,13 +2169,18 @@ class Daemon:
             fh.write(f"--- {time.strftime('%Y-%m-%dT%H:%M:%S')} {what}, in step {step or '(before the steps)'}\n")
             fh.flush()
             faulthandler.dump_traceback(file=fh, all_threads=True)
-        self._overrun = {"began": began, "moved": moved, "step": step, "stacks": str(path),
+        try:
+            load = boxload.describe(self.p.base)   # while it is still true: the box may calm down before the tick ends
+        except Exception:
+            load = ""
+        self._overrun = {"began": began, "moved": moved, "step": step, "stacks": str(path), "load": load,
+                         "where": _running_at(self._tick_ident),
                          "stalled": stalled or bool(same and o.get("stalled"))}
         if stalled:   # for ttp.watchdog: a stall in a named step restarts sooner than a silent hang
             wall = time.time()
             durable_write(self.p.state / STALL_FILE, json.dumps({"pid": os.getpid(), "step": step or "",
                                                                  "at": wall, "moved": wall - (now - moved)}))
-        log(self.p, f"{what}, in step {step or '(none yet)'}; "
+        log(self.p, f"{what}, in step {step or '(none yet)'}{'; ' + load if load else ''}{'; the tick is in ' + self._overrun['where'] if self._overrun['where'] else ''}; "
                     f"every thread's stack is in {path}")
         return self._overrun
 
@@ -2184,9 +2194,13 @@ class Daemon:
         mins = int((time.monotonic() - began) // 60)
         log(self.p, f"tick overrun over: the tick took {mins} min")
         stall = f" ({TICK_STALL_S // 60} min or more without progress)" if o.get("stalled") else ""
+        slow = sorted(((t, n) for n, t in self._tick_steps if t >= TICK_STEP_LISTED_S), reverse=True)[:4]
+        where = (" Time went to: " + ", ".join(f"{n} {t:.0f} s" for t, n in slow) + ".") if slow else ""
+        load = f" {o['load'][0].upper()}{o['load'][1:]}." if o.get("load") else ""
+        at = f" It was in {o['where']}." if o.get("where") else ""
         self.alert("tick-overrun", f"A daemon tick took {mins} min{stall}, in step {o['step'] or '(none)'}: no worker "
-                                   f"started and no message was handled meanwhile. Every thread's stack while it "
-                                   f"ran is in {o['stacks']}.", severity="normal")
+                                   f"started and no message was handled meanwhile.{at}{load}{where} Every thread's stack "
+                                   f"while it ran is in {o['stacks']}.", severity="normal")
 
     def _progress(self) -> None:
         """A tick step finished: tell systemd's WatchdogSec and `ttp.watchdog` the daemon still moves,
@@ -2288,6 +2302,8 @@ class Daemon:
             self._step_degrade(name)
         except Exception:
             log(self.p, "tick step slow error: " + traceback.format_exc().replace("\n", " | ")[:2000])
+        if self._step_began is not None:
+            self._tick_steps.append((name, time.monotonic() - self._step_began))
         self._step_holder, self._step_began = "", None
         self._step_at.pop(name, None)
         self._progress()
@@ -2324,6 +2340,18 @@ class Daemon:
                 time.sleep(every_s)
         threading.Thread(target=watch, daemon=True, name="urgent-watch").start()
 
+    def _ack_urgent_now(self) -> None:
+        """The ack of an urgent message, posted from the urgent watch thread on its own connection, so a
+        tick stuck in a step does not hold it (msgurgent.ack_now); the tick's own pass finds it acked."""
+        try:
+            if self._urgent_db is None:
+                self._urgent_db = self.p.open_db()
+            for key in msgurgent.ack_now(self.p, self.cfg, self._urgent_db):
+                log(self.p, f"urgent message: ack {key} (from the urgent watch)")
+        except Exception:   # the tick's own urgent step still acks
+            log(self.p, "urgent ack error: " + traceback.format_exc().replace("\n", " | ")[:1000])
+            self._urgent_db = None
+
     def urgent_arrived(self, conn, now: float | None = None) -> bool:
         """New inbound messages since the last look (the first look only sets the mark): on an urgent one
         (msgurgent.any_urgent), the urgent watch runs before the next step (_urgent_first) and the step
@@ -2340,6 +2368,7 @@ class Daemon:
         if not msgurgent.any_urgent(self.cfg, rows, time.time() if now is None else now):
             return False
         self._urgent_due = True
+        self._ack_urgent_now()
         step = self._step_name if self._step_began is not None else ""
         if step and step != "watch_urgent_messages":
             self._cut_step = step   # before the cut, so the stop it lands is read as a cut
@@ -2571,6 +2600,7 @@ class Daemon:
 
     def tick(self) -> None:
         self._tick_began = self._moved = time.monotonic()
+        self._tick_ident, self._tick_steps = threading.get_ident(), []
         self._step_name = ""
         self._check_sleep()
         now = time.time()
@@ -24672,6 +24702,20 @@ def _watcher_timeout(payload: dict) -> int:
     except (TypeError, ValueError):
         want = 120
     return max(1, min(want, WATCHER_MAX_S))
+
+
+def _running_at(ident: int) -> str:
+    """Where thread `ident` is now: the STOP_FRAMES innermost frames of this package (stepclock aside),
+    innermost first, as 'file:line in fn < file:line in fn ...'; '' where it is gone."""
+    frame = sys._current_frames().get(ident)
+    if frame is None:
+        return ""
+    here, frames = os.path.dirname(os.path.abspath(__file__)), []
+    for f, n in traceback.walk_stack(frame):
+        name = os.path.basename(f.f_code.co_filename)
+        if os.path.dirname(os.path.abspath(f.f_code.co_filename)) == here and name != "stepclock.py":
+            frames.append(f"{name}:{n} in {f.f_code.co_name}")
+    return " < ".join(frames[:STOP_FRAMES])
 
 
 def _stopped_at(tb) -> str:

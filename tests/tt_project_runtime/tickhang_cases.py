@@ -64,6 +64,81 @@ def test_a_stalled_tick_writes_the_stall_report_the_watchdog_reads(env):
     assert watchdog.stalled_step(p, os.getpid(), rec["at"] + 1) is None   # it moved since
 
 
+def _fake_proc(root, pid, unit, start, ticks):
+    d = root / str(pid)
+    d.mkdir(exist_ok=True)
+    (d / "stat").write_text(f"{pid} (x) S 1 1 1 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 {start} 0 0")
+    (d / "cgroup").write_text(f"0::/system.slice/{unit}.service\n" if unit else "0::/user.slice\n")
+
+
+def test_box_load_names_load_against_cores_and_the_top_project_by_cgroup(tmp_path):
+    from ttp import boxload
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "loadavg").write_text("276.40 200.00 100.00 5/900 1234\n")
+    (root / "stat").write_text("processes 10\n")
+    (root / "meminfo").write_text("MemAvailable: 1048576 kB\n")
+    hz = os.sysconf("SC_CLK_TCK")
+    for pid, unit in ((10, "tt-project-busy"), (11, "tt-project-quiet"), (12, None)):
+        _fake_proc(root, pid, unit, 5, 0)
+
+    def sleep(_):   # over the window: busy used 8 cores, quiet 1, the rest 3
+        for pid, unit, cores in ((10, "tt-project-busy", 8), (11, "tt-project-quiet", 1), (12, None, 3)):
+            _fake_proc(root, pid, unit, 5, int(cores * 0.5 * hz))
+    text = boxload.describe(tmp_path, proc=root, cores=96, window=0.5, sleep=sleep)
+    assert text.startswith("box load 276.4 on 96 cores (2.9x); most CPU: tt-project-busy 8 cores, "), text
+    assert "processes outside tt-project 3 cores" in text and "quiet" not in text
+    (root / "loadavg").unlink()
+    assert boxload.describe(tmp_path, proc=root, cores=96, sleep=lambda _: None) == ""
+
+
+def test_the_tick_overrun_alert_names_box_load_and_where_the_tick_time_went(env, monkeypatch):
+    from ttp import boxload
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    d.cfg = p.config()
+    monkeypatch.setattr(boxload, "describe", lambda base: "box load 276 on 96 cores (2.9x); most CPU: tt-project-x 80 cores")
+    t = time.monotonic()
+    d._tick_began, d._moved, d._step_name = t - dm.TICK_OVERRUN_S - 5, t, "route_machines"
+    d._tick_steps = [("tend_pushes", 245.0), ("quick", 2.0), ("dispatch", 245.4), ("maybe_coordinate", 264.0)]
+    assert d.check_overrun(t)["load"].startswith("box load 276 on 96 cores")
+    d._tick_ended()
+    [alert] = p.db.q("SELECT text FROM messages WHERE ref='tick-overrun' AND kind='alert'")
+    assert "Box load 276 on 96 cores (2.9x); most CPU: tt-project-x 80 cores." in alert["text"], alert["text"]
+    assert "Time went to: maybe_coordinate 264 s, dispatch 245 s, tend_pushes 245 s." in alert["text"]
+    assert "quick" not in alert["text"]
+    assert "It was in" not in alert["text"], "no tick thread was running"
+
+
+def test_the_tick_overrun_alert_names_the_functions_the_tick_is_in(env):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    d.cfg = p.config()
+    release, idents = threading.Event(), []
+
+    def tick():   # a tick stuck in a step: the step is outside the package, _run_step is inside
+        idents.append(threading.get_ident())
+        d._run_step(lambda: release.wait(30), "reap_runs")
+    th = threading.Thread(target=tick)
+    th.start()
+    try:
+        while not d._step_name:
+            time.sleep(0.01)
+        t = time.monotonic()
+        d._tick_ident, d._tick_began, d._moved = idents[0], t - dm.TICK_OVERRUN_S - 5, t
+        where = d.check_overrun(t)["where"]
+        assert re.match(r"daemon\.py:\d+ in _run_step", where), where
+        d._tick_ended()
+        [alert] = p.db.q("SELECT text FROM messages WHERE ref='tick-overrun' AND kind='alert'")
+        assert " It was in daemon.py:" in alert["text"] and "in _run_step" in alert["text"], alert["text"]
+        assert dm._running_at(0) == ""
+    finally:
+        release.set()
+        th.join(10)
+
+
 class _CutOff(BaseException):
     """What killing the daemon mid-step looks like to the code under it: nothing below catches it."""
 

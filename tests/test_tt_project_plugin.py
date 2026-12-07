@@ -8203,3 +8203,9 @@ def test_relayer_passes_along_cited_message_text():
     skill = " ".join((SKILLS / "tt-project" / "SKILL.md").read_text(encoding="utf-8").split())
     assert "cite one of their own messages by number" in skill
     assert "relay that message's text too, or at least the cited item" in skill
+
+
+def test_worker_prompt_puts_timeout_inside_sudo():
+    """A `timeout N sudo cmd` kills sudo and leaves the root child running; the worker rules say `sudo timeout N cmd`."""
+    worker = " ".join((PLUGIN / "template" / "prompts" / "worker.md").read_text(encoding="utf-8").split())
+    assert "`sudo timeout N cmd`, never `timeout N sudo cmd`" in worker

@@ -37,8 +37,10 @@ that next turn in the same pass, past the coordinator's failure backoff (`next_t
 of a full daemon pass."""
 from __future__ import annotations
 
+import copy
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -47,6 +49,8 @@ from . import coordroute, timefmt   # coordroute: a lane or shadow turn reads no
 KV = "urgent_msgs"             # {message id: record}: the deadlines, kept on disk
 CURSOR = "urgent_msg_cursor"   # the last inbound message id looked at
 ACK_KIND, LATE_KIND = "urgent_ack", "urgent_late"
+LOCK = threading.RLock()       # tick and ack_now (the urgent watch thread) read and write the records one at a time
+ACK_LOCK_WAIT_S = 5.0          # ack_now gives up (the tick acks) rather than wait on a tick pass longer than this
 EVENT_KIND = "urgent_msg_late"
 CUT_KV = "urgent_last_cut"   # when the reach ladder last cut a coordinator turn
 TAIL_BYTES = 65536   # how much of a run's output.jsonl tail is read to see whether it is compacting
@@ -219,9 +223,38 @@ def scan(p, cfg: dict | None, now: float) -> list[dict]:
     return new
 
 
+def ack_now(p, cfg: dict | None, db, now: float | None = None) -> list[str]:
+    """The ack of each urgent message not yet acked, posted at once on `db`, a connection of the calling
+    thread (Project.open_db): the urgent watch thread acks from outside a long tick. The reach and
+    deadline ladder stays with tick. Returns the ids acked."""
+    now = time.time() if now is None else now
+    if not config(cfg).get("enabled", True) or not LOCK.acquire(timeout=ACK_LOCK_WAIT_S):
+        return []
+    try:
+        q = copy.copy(p)
+        q._db = db   # Project.db is this connection on the copy
+        scan(q, cfg, now)
+        recs, acked = records(db), []
+        for key, rec in recs.items():
+            if rec.get("acked") is None and not rec.get("closed") and not _answered(db, rec):
+                db.post("out", ack_text(q, rec), chat=rec["chat"], kind=ACK_KIND, severity="normal", keep_tag=True)
+                rec["acked"] = now
+                acked.append(key)
+        if acked:
+            db.set_kv(KV, recs)
+        return acked
+    finally:
+        LOCK.release()
+
+
 def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]:
     """One daemon pass: scan, ack, watch the deadlines. `steer(text, key)` delivers a late item into a
     running coordinator turn (True when one took it). Returns what happened, for the log."""
+    with LOCK:
+        return _tick(p, cfg, now, steer)
+
+
+def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
     now = time.time() if now is None else now
     db, c, out = p.db, config(cfg), []
     scan(p, cfg, now)
