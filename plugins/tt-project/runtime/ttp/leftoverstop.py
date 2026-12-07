@@ -86,13 +86,6 @@ def _uid(pid: int) -> int | None:
         return None
 
 
-def _cmdline_args(pid: int) -> list[str]:
-    try:
-        return [a.decode(errors="replace") for a in (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]]
-    except OSError:
-        return []
-
-
 def _cmd(pid: int) -> str:
     try:
         return (PROC / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
@@ -516,7 +509,7 @@ def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple
     own service cgroup, is no guarded process and under none, and its owner is gone (_stale). A device or
     device lock's user or a broker client is left alone and reported. A leader's "pgid" is set so its group can go whole."""
     from . import churnwatch, service
-    from .jobstop import _client
+    from .jobstop import _argv, _client
     unit = service.unit_name(p)
     guarded = _guarded(p) if guarded is None else guarded
     found, kept = [], []
@@ -528,7 +521,7 @@ def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple
             continue
         cmd = churnwatch.clean(_cmd(pid)[:CMD_CHARS])
         if dev := _device_why(p, pid) or ("a device broker's client: end it through the broker"
-                                          if _client(_cmdline_args(pid)) else None):
+                                          if _client(_argv(pid)) else None):
             kept.append({"pid": pid, "cmd": cmd, "why": dev})
         else:
             found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,

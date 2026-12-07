@@ -499,7 +499,7 @@ def test_the_daemon_ends_a_leftover_of_a_done_task_once_audits_it_and_spares_liv
     sent = []
     monkeypatch.setattr(os, "kill", lambda t, sig: sent.append((t, sig)))
     monkeypatch.setattr(locks, "job_ended", lambda rc: False)
-    monkeypatch.setattr(leftoverstop, "PROC", root)
+    _proc_at(monkeypatch, root)
     d = Daemon(p.base)
     d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
     d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
@@ -536,7 +536,7 @@ def _sw_leak_daemon_world(env, monkeypatch, tmp_path, build):
     sent = []
     monkeypatch.setattr(os, "kill", lambda t, sig: sent.append((t, sig)))
     monkeypatch.setattr(locks, "job_ended", lambda rc: False)
-    monkeypatch.setattr(leftoverstop, "PROC", root)
+    _proc_at(monkeypatch, root)
     d = Daemon(p.base)
     d._selfwatch = selfwatch.Watch(p.base, proc=root, daemon_pid=100, cores=64)
     d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
@@ -769,7 +769,7 @@ def test_the_daemon_stops_orphans_in_a_deleted_sandbox_at_once_and_forking_ones_
             ended.append(t["pid"])
             shutil.rmtree(root / str(t["pid"]))
         return targets
-    monkeypatch.setattr(leftoverstop, "PROC", root)
+    _proc_at(monkeypatch, root)
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     monkeypatch.setattr(leftoverstop, "end", fake_end)
     d = Daemon(p.base)

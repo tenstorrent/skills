@@ -421,6 +421,14 @@ def _orph_world(tmp_path, p, procs):
     return root
 
 
+def _proc_at(monkeypatch, root):
+    """Point the orphan scan, and the argv reader it shares with jobstop, at the fake /proc under root."""
+    from ttp import jobstop, leftoverstop
+    monkeypatch.setattr(leftoverstop, "PROC", root)
+    monkeypatch.setattr(jobstop, "_argv", lambda pid: [
+        a.decode() for a in (root / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]])
+
+
 def _orph_procs(p, tmp_path):
     from ttp import service
     unit, gone = service.unit_name(p), str(tmp_path / "gone" / "tt-project")
@@ -451,7 +459,7 @@ def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, 
     a run's descendant and an unreadable one are not; a device user is reported and kept."""
     from ttp import leftoverstop
     p = make(env)
-    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    _proc_at(monkeypatch, _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     found, kept = leftoverstop.own_orphans(p)
     assert {t["pid"] for t in found} == {100, 101, 103, 111, 115}
@@ -481,7 +489,7 @@ def test_a_deleted_folder_in_a_running_test_session_is_not_a_deleted_sandbox(env
              117: {"cg": unit, "env": {}, "cwd": f"{dead}/x/repo (deleted)"},
              118: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/fake-sess-removed/x/repo (deleted)"},
              119: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/elsewhere/repo (deleted)"}}
-    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, procs))
+    _proc_at(monkeypatch, _orph_world(tmp_path, p, procs))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
     found, _ = leftoverstop.own_orphans(p)
     assert {t["pid"] for t in found} == {117, 118}, "a live session's deleted folder and any other deleted folder are not sandboxes"
@@ -494,7 +502,7 @@ def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_
     from ttp import cli, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
-    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    _proc_at(monkeypatch, _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     ended = []
     monkeypatch.setattr(leftoverstop, "end", lambda t, term_s=0, group_ok=None: ended.append((t, group_ok)) or t)
@@ -526,7 +534,7 @@ def test_leftover_procs_orphans_refuses_a_pid_that_is_no_orphan(env, tmp_path, c
     from ttp import cli, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
-    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
+    _proc_at(monkeypatch, _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     monkeypatch.setattr(leftoverstop, "end", lambda *a, **k: pytest.fail("signalled a non-orphan"))
     with pytest.raises(SystemExit) as e:
@@ -541,10 +549,19 @@ def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkey
     from ttp import cli, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
-    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, {1: {"env": {}}}))
+    _proc_at(monkeypatch, _orph_world(tmp_path, p, {1: {"env": {}}}))
     with pytest.raises(SystemExit) as e:
         cli.main(["leftover-procs", "--orphans", "--stop"])
     assert e.value.code == 0 and "no orphaned processes" in capsys.readouterr().out
+
+
+def test_the_test_session_folder_prefix_is_the_one_the_orphan_scan_looks_for():
+    import importlib.util
+    from ttp import leftoverstop
+    spec = importlib.util.spec_from_file_location("ttp_conftest_copy", Path(__file__).with_name("conftest.py"))
+    conf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conf)
+    assert conf.TMPFS_SESSION_PREFIX.startswith(leftoverstop.SANDBOX)
 
 
 def test_leftover_procs_orphans_refuses_a_sandboxed_caller(env, capsys, monkeypatch):
