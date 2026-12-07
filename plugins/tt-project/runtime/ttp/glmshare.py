@@ -158,24 +158,22 @@ def row_on_tt(r: dict) -> bool:
 
 
 _TAILS: dict[str, tuple] = {}   # output.jsonl path -> ((size, mtime), last model it names); capped
-_TAIL_CAP = 512                 # entries kept outside a judge pass: a tail is re-read at most once per changed file
+_TAIL_CAP = 512                 # entries kept: a tail is re-read at most once per changed file
 _TAIL_READS = 64                # uncached tail reads one judge pass may make; cached tails are free
 _TAIL_STATE = threading.local() # this thread's judge pass: reads left, and whether a complete pass still needs reads
 
 
 def _tail_budget(fn):
-    """Bound a judge pass's uncached tail reads; its cache survives between passes so the next one resumes."""
+    """Bound a judge pass's uncached tail reads; nested judges share the budget and later passes resume."""
     @functools.wraps(fn)
     def call(*args, **kwargs):
+        if getattr(_TAIL_STATE, "left", None) is not None:
+            return fn(*args, **kwargs)
         _TAIL_STATE.left, _TAIL_STATE.partial = _TAIL_READS, False
         try:
             return fn(*args, **kwargs)
         finally:
-            partial = _TAIL_STATE.partial
-            _TAIL_STATE.left = None
-            if not partial:   # an incomplete pass keeps every new cache entry so the next one can finish
-                while len(_TAILS) > _TAIL_CAP:
-                    _TAILS.pop(next(iter(_TAILS)))
+            _TAIL_STATE.left, _TAIL_STATE.partial = None, False
     return call
 
 
@@ -190,6 +188,13 @@ def record_served(model: str, note: dict, run_dir) -> None:
 def _last_model(path: Path) -> str:
     """The model the run's last main-thread answer names, from its output.jsonl tail (bounded: the last
     TAIL_BYTES); "" when it names none. The tail of a finished run does not change, so it is cached."""
+    left = getattr(_TAIL_STATE, "left", None)
+    if left is not None and not left:
+        hit = _TAILS.get(str(path))
+        if hit:
+            return str(hit[1])
+        _TAIL_STATE.partial = True
+        return ""
     try:
         st = path.stat()
     except OSError:
@@ -197,11 +202,7 @@ def _last_model(path: Path) -> str:
     hit = _TAILS.get(str(path))
     if hit and hit[0] == (st.st_size, st.st_mtime):
         return str(hit[1])
-    left = getattr(_TAIL_STATE, "left", None)
     if left is not None:
-        if not left:
-            _TAIL_STATE.partial = True
-            return ""
         _TAIL_STATE.left = left - 1
     out = ""
     try:
@@ -221,7 +222,7 @@ def _last_model(path: Path) -> str:
                     out = str(m)
     except OSError:
         return ""
-    if len(_TAILS) >= _TAIL_CAP and getattr(_TAIL_STATE, "left", None) is None:
+    if len(_TAILS) >= _TAIL_CAP:
         _TAILS.pop(next(iter(_TAILS)))
     _TAILS[str(path)] = ((st.st_size, st.st_mtime), out)
     return out
