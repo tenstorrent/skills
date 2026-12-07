@@ -19443,6 +19443,7 @@ def test_the_resume_plugin_keeps_itself_out_of_a_pytest_a_test_starts(env, tmp_p
     from ttp import pushpass
     suite = tmp_path / "suite"
     suite.mkdir()
+    (suite / "pytest.ini").write_text("[pytest]\n")   # the suite is its own rootdir, so a record names test_env.py
     (suite / "test_env.py").write_text(
         "import os\ndef test_env():\n    assert 'TTP_PYTEST_RESUME' not in os.environ\n"
         "    assert 'ttp_pytest_resume' not in os.environ.get('PYTEST_ADDOPTS', '')\n")

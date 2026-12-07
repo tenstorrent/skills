@@ -761,13 +761,20 @@ def _locked_job(p, tid, broker, name="loop", status="running", lock="builddir"):
     p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
            (tid, "worker", "fake", time.time() - 60, "ok", str(run_dir)))
     (broker / "client.pid").unlink(missing_ok=True)
-    loop = f"while :; do {shlex.quote(str(broker / 'tt-device-mcp'))} run -- sleep 60; done"
+    stub = shlex.quote(str(broker / "tt-device-mcp"))
+    loop = f"while test -x {stub}; do {stub} run -- sleep 60; done"   # ends once its test's temp dir is gone
     r = _ttp_run(p, "detach", "--lock", lock, name, "--", "sh", "-c", loop, env={"TTP_RUN_DIR": str(run_dir)})
     assert r.returncode == 0, r.stderr
     rc = (run_dir / f"{name}.rc").resolve()
-    assert _wait_for_path(broker / "client.pid")
-    pgid = int(rc.with_suffix(".started").read_text().split()[0])
-    p.db.update_task(tid, status=status)
+    started = rc.with_suffix(".started")
+    assert _wait_for_path(started), "the job's wrapper never started"
+    pgid = int(started.read_text().split()[0])
+    try:   # a failure from here on still ends the job: its caller's `finally` never gets the group
+        assert _wait_for_path(broker / "client.pid"), "the job's broker client never ran"
+        p.db.update_task(tid, status=status)
+    except BaseException:
+        _end_group(pgid)
+        raise
     return rc, pgid
 
 
@@ -964,6 +971,24 @@ def test_a_broker_job_is_ended_only_on_an_exact_owner_and_command_match(env, tmp
     finally:
         _end_group(proc.pid)
         proc.wait()
+
+
+def test_a_locked_job_whose_client_never_runs_leaves_no_process_of_its_group(env, tmp_path, monkeypatch):
+    from ttp import jobstop
+    p = make(env)
+    broker = _stub_broker(tmp_path)
+    (broker / "tt-device-mcp").write_text("#!/bin/sh\nsleep 60\n")   # a client that never records its pid
+    tid = p.db.add_task("cancelled", "s", kind="work", tier="light", origin="user")
+    real = _wait_for_path
+    monkeypatch.setitem(globals(), "_wait_for_path",
+                        lambda path, timeout=20: real(path, 2 if path.name == "client.pid" else timeout))
+    with pytest.raises(AssertionError, match="broker client never ran"):
+        _locked_job(p, tid, broker)
+    pgid = int((p.runs / f"stop-{tid}" / "loop.started").read_text().split()[0])
+    deadline = time.time() + 20
+    while jobstop.members(pgid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert jobstop.members(pgid) == []
 
 
 def test_a_job_an_open_task_still_waits_on_is_not_stopped(env, tmp_path):

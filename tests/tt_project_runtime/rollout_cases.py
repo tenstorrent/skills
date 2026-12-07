@@ -934,13 +934,16 @@ def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, 
         p.set_config("route.glm_work", {**cfg["route"]["glm_work"], "model": _GS_GLM})
     # A cold start: no run's served model read yet. The wave thread opens each project itself: a sqlite connection serves only the thread that made it.
     monkeypatch.setattr(rollout, "local_projects", lambda: {n: Project(p.base) for n, p in projs.items()})
-    reads = []
+    import threading
+    reads, readers, gate, me = [], set(), threading.Event(), threading.get_ident()
     real_open = open
 
     def slow_open(file, mode="r", *args, **kwargs):
         if str(file).endswith("output.jsonl") and "b" in mode:
             reads.append(str(file))
-            time.sleep(0.1)
+            readers.add(threading.get_ident())
+            if threading.get_ident() != me:
+                gate.wait(30)   # a tail read stays pending until the loop pass below has returned
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)
@@ -950,15 +953,16 @@ def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, 
     daemon._load_config()
     monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
     daemon._device_ab_checked = daemon._glm_work_judged = now
-    started = time.monotonic()
     daemon.watch_run_classes()
-    assert time.monotonic() - started < 0.5 and len(reads) < 12
+    assert me not in readers, "the loop pass reads no tail itself"
     job = daemon._wave_job
+    assert job.is_alive() and len(reads) < 12, "the pass returned with the judges still pending"
     daemon._run_class_checked = daemon._rollout_waves_checked = 0.0
     daemon.watch_run_classes()
     assert daemon._wave_job is job   # one wave pass at a time
+    gate.set()
     job.join(timeout=30)
-    assert not job.is_alive() and len(reads) == 12
+    assert not job.is_alive() and len(reads) == 12 and readers == {job.ident}
     assert "worse than the Claude baseline" in rollout.rolled_back("glm_work")["alpha"]["why"]
     rollout.wave_tick(now + 3600, glmshare.judge, projs)
     assert len(reads) == 12   # a later pass, as after a restart, reads no tail again
@@ -976,11 +980,15 @@ def test_a_failing_wave_judge_is_logged_and_the_daemon_loop_carries_on(env, monk
     daemon = Daemon(p.base)
     daemon._load_config()
     daemon.watch_run_classes()
-    daemon._wave_job.join(timeout=30)
-    assert "rollout wave tick failed: RuntimeError: judge broke" in (p.logs / "daemon.log").read_text()
+    first = daemon._wave_job
+    first.join(timeout=30)
+    failed = "rollout wave tick failed: RuntimeError: judge broke"
+    assert (p.logs / "daemon.log").read_text().count(failed) == 1
     daemon._run_class_checked = daemon._rollout_waves_checked = 0.0
     daemon.watch_run_classes()   # the next pass starts a new judge
+    assert daemon._wave_job is not first
     daemon._wave_job.join(timeout=30)
+    assert (p.logs / "daemon.log").read_text().count(failed) == 2, "the new judge ran, and failed the same way"
 
 
 def test_the_wave_gate_waits_then_advances_once_every_project_of_the_wave_is_ok_once_an_hour(env, capsys, tmp_path):

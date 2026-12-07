@@ -14465,8 +14465,9 @@ def test_the_default_cap_test_pattern_matches_exactly_the_suites_size_cap_tests(
     import pathlib
     import re
     from ttp import conflictfix
-    names = {n for f in pathlib.Path(__file__).resolve().parents[1].glob("**/*.py")
-             for n in re.findall(r"^def (test_\w+)", f.read_text(), re.M)}
+    tests_dir = pathlib.Path(__file__).resolve().parent   # this module's file is tests/test_tt_project_runtime.py
+    suite = [*tests_dir.glob("*.py"), *(tests_dir / "tt_project_runtime").glob("*_cases.py")]
+    names = {n for f in suite for n in re.findall(r"^def (test_\w+)", f.read_text(), re.M)}
     got = sorted(n for n in names if re.search(conflictfix.CAP_TESTS, n))
     assert got == ["test_a_charter_and_memory_heavy_project_keeps_the_worker_prompt_under_its_cap",
                    "test_coordinator_timeout_defaults_ceiling_and_prompt_size",
