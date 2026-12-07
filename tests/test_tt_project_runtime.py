@@ -46060,9 +46060,11 @@ def test_foreground_checks_keep_worker_temporary_environment(env, tmp_path, monk
     scratch.mkdir()
     for key in ("TMPDIR", "TMP", "TEMP"):
         monkeypatch.setenv(key, str(scratch))
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "inherited-external-root"))
     code = ("import os, tempfile; "
             f"assert tempfile.gettempdir() == {str(scratch)!r}; "
-            "assert all(os.environ[k] == tempfile.gettempdir() for k in ('TMPDIR', 'TMP', 'TEMP'))")
+            "assert all(os.environ[k] == tempfile.gettempdir() for k in ('TMPDIR', 'TMP', 'TEMP')); "
+            "assert os.environ['PYTEST_DEBUG_TEMPROOT'] == tempfile.gettempdir()")
     cli.main(["checks", "--", shlex.join([sys.executable, "-c", code])])
     assert scratch.exists() and not (run / cli.CHECKS_TMP).exists()
 
@@ -46629,9 +46631,10 @@ def test_check_scratch_is_short_holds_a_socket_and_goes_with_its_allocation(env,
     checkdirs.environment(output, {})
     with checkdirs.take(output) as guard:
         child = checkdirs.for_check({'TTP_CHECKS_TMP_FD': str(guard.fileno()),
-                                     'TTP_CHECK_OUTPUT_DIR': str(checkdirs.reports(output))})
+                                     'TTP_CHECK_OUTPUT_DIR': str(checkdirs.reports(output)),
+                                     'PYTEST_DEBUG_TEMPROOT': 'an-inherited-external-root'})
         tmp = pathlib.Path(child['TMPDIR'])
-        assert child['TMP'] == child['TEMP'] == str(tmp)
+        assert child['TMP'] == child['TEMP'] == child['PYTEST_DEBUG_TEMPROOT'] == str(tmp)
         assert shorttmp.owned(tmp) and tmp.is_dir() and stat.S_IMODE(tmp.stat().st_mode) == 0o700
         assert json.loads((output / checkdirs.OWNER).read_text())['tmp'] == str(tmp)
         _bind_deep_socket(tmp)
