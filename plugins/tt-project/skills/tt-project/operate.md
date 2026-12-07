@@ -345,8 +345,9 @@ Every project cuts its queue times with the resources its charter allows (the te
   worktree remove` and `git worktree prune`. Stray worktrees workers made elsewhere under the
   project root (git's records of its repo and of each repo directly in the root, in a folder named
   `t<id>…`, `r<id>…` or `wt-<id>…`, e.g. `state/worktrees/t12`, `worktrees/t12-review`,
-  `<repo>/.wt/t12`) go once task <id> is done or cancelled, nothing holds it as above, and its HEAD
-  is on a remote branch; uncommitted files up to 5 MB are first copied to
+  `<repo>/.wt/t12`) go once task <id> is done or cancelled, nothing holds it as above, no open
+  task's spec or task folder (`<project folder>/t<id>/`, its job scripts) names its path, and its
+  HEAD is on a remote branch; uncommitted files up to 5 MB are first copied to
   `state/archive/worktrees/<folder>/` (with a patch of tracked changes), more keeps it. An open
   task's are never touched, nor anything in another project's folder. Other worktrees stay.
   `ttp prune <name>` sweeps now (`--dry-run` lists what it would do) and reports worktrees removed,

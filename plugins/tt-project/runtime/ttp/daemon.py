@@ -16718,7 +16718,7 @@ class Daemon:
         else:
             if worktree.keep_key(logged.get(key)) != worktree.keep_key(r["why"]):
                 logged[key] = r["why"]
-                log(self.p, f"{what} kept: {r['why']}")
+                log(self.p, f"kept stray worktree {r['path']}: {r['why']}" if r.get("stray") else f"{what} kept: {r['why']}")
             self._run_kept[key] = (0 if r.get("held") else now, r["why"])
 
     def _uncommitted(self, r: dict, prev: dict | None) -> dict:

@@ -486,7 +486,8 @@ def test_a_forced_removal_keeps_a_folder_whose_git_it_cannot_read(env, git):
 
 def test_a_stray_worktree_an_open_tasks_job_script_names_is_kept_until_that_task_closes(env, tmp_path):
     """A done task's stray worktree whose build an open task's job script runs by path stays while
-    that task is open, and goes once it closes; an open task's spec naming it keeps it too."""
+    that task is open, by its absolute path or one relative to the project folder, and goes once that
+    task closes; an open task's spec naming it keeps it too."""
     import subprocess as sp
     from pathlib import Path
     p = make(env)
@@ -514,14 +515,16 @@ def test_a_stray_worktree_an_open_tasks_job_script_names_is_kept_until_that_task
     assert kept["held"] and kept["why"] == f"named by open task #{user} (t{user}/job.sh)", kept
     assert wt.exists()
     log = (p.logs / "daemon.log").read_text()
-    assert f"stray worktree {wt.resolve()} (task {done}) kept: named by open task #{user}" in log, log
+    assert f"kept stray worktree {wt.resolve()}: named by open task #{user}" in log, log
 
     (p.base / f"t{user}" / "job.sh").unlink()
     spec = p.db.add_task("reads it", f"run {wt.resolve()}/build/run", kind="work", tier="light", origin="user")
     assert f"task #{spec} " in swept()[wt.resolve()]["why"] and wt.exists()
 
-    (p.base / f"t{user}" / "job.sh").write_text(f"{wt.resolve()}/build/run\n")
-    for t in (user, spec):
-        p.db.update_task(t, status="cancelled")
+    p.db.update_task(spec, status="cancelled")
+    rel = wt.resolve().relative_to(p.base.resolve())
+    (p.base / f"t{user}" / "job.sh").write_text(f"B=$P/{rel}\n$B/build/run\n")   # relative to the project folder
+    assert swept()[wt.resolve()]["why"] == f"named by open task #{user} (t{user}/job.sh)" and wt.exists()
+    p.db.update_task(user, status="cancelled")
     gone = swept()[wt.resolve()]
     assert gone["why"] is None and not wt.exists(), gone

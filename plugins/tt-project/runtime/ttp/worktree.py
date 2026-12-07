@@ -1638,17 +1638,24 @@ NAMED_SCAN_MAX_BYTES = 1 << 20   # a larger file there (a log, a build output) i
 
 def named_by(p: Project, paths, open_tasks: list[dict]) -> str | None:
     """'named by open task #<id> (<where>)' when an open task's spec or a file in its task folder
-    (<project folder>/t<id>/, where workers keep job scripts) names one of `paths`, else None: a job
-    that runs a build out of a worktree by path keeps that worktree until its task closes. Reads at
-    most NAMED_SCAN_MAX_FILES files of at most NAMED_SCAN_MAX_BYTES each per task; symlinks are skipped."""
-    pat = re.compile(b"(?:" + b"|".join(re.escape(str(x).encode()) for x in sorted(set(map(str, paths))))
-                     + rb")(?![\w.-])")
+    (<project folder>/t<id>/, where workers keep job scripts) names one of `paths`, absolute or
+    relative to the project folder or root (`$P/worktrees/t12-land`), else None: a job that runs a
+    build out of a worktree by path keeps that worktree until its task closes. Reads at most
+    NAMED_SCAN_MAX_FILES files of at most NAMED_SCAN_MAX_BYTES each per task; symlinks are skipped."""
+    names = set()
+    for x in map(Path, paths):
+        names.add(str(x))
+        for top in (p.base, p.root, p.base.resolve(), p.root.resolve()):
+            if top in x.parents:
+                names.add(str(x.relative_to(top)))
+    alts = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    pat = re.compile(rb"(?<![\w.-])(?:" + alts + rb")(?![\w.-])")
     for t in open_tasks:
         if pat.search((t.get("spec") or "").encode()):
             return f"named by open task #{t['id']} (its spec)"
         n = 0
         for dirpath, _dirs, files in os.walk(p.base / f"t{t['id']}"):
-            for name in files:
+            for name in sorted(files):
                 n += 1
                 if n > NAMED_SCAN_MAX_FILES:
                     break
