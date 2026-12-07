@@ -2180,6 +2180,11 @@ Messages calls into `<base url>/chat/completions` calls and back, and ends with 
    without vendor defaults. A whole (non-streamed) answer is asked of the upstream as a stream and
    assembled from it (content, reasoning, tool calls, finish reason, usage), so it gets the same
    limit; an upstream that refuses a stream gets the plain request, which keeps the full timeout.
+   A call with no answer within `providers.chat.call_timeout_s` seconds in all (default 420; 0 turns it
+   off; also per family under `vendor_values`), capacity, quota and pace waits included, is cut and
+   answered as a retryable "endpoint did not answer" error, counted hung and shown as a slow failed call
+   in the run's server timings. The mini agent retries a failed call 3 times in all, with its own call
+   timeout just past this limit, then exits on the error so the run falls back to another model.
 9. Emission and loop guards, on by default (`"emission_guard": false` or `"loop_guard": false`
    under `providers.chat` turns one off). The emission guard mends tool arguments that do not
    parse, once and without a model call: a code fence around them, a trailing comma, or closing

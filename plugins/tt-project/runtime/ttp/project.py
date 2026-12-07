@@ -970,6 +970,9 @@ PROVIDER_KEYS = {"billing", "tiers", "plugin_dirs", "worker_isolation", "mcp_ser
                  "busy_retries", "busy_wait_s",
                  # idle_timeout_s: a streamed call silent this long is cut and retried (chatbridge.IDLE_TIMEOUT_S).
                  "idle_timeout_s",
+                 # call_timeout_s: a call with no answer this long in all (waits included) is cut and retried; 0 = off
+                 # (chatbridge.CALL_TIMEOUT_S).
+                 "call_timeout_s",
                  # tool_spill_chars, tool_spill_ab_pct: a tool result over this many chars reaches the model as its
                  # head, tail and a run-dir path, in the spill arm's share of runs (chatbridge.Spill).
                  "tool_spill_chars", "tool_spill_ab_pct",

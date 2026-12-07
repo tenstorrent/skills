@@ -5739,6 +5739,67 @@ def test_chatbridge_whole_answer_that_trickles_past_the_call_timeout_is_cut_and_
     assert spent < 4 and code == 500 and st["faults"] == {"down": 1, "hung": 1}, (spent, code, st["faults"])
 
 
+@pytest.mark.parametrize("body", [_STREAM_BODY, {**_STREAM_BODY, "stream": False}])
+def test_chatbridge_cuts_a_call_the_endpoint_never_answers_at_the_call_limit_and_a_retry_is_cut_again(body):
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(30, [_IDLE_CHUNK])   # accepts the call and never answers within the test
+    try:
+        with Bridge(up.url, _CB_KEY, "m", timeout=60, idle_timeout_s=0, call_timeout_s=1) as b:
+            t0 = time.time()
+            code, text = _post(b, body, path="/v1/chat/completions")
+            first = time.time() - t0
+            code2, _ = _post(b, body, path="/v1/chat/completions")   # the client's retry
+            st = b.stats()
+    finally:
+        up.close()
+    assert first < 4 and code == 500 and code2 == 500, (first, code, code2)
+    err = json.loads(text)["error"]
+    assert err["type"] == "api_error" and "did not answer" in err["message"], err
+    assert st["faults"] == {"down": 2, "hung": 2}
+    rows = st["server"]["per_call"] if "per_call" in st.get("server", {}) else []
+    assert not rows or all(r.get("status") != "ok" for r in rows), rows
+
+
+def test_chatbridge_does_not_cut_a_slow_answer_under_the_call_limit_and_zero_turns_the_limit_off():
+    from ttp.chatbridge import Bridge
+    for limit in (5, 0):
+        up = _SlowChat(0.2, [_IDLE_CHUNK] * 5)   # about 1 s in all, answering throughout
+        try:
+            with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0, call_timeout_s=limit) as b:
+                code, text = _post(b, _STREAM_BODY)
+                st = b.stats()
+        finally:
+            up.close()
+        assert code == 200 and text.count("part") == 5 and st["faults"] == {}, (limit, code, st["faults"])
+
+
+def test_chatbridge_call_limit_does_not_become_the_idle_limit_of_a_stream_that_has_begun():
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(1.6, [_IDLE_CHUNK] * 3, first_s=0)   # headers at once, then a gap longer than the whole call limit
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0, call_timeout_s=1) as b:
+            code, text = _post(b, _STREAM_BODY)
+            st = b.stats()
+    finally:
+        up.close()
+    assert code == 200 and text.count("part") == 3 and st["faults"] == {}, (code, st["faults"])
+
+
+def test_chatbridge_call_limit_defaults_and_settings(env):
+    from ttp import chatbridge
+    chat = {"endpoint": "cloud", "base_url": "https://api.example.com/v1",
+            "vendor_values": {"big": {"call_timeout_s": 900}}}
+    cfg = {"providers": {"chat": chat}}
+    assert chatbridge.Bridge("http://127.0.0.1:9", _CB_KEY, "m").call_s == chatbridge.CALL_TIMEOUT_S
+    assert "call_timeout_s" not in chatbridge.settings(cfg, "light", "small-model")
+    assert chatbridge.settings(cfg, "light", "big-model")["call_timeout_s"] == 900
+    top = {"providers": {"chat": {**chat, "call_timeout_s": 5}}}
+    assert chatbridge.settings(top, "light", "small-model")["call_timeout_s"] == chatbridge.CALL_TIMEOUT_MIN_S
+    assert chatbridge.settings({"providers": {"chat": {**chat, "call_timeout_s": 0}}}, "light", "m")["call_timeout_s"] == 0
+    assert any("call_timeout_s" in p for p in chatbridge.config_problems({"providers": {"chat": {**chat, "call_timeout_s": "soon"}}}))
+    assert not any("call_timeout_s" in p for p in chatbridge.config_problems(cfg))
+
+
 _PIECES = [
     {"id": "c1", "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think "}}]},
     {"choices": [{"index": 0, "delta": {"reasoning_content": "hard"}}]},

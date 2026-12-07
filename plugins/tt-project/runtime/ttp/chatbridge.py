@@ -107,6 +107,14 @@ UPSTREAM_TIMEOUT_S = 600
 # before the first byte or between chunks; 120 s is about 5x the max. 0 turns it off;
 # providers.chat.idle_timeout_s, or a model's vendor_values.<word>.idle_timeout_s, sets another.
 IDLE_TIMEOUT_S = 120
+# One call's whole time, waits included (pace, in-flight slot, capacity and quota waits, the upstream's answer): past it
+# the call is cut and answered as a retryable error counted as hung, so the client's retry runs, a few times, then the run
+# ends on the endpoint's fault (route.py). The agent's own timeout (client_timeout_ms, 3000 s for some vendors) no longer
+# sets how long a call may go without an answer. Healthy calls of recent chat runs took a median 7 s, p99 44 s; 420 s is
+# about 10x the p99. 0 turns it off; providers.chat.call_timeout_s, or a model's vendor_values.<word>.call_timeout_s
+# (30 s at least), sets another.
+CALL_TIMEOUT_S = 420
+CALL_TIMEOUT_MIN_S = 30
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
 CHARS_PER_TOKEN = 4   # the rough size of a token in characters, for estimates when the upstream reports none
 MODEL_CHECK_TIMEOUT_S = 10   # the /models check a bare 404 gets (model_listed)
@@ -254,12 +262,14 @@ def settings(cfg: dict, tier: str, model: str, effort: str = "", standins=(), se
             for m in standins if m != model]
     client = vendor_client(entry, model, levers)
     idle = vendor_values(entry, model).get("idle_timeout_s", entry.get("idle_timeout_s"))
+    call = vendor_values(entry, model).get("call_timeout_s", entry.get("call_timeout_s"))
     return {"endpoint": str(entry.get("endpoint") or ""), "base_url": str(entry.get("base_url") or ""),
             "model": model, "max_tokens": int(cap or 0), **({"context_window": int(window)} if window else {}),
             **({"effort": effort, "fields": fields} if fields else {}),
             **({"effort": effort, "standins": alts, "served": [str(d) for d in served]} if alts and served else {}),
             **({"thinking": think} if think else {}), **({"vendor": levers} if levers else {}), **client, **busy, **spill,
             **({"idle_timeout_s": idle} if _count_ok(idle) else {}),
+            **({"call_timeout_s": max(call, CALL_TIMEOUT_MIN_S) if call else 0} if _count_ok(call) else {}),
             **({"max_tokens_floors": floors} if floors else {}), **({"stable_start": starts} if starts else {}),
             **({k: False for k in ("emission_guard", "loop_guard") if entry.get(k) is False}),
             **({"quota": {k: q[k] for k in ("key", "window_s", "count_cached", "pace_per_minute", "pace_adaptive")}} if (q := glmquota.conf(cfg)) else {}),
@@ -515,8 +525,9 @@ def _vendor_problems(raw, values=None) -> list[str]:
             for key in ("context_window", "timeout_ms", "max_tokens_floor"):
                 if (v := row.get(key)) is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
                     out.append(f"providers.chat.vendor_values.{word}.{key}: give a whole number; vendor defaults are off")
-            if row.get("idle_timeout_s") is not None and not _count_ok(row["idle_timeout_s"]):
-                out.append(f"providers.chat.vendor_values.{word}.idle_timeout_s: give a number of seconds; vendor defaults are off")
+            for key in ("idle_timeout_s", "call_timeout_s"):
+                if row.get(key) is not None and not _count_ok(row[key]):
+                    out.append(f"providers.chat.vendor_values.{word}.{key}: give a number of seconds; vendor defaults are off")
     return out
 
 
@@ -687,6 +698,9 @@ def config_problems(raw: dict) -> list[str]:
     if entry.get("idle_timeout_s") is not None and not _count_ok(entry["idle_timeout_s"]):
         out.append(f"providers.chat.idle_timeout_s: give a number of seconds (0 = no idle limit); "
                    f"the default ({IDLE_TIMEOUT_S}) applies")
+    if entry.get("call_timeout_s") is not None and not _count_ok(entry["call_timeout_s"]):
+        out.append(f"providers.chat.call_timeout_s: give a number of seconds (0 = no call limit); "
+                   f"the default ({CALL_TIMEOUT_S}) applies")
     for key in ("busy_retries", "busy_wait_s"):
         if entry.get(key) is not None and not (_count_ok(entry[key]) and (key == "busy_wait_s" or isinstance(entry[key], int))):
             out.append(f"providers.chat.{key}: give a whole number {'of retries' if key == 'busy_retries' else 'of seconds'} "
@@ -1277,7 +1291,7 @@ class Bridge:
                  busy_retries: int | None = None, busy_wait_s: float | None = None, thinking: dict | None = None,
                  junk_patterns: dict | None = None, client_timeout_ms: int = 0, attribution_header: bool = True,
                  vendor: list | None = None, emission_guard: bool = True, loop_guard: bool = True,
-                 quota: dict | None = None, idle_timeout_s: float | None = None,
+                 quota: dict | None = None, idle_timeout_s: float | None = None, call_timeout_s: float | None = None,
                  max_tokens_floors: dict | None = None, stable_start: list | None = None):
         self.base_url, self._key, self.model = endpoint.base_url(base_url), key, model
         self.emission_guard = bool(emission_guard)   # mend unparsed tool arguments (repair_args)
@@ -1291,6 +1305,7 @@ class Bridge:
         self.thought = {"returned": 0, "sent": 0}   # reasoning turns given to the client / sent back upstream
         self.max_tokens, self.timeout = int(max_tokens or 0), timeout
         self.idle_s = IDLE_TIMEOUT_S if idle_timeout_s is None else float(idle_timeout_s)   # _open: every call is read as a stream
+        self.call_s = CALL_TIMEOUT_S if call_timeout_s is None else float(call_timeout_s)   # _send: one call's whole time
         self.stable_start = list(stable_start or [])   # models whose requests get the environment text last (stable_start)
         self.floors = {str(m): int(f) for m, f in (max_tokens_floors or {}).items() if f}   # vendor max_tokens_floor values
         self.context_window = int(context_window or 0)
@@ -1361,6 +1376,7 @@ class Bridge:
                       "max_tokens_floors": s.get("max_tokens_floors") or {}, "stable_start": s.get("stable_start") or [],
                       "junk_patterns": s.get("junk_patterns"),
                       "client_timeout_ms": s.get("client_timeout_ms") or 0, "idle_timeout_s": s.get("idle_timeout_s"),
+                      "call_timeout_s": s.get("call_timeout_s"),
                       "vendor": s.get("vendor") or [],
                       "attribution_header": s.get("attribution_header", True) is not False,
                       "emission_guard": s.get("emission_guard", True) is not False,
@@ -1541,11 +1557,15 @@ class Bridge:
         pace = glmquota.pace(model, target=(self.quota or {}).get("pace_per_minute", 0),
                              adaptive=(self.quota or {}).get("pace_adaptive", True))
         if pace:   # the model's per-minute request cap: wait for room, holding no in-flight slot
+            if (left := self._call_left(h)) is not None and pace >= left:
+                raise TimeoutError(f"the endpoint did not answer within {self.call_s:.0f} s")   # _send's OSError path
             if held is not None:
                 held[0] += pace
             self.calls.sleep_wait(pace)
             self._sleep(pace)
         room = self.timeout if held is None else min(self.timeout, max(CALL_HOLD_MAX_S - held[0], 0.0))
+        if (left := self._call_left(h)) is not None:
+            room = min(room, max(left, 0.0))
         slot = inflight.acquire(room, model=model)   # no more than what is left of this call's hold
         with self._swap_lock:
             if slot is None:
@@ -1562,7 +1582,7 @@ class Bridge:
             self.calls.sleep_wait(slot.waited_s)
         call = self.calls.begin()
         try:
-            resp = self._open(req)
+            resp = self._open(req, self._call_left(h))
             try:   # the org's remaining tokens this UTC hour (glmquota.py); the model's own bucket (modelquota.py)
                 if self.quota:
                     glmquota.note(self.quota["key"], getattr(resp, "headers", None))
@@ -1590,14 +1610,23 @@ class Bridge:
             call.end(out, status)
             inflight.record("ok" if status == "ok" else "error", model=slot.model if slot else None)
 
-    def _open(self, req: dict):
+    def _open(self, req: dict, left: float | None = None):
         r = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(req).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
             "Accept": "text/event-stream" if req.get("stream") else "application/json"})
         # A socket timeout is per read, so a stream's idle limit cuts a call that goes quiet; a plain whole
         # answer (an upstream that refused a stream) has no byte to wait for before its end: the full timeout.
         wait = self.idle_s if req.get("stream") and 0 < self.idle_s < self.timeout else self.timeout
-        return urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=wait)
+        full = wait
+        if left is not None:   # what is left of the call's own time (call_timeout_s), for the wait for the headers
+            wait = min(wait, max(left, 1.0))
+        resp = urllib.request.build_opener(endpoint._NoRedirect).open(r, timeout=wait)
+        if wait < full:   # the answer began: its reads are bound by the idle limit, not by what was left
+            try:
+                resp.fp.raw._sock.settimeout(full)
+            except Exception:
+                pass
+        return resp
 
     def _busy_wait(self, e: urllib.error.HTTPError, detail: str, tries: int, waited: float,
                    held: float = 0.0) -> float | None:
@@ -1628,6 +1657,25 @@ class Bridge:
             glmquota.pace_full(model, got, adaptive=self.quota.get("pace_adaptive", True))
         return wait
 
+    def _call_left(self, h) -> float | None:
+        """The seconds left of the call `h` is in (call_timeout_s), None when it has no limit."""
+        end = getattr(h, "ttp_end", None)
+        return None if end is None else end - time.monotonic()
+
+    def _cut(self, h, used: str) -> bool:
+        """The call ran out of its time with no answer: a failed, slow call in the record, a hung fault (the client
+        retries, a few times), and the reply. False when a mid-run swap took over: the call goes again."""
+        spent = self.call_s - (self._call_left(h) or 0.0)
+        call = self.calls.begin()
+        call.t0 -= spent   # a row as long as the wait: the per-turn watch reads it as a slow turn
+        call.end(0, "stream")
+        self._fault(0)
+        self._hung(TimeoutError())
+        if self._swapped(used):
+            return False
+        h._reply(*error_for(0, f"the endpoint did not answer within {self.call_s:.0f} s"))
+        return True
+
     def _send(self, h: _Handler, make, whole: bool = False) -> tuple | None:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
         field's retry and swaps: (response, request sent), or None once an error was answered to `h`
@@ -1636,9 +1684,17 @@ class Bridge:
         a 400 naming the stream sends it again without."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
         held = [0.0]   # this call's waits (pace, busy, slot): no bytes reach the client meanwhile
+        h.ttp_end, seen = time.monotonic() + self.call_s if self.call_s > 0 else None, self.model
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
                 used, fields = self.model, dict(self.fields)
+            if used != seen:   # a swap: the model it swapped to gets the call's whole time
+                seen = used
+                h.ttp_end = time.monotonic() + self.call_s if self.call_s > 0 else None
+            if (left := self._call_left(h)) is not None and left <= 0:
+                if self._cut(h, used):
+                    return None
+                continue
             if self._errs >= SWAP_ERRORS and self._swapped(used):   # e.g. a stream that broke 3 times
                 continue
             if self.missing_max and self.faults.get("model_missing", 0) >= self.missing_max:
@@ -1680,6 +1736,10 @@ class Bridge:
                 left = short_quota_wait(detail, got) if e.code == 429 else None
                 if left is not None:
                     wait = self._quota_wait(used, got, left)
+                    if (room := self._call_left(h)) is not None and wait >= room:   # the reset is past this call's time
+                        if self._cut(h, used):
+                            return None
+                        continue
                     self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
                     self._sleep(wait)
                     try:
@@ -1705,6 +1765,10 @@ class Bridge:
                         pass
                 wait = None if quota else self._busy_wait(e, detail, tries, waited, held[0])   # waiting cannot help
                 if wait is not None and wait >= 0:
+                    if (room := self._call_left(h)) is not None and wait >= room:   # the next send is past this call's time
+                        if self._cut(h, used):
+                            return None
+                        continue
                     tries, waited = tries + 1, waited + wait
                     held[0] += wait
                     self.calls.sleep_wait(wait)
@@ -1722,7 +1786,9 @@ class Bridge:
                 self._hung(e)
                 if self._swapped(used):
                     continue
-                h._reply(*error_for(0, self._scrub(str(getattr(e, "reason", e)))))
+                late = isinstance(e, TimeoutError) and (self._call_left(h) or 9.0) <= 1.0   # the call limit's own cut
+                h._reply(*error_for(0, f"the endpoint did not answer within {self.call_s:.0f} s" if late
+                                    else self._scrub(str(getattr(e, "reason", e)))))
                 return None
             return resp, req
 
@@ -1736,13 +1802,14 @@ class Bridge:
         """The whole answer of a call the client wanted whole: the upstream's stream read under the idle limit
         and added up (assemble_chat), or its plain JSON body. None once a failure was answered to `h`: a
         stream that went quiet or broke (a hung call, counted and retryable as _stream's), or one cut short."""
-        chunks, done, end = [], False, time.monotonic() + self.timeout   # the overall timeout still bounds a trickle
+        left = self._call_left(h)   # a trickle is bound by the call's own time (call_timeout_s), else the overall timeout
+        chunks, done, end = [], False, time.monotonic() + (self.timeout if left is None else min(self.timeout, max(left, 0.0)))
         try:
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
                 return json.loads(resp.read())
             for raw in resp:
                 if time.monotonic() > end:
-                    raise TimeoutError("the upstream answer took longer than the call timeout")
+                    raise TimeoutError("the endpoint did not answer in time: the upstream answer took longer than the call timeout")
                 if getattr(h, "ttp_call", None) is not None:
                     h.ttp_call.byte()
                 line = raw.decode("utf-8", "replace").strip()

@@ -95,21 +95,31 @@ def batch_on(cfg: dict) -> bool:
     return _glm(cfg).get("batch_steps") is not False
 
 
+# mini retries a failed model call 10 times by default and sets no timeout of its own (litellm's is hours): a call
+# the bridge cut (chatbridge.CALL_TIMEOUT_S) is retried this many times in all, then mini exits on the error, the
+# endpoint's fault for routing. Its own timeout is a backstop just past the bridge's.
+MODEL_ATTEMPTS = 3
+CLIENT_GRACE_S = 180   # past the bridge's call limit and one idle limit (a trickling whole answer is cut at the next line)
+
+
 def files(run_dir: Path, inst: dict, model: str, runtime_dir: str, digest: bool = False,
-          batch: bool = True) -> list[str]:
+          batch: bool = True, call_s: float = 0.0) -> list[str]:
     """Write the launch script and the guarded config into `run_dir`; returns the argv. The prompt is read from
     stdin (the `-t` task), the trajectory goes to trajectory.json. `batch` sets INSTANCE_TEMPLATE as the run's
-    task message (a JSON string is a YAML double-quoted scalar, so it needs no block indenting)."""
+    task message (a JSON string is a YAML double-quoted scalar, so it needs no block indenting). `call_s`: the
+    bridge's call limit, 0 for none: mini's own call timeout is then just past it."""
     q = shlex.quote
     from . import glmenv
     conf = ("agent:\n  mode: yolo\n  cost_limit: 0\n"
             f"  step_limit: {STEP_LIMIT}\n"
             + (f"  instance_template: {json.dumps(INSTANCE_TEMPLATE)}\n" if batch else "") +
             "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n"
+            + (f"    timeout: {call_s + CLIENT_GRACE_S:g}\n" if call_s > 0 else "") +
             f"environment:\n  environment_class: {glmenv.CLASS_PATH}\n  timeout: {COMMAND_TIMEOUT_S}\n")
     from .project import durable_write
     durable_write(run_dir / "mini.yaml", conf)
     body = ("export MSWEA_CONFIGURED=true MSWEA_SILENT_STARTUP=1 MSWEA_COST_TRACKING=ignore_errors "
+            f"MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT={MODEL_ATTEMPTS} "
             + (f"{glmenv.DIGEST_ENV}=1 " if digest else "") +
             f"MSWEA_GLOBAL_CONFIG_DIR={q(str(run_dir / 'mswea'))} PYTHONPATH={q(runtime_dir)}\n"
             f"exec {q(inst['bin'])} -y --exit-immediately -l 0 -m {q('openai/' + model)} -c mini.yaml "
@@ -149,7 +159,9 @@ def apply(spec: dict, run_dir: Path, cfg: dict, runtime_dir: str, budget_usd=Non
     if lead and lead not in prompt:
         from .project import durable_write
         durable_write(run_dir / "prompt.md", lead + "\n\n" + prompt)
-    spec["argv"] = files(run_dir, inst, str(spec.get("model") or ""), runtime_dir, digest_on(cfg), batch_on(cfg))
+    from .chatbridge import CALL_TIMEOUT_S
+    call_s = float((spec.get("bridge") or {}).get("call_timeout_s", CALL_TIMEOUT_S) or 0)
+    spec["argv"] = files(run_dir, inst, str(spec.get("model") or ""), runtime_dir, digest_on(cfg), batch_on(cfg), call_s)
     spec.pop("stdin", None)   # mini reads plain text, not Claude Code's stream-json
     spec["openai_env"] = True
     spec["harness"] = {"kind": HARNESS, "version": inst.get("version")}

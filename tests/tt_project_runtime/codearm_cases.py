@@ -1998,6 +1998,10 @@ def test_the_launch_script_sets_the_digest_flag_only_when_asked_and_a_result_lin
     assert glmenv.DIGEST_ENV not in (tmp_path / "harness.sh").read_text()
     glmharness.files(tmp_path, inst, "m", "/opt/rt", digest=True)
     assert f"{glmenv.DIGEST_ENV}=1" in (tmp_path / "harness.sh").read_text()
+    assert f"MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT={glmharness.MODEL_ATTEMPTS}" in (tmp_path / "harness.sh").read_text()
+    assert "timeout: 600" not in (tmp_path / "mini.yaml").read_text()   # no bridge call limit given: none set
+    glmharness.files(tmp_path, inst, "m", "/opt/rt", call_s=420)   # mini's own call timeout sits just past the bridge's
+    assert "    timeout: 600\n" in (tmp_path / "mini.yaml").read_text()
     usage = {"calls": 4, "input_tokens": 100_000, "cache_read_input_tokens": 220_000, "output_tokens": 1000}
     assert glmharness.context_per_call(usage) == 80_000 and glmharness.context_per_call({}) == 0
 
