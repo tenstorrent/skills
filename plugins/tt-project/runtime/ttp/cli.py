@@ -12,6 +12,7 @@ import atexit
 import contextlib
 import datetime as _dt
 import errno
+import functools
 import getpass
 import hashlib
 import json
@@ -7837,15 +7838,18 @@ def _local_check_temp(kw: dict):
         checkdirs.finish(output)
 
 
+def _with_check_temp(run):
+    """Give a local command its own temporary allocation, removed however the command ends."""
+    @functools.wraps(run)
+    def checked(*args, **kw):
+        with _local_check_temp(kw):
+            return run(*args, **kw)
+    return checked
+
+
+@_with_check_temp
 def _run_check(argv: list, group: bool, record=None, timeout: float | None = None, silent_s: float = 0,
                extend=None, **kw) -> int:
-    """Run a local command with its own temporary allocation, removed however the command ends."""
-    with _local_check_temp(kw):
-        return _run_check_command(argv, group, record, timeout, silent_s, extend, **kw)
-
-
-def _run_check_command(argv: list, group: bool, record=None, timeout: float | None = None,
-                       silent_s: float = 0, extend=None, **kw) -> int:
     """Run one check command to its exit code. In its own group (`group`) a stop always ends it:
     a stop during Popen would otherwise leave the started command running. Once its exit code is
     known, and when it is stopped or fails, every process it left (checkreap: tied by the run's
