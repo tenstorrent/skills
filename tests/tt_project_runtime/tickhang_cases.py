@@ -632,10 +632,9 @@ def test_a_step_stop_python_swallowed_in_a_weakref_callback_fires_again_outside_
 
 
 def test_a_step_stopped_at_its_budget_naming_no_item_never_charges_its_whole_time_to_that_line(env, monkeypatch):
-    """The case behind it: under load maybe_coordinate overran its budget and its incident named one kv read
-    as the slowest call, taking exactly the step's whole time (148 s of a 148 s step). The step named no item,
-    so the stop's line was charged from the step's start. It is now named as where the stop landed, with no
-    time, in the slow event and the incident."""
+    """A step stopped at its budget that named no item has no start time for the line the stop landed on:
+    the slow event and the incident name that line as where the stop landed, with no time, never the
+    step's whole time."""
     p = make(env)
     from ttp import daemon as dmod, deslop, slop
     d = dmod.Daemon(p.base)

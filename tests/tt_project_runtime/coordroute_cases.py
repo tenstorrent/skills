@@ -1065,10 +1065,8 @@ def test_coordroute_a_wake_reads_the_kv_keys_it_checks_once_up_to_the_lane_choic
 
 
 def test_coordroute_a_stop_held_off_by_the_digest_build_charges_the_build_not_the_kv_read_after_it(env, monkeypatch):
-    """The case behind it: under load maybe_coordinate overran its budget and each incident named a kv read
-    (coordroute.state, looks.unchanged_since) as its slowest call. The digest build runs in
-    stepclock.critical(), so the stop it held off landed on the next db read after it. The build is named:
-    the slow event charges it, not the line the stop landed on."""
+    """The digest build runs in stepclock.critical(), so a step stop it holds off lands on the next db read
+    after it. The build is named, so the slow event charges it, not the kv read the stop landed on."""
     from ttp import coordinator, daemon as dmod
     p, d = _cr_project(env, monkeypatch, "on")
     _cr_event(p)
