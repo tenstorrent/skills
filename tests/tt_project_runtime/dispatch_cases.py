@@ -50,12 +50,7 @@ def test_a_stand_in_run_ends_once_its_test_process_is_gone(tmp_path):
             os._exit(0)
     os.waitpid(child, 0)
     waiter = int(pidf.read_text())
-    gone = lambda: not os.path.exists(f"/proc/{waiter}") or \
-        open(f"/proc/{waiter}/stat").read().rsplit(")", 1)[1].split()[0] == "Z"  # noqa: E731
-    deadline = time.monotonic() + 10
-    while not gone() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if not gone():
+    if not _wait_for(lambda: _pid_gone(waiter), 10):
         os.kill(waiter, signal.SIGKILL)
         pytest.fail("the waiter outlived its test process")
 
