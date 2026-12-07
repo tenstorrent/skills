@@ -1411,6 +1411,7 @@ def test_the_forked_test_runner_reports_every_test_once_as_one_process_would(tmp
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_the_forked_test_runner_ends_a_test_past_the_per_test_limit_and_runs_the_rest_on_a_new_worker(tmp_path):
     """A hung test held its worker until `ttp checks`' silence limit ended the whole run. Past
     TTP_TEST_LIMIT_S its worker dumps its stacks and exits; the test is FAILED naming the limit, with the
@@ -1453,6 +1454,7 @@ def test_the_forked_test_runner_ends_a_test_past_the_per_test_limit_and_runs_the
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_the_forked_test_runner_names_a_test_that_closes_or_replaces_its_workers_pipe_fds(tmp_path):
     """A test that closed a worker's report pipe, or closed its queue fd and opened another file on that
     number, made the worker read or write the wrong file and exit 0 mid-run with its test lost. The
@@ -1548,6 +1550,7 @@ def test_the_test_runner_restores_the_signal_handlers_and_mask_a_test_left_chang
 
 
 @pytest.mark.needs_forked_runner
+@pytest.mark.away_from_tmp
 def test_every_test_gets_its_own_temp_home_and_a_session_that_writes_outside_fails(tmp_path):
     """Workers run unsandboxed: a test writing ~/.bashrc or `git config --global` would change the
     account's own files. Every test (forked or not) runs with HOME, the XDG folders and git's global

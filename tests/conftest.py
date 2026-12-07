@@ -473,7 +473,8 @@ def tmp_path(request, tmp_path):
     /var/tmp or /dev/shm and has no pytest file above it (_away_from_tmp), made in the runtime folder (else
     the account's cache folder) when pytest's own temp root (a `ttp checks` TMPDIR, say) is under one of them: the
     checks that treat /tmp as inside a worktree and those that look for a project root above one then see
-    what they see anywhere."""
+    what they see anywhere, and a pytest run started in it takes it, not a checkout above it, as its rootdir
+    (a remote check's temp root is inside the checkout under test)."""
     if request.node.get_closest_marker("away_from_tmp") is None or _away_from_tmp(tmp_path):
         yield tmp_path
         return
