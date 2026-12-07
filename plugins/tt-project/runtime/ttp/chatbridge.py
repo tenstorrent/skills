@@ -141,7 +141,7 @@ NEVER_FITS_RE = re.compile(r"request too large|insufficient.{0,20}(?:credit|quot
 # A short window (a per-minute request cap, or a resets_at at most QUOTA_SHORT_S away) is waited out inside
 # the run instead, QUOTA_JITTER_S past its reset. Repeated windows are bounded by the run's own time limit.
 QUOTA_SHORT_S, QUOTA_JITTER_S = 90.0, (1.0, 5.0)
-# One call's waits together (pace, quota, busy retries and the in-flight slot) stay under this: the agent
+# One call's waits together (pace, busy retries and the in-flight slot) stay under this: the agent
 # client times a call out at UPSTREAM_TIMEOUT_S.
 CALL_HOLD_MAX_S = 0.75 * UPSTREAM_TIMEOUT_S
 QUOTA_RE = re.compile(r'"code"\s*:\s*"quota_exceeded"')
@@ -1681,6 +1681,14 @@ class Bridge:
                     wait = self._quota_wait(used, got, left)
                     self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
                     self._sleep(wait)
+                    try:
+                        gone = h.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+                    except BlockingIOError:
+                        gone = False
+                    except CLIENT_GONE:
+                        gone = True
+                    if gone:   # nobody can read the resent call's answer
+                        return None
                     continue
                 quota = quota_until(detail) if e.code == 429 else None
                 if quota and self.quota_until is None:

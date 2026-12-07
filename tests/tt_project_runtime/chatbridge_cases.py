@@ -5174,6 +5174,32 @@ def test_a_minute_quota_429_is_waited_out_inside_the_run_and_the_same_call_succe
     assert pace("example/model", t0) > 0
 
 
+def test_minute_quota_wait_stops_resending_after_the_client_disconnects(monkeypatch, tmp_path, mock_chat):
+    from ttp import chatbridge, glmquota, project
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(glmquota, "pace", lambda *a, **k: 0.0)
+    up = mock_chat((429, _minute_body(time.time() + 60)), _OK)
+    finished = threading.Event()
+    send = chatbridge.Bridge._send
+
+    def sending(self, *args, **kwargs):
+        try:
+            return send(self, *args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(chatbridge.Bridge, "_send", sending)
+    with chatbridge.Bridge(up.url, _CB_KEY, "example/model", quota={"key": "cloud", "window_s": 3600}) as b:
+        client = http.client.HTTPConnection(*b.server.server_address, timeout=5)
+        b._sleep = lambda seconds: client.close()
+        client.request("POST", "/v1/messages", json.dumps(_HI),
+                       {"Content-Type": "application/json", "x-api-key": b.token})
+        assert finished.wait(5), "the disconnected call did not leave the upstream loop"
+        st = b.stats()
+    assert len([r for r in up.seen if r["path"].endswith("/chat/completions")]) == 1, up.seen
+    assert "quota_until" not in st, st
+
+
 @pytest.mark.parametrize("ahead,kind", [
     (None, None),   # the hourly token quota (its resets_at is past)
     (1800, ("llm_tokens", "hourly", 100000000)),   # an hourly cut half an hour out
