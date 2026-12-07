@@ -864,3 +864,30 @@ def test_urgent_message_stops_a_looping_step_before_its_next_item(env, monkeypat
     th.join(5)
     assert came and len(done) < 60, "the looping step ran on past the urgent message"
     assert len(starts) == 1 and starts[0] - came[0] < 10
+
+
+def test_urgent_ack_now_leaves_the_ack_to_the_tick_while_a_tick_pass_holds_the_records(env, monkeypatch):
+    """ack_now waits ACK_LOCK_WAIT_S for a tick pass, then gives up with nothing posted; the tick's own pass
+    acks once."""
+    import threading
+    from ttp import msgurgent
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    monkeypatch.setattr(msgurgent, "ACK_LOCK_WAIT_S", 0.2)
+    _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+    held, free = threading.Event(), threading.Event()
+
+    def hold():
+        with msgurgent.LOCK:
+            held.set()
+            free.wait(10)
+    th = threading.Thread(target=hold)
+    th.start()
+    held.wait(5)
+    try:
+        assert msgurgent.ack_now(p, d.cfg, p.open_db(), clock[0]) == []
+    finally:
+        free.set()
+        th.join(5)
+    assert not p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")
+    d.watch_urgent_messages()
+    assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1

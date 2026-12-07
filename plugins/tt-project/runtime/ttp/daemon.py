@@ -2179,7 +2179,7 @@ class Daemon:
         if stalled:   # for ttp.watchdog: a stall in a named step restarts sooner than a silent hang
             wall = time.time()
             durable_write(self.p.state / STALL_FILE, json.dumps({"pid": os.getpid(), "step": step or "",
-                                                                 "at": wall, "moved": wall - (now - moved)}))
+                                                                 "load": load, "at": wall, "moved": wall - (now - moved)}))
         log(self.p, f"{what}, in step {step or '(none yet)'}{'; ' + load if load else ''}{'; the tick is in ' + self._overrun['where'] if self._overrun['where'] else ''}; "
                     f"every thread's stack is in {path}")
         return self._overrun
@@ -2350,6 +2350,8 @@ class Daemon:
                 log(self.p, f"urgent message: ack {key} (from the urgent watch)")
         except Exception:   # the tick's own urgent step still acks
             log(self.p, "urgent ack error: " + traceback.format_exc().replace("\n", " | ")[:1000])
+            if self._urgent_db is not None:
+                self._urgent_db.close()
             self._urgent_db = None
 
     def urgent_arrived(self, conn, now: float | None = None) -> bool:
