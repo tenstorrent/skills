@@ -1175,7 +1175,7 @@ def test_the_tests_gate_judges_the_ids_of_a_one_pytest_checks_last_summary_secti
     assert judged == [sorted(_IDS)]
 
 
-_OWN = ["tests/test_a.py::test_one"]
+_OWN_IDS = ["tests/test_a.py::test_one"]
 _TWO_PYTEST = "python3 -m pytest -q a.py && python3 -m pytest -q b.py"
 
 
@@ -1187,10 +1187,10 @@ def _marked_check():
 
 
 @pytest.mark.parametrize("check, cut, ids, complete", [
-    ("python3 -m pytest -q", False, _OWN, True),
-    (_marked_check(), False, _OWN, True),
-    (_TWO_PYTEST, False, _OWN + ["x.py::inner"], False),
-    ("python3 -m pytest -q", True, _OWN + ["x.py::inner"], False)])
+    ("python3 -m pytest -q", False, _OWN_IDS, True),
+    (_marked_check(), False, _OWN_IDS, True),
+    (_TWO_PYTEST, False, _OWN_IDS + ["x.py::inner"], False),
+    ("python3 -m pytest -q", True, _OWN_IDS + ["x.py::inner"], False)])
 def test_the_daemon_precheck_failure_lists_the_last_summary_section_of_a_one_pytest_check(
         env, monkeypatch, check, cut, ids, complete):
     """A review failed by the daemon's pre-review checks lists the ids of the last summary section, complete, for a
@@ -1198,7 +1198,7 @@ def test_the_daemon_precheck_failure_lists_the_last_summary_section_of_a_one_pyt
     never complete."""
     from ttp import sharedchecks
     s = _pq(env, monkeypatch)
-    out = (_cut_nested_run if cut else _nested_run)(_OWN)
+    out = (_cut_nested_run if cut else _nested_run)(_OWN_IDS)
     d, started = _precheck_review(s, monkeypatch, fail={"output": out, "check": check})
     d.dispatch()
     res = json.loads(s.p.db.task(s.review)["result"])
