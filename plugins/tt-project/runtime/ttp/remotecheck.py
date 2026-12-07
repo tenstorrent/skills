@@ -107,6 +107,13 @@ UPLOADS_PER_HOST = 2   # tree copies to one host from this machine at once (uplo
 UPLOAD_WAIT_S = 300    # a copy that found no free upload slot this long is a host fault
 UPLOAD_TELL_S = 60     # while it waits, it says so this often (under the checks' silence limit)
 CLEANUP_TIMEOUT_S = 120
+# A spilled check re-reads its project's spill list this often while it runs: a host taken off it (a ban in the
+# account's checks.no_spill_hosts) stops the run there, a fault, so it reruns elsewhere. LIST_CHECK_ENV: shorter (tests).
+LIST_CHECK_S = 60
+LIST_CHECK_ENV = "TTP_REMOTE_LIST_CHECK_S"
+# Where a spilled run's cleanup also removes the host's stale pytest temp folders of this user
+# (orphanchecks.pytest_reap_script); empty: none (tests, whose fake host is this machine).
+PYTEST_ROOTS_ENV = "TTP_REMOTE_PYTEST_ROOTS"
 PROBE_TIMEOUT_S = 45
 # After a tree copy timed out (STAGE_TIMED_OUT), the host's fault clears only once a sample copy of
 # STAGE_SAMPLE_BYTES (incompressible, so ssh's compression does not flatter it) lands there within
@@ -974,6 +981,32 @@ def _archive(host, top, head, q, direct, deadline) -> tuple[int, str]:
     return 0, why
 
 
+def _list_watch(proc: subprocess.Popen, spill: str, host: str) -> list[str]:
+    """For a spilled check (`spill`: its project), a thread that closes ssh's stdin, which stops the command
+    on `host`, once checkspill.off_list says the host left the project's list; the list it returns then holds why."""
+    why: list[str] = []
+    if not spill:
+        return why
+    from . import checkspill
+    try:
+        every = max(0.05, min(LIST_CHECK_S, float(os.environ.get(LIST_CHECK_ENV) or LIST_CHECK_S)))
+    except ValueError:
+        every = LIST_CHECK_S
+
+    def watch():
+        while proc.poll() is None:
+            time.sleep(every)
+            if proc.poll() is None and (gone := checkspill.off_list(spill, host)):
+                why.append(gone)
+                try:
+                    proc.stdin.close()
+                except (OSError, ValueError):
+                    pass
+                return
+    threading.Thread(target=watch, daemon=True).start()
+    return why
+
+
 def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spill="") -> tuple[int, str]:
     """One try of the check on `host` (main), after `wait` s on a connection of its own when given:
     (exit code, ""), or (FAULT_RC, why) when ssh failed after its shared connection refused a session."""
@@ -1070,6 +1103,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             proc.stdin.flush()
         except OSError:   # ssh already gone: what it printed says why
             pass
+        dropped = _list_watch(proc, spill, host)
         rc, held, no_wrap, refused, wrap_refused, timing = None, b"", False, False, False, False
         started = not wrap   # behind a wrapper: once the command printed the WRAP_STARTED marker
         out = sys.stdout.buffer
@@ -1097,6 +1131,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
                 out.write(raw)
             out.flush()
         proc.wait()
+        if dropped:
+            return _fault(host, f"{dropped[0]}; its run there was stopped"), ""
         if no_wrap == NO_ENV and not build:   # this project's setting, not the host's fault: no mark for others
             from .runnerenv import NO_INSTALL
             from . import checkspill   # off this project's pool, so its next checks do not pick it again
@@ -1152,6 +1188,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
                 # nothing. Its own process groups are stopped first, then the folder goes.
                 from . import orphanchecks
                 argv, fed = _ssh_fed(host, (f"{_mirror_cleanup(*cleanup_ref)}\n" if cleanup_ref else "")
+                                     + orphanchecks.pytest_reap_script(os.environ.get(PYTEST_ROOTS_ENV, "/dev/shm /tmp").split()
+                                                                       if spill else [])
                                      + orphanchecks.reap_script([tmp], STOP_GRACE_S), direct)
                 subprocess.run(argv, input=fed.encode(), capture_output=True, timeout=CLEANUP_TIMEOUT_S)
             except (OSError, subprocess.SubprocessError):

@@ -27,6 +27,7 @@ SSH_TIMEOUT_S = 40
 LIST_MARK = "ttp-orphan-dir"
 GONE_AGE = 999999      # the age list_script gives a checkout already removed whose processes run on
 REAP_MARK = "ttp-orphan-reaped"
+PYTEST_MARK = "ttp-pytest-temp-reaped"
 SKIP_MARK = "ttp-orphan-skipped"   # list_script's last line: how many checkouts are not this machine's or have no owner file
 
 
@@ -87,6 +88,36 @@ def list_script(tag: str) -> str:
 def _lname(path: str) -> str:
     """`path` as a find -lname pattern matching only itself: its glob characters bracketed."""
     return "".join(f"[{c}]" if c in "*?[" else "\\\\" if c == "\\" else c for c in path)
+
+
+def pytest_reap_script(roots, stale_min: int = 360) -> str:
+    """Shell that removes this user's pytest temp folders (<root>/pytest-of-<user>/pytest-<n>) that sessions
+    killed mid-run or run side by side left behind, which pytest's own keep-3 cleanup misses: only a real
+    folder of the user, under a real pytest-of-<user> of the user, with nothing in it changed for `stale_min`
+    minutes, whose pytest session (the pid in its .lock) is gone and that no process of the user has as its
+    working folder or an open file in. Prints PYTEST_MARK <folder> per removal. Without /proc or a find
+    that prints link targets (-printf) it removes nothing."""
+    globs = " ".join(f'{shlex.quote(r)}/pytest-of-"$me"/pytest-[0-9]*' for r in roots)
+    if not globs:
+        return ""
+    return f"""me=$(id -un)
+if [ -n "$(find /proc/self/cwd -maxdepth 0 -printf '%l' 2>/dev/null)" ]; then
+  used="
+$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -user "$me" -type l -printf '%l\\n' 2>/dev/null)
+"
+  for d in {globs}; do
+    p=${{d%/*}}
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ ! -L "$p" ] && [ -O "$p" ] || continue
+    pid=$(cat "$d/.lock" 2>/dev/null) && [ -n "$pid" ] && [ -d "/proc/$pid" ] && continue
+    [ -z "$(find "$d" -mmin -{int(stale_min)} -print 2>/dev/null | head -n 1)" ] || continue
+    case "$used" in *"
+$d
+"*|*"
+$d/"*) continue ;; esac
+    rm -rf "$d" && echo "{PYTEST_MARK} $d"
+  done
+fi
+"""
 
 
 def reap_script(dirs: list[str], grace_s: int) -> str:

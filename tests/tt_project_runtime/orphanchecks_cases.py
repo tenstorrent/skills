@@ -166,6 +166,52 @@ def test_the_reap_finds_a_checkouts_processes_with_one_find_not_a_readlink_per_p
             p.wait()
 
 
+def test_a_spilled_runs_cleanup_reaps_only_stale_unused_pytest_temp_folders_of_its_user(tmp_path):
+    """pytest_reap_script on a fake host dir: a folder untouched for hours goes; a fresh one, one a live process
+    works in, one whose session (the pid in its .lock) still runs, the pytest-current link and another user's
+    folder stay; one whose .lock names a gone pid goes."""
+    from ttp import orphanchecks
+    if not Path("/proc/self/cwd").exists():
+        pytest.skip("needs /proc")
+    import getpass
+    me = getpass.getuser()
+    shm, tmp = (tmp_path.resolve() / n for n in ("shm", "tmp"))
+    old_s = time.time() - 7 * 3600
+
+    def folder(root, user, name, old=True):
+        d = root / f"pytest-of-{user}" / name
+        (d / "test_x0").mkdir(parents=True)
+        (d / "test_x0" / "f").write_text("x")
+        if old:
+            for q in (d / "test_x0" / "f", d / "test_x0", d):
+                os.utime(q, (old_s, old_s))
+        return d
+    stale, fresh = folder(shm, me, "pytest-1"), folder(tmp, me, "pytest-2", old=False)
+    busy, other = folder(tmp, me, "pytest-3"), folder(shm, me + "-other", "pytest-1")
+    locked, dead = folder(tmp, me, "pytest-4"), folder(tmp, me, "pytest-5")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    for d, pid in ((locked, os.getpid()), (dead, gone.pid)):
+        (d / ".lock").write_text(str(pid))
+        os.utime(d / ".lock", (old_s, old_s))
+        os.utime(d, (old_s, old_s))
+    (shm / f"pytest-of-{me}" / "pytest-current").symlink_to(stale)
+    proc = _oc_sleep_in(busy / "test_x0", tmp_path)
+    for q in (busy / "test_x0", busy):
+        os.utime(q, (old_s, old_s))
+    try:
+        out = subprocess.run(["sh", "-c", orphanchecks.pytest_reap_script([str(shm), str(tmp)], 360)],
+                             capture_output=True, text=True, timeout=60)
+        assert out.stdout.split() == [orphanchecks.PYTEST_MARK, str(stale), orphanchecks.PYTEST_MARK, str(dead)], out
+        assert not stale.exists() and not dead.exists()
+        assert fresh.exists() and busy.exists() and other.exists() and locked.exists()
+        assert (shm / f"pytest-of-{me}" / "pytest-current").is_symlink()
+    finally:
+        proc.kill()
+        proc.wait()
+    assert orphanchecks.pytest_reap_script([]) == ""
+
+
 def test_orphan_check_sweep_scans_each_check_host_once_per_window_for_all_projects(tmp_path, monkeypatch):
     """sweep covers the spill hosts and delivery.checks_host, never "local"; a host scanned within the
     window (by any project of this user: a stamp in the tt-project home) is skipped."""

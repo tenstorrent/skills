@@ -469,6 +469,41 @@ def test_a_stopped_remote_check_stops_its_command_on_the_host(tmp_path, tmp_proc
     assert not left, left
 
 
+def test_a_spilled_check_running_on_a_host_the_account_bans_stops_there_as_a_host_fault(env, tmp_path,
+                                                                                        monkeypatch):
+    """A host added to the account's checks.no_spill_hosts while a spilled check runs on it: the run there stops
+    within one list re-read, its command and folder go, and it exits 75 (a host fault: the caller reruns it on
+    another host or here, never a failing change). A host still on the list runs to its end."""
+    from ttp import checkspill, remotecheck
+    p = make(env)
+    monkeypatch.setattr(checkspill, "account_hosts", lambda: [])
+    p.set_config(f"delivery.{checkspill.KEY}", ["spill-a", "spill-b"])
+    repo = _rc_repo(tmp_path)
+    rc, said = _rc_run(tmp_path, repo, "sleep 0.5; echo done", host="spill-a", spill=str(p.base),
+                       **{remotecheck.LIST_CHECK_ENV: "0.1"})
+    assert rc == 0 and "done" in said, said
+    started, marker = tmp_path / "started", tmp_path / "marker"
+    proc = _rc_run(tmp_path, repo, f"sleep 30 & echo $! > {started}.tmp; mv {started}.tmp {started}; wait $!; "
+                                   f"echo alive > {marker}", host="spill-b", spill=str(p.base), wait=False,
+                   **{remotecheck.LIST_CHECK_ENV: "0.2"})
+    try:
+        end = time.time() + 30
+        while not started.exists() and time.time() < end:
+            time.sleep(0.05)
+        assert started.exists(), proc.stdout.read() if proc.poll() is not None else "never started"
+        sleeper = int(started.read_text())
+        from ttp import cli
+        cli.main(["config", "--account", checkspill.NO_SPILL_KEY, '["spill-b"]'])
+        said = proc.communicate(timeout=30)[0]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == remotecheck.FAULT_RC, said
+    assert "no longer one of the project's spill hosts" in said and "its run there was stopped" in said
+    assert _rc_gone(sleeper) and not marker.exists() and _rc_left(tmp_path) == []
+
+
 def test_a_remote_checks_command_starts_with_ctrl_c_and_quit_at_their_default(tmp_path):
     """A non-interactive shell starts a background job with SIGINT and SIGQUIT ignored, and a shell
     cannot undo a signal ignored at its start: the host's launch resets both, so a command (a test
@@ -4194,6 +4229,37 @@ def test_a_busy_spill_host_moves_a_push_check_to_the_next_one_with_no_env_fault(
     assert "its own soak" in text and "not pushing" not in text and "running it here" not in text, text
     assert envfault.open_faults(p) == {}, envfault.open_faults(p)
     assert checkspill.busy_why(first) and checkspill.holders(p.name) == []
+
+
+def test_a_spill_wrapper_giving_the_run_back_mid_run_reruns_it_elsewhere_and_a_bare_75_still_fails(
+        env, tmp_path, monkeypatch):
+    """A spill wrapper that stops a check it already started (its host's own workload began) and exits 75 with a
+    reason in TTP_WRAP_REFUSED gives the run back: the host is busy, not at fault (no env fault), and the check
+    runs again on the next spill host, whose pass lands the change. Exit 75 mid-run without the file keeps its
+    reading: the check's own 75, reported as 1."""
+    from ttp import checkspill, envfault, push, remotecheck
+    p, repo, checks, log = _busy_push(env, tmp_path, monkeypatch, always=False)
+    mark = tmp_path / "gave-back"
+    (repo / "refuse.sh").write_text(f'#!/bin/sh\ntest -e {mark} && exec "$@"\ntouch {mark}\n"$@" & pid=$!\n'
+                                    f'until grep -q . {log} 2>/dev/null; do sleep 0.05; done\nkill $pid\n'
+                                    'echo "spill-wrap: busy: a device test began" > "$TTP_WRAP_REFUSED"\nexit 75\n')
+    _commit(repo, "refuse.sh", (repo / "refuse.sh").read_text())
+    checks = push.check_list([{"run": f"pwd >> {log}; sleep 1", "host": "local", "spill": True,
+                               "spill_wrap_cmd": "./refuse.sh"}])
+    said: list[str] = []
+    assert push.push(repo, "origin", "proj", checks, 1, say=said.append) == 0, said
+    text = "\n".join(said)
+    where = log.read_text().splitlines()
+    assert len(where) == 2 and all(REMOTE_MARK in w for w in where), (where, text)   # started, given back, rerun
+    first = next(h for h in ("check-host-a", "check-host-b") if f"spill host {h} is busy" in text)
+    assert "a device test began" in text and "running it here" not in text, text
+    assert envfault.open_faults(p) == {} and checkspill.busy_why(first)
+    (repo / "bare.sh").write_text('#!/bin/sh\n"$@"\nexit 75\n')
+    (repo / "bare.sh").chmod(0o755)
+    _commit(repo, "bare.sh", (repo / "bare.sh").read_text())
+    r = subprocess.run(remotecheck.argv("true", "check-host-a", {}, "", ("./bare.sh",)), cwd=repo,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "reported as 1" in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 def test_every_spill_host_busy_runs_the_push_check_here_ahead_of_the_projects_full_checks(env, tmp_path, monkeypatch):
