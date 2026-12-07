@@ -14190,6 +14190,35 @@ def test_the_start_gate_counts_the_run_size_of_the_runs_own_project(env, monkeyp
     assert gates[0](), "the push checks' slot gate counts the project's own run top"
 
 
+def test_a_run_held_by_the_start_gate_lets_go_of_the_load_pass_it_took_at_its_gate(env, monkeypatch):
+    """A run that took a load pass at its gate (reserve_load_pass) and meets the start gate in its slot wait
+    lets the pass go while it waits, holding only its place in the host's line, then starts once the load drops."""
+    from ttp import checkcap, locks, testslots
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    load = [20.0]
+    _fake_load1(monkeypatch, load)
+    floor = [checkcap.slot_dir() / f"{testslots.LOAD_FLOOR}.lock"]
+    took, got = threading.Event(), []
+
+    def run():
+        testslots._RESERVED.grant = locks.try_take(floor, "held", "load-guard pass")
+        took.set()
+        got.append(testslots.acquire("held", wait_s=10))
+    t = threading.Thread(target=run)
+    t.start()
+    assert took.wait(5) and locks.try_take(floor, "early", "load-guard pass") is None
+    other, end = None, time.time() + 5
+    while other is None and time.time() < end:
+        time.sleep(0.05)
+        other = locks.try_take(floor, "other", "load-guard pass")
+    assert other, "a run the start gate holds keeps no load pass"
+    other.close()
+    load[0] = 0.0
+    t.join(5)
+    assert got and got[0], got
+    got[0].close()
+
+
 def test_a_push_run_held_by_the_start_gate_keeps_first_place_in_the_hosts_line(env, monkeypatch):
     """A push run that waited on the start gate holds the host's line at an owed run's priority, as one that
     found the pool full does: once the load drops with every slot held it is first, ahead of an older routine

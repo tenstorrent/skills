@@ -878,6 +878,8 @@ class _SlotWait:
         tests = self.kind is TESTS
         push = bool(self.push_key)
         if tests and (hot := start_hot(self.cfg, self._workers())):   # no pass and no push bound lifts it
+            if self.passed is not None:   # nor does it keep one: it waits holding no lock, only its place in line
+                self.passed = self.passed.close()
             self._host_ticket()   # its place in the host's line, so the first in it starts once the load drops
             return self._load_wait(hot, bounded=False)
         if tests and self.passed is None and (load := load_guard()) \
