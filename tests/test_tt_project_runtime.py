@@ -39344,8 +39344,9 @@ def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_temp
         "python3", "-m", "pytest", "-q", "-p", "ttp_forbid_audit", "-o", "tmp_path_retention_policy=all",
         *targets,
     ])])
-    # The child run's TMPDIR is the deep run-local folder itself, with no short alias elsewhere; the
-    # audit logs anything the child creates under /tmp outside it.
+    # The caller's TMPDIR is the deep run-local folder inside the enclosing checkout and project; the
+    # check's own TMPDIR is its managed scratch. The audit logs anything the child creates under /tmp
+    # outside the allowed roots.
     audit_log = tmp_path / "forbid-audit.log"
     plugin = _forbid_audit_plugin(tmp_path / "audit-plugin")
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(plugin), os.environ.get("PYTHONPATH")])))
@@ -39367,8 +39368,8 @@ def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_temp
     record = json.loads((run / "checks.json").read_text())
     assert record["passed"] is True
     assert "2 passed" in (run / "checks.log").read_text()
-    # The check's pytest temp is its own managed allocation's: nothing lands in the caller's TMPDIR,
-    # which sits inside the enclosing git checkout and project.
+    # The check's pytest temp is its own managed allocation's, under the allowed shorttmp root: nothing
+    # lands in the caller's TMPDIR, which sits inside the enclosing git checkout and project.
     assert not list(nested_tmp.glob("pytest-of-*")), "pytest kept its files under the caller's TMPDIR"
     assert not audit_log.exists(), audit_log.read_text()
 

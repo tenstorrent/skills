@@ -7831,7 +7831,7 @@ def _local_check_temp(kw: dict):
         managed = checkdirs.environment(output, env)
         managed["TTP_CHECKS_TMP_FD"] = str(guard.fileno())
         kw["env"] = checkdirs.for_check(managed)
-        kw["env"]["TTP_RUN_DIR"] = env["TTP_RUN_DIR"]   # as push.in_check_scratch: the run folder stays the caller's
+        kw["env"]["TTP_RUN_DIR"] = env["TTP_RUN_DIR"]   # only the temp is managed: a foreground check still writes to the caller's run folder
         kw["pass_fds"] = (*kw.get("pass_fds", ()), guard.fileno())
         yield
     finally:
