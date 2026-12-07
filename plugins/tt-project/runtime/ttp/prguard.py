@@ -732,7 +732,7 @@ def _form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict |
 
 
 def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
-                      live_body: str | None = None) -> str | None:
+                      live_body: str | None = None, real: str | None = None) -> str | None:
     """body_form_problem for a PR body a `gh api` call writes: a REST POST/PATCH to a pulls endpoint
     (`body` field, --input JSON) or a GraphQL createPullRequest/updatePullRequest."""
     from . import prbody
@@ -743,8 +743,7 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
     tagged = []
     try:
         bodies = prbody._rest_bodies(args, stdin_text, None) if rest else \
-            prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False,
-                                   tagged=tagged)[1]
+            prbody._graphql_bodies(args, stdin_text, None, real, api_host(args), tagged=tagged)[1]
     except prbody._Unread:
         return None   # gh cannot send what it cannot read either
     if rest:
@@ -1075,7 +1074,7 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
             return why
     if cmd == "api":
         return (_check_api(rest, real, db, stdin_text, allowed, seen)
-                or _api_form_problem(rest, stdin_text, cfg, live_body)
+                or _api_form_problem(rest, stdin_text, cfg, live_body, real)
                 or _api_body_problem(rest, real, stdin_text, cfg))
     return None
 

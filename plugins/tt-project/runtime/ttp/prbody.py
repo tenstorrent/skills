@@ -425,7 +425,7 @@ def graphql_bodies_any(args: list[str], stdin_text: str | None, cwd: str | None,
 
 def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, real: str | None = None,
                     host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True,
-                    nodes: list[str] | None = None,
+                    edits: list[tuple[str, str]] | None = None,
                     tagged: list[tuple[str, str]] | None = None) -> tuple[str, list[str]]:
     """The action and the PR bodies a GraphQL createPullRequest or updatePullRequest sets, and an
     updateIssue's unless every node it names is a plain issue (`issues`). Only the queries `match`
@@ -462,36 +462,47 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
     for q in queries:
         if issues and not GQL_PR_ONLY_RE.search(q) and _plain_issues(q, variable, value, real, host):
             continue
-        for m in GQL_BODY_RE.finditer(q):
-            block, string, var = m.groups()
-            if var:
-                bodies.append(_text(variable(var)))
-            elif string or not block:
-                try:
-                    bodies.append(json.loads(f'"{string}"'))
-                except ValueError:
-                    bodies.append(string)
+        found = [(m.start(), "body", m) for m in GQL_BODY_RE.finditer(q)]
+        found += [(m.start(), "input", m) for m in GQL_INPUT_VAR_RE.finditer(q)]
+        for pos, kind, m in sorted(found):
+            operation_action, operation = _graphql_operation_at(q, pos)
+            if kind == "input":   # the whole input object passed as a variable
+                v = variable(m.group(1))
+                if not isinstance(v, dict) or "body" not in v:
+                    continue
+                body = _text(value(v["body"]))
             else:
-                bodies.append(textwrap.dedent(block.replace('\\"""', '"""')).strip("\n"))
+                block, string, var = m.groups()
+                if var:
+                    body = _text(variable(var))
+                elif string or not block:
+                    try:
+                        body = json.loads(f'"{string}"')
+                    except ValueError:
+                        body = string
+                else:
+                    body = textwrap.dedent(block.replace('\\"""', '"""')).strip("\n")
+            bodies.append(body)
             if tagged is not None:
-                tagged.append((_graphql_action_at(q, m.start()), bodies[-1]))
-        for m in GQL_INPUT_VAR_RE.finditer(q):   # the whole input object passed as a variable
-            v = variable(m.group(1))
-            if isinstance(v, dict) and "body" in v:
-                bodies.append(_text(value(v["body"])))
-                if tagged is not None:
-                    tagged.append((_graphql_action_at(q, m.start()), bodies[-1]))
-        if nodes is not None:
-            try:
-                nodes.extend(_graphql_ids(q, variable, value))
-            except _Unread:
-                pass   # no node to fetch: the edit keeps the read-before-edit refusal
+                tagged.append((operation_action, body))
+            if edits is not None and operation_action == "edit":
+                try:
+                    nodes = _graphql_ids(operation, variable, value)
+                except _Unread:
+                    nodes = []
+                edits.append((nodes[0] if len(nodes) == 1 else "", body))
     return action, bodies
 
 
-def _graphql_action_at(q: str, pos: int) -> str:
-    operations = list(GQL_PR_ONLY_RE.finditer(q, 0, pos))
-    return "create" if operations and operations[-1].group(1) == "createPullRequest" else "edit"
+def _graphql_operation_at(q: str, pos: int) -> tuple[str, str]:
+    operations = list(GQL_PR_RE.finditer(q))
+    before = [m for m in operations if m.start() <= pos]
+    current = before[-1] if before else None
+    if not current:
+        return "edit", q
+    later = [m for m in operations if m.start() > current.start()]
+    end = later[0].start() if later else len(q)
+    return ("create" if current.group(1) == "createPullRequest" else "edit"), q[current.start():end]
 
 
 def _graphql_ids(q: str, variable, value) -> list[str]:

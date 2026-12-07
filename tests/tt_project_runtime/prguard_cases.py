@@ -34,10 +34,14 @@ def test_every_graphql_endpoint_spelling_gets_the_shared_write_decision():
     # A host-stripped GHE endpoint keeps its api/ prefix: is_graphql reads it, no caller needs a rewrite.
     assert [prguard._api_target([e])[0] for e in _GHE_GRAPHQL] == ["api/graphql", "API/GraphQL/"]
 
-    from ttp import prbody
-    query = r'query=mutation{updatePullRequest(input:{id:"node1",body:"""before \""" and body: "not another" after"""})}'
-    args = ["graphql", "-f", query]
-    assert prbody._graphql_bodies(args, None, None)[1] == ['before """ and body: "not another" after']
+    from ttp import prread
+    create = 'createPullRequest(input:{draft:true,body:$new}){clientMutationId}'
+    edit = 'updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}'
+    for mutation in (create + edit, edit + create):
+        args = ["api", "graphql", "-f", "query=mutation{" + mutation + "}",
+                "-f", "new=create", "-f", "body=edit"]
+        kind, fetch, body = prread._edit_target(args, None, "")
+        assert kind == "edit" and body == "edit" and "id=node1" in fetch
 
 
 def test_workers_gh_marks_ready_over_every_api_route_only_with_the_users_approval(env, tmp_path, monkeypatch):
@@ -589,16 +593,17 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
         rc, err, ran = gh(*args)
         assert rc == 0 and ran, (args, err)
 
-    query = 'query=mutation{updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
-    for body, wanted in ((same, 0), (same + "added\n", 1)):
-        assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
-        args = ("api", "graphql", "-f", query, "-f", f"body={body}")
-        if wanted == 0:
-            hook_allows(args)
-        rc, err, ran = gh(*args)
-        assert rc == wanted, (wanted, err)
-        if wanted:
-            assert ran == [] and "386 words of prose, over the cap of 360" in err, err
+    for operation, key in (("updatePullRequest", "pullRequestId"), ("updateIssue", "id")):
+        query = f'query=mutation{{{operation}(input:{{{key}:"node1",body:$body}}){{clientMutationId}}}}'
+        for body, wanted in ((same, 0), (same + "added\n", 1)):
+            assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+            args = ("api", "graphql", "-f", query, "-f", f"body={body}")
+            if wanted == 0:
+                hook_allows(args)
+            rc, err, ran = gh(*args)
+            assert rc == wanted, (wanted, err)
+            if wanted:
+                assert ran == [] and "386 words of prose, over the cap of 360" in err, err
 
     mixed = 'query=mutation{createPullRequest(input:{draft:true,body:$new}){clientMutationId} updatePullRequest(input:{pullRequestId:"node1",body:$body}){clientMutationId}}'
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0

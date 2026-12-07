@@ -90,17 +90,18 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
     rest = args[1:]
     endpoint, method = _api_target(rest)
     if is_graphql(endpoint):
-        nodes = []
+        edits = []
         bodies = _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search,
-                                 nodes=nodes)[1]
+                                 edits=edits)[1]
         if not bodies:
             return None
-        if len(nodes) != 1:
+        if len(edits) != 1 or not edits[0][0]:
             return "refused: edit one PR body per call in a run, so each is checked against its live body"
+        node, body = edits[0]
         query = "query=query($id:ID!){node(id:$id){... on PullRequest {url body id}}}"
-        fetch = ["api", *api_host(rest), "graphql", "-f", query, "-f", f"id={nodes[0]}",
+        fetch = ["api", *api_host(rest), "graphql", "-f", query, "-f", f"id={node}",
                  "--jq", ".data.node | {url, body}"]
-        return "edit", fetch, bodies[-1]
+        return "edit", fetch, body
     m = REST_PR_RE.match(endpoint) or API_ISSUE_RE.match(endpoint)
     if not m or not m.group(4):
         return None
