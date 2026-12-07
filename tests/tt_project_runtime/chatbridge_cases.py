@@ -5200,16 +5200,19 @@ def test_minute_quota_wait_stops_resending_after_the_client_disconnects(monkeypa
     assert "quota_until" not in st, st
 
 
-@pytest.mark.parametrize("error,resent", [(InterruptedError(), True), (ConnectionResetError(), False)],
-                         ids=["interrupted", "reset"])
-def test_minute_quota_retry_handles_disconnect_peek_errors(error, resent, mock_chat):
+@pytest.mark.parametrize("answer,resent", [
+    (BlockingIOError(), True), (InterruptedError(), True), (ConnectionResetError(), False), (b"", False)],
+    ids=["connected", "interrupted", "reset", "closed"])
+def test_minute_quota_retry_handles_disconnect_peek_results(answer, resent, mock_chat):
     from ttp import chatbridge
     up = mock_chat()
     body = _minute_body(time.time() + 60)
 
     class Peer:
         def recv(self, *args):
-            raise error
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
     calls, slept = [], []
     with chatbridge.Bridge(up.url, _CB_KEY, "example/model") as b:
