@@ -584,7 +584,7 @@ def test_superseded_ref_names_the_branch_of_a_done_task_whose_work_is_in_a_secon
 def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypatch, capsys):
     """A consolidated task branch needs no temporary branch: its archive tag, or the head its hand-off
     recorded, supplies the old head while the usual landing gates check the carrying commit."""
-    from ttp import cli, landed
+    from ttp import cli, integrate, landed
     p, repo, _, tid, path, branch, head = _landed_setup(env, monkeypatch)
     relanded = _git_out(repo, "rev-parse", "origin/proj")
     tag = f"archive/t{tid}-{branch}"
@@ -594,7 +594,7 @@ def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypat
 
     def superseded():
         try:
-            cli.main(["task", p.name, "superseded", str(tid), relanded])
+            cli.main(["task", p.name, "superseded", str(tid), relanded, "--ref", "origin/proj"])
         except SystemExit as e:
             assert e.code in (0, None)
         out = capsys.readouterr().out
@@ -605,6 +605,10 @@ def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypat
     p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
     _git_out(repo, "tag", "-d", tag)
     p.db.update_task(tid, result=json.dumps({"status": "done", "head": head}))
+    superseded()
+    p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
+    p.db.update_task(tid, result=json.dumps({"status": "done"}))
+    integrate.record_member_head(repo, tid, head)
     superseded()
 
 

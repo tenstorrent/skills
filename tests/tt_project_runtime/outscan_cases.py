@@ -464,11 +464,13 @@ def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_hi
     assert subprocess.run(["git", "cat-file", "-e", moved], cwd=repo).returncode != 0, "the tip is missing here"
     lines = [f"refs/heads/work {work} refs/heads/work {'0' * 40}"]
     scanned, real_log = [], outscan._log_problem
-    fetches, real_run = [], outscan.subprocess.run
+    fetches, fetch_timeouts, real_run = [], [], outscan.subprocess.run
 
     def run(args, *a, **kw):
         if isinstance(args, list) and "fetch" in args:
             fetches.append(args)
+            if fetch_timeouts:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
         return real_run(args, *a, **kw)
 
     def spy(revs, *a, **kw):
@@ -498,8 +500,16 @@ def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_hi
     again = _git_out(other, "rev-parse", "main")
     assert outscan._fetch_stops(str(tmp_path / "gone.git"), [again]).startswith("git fetch exited ")
     assert outscan.push_problem(lines, str(origin), p) is None and scanned == [f"{work}\n^{again}\n"], scanned
+    # (iii) a fetch that still times out says so, without reading history or reporting leaked content
+    _commit(other, "timeout.txt", "clean\n")
+    subprocess.run(["git", "-C", str(other), "push", "-q", "--no-verify", "origin", "main"], check=True,
+                   capture_output=True, env=plain)
+    fetch_timeouts.append(True)
     scanned[:] = []
-    # (iii) a push to an empty remote has nothing to stop at: it reads everything and finds the old leak
+    why = outscan.push_problem(lines, str(origin), p)
+    assert why and f"git fetch ran past {outscan.STOP_FETCH_S} s" in why, why
+    assert "GitHub token shape" not in why and scanned == [], (why, scanned)
+    # (iv) a push to an empty remote has nothing to stop at: it reads everything and finds the old leak
     empty = tmp_path / "empty.git"
     subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)
     why = outscan.push_problem(lines, str(empty), p)
