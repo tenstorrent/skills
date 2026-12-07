@@ -872,6 +872,7 @@ HARNESS_UNMERGED = "harness_review_unmerged"   # event: a harness task passed re
 HARNESS_OFF_BRANCH = "harness_off_branch"   # event: a harness task's work is on a branch not its own
 HARNESS_STRANDED = "harness_commit_stranded"   # event: a done harness task's commit is on no branch of its own
 HARNESS_STRANDED_KEY = "harness_stranded_seen"   # kv: done harness task id -> 'settled' once checked (land_stranded)
+SCRUB_RESUME_WINDOW_S = 2 * 86400   # how long after it ended a run's pending wide scrub is resumed at start
 HARNESS_STRANDED_WINDOW_S = 2 * 86400   # how long after it ended a done harness task is checked for stranded commits
 # sweep_unreviewed: a done (or long externally waiting) code task with an unlanded head and no review
 UNREVIEWED_EVENT = "review_unqueued"
@@ -16095,7 +16096,7 @@ class Daemon:
         WIDE_MARK "pending") when the daemon stopped starts again as a detached job, never in a step."""
         try:
             rows = self.p.db.q("SELECT id, dir FROM runs WHERE ended>?",
-                               (time.time() - 2 * 86400,))
+                               (time.time() - SCRUB_RESUME_WINDOW_S,))
             n = redact.resume_wide([self._run_dir(dict(r)) for r in rows], lambda d: d / "scrub.log")
             if n:
                 log(self.p, f"resumed {n} masking job(s) that were searching for a session")

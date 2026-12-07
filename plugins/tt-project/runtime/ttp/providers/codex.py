@@ -69,6 +69,8 @@ ROLLOUT_WINDOWS_FRESH_S = 180
 # The run's developer instructions are looked for in this many of its rollout's first lines, by
 # this long a prefix (characters) of the text the run passed.
 ROLLOUT_HEAD_LINES = 200
+RECENT_DAYS = 3   # day folders (today and before) searched for a rollout whose id names no day
+ID_DAY_SLACK = 1   # days either side of the day a version 7 id names (the folder uses local time)
 INSTRUCTIONS_PREFIX = 4096
 # Rollout items only a model reply writes: once one is there, the first request's context is complete.
 MODEL_ITEMS = ("reasoning", "function_call", "custom_tool_call", "local_shell_call", "web_search_call")
@@ -1017,7 +1019,7 @@ def _codex_homes(env: dict | None) -> list[Path]:
 
 def _recent_days() -> list[str]:
     now = datetime.now(timezone.utc)
-    return [(now - timedelta(days=d)).strftime("%Y/%m/%d") for d in (0, 1, 2)]
+    return [(now - timedelta(days=d)).strftime("%Y/%m/%d") for d in range(RECENT_DAYS)]
 
 
 def _session_days(session_id: str) -> list[str]:
@@ -1028,7 +1030,7 @@ def _session_days(session_id: str) -> list[str]:
     if not (len(hexed) == 32 and hexed[12] == "7" and re.fullmatch(r"[0-9a-fA-F]+", hexed)):
         return []
     day = datetime.fromtimestamp(int(hexed[:12], 16) / 1000, timezone.utc)
-    return [(day + timedelta(days=d)).strftime("%Y/%m/%d") for d in (-1, 0, 1)]
+    return [(day + timedelta(days=d)).strftime("%Y/%m/%d") for d in range(-ID_DAY_SLACK, ID_DAY_SLACK + 1)]
 
 
 def _auth() -> dict | None:

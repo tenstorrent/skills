@@ -75,6 +75,7 @@ CONNECTORS_OFF = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 # the connectors' wait (its changelog), MCP_TIMEOUT for the other servers. providers.<p>.connect_timeout_ms
 # sets the wait (the default below).
 CONNECT_TIMEOUT_MS = 20000
+SLUG_MAX = 200   # longest transcript folder name Claude Code keeps whole; a longer one is cut and hashed
 DEAD_BASE_URL = "http://127.0.0.1:9"   # nothing listens: a probe that must not reach the API
 WINDOW_PROBE_TIMEOUT_S = 30
 MIN_COMPACT_WINDOW = 100_000   # the CLI clamps its compaction window to MIN_COMPACT_WINDOW..LONG_WINDOW
@@ -464,7 +465,7 @@ class Claude(Provider):
         if not re.fullmatch(r"[A-Za-z0-9-]+", new_id or ""):
             return "bad session id"
         slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
-        if len(slug) > 200:   # Claude Code shortens such a folder's name with a hash
+        if len(slug) > SLUG_MAX:
             return "the run's working directory path is too long to place a session copy"
         src = [x for x in self.session_paths(session_id, src_cwd or cwd, env) if x.name == f"{session_id}.jsonl"]
         if not src:
@@ -1005,14 +1006,14 @@ def _config_dirs(env: dict | None) -> list[Path]:
 
 def _session_folders(cwd: str, env: dict | None) -> list[Path]:
     """Claude Code's transcript folders for a working directory: its path with every character but
-    letters and digits as "-" (one over 200 characters is cut and hashed, so the folders with that
+    letters and digits as "-" (one over SLUG_MAX characters is cut and hashed, so the folders with that
     start), under each config directory. None without a directory."""
     if not cwd:
         return []
     slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
     out: list[Path] = []
     for base in _config_dirs(env):
-        out += [base / "projects" / slug] if len(slug) <= 200 else (base / "projects").glob(f"{slug[:200]}-*")
+        out += [base / "projects" / slug] if len(slug) <= SLUG_MAX else (base / "projects").glob(f"{slug[:SLUG_MAX]}-*")
     return out
 
 
