@@ -5200,6 +5200,29 @@ def test_minute_quota_wait_stops_resending_after_the_client_disconnects(monkeypa
     assert "quota_until" not in st, st
 
 
+def test_minute_quota_retry_survives_an_interrupted_disconnect_peek(monkeypatch, tmp_path, mock_chat):
+    from ttp import chatbridge
+    up = mock_chat()
+    body = _minute_body(time.time() + 60)
+
+    class Peer:
+        def recv(self, *args):
+            raise InterruptedError
+
+    calls, slept = [], []
+    with chatbridge.Bridge(up.url, _CB_KEY, "example/model") as b:
+        def open_upstream(req):
+            calls.append(req)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError("upstream", 429, "quota", None,
+                                             io.BytesIO(json.dumps(body).encode()))
+            return object()
+        b._timed_open = lambda h, req, held: open_upstream(req)
+        b._sleep = slept.append
+        got = b._send(types.SimpleNamespace(connection=Peer()), lambda used: {"model": used})
+    assert got is not None and len(calls) == 2 and len(slept) == 1, (got, calls, slept)
+
+
 @pytest.mark.parametrize("ahead,kind", [
     (None, None),   # the hourly token quota (its resets_at is past)
     (1800, ("llm_tokens", "hourly", 100000000)),   # an hourly cut half an hour out

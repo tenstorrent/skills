@@ -1683,7 +1683,7 @@ class Bridge:
                     self._sleep(wait)
                     try:
                         gone = h.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
-                    except BlockingIOError:
+                    except (BlockingIOError, InterruptedError):
                         gone = False
                     except CLIENT_GONE:
                         gone = True
