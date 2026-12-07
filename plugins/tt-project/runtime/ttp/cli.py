@@ -9385,6 +9385,11 @@ def _leftover_orphans(a) -> int:
     if not leftoverstop.PROC.is_dir():
         print("ttp leftover-procs --orphans: no /proc on this host: nothing can be attributed", file=sys.stderr)
         return REFUSED_RC
+    from .push import _boxed
+    if _boxed():
+        print("ttp leftover-procs --orphans: this caller is sandboxed and cannot see the project's processes; "
+              "run it outside the sandbox", file=sys.stderr)
+        return REFUSED_RC
     stop = a.stop is not None and not a.dry_run
     r = leftoverstop.stop_orphans(p, a.pid, dry=not stop)
     for t in r["stopped"]:

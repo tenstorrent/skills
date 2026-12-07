@@ -462,6 +462,28 @@ def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, 
     assert "no longer exists" in next(t for t in found if t["pid"] == 100)["why"]
 
 
+def test_a_deleted_folder_in_a_running_test_session_is_not_a_deleted_sandbox(env, tmp_path, monkeypatch):
+    """A test removing its own checkout leaves a deleted cwd inside a sandbox whose session still runs (its
+    owner file names a live process): not an orphan. Once that process is gone, or the owner file with the
+    session folder is, it is."""
+    from ttp import leftoverstop, service
+    p = make(env)
+    unit = service.unit_name(p)
+    live, dead = tmp_path / "ttp-pytest-1-live", tmp_path / "ttp-pytest-1-dead"
+    for d, owner in ((live, "105 112"), (dead, "105 999")):
+        d.mkdir()
+        (d / "owner").write_text(owner)
+    procs = {105: {"cg": unit, "env": {"TTP_RUN_ID": "7"}},
+             116: {"cg": unit, "env": {}, "cwd": f"{live}/x/repo (deleted)"},
+             117: {"cg": unit, "env": {}, "cwd": f"{dead}/x/repo (deleted)"},
+             118: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/ttp-pytest-1-removed/x/repo (deleted)"},
+             119: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/elsewhere/repo (deleted)"}}
+    monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, procs))
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
+    found, _ = leftoverstop.orphans(p)
+    assert {t["pid"] for t in found} == {117, 118}, "a live session's deleted folder and any other deleted folder are not sandboxes"
+
+
 def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_path, capsys, monkeypatch):
     """`ttp leftover-procs --orphans` and `--dry-run` only list; `--orphans --stop` ends each orphan (the
     group whole when every member is one) and writes one low receipt event; a device user is left alone
@@ -504,6 +526,18 @@ def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkey
     with pytest.raises(SystemExit) as e:
         cli.main(["leftover-procs", "--orphans", "--stop"])
     assert e.value.code == 0 and "no orphaned processes" in capsys.readouterr().out
+
+
+def test_leftover_procs_orphans_refuses_a_sandboxed_caller(env, capsys, monkeypatch):
+    """A sandboxed caller sees only its own processes: it must not report "no orphans" (exit 2, a reason)."""
+    from ttp import cli, leftoverstop, push
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    monkeypatch.setattr(push, "_boxed", lambda: True)
+    monkeypatch.setattr(leftoverstop, "stop_orphans", lambda *a, **k: pytest.fail("must not look"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--orphans"])
+    assert e.value.code == 2 and "sandboxed" in capsys.readouterr().err
 
 
 def test_leftover_procs_stop_without_a_task_or_orphans_is_refused(env, capsys, monkeypatch):

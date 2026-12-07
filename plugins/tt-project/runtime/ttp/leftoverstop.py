@@ -467,14 +467,32 @@ SANDBOX = "ttp-pytest"   # the folder-name prefix of a test run's scratch sandbo
 SANDBOX_WHY = "its working folder is a deleted test sandbox"
 
 
+def _sandbox_gone(cwd: str) -> bool:
+    """Whether a working directory is inside a test sandbox whose session is over: its session folder (the
+    SANDBOX-prefixed one) is gone, or its owner file does not name a live process. A deleted folder inside a
+    session that still runs (a test removing its own checkout) is not one."""
+    root = ""
+    for part in cwd.removesuffix(" (deleted)").split("/"):
+        root += part + "/"
+        if part.startswith(SANDBOX):
+            break
+    else:
+        return False
+    try:
+        pid, start = (Path(root) / "owner").read_text().split()
+        return _start(int(pid)) != start
+    except (OSError, ValueError):
+        return True
+
+
 def _stale(pid: int, env: dict) -> str:
-    """Why `pid` has no owner ("" when it has one): its working directory is a deleted test sandbox, or its
+    """Why `pid` has no owner ("" when it has one): its working directory is a deleted test sandbox whose session is over, or its
     TTP_PROJECT folder no longer exists (a sandbox's own project is the usual case, so the sandbox is named first)."""
     try:
         cwd = os.readlink(PROC / str(pid) / "cwd")
     except OSError:
         cwd = ""
-    if cwd.endswith(" (deleted)") and SANDBOX in cwd:
+    if cwd.endswith(" (deleted)") and _sandbox_gone(cwd):
         return SANDBOX_WHY
     return "its project folder no longer exists" if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]) else ""
 
