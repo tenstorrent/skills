@@ -903,6 +903,8 @@ def status(projects: dict | None = None) -> dict:
 
 
 RUN_REARM_KEY = "run_rearm"   # rollout.*: whether a run may re-arm one project with evidence
+REARM_LOOKBACK_S = 2 * 86400   # a replay model must be live in this recent run window
+REARM_MIN_RUNS = 5   # below this sample the recent-model check is skipped
 COORD_MAX_KEY = "coordinator_max_level"   # rollout.*: the widest level a coordinator session sets (off or -1: none)
 
 
@@ -991,18 +993,19 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve() and path.parent.name.isdigit()), None)
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
                                  (int(path.parent.name),))
-    replay_id = row["id"] if owner is target and row else -1
+    replay_id = row["id"] if owner is target and row else 0
     counts = {}
     rows = target.db.q("SELECT id, provider, model, note, dir FROM runs WHERE started>=? AND started<? "
                        "AND status!='running' AND model!='' AND id!=? ORDER BY id",
-                       (now - 2 * 86400, now, replay_id))
+                       (now - REARM_LOOKBACK_S, now, replay_id))
     for r in rows:
         if glmshare.row_on_tt(r):
             model = glmshare.served_model(r["model"], r["note"], r["dir"])
             counts[model] = counts.get(model, 0) + 1
     total = sum(counts.values())
-    if total < 5:
-        return "", f"recent TT-model check skipped: {total} runs in the last 2 days (need 5)"
+    if total < REARM_MIN_RUNS:
+        return ("", f"recent TT-model check skipped: {total} runs in the last 2 days "
+                f"(need {REARM_MIN_RUNS})")
     model = glmshare.served_model(row["model"], row["note"], row["dir"]) if row else ""
     if model not in counts:
         used = ", ".join(f"{m} ({n})" for m, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
