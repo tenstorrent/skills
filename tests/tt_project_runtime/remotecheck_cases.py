@@ -5497,18 +5497,19 @@ def _health_setup(env, tmp_path, monkeypatch, hosts):
 
 def test_a_spill_host_health_probe_imports_pytest_through_the_wrapper_and_a_refusal_is_busy(
         env, tmp_path, monkeypatch):
-    """spillhealth.check over ssh: `<wrap> python3 -c 'import pytest'` exiting 0 is ok; the wrapper failing,
-    missing or exiting 75 without its refusal file fails; exit 75 with the file (TTP_WRAP_REFUSED) is busy;
-    an unreachable host fails naming ssh."""
+    """spillhealth.check over ssh: `<wrap> python3 -c 'import pytest'` exiting 0 is ok; the wrapper failing or
+    missing fails; exit 75 (with or without the file TTP_WRAP_REFUSED names) or that file with another code is
+    busy; an unreachable host fails naming ssh."""
     from ttp import spillhealth
     _health_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     wrap = tmp_path / "wrap.sh"
     wrap.write_text('#!/bin/sh\ncase "$(cat "$WRAP_MODE")" in\n  fail) echo boom; exit 1;;\n'
-                    '  refuse) : > "$TTP_WRAP_REFUSED"; exit 75;;\n  bare75) exit 75;;\nesac\nexec "$@"\n')
+                    '  refuse) : > "$TTP_WRAP_REFUSED"; exit 75;;\n  bare75) exit 75;;\n'
+                    '  file1) : > "$TTP_WRAP_REFUSED"; exit 1;;\nesac\nexec "$@"\n')
     wrap.chmod(0o755)
     mode = tmp_path / "mode"
     monkeypatch.setenv("WRAP_MODE", str(mode))
-    for m, state in (("ok", "ok"), ("fail", "fail"), ("refuse", "busy"), ("bare75", "fail")):
+    for m, state in (("ok", "ok"), ("fail", "fail"), ("refuse", "busy"), ("bare75", "busy"), ("file1", "busy")):
         mode.write_text(m)
         got = spillhealth.check("check-host-a", [str(wrap)])
         assert got["state"] == state, (m, got)
@@ -5519,6 +5520,32 @@ def test_a_spill_host_health_probe_imports_pytest_through_the_wrapper_and_a_refu
     assert down["state"] == "fail" and "ssh" in down["why"], down
     assert spillhealth.check("check-host-a", [])["state"] == "ok"
     assert spillhealth.wrap_words({"checks": {"spill_wrap_cmd": "tools/wrap.sh --low"}}) == [], "a tree path"
+
+
+def test_the_spill_health_probe_imports_pytest_from_the_pinned_env_a_wrapper_hides_as_a_check_run_does(
+        env, tmp_path, monkeypatch):
+    """A wrapper that sets its own PATH (no pytest there) hides the pinned env the probe made; a check run puts
+    TTP_CHECKS_ENV_BIN first again (remotecheck.REFRONT), so the probe does too: the host is healthy. A host
+    without that env's python3, or whose env could not be made, still fails."""
+    from ttp import runnerenv, spillhealth
+    _health_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    venv, bad = tmp_path / "venv-bin", tmp_path / "bad-bin"
+    venv.mkdir(), bad.mkdir()
+    (bad / "python3").write_text("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'pytest'\"; exit 1\n")
+    (bad / "python3").chmod(0o755)
+    wrap = tmp_path / "wrap.sh"
+    wrap.write_text(f'#!/bin/sh\nexec env PATH={bad}:/usr/bin:/bin "$@"\n')
+    wrap.chmod(0o755)
+    lines = {"s": f"export TTP_CHECKS_ENV_BIN={venv}\n"}
+    monkeypatch.setattr(runnerenv, "remote_lines", lambda *a, **k: lines["s"])
+    got = spillhealth.check("check-host-a", [str(wrap)])
+    assert got["state"] == "fail" and "ModuleNotFoundError" in got["why"], "no python3 in the pinned env: " + str(got)
+    (venv / "python3").write_text("#!/bin/sh\nexit 0\n")
+    (venv / "python3").chmod(0o755)
+    assert spillhealth.check("check-host-a", [str(wrap)])["state"] == "ok"
+    lines["s"] = "exit 5\n"
+    got = spillhealth.check("check-host-a", [str(wrap)])
+    assert got["state"] == "fail" and "could not be made" in got["why"], got
 
 
 def test_a_spill_host_failing_its_health_check_leaves_pick_until_it_passes_with_one_event(

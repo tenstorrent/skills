@@ -6,8 +6,9 @@ list and the account pool), so no host keeps getting runs it can only fail.
 The check, over ssh within PROBE_TIMEOUT_S: python3 is there, the pinned checks env is made or reused
 there (runnerenv.remote_lines; with checks.spill_install off only reused, and a host without a ready one is
 not failed here: that env is the default lock's, a check run there tests the project's own and takes the host
-out of its pool when it is missing, checkspill.no_install_off), and `<spill_wrap_cmd> python3 -c 'import pytest'` exits 0. A wrapper that
-refuses the run (it writes the file remotecheck.WRAP_REFUSED_ENV names, then exits FAULT_RC) is busy, not
+out of its pool when it is missing, checkspill.no_install_off), and `<spill_wrap_cmd> python3 -c 'import pytest'` exits 0,
+with the pinned env first on PATH again behind the wrapper, as in a check run (remotecheck.REFRONT). A wrapper
+that gives the run back (exits FAULT_RC, or writes the file remotecheck.WRAP_REFUSED_ENV names) is busy, not
 failing. No model and no claude CLI runs there. A wrapper given as a path relative to the project's tree
 cannot run without a copy of its commit, so the import then runs without it.
 
@@ -76,13 +77,13 @@ def script(wrap: list[str], build: bool = True) -> str:
     # As a check run (remotecheck._run_script): the wrapper under the real HOME, what it runs under the scratch one,
     # without the user's site packages (a wrapper may drop the export), which would pass here and fail a check.
     run = (f'env HOME="${{{remotecheck.REAL_HOME}:-$HOME}}" {shlex.join(wrap)} env HOME="$HOME" ' if wrap else "env ") \
-        + shlex.join(["PYTHONNOUSERSITE=1", "python3", "-c", "import pytest"])
+        + shlex.join(["PYTHONNOUSERSITE=1", "sh", "-c", remotecheck.REFRONT.rstrip() + "; exec python3 -c 'import pytest'"])
     return ("command -v python3 >/dev/null 2>&1 || { echo 'no python3 on PATH'; exit 4; }\n"
             + runnerenv.remote_lines(None, WHERE, "exit 5" if build else "exit 6", build)
             + f"mkdir -p {WHERE}; rm -f {refused}; export {remotecheck.WRAP_REFUSED_ENV}=\"$PWD\"/{refused}\n"
             + f"out=$({run} 2>&1); rc=$?\n"
             + "printf '%s\\n' \"$out\" | tail -n 3\n"
-            + f"[ \"$rc\" = {remotecheck.FAULT_RC} ] && {{ [ -e {refused} ] && exit 75; exit 76; }}\n"
+            + f"{{ [ \"$rc\" = {remotecheck.FAULT_RC} ] || [ -e {refused} ]; }} && exit 75\n"
             + "exit $rc\n")
 
 
@@ -103,7 +104,7 @@ def check(host: str, wrap: list[str], build: bool = True) -> dict:
     if r.returncode == 6:   # no ready env of the default lock, install off: the check run judges the project's own
         return {"state": "ok", "why": ""}
     why = {255: "ssh failed", 4: "no python3", 5: "the pinned checks env could not be made",
-           127: "the spill wrapper is missing", 76: "it exited 75 without writing its refusal file"}.get(r.returncode, f"`import pytest` exited {r.returncode}")
+           127: "the spill wrapper is missing"}.get(r.returncode, f"`import pytest` exited {r.returncode}")
     return {"state": "fail", "why": f"{why}: {tail}" if tail else why}
 
 
