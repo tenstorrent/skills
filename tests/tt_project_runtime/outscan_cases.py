@@ -434,12 +434,8 @@ def test_git_push_scan_looks_up_only_the_remote_tips_it_stops_at_and_fails_close
 
 
 
-def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_history(env, tmp_path, monkeypatch):
-    """A new branch (zero remote sha) on a remote with more branches than BRANCH_EXCLUDES_MAX stops only at
-    the remote's HEAD; when that tip moved since the last fetch, the scan had no stop left and read the
-    repository from its first commit (in a blobless clone, fetching every blob one by one). It now fetches
-    the advertised tips it lacks and stops at them; if that fails, it refuses fast and reads nothing; a push
-    to an empty remote still reads everything."""
+def _moved_remote_tip(env, tmp_path, monkeypatch):
+    """A clean work branch and a bare remote whose HEAD tip this clone has not fetched."""
     from ttp import outscan
     p, repo, push = _push_run(env, tmp_path, monkeypatch)
     origin = tmp_path / "leak-origin.git"
@@ -461,28 +457,28 @@ def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_hi
     monkeypatch.chdir(repo)
     _git_out(repo, "config", "fetch.negotiationAlgorithm", "noop")
     monkeypatch.setattr(outscan, "BRANCH_EXCLUDES_MAX", 0)
-    assert subprocess.run(["git", "cat-file", "-e", moved], cwd=repo).returncode != 0, "the tip is missing here"
     lines = [f"refs/heads/work {work} refs/heads/work {'0' * 40}"]
-    scanned, real_log = [], outscan._log_problem
-    fetches, fetch_timeouts, real_run = [], [], outscan.subprocess.run
+    return p, repo, origin, other, moved, work, lines, plain
 
-    def run(args, *a, **kw):
-        if isinstance(args, list) and "fetch" in args:
-            fetches.append(args)
-            if fetch_timeouts:
-                raise subprocess.TimeoutExpired(args, kw["timeout"])
-        return real_run(args, *a, **kw)
+
+def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_history(env, tmp_path, monkeypatch):
+    """A new branch (zero remote sha) on a remote with more branches than BRANCH_EXCLUDES_MAX stops only at
+    the remote's HEAD; when that tip moved since the last fetch, the scan had no stop left and read the
+    repository from its first commit (in a blobless clone, fetching every blob one by one). It now fetches
+    the advertised tips it lacks and stops at them; if that fails, it refuses fast and reads nothing; a push
+    to an empty remote still reads everything."""
+    from ttp import outscan
+    p, repo, origin, other, moved, work, lines, plain = _moved_remote_tip(env, tmp_path, monkeypatch)
+    assert subprocess.run(["git", "cat-file", "-e", moved], cwd=repo).returncode != 0, "the tip is missing here"
+    scanned, real_log = [], outscan._log_problem
 
     def spy(revs, *a, **kw):
         scanned.append(revs)
         return real_log(revs, *a, **kw)
     monkeypatch.setattr(outscan, "_log_problem", spy)
-    monkeypatch.setattr(outscan.subprocess, "run", run)
     # (i) the missing HEAD tip is fetched and the scan stops at it: the leak main already has is not read again
     assert outscan.push_problem(lines, str(origin), p) is None, scanned
     assert scanned == [f"{work}\n^{moved}\n"], scanned
-    assert fetches and all("fetch.negotiationAlgorithm=default" in cmd for cmd in fetches)
-    assert not (repo / ".git" / "shallow").exists()
     assert _git_out(repo, "cat-file", "-t", moved) == "commit"
     assert _git_out(repo, "rev-parse", "--abbrev-ref", "HEAD") == "work", "no ref of this repository moved"
     # (ii) a fetch that fails refuses fast, with nothing scanned and the fetch to run named
@@ -500,21 +496,49 @@ def test_git_push_scan_fetches_remote_tips_it_lacks_and_never_reads_the_whole_hi
     again = _git_out(other, "rev-parse", "main")
     assert outscan._fetch_stops(str(tmp_path / "gone.git"), [again]).startswith("git fetch exited ")
     assert outscan.push_problem(lines, str(origin), p) is None and scanned == [f"{work}\n^{again}\n"], scanned
-    # (iii) a fetch that still times out says so, without reading history or reporting leaked content
-    _commit(other, "timeout.txt", "clean\n")
-    subprocess.run(["git", "-C", str(other), "push", "-q", "--no-verify", "origin", "main"], check=True,
-                   capture_output=True, env=plain)
-    fetch_timeouts.append(True)
     scanned[:] = []
-    why = outscan.push_problem(lines, str(origin), p)
-    assert why and f"git fetch ran past {outscan.STOP_FETCH_S} s" in why, why
-    assert "GitHub token shape" not in why and scanned == [], (why, scanned)
-    # (iv) a push to an empty remote has nothing to stop at: it reads everything and finds the old leak
+    # (iii) a push to an empty remote has nothing to stop at: it reads everything and finds the old leak
     empty = tmp_path / "empty.git"
     subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)
     why = outscan.push_problem(lines, str(empty), p)
     assert why and "GitHub token shape" in why and _OUT_SHAPE not in why, why
     assert scanned == [f"{work}\n"], scanned
+
+
+def test_git_push_scan_fetch_negotiates_and_a_timeout_is_not_a_leak(env, tmp_path, monkeypatch):
+    """Even when repository config disables negotiation, fetching a missing remote tip uses normal
+    negotiation without making the clone shallow; a remaining timeout refuses before any history scan."""
+    from ttp import outscan
+    p, repo, origin, other, moved, work, lines, plain = _moved_remote_tip(env, tmp_path, monkeypatch)
+    fetches, timed_out, real_run = [], False, outscan.subprocess.run
+    scanned, real_log = [], outscan._log_problem
+
+    def run(args, *a, **kw):
+        if isinstance(args, list) and "fetch" in args:
+            fetches.append(args)
+            if timed_out:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+        return real_run(args, *a, **kw)
+
+    def spy(revs, *a, **kw):
+        scanned.append(revs)
+        return real_log(revs, *a, **kw)
+
+    monkeypatch.setattr(outscan.subprocess, "run", run)
+    monkeypatch.setattr(outscan, "_log_problem", spy)
+    assert outscan.push_problem(lines, str(origin), p) is None
+    assert fetches and all("fetch.negotiationAlgorithm=default" in cmd for cmd in fetches)
+    assert not (repo / ".git" / "shallow").exists()
+    assert _git_out(repo, "cat-file", "-t", moved) == "commit"
+
+    _commit(other, "timeout.txt", "clean\n")
+    subprocess.run(["git", "-C", str(other), "push", "-q", "--no-verify", "origin", "main"], check=True,
+                   capture_output=True, env=plain)
+    timed_out = True
+    scanned[:] = []
+    why = outscan.push_problem(lines, str(origin), p)
+    assert why and f"git fetch ran past {outscan.STOP_FETCH_S} s" in why, why
+    assert "GitHub token shape" not in why and scanned == [], (why, scanned)
 
 
 def _wrapped_git(repo, tmp_path, *args):
