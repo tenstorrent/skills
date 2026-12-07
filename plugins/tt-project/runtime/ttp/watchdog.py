@@ -74,25 +74,28 @@ def threshold(p: Project, cfg: dict, now: float, stalled: bool = False) -> float
     return (min(cfg["hang_s"], WATCHDOG_S) if stalled else cfg["hang_s"]) * 2 ** min(len(recent), 4)
 
 
+def _daemon_stall_record(p: Project, pid: int) -> dict:
+    """The STALL_FILE record daemon pid wrote, else {} (none, unreadable, or another pid's)."""
+    try:
+        rec = json.loads((p.state / STALL_FILE).read_text())
+        return rec if int(rec.get("pid") or 0) == pid else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def stalled_step(p: Project, pid: int, since: float) -> str | None:
     """The tick step daemon pid reported itself stalled in (STALL_FILE) after its last progress the
     watchdog saw (`since`), else None. "" when it stalled before its first step."""
+    rec = _daemon_stall_record(p, pid)
     try:
-        rec = json.loads((p.state / STALL_FILE).read_text())
-        if int(rec.get("pid") or 0) == pid and float(rec.get("at") or 0) >= since:
-            return str(rec.get("step") or "")
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    return None
+        return str(rec.get("step") or "") if rec and float(rec.get("at") or 0) >= since else None
+    except (ValueError, TypeError):
+        return None
 
 
 def stall_load(p: Project, pid: int) -> str:
     """The box load the stalled daemon pid named in STALL_FILE (boxload.box_load_text), else ''."""
-    try:
-        rec = json.loads((p.state / STALL_FILE).read_text())
-        return str(rec.get("load") or "") if int(rec.get("pid") or 0) == pid else ""
-    except (OSError, ValueError, TypeError, AttributeError):
-        return ""
+    return str(_daemon_stall_record(p, pid).get("load") or "")
 
 
 def last_tick(p: Project, pid: int) -> float | None:

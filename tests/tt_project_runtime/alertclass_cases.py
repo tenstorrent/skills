@@ -76,6 +76,7 @@ def _alert_posts(path):
 NOT_ALERTS = {
     ("cli.py", "_say_local"): "an inbound message ('user' or 'finding')",
     ("msgparts.py", "post"): "passes its caller's kind through; each caller's kind is checked here",
+    ("msgurgent.py", "_ack"): "ACK_KIND, the urgent message's ack",
 }
 
 

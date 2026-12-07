@@ -141,6 +141,49 @@ def test_the_tick_overrun_alert_names_the_functions_the_tick_is_in(env):
         th.join(10)
 
 
+def _subpackage_fn(name, body):
+    """Function `name` compiled as if it sat in ttp/providers/, the runtime's subpackage."""
+    import ttp.providers
+    ns = {"time": time}
+    exec(compile(f"def {name}(arg):\n    {body}\n", os.path.join(os.path.dirname(ttp.providers.__file__),
+                                                               "stall_case.py"), "exec"), ns)
+    return ns[name]
+
+
+def test_a_tick_stuck_in_a_subpackage_names_its_frame_running_and_stopped(env, monkeypatch):
+    """Frames in the runtime's subpackages (providers/) count as the runtime's: both where a running tick
+    is and where a stopped step was name them, innermost first, by their path under the package."""
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    d.cfg = p.config()
+    release, idents = threading.Event(), []
+    wait_in_provider = _subpackage_fn("wait_in_provider", "arg.wait(30)")
+
+    def tick():
+        idents.append(threading.get_ident())
+        d._run_step(lambda: wait_in_provider(release), "reap_runs")
+    th = threading.Thread(target=tick)
+    th.start()
+    try:
+        while not d._step_name:
+            time.sleep(0.01)
+        t = time.monotonic()
+        d._tick_ident, d._tick_began, d._moved = idents[0], t - dm.TICK_OVERRUN_S - 5, t
+        where = d.check_overrun(t)["where"]
+        assert re.match(r"providers/stall_case\.py:2 in wait_in_provider < daemon\.py:\d+ in _run_step", where), where
+    finally:
+        release.set()
+        th.join(10)
+    monkeypatch.setattr(dm, "STEP_BUDGET_S", 0.05)
+    monkeypatch.setattr(dm, "STEP_HARD_SLACK_S", 0.05)
+    sleep_in_provider = _subpackage_fn("sleep_in_provider", "time.sleep(arg)")
+    d2 = dm.Daemon(p.base)
+    d2._run_step(lambda: sleep_in_provider(30), "slow_provider")
+    held = next(iter(d2._step_stuck["slow_provider"]))
+    assert held.startswith("code at providers/stall_case.py:2 in sleep_in_provider"), held
+
+
 class _CutOff(BaseException):
     """What killing the daemon mid-step looks like to the code under it: nothing below catches it."""
 

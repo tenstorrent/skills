@@ -223,6 +223,12 @@ def scan(p, cfg: dict | None, now: float) -> list[dict]:
     return new
 
 
+def _ack(p, rec: dict, now: float) -> None:
+    """Post the ack of urgent record `rec` on p.db and mark it acked at `now`."""
+    p.db.post("out", ack_text(p, rec), chat=rec["chat"], kind=ACK_KIND, severity="normal", keep_tag=True)
+    rec["acked"] = now
+
+
 def ack_now(p, cfg: dict | None, db, now: float | None = None) -> list[str]:
     """The ack of each urgent message not yet acked, posted at once on `db`, a connection of the calling
     thread (Project.open_db): the urgent watch thread acks from outside a long tick. The reach and
@@ -237,8 +243,7 @@ def ack_now(p, cfg: dict | None, db, now: float | None = None) -> list[str]:
         recs, acked = records(db), []
         for key, rec in recs.items():
             if rec.get("acked") is None and not rec.get("closed") and not _answered(db, rec):
-                db.post("out", ack_text(q, rec), chat=rec["chat"], kind="urgent_ack", severity="normal", keep_tag=True)
-                rec["acked"] = now
+                _ack(q, rec, now)
                 acked.append(key)
         if acked:
             db.set_kv(KV, recs)
@@ -275,8 +280,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
                 rec["acked"] = now   # answered before the ack: the answer is the ack
             continue
         if rec.get("acked") is None:
-            db.post("out", ack_text(p, rec), chat=rec["chat"], kind="urgent_ack", severity="normal", keep_tag=True)
-            rec["acked"] = now
+            _ack(p, rec, now)
             changed = True
             out.append(f"ack {key}")
         # A turn that had it and ended with no reply (cut, failed, lost): reached again, so the next turn

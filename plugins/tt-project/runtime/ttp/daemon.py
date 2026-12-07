@@ -2169,10 +2169,7 @@ class Daemon:
             fh.write(f"--- {time.strftime('%Y-%m-%dT%H:%M:%S')} {what}, in step {step or '(before the steps)'}\n")
             fh.flush()
             faulthandler.dump_traceback(file=fh, all_threads=True)
-        try:
-            load = boxload.box_load_text(self.p.base)   # while it is still true: the box may calm down before the tick ends
-        except Exception:
-            load = ""
+        load = boxload.box_load_text(self.p.base)   # while it is still true: the box may calm down before the tick ends
         self._overrun = {"began": began, "moved": moved, "step": step, "stacks": str(path), "load": load,
                          "where": _running_at(self._tick_ident),
                          "stalled": stalled or bool(same and o.get("stalled"))}
@@ -2358,7 +2355,8 @@ class Daemon:
         """New inbound messages since the last look (the first look only sets the mark): on an urgent one
         (msgurgent.any_urgent), the urgent watch runs before the next step (_urgent_first) and the step
         running now is cut (stepclock.cut_step: it stops at its next safe point, at most URGENT_CUT_GRACE_S
-        on), its place kept for the next tick. Runs on the urgent watch thread, `conn` its own."""
+        on), its place kept for the next tick, and then its ack is posted (_ack_urgent_now). Runs on the urgent
+        watch thread, `conn` its own."""
         if self._urgent_seen is None:
             self._urgent_seen = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
             return False
@@ -2370,15 +2368,14 @@ class Daemon:
         if not msgurgent.any_urgent(self.cfg, rows, time.time() if now is None else now):
             return False
         self._urgent_due = True
-        self._ack_urgent_now()
         step = self._step_name if self._step_began is not None else ""
         if step and step != "watch_urgent_messages":
             self._cut_step = step   # before the cut, so the stop it lands is read as a cut
-            if not stepclock.cut_step(step, URGENT_CUT_GRACE_S):
-                if self._cut_step == step:
-                    self._cut_step = ""
-                return True
-            log(self.p, f"urgent message {rows[-1][0]}: cutting tick step {step} so its turn starts now")
+            if stepclock.cut_step(step, URGENT_CUT_GRACE_S):
+                log(self.p, f"urgent message {rows[-1][0]}: cutting tick step {step} so its turn starts now")
+            elif self._cut_step == step:
+                self._cut_step = ""
+        self._ack_urgent_now()   # after the cut: it may wait up to msgurgent.ACK_LOCK_WAIT_S for the lock
         return True
 
     def _step_budget(self) -> float:
@@ -5181,7 +5178,7 @@ class Daemon:
             if not rec:
                 return
             fmt = lambda ts: timefmt.short(float(ts), self.p)
-            cut = downtime.cut_short(db, rec)
+            cut = downtime.cut_step(db, rec)
             # Over and nothing lost (no run cut short, no schedule run missed): a feed line, not news for the chats.
             lost = cut or int(rec.get("missed") or 0)
             db.post("out", downtime.text(rec, fmt, cut), kind="info", severity="normal" if lost else "low",
@@ -24706,35 +24703,38 @@ def _watcher_timeout(payload: dict) -> int:
     return max(1, min(want, WATCHER_MAX_S))
 
 
+def _package_frames(pairs) -> list[str]:
+    """The STOP_FRAMES first of (frame, lineno) `pairs` in this package's code, subpackages such as
+    providers/ included and stepclock.py aside, in the order given, each as 'file:line in fn' with the
+    file relative to the package."""
+    here, out = os.path.dirname(os.path.abspath(__file__)), []
+    for f, n in pairs:
+        path = os.path.abspath(f.f_code.co_filename)
+        if path.startswith(here + os.sep) and os.path.basename(path) != "stepclock.py":
+            out.append(f"{os.path.relpath(path, here)}:{n} in {f.f_code.co_name}")
+            if len(out) == STOP_FRAMES:
+                break
+    return out
+
+
 def _running_at(ident: int) -> str:
-    """Where thread `ident` is now: the STOP_FRAMES innermost frames of this package (stepclock aside),
-    innermost first, as 'file:line in fn < file:line in fn ...'; '' where it is gone."""
+    """Where thread `ident` is now (_package_frames, innermost first), as 'file:line in fn < ...';
+    '' where it is gone."""
     frame = sys._current_frames().get(ident)
-    if frame is None:
-        return ""
-    here, frames = os.path.dirname(os.path.abspath(__file__)), []
-    for f, n in traceback.walk_stack(frame):
-        name = os.path.basename(f.f_code.co_filename)
-        if os.path.dirname(os.path.abspath(f.f_code.co_filename)) == here and name != "stepclock.py":
-            frames.append(f"{name}:{n} in {f.f_code.co_name}")
-    return " < ".join(frames[:STOP_FRAMES])
+    return " < ".join(_package_frames(traceback.walk_stack(frame))) if frame is not None else ""
 
 
 def _stopped_at(tb) -> str:
-    """The STOP_FRAMES innermost frames of this package (stepclock aside) in traceback `tb`, innermost
-    first, as 'code at file:line in fn < file:line in fn ...', and when the stop is inside a DB query
-    its first STOP_SQL_CHARS of SQL text (never its arguments)."""
-    here, frames, sql = os.path.dirname(os.path.abspath(__file__)), [], ""
-    while tb is not None:
-        code = tb.tb_frame.f_code
-        if os.path.dirname(os.path.abspath(code.co_filename)) == here and os.path.basename(code.co_filename) != "stepclock.py":
-            frames.append(f"{os.path.basename(code.co_filename)}:{tb.tb_lineno} in {code.co_name}")
-            if os.path.basename(code.co_filename) == "db.py" and isinstance(tb.tb_frame.f_locals.get("sql"), str):
-                sql = " ".join(tb.tb_frame.f_locals["sql"].split())[:STOP_SQL_CHARS]
-        tb = tb.tb_next
+    """Where traceback `tb` stopped (_package_frames, innermost first), as 'code at file:line in fn < ...',
+    and when the stop is inside a DB query its first STOP_SQL_CHARS of SQL text (never its arguments)."""
+    pairs = list(traceback.walk_tb(tb))[::-1]
+    frames = _package_frames(pairs)
     if not frames:
         return ""
-    return "code at " + " < ".join(frames[::-1][:STOP_FRAMES]) + (f"; SQL: {sql}" if sql else "")
+    db_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "db.py")
+    sql = next((" ".join(f.f_locals["sql"].split())[:STOP_SQL_CHARS] for f, _ in pairs
+                if os.path.abspath(f.f_code.co_filename) == db_file and isinstance(f.f_locals.get("sql"), str)), "")
+    return "code at " + " < ".join(frames) + (f"; SQL: {sql}" if sql else "")
 
 
 def _schedule_label(s: dict, payload: dict) -> str:

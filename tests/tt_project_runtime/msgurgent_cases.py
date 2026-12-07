@@ -811,8 +811,8 @@ def test_urgent_message_cuts_a_slow_routine_step_and_its_turn_starts_within_seco
 
 def test_urgent_message_is_acked_from_the_watch_thread_while_the_tick_step_is_stuck(env, monkeypatch):
     """The ack waited for the tick's own urgent step, so a tick stuck in a step held it for minutes. The
-    urgent watch thread now posts it on its own connection before it cuts the step, once: the tick's
-    pass that follows finds it acked."""
+    urgent watch thread now posts it on its own connection, once, right after it cuts the step (the ack may
+    wait for the urgent lock, and the cut must not wait with it): the tick's pass that follows finds it acked."""
     from ttp import daemon as dmod
     monkeypatch.setattr(dmod, "URGENT_CUT_GRACE_S", 0.5)
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
@@ -828,7 +828,7 @@ def test_urgent_message_is_acked_from_the_watch_thread_while_the_tick_step_is_st
     th.join(5)
     log_text = (p.state / "logs" / "daemon.log").read_text()
     ack, cut = log_text.find("from the urgent watch"), log_text.find("cutting tick step")
-    assert 0 <= ack < cut, "the ack was not posted by the watch thread before the step was cut:\n" + log_text[-1500:]
+    assert 0 <= cut < ack, "the watch thread did not cut the step and then post the ack:\n" + log_text[-1500:]
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
     d.watch_urgent_messages()
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1, "the tick posted a second ack"
