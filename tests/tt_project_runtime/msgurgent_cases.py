@@ -795,6 +795,7 @@ def test_urgent_message_cuts_a_slow_routine_step_and_its_turn_starts_within_seco
     def slow_pass():   # a stand-in for _stem over a large charter: no item, no budget check
         while time.perf_counter() - r0 < 20:
             clock[0] = t0 + (time.perf_counter() - r0)
+    d._step_long["maybe_coordinate"] = {"charter lint"}   # it was on its one long pass
     th, came = _urgent_during(d, p, clock, "urgent: the live stream is down for a customer", at_s=0.3)
     d._run_step(slow_pass, "maybe_coordinate")
     th.join(5)
@@ -802,6 +803,7 @@ def test_urgent_message_cuts_a_slow_routine_step_and_its_turn_starts_within_seco
     assert starts[0] - came[0] < 10, f"the urgent turn started {starts[0] - came[0]:.1f} s after the message"
     assert time.perf_counter() - r0 < 10, "the slow routine step was not cut"
     assert "maybe_coordinate" not in d._step_stuck, "a cut for an urgent message counted as a stuck step"
+    assert "maybe_coordinate" not in d._step_long, "a cut long pass is not granted again"
     assert not d._cut_step and not d._urgent_due
     log_text = (p.state / "logs" / "daemon.log").read_text()
     assert "cut for an urgent message" in log_text and "stopped at its budget" not in log_text
