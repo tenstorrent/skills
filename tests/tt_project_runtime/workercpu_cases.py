@@ -50,12 +50,13 @@ def test_a_ceiling_scope_carries_a_quota_and_a_low_weight_or_the_command_runs_as
     monkeypatch.setattr(workercpu, "_cpus", lambda: 32)
     log = _fake_scope(tmp_path, monkeypatch)
     argv, label = workercpu.wrap(["pytest", "-q"], 50, "ttp-x-1")
-    assert argv[:5] == ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
-    assert "--unit=ttp-x-1.scope" in argv and argv[-3:] == ["--", "pytest", "-q"]
-    assert "CPUQuota=1600%" in argv and f"CPUWeight={workercpu.WEIGHT}" in argv and workercpu.WEIGHT < 100
+    opts = workercpu.scoped(argv)
+    assert opts[:4] == ["--user", "--scope", "--quiet", "--collect"] and workercpu.scoped(["pytest"]) is None
+    assert "--unit=ttp-x-1.scope" in opts and argv[-2:] == ["pytest", "-q"]
+    assert "CPUQuota=1600%" in opts and f"CPUWeight={workercpu.WEIGHT}" in opts and workercpu.WEIGHT < 100
     assert label == "50% of 32 cores (CPUQuota=1600%, CPUWeight=20; all workers 85% of the cores)"
-    assert "--slice=ttpworkers.slice" in argv and "set-property --runtime ttpworkers.slice CPUQuota=2720% CPUWeight=20" in log.read_text()
-    assert workercpu.wrap(["a"], 1, "n")[0].count("CPUQuota=100%") == 1, "never below one core"
+    assert "--slice=ttpworkers.slice" in opts and "set-property --runtime ttpworkers.slice CPUQuota=2720% CPUWeight=20" in log.read_text()
+    assert workercpu.scoped(workercpu.wrap(["a"], 1, "n")[0]).count("CPUQuota=100%") == 1, "never below one core"
     # no ceiling: off, already in a check quota group, no cpu controller, no systemd --user manager
     assert workercpu.wrap(["a"], 0, "n") == (["a"], "no CPU ceiling (runner.cpu_ceiling_pct is off)")
     monkeypatch.setenv(cpuquota.GROUP_ENV, "g")
@@ -87,10 +88,10 @@ def test_a_worker_run_goes_in_a_ceiling_scope_records_it_and_never_fails_for_the
         runner.supervise(run_dir)
         ex = json.loads((run_dir / "exit.json").read_text())
         assert ex["rc"] == 0, "the run itself never fails for the ceiling"
-        label = (run_dir / "cpu-ceiling.txt").read_text() if pct else ""
+        label = (run_dir / workercpu.LABEL_FILE).read_text() if pct else ""
         out = (run_dir / "output.jsonl").read_text()
         if not pct:
-            assert not (run_dir / "cpu-ceiling.txt").exists() and "ceiling None" in out and kept == [], "off: no line"
+            assert not (run_dir / workercpu.LABEL_FILE).exists() and "ceiling None" in out and kept == [], "off: no line"
         elif "cpu memory" in ctl:
             assert "CPUQuota=" in label and "ceiling 40" in out and kept == []
         else:
@@ -123,25 +124,81 @@ def test_checks_and_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_ru
     assert workercpu.for_command(argv, {"TTP_PROJECT": "x", workercpu.ENV: "25"}, "check") == argv
     env = {"TTP_PROJECT": "x"}
     got = workercpu.for_command(argv, env, "job")
-    assert got[:3] == ["systemd-run", "--user", "--scope"] and "CPUQuota=200%" in got and got[-2:] == argv
+    assert workercpu.scoped(got)[:2] == ["--user", "--scope"] and "CPUQuota=200%" in workercpu.scoped(got) and got[-2:] == argv
     assert env[workercpu.ENV] == "25", "the job's own checks and jobs stay in its scope"
-    assert any(a.startswith("--unit=ttp-job-") for a in got)
+    assert any(a.startswith("--unit=ttp-job-") for a in workercpu.scoped(got))
     monkeypatch.setattr(Fake, "raw_config", lambda self: 1 / 0)
     assert workercpu.for_command(argv, {"TTP_PROJECT": "x"}, "job") == argv, "an unreadable config leaves the command as it is"
 
 
-def test_the_daemon_gives_workers_and_reviewers_a_ceiling_but_never_the_coordinator():
-    import inspect
-    from ttp import daemon
-    src = inspect.getsource(daemon.Daemon)
-    assert '"cpu_ceiling_pct": workercpu.setting(self.p.raw_config(), self.p.name)} if role != "coordinator" else {}' in src
+def test_the_daemon_gives_workers_and_reviewers_a_ceiling_but_never_the_coordinator(env):
+    from ttp.daemon import Daemon
+    p = make(env)
+    p.set_config("runner.cpu_ceiling_pct", 30)
+    d = Daemon(p.base)
+
+    def spec(role, cwd=None, **kw):
+        task = None
+        if role != "coordinator":
+            task = p.db.task(p.db.add_task(f"t {role}", "s", kind="review" if role == "reviewer" else "code",
+                                           tier="standard", origin="user"))
+        rid = d.start_run(role, "go", "fake", "standard", cwd or str(p.root), task=task, **kw)
+        (p.runs / str(rid) / "STOP").touch()
+        return json.loads((p.runs / str(rid) / "run.json").read_text())
+
+    assert spec("worker")["cpu_ceiling_pct"] == spec("reviewer")["cpu_ceiling_pct"] == 30
+    assert "cpu_ceiling_pct" not in spec("coordinator", str(p.base), read_only=True)
+
+
+def _failing_systemd_run(tmp_path, monkeypatch):
+    """The fake scope of _fake_scope, but systemd-run fails before it runs the command, as when the
+    manager refuses the unit at run time."""
+    import stat
+    _fake_scope(tmp_path, monkeypatch)
+    run = tmp_path / "fakebin" / "systemd-run"
+    run.write_text('#!/bin/sh\necho "Failed to start transient scope unit: refused" >&2\nexit 1\n')
+    run.chmod(stat.S_IRWXU)
+    monkeypatch.setenv("TTP_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir(exist_ok=True)
+
+
+def test_a_scope_that_fails_at_run_time_runs_the_command_at_the_lowest_priority_and_says_why_once(env, tmp_path, monkeypatch):
+    from ttp import workercpu
+    _fake_scope(tmp_path, monkeypatch)
+    code = "import os, sys; print('ran at', os.nice(0)); sys.exit(3)"
+    argv = workercpu.wrap([sys.executable, "-c", code], 50, "ttp-x-2")[0]
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr) == (3, "") and "ran at" in r.stdout, "a scope that starts: the command's own code"
+    assert not list(Path(tempfile.gettempdir()).glob("ttp-x-2.*")), "no mark left behind"
+    _failing_systemd_run(tmp_path, monkeypatch)
+    for i in range(2):
+        r = subprocess.run(workercpu.wrap([sys.executable, "-c", code], 50, f"ttp-x-3{i}")[0], capture_output=True,
+                           text=True, timeout=30)
+        assert r.returncode == 3 and r.stdout == f"ran at {max(os.nice(0), workercpu.LOW_NICE)}\n", "it still runs, niced"
+        said = "ttp: the CPU-ceiling scope did not start (systemd-run exited 1): the command runs without one"
+        assert (said in r.stderr) == (i == 0), "the reason once, not on every run"
+    check = workercpu.wrap([sys.executable, "-c", code], 50, "ttp-x-4", nice=0)[0]
+    assert subprocess.run(check, capture_output=True, text=True, timeout=30).stdout == f"ran at {os.nice(0)}\n", \
+        "a check keeps its own checks.nice"
+    assert not list(Path(tempfile.gettempdir()).glob("ttp-x-[34]*")), "no mark left behind"
+
+
+def test_a_check_quota_scope_that_fails_at_run_time_still_runs_the_check(env, tmp_path, monkeypatch, capfd):
+    from ttp import cpuquota
+    _failing_systemd_run(tmp_path, monkeypatch)
+    out = tmp_path / "ran"
+    monkeypatch.setattr(cpuquota, "_exec", lambda argv: subprocess.run(argv).returncode)   # not in place of pytest
+    rc = _main_in_process(cpuquota, {"idle": 2.0, "busy": 2.0, "probe": "", "every": 30.0, "cgroup": ""},
+                          ["sh", "-c", f'echo ran > {out}; exit 4'])
+    assert rc == 4 and out.read_text() == "ran\n", "the check ran, with its own exit code"
+    assert "no CPU-quota group (the CPU-quota scope did not start (systemd-run exited 1))" in capfd.readouterr().err
 
 
 def _fake_autogroups(monkeypatch, tree, nice=None):
-    """workercpu._tree returns `tree` (pid -> (parent, session)); autogroup reads and writes go to `nice`."""
-    from ttp import occupancy, workercpu
+    """The process table holds `tree` (pid -> (parent, session)); autogroup reads and writes go to `nice`."""
+    from ttp import jobstop, occupancy
     nice = {} if nice is None else nice
-    monkeypatch.setattr(workercpu, "_tree", lambda: dict(tree))
+    monkeypatch.setattr(jobstop, "_proc_table", lambda: {pid: (pp, sid, sid) for pid, (pp, sid) in tree.items()})
     monkeypatch.setattr(occupancy, "_autogroup_get", lambda pid: nice.get(pid, 0))
     monkeypatch.setattr(occupancy, "_autogroup_set", lambda pid, n: nice.__setitem__(pid, n) or "")
     return nice
@@ -158,17 +215,8 @@ def test_without_a_scope_every_session_a_run_starts_goes_to_its_nice_and_no_othe
     assert workercpu.lower_tree(100, 10, done) == 0 and done == {100, 102, 104}, "each session once"
 
 
-def test_the_real_process_table_reads_parents_and_sessions():
-    from ttp import workercpu
-    got = workercpu._tree()
-    if sys.platform.startswith("linux"):
-        assert got[os.getpid()] == (os.getppid(), os.getsid(0))
-    else:
-        assert got == {}
-
-
-def test_a_check_or_job_session_no_scope_holds_goes_to_the_lowest_priority(env, tmp_path, monkeypatch):
-    from ttp import project, workercpu
+def test_a_job_session_no_scope_holds_goes_to_the_lowest_priority_and_a_check_to_its_checks_nice(env, tmp_path, monkeypatch):
+    from ttp import project, testslots, workercpu
     nice = _fake_autogroups(monkeypatch, {})
 
     class Fake:
@@ -181,9 +229,15 @@ def test_a_check_or_job_session_no_scope_holds_goes_to_the_lowest_priority(env, 
     _fake_scope(tmp_path, monkeypatch, controllers="memory pids")
     workercpu.after_spawn(7, ["make"], {"TTP_PROJECT": "x"})
     workercpu.after_spawn(8, ["make"], {})
-    workercpu.after_spawn(9, ["systemd-run", "make"], {"TTP_PROJECT": "x"})
+    scoped = ["sh", "-c", workercpu.SCOPE_SH, workercpu.NAME, "m", "f", "19", "--user --scope", "make"]
+    workercpu.after_spawn(9, scoped, {"TTP_PROJECT": "x"})
     assert nice == {7: workercpu.LOW_NICE}, "only a project's command that no scope holds"
-    monkeypatch.setattr(workercpu, "lower", lambda pid: 1 / 0)
+    monkeypatch.setattr(testslots, "_cfg", lambda: {"checks": {"nice": 6}})
+    workercpu.after_spawn(10, ["nice", "-n", "6", "make"], {"TTP_PROJECT": "x"}, "check")
+    monkeypatch.setattr(testslots, "_cfg", lambda: {"checks": {"nice": False}})
+    workercpu.after_spawn(11, ["make"], {"TTP_PROJECT": "x"}, "check")
+    assert nice == {7: workercpu.LOW_NICE, 10: 6}, "a check keeps its checks.nice; none when checks.nice is false"
+    monkeypatch.setattr(workercpu, "lower", lambda pid, nice=0: 1 / 0)
     workercpu.after_spawn(7, ["make"], {"TTP_PROJECT": "x"})   # never raises
 
 

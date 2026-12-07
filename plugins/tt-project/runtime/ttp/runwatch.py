@@ -21,7 +21,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitmemo, glmharness, runner
+from . import gitmemo, glmharness, runner, workercpu
 from .project import Project, write_json
 from .providers import get_provider
 
@@ -109,7 +109,7 @@ def _entry(p: Project, r: dict, old: dict, now: float, base: list[str]) -> dict:
     e["wall"] = {"elapsed_s": round(now - started), "limit_s": limit,
                  "share": round((now - started) / float(limit), 3) if limit else None}
     try:
-        e["cpu"] = (run_dir / "cpu-ceiling.txt").read_text().strip()
+        e["cpu"] = (run_dir / workercpu.LABEL_FILE).read_text().strip()
     except OSError:
         pass
     e["steer"] = _steer(run_dir, r["provider"], spec)

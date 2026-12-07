@@ -18,7 +18,8 @@ For the quotas the smaller of the project's and the account's wins: a project ma
 
 The wrapper (main) starts the command in the group at the quota the probe gives now, probes again every
 interval and changes the quota in place (systemctl --user set-property / cpu.max) when the answer
-changes, and exits with the command's code; the command dies with it. A command already in a group (GROUP_ENV) gets no second one.
+changes, and exits with the command's code; the command dies with it. Should systemd-run fail at run time
+(the scope never starts), the command runs without a group, as below. A command already in a group (GROUP_ENV) gets no second one.
 Where neither systemd --user with the cpu controller nor a usable cgroup directory exists, the command
 runs as it is and one line says why (once per reason, not per run).
 """
@@ -31,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -38,6 +40,9 @@ GROUP_ENV = "TTP_CPU_GROUP"   # set inside a group: a nested check or sandbox ad
 PROBE_S, PROBE_MIN_S, PROBE_TIMEOUT_S = 30.0, 1.0, 20.0
 PERIOD_US = 100_000           # cpu.max's period
 CGROUP_ROOT = Path("/sys/fs/cgroup")
+# A scope's command: `sh -c STARTED_SH <mark> <command...>` removes the mark and becomes the command, so a
+# mark still there once systemd-run returned means the scope never started and the command never ran.
+STARTED_SH = 'rm -f "$0"; exec "$@"'
 
 
 def _cores(v) -> float | None:
@@ -124,9 +129,14 @@ def _quota_text(cores: float | None) -> str:
     return "no limit" if cores is None else f"{cores:g} core{'' if cores == 1 else 's'}"
 
 
+def once_file() -> Path:
+    """Where the last reason a command ran without a group is kept (_say_once, workercpu.SCOPE_SH)."""
+    return Path(os.environ.get("TTP_HOME") or Path.home() / ".tt-project") / "cpuquota-fallback.txt"
+
+
 def _say_once(why: str) -> None:
     """Say on stderr why the command runs without a group, once per reason on this account."""
-    mark = Path(os.environ.get("TTP_HOME") or Path.home() / ".tt-project") / "cpuquota-fallback.txt"
+    mark = once_file()
     try:
         if mark.read_text() == why:
             return
@@ -189,7 +199,13 @@ def main(args: list) -> int:
     if why is None:
         unit = f"{name}.scope"
         pct = [] if quota is None else ["-p", f"CPUQuota={round(quota * 100)}%"]
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", *pct, "--", *argv]
+        mark = Path(tempfile.gettempdir()) / f"{name}.starting"
+        try:
+            mark.touch()
+        except OSError:   # no way to tell a scope that never started: it goes ahead without the fallback
+            pass
+        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", *pct, "--",
+               "sh", "-c", STARTED_SH, str(mark), *argv]
 
         def apply(cores):
             v = "" if cores is None else f"{round(cores * 100)}%"
@@ -264,4 +280,8 @@ def main(args: list) -> int:
                       file=sys.stderr, flush=True)
     if child is not None:
         _rmdir(child)
+    elif mark.exists():   # systemd-run failed before the command ran: it runs without a group, never failed for it
+        mark.unlink(missing_ok=True)
+        _say_once(f"the CPU-quota scope did not start (systemd-run exited {rc})")
+        return _exec(argv)
     return rc if rc >= 0 else 128 - rc

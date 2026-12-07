@@ -2649,7 +2649,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   until a ring arms it). Where no scope can limit CPU (no systemd --user manager, the cpu controller
   not delegated to it: it needs `Delegate=cpu` on user@.service; macOS) a run never fails for it: the
   run and its jobs go to nice 19 instead (checks keep `checks.nice`), and status says
-  "no CPU ceiling" and why. `ttp status`, the run view and the web app show each run's line.
+  "no CPU ceiling" and why. A scope systemd-run cannot start at run time is the same: the command
+  runs without one at that priority, and the reason is printed once. `ttp status`, the run view and the web app show each run's line.
 - Parallel code tasks that build the same files: when a code task is added whose spec names repo
   paths another open code task's spec or branch names, or that a done task's branch still to land
   adds or changes, the task is still added, but its task_add result and its line in the coordinator's

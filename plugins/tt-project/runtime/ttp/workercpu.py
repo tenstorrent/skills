@@ -8,8 +8,11 @@ job `ttp detach` starts for the daemon runs in a transient `systemd-run --user -
 CPUQuota (runner.cpu_ceiling_pct of the CPUs the daemon may use, its affinity, per run) and CPUWeight
 WEIGHT. The scope sits in SLICE (below) or else app.slice, a sibling of the daemon's service group, and
 SLICE too has CPUWeight WEIGHT against the default 100: under contention the daemons and coordinators
-(never wrapped) get five times the workers' share. The scope execs the command in place, so its pid and process group are the run's. The commands a
-run starts stay in its scope, detached jobs included.
+(never wrapped) get five times the workers' share. A small shell (SCOPE_SH) starts the scope and stays its
+parent, in the run's process group; the scope execs the command in place. The commands a run starts stay in
+its scope, detached jobs included. Where systemd-run fails at run time (the scope never starts), that shell
+runs the command with no scope at LOW_NICE instead (a check at its own checks.nice), says why once on
+stderr (cpuquota's once-per-reason mark) and never fails the run for it.
 
 All the scopes of all projects on the host sit in one parent slice, SLICE, whose CPUQuota is the account
 setting runner.host_cpu_pct (default HOST_PCT, 0 = no shared slice) of the host's cores, so their total
@@ -35,6 +38,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 
 from . import cpuquota
@@ -49,6 +53,17 @@ HOST_PCT = 85            # default share of the host's cores for all scopes toge
 LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
 LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
 SWEEP_S = 5              # how often keep_low looks for new sessions of a run
+PROBE_CACHE_S = 60       # how long _why_not's answer holds
+NAME = "ttp-cpu-ceiling"   # SCOPE_SH's $0
+# `sh -c SCOPE_SH NAME <mark> <once file> <fallback nice> <systemd-run options> <command...>`: the scope's
+# command first removes the mark, so a mark still there once systemd-run returned means the scope never
+# started; the command then runs with no scope, at the fallback nice (0: as it is), the reason said once.
+SCOPE_SH = ('m=$1 f=$2 n=$3 o=$4; shift 4; : >"$m" 2>/dev/null || exec systemd-run $o -- "$@"; '
+            f'systemd-run $o -- sh -c \'{cpuquota.STARTED_SH}\' "$m" "$@"; c=$?; [ -e "$m" ] || exit $c; rm -f "$m"; '
+            'w="the CPU-ceiling scope did not start (systemd-run exited $c)"; '
+            '[ "$(cat "$f" 2>/dev/null)" = "$w" ] || { echo "ttp: $w: the command runs without one" >&2; '
+            '{ printf %s "$w" >"$f"; } 2>/dev/null; }; [ "$n" = 0 ] || { echo "$n" >"/proc/$$/autogroup"; } 2>/dev/null; '
+            '[ "$n" = 0 ] || ! command -v nice >/dev/null || exec nice -n "$n" "$@"; exec "$@"')
 
 _probe: tuple[float, str | None] = (0.0, None)
 
@@ -120,7 +135,7 @@ def _why_not() -> str | None:
     """Why no scope can limit CPU here (cpuquota._systemd), asked at most once a minute."""
     global _probe
     now = time.monotonic()
-    if now - _probe[0] > 60 or not _probe[0]:
+    if now - _probe[0] > PROBE_CACHE_S or not _probe[0]:
         _probe = (now, cpuquota._systemd())
     return _probe[1]
 
@@ -134,9 +149,10 @@ def _cpus() -> int:
         return os.cpu_count() or 1
 
 
-def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT) -> tuple[list, str]:
+def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT, nice: int = LOW_NICE) -> tuple[list, str]:
     """`argv` inside a ceiling scope named `name` at `pct` percent of the host's cores (and the label for
-    status), or as it is with a label saying why there is no ceiling."""
+    status), or as it is with a label saying why there is no ceiling. Should the scope not start at run
+    time, the command runs without one at nice `nice` (SCOPE_SH)."""
     if not pct:
         return list(argv), "no CPU ceiling (runner.cpu_ceiling_pct is off)"
     if os.environ.get(cpuquota.GROUP_ENV):
@@ -148,10 +164,17 @@ def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT) -> tuple[list, s
     host = host_pct()
     if host:
         _slice_quota(cores, host)
-    cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope",
-           *([f"--slice={SLICE}"] if host else []), "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={weight}", "--", *argv]
+    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *([f"--slice={SLICE}"] if host else []),
+            "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={weight}"]
+    mark = os.path.join(tempfile.gettempdir(), f"{name}.starting")
+    cmd = ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(nice), " ".join(opts), *argv]
     return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={weight}"
                  + (f"; all workers {host}% of the cores)" if host else ")"))
+
+
+def scoped(argv: list) -> list | None:
+    """The systemd-run options of a scoped command (wrap), or None when `argv` is not one."""
+    return argv[7].split() if argv[:4] == ["sh", "-c", SCOPE_SH, NAME] and len(argv) > 7 else None
 
 
 def unit_name(kind: str) -> str:
@@ -176,10 +199,11 @@ def for_command(argv: list, env: dict, kind: str) -> list:
     pct = _pct(env)
     if not pct:
         return list(argv)
-    got = wrap(argv, pct, unit_name(kind), weight=CHECK_WEIGHT if kind == "check" else WEIGHT)[0]
-    if kind == "check":   # checks have checks.nice
+    check = kind == "check"   # checks have checks.nice, in their argv
+    got = wrap(argv, pct, unit_name(kind), weight=CHECK_WEIGHT if check else WEIGHT, nice=0 if check else LOW_NICE)[0]
+    if check:
         return got
-    if got[:1] == ["systemd-run"]:
+    if scoped(got) is not None:
         env[ENV] = str(pct)   # its own checks and jobs stay in its scope
     elif shutil.which("nice"):
         got = ["nice", "-n", str(LOW_NICE), *got]
@@ -196,46 +220,38 @@ def lower(pid: int, nice: int = LOW_NICE) -> str:
     return "" if now >= nice else occupancy._autogroup_set(pid, nice)
 
 
-def after_spawn(pid: int, argv: list, env: dict) -> None:
-    """The fallback for a check or job started in a session of its own (`pid` leads it) that no scope holds;
-    never raises, so a started command is never left behind."""
+def _check_nice() -> int:
+    """The nice a check command runs at (testslots: checks.nice, 0 when it is false)."""
+    from . import testslots
+    cfg = testslots._cfg()
+    return 0 if testslots.priority_args(cfg) is None else testslots.nice_level(cfg)
+
+
+def after_spawn(pid: int, argv: list, env: dict, kind: str = "job") -> None:
+    """The fallback for a check or job started in a session of its own (`pid` leads it) that no scope holds:
+    a job's session goes to LOW_NICE, a check's to its checks.nice. Never raises, so a started command is
+    never left behind."""
     try:
-        if argv[:1] != ["systemd-run"] and _pct(env) and _why_not():
-            lower(pid)
+        if scoped(argv) is None and _pct(env) and _why_not():
+            if nice := LOW_NICE if kind == "job" else _check_nice():
+                lower(pid, nice)
     except Exception:
         pass
-
-
-def _tree() -> dict[int, tuple[int, int]]:
-    """pid -> (parent pid, session id) of every process (Linux /proc), {} elsewhere."""
-    out = {}
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return out
-    for n in names:
-        if n.isdigit():
-            try:
-                with open(f"/proc/{n}/stat") as f:
-                    rest = f.read().rsplit(")", 1)[1].split()
-                out[int(n)] = (int(rest[1]), int(rest[3]))
-            except (OSError, IndexError, ValueError):
-                pass
-    return out
 
 
 def lower_tree(root: int, nice: int, done: set) -> int:
     """Lower every session led by `root` or a process under it, once each (`done`); how many are at
     `nice` or lower now."""
-    tree = _tree()
+    from .jobstop import _proc_table
+    tree = _proc_table() or {}
     kids: dict[int, list] = {}
-    for pid, (ppid, _) in tree.items():
+    for pid, (ppid, _, _) in tree.items():
         kids.setdefault(ppid, []).append(pid)
     todo, n = [root], 0
     while todo:
         pid = todo.pop()
         todo += kids.get(pid, [])
-        if pid in tree and tree[pid][1] == pid and pid not in done:
+        if pid in tree and tree[pid][2] == pid and pid not in done:
             done.add(pid)
             n += not lower(pid, nice)
     return n
