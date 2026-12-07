@@ -943,7 +943,7 @@ def test_the_daemon_loop_returns_while_the_wave_judges_read_cold_run_tails(env, 
             reads.append(str(file))
             readers.add(threading.get_ident())
             if threading.get_ident() != me:
-                gate.wait(30)   # a tail read stays pending until the loop pass below has returned
+                gate.wait(5)   # a tail read stays pending until the loop pass below has returned
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)

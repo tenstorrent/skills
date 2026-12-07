@@ -766,15 +766,9 @@ def _locked_job(p, tid, broker, name="loop", status="running", lock="builddir"):
     r = _ttp_run(p, "detach", "--lock", lock, name, "--", "sh", "-c", loop, env={"TTP_RUN_DIR": str(run_dir)})
     assert r.returncode == 0, r.stderr
     rc = (run_dir / f"{name}.rc").resolve()
-    started = rc.with_suffix(".started")
-    assert _wait_for_path(started), "the job's wrapper never started"
-    pgid = int(started.read_text().split()[0])
-    try:   # a failure from here on still ends the job: its caller's `finally` never gets the group
-        assert _wait_for_path(broker / "client.pid"), "the job's broker client never ran"
-        p.db.update_task(tid, status=status)
-    except BaseException:
-        _end_group(pgid)
-        raise
+    assert _wait_for_path(broker / "client.pid")
+    pgid = int(rc.with_suffix(".started").read_text().split()[0])
+    p.db.update_task(tid, status=status)
     return rc, pgid
 
 
@@ -973,18 +967,17 @@ def test_a_broker_job_is_ended_only_on_an_exact_owner_and_command_match(env, tmp
         proc.wait()
 
 
-def test_a_locked_job_whose_client_never_runs_leaves_no_process_of_its_group(env, tmp_path, monkeypatch):
+def test_a_locked_jobs_loop_ends_once_its_brokers_stub_is_gone(env, tmp_path):
+    """A test cut off before its teardown leaves its job's loop behind; the loop ends on its own once its
+    temp dir is removed, rather than spinning on a client that no longer exists."""
     from ttp import jobstop
     p = make(env)
     broker = _stub_broker(tmp_path)
-    (broker / "tt-device-mcp").write_text("#!/bin/sh\nsleep 60\n")   # a client that never records its pid
+    (broker / "tt-device-mcp").write_text(f'#!/bin/sh\necho $$ >{shlex.quote(str(broker / "client.pid"))}\nexec sleep 600\n')
     tid = p.db.add_task("cancelled", "s", kind="work", tier="light", origin="user")
-    real = _wait_for_path
-    monkeypatch.setitem(globals(), "_wait_for_path",
-                        lambda path, timeout=20: real(path, 2 if path.name == "client.pid" else timeout))
-    with pytest.raises(AssertionError, match="broker client never ran"):
-        _locked_job(p, tid, broker)
-    pgid = int((p.runs / f"stop-{tid}" / "loop.started").read_text().split()[0])
+    rc, pgid = _locked_job(p, tid, broker)
+    (broker / "tt-device-mcp").unlink()
+    os.kill(int((broker / "client.pid").read_text()), signal.SIGKILL)
     deadline = time.time() + 20
     while jobstop.members(pgid) and time.time() < deadline:
         time.sleep(0.05)
