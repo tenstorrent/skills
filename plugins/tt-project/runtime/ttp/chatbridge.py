@@ -1630,11 +1630,12 @@ class Bridge:
 
     def _send(self, h: _Handler, make, whole: bool = False) -> tuple | None:
         """The upstream answer to the call `make(model)` builds, after capacity waits, a rejected effort
-        field's retry and swaps: (response, request sent), or None once an error was answered to `h`.
+        field's retry and swaps: (response, request sent), or None once an error was answered to `h`
+        or its client disconnected.
         `whole`: the client wants one whole answer, which `make` asks the upstream to stream (_streamed);
         a 400 naming the stream sends it again without."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
-        held = [0.0]   # this call's waits (pace, quota, busy, slot): no bytes reach the client meanwhile
+        held = [0.0]   # this call's waits (pace, busy, slot): no bytes reach the client meanwhile
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
                 used, fields = self.model, dict(self.fields)
