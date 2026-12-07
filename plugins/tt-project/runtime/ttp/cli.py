@@ -7830,12 +7830,8 @@ def _local_check_temp(kw: dict):
     try:
         managed = checkdirs.environment(output, env)
         managed["TTP_CHECKS_TMP_FD"] = str(guard.fileno())
-        managed = checkdirs.for_check(managed)
-        for key in ("TTP_RUN_DIR", "TTP_CHECK_OUTPUT_DIR"):   # only the temp is managed: the caller's reports stay where it put them
-            managed.pop(key, None)
-            if key in env:
-                managed[key] = env[key]
-        kw["env"] = managed
+        kw["env"] = checkdirs.for_check(managed)
+        kw["env"]["TTP_RUN_DIR"] = env["TTP_RUN_DIR"]   # as push.in_check_scratch: the run folder stays the caller's
         kw["pass_fds"] = (*kw.get("pass_fds", ()), guard.fileno())
         yield
     finally:
