@@ -251,7 +251,8 @@ Every project cuts its queue times with the resources its charter allows (the te
   that item next tick. Each stop is one handled `tick_step_slow` event naming the step and command;
   a step stopped on the same item 3 times (counted per item) adds one handled `tick_step_stuck` event naming it.
   Three overruns of one step within 10 min are one queued `tick_step_incident` for the coordinator,
-  naming the step, its overrun count and its slowest call, once per incident.
+  naming the step, its overrun count and its slowest call, once per incident. A step that names no
+  item it works on is named with the code line its stop landed on, with no time: that line did not take the step's time.
   Set it with `ttp config <project> watchdog.step_budget_s <seconds>`. Reaping a coordinator run is
   never stopped by this budget: its answer is applied whole in one go, however long that takes.
 - Daemon not running → its service restarts it. On macOS launchd's KeepAlive does that only while the

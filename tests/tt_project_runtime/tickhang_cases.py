@@ -557,7 +557,7 @@ def test_a_step_stopped_at_its_budget_naming_no_item_names_the_code_line_it_was_
     monkeypatch.setattr(slop, "scan_files", lambda *a, **k: time.sleep(30))
     d._run_step(lambda: deslop.plan(p, {"deslop": {"enabled": True}}), "slow_plan")
     [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
-    assert "held longest by code at deslop.py:" in ev["text"] and "in plan" in ev["text"], ev["text"]
+    assert "stopped at its budget in code at deslop.py:" in ev["text"] and "in plan" in ev["text"], ev["text"]
     assert next(iter(d._step_stuck["slow_plan"])).startswith("code at deslop.py:")
 
 
@@ -572,7 +572,7 @@ def test_a_step_stopped_at_its_budget_names_the_callers_of_the_line_it_was_on(en
     monkeypatch.setattr(slop, "scan_files", lambda *a, **k: time.sleep(30))
     d._run_step(lambda: deslop.plan(p, {"deslop": {"enabled": True}}), "slow_plan")
     [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
-    held = ev["text"].split("held longest by ", 1)[1]
+    held = ev["text"].split("stopped at its budget in ", 1)[1]
     assert held.startswith("code at deslop.py:") and " < daemon.py:" in held and "in _run_step" in held, held
     assert held.index("in plan") < held.index("in _run_step")
 
@@ -599,7 +599,7 @@ def test_a_step_stopped_inside_a_db_query_names_its_sql_and_never_its_arguments(
             p.db.conn = real
     d._run_step(step, "slow_query")
     [ev] = p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")
-    held = ev["text"].split("held longest by ", 1)[1]
+    held = ev["text"].split("stopped at its budget in ", 1)[1]
     assert held.startswith("code at db.py:") and "in q <" in held, held
     assert "SQL: SELECT id FROM tasks WHERE title=? AND spec LIKE ?" in held, held
     assert "arg-value-1" not in ev["text"] and "arg-2" not in ev["text"]
