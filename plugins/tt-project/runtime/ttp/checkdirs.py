@@ -158,12 +158,10 @@ def for_check(env: dict) -> dict:
     """Assign managed scratch only at the guarded check subprocess boundary."""
     if tmp := scratch(env):
         folder = Path(env['TTP_CHECK_OUTPUT_DIR']).parent.parent / FOLDER
-        env.update({k: tmp for k in ('TMPDIR', 'TMP', 'TEMP', 'PYTEST_DEBUG_TEMPROOT')})
+        env.update({k: tmp for k in ('TMPDIR', 'TMP', 'TEMP')})
         # Preserve user ceilings; this one only bounds discovery beneath check-runs.
         inherited = env.get('GIT_CEILING_DIRECTORIES', '')
         env['GIT_CEILING_DIRECTORIES'] = os.pathsep.join(filter(None, (inherited, str(folder))))
-    elif env.get('TMPDIR'):
-        env['PYTEST_DEBUG_TEMPROOT'] = env['TMPDIR']
     return env
 
 

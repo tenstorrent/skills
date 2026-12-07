@@ -496,12 +496,9 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     starts the command (its own `set -e` step tripping on a busy host) is then a host fault, not the check's exit."""
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
-    tmp = f"{q}/.git/ttp-temp"
-    cmd = (f"mkdir -p {tmp}\nexport TMPDIR={tmp} TMP={tmp} TEMP={tmp} PYTEST_DEBUG_TEMPROOT={tmp} "
-           f"GIT_CEILING_DIRECTORIES=\"${{GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}}\"{tmp}:{q}/.git\n{cmd}")
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
-        w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME" GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES"'
+        w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME"'
     run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)}".lstrip()
     has = ""
     if wrap:

@@ -46056,50 +46056,18 @@ def test_detached_checks_recovery_preserves_scratch_after_supervisor_killed(env,
                     pass
 
 
-@pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
-def test_local_check_pytest_temp_goes_with_its_managed_allocation(env, tmp_path, monkeypatch, stopped):
-    """A local command's pytest tree goes with its own allocation on a pass or a timeout kill."""
+def test_foreground_checks_keep_worker_temporary_environment(env, tmp_path, monkeypatch):
     from ttp import cli
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    monkeypatch.setenv("TTP_TEST_SHORT_TMP", str(tmp_path / "short-tmp"))
-    seen = tmp_path / "local-tree"
-    external = tmp_path / "inherited-external-root"
-    code = ("import os,pathlib,time; "
-            "root=pathlib.Path(os.environ.get('PYTEST_DEBUG_TEMPROOT') or os.environ['TMPDIR']); "
-            "tree=root/'pytest-of-check'/'pytest-0'; tree.mkdir(parents=True); "
-            f"pathlib.Path({str(seen)!r}).write_text(str(tree)); " + ("time.sleep(60)" if stopped else ""))
-    check_env = dict(os.environ)
+    scratch = run / "tmp"
+    scratch.mkdir()
     for key in ("TMPDIR", "TMP", "TEMP"):
-        check_env.pop(key, None)
-    check_env.update(TTP_PROJECT=str(p.base), TTP_RUN_DIR=str(run), PYTEST_DEBUG_TEMPROOT=str(external))
-    argv = [sys.executable, "-c", code]
-    from ttp import checkdirs
-    stale = checkdirs.new(p.state)
-    owner = json.loads((stale / checkdirs.OWNER).read_text())
-    owner["pid"] = 2 ** 22 + 1
-    (stale / checkdirs.OWNER).write_text(json.dumps(owner))
-    live = checkdirs.new(p.state)
-    guard = checkdirs.take(live)
-    foreign = stale.parent / "another-tool"
-    foreign.mkdir()
-    (foreign / "keep").write_text("untouched")
-    try:
-        if stopped:
-            with pytest.raises(subprocess.TimeoutExpired):
-                cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=0.1)
-        else:
-            assert cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) == 0
-        tree = pathlib.Path(seen.read_text())
-        assert not tree.is_relative_to(external), "pytest inherited the external root"
-        assert not tree.exists(), "the local check's pytest tree outlived its command"
-        assert not stale.exists(), "the next check did not sweep a dead owner's allocation"
-        assert live.exists(), "the sweep removed a live owner's allocation"
-        assert (foreign / "keep").read_text() == "untouched"
-    finally:
-        guard.close()
-        checkdirs.finish(live)
+        monkeypatch.setenv(key, str(scratch))
+    code = ("import os, tempfile; "
+            f"assert tempfile.gettempdir() == {str(scratch)!r}; "
+            "assert all(os.environ[k] == tempfile.gettempdir() for k in ('TMPDIR', 'TMP', 'TEMP'))")
+    cli.main(["checks", "--", shlex.join([sys.executable, "-c", code])])
+    assert scratch.exists() and not (run / cli.CHECKS_TMP).exists()
 
 
 @pytest.mark.parametrize('linked', ['run', 'ancestor', 'lock'])
@@ -46664,10 +46632,9 @@ def test_check_scratch_is_short_holds_a_socket_and_goes_with_its_allocation(env,
     checkdirs.environment(output, {})
     with checkdirs.take(output) as guard:
         child = checkdirs.for_check({'TTP_CHECKS_TMP_FD': str(guard.fileno()),
-                                     'TTP_CHECK_OUTPUT_DIR': str(checkdirs.reports(output)),
-                                     'PYTEST_DEBUG_TEMPROOT': 'an-inherited-external-root'})
+                                     'TTP_CHECK_OUTPUT_DIR': str(checkdirs.reports(output))})
         tmp = pathlib.Path(child['TMPDIR'])
-        assert child['TMP'] == child['TEMP'] == child['PYTEST_DEBUG_TEMPROOT'] == str(tmp)
+        assert child['TMP'] == child['TEMP'] == str(tmp)
         assert shorttmp.owned(tmp) and tmp.is_dir() and stat.S_IMODE(tmp.stat().st_mode) == 0o700
         assert json.loads((output / checkdirs.OWNER).read_text())['tmp'] == str(tmp)
         _bind_deep_socket(tmp)

@@ -5306,64 +5306,6 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
             os.kill(int(pidf.read_text()), signal.SIGKILL)
 
 
-@pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
-@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "environment-resetting-wrapper"])
-@pytest.mark.parametrize("inherited", [None, "", "populated"], ids=["unset", "empty", "populated"])
-def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped, inherited):
-    """A remote check's pytest tree is inside the run directory its EXIT trap removes, on a pass or a stop."""
-    from ttp import remotecheck
-    q = tmp_path / "ttp-check.temp 0001"
-    q.mkdir()
-    subprocess.run(["git", "init", "-q", str(q)], check=True)
-    inherited_ceiling = str(tmp_path / "inherited-ceiling") if inherited else ""
-    expected_ceilings = ([inherited_ceiling] if inherited_ceiling else []) + [
-        str(q / ".git" / "ttp-temp"), str(q / ".git")]
-    host_tmp = tmp_path / "host-tmp"
-    host_tmp.mkdir()
-    seen, pidf = tmp_path / "temp-tree", tmp_path / "temp.pid"
-    code = ("import os,pathlib,subprocess,tempfile,time; "
-            "root=pathlib.Path(os.environ.get('PYTEST_DEBUG_TEMPROOT') or os.environ['TMPDIR']); "
-            "tree=root/'pytest-of-check'/'pytest-0'; tree.mkdir(parents=True); "
-            f"pathlib.Path({str(seen)!r}).write_text(str(tree)); "
-            "os.chdir(tempfile.gettempdir()); "
-            + "assert os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep) == "
-            f"{expected_ceilings!r}, "
-            "'remote check lost or corrupted its Git ceiling'; "
-            "assert subprocess.run(['git','rev-parse','--git-dir'], stdout=subprocess.DEVNULL, "
-            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; "
-            f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); "
-            + ("time.sleep(60); " if stopped else ""))
-    script = remotecheck._run_script(shlex.quote(str(q)), "", shlex.join([sys.executable, "-c", code]),
-                                     "ttp-remote-rc:", wrap=("env", "-i") if wrapped else ())
-    env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(host_tmp)),
-           "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root")}
-    if inherited is not None:
-        env["GIT_CEILING_DIRECTORIES"] = inherited_ceiling
-    else:
-        env.pop("GIT_CEILING_DIRECTORIES", None)
-    env.pop("GIT_DIR", None)
-    env.pop("GIT_WORK_TREE", None)
-    shell = shutil.which("dash") or "sh"
-    proc = subprocess.Popen([shell, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, env=env)
-    try:
-        if stopped:
-            assert _wait_for(pidf.exists), "the check started"
-            proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=20) == 143
-        else:
-            assert proc.wait(timeout=20) == 0
-        tree = pathlib.Path(seen.read_text())
-        assert tree.is_relative_to(q / ".git" / "ttp-temp"), "pytest escaped the check's private scratch"
-        assert not tree.exists() and not q.exists(), "the check's temp tree outlived its run"
-    finally:
-        proc.kill()
-        proc.wait()
-        if pidf.exists():
-            with contextlib.suppress(OSError, ValueError):
-                os.kill(int(pidf.read_text()), signal.SIGKILL)
-
-
 def test_a_tree_copy_timeout_clears_only_once_a_test_copy_to_the_host_finishes_in_time(env, tmp_path, monkeypatch):
     """A check host whose tree copy timed out is a `staging` fault: `ttp checks --env-ok` on it stays 1 while ssh
     answers but a test copy there stalls or fails (else the waiting task wakes into the same timed-out upload),

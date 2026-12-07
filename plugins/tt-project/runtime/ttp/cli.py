@@ -12,7 +12,6 @@ import atexit
 import contextlib
 import datetime as _dt
 import errno
-import functools
 import getpass
 import hashlib
 import json
@@ -7815,46 +7814,6 @@ def _check_took(c, rc: int, began: float) -> str:
     return f"ttp checks: {c} took {time.monotonic() - began:.1f} s (exit {rc})\n"
 
 
-@contextlib.contextmanager
-def _local_check_temp(kw: dict):
-    """A local command's own managed temp allocation; detached checks already have one."""
-    from . import checkdirs
-    env = kw.get("env") or dict(os.environ)
-    if checkdirs.scratch(env):
-        yield
-        return
-    if not env.get("TTP_RUN_DIR"):   # a low-level caller outside `ttp checks` keeps its own environment
-        if env.get("TMPDIR"):
-            env["PYTEST_DEBUG_TEMPROOT"] = env["TMPDIR"]
-        yield
-        return
-    base = env.get("TTP_PROJECT")
-    p = Project(base) if base else None
-    state = p.state if p else Path(env["TTP_RUN_DIR"])
-    checkdirs.recover(state, p.runs if p else Path(env["TTP_RUN_DIR"]).parent)
-    output = checkdirs.new(state)
-    guard = checkdirs.take(output)
-    try:
-        managed = checkdirs.environment(output, env)
-        managed["TTP_CHECKS_TMP_FD"] = str(guard.fileno())
-        kw["env"] = checkdirs.for_check(managed)
-        kw["pass_fds"] = (*kw.get("pass_fds", ()), guard.fileno())
-        yield
-    finally:
-        guard.close()
-        checkdirs.finish(output)
-
-
-def _with_check_temp(run):
-    """Give a local command its own temporary allocation, removed however the command ends."""
-    @functools.wraps(run)
-    def checked(*args, **kw):
-        with _local_check_temp(kw):
-            return run(*args, **kw)
-    return checked
-
-
-@_with_check_temp
 def _run_check(argv: list, group: bool, record=None, timeout: float | None = None, silent_s: float = 0,
                extend=None, **kw) -> int:
     """Run one check command to its exit code. In its own group (`group`) a stop always ends it:
@@ -8245,9 +8204,7 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
     if not base:
         raise OSError("TTP_RUN_DIR for detached checks requires a project state directory (TTP_PROJECT)")
     _checks_free_previous(old, run_dir, base)
-    project = Project(base)
-    checkdirs.recover(project.state, project.runs)
-    output = checkdirs.new(project.state, run_dir / CHECKS_PID, need)
+    output = checkdirs.new(Project(base).state, run_dir / CHECKS_PID, need)
     guard = checkdirs.take(output)
     launched = False
     try:
