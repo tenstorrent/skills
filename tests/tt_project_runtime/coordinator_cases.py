@@ -24868,29 +24868,3 @@ def test_a_scoped_exception_ignores_general_words_only_inside_the_owners_quote(e
     inside = 'Workers may power cycle "all" hosts with `cycle_test.sh`.'
     errors = coord.apply(p, [{**act, "text": inside, "source": source}], turn=4, user_turn=True, messages=mids)
     assert len(errors) == 1 and '"all" lifts it in general' in errors[0], errors
-
-
-def test_restriction_pairs_does_its_per_item_work_once_per_item_not_once_per_pair(env):
-    """The lint compared every item with every other and re-derived each item's words and targets per
-    pair: minutes on a charter of about a thousand items. Each distinct item is now parsed once, so the
-    parse count is linear in the items, a second pass over the same text parses nothing, and the pairs
-    found are the same as before."""
-    from ttp import coordinator as coord, restriction_source
-    coord._target.cache_clear()
-    restriction_source.bare.cache_clear()
-    items = []
-    for i in range(150):
-        items.append(f"- Never push to branch zq{i}x of org/repo{i} or open pull requests against service-q{i}y.")
-        items.append(f"- Machine host{i}z may run checks for project p{i}w, each one at a time.")
-    items.append("- Never push to main.")
-    items.append("- Pushing reviewed changes to main is allowed.")
-    text = "# demo\n\n## Restrictions\n" + "\n".join(items) + "\n"
-    first = coord.restriction_pairs(text)
-    missed = coord._target.cache_info().misses
-    assert missed <= 2 * len(items), f"{missed} parses for {len(items)} items"
-    assert [(x["forbid"], x["allow"]) for x in first] == [
-        ("Never push to main.", "Pushing reviewed changes to main is allowed.")]
-    assert coord.restriction_pairs(text) == first
-    assert coord._target.cache_info().misses == missed, "a second pass over the same charter parsed again"
-    acts, objs = coord._target("Never push to main.")
-    assert isinstance(acts, frozenset) and isinstance(objs, frozenset), "cached results must not be mutable"

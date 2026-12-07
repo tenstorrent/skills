@@ -6937,8 +6937,7 @@ _CONDITION_RE = re.compile(r"\b(?:once|if|when|whenever|after|before|until|unles
 _ATTRIBUTE_RE = re.compile(r"(?:'s|\b(?:the|its|their|our|your|any|all|other|those|these))\s+$")
 
 
-@functools.lru_cache(maxsize=8192)   # restriction_pairs asks it for each item once per pair
-def _target(sentence: str, conditions: bool = True) -> tuple[frozenset[str], frozenset[str]]:
+def _target(sentence: str, conditions: bool = True) -> tuple[set[str], set[str]]:
     """A rule's (action families, object words), from every word in it: a pull request is opened.
     Without `conditions`, words of a condition clause name no object (its actions still count)."""
     low = sentence.lower()
@@ -6956,7 +6955,7 @@ def _target(sentence: str, conditions: bool = True) -> tuple[frozenset[str], fro
         s = _stem(w)
         if not (_ACTIONS.get(s) or _ACTIONS.get(w)) and len(w) > 2 and w not in _NOT_TARGET and s not in _NOT_TARGET:
             objs.add(s)
-    return frozenset(acts), frozenset(objs)
+    return acts, objs
 
 
 def _on_object(ao: set[str], bo: set[str]) -> bool:
@@ -7063,12 +7062,12 @@ def restriction_pairs(charter: str) -> list[dict]:
     head, tail = (_loose(x) for x in (SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]))
     scoped = {n for n, t in whole.items() if t.lstrip().startswith(head) and tail in t}
     out, seen = [], set()
-    permits = [x for x in items if _PERMIT_RE.search(x[0]) and x[2] not in scoped]
     for f, fsec, fn in items:
         if not _BAN_RE.search(f) or _OWN_EXCEPTION_RE.search(f):
             continue
-        for a, asec, an in permits:
-            if an == fn or frozenset((f, a)) in seen or not _overlaps(f, a, strict=True):
+        for a, asec, an in items:
+            if (an == fn or not _PERMIT_RE.search(a) or frozenset((f, a)) in seen
+                    or not _overlaps(f, a, strict=True) or an in scoped):
                 continue
             seen.add(frozenset((f, a)))
             key = hashlib.sha256(f"{' '.join(f.split())}\n{' '.join(a.split())}".encode()).hexdigest()[:12]

@@ -27,7 +27,6 @@ message, quote not in the user's words or the Brief).
 """
 from __future__ import annotations
 
-import functools
 import json
 import re
 
@@ -431,7 +430,6 @@ def cite_items(text: str, cite: str, also: set[str] = frozenset()) -> str:
     return "\n".join(lines)
 
 
-@functools.lru_cache(maxsize=8192)   # a charter lint compares each item with every other
 def bare(text: str) -> str:
     """`text` without its source cites, for comparing what rules are about."""
     return _BARE_RE.sub("", text)
