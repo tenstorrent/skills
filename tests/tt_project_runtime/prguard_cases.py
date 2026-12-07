@@ -548,6 +548,14 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
         assert why and "385 words of prose, over the cap of 360" in why, (other, why)
     monkeypatch.delenv("GH_REPO")
 
+    monkeypatch.setenv("GH_HOST", "github.com")
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    monkeypatch.setenv("GH_HOST", "ghe.example")
+    added = ["pr", "edit", "7", "-R", "acme/widgets", "--body", same]
+    why = prguard.form_problem(added, str(tmp_path), cfg=p.config())
+    assert why and "385 words of prose, over the cap of 360" in why, why
+    monkeypatch.delenv("GH_HOST")
+
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
     edit = tmp_path / "edit.md"
     edit.write_text(same)

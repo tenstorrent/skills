@@ -107,7 +107,8 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
 
 
 def _fetch_alias(fetch: list[str]) -> str:
-    return "fetch:" + _body_hash(json.dumps(fetch))
+    host = os.environ.get("GH_HOST", "").lower()
+    return "fetch:" + _body_hash(json.dumps([host, fetch]))
 
 
 def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
