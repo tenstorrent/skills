@@ -8870,11 +8870,15 @@ def _withdrawn(db, old: str, user_turn: bool, why: str | None, new: str = "",
         ph in said for ph in echoes.phrases(old) if not echoes._weak(ph))
 
 
+_REFILE_WHY = re.compile(r"\b(?:duplicates?|re-?filed|re-?stored|merged|copy)\b", re.I)
+
+
 def _duplicate_refile(p: Project, entry: dict, why: str | None, user_turn: bool,
                       messages: list[int] | None) -> bool:
-    """Whether the coordinator forgot `entry` as a duplicate, with no explicit user withdrawal and every
-    distinctive phrase restated in other live entries. Only that whole case softens an inferred withdrawal."""
-    if not re.match(r"\s*duplicate\b", why or "", re.I) or _withdrawn(
+    """Whether the coordinator forgot `entry` as a re-filed duplicate (its `why` says so), with no explicit
+    user withdrawal (a cite or a quote of their words) and every distinctive phrase restated in other
+    live entries. Only that whole case softens an inferred withdrawal."""
+    if not _REFILE_WHY.search(why or "") or _withdrawn(
             p.db, entry["body"], user_turn, why, messages=messages, inferred=False):
         return False
     live = {e["name"]: echoes._flat(e["body"]) for e in p._memory_entries() if e["name"] != entry["name"]}

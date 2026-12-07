@@ -454,15 +454,16 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
         p.forget_memory(live.stem, why="user msg #7 ended it")
         return rec, hits
 
-    rec, hits = forget("duplicate of the standing entry")
-    assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"]
+    for why in ("duplicate of the standing entry", "re-filed as a standing restriction"):
+        rec, hits = forget(why)
+        assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"]
     for why in ("user msg #7 withdrew it", 'duplicate; the user said "Use `archive-queue` for scheduled exports"'):
         rec, hits = forget(why)
-        print("WHY-DEBUG", why, rec["kind"], hits)
         assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
     mixed = "Use `archive-queue` and `legacy-export` for scheduled exports (user msg #5)."
-    rec, hits = forget("duplicate of the standing entry", old_text=mixed)
-    assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
+    for why in ("duplicate of the standing entry", "re-filed as a standing restriction"):
+        rec, hits = forget(why, old_text=mixed)   # a phrase no live entry restates: still the user's rule
+        assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
 
 
 def test_a_supersedes_on_the_users_turn_is_a_withdrawal_only_when_it_cites_new_user_words(env):
