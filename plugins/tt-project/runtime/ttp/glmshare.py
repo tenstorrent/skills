@@ -188,13 +188,6 @@ def record_served(model: str, note: dict, run_dir) -> None:
 def _last_model(path: Path) -> str:
     """The model the run's last main-thread answer names, from its output.jsonl tail (bounded: the last
     TAIL_BYTES); "" when it names none. The tail of a finished run does not change, so it is cached."""
-    left = getattr(_TAIL_STATE, "left", None)
-    if left is not None and not left:
-        hit = _TAILS.get(str(path))
-        if hit:
-            return str(hit[1])
-        _TAIL_STATE.partial = True
-        return ""
     try:
         st = path.stat()
     except OSError:
@@ -202,7 +195,11 @@ def _last_model(path: Path) -> str:
     hit = _TAILS.get(str(path))
     if hit and hit[0] == (st.st_size, st.st_mtime):
         return str(hit[1])
+    left = getattr(_TAIL_STATE, "left", None)
     if left is not None:
+        if not left:
+            _TAIL_STATE.partial = True
+            return ""
         _TAIL_STATE.left = left - 1
     out = ""
     try:

@@ -133,6 +133,23 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     # Inside a wider rollback margin but past the advance margin: the wave holds.
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 3, "min_base": 5, "rollback_pts": 50}}}, now)
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
+def test_an_exhausted_tail_budget_rejects_a_stale_cache_entry(tmp_path, monkeypatch):
+    from ttp import glmshare
+    output = tmp_path / "output.jsonl"
+    output.write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+    glmshare._TAILS.clear()
+    assert glmshare._last_model(output) == _GS_GLM
+    output.write_text(json.dumps({"message": {"model": "replacement-model-with-a-new-size"}}) + "\n")
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 0)
+
+    @glmshare._tail_budget
+    def read():
+        return glmshare._last_model(output), glmshare._TAIL_STATE.partial
+
+    assert read() == ("", True)
+    glmshare._TAILS.clear()
+
+
 
 def test_tail_cache_tolerates_eviction_by_a_concurrent_judge(tmp_path, monkeypatch):
     from ttp import glmshare
@@ -945,17 +962,29 @@ def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce
     assert q["bounces"] == 1, q
 
 
-def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(env):
+def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(
+        env, tmp_path, monkeypatch):
     from ttp import glmshare
     p = make(env)
     now = 1_000_000_000.0 + 60 * 86400
     t0 = now - 5 * 86400
     for _ in range(4):     # the Claude baseline: sonnet-arm code tasks, all passing
         _gs_code_arm(p, t0 - 3 * 86400, 1, arm="sonnet")
-    for _ in range(4):     # the GLM arm: every task failing its first review
-        _gs_code_arm(p, t0 + 3600, 0, arm="glm")
+    for i in range(4):     # the GLM arm: every task failing its first review
+        tid = _gs_code_arm(p, t0 + 3600, 0, arm="glm")
+        d = tmp_path / f"code-{tid}"
+        d.mkdir()
+        (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     v = glmshare.judge_code(p, _GS_CFG, now)
     assert v["state"] == "worse", v
+    glmshare._TAILS.clear()
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 2)
+    partial = glmshare.judge_code(p, _GS_CFG, now)
+    assert partial["state"] == "wait" and "incomplete" in partial["why"]
+    complete = glmshare.judge_code(p, _GS_CFG, now)
+    assert complete == v
+    glmshare._TAILS.clear()
     assert "worse than the Claude baseline past the rollback margin: first review pass rate" in v["why"]
     assert {s["signal"] for s in v["signals"]} == {"first review pass rate", "bounce rate", "tasks done per day"}
     assert _gs_verdict(v, "first review pass rate") == "worse"
@@ -1084,7 +1113,8 @@ def test_glm_share_probe_window_ignores_rollout_changes_that_leave_the_project_c
     assert glmshare.probes_on_since(p) == 0.0
 
 
-def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_baseline(env, monkeypatch):
+def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_baseline(
+        env, tmp_path, monkeypatch):
     from ttp import glmshare, modelquota, project, rollout, route
     monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-quota-home")
     p = make(env)
@@ -1100,8 +1130,22 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
         alt = {"from": _GS_GLM, "to": m, "n": 1, "why": "empty", "until": now}
         _gs_run(p, tid, t0 + 3600 * (i + 1), 1, model=m, note={route.KEY: {"to": "chat", "model": m, modelquota.KEY: alt}})
         _gs_review(p, tid, "done" if ok else "failed")
+        d = tmp_path / f"alternate-{tid}"
+        d.mkdir()
+        (d / "output.jsonl").write_text(json.dumps({"message": {"model": m}}) + "\n")
+        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     v = glmshare.judge_quota(p, _GS_CFG, now)
     assert (v["state"], v["model"]) == ("worse", "alt-a"), v
+    glmshare._TAILS.clear()
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 2)
+    partial = glmshare.judge_quota(p, _GS_CFG, now)
+    assert partial["state"] == "wait" and "incomplete" in partial["why"]
+    later = [glmshare.judge_quota(p, _GS_CFG, now) for _ in range(4)]
+    assert later[-1] == v
+    first_worse = next(i for i, got in enumerate(later) if got["state"] == "worse")
+    assert all(got == v for got in later[first_worse:])   # an incomplete alternate never replaces a completed worse
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 64)
+    glmshare._TAILS.clear()
     assert v["why"].startswith("alternate alt-a: worse than the Claude baseline") and "Claude baseline 4 with" in v["why"]
     # An alternate's runs are its own by the model they ran on, not by a GLM name (alt-a has none).
     tasks, runs = glmshare._tasks(p.db, tids), glmshare._worker_runs(p.db, tids)
