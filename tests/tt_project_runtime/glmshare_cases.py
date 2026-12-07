@@ -135,8 +135,9 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
 
 
-def test_glm_judge_bounds_slow_tail_reads_and_defers_partial_verdicts(env, tmp_path, monkeypatch):
-    from ttp import glmshare
+def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatch):
+    from ttp import deviceab, glmshare, glmwork
+    from ttp.daemon import Daemon
     p = make(env)
     now = 1_000_000_000.0 + 60 * 86400
     t0 = now - 5 * 86400
@@ -150,21 +151,18 @@ def test_glm_judge_bounds_slow_tail_reads_and_defers_partial_verdicts(env, tmp_p
         (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
         p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
     expected = glmshare.judge(p, cfg, now)
-    assert expected["state"] == "worse", expected
+    assert expected["state"] == "worse"
     glmshare._TAILS.clear()
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 2, raising=False)
     reads = []
     real_open = open
 
     def slow_open(file, mode="r", *args, **kwargs):
         if str(file).endswith("output.jsonl") and "b" in mode:
             reads.append(str(file))
-            time.sleep(0.05)
+            time.sleep(0.2)
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)
-    from ttp import deviceab, glmwork
-    from ttp.daemon import Daemon
     d = Daemon(p.base)
     d.cfg = {"route": {"glm_work": {**cfg["route"]["glm_work"], "on": True, "model": _GS_GLM}}}
     monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
@@ -177,68 +175,15 @@ def test_glm_judge_bounds_slow_tail_reads_and_defers_partial_verdicts(env, tmp_p
         return p.db.kv(glmwork.HELD_KV)
 
     started = time.monotonic()
-    first = loop_pass()
+    loop_pass()
     elapsed = time.monotonic() - started
-    assert len(reads) == 2 and elapsed < 0.5, (len(reads), elapsed)
-    assert first["state"] == "wait" and "incomplete" in first["why"] and progressed == [now]
-    second = loop_pass()
-    assert len(reads) == 4 and second["state"] == "wait"
+    assert elapsed < 0.75, elapsed
+    assert progressed == [now]
+    d._glm_work_job.join(timeout=10)
+    assert not d._glm_work_job.is_alive() and len(reads) == 6
     complete = loop_pass()
-    assert len(reads) == 6 and complete["state"] == expected["state"]
-    assert complete["why"] == expected["why"][:300] and progressed == [now] * 3
-    glmshare._TAILS.clear()
-
-
-def test_tail_budget_covers_slow_stats_nested_judges_and_a_full_cache(tmp_path, monkeypatch):
-    from ttp import glmshare
-    paths = []
-    for i in range(7):
-        d = tmp_path / f"run-{i}"
-        d.mkdir()
-        (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
-        paths.append(d / "output.jsonl")
-    monkeypatch.setattr(glmshare, "_TAIL_READS", 2)
-    monkeypatch.setattr(glmshare, "_TAIL_CAP", 4)
-    glmshare._TAILS.clear()
-    glmshare._TAILS.update({f"old-{i}": ((0, 0), "old") for i in range(4)})
-    reads, stats = [], []
-    real_open, real_stat = open, pathlib.Path.stat
-
-    def slow_open(file, mode="r", *args, **kwargs):
-        reads.append(str(file))
-        time.sleep(0.01)
-        return real_open(file, mode, *args, **kwargs)
-
-    def slow_stat(self, *args, **kwargs):
-        stats.append(str(self))
-        time.sleep(0.01)
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.open", slow_open)
-    monkeypatch.setattr(pathlib.Path, "stat", slow_stat)
-
-    @glmshare._tail_budget
-    def read_all():
-        return [glmshare._last_model(path) for path in paths[:6]]
-
-    @glmshare._tail_budget
-    def nested():
-        read_all()
-        read_all()
-
-    for read_count, stat_count in ((2, 2), (4, 6), (6, 12)):
-        nested()
-        assert (len(reads), len(stats)) == (read_count, stat_count)
-        assert len(glmshare._TAILS) == 4
-
-    @glmshare._tail_budget
-    def fail():
-        raise RuntimeError("stop")
-
-    with pytest.raises(RuntimeError):
-        fail()
-    assert glmshare._TAIL_STATE.left is None and not glmshare._TAIL_STATE.partial
-    assert glmshare._last_model(paths[6]) == _GS_GLM
+    assert complete["state"] == expected["state"]
+    assert complete["why"] == expected["why"][:300] and progressed == [now] * 2
     glmshare._TAILS.clear()
 
 
