@@ -1106,8 +1106,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
     checked, first = [], None
     for repo in dict.fromkeys([*repos, p.root]):
         head = _commit(repo, f"refs/heads/{branch}")
-        branch_gone = not head
-        if branch_gone:
+        if not head:
             head = _commit(repo, f"refs/tags/archive/t{tid}-{branch}")
             head = head or (_commit(repo, recorded) if recorded else "") or integrate.member_head(repo, tid)
         if head and _commit(repo, sha):
@@ -1124,7 +1123,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
         raise ValueError(f"no commit {sha} in {repo}, the repository with branch {branch} "
                          f"(searched {', '.join(map(str, dict.fromkeys([*repos, p.root])))}; "
                          "run from the repository that has it, or pass --repo <path>)")
-    handed = "" if branch_gone else integrate.member_head(repo, tid)
+    handed = integrate.member_head(repo, tid)
     words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed, own)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
         head = handed

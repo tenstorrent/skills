@@ -693,6 +693,12 @@ def test_superseded_records_a_rebased_and_landed_branch_against_the_handed_off_h
     out = landed.record_superseded(p, tid, rebased[:12])
     assert "recorded as superseded" in out, out
     assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
+    p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
+    _git_out(repo, "tag", f"archive/t{tid}-{branch}", rebased)
+    _git_out(repo, "update-ref", "-d", f"refs/heads/{branch}")
+    out = landed.record_superseded(p, tid, rebased[:12])
+    assert "recorded as superseded" in out, out
+    assert landed.superseded(p.db, [tid]) == {tid: [(hand, rebased)]}
 
 
 def test_superseded_refuses_an_old_commit_of_a_rebased_and_landed_branch(env, monkeypatch):
