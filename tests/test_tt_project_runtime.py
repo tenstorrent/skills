@@ -39330,7 +39330,7 @@ def test_the_socket_probe_survives_a_tmpdir_past_the_unix_socket_path_limit(tmp_
 @pytest.mark.parametrize("jobs", [1, 2])
 @pytest.mark.away_from_tmp
 def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_tempdir, env, tmp_path, monkeypatch, jobs):
-    from ttp import cli
+    from ttp import cli, shorttmp
     p, _, run, _ = _checks_repo(env, tmp_path, monkeypatch)
     nested_tmp = p.runs / "test-run" / "tmp"
     nested_tmp.mkdir(parents=True)
@@ -39355,8 +39355,9 @@ def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_temp
     # under /tmp audits exactly what one elsewhere does.
     # Nor is the project's state (the checks' resume record, cli.CHECKS_RESUME_DIR): a suite whose temp root is
     # /tmp (a post-landing check's) puts this test's project there too.
+    # Nor is the check's own managed scratch, which the run's TMPDIR now points into (shorttmp's root).
     monkeypatch.setenv("TTP_TEST_ALLOW_ROOT", os.pathsep.join([str(nested_tmp), str(RUNTIME.parents[2]), str(run),
-                                                               str(p.state)]))
+                                                               str(p.state), str(shorttmp.root())]))
     monkeypatch.setenv("TTP_TEST_FORBID_LOG", str(audit_log))
     monkeypatch.setenv("TTP_TEST_SHORT_TMP_ROOT", str(nested_tmp))   # the child suite's own short-dir folder
     for var in ("TMPDIR", "TMP", "TEMP"):
@@ -39366,7 +39367,9 @@ def test_checks_isolate_run_local_tmpdir_from_enclosing_git_and_project(own_temp
     record = json.loads((run / "checks.json").read_text())
     assert record["passed"] is True
     assert "2 passed" in (run / "checks.log").read_text()
-    assert list(nested_tmp.glob("pytest-of-*/pytest-*")), "pytest kept its files under the run's TMPDIR"
+    # The check's pytest temp is its own managed allocation's: nothing lands in the caller's TMPDIR,
+    # which sits inside the enclosing git checkout and project.
+    assert not list(nested_tmp.glob("pytest-of-*")), "pytest kept its files under the caller's TMPDIR"
     assert not audit_log.exists(), audit_log.read_text()
 
 

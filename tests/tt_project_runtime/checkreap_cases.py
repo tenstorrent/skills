@@ -64,10 +64,15 @@ def test_an_orphaned_grandchild_in_the_run_s_own_scratch_ends_with_the_run(env, 
         pytest.skip("needs /proc and setsid")
     _reap_tmp(tmp_path, monkeypatch)
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    own = tmp_path / "scratch"   # what the checks supervisor makes the run's TMPDIR (checkdirs.scratch)
-    own.mkdir()
-    monkeypatch.setenv("TMPDIR", str(own))
-    monkeypatch.setattr(cli, "_run_scratch", lambda: str(own))
+    from ttp import checkdirs
+    output = checkdirs.new(p.state)   # the allocation the checks supervisor holds for the run
+    guard = checkdirs.take(output)
+    managed = checkdirs.for_check({**checkdirs.environment(output, dict(os.environ)),
+                                   "TTP_CHECKS_TMP_FD": str(guard.fileno())})
+    for key in ("TTP_CHECKS_TMP_FD", "TTP_CHECK_OUTPUT_DIR", "TMPDIR"):
+        monkeypatch.setenv(key, managed[key])
+    own = checkdirs.scratch(dict(os.environ))
+    assert own and own == os.environ["TMPDIR"]
     by_cwd, by_arg = tmp_path / "cwd.pid", tmp_path / "arg.pid"
     outside = subprocess.Popen(["sleep", "60"], cwd=tmp_path, start_new_session=True)
     try:
@@ -81,6 +86,8 @@ def test_an_orphaned_grandchild_in_the_run_s_own_scratch_ends_with_the_run(env, 
         assert outside.poll() is None, "a process outside the run's scratch was ended"
     finally:
         _reap_kill(outside)
+        guard.close()
+        checkdirs.finish(output)
 
 
 def test_the_sweep_reaps_a_stale_check_tree_with_exit_json_or_a_dead_runner(env, tmp_path, monkeypatch):
