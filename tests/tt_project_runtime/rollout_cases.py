@@ -1594,6 +1594,7 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     args = ("arm", "glm_device", target.name, "--fix", str(fix), "--replay", str(replay_in_p))
     code, out = _roll(capsys, *args)
     assert code == 2 and "model-a served none" in out
+    assert "6 recent TT-model runs" in out and "model-b (3)" in out and "model-c (3)" in out
     p.db.x("UPDATE runs SET note=? WHERE id=808", (json.dumps({"model_used": "model-b"}),))
     code, out = _roll(capsys, *args)
     assert code == 0 and "re-armed in " + target.name in out
@@ -1604,8 +1605,10 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     replay = _rearm_runs(target, "done")
     rollout.stop_project("glm_device", target.name, "another quality regression")
     code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
-    assert code == 0 and "recent TT-model check skipped: 3 runs in the last 2 days (need 5)" in out
+    skip = "recent TT-model check skipped: 3 runs in the last 2 days (need 5)"
+    assert code == 0 and skip in out
     assert target.name not in rollout.rolled_back("glm_device")
+    assert rollout.ledger("glm_device")[-1]["model_check"] == skip
 
     boundary_now = time.time()
     _rearm_tt_run(target, 200, "model-a", boundary_now - rollout.REARM_LOOKBACK_S)
