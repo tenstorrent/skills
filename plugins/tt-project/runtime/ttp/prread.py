@@ -41,7 +41,9 @@ def _gh_fetch(real: str, args: list[str]) -> tuple[str, str] | None:
         out = subprocess.run(ghroute.command(real, args), capture_output=True, text=True,
                              timeout=FETCH_TIMEOUT_S, stdin=subprocess.DEVNULL)
         if out.returncode == ghroute.HELD_RC:
-            raise Queued(out.stderr.strip())
+            message = (out.stderr.strip() or
+                       "gh (tt-project): the live-body read is queued; the edit was not sent (exit 75).")
+            raise Queued(message)
         got = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

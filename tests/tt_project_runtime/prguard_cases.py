@@ -945,12 +945,13 @@ def test_a_pr_body_edit_after_a_fresh_read_goes_through(env, tmp_path):
     assert gh("api", "-X", "PATCH", "repos/acme/widgets/issues/7", "-f", "body=y")[0] == 0
 
 
-def test_a_pr_body_edit_whose_live_body_read_is_queued_exits_75(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("message", ["gh (tt-project): `gh pr view` is queued for the user's workstation", ""])
+def test_a_pr_body_edit_whose_live_body_read_is_queued_exits_75(env, tmp_path, monkeypatch, message):
     monkeypatch.setenv("FAKE_GH_BODY_RC", "75")
-    monkeypatch.setenv("FAKE_GH_BODY_ERROR", "gh (tt-project): `gh pr view` is queued for the user's workstation")
+    monkeypatch.setenv("FAKE_GH_BODY_ERROR", message)
     gh, _, _ = _body_race(env, tmp_path)
     rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body", "x")
-    assert rc == 75 and ran == [] and "is queued for the user's workstation" in err
+    assert rc == 75 and ran == [] and "queued" in err
 
 
 def test_a_pr_body_edit_whose_live_body_read_fails_still_refuses(env, tmp_path, monkeypatch):
