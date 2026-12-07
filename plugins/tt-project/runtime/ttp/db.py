@@ -1737,7 +1737,7 @@ def dump_result(result: dict, limit: int = RESULT_MAX_CHARS) -> str:
                           ensure_ascii=False)
         if len(text) <= limit:
             return text
-        droppable = [k for k in rest if k not in ("status", "waits")]
+        droppable = [k for k in rest if k not in ("status", "waits", "handoff_check_size_told")]
         if cap > 64:
             cap = max(cap // 2, 64)
         elif droppable:
@@ -1748,6 +1748,8 @@ def dump_result(result: dict, limit: int = RESULT_MAX_CHARS) -> str:
             last = {"summary": summary[:64], "status": str(rest.get("status") or "")[:64], "clipped": True}
             if isinstance(rest.get("waits"), int):
                 last["waits"] = rest["waits"]
+            if rest.get("handoff_check_size_told"):
+                last["handoff_check_size_told"] = True
             return json.dumps(last, ensure_ascii=False)
 
 

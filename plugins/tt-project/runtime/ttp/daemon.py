@@ -7850,8 +7850,9 @@ class Daemon:
             log(self.p, f"task {task['id']}: cannot save its hand-off for the push check: {e}")
             return False
         what = pushclaim.describe(cs)
+        size_record = {handoffcheck.SIZE_KEY: True} if handoffcheck.size_told(task, run_dir) else {}
         db.update_task(task["id"], status="pushing", blocked_reason=f"verifying its claimed push on the remote: {what}"[:500],
-                       result=dump_result({"summary": summary, "status": "pushing", pushclaim.KEY: {
+                       result=dump_result({"summary": summary, "status": "pushing", **size_record, pushclaim.KEY: {
                            "claims": cs, "run": r.get("id"), "dir": str(run_dir), "ended": ended, "since": now,
                            "tries": 0, "next": now, "cost": float(usage.cost_usd or 0.0),
                            "estimated": bool(usage.estimated)}}))
@@ -8323,6 +8324,7 @@ class Daemon:
         task = db.task(r["task"]) if r["task"] else None
         if not task:
             return
+        size_record = {handoffcheck.SIZE_KEY: True} if handoffcheck.size_told(task, run_dir) else {}
         if carry.is_review_run(task, r):
             # An inline review's own worktree ends with its run, once this transaction has committed: the removal
             # is slow on a loaded host and neither holds the write lock nor spends the transaction's git budget.
@@ -8346,7 +8348,7 @@ class Daemon:
                    f"{run_dir / RESULT_FILE}. Make the runtime start with the change, then requeue the task")
             with db.tx():
                 db.update_task(task["id"], status="blocked", blocked_reason=why[:500],
-                               result=dump_result({"status": "blocked", "summary": why,
+                               result=dump_result({"status": "blocked", "summary": why, **size_record,
                                                    "handoff": _read_result(run_dir / RESULT_FILE)}))
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                      (time.time(), f"task:{task['id']}", "task_blocked", "normal",
@@ -8370,7 +8372,7 @@ class Daemon:
             # Cancelled while this run was ending: the decision stands. Keep what the run produced,
             # and tell the coordinator only if the work actually got done.
             summary = str((result.get("summary") if isinstance(result, dict) else "") or "")
-            db.update_task(task["id"], result=dump_result({"summary": summary, "status": "cancelled",
+            db.update_task(task["id"], result=dump_result({"summary": summary, "status": "cancelled", **size_record,
                                                            "run_status": status}))
             if isinstance(result, dict) and result.get("status") == "done":
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
@@ -8430,10 +8432,10 @@ class Daemon:
             with db.tx():
                 if again:
                     db.update_task(task["id"], status="blocked", blocked_reason=f"stream guard, twice: {why}"[:500],
-                                   result=dump_result({"status": "blocked", "summary": text[:1500]}))
+                                   result=dump_result({"status": "blocked", "summary": text[:1500], **size_record}))
                 else:
                     db.update_task(task["id"], status="queued", blocked_reason=f"stream guard: {why}"[:500],
-                                   result=dump_result({"status": "guard_stopped", "summary": text[:1500],
+                                   result=dump_result({"status": "guard_stopped", "summary": text[:1500], **size_record,
                                                        streamguard.KEY: {**stop, "why": why, "run": r["id"]}}))
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                      (time.time(), f"task:{task['id']}", "task_blocked" if again else "guard_stop",
@@ -8469,7 +8471,7 @@ class Daemon:
                                               "developer_instructions again."}[refused]
             with db.tx():
                 db.update_task(task["id"], status="blocked", blocked_reason=why,
-                               result=dump_result({"status": "blocked", "summary": why}))
+                               result=dump_result({"status": "blocked", "summary": why, **size_record}))
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                      (time.time(), f"task:{task['id']}", "task_blocked", "normal",
                       f"#{task['id']} {task['title']} → blocked: {why}. {remedy}", "queued", task["id"]))
@@ -8817,7 +8819,7 @@ class Daemon:
         result, claim_lines = correction.check_claims(db, result, r.get("id"))
         for line in claim_lines:
             log(self.p, f"task {task['id']}: {line}")
-        extra: dict = {}
+        extra: dict = dict(size_record)
         reason = None
         not_before = None
         if resumed:
@@ -9068,8 +9070,6 @@ class Daemon:
                      (time.time(), "daemon", handoffcheck.BROKEN_EVENT, fp, "normal",
                       handoffcheck.broken_text(task, b), "queued", task["id"]))
         if (bad := checked.get("failed")):
-            if handoffcheck.size_told(task, run_dir):
-                extra[handoffcheck.SIZE_KEY] = True   # another check's send-back does not erase the one size warning
             cap = handoffcheck.max_sendbacks(self.cfg)
             log(self.p, f"task {task['id']}: hand-off check '{bad['name']}' failed ({sent_back} of {cap} send-backs "
                         f"so far)")
@@ -9079,7 +9079,7 @@ class Daemon:
                 sent_back += 1
                 new, not_before, push_quiet = "queued", time.time(), True
                 extra["woke"] = handoffcheck.reason(bad, sent_back, cap)
-                if handoffcheck.SIZE_MARK in (bad["output"] or ""):
+                if bad.get(handoffcheck.SIZE_FAILED):
                     extra[handoffcheck.SIZE_KEY] = True
                 if (back := self._handoff_resume(r, task, usage, run_dir, extra["woke"])):
                     extra[HANDOFF_RESUME_KEY] = back   # the send-back continues its session (no Stop hook ran them)
@@ -9197,7 +9197,7 @@ class Daemon:
                  if k not in ("summary", "waits", "waiting_since", "woke", "reboot_wakes", "escalated_wake",
                               "stale_wakes", "wait_key", SPEC_SEEN_KEY, SPEC_WAKES_KEY, SPEC_WAKE_NOW_KEY,
                               SPEC_WOKE_KEY, SPEC_HOLD_KEY, SPEC_URGENT_KEY, SPEC_URGENT_WOKE_KEY,
-                              handoffcheck.KEY, ROOT_WAKE_KEY, carryback.KEY)}
+                              handoffcheck.KEY, handoffcheck.SIZE_KEY, ROOT_WAKE_KEY, carryback.KEY)}
                 if isinstance(result, dict) else {})})}
         if reason:
             upd["blocked_reason"] = reason[:500]

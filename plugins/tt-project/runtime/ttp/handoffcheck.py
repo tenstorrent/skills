@@ -63,7 +63,7 @@ from . import boundedchild
 from .project import Project, durable_write
 
 KEY = "handoff_check_sendbacks"   # in the task's result: send-backs so far
-SIZE_KEY = "handoff_check_size_told"   # its size split was sent back (cleared by a passing hand-off)
+SIZE_KEY = "handoff_check_size_told"   # kept for the task's life once its size split was sent back
 BROKEN_EVENT = "handoff_check_broken"
 STATUSES = ("done", "needs_review", "blocked", "failed")
 DEFAULT_TIMEOUT_S = 60
@@ -74,6 +74,7 @@ INPUT_FILE = "handoff_check.json"   # the hand-off checked, when it is not the r
 SENDBACKS_ENV = "TTP_HANDOFF_CHECK_SENDBACKS"   # "used/cap", set by the daemon on a task run
 STOP_FILE = "handoff_check.stops"   # in the run dir: the stops the hook refused on a failed check
 SIZE_STOP_FILE = "handoff_check.size"   # this run's Stop hook already sent the size split back
+SIZE_FAILED = "size_split"   # in a built-in failure: its size gap, not text another check happens to quote
 AT_ENV = "TTP_HANDOFF_CHECK_AT"   # "stop" when the Stop hook runs the check in the worker's session
 STOP_BUDGET_S = 120               # all checks at a stop; one cut short is a timeout and never blocks
 RUN_VARS = ("TTP_RUN_DIR", "TTP_TASK", "TTP_TASK_ID", "TTP_RUN_ID", "TTP_PROJECT", "TTP_PIDNS", "TTP_CGROUP",
@@ -506,7 +507,6 @@ def _sendbacks(task: dict, run_dir: Path | None) -> int:
     return int(load_result(task.get("result")).get(KEY) or 0) + stop_sendbacks(run_dir)
 
 
-
 def size_told(task: dict, run_dir: Path | None) -> bool:
     """Whether a previous hand-off was sent back with the size split, not merely another check's failure."""
     from .db import load_result
@@ -604,7 +604,8 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size) if g] if done else []
         gaps += [g for g in (cover, line) if g]
-        return ({"name": CODE_CHECK, "output": "\n".join(gaps)}, notes) if gaps else (None, notes)
+        return ({"name": CODE_CHECK, "output": "\n".join(gaps), **({SIZE_FAILED: True} if size else {})},
+                notes) if gaps else (None, notes)
     from . import slop
     try:
         noisy = slop.new_noisy(root, fork, head)
@@ -618,7 +619,8 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
         + [gap for gap in [probe_gap(p, task, handoff, diff), size] if gap] \
         + [g for g in (cover, line) if g]
-    return ({"name": GLM_CHECK, "output": "\n".join(out)}, notes) if out else (None, notes)
+    return ({"name": GLM_CHECK, "output": "\n".join(out), **({SIZE_FAILED: True} if size else {})},
+            notes) if out else (None, notes)
 
 
 def _digest(handoff: dict) -> str:
@@ -764,7 +766,7 @@ def at_stop(run_dir: Path) -> str | None:
         return None
     durable_write(run_dir / STOP_FILE, str(stops + 1))
     out = bad["output"] or "(no output)"
-    if SIZE_MARK in out:
+    if bad.get(SIZE_FAILED):
         durable_write(run_dir / SIZE_STOP_FILE, "1")
     return (f"tt-project: the project's hand-off check '{bad['name']}' rejected your hand-off (send-back "
             f"{used + stops + 1} of {cap}); nothing was posted or queued. Fix what it names, write "

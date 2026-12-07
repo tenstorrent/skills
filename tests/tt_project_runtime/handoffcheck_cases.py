@@ -567,13 +567,13 @@ def _hc_stop(monkeypatch, run_dir, result, active=False):
     return json.loads(out.getvalue()) if out.getvalue() else None
 
 
-def _hc_finish(p, tid, run_dir):
+def _hc_finish(p, tid, run_dir, **kwargs):
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage as Usage
     p.db.update_task(tid, status="running")
     d = Daemon(p.base)
     with d.p.db.tx():
-        d._finish_worker({"task": tid, "id": 1, "note": "{}"}, Usage(cost_usd=1.0), "ok", run_dir)
+        d._finish_worker({"task": tid, "id": 1, "note": "{}"}, Usage(cost_usd=1.0), "ok", run_dir, **kwargs)
     return p.db.task(tid)
 
 
@@ -1138,6 +1138,140 @@ def test_the_size_split_blocks_once_then_stays_as_a_note(env, monkeypatch):
     p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1, "woke": "new tests failed"}))
     got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None)
     assert "adds 200 non-test lines" in got["failed"]["output"], "an unrelated refusal is not the size warning"
+
+
+def test_the_size_split_record_survives_a_waiting_hand_off(env, monkeypatch):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-waiting", 200)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-waiting")
+    done = {"status": "done"}
+    first = _hc_session(env, p, task["id"], monkeypatch)
+    (first / "result.json").write_text(json.dumps(done))
+    sent = _hc_finish(p, task["id"], first)
+    assert sent["status"] == "queued" and json.loads(sent["result"])[handoffcheck.SIZE_KEY]
+    waiting = _hc_session(env, p, task["id"], monkeypatch)
+    (waiting / "result.json").write_text(json.dumps({"status": "waiting", "summary": "checks running", "retry_when": "true", handoffcheck.SIZE_KEY: False}))
+    held = _hc_finish(p, task["id"], waiting)
+    held_result = json.loads(held["result"])
+    assert held_result["status"] == "waiting" and held_result[handoffcheck.SIZE_KEY], held
+    fresh = _hc_session(env, p, task["id"], monkeypatch)
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, fresh)
+    assert got["failed"] is None and any("not blocking again" in n for n in got["notes"]), got
+    (fresh / "result.json").write_text(json.dumps(done))
+    assert _hc_finish(p, task["id"], fresh)["status"] == "done"
+
+
+def test_a_stop_hook_size_refusal_survives_a_waiting_hand_off(env, monkeypatch):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-stop-waiting", 200)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-stop-waiting")
+    done = {"status": "done"}
+    first = _hc_session(env, p, task["id"], monkeypatch)
+    refused = _hc_stop(monkeypatch, first, done)
+    assert refused["decision"] == "block" and "adds 200 non-test lines" in refused["reason"]
+    (first / "result.json").write_text(json.dumps({"status": "waiting", "summary": "checks running", "retry_when": "true"}))
+    held = _hc_finish(p, task["id"], first)
+    held_result = json.loads(held["result"])
+    assert held_result["status"] == "waiting" and held_result[handoffcheck.SIZE_KEY], held
+    fresh = _hc_session(env, p, task["id"], monkeypatch)
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, fresh)
+    assert got["failed"] is None and any("not blocking again" in n for n in got["notes"]), got
+    (fresh / "result.json").write_text(json.dumps(done))
+    assert _hc_finish(p, task["id"], fresh)["status"] == "done"
+
+
+def test_the_size_split_record_survives_a_pass_and_requeue(env, monkeypatch):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-pass-requeue", 200)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-pass-requeue")
+    done = {"status": "done"}
+    first = _hc_session(env, p, task["id"], monkeypatch)
+    (first / "result.json").write_text(json.dumps(done))
+    assert _hc_finish(p, task["id"], first)["status"] == "queued"
+    passing = _hc_session(env, p, task["id"], monkeypatch)
+    (passing / "result.json").write_text(json.dumps(done))
+    passed = _hc_finish(p, task["id"], passing)
+    assert passed["status"] == "done" and json.loads(passed["result"])[handoffcheck.SIZE_KEY]
+    fresh = _hc_session(env, p, task["id"], monkeypatch)
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, fresh)
+    assert got["failed"] is None and any("not blocking again" in n for n in got["notes"]), got
+    (fresh / "result.json").write_text(json.dumps(done))
+    assert _hc_finish(p, task["id"], fresh)["status"] == "done"
+
+
+def test_a_worker_cannot_set_the_size_split_record(env):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-worker-key", 150)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-worker-key")
+    run_dir = env["tmp"] / "run-hc-size-worker-key"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", handoffcheck.SIZE_KEY: True}))
+    finished = _hc_finish(p, task["id"], run_dir)
+    assert finished["status"] == "done" and handoffcheck.SIZE_KEY not in json.loads(finished["result"])
+
+
+
+@pytest.mark.parametrize("early", ("held", "guard"))
+def test_the_size_split_record_survives_early_finish_rewrites(env, monkeypatch, early):
+    from ttp import handoffcheck, streamguard
+    p = make(env)
+    _big_branch(p, f"ttp/big-early-{early}", 150)
+    task = _gw9846_task(p, "claude", "opus", f"ttp/big-early-{early}")
+    p.db.update_task(task["id"], result=json.dumps({"status": "done", handoffcheck.SIZE_KEY: True}))
+    run_dir = _hc_session(env, p, task["id"], monkeypatch)
+    (run_dir / "result.json").write_text(json.dumps({"status": "done"}))
+    if early == "guard":
+        (run_dir / streamguard.GUARD_FILE).write_text(json.dumps({"why": "refused", "tool": "Bash"}))
+    finished = _hc_finish(p, task["id"], run_dir, held="runtime changed" if early == "held" else "")
+    assert json.loads(finished["result"])[handoffcheck.SIZE_KEY], finished
+
+
+def test_the_size_split_record_survives_deferred_push_verification(env):
+    from ttp import handoffcheck, pushclaim
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-deferred")
+    p.db.update_task(task["id"], result=json.dumps({"status": "done", handoffcheck.SIZE_KEY: True}))
+    run_dir = env["tmp"] / "run-hc-size-deferred"
+    run_dir.mkdir()
+    d = Daemon(p.base)
+    with d.p.db.tx():
+        deferred = d._defer_for_push({"task": task["id"], "id": 1}, p.db.task(task["id"]), run_dir,
+                                     Usage(cost_usd=1.0), None, {"status": "done"}, "done",
+                                     [{"source": "test", "marker": True}])
+    assert deferred and json.loads(p.db.task(task["id"])["result"])[handoffcheck.SIZE_KEY]
+    assert json.loads((run_dir / pushclaim.HANDOFF).read_text())["status"] == "done"
+
+
+def test_result_truncation_keeps_the_size_split_record():
+    from ttp.db import dump_result
+    from ttp.handoffcheck import SIZE_KEY
+    result = {"status": "done", "summary": "x", SIZE_KEY: True, **{f"k{i}": 0 for i in range(100)}}
+    clipped = json.loads(dump_result(result, limit=400))
+    assert clipped["clipped"] and clipped[SIZE_KEY]
+
+
+def test_an_unrelated_stop_failure_does_not_mark_the_size_split_told(env, monkeypatch):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-unrelated-stop", 150)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-unrelated-stop")
+    _hc_setup(env, p, [{"name": "unrelated", "run": f"echo '{handoffcheck.SIZE_MARK}'; exit 1"}])
+    run_dir = _hc_session(env, p, task["id"], monkeypatch)
+    handoff = {"status": "done", "self_check": "Base 6c545c2b4: tests/test_big.py: 1 failed"}
+    refused = _hc_stop(monkeypatch, run_dir, handoff)
+    assert refused["decision"] == "block" and "unrelated" in refused["reason"]
+    assert not (run_dir / handoffcheck.SIZE_STOP_FILE).exists()
+    monkeypatch.setattr(handoffcheck, "builtin_check", lambda *args: (
+        {"name": handoffcheck.CODE_CHECK, "output": f"another failure quotes {handoffcheck.SIZE_MARK}"}, []))
+    run_dir = _hc_session(env, p, task["id"], monkeypatch)
+    assert _hc_stop(monkeypatch, run_dir, handoff)["decision"] == "block"
+    assert not (run_dir / handoffcheck.SIZE_STOP_FILE).exists()
 
 
 def test_an_urgent_size_split_is_advice_not_a_send_back(env, monkeypatch):
