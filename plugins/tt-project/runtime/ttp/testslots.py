@@ -2571,6 +2571,17 @@ def priority_line(cfg: dict | None = None, where: str = "", which=shutil.which) 
             "checks.nice false runs them at normal priority")
 
 
+def behind_priority(argv: list, cfg: dict | None = None) -> list:
+    """`argv` under `nice` and `ionice` at the checks' priority (priority_args: nice 19 and idle I/O by
+    default), each where this machine has it; checks.nice false runs it as it is. Bench cells and their
+    grading run behind it too (benchrun), so no host needs a renice afterwards."""
+    prio = priority_args(cfg)
+    if prio is None:
+        return list(argv)
+    nice, ionice = prio
+    return (nice if shutil.which("nice") else []) + (ionice if shutil.which("ionice") else []) + list(argv)
+
+
 def low_priority(argv: list) -> list:
     """A check command's argv under `nice` (nice_level) and `ionice` (ionice_args) where they exist, so a
     host's live services go first; either missing is skipped. checks.nice false (priority_args)
@@ -2579,10 +2590,7 @@ def low_priority(argv: list) -> list:
     from . import cpuquota
     cfg = _cfg()
     group = cpuquota.settings(cfg, project.load_account_settings())
-    prio = priority_args(cfg)
-    if prio is not None:
-        nice, ionice = prio
-        argv = (nice if shutil.which("nice") else []) + (ionice if shutil.which("ionice") else []) + list(argv)
+    argv = behind_priority(argv, cfg)
     if group is None:   # no checks.cpu_quota: the run ceiling of workercpu, like a worker's own commands
         from . import workercpu
         return workercpu.for_command(argv, os.environ, "check")

@@ -749,7 +749,7 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
     grading venv): (passed, log tail). They run as bench validation runs them (bench._held_cmd with the
     select plugin), so a case file's test runs where its aggregator collects it, never on its own. The
     tests run in parallel (`-n`) where the venv holds pytest-xdist and the host has room for it."""
-    from . import benchcells
+    from . import benchcells, testslots
     for path in task["heldout"]:
         dest = ws / path
         if dest.is_symlink() or dest.is_dir():
@@ -767,7 +767,7 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
         # full serial suite, and the grade never waits on one worker.
         env["PYTEST_ADDOPTS"] = (env["PYTEST_ADDOPTS"] + " " if env["PYTEST_ADDOPTS"] else "") + f"-n {xdist_n}"
     try:
-        r = subprocess.run(argv, cwd=ws, capture_output=True, text=True,
+        r = subprocess.run(testslots.behind_priority(argv, testslots._cfg()), cwd=ws, capture_output=True, text=True,
                            timeout=timeout_s, stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
         return False, f"the held-out tests ran past {timeout_s:.0f} s"
@@ -1165,7 +1165,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
     the agent's environment (PATH_PREPEND goes before its PATH); `cell` (cellns.Cell): the agent runs in its
     mount namespace, the supervisor and the chat bridge stay outside. Returns
     (provider, wall_s, hung): hung when the supervisor itself outlived its timeout."""
-    from . import billing, chatbridge
+    from . import billing, chatbridge, testslots
     from .providers import get_provider
     run.mkdir()
     durable_write(run / "prompt.md", prompt)
@@ -1214,7 +1214,9 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
         else None
     try:
         with open(run / "runner.log", "wb") as log:
-            subprocess.run([*_boot("ttp.runner"), str(run)], cwd=str(run), env=cell_env,
+            # The cell runs behind the host's other work, like a check (its agent inherits the runner's level)
+            subprocess.run(testslots.behind_priority([*_boot("ttp.runner"), str(run)], cfg),
+                           cwd=str(run), env=cell_env,
                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                            timeout=(spec["ceiling_s"] if spec.get("agent_time") else opts["timeout_s"]) + 300)
     except subprocess.TimeoutExpired:

@@ -3052,6 +3052,35 @@ def test_bench_chat_cells_send_tool_results_whole_unless_the_bench_sets_a_spill_
     assert _spill_bridge(tmp_path / "c", monkeypatch, tool_spill_ab_pct=-5)["tool_spill_chars"] == 0, "an invalid arm is no arm"
 
 
+def test_bench_cells_and_their_grading_start_at_nice_19_with_idle_io(tmp_path, monkeypatch):
+    # Like a check (testslots.behind_priority): the cell's runner and the held-out tests start behind the
+    # host's other work, so no project needs a renice afterwards; checks.nice false runs them as they are.
+    import subprocess
+    from ttp import benchrun, chatbridge, testslots
+    seen = []
+
+    def record(cmd, *a, **k):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(benchrun.subprocess, "run", record)
+    monkeypatch.setattr(testslots.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(testslots, "_cfg", lambda: None)
+    monkeypatch.setattr(benchrun, "grade_workers", lambda env: 0)
+    monkeypatch.setattr(chatbridge, "settings", lambda *a, **k: {})
+    low = ["nice", "-n", "19", "ionice", "-c3"]
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    benchrun.launch(tmp_path / "run", ws, "Do the thing.", {"provider": "chat", "model": "org/m", "effort": "high"},
+                    _bench_opts(tmp_path, dry_run=False), {}, [], dict(os.environ))
+    assert seen[-1][:5] == low and "ttp.runner" in " ".join(seen[-1]), seen[-1]
+    task = {"task": 7, "heldout": [], "tests": ["tests/test_x.py::test_new"]}
+    assert benchrun.grade(ws, tmp_path / "bench", task, "python3 -m pytest -q", 120, dict(os.environ))[0]
+    assert seen[-1][:5] == low and "pytest" in seen[-1], seen[-1]
+    benchrun.launch(tmp_path / "run2", ws, "Do the thing.", {"provider": "chat", "model": "org/m", "effort": "high"},
+                    _bench_opts(tmp_path, dry_run=False), {"checks": {"nice": False}}, [], dict(os.environ))
+    assert seen[-1][0] != "nice", "checks.nice false: normal priority"
+
+
 def test_a_live_chat_run_keeps_the_spill_settings_and_its_ab():
     from ttp import chatbridge
     got = chatbridge.settings({"providers": {"chat": {"tool_spill_chars": 4000, "tool_spill_ab_pct": 50}}}, "standard", "org/m", "high")
