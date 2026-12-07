@@ -437,11 +437,14 @@ def own_pushed(p, tid: int, repo: Path | None = None, tip: str = "") -> list[str
         m = read_dict(marker)
         if m.get("status") != "pushed":
             continue
-        if m.get("remote") == push.LOCAL:
-            target_ok = not _git(repo, "remote").stdout.split() and m.get("branch") == push.target(p, repo)[1]
-        else:
-            _, target = pushclaim._marker_target(p, {**m, "repo": str(repo)})
-            target_ok = bool(target) and target == pushclaim._default(p, repo)
+        try:
+            if m.get("remote") == push.LOCAL:
+                target_ok = not _git(repo, "remote").stdout.split() and m.get("branch") == push.target(p, repo)[1]
+            else:
+                marked_repo, target = pushclaim._marker_target(p, m)
+                target_ok = bool(target) and target == pushclaim._default(p, marked_repo)
+        except (ValueError, OSError):
+            return []
         if str(m.get("task") or tid) != str(tid) or not target_ok:
             return []
         full = _commit(repo, str(m.get("sha") or m.get("head") or ""))
@@ -917,15 +920,16 @@ def record_superseded(p, tid: int, sha: str, ref: str | None = None, repo: str |
                          + (" or a code or harness task, or one with a branch, in review" if status == "review" else ""))
     own = own_pushed(p, tid) if kind != "harness" and not ref and not repo else []
     full = _commit(p.root, sha) if own else ""
-    if full in own:
-        from . import integrate
-        head = integrate.member_head(p.root, tid) or _commit(p.root, f"refs/heads/{task.get('branch') or ''}")
-        _record_superseded(p.db, tid, head or "", full)
-        words = f"task #{tid}: recorded as superseded by {full[:10]} (its own push is on the push branch)"
-    elif kind == "harness" and not ref and not repo:
+    own = own if full in own else []
+    if kind == "harness" and not ref and not repo:
         words = _record_harness(p, task, sha)
     else:
-        words = _record_work(p, task, sha, ref, repo)
+        try:
+            words = _record_work(p, task, sha, ref, repo, own)
+        except ValueError as e:
+            if kind == "harness" or ref or repo or "--ref" in str(e):
+                raise
+            raise ValueError(f"{e}; name the ref that holds the work with --ref {_push_ref(p, p.root)}") from None
     heir = _heir(p, tid, ref) if ref else None
     landed = not heir   # else an open task carries the work and the reply: this one posts nothing
     if heir and (status == "review" or replymsg.HELD in load_result(task.get("result"))):
@@ -1014,7 +1018,8 @@ def _close_review(p, task: dict, sha: str, landed: bool = True) -> str:
     return "; it was in review and is now done"
 
 
-def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, handed: str) -> tuple[str, bool]:
+def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, handed: str,
+                  own: list[str]) -> tuple[str, bool]:
     """The acceptance rules a candidate landing `full` of `branch` passes or is refused by: the
     landing check's words, and whether the sha is the branch's own rebased landing. Each refusal
     raises ValueError with its reason. `handed`: the head the task handed off. Returns (words, as_rebased)."""
@@ -1038,7 +1043,7 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, ha
     # The task's own head, already on the --ref target (its own push was cancelled and the work landed
     # another way), is the work itself; any older commit of the branch still predates it. Without --ref
     # the holders above may be only the branch's own tracking ref, which proves no landing.
-    own_head = bool(ref) and full == head
+    own_head = (bool(ref) and full == head) or full in own
     in_branch = not own_head and _git(repo, "merge-base", "--is-ancestor", full, head).returncode == 0
     # In a branch that landed as rebased, a sha of the branch is the work landing, not a commit
     # that predates it: the queue landed the very tip a review's rebase left the branch at. A commit
@@ -1065,10 +1070,14 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, ha
     return words, as_rebased
 
 
-def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> str:
+def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None,
+                 own: list[str] | None = None) -> str:
     """record_superseded for a task's branch, or with `ref` for one that never had a branch."""
     tid = task["id"]
     branch = task.get("branch") or ""
+    own = own or []
+    if not branch and not ref and own:
+        ref = _push_ref(p, p.root)
     repos = _task_repos(p, tid)
     if repo:
         rp = Path(repo).expanduser()
@@ -1111,7 +1120,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
                          "run from the repository that has it, or pass --repo <path>)")
     from . import integrate   # late: integrate loads worktree, whose imports reach this module
     handed = integrate.member_head(repo, tid)
-    words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed)
+    words, as_rebased = _record_gates(p, repo, branch, ref, head, full, handed, own)
     if as_rebased:   # a branch that landed as rebased: record against the head the task handed off
         head = handed
     _record_superseded(p.db, tid, head, full)
@@ -1338,9 +1347,10 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
     none of the shas a supersession won back, so the recorded verdict, not the re-derived one, stands."""
     from . import integrate, push
     try:
-        tip = _commit(p.root, _push_ref(p, p.root))
+        ref = _push_ref(p, p.root)
+        tip = _commit(p.root, ref)
     except ValueError:
-        tip = ""
+        ref, tip = "", ""
     head = integrate.member_head(p.root, tid)
     exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
     files = _unheld_files(p.root, head, shas, tip, exclude) if head and tip else []
@@ -1356,7 +1366,7 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
                "ON CONFLICT(task, sha) DO UPDATE SET why=excluded.why, ts=excluded.ts",
                (int(tid), sha, why, now))
     fp = f"{DROP_EVENT}:{int(tid)}:{min(live, default='')[:12]}"   # a later drop of a re-landed change wakes again
-    ref = _push_ref(p, p.root) if tip else "the-push-branch"
+    ref = ref or "the-push-branch"
     if event and live and not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
                (now, "daemon", DROP_EVENT, fp, "normal",
@@ -1448,11 +1458,11 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
             or on_push(p, repo, [head], tip) \
             or any(_commit(repo, s) and _holds_part(repo, head, _commit(repo, s), exclude) for s in shas):
         return ""
-    if rebased or push.kept_off(p.db.task(tid) or {}, None, (p.config() or {}).get("delivery") or {}):
-        return ""
     own = own_pushed(p, tid, repo, tip)
     touched = _pushed_files(repo, own) if own else None
     if own and touched and _unheld_files(repo, head, own, tip, exclude, touched) == []:
+        return ""
+    if rebased or push.kept_off(p.db.task(tid) or {}, None, (p.config() or {}).get("delivery") or {}):
         return ""
     return (f"{src or 'its landing'} ({', '.join(s[:10] for s in shas)}) does not hold its own head "
             f"{head[:10]}, which is on no push branch tip")

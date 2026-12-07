@@ -24801,7 +24801,8 @@ def _notes_setup(env, monkeypatch, land_code, own=False, extra=False):
         folder = p.state / "pushes"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"t{tid}-own.json").write_text(json.dumps({
-            "task": str(tid), "status": "pushed", "sha": landed, "head": code, "target": "origin/proj"}))
+            "task": str(tid), "status": "pushed", "sha": landed, "head": code,
+            "remote": "origin", "branch": "proj", "target": "origin/proj"}))
     return p, tid, head, landed, rid
 
 
@@ -24829,21 +24830,27 @@ def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch)
 
 
 def test_a_task_own_push_keeps_its_landing_when_its_head_adds_only_new_notes(env, monkeypatch):
-    from ttp import landed
+    from ttp import integrate, landed, worktree
     p, tid, head, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
     p.set_config("delivery.push_exclude_paths", "")
-    from ttp import integrate
     assert integrate.member_head(p.root, tid) == head
+    assert landed.own_pushed(p, tid) == [pushed]
     assert landed.drops(p, record=False) == []
     marker = p.state / "pushes" / f"t{tid}-own.json"
     data = json.loads(marker.read_text())
     data.pop("task")
     data["repo"] = str(p.root / "second-land")
-    (p.root / "second-land").mkdir()
     marker.write_text(json.dumps(data))
     assert landed.own_pushed(p, tid) == [pushed]
-    marker.write_text(json.dumps({**data, "target": "origin/another"}))
+    marker.write_text(json.dumps({**data, "branch": "another", "target": "origin/another"}))
     assert [t for t, _ in landed.drops(p, record=False)] == [tid], "another destination is no own push-branch landing"
+    with pytest.raises(ValueError, match="--ref origin/proj"):
+        landed.record_superseded(p, tid, pushed)
+    marker.write_text(json.dumps(data))
+    path, _ = worktree.ensure(p, p.db.task(tid))
+    _commit(path, "feature.txt", "a changed code line its own push does not hold\n")
+    integrate.record_member_head(p.root, tid, _git_out(path, "rev-parse", "HEAD"))
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid]
 
 
 def test_an_own_push_does_not_cover_a_duplicate_line_added_to_its_code(env, monkeypatch):

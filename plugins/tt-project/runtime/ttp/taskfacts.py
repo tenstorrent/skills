@@ -121,13 +121,13 @@ def fact_line(p, tid: int) -> str:
         shas, why = landed.task_shas(p, int(tid))
     except Exception:
         shas, why = [], ""
+    if (not shas or why.startswith("its branch")) and (own := landed.own_pushed(p, int(tid))):
+        shas, why = own, "its own push"
     if shas and not why.startswith("its branch"):
         parts.append(f"on the push branch as {', '.join(s[:10] for s in shas[-3:])} ({why})")
     else:
-        own = landed.own_pushed(p, int(tid))
-        queued = _queued(p, landed.carriers(p.db, int(tid))) if not own else ""
-        parts.append(f"on the push branch as {', '.join(s[:10] for s in own[-3:])} (its own push)" if own
-                     else queued or "no push or landing recorded")
+        queued = _queued(p, landed.carriers(p.db, int(tid)))
+        parts.append(queued or "no push or landing recorded")
     try:
         sup = landed.superseded(p.db, [int(tid)]).get(int(tid), [])
     except Exception:
