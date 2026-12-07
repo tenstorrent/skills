@@ -143,7 +143,8 @@ def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     elif fetch[:1] == ["api"]:
         aliases += [x[3:] for x in fetch if x.startswith("id=")]
         matches = [REST_PR_RE.match(x) for x in fetch[1:]]
-        aliases += [f"{m.group(1)}/{m.group(2)}#{m.group(4)}".lower() for m in matches if m and m.group(4)]
+        aliases += [f"{owner}/{name}#{number}".lower() for m in matches if m
+                    for owner, name, _, number in [m.groups()] if number]
     records = read_dict(Path(run) / LIVE_STATE)
     matches = [v for k, v in records.items() if number and k.endswith("#" + number)]
     return next((records[k] for k in aliases if k in records),
@@ -164,8 +165,7 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
     state = Path(run) / STATE
     if live is None:
         return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
-    key, text = live[:2]
-    node = live[2] if len(live) > 2 else ""
+    key, text, node = live
     if live_body is not None:
         live_body.append(text)
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
