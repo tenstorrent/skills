@@ -5313,14 +5313,19 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapp
     from ttp import remotecheck
     q = tmp_path / "ttp-check.temp0001"
     q.mkdir()
+    subprocess.run(["git", "init", "-q", str(q)], check=True)
     host_tmp = tmp_path / "host-tmp"
     host_tmp.mkdir()
     seen, pidf = tmp_path / "temp-tree", tmp_path / "temp.pid"
-    code = ("import os,pathlib,time; "
+    code = ("import os,pathlib,subprocess,tempfile,time; "
             "root=pathlib.Path(os.environ.get('PYTEST_DEBUG_TEMPROOT') or os.environ['TMPDIR']); "
             "tree=root/'pytest-of-check'/'pytest-0'; tree.mkdir(parents=True); "
             f"pathlib.Path({str(seen)!r}).write_text(str(tree)); "
-            f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); " + ("time.sleep(60)" if stopped else ""))
+            f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); "
+            "os.chdir(tempfile.gettempdir()); "
+            "assert subprocess.run(['git','rev-parse','--git-dir'], stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; "
+            + ("time.sleep(60)" if stopped else ""))
     script = remotecheck._run_script(shlex.quote(str(q)), "", shlex.join([sys.executable, "-c", code]),
                                      "ttp-remote-rc:", wrap=("env", "-i") if wrapped else ())
     env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(host_tmp)),
