@@ -2642,7 +2642,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   low CPUWeight (20; checks the daemon starts 1, the lowest; a run's own checks and jobs stay in its
   scope), so one run's test cannot starve the daemons and coordinators of the projects on a shared
   host. The daemon and coordinator are never wrapped and keep the default weight 100, five times the
-  workers' slice. All those scopes sit in one parent slice, `ttp-workers.slice`, whose quota is
+  workers' slice. All those scopes sit in one parent slice, `ttpworkers.slice`, whose quota is
   the account setting `runner.host_cpu_pct` (default 85, 0 none) of the cores, so all projects' worker
   and check CPU together stays below the core count; device jobs stay outside it. A project that does
   not set it gets 50 while the `worker_cpu_ceiling` rollout flag is on for it (`ttp rollout`; off

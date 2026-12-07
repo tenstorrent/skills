@@ -54,7 +54,7 @@ def test_a_ceiling_scope_carries_a_quota_and_a_low_weight_or_the_command_runs_as
     assert "--unit=ttp-x-1.scope" in argv and argv[-3:] == ["--", "pytest", "-q"]
     assert "CPUQuota=1600%" in argv and f"CPUWeight={workercpu.WEIGHT}" in argv and workercpu.WEIGHT < 100
     assert label == "50% of 32 cores (CPUQuota=1600%, CPUWeight=20; all workers 85% of the cores)"
-    assert "--slice=ttp-workers.slice" in argv and "set-property --runtime ttp-workers.slice CPUQuota=2720% CPUWeight=20" in log.read_text()
+    assert "--slice=ttpworkers.slice" in argv and "set-property --runtime ttpworkers.slice CPUQuota=2720% CPUWeight=20" in log.read_text()
     assert workercpu.wrap(["a"], 1, "n")[0].count("CPUQuota=100%") == 1, "never below one core"
     # no ceiling: off, already in a check quota group, no cpu controller, no systemd --user manager
     assert workercpu.wrap(["a"], 0, "n") == (["a"], "no CPU ceiling (runner.cpu_ceiling_pct is off)")
@@ -191,7 +191,7 @@ def test_a_scoped_runs_cgroup_is_its_scope_so_its_detached_jobs_start_in_place_a
     from ttp import detach, workercpu
     cg = "0::/user.slice/user-1.slice/user@1.service/app.slice/tt-project-x.service"
     assert workercpu.scope_cgroup(cg, "ttp-worker-1", True) == \
-        "0::/user.slice/user-1.slice/user@1.service/ttp.slice/ttp-workers.slice/ttp-worker-1.scope"
+        "0::/user.slice/user-1.slice/user@1.service/ttpworkers.slice/ttp-worker-1.scope"
     assert workercpu.scope_cgroup(cg, "n", False) == "0::/user.slice/user-1.slice/user@1.service/app.slice/n.scope"
     assert workercpu.scope_cgroup("0::/system.slice/x.service", "n", True) is None
     assert workercpu.scope_cgroup(None, "n", True) is None

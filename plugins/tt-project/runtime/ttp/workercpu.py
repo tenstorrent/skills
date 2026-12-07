@@ -44,7 +44,7 @@ ENV = "TTP_WORKER_CPU"   # set in a ceilinged run's environment: a job it starts
 DEFAULT_PCT = 50
 WEIGHT = 20              # CPUWeight of a scope; the daemon's group keeps systemd's default 100
 CHECK_WEIGHT = 1         # a check command's: the lowest, under the worker runs and far under the daemon
-SLICE = "ttp-workers.slice"   # parent of every scope: the host-wide quota
+SLICE = "ttpworkers.slice"   # parent of every scope: the host-wide quota (no dash: a dash nests a slice)
 HOST_PCT = 85            # default share of the host's cores for all scopes together
 LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
 LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
@@ -98,10 +98,10 @@ def _slice_quota(cores: int, pct: int) -> None:
     global _slice_set
     if _slice_set == (cores, pct):
         return
-    _slice_set = (cores, pct)
     try:
-        subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE, f"CPUQuota={max(100, cores * pct)}%",
-                        f"CPUWeight={WEIGHT}"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        if not subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE, f"CPUQuota={max(100, cores * pct)}%",
+                               f"CPUWeight={WEIGHT}"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode:
+            _slice_set = (cores, pct)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -113,8 +113,7 @@ def scope_cgroup(cg: str | None, name: str, sliced: bool) -> str | None:
     at = next((i for i, x in enumerate(parts) if x.startswith("user@") and x.endswith(".service")), None)
     if at is None:
         return None
-    sl = SLICE[:-len(".slice")].split("-") if sliced else ["app"]   # a dash nests a slice in its prefix's
-    return "0::" + "/".join(parts[:at + 1] + ["-".join(sl[:i + 1]) + ".slice" for i in range(len(sl))] + [name + ".scope"])
+    return "0::" + "/".join(parts[:at + 1] + [SLICE if sliced else "app.slice", name + ".scope"])
 
 
 def _why_not() -> str | None:
