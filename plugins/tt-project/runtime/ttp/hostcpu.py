@@ -56,6 +56,22 @@ def cores() -> int:
         return os.cpu_count() or 1
 
 
+CPU_SYSFS = Path("/sys/devices/system/cpu")
+
+
+def physical_cores() -> int:
+    """The host's physical cores: the distinct (package, core) pairs under /sys/devices/system/cpu/cpu*/topology
+    (hardware threads of one core count once, and so do CPUs this process may not run on); cores() where the
+    topology cannot be read (macOS, a restricted /sys)."""
+    try:
+        seen = set()
+        for t in CPU_SYSFS.glob("cpu[0-9]*/topology"):
+            seen.add(((t / "physical_package_id").read_text().strip(), (t / "core_id").read_text().strip()))
+        return len(seen) or cores()
+    except (OSError, ValueError):
+        return cores()
+
+
 def jiffies(text: str) -> tuple[int, int] | None:
     """(busy, total) jiffies from /proc/stat's aggregate `cpu` line; idle and iowait are not busy, and
     guest time is already counted in user and nice."""

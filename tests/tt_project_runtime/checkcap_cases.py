@@ -14005,7 +14005,7 @@ def _fake_load1(monkeypatch, load, cores=8):
     reads 0, so only the start gate sees the load)."""
     from ttp import checkcap, testslots
     monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "1")
-    monkeypatch.setattr(checkcap, "cores", lambda: cores)
+    monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", str(cores))
     monkeypatch.setattr(checkcap, "_loadavg", lambda: load[0])
     monkeypatch.setattr(checkcap, "sustained_load", lambda now=None: 0.0)
     monkeypatch.setattr(testslots, "sizes", lambda cfg=None, cores=None, kind=testslots.TESTS: (4, 2))
@@ -14075,3 +14075,60 @@ def test_a_post_landing_run_spills_over_load_when_a_host_answers_else_waits_for_
     assert any("falling back locally" in line for line in said), said
     load[0] = 1.0
     assert postland._start_load_why() == ""
+
+
+def test_the_start_gate_counts_physical_cores_not_hardware_threads(tmp_path, monkeypatch):
+    """Hyperthread siblings count once; a missing topology falls back to the affinity count; the env and the
+    account setting override the host's reading."""
+    from ttp import hostcpu, testslots
+    for n, (pkg, core) in enumerate([(0, 0), (0, 1), (0, 0), (0, 1)]):   # 4 threads on 2 cores
+        d = tmp_path / f"cpu{n}" / "topology"
+        d.mkdir(parents=True)
+        (d / "physical_package_id").write_text(f"{pkg}\n")
+        (d / "core_id").write_text(f"{core}\n")
+    monkeypatch.setattr(hostcpu, "CPU_SYSFS", tmp_path)
+    assert hostcpu.physical_cores() == 2
+    monkeypatch.setattr(hostcpu, "CPU_SYSFS", tmp_path / "none")
+    monkeypatch.setattr(hostcpu, "cores", lambda: 7)
+    assert hostcpu.physical_cores() == 7
+    monkeypatch.delenv("TTP_CHECKS_LOAD_CORES", raising=False)
+    monkeypatch.setattr(testslots.project, "load_account_settings", lambda: {"checks": {"load_cores": 5}})
+    assert testslots.load_cores() == 5
+    monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", "9")
+    assert testslots.load_cores() == 9
+    monkeypatch.delenv("TTP_CHECKS_LOAD_CORES")
+    monkeypatch.setattr(testslots.project, "load_account_settings", lambda: {})
+    assert testslots.load_cores() == 7
+
+
+def test_the_start_gate_counts_workers_just_started_and_keeps_the_urgent_first_in_line(env, monkeypatch):
+    """A grant newer than the load average's lag is not in the reading yet: it counts, an older one does not.
+    A run held by the load queues in the host's line, so the most urgent goes first once the load drops."""
+    from ttp import checkcap, locks, testslots
+    load = [3.0]
+    _fake_load1(monkeypatch, load)   # 8 cores, a run's 2 workers
+    assert testslots.start_hot() == ""
+    held = [locks.try_take([f], "recent", "x") for f in testslots.paths(8)[:3]]
+    assert testslots.recent_workers() == 3
+    assert "plus 3 workers just started" in testslots.start_hot(), testslots.start_hot()
+    assert testslots.recent_workers(time.time() + testslots.LOAD_LAG_S + 5) == 0
+    for f in held:
+        f.close()
+    load[0] = 110.0
+    results = {}
+    def run(name, prio):
+        results[name] = testslots.acquire(name, wait_s=10, priority=prio)
+    threads = []
+    for name, prio in (("low", 3), ("urgent", 1)):
+        threads.append(threading.Thread(target=run, args=(name, prio)))
+        threads[-1].start()
+        time.sleep(0.4)
+    queued = locks.queued(checkcap.slot_dir(), testslots.TESTS.resource)
+    order = [testslots._ticket_label(t).split()[0] for t in locks.urgent_order(queued)]
+    assert order == ["urgent", "low"], order
+    load[0] = 1.0
+    for t in threads:
+        t.join(10)
+    assert all(results.values())
+    for g in results.values():
+        g.close()

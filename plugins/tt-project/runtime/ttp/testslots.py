@@ -320,22 +320,47 @@ def load_guard() -> str:
             + " (CPU limit checks.load_guard); no new suite starts until it drops, running ones go on")
 
 
+def load_cores() -> int:
+    """The cores start_hot compares the 1-minute load with: TTP_CHECKS_LOAD_CORES, else the account's
+    checks.load_cores, else the host's physical cores (hostcpu.physical_cores: the load average counts every
+    runnable thread of the host, not only the CPUs this account's processes are pinned to)."""
+    for v in (os.environ.get("TTP_CHECKS_LOAD_CORES"), (project.load_account_settings().get("checks") or {}).get("load_cores")):
+        if (n := checkcap.non_negative_int(v)):
+            return n
+    return hostcpu.physical_cores()
+
+
+LOAD_LAG_S = 60.0   # the 1-minute load average does not show a run started within it yet
+
+
+def recent_workers(now: float | None = None) -> int:
+    """The test slots taken within the load average's lag: workers already running that its reading lacks."""
+    if (s := sizes()) is None:
+        return 0
+    since = (now or time.time()) - LOAD_LAG_S
+    return sum(1 for f in paths(max(s[0], checkcap.cores())) if locks._slot_labels([f])
+               and float(locks.read_label(f).get("since") or 0) > since)
+
+
 def start_hot(workers: int | None = None) -> str:
-    """Why no local check starts now, or "": the host's 1-minute load average plus the workers the run
-    would start (`workers`, default one run's top, sizes()) is at or above checks.load_guard (load_guard_factor())
-    times its cores. Unlike load_guard() no load pass lifts it, urgent and push runs included: they wait for the
-    load to drop and then go first. 0 turns it off; an unreadable load never holds a run."""
+    """Why no local check starts now, or "": the host's 1-minute load average, plus the workers of runs
+    started within its lag (recent_workers), plus the workers this run would start (`workers`, default one
+    run's top, sizes()), is at or above checks.load_guard (load_guard_factor()) times the host's physical
+    cores (load_cores()). Unlike load_guard() no load pass lifts it, urgent and push runs included: they
+    wait for the load to drop and then go first. 0 turns it off; an unreadable load never holds a run."""
     factor = load_guard_factor()
     if not factor:
         return ""
-    ld, c = checkcap._loadavg(), checkcap.cores()
+    ld, c = checkcap._loadavg(), load_cores()
     if ld != ld or ld == float("inf"):
         return ""
     if workers is None:
         workers = (sizes() or (0, 0))[1]
-    if ld + workers < factor * c:
+    recent = recent_workers()
+    if ld + recent + workers < factor * c:
         return ""
-    return (f"the host's load of {ld:.1f} plus this run's {workers} workers is not under "
+    return (f"the host's load of {ld:.1f}" + (f" plus {recent} workers just started" if recent else "")
+            + f" plus this run's {workers} workers is not under "
             + (f"its {c} cores" if factor == 1.0 else f"{factor:g} x its {c} cores")
             + " (checks.load_guard); no check starts here until it drops")
 
@@ -838,12 +863,20 @@ class _SlotWait:
             locks.dequeue(self.ticket)
             locks.dequeue(self.mine)
 
+    def _workers(self) -> int:
+        """The workers this run would start: one run's top for its project, within its own most."""
+        top = (sizes(self.cfg, kind=self.kind) or (0, 0))[1]
+        return max(1, min(top, self.most)) if self.most else top
+
     def _load_gate(self):
         """Over the load guard one run per pass starts (load_pass_paths; its pass goes with its grant) and
         the rest wait: _GO once the host is not overloaded for this run, else its Grant, None or _AGAIN."""
         tests = self.kind is TESTS
         push = bool(self.push_key)
-        if tests and (hot := start_hot()):   # no pass and no push bound lifts it: the run waits, then goes first
+        if tests and (hot := start_hot(self._workers())):   # no pass and no push bound lifts it
+            if self.ticket is None:   # it keeps its place in the host's line, so the most urgent goes first once the load drops
+                self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
+                                            group=self.name, priority=self.priority)
             return self._load_wait(hot, bounded=False)
         if tests and self.passed is None and (load := load_guard()) \
                 and load_passes(self.priority, push, self.arrival):
