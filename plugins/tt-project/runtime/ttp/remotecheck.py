@@ -501,7 +501,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
            f"GIT_CEILING_DIRECTORIES=\"${{GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}}\"{tmp}:{q}/.git\n{cmd}")
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
-        w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME"'
+        w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME" GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES"'
     run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)}".lstrip()
     has = ""
     if wrap:

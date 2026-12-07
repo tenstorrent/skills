@@ -5314,6 +5314,7 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapp
     q = tmp_path / "ttp-check.temp 0001"
     q.mkdir()
     subprocess.run(["git", "init", "-q", str(q)], check=True)
+    inherited = tmp_path / "inherited-ceiling"
     host_tmp = tmp_path / "host-tmp"
     host_tmp.mkdir()
     seen, pidf = tmp_path / "temp-tree", tmp_path / "temp.pid"
@@ -5323,13 +5324,19 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapp
             f"pathlib.Path({str(seen)!r}).write_text(str(tree)); "
             f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); "
             "os.chdir(tempfile.gettempdir()); "
+            + ("time.sleep(60); " if stopped else "")
+            + "assert os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep) == "
+            f"{[str(inherited), str(q / '.git' / 'ttp-temp'), str(q / '.git')]!r}, "
+            "'remote check lost or corrupted its Git ceiling'; "
             "assert subprocess.run(['git','rev-parse','--git-dir'], stdout=subprocess.DEVNULL, "
-            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; "
-            + ("time.sleep(60)" if stopped else ""))
+            "stderr=subprocess.DEVNULL).returncode != 0, 'check temp discovered its run repository'; ")
     script = remotecheck._run_script(shlex.quote(str(q)), "", shlex.join([sys.executable, "-c", code]),
                                      "ttp-remote-rc:", wrap=("env", "-i") if wrapped else ())
     env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(host_tmp)),
-           "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root")}
+           "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root"),
+           "GIT_CEILING_DIRECTORIES": str(inherited)}
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
     shell = shutil.which("dash") or "sh"
     proc = subprocess.Popen([shell, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, env=env)
