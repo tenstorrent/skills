@@ -2,4 +2,4 @@
 "tt-project": patch
 ---
 
-Remote checks now place pytest and general temporary files inside their per-check directory, so exit, signal and orphan cleanup remove that temporary tree with the rest of the check.
+Checks now keep pytest temporary files in runner-owned scratch: local checks pin pytest's temp-root override to their existing temporary directory, and remote checks use a private per-run directory that exit, signal and orphan cleanup remove, including behind environment-resetting wrappers.

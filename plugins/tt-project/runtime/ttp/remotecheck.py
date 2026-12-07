@@ -496,6 +496,8 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     starts the command (its own `set -e` step tripping on a busy host) is then a host fault, not the check's exit."""
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
+    tmp = f"{q}/.git/ttp-temp"
+    cmd = f"mkdir -p {tmp}\nexport TMPDIR={tmp} TMP={tmp} TEMP={tmp} PYTEST_DEBUG_TEMPROOT={tmp}\n{cmd}"
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
         w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME"'
@@ -519,7 +521,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     traps = "".join(f"trap '{stop} {128 + n}' {sig}\n" for sig, n in (("HUP", 1), ("INT", 2), ("TERM", 15)))
     return (f"cd {q} || exit 97\npid=; watch=\n{owner}{UNBUFFERED}{_END.replace('@Q@', q)}{traps}"
             f"{{ echo $$ > {RUN_PID}; }} 2>/dev/null\n"
-            f"{exports_}export TMPDIR={q} TMP={q} TEMP={q} PYTEST_DEBUG_TEMPROOT={q}\n{has}"
+            f"{exports_}{has}"
             f"if command -v bash >/dev/null 2>&1; then set -- {run}; else set -- {w} sh -e -c {shlex.quote(cmd)}; fi\n"
             f"{_priority(prio)}"
             # A background job's stdin is /dev/null unless redirected: the watcher reads ssh's from fd 3.

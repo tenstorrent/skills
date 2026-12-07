@@ -5307,7 +5307,8 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
 
 
 @pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
-def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped):
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "environment-resetting-wrapper"])
+def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped):
     """A remote check's pytest tree is inside the run directory its EXIT trap removes, on a pass or a stop."""
     from ttp import remotecheck
     q = tmp_path / "ttp-check.temp0001"
@@ -5321,7 +5322,7 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped):
             f"pathlib.Path({str(seen)!r}).write_text(str(tree)); "
             f"pathlib.Path({str(pidf)!r}).write_text(str(os.getpid())); " + ("time.sleep(60)" if stopped else ""))
     script = remotecheck._run_script(shlex.quote(str(q)), "", shlex.join([sys.executable, "-c", code]),
-                                     "ttp-remote-rc:")
+                                     "ttp-remote-rc:", wrap=("env", "-i") if wrapped else ())
     env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(host_tmp)),
            "PYTEST_DEBUG_TEMPROOT": str(host_tmp / "pytest-root")}
     shell = shutil.which("dash") or "sh"
@@ -5335,7 +5336,7 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped):
         else:
             assert proc.wait(timeout=20) == 0
         tree = pathlib.Path(seen.read_text())
-        assert tree.is_relative_to(q), "pytest used the host's temp root instead of the check's"
+        assert tree.is_relative_to(q / ".git" / "ttp-temp"), "pytest escaped the check's private scratch"
         assert not tree.exists() and not q.exists(), "the check's temp tree outlived its run"
     finally:
         proc.kill()
