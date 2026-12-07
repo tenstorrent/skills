@@ -46090,7 +46090,7 @@ def test_local_check_pytest_temp_goes_with_its_managed_allocation(env, tmp_path,
         if stopped:
             with pytest.raises(subprocess.TimeoutExpired):
                 cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=0.1)
+                               stderr=subprocess.DEVNULL, timeout=5)   # long enough for a loaded host to start python
         else:
             assert cli._run_check(argv, True, env=check_env, cwd=repo, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL) == 0
