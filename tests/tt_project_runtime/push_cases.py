@@ -581,25 +581,31 @@ def test_superseded_ref_names_the_branch_of_a_done_task_whose_work_is_in_a_secon
     assert "superseded by" in landed.record_superseded(p, tid2, relanded, ref=f"ttp/t{tid2}-x")
 
 
-def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypatch):
-    """A consolidated task branch needs no temporary branch: its archive tag, or the head the task
-    handed off, supplies the old head while the usual landing gates check the carrying commit."""
-    from ttp import integrate, landed
-    p, repo, other, tid, path, branch, head = _landed_setup(env, monkeypatch)
+def test_superseded_reads_an_archived_branch_or_its_recorded_head(env, monkeypatch, capsys):
+    """A consolidated task branch needs no temporary branch: its archive tag, or the head its hand-off
+    recorded, supplies the old head while the usual landing gates check the carrying commit."""
+    from ttp import cli, landed
+    p, repo, _, tid, path, branch, head = _landed_setup(env, monkeypatch)
     relanded = _git_out(repo, "rev-parse", "origin/proj")
-    tag = f"archive/t{tid}-feature"
+    tag = f"archive/t{tid}-{branch}"
     _git_out(repo, "tag", tag, head)
     _git_out(path, "checkout", "--detach", head)
     _git_out(repo, "branch", "-D", branch)
 
-    assert f"branch {branch} at {head[:10]}" in landed.record_superseded(p, tid, relanded)
-    assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
+    def superseded():
+        try:
+            cli.main(["task", p.name, "superseded", str(tid), relanded])
+        except SystemExit as e:
+            assert e.code in (0, None)
+        out = capsys.readouterr().out
+        assert f"branch {branch} at {head[:10]}" in out
+        assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
 
+    superseded()   # the archive tag alone suffices, with no member-head ref or hand-off head
     p.db.x("DELETE FROM task_superseded WHERE task=?", (tid,))
     _git_out(repo, "tag", "-d", tag)
-    integrate.record_member_head(repo, tid, head)
-    assert f"branch {branch} at {head[:10]}" in landed.record_superseded(p, tid, relanded)
-    assert landed.superseded(p.db, [tid]) == {tid: [(head, relanded)]}
+    p.db.update_task(tid, result=json.dumps({"status": "done", "head": head}))
+    superseded()
 
 
 def test_superseded_with_ref_records_a_task_that_never_had_a_branch(env, monkeypatch, capsys):
