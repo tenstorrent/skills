@@ -3106,7 +3106,7 @@ class Batch:
                     + ": the full checks decide")
                 return False
             self.fail_rc[tail] = rc
-            return None if self._judged(head, cmd, rc, tail, env, slot.env()) else (str(cmd), tail)
+            return None if self._judged(head, cmd, rc, tail, env, slot.env()) else (cmd, tail)
         finally:
             slot.close()
             self._spent(started, cpu0)
@@ -3145,7 +3145,7 @@ class Batch:
                 if rc == 1:
                     say(f"they failed on the tip {tip[:10]} on rerun {n} of {TIP_RERUNS}")
                     self.tip_runs = n
-                    return str(cmd), tail
+                    return cmd, tail
                 if rc == NO_TESTS:
                     say(f"they are not on the tip {tip[:10]}")
                     return True
@@ -3211,7 +3211,7 @@ class Batch:
                     if why := pushpass.probe_record(self.p, tree, label, eid, ok, tail, self.id):
                         say(f"could not record the cap probe of {cmd}: {why}")
                 if not ok:
-                    return (str(cmd), tail) if conflictfix.cap_failure(tail, rx, push.one_pytest_run(cmd)) else False
+                    return (cmd, tail) if conflictfix.cap_failure(tail, rx, push.one_pytest_run(cmd)) else False
         finally:
             if slot is not None:
                 slot.close()
@@ -3647,7 +3647,10 @@ class Batch:
         mine = [[self.entries[i].get("id"), self.entries[i].get("head")] for i, _ in carried]
         if mine != [list(h) for h in kf.get("heads") or [] if isinstance(h, (list, tuple))]:
             return None
-        return str(kf["cmd"]), str(kf.get("tail") or "")
+        cmd = push.Check(str(kf["cmd"]))
+        if isinstance(kf.get("one_run"), bool):
+            cmd.pytest = kf["one_run"]      # a check's "pytest" key does not survive the stored string
+        return cmd, str(kf.get("tail") or "")
 
     def _verdict_s(self, left: int) -> float | None:
         """Seconds until this batch's verdict: `left` more checks at the mean time of its checks so far;

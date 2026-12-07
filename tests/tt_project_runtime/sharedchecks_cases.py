@@ -1305,3 +1305,21 @@ def test_a_one_pytest_check_failing_on_a_spill_host_is_read_by_its_last_summary_
         assert recs and recs[0]["sig"] == "import:yaml", recs
     else:
         assert recs and recs[0]["sig"] == "ids:" + hashlib.sha1(own.encode()).hexdigest()[:12], recs
+
+
+def test_a_marked_checks_one_run_flag_survives_the_batch_detail_and_a_stopped_searchs_known_fail():
+    """A check's `pytest` key is lost in a plain string: the batch's result detail keeps it as `one_run`, and a stopped
+    search's `known_fail` marker hands it to the next batch with the command."""
+    import types
+    from ttp import batch, push
+    marked = push.Check("make test")
+    marked.pytest = True
+    ns = types.SimpleNamespace(status={}, detail={})
+    batch.Batch._set(ns, 0, "check_failed", cmd=marked, tail="t")
+    assert ns.detail[0]["one_run"] is True
+    carried = [(0, None), (1, None)]
+    ns = types.SimpleNamespace(full_fail=(marked, "t"), entries=[{"id": 1, "head": "a"}, {"id": 2, "head": "b"}])
+    ns.m = batch.Batch._fail_carried(ns, carried, 0, None)
+    cmd, tail = batch.Batch._known_fail(ns, carried)
+    assert (str(cmd), tail) == ("make test", "t") and push.one_pytest_run(cmd) is True
+
