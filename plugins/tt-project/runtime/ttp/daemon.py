@@ -2308,7 +2308,7 @@ class Daemon:
     def urgent_arrived(self, conn, now: float | None = None) -> bool:
         """New inbound messages since the last look (the first look only sets the mark): on an urgent one
         (msgurgent.any_urgent), the urgent watch runs before the next step (_urgent_first) and the step
-        running now is cut (stepclock.cut_short: it stops at its next safe point, at most URGENT_CUT_GRACE_S
+        running now is cut (stepclock.cut_step: it stops at its next safe point, at most URGENT_CUT_GRACE_S
         on), its place kept for the next tick. Runs on the urgent watch thread, `conn` its own."""
         if self._urgent_seen is None:
             self._urgent_seen = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
@@ -2324,7 +2324,7 @@ class Daemon:
         step = self._step_name if self._step_began is not None else ""
         if step and step != "watch_urgent_messages":
             self._cut_step = step   # before the cut, so the stop it lands is read as a cut
-            if not stepclock.cut_short(step, URGENT_CUT_GRACE_S):
+            if not stepclock.cut_step(step, URGENT_CUT_GRACE_S):
                 if self._cut_step == step:
                     self._cut_step = ""
                 return True
