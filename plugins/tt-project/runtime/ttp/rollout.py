@@ -922,6 +922,7 @@ def status(projects: dict | None = None) -> dict:
 RUN_REARM_KEY = "run_rearm"   # rollout.*: whether a run may re-arm one project with evidence
 REARM_LOOKBACK_S = 2 * 86400   # a replay model must be live in this recent run window
 REARM_MIN_RUNS = 5   # below this sample the recent-model check is skipped
+PERCENT = 100   # a slice's bar is a pass rate in percent
 COORD_MAX_KEY = "coordinator_max_level"   # rollout.*: the widest level a coordinator session sets (off or -1: none)
 
 
@@ -1110,7 +1111,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     if cut := _replay_slice(data) if isinstance(data, dict) else {}:   # a bench's slice has no status: its bar decides
         if not cut["model"]:
             return f"no passing replay: {ref} is a slice that names no model (read {path})", ""
-        if 100 * cut["k"] < cut["bar"] * cut["n"]:
+        if PERCENT * cut["k"] < cut["bar"] * cut["n"]:
             return (f"no passing replay: {ref} did not pass ({cut['k']}/{cut['n']} is below its bar "
                     f"{cut['bar']}; read {path})"), ""
         status = "done"
