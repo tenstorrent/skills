@@ -35,7 +35,7 @@
   detached still runs, a keeper holds them on until it ends (hold.py);
 - extends the wall-clock limit by the time the agent's `ttp lock` commands spent waiting, so work
   queued behind a shared device is not cut off for the queue, and by the time its bridge waited out
-  the endpoint's rate limit (`quota_waited`); together at most by the limit itself, since a wait in
+  the endpoint's rate limit (quota windows and capacity backoff); together at most by the limit itself, since a wait in
   the background (or with --timeout 0) must not lift the only spend bound of providers that report
   cost only at the end;
 - before a task that pins its model or effort starts its agent, asks the agent which model and
@@ -580,6 +580,13 @@ class OutputPump(threading.Thread):
             os.close(self.fd)
 
 
+def _rate_limit_wait_s(bridge) -> float:
+    """The time the run's bridge sat out the endpoint's rate limit: quota windows (chat bridge) and
+    capacity-answer backoff (every bridge that counts it in `busy`)."""
+    busy = getattr(bridge, "busy", None) or {}
+    return float(getattr(bridge, "quota_waited", 0.0) or 0.0) + float(busy.get("waited_s", 0.0) or 0.0)
+
+
 def supervise(run_dir: Path) -> int:
     try:
         spec = json.loads((run_dir / "run.json").read_text())
@@ -810,13 +817,17 @@ def supervise(run_dir: Path) -> int:
                 except OSError:   # the run dir is gone: stop_reason below ends the agent
                     pass
                 st["lease"] = now
-            # Under agent_time the server wait (quota waits included) is already not counted.
-            quota = 0.0 if agent_rule else float(getattr(bridge, "quota_waited", 0.0) or 0.0)
-            credit = serverhealth.wall_credit(locks.waited(run_dir), quota, timeout_s)
-            lim["quota"] = min(quota, credit)
+            # Under agent_time the server wait (quota and capacity waits included) is already not counted.
+            held = locks.waited(run_dir)
+            rate = 0.0 if agent_rule else _rate_limit_wait_s(bridge)
+            credit = serverhealth.wall_credit(held, rate, timeout_s)
+            lim["quota"] = credit - min(held, credit)   # the part of the credit the endpoint's waits account for
             if lim["quota"] and (not st["quota_said"] or lim["quota"] - st["quota_said"] >= QUOTA_SAY_EVERY_S):
                 st["quota_said"] = lim["quota"]
-                print(f"runner: wall extended by {lim['quota']:.0f} s for endpoint rate-limit waits", flush=True)
+                said = f"wall extended by {lim['quota']:.0f} s for endpoint rate-limit waits"
+                print(f"runner: {said}", flush=True)
+                with project.open_append(run_dir / "progress.md") as pf:
+                    pf.write(f"{_clock(env)} {said}\n")
             wait = bridge.server_wait_s() if bridge is not None else 0.0
             lim["up"], lim["wait"] = up, wait
             hit = serverhealth.limit_hit(up, wait if agent_rule else 0.0, timeout_s,

@@ -285,6 +285,7 @@ def test_check_plan_covers_a_committed_watcher_input_in_one_step(tmp_path, capsy
     assert "uncovered committed input: selector.py" in err and 'plan.json, or bind it to "committed"' in err
     assert hashlib.sha256(b"# selector v2\n").hexdigest() in err
     # Candidate identities keep exact digests: "committed" is not a candidate binding.
+    (tmp_path / "c").mkdir()
     crepo, cgit, cplan, _, cand = _check_plan_repo(tmp_path / "c", "candidate")
     cplan["candidates"][cand]["paths"]["selector.py"] = "committed"
     (crepo / "plan.json").write_text(json.dumps(cplan))
@@ -18081,9 +18082,10 @@ def test_a_lock_wait_extends_the_wall_clock_at_most_by_the_limit(env, tmp_path):
         6.0 * min(max(elapsed - min(waited, limit), 0) / limit, 1), abs=0.01)
 
 
-def _run_with_quota_wait(tmp_path, quota_s, limit, agent_s):
-    """supervise() a run whose chat bridge reports `quota_s` of endpoint rate-limit waits; its agent
-    works for `agent_s`. Returns (exit.json, runner log)."""
+def _run_with_quota_wait(tmp_path, quota_s, limit, agent_s, busy_s=0):
+    """supervise() a run whose bridge reports `quota_s` of quota waits and `busy_s` of capacity backoff
+    (a bridge with no quota counter when `quota_s` is None); its agent works for `agent_s`.
+    Returns (exit.json, runner log)."""
     run_dir = tmp_path / "run"
     run_dir.mkdir(parents=True)
     (run_dir / "prompt.md").write_text("x")
@@ -18093,13 +18095,14 @@ def _run_with_quota_wait(tmp_path, quota_s, limit, agent_s):
     code = ("import sys; from pathlib import Path; from ttp import chatbridge, chatjob, runner\n"
             "class B:\n"
             "    url, token, on_swap = 'http://127.0.0.1:1', 't', None\n"
-            f"    quota_waited = {quota_s}\n"
+            f"    {'' if quota_s is None else f'quota_waited = {quota_s}'}\n"
+            f"    busy = {{'waits': 1, 'waited_s': {busy_s}, 'gave_up': 0}}\n"
             "    @classmethod\n"
             "    def from_settings(cls, s): return cls()\n"
             "    def start(self): return self\n"
             "    def stop(self): pass\n"
             "    def server_wait_s(self): return 0.0\n"
-            "    def stats(self): return {'quota_waited_s': self.quota_waited}\n"
+            "    def stats(self): return {}\n"
             "chatbridge.Bridge = B; chatjob.agent_env = lambda *a: {}\n"
             "sys.exit(runner.supervise(Path(sys.argv[1])))")
     done = subprocess.run([sys.executable, "-c", code, str(run_dir)], cwd=str(RUNTIME), timeout=120,
@@ -18122,6 +18125,13 @@ def test_endpoint_rate_limit_waits_extend_the_wall_clock_at_most_by_the_limit(tm
     assert info["stopped"] == "timeout" and elapsed < 2 * limit + _load_scaled(4), info
     assert info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info
     assert f"wall extended by {limit} s for endpoint rate-limit waits" in log
+    assert f"wall extended by {limit} s for endpoint rate-limit waits" in (tmp_path / "c/run/progress.md").read_text()
+    # Capacity backoff counts too, also for a bridge with no quota counter; the two add up.
+    info, _ = _run_with_quota_wait(tmp_path / "d", None, limit, 1.5 * limit, busy_s=limit)
+    assert info["stopped"] is None and info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info
+    from ttp import serverhealth
+    assert serverhealth.wall_credit(30, 50, 100) == 80 and serverhealth.wall_credit(70, 50, 100) == 100
+
 
 
 # guarded push -------------------------------------------------------------------------------------
@@ -39439,6 +39449,7 @@ def test_every_push_checks_call_site_fails_a_masked_failure(env, tmp_path, monke
     assert _ttp("push") == 4
     p.set_config("delivery.push_checks", ["true; true"])
     assert _ttp("push", "--own") == 0
+    (tmp_path / "c").mkdir()
     p2, crepo, crun, git = _checks_repo(env, tmp_path / "c", monkeypatch)
     p2.set_config("delivery.push_checks", ["false; true"])
     with pytest.raises(SystemExit):
