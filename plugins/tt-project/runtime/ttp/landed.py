@@ -1696,7 +1696,7 @@ def _not_dropped(p, repo: Path, tid: int | None, tip: str, shas: list[str], src:
         return None
     if not (lost := carried(p, repo, tid, tip, shas, src)):
         return None
-    if not drop(p, tid, shas, lost, recheck=True):
+    if not drop(p, tid, shas, lost, recheck=True, unheld=True):
         return None   # a supersession recorded after its drop keeps the sha landed
     return NOT_YET, f"#{tid} dropped: {lost}"
 

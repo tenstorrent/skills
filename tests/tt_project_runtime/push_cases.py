@@ -24824,7 +24824,7 @@ def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch)
     lines are left out of the judgement."""
     from ttp import landed
     p, tid, head, _, _ = _notes_setup(env, monkeypatch, land_code=False)
-    assert [t for t, _ in landed.drops(p)] == [tid], "the unlanded code is still a drop"
+    assert landed.check(p, p.root, tid=tid, fetch=False)[0] == landed.NOT_YET
     ev = p.db.one("SELECT text FROM events WHERE kind='landing_dropped' AND task=?", (tid,))
     assert ev and "feature.txt" in ev["text"] and "--ref origin/proj" in ev["text"]
 
