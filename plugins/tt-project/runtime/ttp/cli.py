@@ -14274,8 +14274,9 @@ def cmd_config(a) -> None:
     hint = unknown_key_hint(a.key)
     if hint and not (a.value == "" and _config_has(p.raw_config(), a.key)):
         die(hint)   # an unknown key present in project.json (one a plugin retired) can still be removed
+    cited = _config_cited(p, a)
     if a.value == "":
-        return _config_remove(p, a.key, run)
+        return _config_remove(p, a.key, run, cited)
     try:
         val = config_value(p, a.key, val)
     except ValueError as e:
@@ -14295,20 +14296,15 @@ def cmd_config(a) -> None:
             _refuse_user_only_in_run(k)
         mid = int(str(a.user_msg).lstrip("#"))
         setter, grant = configwho.by("user", msgs=[mid], task=setter.get("task"), run=setter.get("run"), via="user-msg"), mid
-    elif a.user_msg and configwho.role(setter) == "coordinator":
-        # The coordinator's shell route for a value the user set: the same cite its config_set takes.
-        from . import relay
-        own = coordinator._logged_grant(p.db, {"user_msg": str(a.user_msg).lstrip("#"), "quote": a.quote}, a.key,
-                                        relay.agent_orders(p.config()))
-        if not own:
-            die(f"{a.key}: --user-msg refused: --quote is not in message #{str(a.user_msg).lstrip('#')}'s own words "
-                f"(or, with {relay.AGENT_KEY} on, the owner's agent's), or the user set {a.key} after it")
-        setter, grant = configwho.by("user", msgs=own, run=setter.get("run"), via="user-msg"), own[0]
+    elif cited:
+        setter, grant = cited, cited["msgs"][0]
+    was = configwho.at(p.raw_config(), a.key)
     try:
         p.set_config(a.key, val, by=setter)
     except (RuntimeError, ValueError) as e:   # project.json unreadable with no last good copy; a section given
         # one value; a list- or object-typed key given another form (key_type_problem)
         die(str(e))
+    _config_ordered(p, cited, a.key, None if was is configwho._ABSENT else was, json.dumps(val))
     if grant is not None:   # logged only once the set took effect
         p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status) VALUES(?,?,?,?,?,?,?)",
                (time.time(), "cli", "config_grant", "low", f"ttp config {a.key} {json.dumps(val)} on the user's word "
@@ -14406,7 +14402,35 @@ def config_warnings(p, key: str) -> list[str]:
     return [w for w in out if w]
 
 
-def _config_remove(p, key: str, run) -> None:
+def _config_cited(p, a) -> dict | None:
+    """The setter record when the coordinator's own shell cites the user's message for KEY (`--user-msg ID
+    --quote WORDS`): the same cite its config_set takes (coordinator._logged_grant), its `via`
+    "relayer-ordered" when only the owner's agent's words hold the quote. None when it cites nothing or is
+    not the coordinator; refused (die) when the cite does not hold."""
+    from . import configwho, coordinator, relay
+    setter = configwho.from_env()
+    if not a.user_msg or configwho.role(setter) != "coordinator" or coordinator.needs_users_word(a.key):
+        return None
+    mid = str(a.user_msg).lstrip("#")
+    try:
+        own, by_agent = coordinator._logged_grant(p.db, {"user_msg": mid, "quote": a.quote}, a.key,
+                                                  relay.agent_orders(p.config()))
+    except ValueError as e:   # a held class (relay.HELD) the owner's agent cannot order
+        die(f"{a.key}: --user-msg refused: {e}")
+    if not own:
+        die(f"{a.key}: --user-msg refused: --quote is not in message #{mid}'s own words (or, with "
+            f"{relay.AGENT_KEY} on, the owner's agent's), or the user set {a.key} after it")
+    return configwho.by("user", msgs=own, run=setter.get("run"), via="relayer-ordered" if by_agent else "user-msg")
+
+
+def _config_ordered(p, cited: dict | None, key: str, old, new: str) -> None:
+    """The audit line of a change the owner's agent's words alone made (relay.ordered), with its old value."""
+    if cited and cited.get("via") == "relayer-ordered":
+        from . import relay
+        relay.ordered(p.db, f"ttp config {key}", json.dumps(old), new, list(cited.get("msgs") or []), {"key": key})
+
+
+def _config_remove(p, key: str, run, cited: dict | None = None) -> None:
     """`ttp config NAME KEY ''`: remove KEY from project.json so it reads its default again (as '' does for
     --account settings), never store "" over a list or object. The same who-may gates as setting it."""
     from . import configwho, coordinator
@@ -14416,9 +14440,11 @@ def _config_remove(p, key: str, run) -> None:
         _refuse_user_only_in_run(k)
     was = configwho.at(p.raw_config(), key)
     try:
-        removed = p.unset_config(key, by=configwho.from_env())
+        removed = p.unset_config(key, by=cited or configwho.from_env())
     except (RuntimeError, configwho.Protected) as e:   # project.json unreadable; a value its owner set
         die(str(e))
+    if removed:
+        _config_ordered(p, cited, key, was, "")
     node = p.config()
     for part in key.split("."):
         node = node.get(part) if isinstance(node, dict) else None
@@ -19025,8 +19051,8 @@ def ttp_parser():
     s.add_argument("--user-msg", metavar="ID",
                    help="inside a run: set budget.daily_usd or budget.weekly_usd to the value the user's own "
                         "chat message ID names (its verbatim words must name the cap and the exact value); in the "
-                        "coordinator's shell, with --quote, change any other key on that message's word, as a "
-                        "config_set citing `user_msg` and `quote` does")
+                        "coordinator's shell, with --quote, change a key the user set that is not user-only on that "
+                        "message's word, as a config_set citing `user_msg` and `quote` does")
     s.add_argument("--quote", metavar="WORDS",
                    help="with --user-msg in the coordinator's shell: the message's own words asking for the change "
                         "(with coordinator.agent_orders_as_user on, also words labelled the owner's word via the "
