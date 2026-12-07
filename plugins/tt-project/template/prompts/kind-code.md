@@ -42,7 +42,8 @@
   and shipped config; every state the daemon really stores for each new record or class; and, where it
   applies, the feature run on its own diff. Fix every `block` finding, commit, and say in `self_check` what it found.
 - Size: over the non-test line cap (`review.stack_lines`), hand off the first self-contained part and the
-  rest as a `continue:` follow-up; over `review.ponytail_land_lines` added lines (`git diff --numstat
+  rest as a `continue:` follow-up. The hand-off check asks once, and urgent work gets advice only.
+  Over `review.ponytail_land_lines` added lines (`git diff --numstat
   <base>..HEAD`), make it smaller. Else give the reason on its own line of the hand-off `summary`, starting `why this size:`.
 - A change your spec keeps off the push branch (a `no_push:` line, or a plain ban on this change,
   not text about such bans): put `"no_push": "<why>"` in result.json, so its review is review only.

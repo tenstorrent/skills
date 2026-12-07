@@ -9068,6 +9068,8 @@ class Daemon:
                      (time.time(), "daemon", handoffcheck.BROKEN_EVENT, fp, "normal",
                       handoffcheck.broken_text(task, b), "queued", task["id"]))
         if (bad := checked.get("failed")):
+            if handoffcheck.size_told(task, run_dir):
+                extra[handoffcheck.SIZE_KEY] = True   # another check's send-back does not erase the one size warning
             cap = handoffcheck.max_sendbacks(self.cfg)
             log(self.p, f"task {task['id']}: hand-off check '{bad['name']}' failed ({sent_back} of {cap} send-backs "
                         f"so far)")
@@ -9077,6 +9079,8 @@ class Daemon:
                 sent_back += 1
                 new, not_before, push_quiet = "queued", time.time(), True
                 extra["woke"] = handoffcheck.reason(bad, sent_back, cap)
+                if handoffcheck.SIZE_MARK in (bad["output"] or ""):
+                    extra[handoffcheck.SIZE_KEY] = True
                 if (back := self._handoff_resume(r, task, usage, run_dir, extra["woke"])):
                     extra[HANDOFF_RESUME_KEY] = back   # the send-back continues its session (no Stop hook ran them)
                 reason = f"hand-off check '{bad['name']}' failed; sent back ({sent_back} of {cap})"

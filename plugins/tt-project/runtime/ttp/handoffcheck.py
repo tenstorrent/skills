@@ -27,7 +27,8 @@ gate. A check sees AT_ENV=stop there, with the run's own variables (RUN_VARS) le
 
 A code task's hand-off also meets one built-in check (builtin_check, no setting): it must show a run line
 of its new tests failing on the base commit (new_test_gap), whatever ran it, and, adding more non-test lines than
-review.stack_lines, either be a stacked part or say `why this size:` (size_gap); and every code hand-off meets the
+review.stack_lines, either be a stacked part or say `why this size:`; the split sends back once, with urgent
+changes advised without a send-back (size_gap). Every code hand-off meets the
 slop scan of its diff (slop_gate): the first one with findings is sent back with them, a later one goes
 through with them noted for the reviewer, and a scan that cannot run or finish never holds the hand-off.
 A done hand-off also runs the tests that cover the modules its diff touches (covering_gap), beyond the smoke set,
@@ -62,6 +63,7 @@ from . import boundedchild
 from .project import Project, durable_write
 
 KEY = "handoff_check_sendbacks"   # in the task's result: send-backs so far
+SIZE_KEY = "handoff_check_size_told"   # its size split was sent back (cleared by a passing hand-off)
 BROKEN_EVENT = "handoff_check_broken"
 STATUSES = ("done", "needs_review", "blocked", "failed")
 DEFAULT_TIMEOUT_S = 60
@@ -71,6 +73,7 @@ EVENT_OUTPUT_CHARS = 1000         # of it, in a coordinator event
 INPUT_FILE = "handoff_check.json"   # the hand-off checked, when it is not the run's result.json as is
 SENDBACKS_ENV = "TTP_HANDOFF_CHECK_SENDBACKS"   # "used/cap", set by the daemon on a task run
 STOP_FILE = "handoff_check.stops"   # in the run dir: the stops the hook refused on a failed check
+SIZE_STOP_FILE = "handoff_check.size"   # this run's Stop hook already sent the size split back
 AT_ENV = "TTP_HANDOFF_CHECK_AT"   # "stop" when the Stop hook runs the check in the worker's session
 STOP_BUDGET_S = 120               # all checks at a stop; one cut short is a timeout and never blocks
 RUN_VARS = ("TTP_RUN_DIR", "TTP_TASK", "TTP_TASK_ID", "TTP_RUN_ID", "TTP_PROJECT", "TTP_PIDNS", "TTP_CGROUP",
@@ -228,28 +231,35 @@ def accept_line(output: str) -> str:
             "the checks run again on a new hand-off.")
 
 
-def size_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
-    """The line a code hand-off adding more non-test lines than review.stack_lines (0 turns it off) owes unless it
-    is a stacked part (its spec says so, or it depends on a code task) or says why on its own line
-    (ponytail.WHY in the spec or summary, or `no_split` in the hand-off): large changes fail review more often,
-    so the first self-contained part goes now and the rest as a `continue:` follow-up."""
+def size_gap(p: Project, task: dict, handoff: dict, diff_text: str,
+             told: bool = False) -> tuple[str | None, str]:
+    """(The split line a large code hand-off owes, or none; its advice-only note). The cap is
+    review.stack_lines (0 turns it off). A stacked part or a stated reason owes none; an urgent task gets
+    advice without a send-back, and after its own send-back the line becomes a note instead of
+    blocking again."""
     from . import ponytail, prsize, splitgate
     cap = int((p.config().get("review") or {}).get("stack_lines") or 0)
     added = sum(1 for path, _ in _added(diff_text) if prsize.file_bucket(path) == "code")
     if not cap or added <= cap or splitgate.reason(handoff) or STACKED.search(task.get("spec") or ""):
-        return None
+        return None, ""
     if ponytail.WHY.search(ponytail.reason_text(task, handoff)):
-        return None
+        return None, ""
     try:
         deps = json.loads(task.get("depends_on") or "[]")
     except ValueError:
         deps = []
     if any((d := p.db.task(i)) and d.get("kind") == "code" for i in deps if isinstance(i, int)):
-        return None
-    return (f"The change adds {added} {SIZE_MARK} ({cap}): hand off only the first "
+        return None, ""
+    line = (f"The change adds {added} {SIZE_MARK} ({cap}): hand off only the first "
             f"self-contained part (its own tests, under {cap} lines) and the rest as a `continue:` follow-up for the "
             "next stacked part, or, if it cannot be split, put the reason on its own line of the summary, "
             "starting `why this size:`.")
+    from . import alerts
+    if alerts.urgent(p.db, task):
+        return None, "urgent size split advice: " + line
+    if told:
+        return None, "size split was already sent back; not blocking again: " + line
+    return line, ""
 
 
 def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = None) -> list[str]:
@@ -496,6 +506,18 @@ def _sendbacks(task: dict, run_dir: Path | None) -> int:
     return int(load_result(task.get("result")).get(KEY) or 0) + stop_sendbacks(run_dir)
 
 
+
+def size_told(task: dict, run_dir: Path | None) -> bool:
+    """Whether a previous hand-off was sent back with the size split, not merely another check's failure."""
+    from .db import load_result
+    if load_result(task.get("result")).get(SIZE_KEY):
+        return True
+    try:
+        return bool(run_dir and (run_dir / SIZE_STOP_FILE).exists())
+    except OSError:
+        return False
+
+
 def _glm_run(p: Project, task: dict) -> bool:
     """Whether `task` is a code task whose last worker run ran on the GLM model (glmshare.on_glm)."""
     if task.get("kind") != "code" or not task.get("id"):
@@ -576,10 +598,11 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
     line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline) if done else (None, "", set())
+    size, size_note = size_gap(p, task, handoff, diff, size_told(task, run_dir)) if done else (None, "")
     cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork) if done else (None, "")
-    notes = [n for n in (note, cover_note) if n]
+    notes = [n for n in (note, size_note, cover_note) if n]
     if not _glm_run(p, task):   # nor a run: it could not run the test
-        gaps = [g for g in (new_test_gap(diff, handoff, own), size_gap(p, task, handoff, diff)) if g] if done else []
+        gaps = [g for g in (new_test_gap(diff, handoff, own), size) if g] if done else []
         gaps += [g for g in (cover, line) if g]
         return ({"name": CODE_CHECK, "output": "\n".join(gaps)}, notes) if gaps else (None, notes)
     from . import slop
@@ -593,7 +616,7 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoff_gaps(diff, task.get("spec") or "", handoff, own) \
-        + [gap for gap in [probe_gap(p, task, handoff, diff), size_gap(p, task, handoff, diff) if done else None] if gap] \
+        + [gap for gap in [probe_gap(p, task, handoff, diff), size] if gap] \
         + [g for g in (cover, line) if g]
     return ({"name": GLM_CHECK, "output": "\n".join(out)}, notes) if out else (None, notes)
 
@@ -741,6 +764,8 @@ def at_stop(run_dir: Path) -> str | None:
         return None
     durable_write(run_dir / STOP_FILE, str(stops + 1))
     out = bad["output"] or "(no output)"
+    if SIZE_MARK in out:
+        durable_write(run_dir / SIZE_STOP_FILE, "1")
     return (f"tt-project: the project's hand-off check '{bad['name']}' rejected your hand-off (send-back "
             f"{used + stops + 1} of {cap}); nothing was posted or queued. Fix what it names, write "
             f"$TTP_RUN_DIR/result.json again, then stop. Its output:\n{out}")

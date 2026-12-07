@@ -1115,6 +1115,44 @@ def test_a_code_hand_off_under_the_stack_size_passes(env):
     assert handoffcheck.verdict(p, {}, _gw9846_task(p, "claude", "opus", "ttp/big2"), {"status": "done"}, None) == {}
 
 
+def test_the_size_split_blocks_once_then_stays_as_a_note(env, monkeypatch):
+    from ttp import handoffcheck
+    p = make(env)
+    _big_branch(p, "ttp/big-repeat", 200)
+    task = _gw9846_task(p, "claude", "opus", "ttp/big-repeat")
+    done = {"status": "done"}
+    run_dir = env["tmp"] / "run-hc-size-daemon"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps(done))
+    sent = _hc_finish(p, task["id"], run_dir)
+    recorded = json.loads(sent["result"])
+    assert sent["status"] == "queued" and recorded[handoffcheck.SIZE_KEY], sent["result"]
+    fresh = _hc_session(env, p, task["id"], monkeypatch)
+    assert _hc_stop(monkeypatch, fresh, done) is None, "a new run is not refused for the same split"
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, fresh)
+    assert got["failed"] is None, got
+    assert any("not blocking again" in n and "continue:" in n for n in got["notes"]), got
+    _hc_setup(env, p, [{"name": "another check", "run": "echo another failure; exit 1"}])
+    second = _hc_finish(p, task["id"], fresh)
+    assert second["status"] == "queued" and json.loads(second["result"])[handoffcheck.SIZE_KEY]
+    p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1, "woke": "new tests failed"}))
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None)
+    assert "adds 200 non-test lines" in got["failed"]["output"], "an unrelated refusal is not the size warning"
+
+
+def test_an_urgent_size_split_is_advice_not_a_send_back(env, monkeypatch):
+    from ttp import handoffcheck, route
+    p = make(env)
+    _big_branch(p, "ttp/big-urgent", 200)
+    task = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/big-urgent")
+    p.db.update_task(task["id"], priority=1)
+    run_dir = _hc_session(env, p, task["id"], monkeypatch)
+    assert _hc_stop(monkeypatch, run_dir, {"status": "done"}) is None
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), {"status": "done"}, run_dir)
+    assert got["failed"] is None, got
+    assert any("urgent" in n and "continue:" in n for n in got["notes"]), got
+
+
 _SLOPPY = "STATE = {}\n\n\ndef calc(v):\n    return v * 60  # we saw this break on 2026-11-30\n"
 
 
