@@ -1583,14 +1583,19 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     assert code == 0 and "re-armed in " + target.name in out
     assert target.name not in rollout.rolled_back("glm_device")
 
-    _rearm_tt_run(p, 808, "model-b")
+    _rearm_tt_run(p, 808, "model-a")
+    _rearm_tt_run(target, 808, "model-b")   # a same-id target row must not supply the replay's model
     p.db.x("UPDATE runs SET provider='claude' WHERE id=808")
     replay_in_p = p.runs / "808" / "result.json"
     replay_in_p.write_text(json.dumps({"status": "done", "summary": "the replay"}))
     rollout.stop_project("glm_device", target.name, "another quality regression")
     after = time.time() + 1
     os.utime(replay_in_p, (after, after))
-    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", str(replay_in_p))
+    args = ("arm", "glm_device", target.name, "--fix", str(fix), "--replay", str(replay_in_p))
+    code, out = _roll(capsys, *args)
+    assert code == 2 and "model-a served none" in out
+    p.db.x("UPDATE runs SET note=? WHERE id=808", (json.dumps({"model_used": "model-b"}),))
+    code, out = _roll(capsys, *args)
     assert code == 0 and "re-armed in " + target.name in out
 
     target.db.x("DELETE FROM runs WHERE id>=100")
@@ -1601,6 +1606,13 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
     code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
     assert code == 0 and "recent TT-model check skipped: 3 runs in the last 2 days (need 5)" in out
     assert target.name not in rollout.rolled_back("glm_device")
+
+    boundary_now = time.time()
+    _rearm_tt_run(target, 200, "model-a", boundary_now - rollout.REARM_LOOKBACK_S)
+    _rearm_tt_run(target, 201, "model-b", boundary_now - rollout.REARM_LOOKBACK_S - 1)
+    monkeypatch.setattr(rollout.time, "time", lambda: boundary_now)
+    why, note = rollout.rearm_replay_model(target, p, str(target.runs / replay / "result.json"))
+    assert not why and "skipped: 4 runs" in note
 
 
 def _push_landed_fix(p, repo, title, path):
