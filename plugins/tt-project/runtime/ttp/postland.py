@@ -626,7 +626,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         rc, text = run(sha, cmd)
         if rc == 0:
             continue
-        one_run = push.pytest_runs(cmd) < 2
+        one_run = push.pytest_runs(cmd) == 1
         ids, complete = sharedchecks.failing_ids(text, one_run)
         if not ids and (done := sharedchecks.ran_clean(text)):   # a rerun would end the same: none is spent
             after.append(f"`{cmd}` ran every test{on()} ({done}) but exited {rc} after them: "

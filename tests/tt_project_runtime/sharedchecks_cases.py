@@ -53,11 +53,11 @@ def test_failing_ids_ignores_the_failed_lines_a_failing_tests_captured_output_ho
     nested = _pytest_out(["test_g.py::test_g", "test_h.py::test_h"])   # what the failing test printed
     captured = "_" * 12 + " test_x " + "_" * 12 + "\n" + nested + "-" * 10 + " Captured stdout call " + "-" * 10 + "\n" + nested
     out = "..F.\n" + "=" * 10 + " FAILURES " + "=" * 10 + "\n" + captured + _pytest_out(_IDS, passed=9)
-    assert sharedchecks.failing_ids(out) == (sorted(_IDS), True)
+    assert sharedchecks.failing_ids(out, True) == (sorted(_IDS), True)
     # Its summary counting more than the lines shown is still cut output.
-    assert sharedchecks.failing_ids("..F.\n" + captured + _pytest_out(_IDS, extra_failed=1))[1] is False
+    assert sharedchecks.failing_ids("..F.\n" + captured + _pytest_out(_IDS, extra_failed=1), True)[1] is False
     # No header of its own (-rN): the whole text is read, as before.
-    assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n") == (["a.py::t"], True)
+    assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n", True) == (["a.py::t"], True)
 
 
 def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_the_last_summary_section():
@@ -67,11 +67,17 @@ def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_
     from ttp import cli, postland, sharedchecks
     out = _pytest_out(["a.py::t1"]) + _pytest_out(["b.py::t2"])
     two = "python3 -m pytest -q a.py && python3 -m pytest -q b.py"
-    assert sharedchecks.failing_ids(out, False) == (["a.py::t1", "b.py::t2"], False)
+    assert sharedchecks.failing_ids(out) == (["a.py::t1", "b.py::t2"], False)
+    assert cli._spill_failed_ids(1, out, "make test") == [], "a command that shows no pytest run may start two"
     assert cli._spill_failed_ids(1, out, two) == []
     assert cli._spill_failed_ids(1, _pytest_out(["b.py::t2"]), "python3 -m pytest -q b.py") == ["b.py::t2"]
     got = postland._judge(None, {"sha": "x", "points": []}, [two], lambda sha, cmd, ids=None: (1, out), {})
     assert got["outcome"] == "interrupted"
+    # One pytest run whose failing test printed FAILED lines of its own: its list is complete, never interrupted.
+    nested = "_" * 12 + " test_x " + "_" * 12 + "\n" + _pytest_out(["x.py::n"]) + _pytest_out(["a.py::t1"])
+    got = postland._judge(None, {"sha": "x", "points": []}, ["python3 -m pytest -q a.py"],
+                          lambda sha, cmd, ids=None: (1, nested) if ids is None else (0, ""), {})
+    assert got.get("outcome") != "interrupted", got
 
 
 def test_failing_ids_reads_pytest_summaries_and_nothing_else():
