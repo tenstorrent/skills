@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import time
@@ -1013,12 +1014,13 @@ def _read_replay(replay_file: str) -> dict:
 
 
 def _replay_slice(data: dict) -> dict:
-    """A bench's per-class slice (no status; integer k and n above 0, a numeric bar) as {model, k, n, bar},
+    """A bench's per-class slice (no status; integers 0 <= k <= n with n above 0, a finite bar) as {model, k, n, bar},
     else {}."""
     k, n, bar = data.get("k"), data.get("n"), data.get("bar")
     if "status" in data or any(isinstance(v, bool) for v in (k, n, bar)):
         return {}
-    if not (isinstance(k, int) and isinstance(n, int) and n > 0 and isinstance(bar, (int, float))):
+    if not (isinstance(k, int) and isinstance(n, int) and 0 <= k <= n and n > 0
+            and isinstance(bar, (int, float)) and math.isfinite(bar)):
         return {}
     return {"model": str(data.get("model") or ""), "k": k, "n": n, "bar": bar}
 
@@ -1111,7 +1113,7 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     if cut := _replay_slice(data) if isinstance(data, dict) else {}:   # a bench's slice has no status: its bar decides
         if not cut["model"]:
             return f"no passing replay: {ref} is a slice that names no model (read {path})", ""
-        if PERCENT * cut["k"] < cut["bar"] * cut["n"]:
+        if not PERCENT * cut["k"] >= cut["bar"] * cut["n"]:
             return (f"no passing replay: {ref} did not pass ({cut['k']}/{cut['n']} is below its bar "
                     f"{cut['bar']}; read {path})"), ""
         status = "done"

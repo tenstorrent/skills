@@ -1745,6 +1745,9 @@ def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monk
 
     code, out = write(k=13)   # 54.2% is below 56.6
     assert code == 2 and "13/24 is below its bar" in out
+    for bad in ({"bar": float("nan")}, {"k": 30}, {"n": 0}):   # not a slice: the status check refuses it
+        code, out = write(**bad)
+        assert code == 2 and "did not pass" in out and "names no model" not in out
     code, out = write(model="")
     assert code == 2 and "names no model" in out
     code, out = write(model="model-z")
