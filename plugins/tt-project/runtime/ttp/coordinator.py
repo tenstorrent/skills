@@ -4287,7 +4287,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 memory_budget_check(p)
             elif t == "memory_forget":
                 gone = _users_withdrawal(p, str(a.get("name") or ""), user_turn, a.get("why"), messages)
-                refiled = gone and _duplicate_refile(p, gone, a.get("why"))
+                refiled = gone and _duplicate_refile(p, gone, a.get("why"), user_turn, messages)
                 p.forget_memory(str(a.get("name") or ""), why=a.get("why"))
                 if gone:   # a withdrawal or duplicate re-file: search what still binds for its text
                     echoes.record(db, f"memory [{gone['name']}] withdrawn", gone["body"],
@@ -8870,15 +8870,17 @@ def _withdrawn(db, old: str, user_turn: bool, why: str | None, new: str = "",
         ph in said for ph in echoes.phrases(old) if not echoes._weak(ph))
 
 
-def _duplicate_refile(p: Project, entry: dict, why: str | None) -> bool:
-    """Whether the coordinator forgot `entry` as a duplicate, with no user withdrawal cited and another
-    live entry restating it. Only that whole case softens an inferred user withdrawal to a compaction."""
-    from .project import USER_CITE
-    if not re.match(r"\s*duplicate\b", why or "", re.I) or USER_CITE.search(why or ""):
+def _duplicate_refile(p: Project, entry: dict, why: str | None, user_turn: bool,
+                      messages: list[int] | None) -> bool:
+    """Whether the coordinator forgot `entry` as a duplicate, with no explicit user withdrawal and every
+    distinctive phrase restated in other live entries. Only that whole case softens an inferred withdrawal."""
+    if not re.match(r"\s*duplicate\b", why or "", re.I) or _withdrawn(
+            p.db, entry["body"], user_turn, why, messages=messages, inferred=False):
         return False
     live = {e["name"]: echoes._flat(e["body"]) for e in p._memory_entries() if e["name"] != entry["name"]}
     rec = {"old": entry["body"], "source": ""}
-    return any(echoes._live_holds(live, ph, rec) for ph in echoes.phrases(entry["body"]))
+    phrases = echoes.phrases(entry["body"])
+    return bool(phrases) and all(echoes._live_holds(live, ph, rec) for ph in phrases)
 
 
 def _users_withdrawal(p: Project, name: str, user_turn: bool, why: str | None,

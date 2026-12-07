@@ -441,11 +441,10 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
     from ttp import coordinator as coord, echoes
     p = make(env)
     rule = "Use `archive-queue` for scheduled exports (user msg #5)."
-    said = _echo_said(p, "Use `archive-queue` for scheduled exports.")
-
-    def forget(why):
-        old = p.add_memory(rule, kind="fact")
-        live = p.add_memory(rule, kind="restriction", standing=True)
+    def forget(why, old_text=rule, live_text=rule):
+        old = p.add_memory(old_text, kind="fact")
+        live = p.add_memory(live_text, kind="restriction", standing=True)
+        said = _echo_said(p, old_text)
         p.db.set_kv(echoes.RETIRED_KEY, [])
         coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": why}], user_turn=True, turn=1,
                     messages=[said])
@@ -457,7 +456,12 @@ def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fi
 
     rec, hits = forget("duplicate of the standing entry")
     assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"]
-    rec, hits = forget("user msg #7 withdrew it")
+    for why in ("user msg #7 withdrew it", 'duplicate; the user said "Use `archive-queue` for scheduled exports"'):
+        rec, hits = forget(why)
+        print("WHY-DEBUG", why, rec["kind"], hits)
+        assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
+    mixed = "Use `archive-queue` and `legacy-export` for scheduled exports (user msg #5)."
+    rec, hits = forget("duplicate of the standing entry", old_text=mixed)
     assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
 
 
