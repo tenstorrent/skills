@@ -285,7 +285,6 @@ def test_check_plan_covers_a_committed_watcher_input_in_one_step(tmp_path, capsy
     assert "uncovered committed input: selector.py" in err and 'plan.json, or bind it to "committed"' in err
     assert hashlib.sha256(b"# selector v2\n").hexdigest() in err
     # Candidate identities keep exact digests: "committed" is not a candidate binding.
-    (tmp_path / "c").mkdir()
     crepo, cgit, cplan, _, cand = _check_plan_repo(tmp_path / "c", "candidate")
     cplan["candidates"][cand]["paths"]["selector.py"] = "committed"
     (crepo / "plan.json").write_text(json.dumps(cplan))
@@ -18080,6 +18079,49 @@ def test_a_lock_wait_extends_the_wall_clock_at_most_by_the_limit(env, tmp_path):
     waited = locks.waited(run_dir, info["ended"])
     assert _cut_off_cost(run_dir, info) == pytest.approx(
         6.0 * min(max(elapsed - min(waited, limit), 0) / limit, 1), abs=0.01)
+
+
+def _run_with_quota_wait(tmp_path, quota_s, limit, agent_s):
+    """supervise() a run whose chat bridge reports `quota_s` of endpoint rate-limit waits; its agent
+    works for `agent_s`. Returns (exit.json, runner log)."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "prompt.md").write_text("x")
+    (run_dir / "run.json").write_text(json.dumps({
+        "argv": ["sh", "-c", f"sleep {agent_s}; echo finished"], "cwd": str(tmp_path), "timeout_s": limit,
+        "provider": "fake", "bridge": {"kind": "chat"}, "env": {}}))
+    code = ("import sys; from pathlib import Path; from ttp import chatbridge, chatjob, runner\n"
+            "class B:\n"
+            "    url, token, on_swap = 'http://127.0.0.1:1', 't', None\n"
+            f"    quota_waited = {quota_s}\n"
+            "    @classmethod\n"
+            "    def from_settings(cls, s): return cls()\n"
+            "    def start(self): return self\n"
+            "    def stop(self): pass\n"
+            "    def server_wait_s(self): return 0.0\n"
+            "    def stats(self): return {'quota_waited_s': self.quota_waited}\n"
+            "chatbridge.Bridge = B; chatjob.agent_env = lambda *a: {}\n"
+            "sys.exit(runner.supervise(Path(sys.argv[1])))")
+    done = subprocess.run([sys.executable, "-c", code, str(run_dir)], cwd=str(RUNTIME), timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(RUNTIME)}, capture_output=True, text=True)
+    return json.loads((run_dir / "exit.json").read_text()), done.stdout
+
+
+def test_endpoint_rate_limit_waits_extend_the_wall_clock_at_most_by_the_limit(tmp_path):
+    limit = max(2, int(_load_scaled(2) + 0.999))
+    # No quota wait: the agent outlasts the limit and is stopped at it.
+    info, _ = _run_with_quota_wait(tmp_path / "a", 0, limit, 3 * limit)
+    assert info["stopped"] == "timeout" and "wall_extended_s" not in info, info
+    # A quota wait of the limit's size: the same agent, working 1.5 limits, finishes.
+    info, log = _run_with_quota_wait(tmp_path / "b", limit, limit, 1.5 * limit)
+    assert info["stopped"] is None and info["rc"] == 0, info
+    assert info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info
+    # A huge quota wait lifts the limit by one limit only: a run that never ends is still cut.
+    info, log = _run_with_quota_wait(tmp_path / "c", 100 * limit, limit, 20 * limit)
+    elapsed = info["ended"] - info["started"]
+    assert info["stopped"] == "timeout" and elapsed < 2 * limit + _load_scaled(4), info
+    assert info["wall_extended_s"] == {"endpoint_rate_limit": float(limit)}, info
+    assert f"wall extended by {limit} s for endpoint rate-limit waits" in log
 
 
 # guarded push -------------------------------------------------------------------------------------
@@ -39397,7 +39439,6 @@ def test_every_push_checks_call_site_fails_a_masked_failure(env, tmp_path, monke
     assert _ttp("push") == 4
     p.set_config("delivery.push_checks", ["true; true"])
     assert _ttp("push", "--own") == 0
-    (tmp_path / "c").mkdir()
     p2, crepo, crun, git = _checks_repo(env, tmp_path / "c", monkeypatch)
     p2.set_config("delivery.push_checks", ["false; true"])
     with pytest.raises(SystemExit):

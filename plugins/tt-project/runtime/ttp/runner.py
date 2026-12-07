@@ -34,9 +34,10 @@
   (exclusive_wait_s), and the wall-clock limit starts once they are held. While a job the agent
   detached still runs, a keeper holds them on until it ends (hold.py);
 - extends the wall-clock limit by the time the agent's `ttp lock` commands spent waiting, so work
-  queued behind a shared device is not cut off for the queue; at most by the limit itself, since a
-  wait in the background (or with --timeout 0) must not lift the only spend bound of providers
-  that report cost only at the end;
+  queued behind a shared device is not cut off for the queue, and by the time its bridge waited out
+  the endpoint's rate limit (`quota_waited`); together at most by the limit itself, since a wait in
+  the background (or with --timeout 0) must not lift the only spend bound of providers that report
+  cost only at the end;
 - before a task that pins its model or effort starts its agent, asks the agent which model and
   effort its session resolves (no model turn) and refuses the run on a mismatch (check_pin);
 - writes exit.json exactly once, then asks the provider adapter for usage and records it.
@@ -63,6 +64,7 @@ from . import ghhold, glmguard, glmharness, poll_s, project, serverhealth
 from .project import Project, durable_write, lower_priority
 
 LEASE_EVERY_S = 30
+QUOTA_SAY_EVERY_S = 300   # the run's log says how far rate-limit waits have extended its limit: at once, then each this much more
 KILL_AFTER_S = 30
 END_GRACE_S = 5.0   # a normal end: TERM to what the agent left in its group, KILL this long after
 END_LEFTOVERS_S = 60.0   # the run's end waits at most this for end_leftovers; the daemon's sweep ends the rest
@@ -597,7 +599,7 @@ def supervise(run_dir: Path) -> int:
     # a wall-clock ceiling keeps a hung server from holding the run.
     agent_rule = bool(spec.get("agent_time"))
     ceiling = serverhealth.ceiling_s(timeout_s, spec.get("ceiling_factor") or serverhealth.CEILING_FACTOR, spec.get("ceiling_s"))
-    lim = {"up": 0.0, "wait": 0.0}
+    lim = {"up": 0.0, "wait": 0.0, "quota": 0.0}
     # The secret files go under the daemon's environment: a server's env never changes the worker's
     # PATH, PYTHONPATH, TTP_* or device mask.
     env = {**os.environ, **_env_files(spec), **env_extra}
@@ -761,7 +763,7 @@ def supervise(run_dir: Path) -> int:
         from .providers import get_provider  # local import: keeps startup cheap
         prov = get_provider(spec["provider"]).use(spec.get("model", ""), spec.get("prices"))
         inst["prov"] = prov
-        st = {"lease": 0.0, "budget": 0.0, "active": 0.0}
+        st = {"lease": 0.0, "budget": 0.0, "active": 0.0, "quota_said": 0.0}
         progress = ProgressWatch(out_path, run_dir)
         waits_idle = bool(spec.get("waits_idle"))
         from . import streamguard
@@ -808,7 +810,13 @@ def supervise(run_dir: Path) -> int:
                 except OSError:   # the run dir is gone: stop_reason below ends the agent
                     pass
                 st["lease"] = now
-            credit = min(locks.waited(run_dir), timeout_s)
+            # Under agent_time the server wait (quota waits included) is already not counted.
+            quota = 0.0 if agent_rule else float(getattr(bridge, "quota_waited", 0.0) or 0.0)
+            credit = serverhealth.wall_credit(locks.waited(run_dir), quota, timeout_s)
+            lim["quota"] = min(quota, credit)
+            if lim["quota"] and (not st["quota_said"] or lim["quota"] - st["quota_said"] >= QUOTA_SAY_EVERY_S):
+                st["quota_said"] = lim["quota"]
+                print(f"runner: wall extended by {lim['quota']:.0f} s for endpoint rate-limit waits", flush=True)
             wait = bridge.server_wait_s() if bridge is not None else 0.0
             lim["up"], lim["wait"] = up, wait
             hit = serverhealth.limit_hit(up, wait if agent_rule else 0.0, timeout_s,
@@ -953,6 +961,8 @@ def supervise(run_dir: Path) -> int:
             glmharness.write_result(out_path, bridge.stats(),
                                     get_provider(spec["provider"]).use(spec.get("model", ""), spec.get("prices")))
         exit_info["bridge"] = bridge.stats()   # endpoint fault kinds for routing's fallback (route.py)
+    if lim["quota"]:
+        exit_info["wall_extended_s"] = {"endpoint_rate_limit": round(lim["quota"], 1)}
     if agent_rule:   # which rule the limit ran under, and its figures
         exit_info["limits"] = {"rule": serverhealth.RULE, "up_s": round(lim["up"], 1), "server_wait_s": round(lim["wait"], 1),
                                "agent_s": round(serverhealth.agent_s(lim["up"], lim["wait"]), 1),

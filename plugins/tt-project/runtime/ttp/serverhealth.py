@@ -175,6 +175,12 @@ def ceiling_s(timeout_s: float, factor: float = CEILING_FACTOR, explicit: float 
     return float(explicit) if explicit and float(explicit) > 0 else float(timeout_s) * float(factor)
 
 
+def wall_credit(lock_wait_s: float, quota_wait_s: float, timeout_s: float) -> float:
+    """The time a run's limit grows by: its `ttp lock` waits plus the endpoint rate-limit waits its
+    bridge sat out, together at most one limit (a run never lives forever)."""
+    return min(max(float(lock_wait_s), 0.0) + max(float(quota_wait_s), 0.0), float(timeout_s))
+
+
 def limit_hit(up_s: float, wait_s: float, timeout_s: float, ceiling: float, credit_s: float = 0.0) -> str:
     """"" while the run is within its limits, "timeout" once the agent's own time passes the limit (plus the
     lock wait `credit_s`), "ceiling" once the wall clock passes the ceiling (a hung or very slow server)."""
