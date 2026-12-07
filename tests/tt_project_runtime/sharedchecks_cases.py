@@ -56,6 +56,9 @@ def test_failing_ids_ignores_the_failed_lines_a_failing_tests_captured_output_ho
     assert sharedchecks.failing_ids(out, True) == (sorted(_IDS), True)
     # Its summary counting more than the lines shown is still cut output.
     assert sharedchecks.failing_ids("..F.\n" + captured + _pytest_out(_IDS, extra_failed=1), True)[1] is False
+    # Output cut off while the last summary printed (no count line after its header): not complete.
+    cut = "..F.\n" + captured + "=" * 20 + " short test summary info " + "=" * 20 + "\nFAILED a.py::t1 - boom\n"
+    assert sharedchecks.failing_ids(cut, True)[1] is False
     # No header of its own (-rN): the whole text is read, as before.
     assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n", True) == (["a.py::t"], True)
 
