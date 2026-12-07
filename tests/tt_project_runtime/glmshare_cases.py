@@ -1508,3 +1508,19 @@ def test_the_tt_run_check_reads_ctxforks_public_core_families():
     from ttp import ctxfork, glmshare
     assert set(ctxfork.FAMILIES) >= {"opus", "sonnet", "haiku"}
     assert not glmshare.row_on_tt({"provider": "chat", "model": "opus", "note": None, "dir": None})
+
+
+def test_glm_share_judge_compares_a_narrowed_arm_with_the_claude_tasks_of_its_scope(env):
+    from ttp import glmshare
+    p = make(env)
+    now, t0 = 1_000_000_000.0 + 60 * 86400, 1_000_000_000.0 + 55 * 86400
+    for passed, title in ((1, "Fix typo in help"), (1, "Fix typo in usage"), (0, "Fix typo in status"),
+                          (0, "Rework the queue"), (0, "Rework the cache"), (0, "Rework the router")):
+        tid = _gs_decided(p, t0 - 3 * 86400, passed, provider="claude")
+        p.db.update_task(tid, title=title, spec=f"Goal: {title.lower()}.")
+    for _ in range(3):
+        _gs_decided(p, t0, 1, arm="glm")
+    base = {"min_tasks": 3, "min_base": 3, "worse_p": 1.0}
+    assert "Claude baseline 6 with an outcome" in glmshare.judge(p, {"route": {"glm_work": base}}, now)["why"]
+    v = glmshare.judge(p, {"route": {"glm_work": {**base, "scope": "single_defect", "on": True, "model": _GS_GLM}}}, now)
+    assert "GLM 3 tasks with an outcome; Claude baseline 3 with an outcome" in v["why"], v

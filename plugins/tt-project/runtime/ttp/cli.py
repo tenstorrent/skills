@@ -19060,6 +19060,8 @@ def ttp_parser():
     s.add_argument("--runs", metavar="R1,R2", help="fixed: the project's stopped run ids the fix covers")
     s.add_argument("--replay", metavar="RESULT", help="arm: a passing replay of the rollback's cause, as a "
                    "result.json path or a run id; a run's re-arm needs it")
+    s.add_argument("--scope", choices=["all", "single_defect"], help="arm glm_work PROJECT: what the project's code "
+                   "tasks the arm takes are limited to from now on (single_defect: one-defect repairs only)")
     s.add_argument("--reason", help="why (kept in the rollout ledger)")
     s.add_argument("--json", action="store_true", help="status as JSON")
     s.set_defaults(fn=cmd_rollout)

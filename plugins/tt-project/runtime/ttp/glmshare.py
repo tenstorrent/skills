@@ -1202,7 +1202,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     """The wave gate judge shared by glm_work and glm_code (`code`: the code arm's records, a baseline of code
     tasks and CODE_METRICS alone) and glm_quota_alt (`alt`: (model, its tasks' records, every alternate task, kept
     out of the baseline))."""
-    from . import deviceplan, modelrank, rollout
+    from . import deviceplan, glmwork, modelrank, rollout
     db, st = p.db, settings(cfg)
     recs = alt[1] if alt else arm_records(db, CODE_ARM_KV if code else ARM_KV)
     if not recs:
@@ -1224,6 +1224,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
         t for t in work(pre | post) if t not in recs and runs.get(t) and not device(t)
         and (not code or (tasks.get(t) or {}).get("kind") == "code") and t not in (alt[2] if alt else ())
         and not row_on_tt(runs[t][0])]   # the Claude baseline holds no TT-model task (an alternate's included)
+    cand = [t for t in cand if not glmwork.scope_keeps(tasks.get(t) or {}, cfg)]   # a narrowed arm is judged on its scope's tasks
     ctx = (_reviews(db, since), _fix_rounds(db, since), _requeued(db, since))
     w0 = max(t0, armed)   # the GLM window being judged: the baseline is Claude's outcomes from the same period
     base, lo = base_window(cand, tasks, runs, ctx[0], w0, since, st["min_window"])

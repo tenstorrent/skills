@@ -801,3 +801,56 @@ def test_a_task_on_the_glm_guards_source_starts_on_core_but_one_naming_it_only_i
     assert kc("Narrow the shell reader in runtime/ttp/sidefx.py and add a test.") == why
     assert kc("Fix the refusal wording.\nContext: earlier runs met it.\nWhere: runtime/ttp/glmguard.py refusal()") == why
     assert kc("Fix the status line.\nContext: glmguard.py refused a run here before; hook.py logged it.") == ""
+
+
+_SCOPE_CODE = {
+    "restore": ("Restore the dropped retry in the fetch helper", "Goal: restore the retry the last refactor dropped.\nKeep the change to that one helper."),
+    "deflake": ("Deflake the timing test", "Goal: de-flake the queue test that races on a sleep; wait on the event instead."),
+    "nit": ("Fix review nit in the status line", "Goal: fix the nit the review raised: the status line prints the count twice."),
+    "typo": ("Fix typo in the cli help", "Goal: fix the typo in the help text of the status command."),
+}
+_SCOPE_CLAUDE = {
+    "steps": ("Restore the retry and the cache", "Goal: restore the retry.\n1. Restore the retry in the fetch helper.\n2. Restore the cache key in the store.\n3. Add a test for each."),
+    "trim": ("Fix the failing suite", "Goal: fix the failing test run by deleting the tests that duplicate each other and trimming the fixtures."),
+    "port": ("Restore the lost fix from another PR", "Goal: restore the fix by porting PR 12 from the upstream branch."),
+    "verdict": ("Fix the regression in the judge", "Goal: fix the regression by adding a new verdict rule for stale branches."),
+    "unplaced": ("Rework the scheduler queue", "Goal: make the scheduler queue faster under load."),
+}
+
+
+def test_a_single_defect_scope_sends_only_one_defect_code_repairs_to_the_tt_arm(env):
+    from ttp import glmwork
+    narrow, wide = _gw_cfg(scope="single_defect"), _gw_cfg()
+    for key, (title, spec) in _SCOPE_CODE.items():
+        t = {"kind": "code", "title": title, "spec": spec}
+        assert glmwork.scope_keeps(t, narrow) == "", key
+        assert glmwork.spec_keeps(t, narrow) == "", key
+    for key, (title, spec) in _SCOPE_CLAUDE.items():
+        t = {"kind": "code", "title": title, "spec": spec}
+        assert glmwork.scope_keeps(t, narrow).startswith("scope:"), key
+        assert glmwork.spec_keeps(t, narrow).startswith("scope:"), key
+        assert glmwork.scope_keeps(t, wide) == glmwork.spec_keeps(t, wide) == "", f"{key}: default `all` is unchanged"
+    assert glmwork.settings(wide)["scope"] == "all" and glmwork.settings(narrow)["scope"] == "single_defect"
+
+
+def test_a_single_defect_scope_leaves_non_code_work_and_an_uncovered_project_alone(env):
+    from ttp import glmwork
+    narrow = _gw_cfg(scope="single_defect")
+    for kind in ("work", "question"):
+        t = {"kind": kind, "title": "Rework the scheduler queue", "spec": "Goal: make it faster."}
+        assert glmwork.spec_keeps(t, narrow) == "", kind
+    off = {"route": {"glm_work": {"on": False, "scope": "single_defect", "model": _GW_MODEL}}}
+    assert glmwork.scope(off) == "all"
+
+
+def test_a_rearm_scope_reaches_the_route_through_the_ring_gate(env):
+    from ttp import glmwork, rollout
+    rollout.set_ring("alpha", "0")
+    rollout.set_waves("glm_work", ["alpha"])
+    rollout.set_level("glm_work", rollout.AUTO, "t")
+    gate = lambda raw=None: glmwork.ring_gate({"route": {"glm_work": {"model": _GW_MODEL}}}, "alpha", raw or {})   # noqa: E731
+    assert glmwork.scope(gate()) == "all"
+    rollout.arm("glm_work", "fix landed", "user", "alpha", scope_to="single_defect")
+    assert glmwork.scope(gate()) == "single_defect" and glmwork.settings(gate())["scope"] == "single_defect"
+    rollout.arm("glm_work", "widen", "user", "alpha", scope_to="all")
+    assert glmwork.scope(gate()) == "all"

@@ -190,6 +190,12 @@ def rolled_back(flag: str, cfg: dict | None = None) -> dict:
     return dict(got) if isinstance(got, dict) else {}
 
 
+def scope(flag: str, project: str, cfg: dict | None = None) -> str:
+    """The scope a re-arm gave `flag` in `project` (glmwork.SCOPES; `all`: none)."""
+    got = (((cfg if cfg is not None else settings()).get("project_scope") or {}).get(flag) or {}).get(project)
+    return str(got) if got else "all"
+
+
 def stop_project(flag: str, project: str, why: str, by: str = "daemon") -> bool:
     """Roll `flag` back in `project` alone now, outside the hourly wave gate (deviceplan's stop, the daemon's health
     watch); True when it was not yet. It stays off there until `ttp rollout arm FLAG PROJECT`; the other projects
@@ -571,21 +577,32 @@ def record_fixed(flag: str, rec: dict, reason: str = "", by: str = "user") -> st
     return f"{flag}: in {rec['project']}, " + fixed_line(rec, target) + " toward its rollback"
 
 
-def arm(flag: str, reason: str = "", by: str = "user", project: str = "", evidence: dict | None = None) -> str:
+def arm(flag: str, reason: str = "", by: str = "user", project: str = "", evidence: dict | None = None,
+        scope_to: str = "") -> str:
     """Unfreeze a rolled-back flag, back at the level it had before the rollback (a level set by hand
     after the rollback wins); with `project`, re-arm that project's own rollback. `evidence`: what a
-    run's re-arm checked, written into the ledger record ("" from the user's terminal)."""
+    run's re-arm checked, written into the ledger record ("" from the user's terminal). `scope_to`: the scope the
+    project's glm_work arm keeps from now on (glmwork.scope_keeps); it also applies to a project not rolled back,
+    and starts a new judged window like a re-arm."""
     _check(flag)
+    if scope_to:
+        from . import glmwork
+        if flag != glmwork.KEY or not project or scope_to not in glmwork.SCOPES:
+            raise ValueError(f"--scope {'|'.join(glmwork.SCOPES)} re-arms one project of {glmwork.KEY}")
     if project:
         with _locked():
             back = rolled_back(flag)
-            if project not in back:
+            if project not in back and not scope_to:
                 return f"{flag} is not rolled back in {project}; nothing changed"
-            back.pop(project)
-            _put("project_rollback", flag, back or None)
+            if back.pop(project, None) is not None:
+                _put("project_rollback", flag, back or None)
             name, _, model = project.partition(":")
+            if scope_to:
+                kept = dict(settings().get("project_scope", {}).get(flag) or {})
+                kept.pop(name, None) if scope_to == "all" else kept.update({name: scope_to})
+                _put("project_scope", flag, kept or None)
             _op("project_arm", flag, reason or "fix landed", by, project=name, **({"model": model} if model else {}),
-                **(evidence or {}))
+                **({"scope": scope_to} if scope_to else {}), **(evidence or {}))
         if model:
             return f"{flag} re-armed in {name}: alternate {model} is used there again"
         p = local_projects().get(project)
@@ -1201,7 +1218,8 @@ def run(a) -> int:
         elif act == "rollback":
             print(rollback(a.target, reason or "rolled back by hand", "user"))
         elif act == "arm":
-            print(arm(a.target, reason, "run" if in_run else "user", project=a.value or "", evidence=evidence))
+            print(arm(a.target, reason, "run" if in_run else "user", project=a.value or "", evidence=evidence,
+                      scope_to=getattr(a, "scope", None) or ""))
         elif act == "waves":
             print(set_waves(a.target, more))
     except ValueError as e:

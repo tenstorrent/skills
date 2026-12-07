@@ -1883,3 +1883,16 @@ def test_a_replay_that_ended_in_a_model_free_wait_passes_once_its_task_is_done(e
     assert "its result says waiting" in rollout.rearm_replay("41", target, p, 0.0, fix)[0]
     _rearm_run_row(p, 42, fix, "done")   # the task was run again and finished there: run 40 is not its outcome
     assert "its result says waiting" in rollout.rearm_replay("40", target, p, 0.0, fix)[0]
+
+
+def test_a_rearm_with_a_scope_keeps_it_per_project_and_records_it_in_the_ledger(env, capsys):
+    from ttp import rollout
+    _roll(capsys, "waves", "glm_work", "alpha,beta", "gamma")
+    _roll(capsys, "set", "glm_work", "auto")
+    assert rollout.scope("glm_work", "alpha") == "all", "no scope until a re-arm gives one"
+    assert "re-armed in alpha" in _roll(capsys, "arm", "glm_work", "alpha", "--scope", "single_defect")[1]
+    assert rollout.scope("glm_work", "alpha") == "single_defect" and rollout.scope("glm_work", "beta") == "all"
+    assert rollout.ledger("glm_work")[-1]["scope"] == "single_defect"
+    assert _roll(capsys, "arm", "deslop", "alpha", "--scope", "single_defect")[0] != 0, "only glm_work has a scope"
+    assert _roll(capsys, "arm", "glm_work", "--scope", "single_defect")[0] != 0, "a scope names its project"
+    assert rollout.scope("glm_work", "alpha") == "single_defect"

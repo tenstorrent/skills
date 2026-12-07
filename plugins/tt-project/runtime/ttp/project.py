@@ -800,7 +800,7 @@ EXTRA_KEYS = {
     # route: run-class routing (runclass.py). code_sonnet: {"share", "kinds", "guard", "guard_pts", "guard_clear_days", "alarm_p"} or false, the code
     # route and its daily guard (runclass.guard_run), plus its GLM arm (codearm.py: "glm_share", "glm" {"provider",
     # "model", "effort", "harness"}, "glm_seed", "glm_cap" {"start", "min", "max"}, "glm_guard_pts", "glm_guard_min"); glm_work: the GLM work route (glmwork.py: "on", "model", "provider",
-    # "effort", "harness", "holdout", "holdout_held", "seed", "kinds", "keep_urgent", "untrusted_ok", "fallback" {"provider", "model", "effort"},
+    # "effort", "harness", "holdout", "holdout_held", "seed", "kinds", "keep_urgent", "untrusted_ok", "scope" (single_defect: only one-defect code repairs go to the arm), "fallback" {"provider", "model", "effort"},
     # "min_tasks", "worse_pts", "bounce" (false: a GLM hand-off asking for Opus or deep stands, glmwork.bounce_reason)); core_cheap: {class: {"model", "effort"} | false} or false. Both
     # are account keys too (ACCOUNT_KEYS): the account's value first, the project's own over it. classes,
     # review_small_lines: the run classes' map and the small-review size; host_max: host-wide (HOST_WIDE_KEYS).
@@ -3558,7 +3558,7 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
                 # thresholds (the health watch's limits), scratch_cap_usd (a ring-0 scratch project's daily spend cap),
                 # waves {flag: [[names]]}, wave_at {flag: k} and project_rollback {flag: {name: {ts, why}}} (auto's wave gate)
                 "rollout": {"flags", "rings", "excluded", "thresholds", "scratch_cap_usd", "waves", "wave_at",
-                            "project_rollback", "run_rearm", "coordinator_max_level"},
+                            "project_rollback", "project_scope", "run_rearm", "coordinator_max_level"},
                 "chat": {"max_inflight"},   # the host's chat-provider calls in flight at once (inflight.py)
                 "machine": {"max_workers"}}   # the user's worker ceiling for all projects on the machine (machinecap.ceiling)
 # Account keys a run may only clear (ttp config --account refuses setting them inside a run): remove them
@@ -3567,7 +3567,8 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
 ACCOUNT_USER_ONLY = {"checks.spill_hosts", "providers.chat.ranking_source",
                      "providers.chat.ranking_key_file", "rollout.flags", "rollout.rings", "rollout.excluded",
                      "rollout.thresholds", "rollout.scratch_cap_usd", "rollout.waves", "rollout.wave_at",
-                     "rollout.project_rollback", "rollout.run_rearm", "rollout.coordinator_max_level"}
+                     "rollout.project_rollback", "rollout.project_scope", "rollout.run_rearm",
+                     "rollout.coordinator_max_level"}
 ACCOUNT_OFF_VALUE = {"checks.spill_hosts": [], "rollout.flags": {}}
 # Host-wide account keys the runtime reads only from the account settings: a project's own copy would
 # show a value nothing uses, so layered() shows the account's in every project and set_config refuses one.

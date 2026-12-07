@@ -174,6 +174,16 @@ def model(cfg: dict) -> str:
     return str(arm.get("model") or "").strip()
 
 
+SCOPES = ("all", "single_defect")
+
+
+def scope(cfg: dict) -> str:
+    """`route.glm_work.scope` on a covered project: `single_defect` narrows its code tasks to one-defect repairs
+    (scope_keeps); anything else is `all`, which changes nothing."""
+    got = _raw(cfg).get("scope")
+    return got if covered(cfg) and got in SCOPES else "all"
+
+
 def settings(cfg: dict, device: bool = False) -> dict | None:
     """The route's settings on a covered project with a work model, else None. `device`: the device path's read,
     which also covers a device_only project."""
@@ -190,6 +200,7 @@ def settings(cfg: dict, device: bool = False) -> dict | None:
             "kinds": tuple(str(k) for k in kinds) if isinstance(kinds, list) else KINDS,
             "untrusted_ok": g.get("untrusted_ok") is True,
             "keep_urgent": g.get("keep_urgent") is True,
+            "scope": scope(cfg),
             "fallback": {k: str(fb.get(k) or v) for k, v in FALLBACK.items()}}
 
 
@@ -322,6 +333,8 @@ def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
     except Exception:
         on = False
     g = {**_raw(cfg), "on": on}
+    if on and "scope" not in g:
+        g["scope"] = rollout.scope(KEY, project)   # a re-arm's scope; the project's own `scope` wins
     g.pop("device_only", None)
     cfg["route"] = {**(cfg.get("route") or {}), KEY: g}
     deviceplan.gate(cfg, project, raw)
@@ -463,6 +476,39 @@ def plan_check_skips(reason: str) -> bool:
     return reason == "person"
 
 
+# What a single-defect code repair says (scope `single_defect`): restore, deflake or fix one named nit or regression.
+SINGLE_FIX = re.compile(
+    r"(?i)\b(?:restor(?:e|es|ing)|re-?add(?:s|ing)?|put\s+back|de-?flak\w*|flak(?:y|iness)|typos?|nits?|nitpicks?"
+    r"|fix(?:es|ing)?\b[^\n.]{0,30}?\b(?:regression|off-by-one|failing|broken|crash))\b")
+# A numbered or `Part N` step line: two of them are several requirements, not one defect.
+STEP_LINE = re.compile(r"(?im)^[ \t>*#-]*(?:\d+[.)]|(?:part|step)\s+\d+\b)")
+# The cuts to the test suite, new rule or verdict logic and outside-repo input that make a change more than a repair.
+TEST_TRIM = re.compile(r"(?i)\b(?:delet\w+|remov\w+|drop\w*|trim\w*|prun\w+|cut)\b[^\n.]{0,50}?\b(?:tests?|test\s+cases?|assertions?)\b"
+                       r"|\bnet\s+test\s+(?:deletion|removal|loss)\b")
+NEW_LOGIC = re.compile(r"(?i)\b(?:add|adds|introduce|implement|create|new)\b[^\n.]{0,40}?"
+                       r"\b(?:rules?|verdicts?|gates?|classifiers?|detectors?|heuristics?|polic(?:y|ies))\b|\bverdict\s+logic\b")
+OUTSIDE_INPUT = re.compile(r"(?i)\b(?:port|cherry-?pick|backport|salvage)\w*\b[^\n.]{0,60}?\b(?:pr|pull\s+request|patch|diff|branch|upstream)\b"
+                           r"|/pull/\d+|\bpull\s+request\s+#?\d+|\bPR\s*#?\d+|https?://")
+
+
+def scope_keeps(task: dict, cfg: dict) -> str:
+    """Why the project's scope keeps a code `task` on Claude ('' when it fits or the scope is `all`). With scope
+    `single_defect` only a one-defect repair goes to the TT arm: its title or goal restores, deflakes or fixes one
+    nit (SINGLE_FIX), and its own words hold no second requirement (STEP_LINE), test deletion (TEST_TRIM), new rule
+    or verdict logic (NEW_LOGIC) or outside-repo input such as a PR to port (OUTSIDE_INPUT). A task none of these
+    places goes to Claude. Model-free; other kinds are not read."""
+    if scope(cfg) != "single_defect" or str(task.get("kind") or "") != "code":
+        return ""
+    text, own = f"{task.get('title') or ''}\n{own_spec(task.get('spec'))}", own_spec(task.get("spec"))
+    if len(STEP_LINE.findall(own)) > 1:
+        return "scope: more than one requirement, not a single defect"
+    for rx, what in ((TEST_TRIM, "removes tests"), (NEW_LOGIC, "adds rule or verdict logic"),
+                     (OUTSIDE_INPUT, "takes input from outside the repo")):
+        if _unnegated(rx, text):
+            return f"scope: {what}, not a single-defect repair"
+    return "" if SINGLE_FIX.search(_goal_line(task)) else "scope: not placed as a single-defect repair"
+
+
 def keeps_core(db, cfg: dict, task: dict, tier: str, cls: str | None = None, picked: dict | None = None) -> str:
     """Why a run of `task` stays on the core provider on a covered project ('' when GLM may take it). Model-free,
     in order: coordinator, plan and review runs, deep, a provider or model pin, outside text
@@ -541,7 +587,7 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
                  if not NEGATED.search(text[max(0, pos - 40):pos])), "")
     if step:
         return f"guard: the task needs a step the GLM guard refuses ({step}), so it runs on Opus"
-    return ""
+    return scope_keeps(task, cfg)
 
 
 def talks_to_person(task: dict) -> bool:
