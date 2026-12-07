@@ -182,6 +182,12 @@ def carries_user_words(text: str | None) -> bool:
     return any(_WORD.search(m.group(1).lower()) for m in _VERBATIM_PART.finditer(text or ""))
 
 
+def names_change(words) -> bool:
+    """Whether `words` (a phrase or quote, as _words splits it) hold at least CONTENT words that are not
+    common: fewer ("off", "ok do it") name no change."""
+    return sum(w not in _COMMON for w in words) >= CONTENT
+
+
 def _words(text: str) -> list[str]:
     return [w.strip("._-") for w in _WORD.findall((text or "").lower()) if w.strip("._-")]
 
@@ -265,7 +271,7 @@ def guard(text: str, messages: list[dict], terms: set[str] | frozenset = frozens
             if (w in terms or _PIN_TERM.match(w)) and w in cw and w not in said_words:
                 return f"{w!r} is only in message #{m['id']}'s relayer context, not in the user's words", m
         hit = {h for h in (_shingles(words) & _shingles(cw)) - said_phrases
-               if sum(w not in _COMMON for w in h) >= CONTENT}
+               if names_change(h)}
         if hit:
             phrase = " ".join(min(hit, key=lambda s: words.index(s[0])))
             return f"{phrase!r} is only in message #{m['id']}'s relayer context, not in the user's words", m

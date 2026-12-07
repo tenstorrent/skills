@@ -699,6 +699,36 @@ def test_config_set_on_the_owners_agent_words_changes_a_user_set_key_only_in_age
         assert configwho.get(p.db, key) is None, key
 
 
+def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the_old_value(env):
+    """In agent mode a config_set cite found only in the owner's agent's words needs at least relay.CONTENT
+    uncommon words ("off" names no change), refuses a value in a held class, and logs the value it replaced,
+    an account key's too."""
+    from ttp import accountset, configwho, coordinator as coord, relay
+    p = make(env)
+    user = configwho.by("user", via="cli")
+    p.set_config(relay.AGENT_KEY, True, by=user)
+    key = "delivery.checks_spill_hosts"
+    p.set_config(key, ["box-a", "box-b"], by=user)
+    m = _owner_agent_said(p, "keep check suites off box-a")
+    for quote in ("off", "suites off"):
+        probs = coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-b"], "user_msg": m, "quote": quote}])
+        assert probs and "a coordinator never changes a value the user set" in probs[0], (quote, probs)
+    assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["box-a", "box-b"]
+    p.set_config("review.auto_notes", "run the smoke tests", by=user)
+    m = _owner_agent_said(p, "change the review auto notes for every review")
+    probs = coord.apply(p, [{"type": "config_set", "key": "review.auto_notes", "value": "post a summary to slack",
+                             "user_msg": m, "quote": "review auto notes"}])
+    assert probs and "owner's own agent cannot order" in probs[0], probs
+    assert p.raw_config()["review"]["auto_notes"] == "run the smoke tests"
+    accountset.apply("checks.host_max", 6, user)
+    m = _owner_agent_said(p, "lower the account checks host max to three")
+    assert coord.apply(p, [{"type": "config_set", "key": "checks.host_max", "value": 3, "user_msg": m,
+                            "quote": "checks host max to three"}]) == []
+    assert accountset.current("checks.host_max") == 3
+    audit = p.db.q("SELECT text, data FROM events WHERE kind=?", (relay.ORDERED_KIND,))
+    assert len(audit) == 1 and json.loads(audit[0]["data"])["old"] == "6", [r["data"] for r in audit]
+
+
 def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):
     """A worker's `ttp config` of a key the user set is refused naming how the coordinator makes the change;
     that shell command, filled in with the user's own message, passes the coordinator's own gate, and with a
@@ -741,6 +771,8 @@ def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_acc
     assert p.raw_config()["delivery"]["checks_spill_hosts"] == []
     rec = configwho.get(p.db, key)
     assert rec["by"] == "user" and rec["msgs"] == [m] and rec["via"] == "relayer-ordered", rec
+    grant = p.db.q("SELECT text FROM events WHERE kind='config_grant' ORDER BY id")
+    assert "the user's word" in grant[0]["text"] and relay.AGENT in grant[-1]["text"], [r["text"] for r in grant]
     p.set_config(key, ["box-a"], by=user)
     run(_owner_agent_said(p, words), value="")   # a removal takes the same cite
     assert "checks_spill_hosts" not in p.raw_config().get("delivery", {})

@@ -4679,13 +4679,14 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 by_agent = False
                 if not own and not needs_users_word(key):
                     own, by_agent = _logged_grant(db, a, key, relay.agent_orders(cfg))
-                was = _default_of(key, cfg)
+                was = accountset.current(key) if key in accountset.KEYS else configwho.at(p.raw_config(), key)
+                was = "" if was is configwho._ABSENT or was is None else json.dumps(was)   # its audit text
                 who = (configwho.by("user", msgs=own, via="relayer-ordered" if by_agent else "chat") if own
                        else configwho.by("coordinator", via="config_set"))
                 if key in accountset.KEYS:   # account-level: logged with its setter and undo, a user's value kept
                     notes.append(accountset.apply(key, value, who))
                     if by_agent:
-                        relay.ordered(db, f"config_set {key}", "", json.dumps(value), own, {"key": key})
+                        relay.ordered(db, f"config_set {key}", was, json.dumps(value), own, {"key": key})
                     continue
                 if remove:
                     notes.append(f"config_set {key}: {'removed' if p.unset_config(key, by=who) else 'was not set'}; "
@@ -4693,8 +4694,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 else:
                     p.set_config(key, value, by=who)
                 if by_agent:   # applied on the owner's agent's words alone: logged with its old value
-                    relay.ordered(db, f"config_set {key}", json.dumps(was), "" if remove else json.dumps(value),
-                                  own, {"key": key})
+                    relay.ordered(db, f"config_set {key}", was, "" if remove else json.dumps(value), own, {"key": key})
                 cfg = p.config()
                 if shell:   # the command it stands for, and what that command warns of
                     from . import cli
@@ -5005,9 +5005,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     return settle_refusals(problems, actions)
 
 
-def _default_of(key: str, cfg: dict | None = None):
-    """The built-in default of a dotted project key (DEFAULT_CONFIG), or its value in `cfg`; None when it has none."""
-    node: Any = DEFAULT_CONFIG if cfg is None else cfg
+def _default_of(key: str):
+    """The built-in default of a dotted project key (DEFAULT_CONFIG); None when it has none."""
+    node: Any = DEFAULT_CONFIG
     for part in key.split("."):
         node = node.get(part) if isinstance(node, dict) else None
     return node
@@ -8981,8 +8981,9 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
     an inbound user message (none the harness posted, never a relayer's findings) whose own words, not a
     relayer's context, hold `quote` (3+ chars, case and spacing aside), and that is newer than any value the
     user set for `key` since. With `agent` (relay.agent_orders) the owner's own agent's context and findings
-    count too, as restriction_source.check reads them: then `by_agent` is True when only they hold `quote`, and
-    a quote or key in a relay.HELD class raises ValueError (relay.held_refusal). Else ([], False): the value is
+    count too, as restriction_source.check reads them: then `by_agent` is True when only they hold `quote`, a
+    quote, key or value in a relay.HELD class raises ValueError (relay.held_refusal), and a quote of fewer than
+    relay.CONTENT uncommon words ("off") names no change. Else ([], False): the value is
     the coordinator's."""
     mid, quote = str(a.get("user_msg") or "").strip(), echoes._flat(a.get("quote"))
     if not mid.isdigit() or len(quote) < 3 or not (agent or _users_own(db, [int(mid)])):
@@ -8999,9 +9000,13 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
         return [int(mid)], False
     if not (agent and quote in echoes._flat(ctx)):
         return [], False
-    cls, words = relay.held_match(f"{a.get('quote')} {re.sub(r'[._]', ' ', key)}")
+    value = "" if a.get("value") is None else json.dumps(a.get("value"))
+    cls, words = relay.held_match(f"{a.get('quote')} {re.sub(r'[._]', ' ', key)} {value}")
     if cls:
-        raise ValueError(relay.held_refusal(f"config_set {key}", cls, words, f"the quote or the key of message #{mid}"))
+        raise ValueError(relay.held_refusal(f"config_set {key}", cls, words,
+                                            f"the quote, key or value of message #{mid}"))
+    if not relay.names_change(relay._words(quote)):   # "off", "do it": names no change
+        return [], False
     return [int(mid)], True
 
 
@@ -9020,7 +9025,7 @@ def _cited_word(db, src, agent: bool) -> tuple[list[int], bool, str]:
     origin = str(got.get("origin") or "").strip().lower()
     if origin and origin != restriction_source.RELAYER:
         return [], False, ""
-    if sum(w not in relay._COMMON for w in relay._words(str(got.get("quote") or ""))) < relay.CONTENT:
+    if not relay.names_change(relay._words(str(got.get("quote") or ""))):
         return [], False, ""
     try:
         cite = restriction_source.check(db, "", "", got, agent)

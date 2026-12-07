@@ -14274,14 +14274,14 @@ def cmd_config(a) -> None:
     hint = unknown_key_hint(a.key)
     if hint and not (a.value == "" and _config_has(p.raw_config(), a.key)):
         die(hint)   # an unknown key present in project.json (one a plugin retired) can still be removed
-    cited = _config_cited(p, a)
+    cited = _config_cited(p, a, None if a.value == "" else val)
     if a.value == "":
         return _config_remove(p, a.key, run, cited)
     try:
         val = config_value(p, a.key, val)
     except ValueError as e:
         die(str(e))
-    from . import configwho, coordinator
+    from . import configwho, coordinator, relay
     setter, grant = configwho.from_env(), None
     if run and (k := coordinator.user_only_change(p.raw_config(), a.key, val)):
         # A run can be steered by text it reads; these change only in a coordinator turn that carries
@@ -14306,8 +14306,9 @@ def cmd_config(a) -> None:
         die(str(e))
     _config_ordered(p, cited, a.key, None if was is configwho._ABSENT else was, json.dumps(val))
     if grant is not None:   # logged only once the set took effect
+        whose = relay.AGENT if setter.get("via") == "relayer-ordered" else "the user's word"
         p.db.x("INSERT INTO events(ts,source,kind,severity,text,data,status) VALUES(?,?,?,?,?,?,?)",
-               (time.time(), "cli", "config_grant", "low", f"ttp config {a.key} {json.dumps(val)} on the user's word "
+               (time.time(), "cli", "config_grant", "low", f"ttp config {a.key} {json.dumps(val)} on {whose} "
                 f"in message #{grant}", json.dumps({"key": a.key, "value": val, "messages": [grant]}), "handled"))
     print(f"{a.key} = {json.dumps(val)}")
     for warn in config_warnings(p, a.key):
@@ -14402,18 +14403,18 @@ def config_warnings(p, key: str) -> list[str]:
     return [w for w in out if w]
 
 
-def _config_cited(p, a) -> dict | None:
+def _config_cited(p, a, value=None) -> dict | None:
     """The setter record when the coordinator's own shell cites the user's message for KEY (`--user-msg ID
     --quote WORDS`): the same cite its config_set takes (coordinator._logged_grant), its `via`
     "relayer-ordered" when only the owner's agent's words hold the quote. None when it cites nothing or is
-    not the coordinator; refused (die) when the cite does not hold."""
+    not the coordinator; refused (die) when the cite does not hold. `value`: what it writes (None: removes)."""
     from . import configwho, coordinator, relay
     setter = configwho.from_env()
     if not a.user_msg or configwho.role(setter) != "coordinator" or coordinator.needs_users_word(a.key):
         return None
     mid = str(a.user_msg).lstrip("#")
     try:
-        own, by_agent = coordinator._logged_grant(p.db, {"user_msg": mid, "quote": a.quote}, a.key,
+        own, by_agent = coordinator._logged_grant(p.db, {"user_msg": mid, "quote": a.quote, "value": value}, a.key,
                                                   relay.agent_orders(p.config()))
     except ValueError as e:   # a held class (relay.HELD) the owner's agent cannot order
         die(f"{a.key}: --user-msg refused: {e}")

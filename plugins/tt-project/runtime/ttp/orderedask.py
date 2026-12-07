@@ -36,10 +36,6 @@ _PERMISSION_RE = re.compile(r"\b(?:(?:may|can|could|shall|should) (?:i|we)|ok(?:
 _CITE_RE = re.compile(r"\b(?:user\s+)?(?:msgs?|messages?)\s*#?(\d+)", re.I)
 
 
-def _content(phrase: tuple[str, ...]) -> bool:
-    return sum(w not in relay._COMMON for w in phrase) >= relay.CONTENT
-
-
 def order(p, said: str, now: float | None = None, phrases: bool = True) -> tuple[int, str, bool] | None:
     """(message id, the words of it the ask repeats or "", whether they are the owner's agent's and not the
     user's verbatim words) of the newest logged inbound message of the last DAYS that `said` cites or (with
@@ -56,7 +52,7 @@ def order(p, said: str, now: float | None = None, phrases: bool = True) -> tuple
             continue
         own, ctx = relay.split(m["text"] or "", m["context"])
         for words, agent in ((own, False), (ctx, True)) if phrases else ():
-            hit = sorted(h for h in (mine & relay._shingles(relay._words(words))) - known_phrases if _content(h))
+            hit = sorted(h for h in (mine & relay._shingles(relay._words(words))) - known_phrases if relay.names_change(h))
             if hit:
                 return m["id"], " ".join(hit[0]), agent
         if m["id"] in cites and (own or ctx):
