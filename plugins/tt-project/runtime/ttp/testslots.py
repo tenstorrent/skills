@@ -389,8 +389,9 @@ def load_pass_paths(priority: int | None = None, push: bool = False, since: floa
     holder of the shared pass never holds it; an urgent run (locks.URGENT_PRIORITY or better) its own one
     (LOAD_URGENT), then a push-queue or urgent run the shared load pass, so two urgent runs of any projects
     start side by side and leave none of them waiting on the other; and any run the floor pass (LOAD_FLOOR)
-    while no run parked under the load guard goes before it (floor_ahead), so a host whose load comes from
-    other work still starts one check at a time and its queue never stalls while its slots are free. A fixed
+    while no run parked under the load guard goes before it (floor_ahead), so past the sustained-demand limit a
+    host whose load comes from other work still starts one check at a time (start_hot holds every run anyway
+    while the 1-minute load is at the cores). A fixed
     pass count, not urgent runs joining one pass, keeps the guard's bound: at most four suites start past it."""
     d, out = checkcap.slot_dir(), []
     if priority is not None and priority <= checkcap.OBLIGATION_PRIORITY:

@@ -12566,7 +12566,7 @@ class Daemon:
         self._urgent_check_wait_checked = now
         from . import checkcap
         db, status = self.p.db, "queued"
-        for w in checkcap.urgent_waits(self.p.name, now):
+        for w in checkcap.urgent_waits(self.p.name, now, cfg=self.p.config()):
             fp = f"{checkcap.URGENT_WAIT}:{w['ticket']}"
             if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
                 continue

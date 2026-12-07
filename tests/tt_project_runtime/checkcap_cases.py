@@ -10195,6 +10195,27 @@ def test_an_urgent_run_waiting_in_two_queues_raises_one_urgent_check_wait_event(
                 locks.dequeue(t)
 
 
+def test_an_urgent_wait_under_the_start_gate_names_it_with_no_pass_holders_for_its_projects_run_size(env, monkeypatch):
+    """An urgent run parked 10+ minutes while the start gate holds it is named as held by the start gate, which
+    no load pass lifts (no pass holders, no next try that takes one), counting its own project's run size."""
+    from ttp import checkcap, locks, testslots
+    _fake_load1(monkeypatch, [6.5])   # 8 cores
+    monkeypatch.setattr(testslots, "recent_workers", lambda now=None: 0)
+    monkeypatch.setattr(testslots, "sizes", lambda cfg=None, cores=None, kind=testslots.TESTS: (4, 1 if cfg else 2))
+    parked = locks.enqueue(checkcap.slot_dir(), checkcap.PARKED, "pa task #42 (run 7) ttp checks", time.time() - 700,
+                           group="pa", priority=1)
+    try:
+        [w] = checkcap.urgent_waits("pa")   # 6.5 + a run's 2 workers is not under 8
+        assert w.get("start_gate") and w["held_by"] == [] and "not under its 8 cores" in w["load"], w
+        text = checkcap.urgent_wait_text(w)
+        assert "the host's start gate (" in text and "no load pass lifts it" in text, text
+        assert "next try takes" not in text and "load guard" not in text, text
+        [w] = checkcap.urgent_waits("pa", cfg={"checks": {"test_run_max": 1}})   # 6.5 + 1 is under 8
+        assert "load" not in w and "start_gate" not in w, w
+    finally:
+        locks.dequeue(parked)
+
+
 def test_an_urgent_wait_under_the_load_guard_names_it_and_its_pass_holders_not_the_pools(env, monkeypatch):
     """#6556: an urgent run parked 10+ minutes while the host load guard holds it (the pool has free slots,
     every load pass it may take is held) is named as held by the load guard, with the load and the passes'

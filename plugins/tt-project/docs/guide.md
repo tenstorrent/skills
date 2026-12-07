@@ -3285,7 +3285,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   or push run, one for a run owed to the user (priority 0), and a floor pass for any run, so two urgent runs never
   queue behind each other. A fixed
   count of passes, not urgent runs sharing one, keeps the guard's bound on an overloaded host. An urgent run the
-  guard holds 10+ minutes raises an `urgent_check_wait` event naming the load and its passes' holders. The floor goes to the most urgent, oldest run the load alone holds; a run parked for another reason
+  guard holds 10+ minutes raises an `urgent_check_wait` event naming the load and its passes' holders, or the start gate, which no pass lifts. The floor goes to the most urgent, oldest run the load alone holds; a run parked for another reason
   keeps no place in that line. A run takes its pass the moment its gate lets it start and keeps it until its
   test slots are granted, so only one parked run leaves the park per pass and none holds a host-wide checks
   slot only to wait under the guard. Push

@@ -2944,14 +2944,17 @@ URGENT_WAIT = "urgent_check_wait"   # the daemon's event kind (urgent_waits)
 URGENT_WAIT_S = 600.0   # an urgent run waiting this long in a host-wide queue raises one event
 
 
-def urgent_waits(project_name: str | None, now: float | None = None, min_s: float = URGENT_WAIT_S) -> list[dict]:
+def urgent_waits(project_name: str | None, now: float | None = None, min_s: float = URGENT_WAIT_S,
+                 cfg: dict | None = None) -> list[dict]:
     """This project's urgent check runs (a ticket of priority locks.URGENT_PRIORITY or less) waiting `min_s`
     or more in a host-wide queue: the checks queue (RESOURCE), the parked runs' queue (PARKED) or the test
     pool's host line (testslots). Each: queue, ticket (its file name: the same for one run in every queue), holder (the waiter's
     label), waited_s and held_by (who holds what it waits for: the checks slots, or the test pool's slots,
     each label with its count). A parked or test-slot waiter the host load guard holds (testslots.load_held:
     every pass it may take is held) also has load (the guard's reason), and held_by names those passes'
-    holders instead, not the pool's. Read only; an unreadable queue gives none."""
+    holders instead, not the pool's. One the start gate holds (testslots.start_hot for the project's `cfg`)
+    has load (its reason), start_gate True and an empty held_by: no pass lifts it. Read only; an unreadable
+    queue gives none."""
     from . import testslots
     gid = locks.group_id(project_name)
     now = time.time() if now is None else now
@@ -2979,7 +2982,10 @@ def urgent_waits(project_name: str | None, now: float | None = None, min_s: floa
             w = {"queue": queue, "ticket": t.name, "holder": holder or t.name,
                  "priority": locks.ticket_priority(t), "waited_s": now - locks._arrival(t), "held_by": held_by}
             try:
-                if queue != RESOURCE and (load := testslots.load_held(w["priority"], since=locks._arrival(t))):
+                if queue != RESOURCE and (hot := testslots.start_hot(cfg)):   # no pass lifts it: none to name
+                    w |= {"load": hot, "start_gate": True, "held_by": []}
+                elif queue != RESOURCE and (load := testslots.load_held(w["priority"], since=locks._arrival(t),
+                                                                        cfg=cfg)):
                     passes = testslots.load_pass_paths(w["priority"], since=locks._arrival(t))
                     w |= {"load": load, "held_by": locks.held_labels(passes)}
             except OSError:
@@ -2998,7 +3004,9 @@ def urgent_wait_fold(w: dict) -> dict:
     """urgent_wait_text's parts, the event's `fold` data (coordinator.fold_events): one NEW EVENTS line per
     queue names each waiter and what holds the queue now once."""
     held = "; ".join(w["held_by"][:HELD_SHOWN]) + (f"; and {len(w['held_by']) - HELD_SHOWN} more" if len(w["held_by"]) > HELD_SHOWN else "")
-    if w.get("load"):   # the load guard, not the pool's slots: name it and its passes' holders
+    if w.get("start_gate"):   # the start gate, which no pass lifts: it starts once the load drops
+        ctx = f"held by: the host's start gate ({w['load']}); no load pass lifts it"
+    elif w.get("load"):   # the load guard, not the pool's slots: name it and its passes' holders
         ctx = (f"held by: the host load guard ({w['load']}); its load passes held by: "
                + (held or "none right now (its next try takes one)"))
     else:
