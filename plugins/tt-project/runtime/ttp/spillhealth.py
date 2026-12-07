@@ -73,9 +73,10 @@ def read(host: str, wrap: list[str], build: bool = True) -> dict:
 
 def script(wrap: list[str], build: bool = True) -> str:
     refused = f"{WHERE}/refused"
-    # As a check run (remotecheck._run_script): the wrapper under the real HOME, what it runs under the scratch one.
-    run = (f'env HOME="${{{remotecheck.REAL_HOME}:-$HOME}}" {shlex.join(wrap)} env HOME="$HOME" ' if wrap else "") \
-        + shlex.join(["python3", "-c", "import pytest"])
+    # As a check run (remotecheck._run_script): the wrapper under the real HOME, what it runs under the scratch one,
+    # without the user's site packages (a wrapper may drop the export), which would pass here and fail a check.
+    run = (f'env HOME="${{{remotecheck.REAL_HOME}:-$HOME}}" {shlex.join(wrap)} env HOME="$HOME" ' if wrap else "env ") \
+        + shlex.join(["PYTHONNOUSERSITE=1", "python3", "-c", "import pytest"])
     return ("command -v python3 >/dev/null 2>&1 || { echo 'no python3 on PATH'; exit 4; }\n"
             + runnerenv.remote_lines(None, WHERE, "exit 5" if build else "exit 6", build)
             + f"mkdir -p {WHERE}; rm -f {refused}; export {remotecheck.WRAP_REFUSED_ENV}=\"$PWD\"/{refused}\n"

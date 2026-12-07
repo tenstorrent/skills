@@ -5743,12 +5743,7 @@ def _cmd_checks(a) -> None:
                         + ", ".join(real[:10]) + (f" and {len(real) - 10} more" if len(real) > 10 else "")
                         + f"; not run again: fix them and commit (that host's checks env also lacks "
                         f"{env_why.partition(' not installed')[0]}, noted for it)")
-            elif spent:
-                no_spill = checkspill.spill_off_add(no_spill, spilled.host, False, env_cfg, cfg=p.config())
-                checkspill.env_event(p.db, no_spill, env_cfg)
-                said = (f"the checks failed at import on spill host {spilled.host} again ({env_why.partition(';')[0]}): "
-                        "an import failure runs again once per head, so this result counts; not run again")
-            if real or spent:
+            if real:
                 out.write(f"ttp checks: {said}\n")
                 out.flush()
                 print(f"ttp checks: {said}", flush=True)
@@ -5781,6 +5776,11 @@ def _cmd_checks(a) -> None:
                            if spilled.host in checkspill.kept_off(no_spill, p.config())
                            else "(that one again once free: the fault was the host's)" if not env_why
                            else "(once: an import failure runs again once per head)"))
+                if spent:   # the spill env's fault again, never the change's: this machine's result counts, not a third host's
+                    no_spill = "1"
+                    said = (f"the checks failed at import on spill host {spilled.host} again "
+                            f"({env_why.partition(';')[0]}): a fault of the spill env, not the change; running them on "
+                            "this machine, whose result counts, never on another spill host")
                 if guard and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
                     no_spill = "1"
                     said = (f"the run's guard refused the ssh command to spill host {spilled.host} again: a fault of "

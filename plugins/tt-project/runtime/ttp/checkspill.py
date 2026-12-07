@@ -100,7 +100,7 @@ and a host its own fault kept off is tried again once the checks config changes 
 after FAULT_RETRY_S. Each bound of its wait here tries them all again, so a waiting run moves to the first that can take it.
 With none left it runs here, whose result counts. Reruns are bounded (FAILS_FILE, kept across runs): an unchanged
 head (same commit and check commands) never runs again on a spill host its checks failed on; a failure at import
-(push.env_problem) reruns once per head in all, then the result counts; and one where tests also failed for a reason
+(push.env_problem) reruns once per head on a spill host, then on this machine, whose result counts; and one where tests also failed for a reason
 of their own (push.assertion_failures) is the change's failure at once, its missing package only a note.
 
 A check that runs an agent CLI (AGENT_CLIS, the claude CLI among them, in command position after its
@@ -1868,7 +1868,7 @@ def fails_off(off: str, recs: list[dict], cfg: dict) -> str:
 
 def env_rerun_spent(recs: list[dict], cfg: dict) -> bool:
     """Whether a head's checks already failed at import on a spill host under the checks config `cfg` (fails):
-    an import failure reruns once per head, so the next one counts."""
+    an import failure reruns once per head on a spill host, so the next one runs on this machine."""
     return any(r.get("env") == _env_key(cfg) for r in recs)
 
 

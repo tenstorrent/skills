@@ -3886,8 +3886,9 @@ def test_a_parked_run_re_executed_for_an_upgrade_tries_every_spill_host_again(en
 def test_import_only_failure_reruns_once(env, tmp_path, monkeypatch):
     """A package the spill hosts' checks env lacks fails the checks at collection on a spill host: a fault of
     the spill env config, never of the change, so it runs again once elsewhere. Failing the same way on the
-    second host, that result counts (an import failure reruns once per head) and the coordinator is told once of
-    the config fault; every spill host is tried again once the checks config changes or ENV_RETRY_S passes."""
+    second host, it runs on this machine, whose result counts (here: they pass), never on a third spill host, and
+    the coordinator is told once of the config fault; every spill host is tried again once the checks config
+    changes or ENV_RETRY_S passes."""
     import threading
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
@@ -3904,18 +3905,16 @@ def test_import_only_failure_reruns_once(env, tmp_path, monkeypatch):
     p.set_config("delivery.push_checks", [cmd])
     lane = _spill_lane(p, repo)
     threading.Timer(6, lane.close).start()
-    with pytest.raises(SystemExit):
-        cli.main(["checks", "--fresh"])
+    cli.main(["checks", "--fresh"])
     rec = json.loads((run / "checks.json").read_text())
-    assert rec["passed"] is False and rec["spilled_to"] == "check-host-b", rec
-    assert "nosuchpkg not installed" in rec["env_problem"] and "check-host-b" in rec["env_problem"], rec
-    fail = json.loads((run / "check_failure.json").read_text())
-    assert "nosuchpkg" in fail["env_problem"] and "env_note" not in fail, fail   # the env's failure, not the change's
+    assert rec["passed"] is True and not rec.get("spilled_to"), rec   # ran here: never a failing tip
     text = (run / "checks.log").read_text()
     assert text.count("spilling to check-host-a") == 1 and text.count("spilling to check-host-b") == 1, text
     assert "nosuchpkg not installed for the python the check ran with, a fault of the spill env" in text, text
     assert "(once: an import failure runs again once per head)" in text, text
-    assert "an import failure runs again once per head, so this result counts; not run again" in text, text
+    assert ("failed at import on spill host check-host-b again (nosuchpkg not installed for the python the check "
+            "ran with): a fault of the spill env, not the change; running them on this machine") in text, text
+    assert "spilling to" not in text.split("running them on this machine")[1], text
     ev = p.db.q("SELECT severity, text FROM events WHERE fingerprint LIKE 'checkspill:env:%'")
     assert len(ev) == 1 and "failing at import" in ev[0]["text"], ev   # the coordinator is told at once, once
     # The record: both hosts, under this checks config; a fixed config tries them again.
@@ -5064,7 +5063,7 @@ def test_a_failure_every_spill_host_shares_is_one_config_incident_and_quarantine
 def test_an_import_failure_on_two_spill_hosts_raises_one_high_event_and_no_strikes(
         env, tmp_path, monkeypatch):
     """One spill-env incident, one event: the landed env_event tells it when the import fails on a second host
-    (an import failure runs again once per head, so that result counts: the run fails), and neither the hosts
+    (an import failure runs again once per head, then on this machine), and neither the hosts
     are struck nor does strike_settle raise its own config event."""
     import threading
     from ttp import checkspill, cli
@@ -5076,9 +5075,8 @@ def test_an_import_failure_on_two_spill_hosts_raises_one_high_event_and_no_strik
     p.set_config("delivery.push_checks", [f"sh {script}"])
     lane = _spill_lane(p, repo)
     threading.Timer(6, lane.close).start()
-    with pytest.raises(SystemExit):
-        cli.main(["checks", "--fresh"])
-    assert json.loads((run / "checks.json").read_text())["passed"] is False
+    cli.main(["checks", "--fresh"])
+    assert json.loads((run / "checks.json").read_text())["passed"] is True   # passing here: never a failing tip
     events = p.db.q("SELECT severity, fingerprint FROM events WHERE fingerprint LIKE 'checkspill:%' "
                     "OR fingerprint LIKE 'spill-%'")
     assert len(events) == 1 and events[0]["severity"] == "high" and events[0]["fingerprint"].startswith(
@@ -6043,6 +6041,20 @@ def test_a_spill_host_without_a_ready_checks_env_installs_nothing_unless_the_pro
     assert "PIP_RETRIES=" in env_line(spillhealth.script([], True))
     rc, said = _rc_run(tmp_path, repo, "true", host="check-host-b", spill=str(p.root), TTP_TEST_CHECKS_PYTHON_ENV=none)
     assert rc == remotecheck.FAULT_RC and "pinned Python env could not be made there" in checkspill.down_why("check-host-b")
+
+
+def test_the_spill_health_probe_imports_without_the_user_site_even_behind_a_wrapper(tmp_path):
+    """A package only in the user's site (~/.local) would pass the probe's import and fail every check there,
+    which runs without it: the probe imports with PYTHONNOUSERSITE=1, also behind a wrapper that drops it."""
+    from ttp import spillhealth
+    (tmp_path / "python3").write_text('#!/bin/sh\necho "nousersite=$PYTHONNOUSERSITE"\n')
+    (tmp_path / "python3").chmod(0o755)
+    drop = ["sh", "-c", 'PYTHONNOUSERSITE=; export PYTHONNOUSERSITE; exec "$@"', "wrap"]
+    for wrap in ([], drop):
+        line = next(ln for ln in spillhealth.script(wrap).splitlines() if ln.startswith("out=$("))
+        r = subprocess.run(["sh", "-c", line + '; echo "$out"'], capture_output=True, text=True,
+                           env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONNOUSERSITE": ""})
+        assert r.stdout.strip() == "nousersite=1", (wrap, r.stdout, r.stderr)
 
 
 def test_spill_hosts_without_a_ready_checks_env_leave_only_this_projects_pool_with_the_reason(
