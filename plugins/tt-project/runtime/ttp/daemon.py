@@ -375,7 +375,9 @@ NOTICE_EVERY_S = 10.0   # how often the heartbeat reads the device broker's powe
 IDLE_TICK_MAX_S = 20.0
 IDLE_WATCH_S = 1.0   # an idle wait stats the project db this often: a write (a chat message, a new task) ends it
 SPAWN_LOG_EVERY_S = 600   # _log_spawns: how often the processes the daemon started are logged and kept
-SPAWN_KV = "spawns"   # kv: {ts, window_s, per_min, steps, programs} of the last window (_log_spawns)
+SPAWN_KV = "spawns"   # kv: {ts, window_s, per_min, steps, programs, step_cpu, sql, sql_calls} of the last window (_log_spawns)
+CPU_TOP = 5   # _log_spawns: the steps and db statements it names by CPU used
+SQL_SHOWN = 160   # _log_spawns: characters of a statement it shows
 # Free plan-window meters (and credit readings) are read this often; a red provider's on every pass.
 METER_EVERY_S = 600
 # A red budget alert's episode (Daemon._red_episodes) ends only below this share of its limit, and
@@ -1399,6 +1401,7 @@ class Daemon:
         self._step_at: dict[str, object] = {}   # step -> the _resume_order item it is on now
         self._overseer_kicked = 0.0   # when check_overseer last started the overseer
         self._step_slow_said: dict[str, float] = {}   # step -> when its last tick_step_slow was raised
+        self._step_cpu: dict[str, float] = {}   # step -> thread CPU s it used since _log_spawns last took it
         self._step_overruns: dict[str, dict] = {}   # step -> its recent overruns and slowest call (_step_incident)
         self._step_incident_said: dict[str, float] = {}   # step -> when its last tick_step_incident was raised
         self._overruns: dict[str, list[bool]] = {}   # step -> over its budget, its last DEGRADE_WINDOW runs
@@ -1621,7 +1624,9 @@ class Daemon:
     def _log_spawns(self, now: float | None = None) -> dict | None:
         """Every SPAWN_LOG_EVERY_S: log the processes this daemon started in that window (stepclock
         counts them where it is installed), per minute and by step and program, and keep it in kv
-        SPAWN_KV: how much process churn the daemon causes, and which step causes it."""
+        SPAWN_KV: how much process churn the daemon causes, and which step causes it. With them, the
+        CPU_TOP steps and db statements (db.query_cost) that used the most CPU in the window, and how
+        many statements ran."""
         now = time.monotonic() if now is None else now
         window = now - self._spawn_logged
         if window < SPAWN_LOG_EVERY_S:
@@ -1636,13 +1641,22 @@ class Daemon:
         top = lambda d: dict(sorted(d.items(), key=lambda kv: -kv[1])[:8])
         per_min = sum(got.values()) * 60 / window
         kept, gitmemo.kept_hits[0] = gitmemo.kept_hits[0], 0
+        step_cpu, self._step_cpu = self._step_cpu, {}
+        cost = dbmod.query_cost()
+        sql = sorted(cost.items(), key=lambda kv: -kv[1][2])[:CPU_TOP]
         rec = {"ts": time.time(), "window_s": round(window), "per_min": round(per_min, 1),
-               "steps": top(steps), "programs": top(progs), "git_kept": kept}
+               "steps": top(steps), "programs": top(progs), "git_kept": kept,
+               "step_cpu": {k: round(v, 2) for k, v in sorted(step_cpu.items(), key=lambda kv: -kv[1])[:CPU_TOP]},
+               "sql": [{"sql": k[:SQL_SHOWN], "calls": c, "rows": r, "cpu": round(t, 2)} for k, (c, r, t) in sql],
+               "sql_calls": sum(c[0] for c in cost.values())}
+        by_step = ", ".join(f"{k} {v:.1f} s" for k, v in rec["step_cpu"].items())
+        by_sql = " | ".join(f"{q['cpu']:.1f} s, {q['calls']} calls, {q['rows']} rows: {q['sql']}" for q in rec["sql"])
         self.p.db.set_kv(SPAWN_KV, rec)
         spawnwatch.check(self.p.db, self.cfg, rec, time.time())
         say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"
         log(self.p, f"spawns: {per_min:.1f}/min over {window / 60:.0f} min; steps: {say(rec['steps'])}; "
-                    f"programs: {say(rec['programs'])}; git reads answered from memory: {kept}")
+                    f"programs: {say(rec['programs'])}; git reads answered from memory: {kept}; "
+                    f"CPU by step: {by_step or 'none'}; CPU by query ({rec['sql_calls']} run): {by_sql or 'none'}")
         return rec
 
     def _nap(self, seconds: float) -> None:
@@ -2217,6 +2231,7 @@ class Daemon:
         self._step_killed, self._step_where, self._cut_step = "", "", ""
         self._step_at.pop(name, None)
         result = default
+        cpu = time.thread_time()
         try:
             try:
                 self._step_allow = self._step_allowance(name)
@@ -2264,8 +2279,10 @@ class Daemon:
                     self._clear_step(name)
                 except Exception:
                     log(self.p, "tick step clear error: " + traceback.format_exc().replace("\n", " | ")[:2000])
+        cpu = time.thread_time() - cpu
+        self._step_cpu[name] = self._step_cpu.get(name, 0.0) + cpu
         try:
-            self._step_slow(name)
+            self._step_slow(name, cpu)
             self._step_degrade(name)
         except Exception:
             log(self.p, "tick step slow error: " + traceback.format_exc().replace("\n", " | ")[:2000])
@@ -2437,9 +2454,10 @@ class Daemon:
                   f"Degraded: {why}. Overruns per step: {counts}. Stacks: {stacks}. Fix the step or change "
                   f"its budget.", "queued", json.dumps({alerts.RIDE_ALONG: True, "step": name})))
 
-    def _step_slow(self, name: str) -> None:
+    def _step_slow(self, name: str, cpu: float) -> None:
         """One handled tick_step_slow event when step `name` ran past STEP_BUDGET_S, naming the item that
-        held it longest (or the one it was on), at most once per STEP_SLOW_EVERY_S per step."""
+        held it longest (or the one it was on) and the `cpu` s the step used, at most once per
+        STEP_SLOW_EVERY_S per step."""
         t = time.monotonic()
         took = t - (t if self._step_began is None else self._step_began)
         if took < self._step_budget():
@@ -2458,7 +2476,7 @@ class Daemon:
         else:
             held = f"held longest by {holder} ({spent:.0f} s)" if holder else "it names no item it works on"
             held += ("; stopped at its budget" + (f", killed {killed}" if killed != "-" else "")) if killed else ""
-        text = f"Daemon tick step {name} took {took:.0f} s (budget {self._step_budget():g} s): {held}."
+        text = f"Daemon tick step {name} took {took:.0f} s (budget {self._step_budget():g} s, CPU {cpu:.1f} s): {held}."
         log(self.p, text)
         self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                     (now, "daemon", "tick_step_slow", "low", text[:900], "handled", task))

@@ -408,6 +408,49 @@ def is_busy(e: BaseException) -> bool:
     return "database is locked" in msg or "database table is locked" in msg or "database is busy" in msg
 
 
+# Statements run through Database.q, one and x in this process since query_cost() last took them:
+# {statement with its literals cut out: [calls, rows, CPU s of the thread that ran it]}, from every thread
+# of the process. The daemon logs the costliest per window (Daemon._log_spawns): which queries it spends
+# CPU on. Statements run on a connection's own execute are not counted.
+_sql_cost: dict[str, list] = {}
+_sql_lock = threading.Lock()
+_sql_shape: dict[str, str] = {}   # statement text -> its shape, kept for up to SQL_SHAPES_KEPT texts
+SQL_SHAPES_KEPT = 4096
+_SQL_LITERAL = re.compile(r"'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b")
+_SQL_LIST = re.compile(r"\?(?:\s*,\s*\?)+")
+
+
+def sql_shape(sql: str) -> str:
+    """`sql` with its quoted and numeric literals as ?, a list of them as one ? and its spaces collapsed, so
+    one statement built with different values or id lists counts as one."""
+    shape = _sql_shape.get(sql)
+    if shape is None:
+        shape = " ".join(_SQL_LIST.sub("?", _SQL_LITERAL.sub("?", sql)).split())
+        if len(_sql_shape) < SQL_SHAPES_KEPT:
+            _sql_shape[sql] = shape
+    return shape
+
+
+def _count_sql(sql: str, rows: int, cpu: float) -> None:
+    shape = sql_shape(sql)
+    with _sql_lock:
+        c = _sql_cost.get(shape)
+        if c is None:
+            _sql_cost[shape] = [1, rows, cpu]
+        else:
+            c[0] += 1
+            c[1] += rows
+            c[2] += cpu
+
+
+def query_cost() -> dict[str, list]:
+    """The statements run since the last call, {shape: [calls, rows, CPU s]}; resets the count."""
+    global _sql_cost
+    with _sql_lock:
+        got, _sql_cost = _sql_cost, {}
+    return got
+
+
 def retry_busy(fn: Callable[[], Any], pauses: Iterable[float] | None = None) -> Any:
     """fn(), tried again after each pause while it fails only because the database is busy."""
     for pause in (*(BUSY_RETRY_PAUSES_S if pauses is None else pauses), None):
@@ -782,19 +825,26 @@ END""")
 
     # generic -------------------------------------------------------------------------------
     def q(self, sql: str, args: Iterable[Any] = ()) -> list[dict]:
-        return [dict(r) for r in self.conn.execute(sql, tuple(args)).fetchall()]
+        t = time.thread_time()
+        rows = [dict(r) for r in self.conn.execute(sql, tuple(args)).fetchall()]
+        _count_sql(sql, len(rows), time.thread_time() - t)
+        return rows
 
     def one(self, sql: str, args: Iterable[Any] = ()) -> dict | None:
+        t = time.thread_time()
         r = self.conn.execute(sql, tuple(args)).fetchone()
+        _count_sql(sql, 1 if r else 0, time.thread_time() - t)
         return dict(r) if r else None
 
     def x(self, sql: str, args: Iterable[Any] = ()) -> int:
         # No stored secret (`ttp secret`) is ever kept: every command, web view and relay reads it back.
         args = tuple(redact.scrub(a) if isinstance(a, str) else a for a in args)
+        t = time.thread_time()
         if self.conn.in_transaction:   # the transaction holds the write lock (BEGIN IMMEDIATE)
             cur = self.conn.execute(sql, args)
         else:                          # a write on its own: it commits or fails whole, so it is safe to retry
             cur = retry_busy(lambda: self.conn.execute(sql, args))
+        _count_sql(sql, max(cur.rowcount, 0), time.thread_time() - t)
         return cur.lastrowid or cur.rowcount
 
     @contextmanager

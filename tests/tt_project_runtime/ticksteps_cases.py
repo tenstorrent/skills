@@ -242,6 +242,67 @@ def test_a_slow_tick_step_raises_one_tick_step_slow_naming_what_held_it(env, mon
     assert len(p.db.q("SELECT * FROM events WHERE kind='tick_step_slow'")) == 1, "a fast step raises none"
 
 
+def test_a_tick_step_counts_its_cpu_and_tick_step_slow_names_it(env, monkeypatch):
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    monkeypatch.setattr(dmod, "STEP_BUDGET_S", 0.05)
+
+    def busy():
+        end = time.thread_time() + 0.06
+        while time.thread_time() < end:
+            pass
+    d._run_step(busy, "busy")
+    d._run_step(lambda: time.sleep(0.06), "asleep")
+    assert d._step_cpu["busy"] >= 0.06 and d._step_cpu["asleep"] < 0.03, d._step_cpu
+    texts = {r["text"].split(" took")[0]: r["text"] for r in p.db.q("SELECT text FROM events WHERE kind='tick_step_slow'")}
+    assert ", CPU 0.1 s)" in texts["Daemon tick step busy"], texts
+    assert ", CPU 0.0 s)" in texts["Daemon tick step asleep"], "a step that waits uses no CPU"
+
+
+def test_db_statements_count_calls_rows_and_cpu_per_shape_of_their_text(env):
+    from ttp import db as dbmod
+    p = make(env)
+    assert dbmod.sql_shape("SELECT * FROM tasks  WHERE id IN (3, 4,5) AND status='queued'\n AND x > 2.5") \
+        == "SELECT * FROM tasks WHERE id IN (?) AND status=? AND x > ?"
+    assert dbmod.sql_shape("SELECT id FROM tasks WHERE id IN (?,?) AND t2.kind=?") \
+        == "SELECT id FROM tasks WHERE id IN (?) AND t2.kind=?"
+    assert dbmod.sql_shape("SELECT 'it''s' FROM t WHERE a=1") == "SELECT ? FROM t WHERE a=?"
+    a = p.db.add_task("one", "s", kind="work", tier="light", origin="user")
+    b = p.db.add_task("two", "s", kind="work", tier="light", origin="user")
+    dbmod.query_cost()
+    p.db.q(f"SELECT id FROM tasks WHERE id IN ({a}, {b})")
+    p.db.q("SELECT id FROM tasks WHERE id IN (?,?,?)", (a, b, 0))
+    p.db.one("SELECT id FROM tasks WHERE id=?", (0,))
+    p.db.x("UPDATE tasks SET priority=2 WHERE id IN (?,?)", (a, b))
+    got = dbmod.query_cost()
+    assert got["SELECT id FROM tasks WHERE id IN (?)"][:2] == [2, 4]
+    assert got["SELECT id FROM tasks WHERE id=?"][:2] == [1, 0]
+    assert got["UPDATE tasks SET priority=? WHERE id IN (?)"][:2] == [1, 2]
+    assert all(c[2] >= 0 for c in got.values())
+    assert dbmod.query_cost() == {}, "taking the count resets it"
+
+
+def test_the_spawns_line_names_the_steps_and_statements_that_used_the_most_cpu(env, monkeypatch):
+    from ttp import daemon as dmod, db as dbmod, stepclock
+    p = make(env)
+    d = dmod.Daemon(p.base)
+    t0 = d._spawn_logged = 1000.0
+    monkeypatch.setattr(stepclock, "spawns", lambda: {})
+    d._step_cpu = {f"step{i}": float(i) for i in range(8)}
+    cost = {f"SELECT * FROM t{i} WHERE id=?": [i, 10 * i, i / 10] for i in range(1, 8)}
+    monkeypatch.setattr(dbmod, "query_cost", lambda: cost)
+    rec = d._log_spawns(t0 + 600)
+    assert list(rec["step_cpu"]) == ["step7", "step6", "step5", "step4", "step3"]
+    assert [q["sql"] for q in rec["sql"]] == [f"SELECT * FROM t{i} WHERE id=?" for i in (7, 6, 5, 4, 3)]
+    assert rec["sql"][0] == {"sql": "SELECT * FROM t7 WHERE id=?", "calls": 7, "rows": 70, "cpu": 0.7}
+    assert d._step_cpu == {}, "each window counts afresh"
+    line = (p.logs / "daemon.log").read_text()
+    assert "CPU by step: step7 7.0 s, step6 6.0 s, step5 5.0 s, step4 4.0 s, step3 3.0 s;" in line
+    assert "CPU by query (28 run): 0.7 s, 7 calls, 70 rows: SELECT * FROM t7 WHERE id=? | 0.6 s, 6 calls" in line
+    assert "step2 " not in line and "FROM t2 " not in line
+
+
 def test_a_slow_dispatch_step_names_the_task_it_was_on(env, monkeypatch):
     """A dispatch step that overran its budget named no item ("it names no item it works on"): each
     task it goes over now names itself, so tick_step_slow and the incident say which one held it."""
