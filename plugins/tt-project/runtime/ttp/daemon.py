@@ -2752,7 +2752,8 @@ class Daemon:
             out, self._glm_work_out = self._glm_work_out, None
             got, cfg = out if out else (None, None)
             try:
-                if got and cfg is self.cfg and glmwork.mark_held(self.p.db, got, now):
+                if (got and glmwork.settings(cfg) == glmwork.settings(self.cfg)
+                        and glmwork.mark_held(self.p.db, got, now)):
                     log(self.p, f"glm_work: holdout {glmwork.holdout(self.p.db, self.cfg):g} "
                                 f"(quality {got.get('state')}: {got.get('why')})"[:300])
                 due = now - getattr(self, "_glm_work_judged", 0.0) >= 3600
@@ -2765,9 +2766,8 @@ class Daemon:
                         try:
                             own = Project(base)   # its own connection: a sqlite one serves only the thread that made it
                             self._glm_work_out = (glmshare.judge(own, cfg, now), cfg)
-                        except Exception as e:   # a failed judge waits; it never rolls back or widens
-                            self._glm_work_out = ({"state": "wait", "n": 0,
-                                                   "why": f"judge failed: {type(e).__name__}: {e}"[:200]}, cfg)
+                        except Exception as e:   # keep the last verdict: a failed judge never rolls back or widens
+                            log(self.p, f"glm_work judge failed: {type(e).__name__}: {e}"[:300])
 
                     self._glm_work_job = threading.Thread(target=work, name="glm-work-judge", daemon=True)
                     self._glm_work_job.start()

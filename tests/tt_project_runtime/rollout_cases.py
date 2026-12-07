@@ -913,6 +913,50 @@ def test_the_one_paste_rollout_is_harmless_to_paste_again_and_keeps_the_current_
     assert rollout.level("glm_work") == rollout.AUTO and rollout.wave_at("glm_work") == 1
     assert len(rollout.ledger("glm_work")) == entries, "a second paste records nothing"
 
+def test_wave_tick_bounds_cold_tail_reads_and_defers_until_the_verdict_is_complete(
+        env, capsys, tmp_path, monkeypatch):
+    from ttp import glmshare, rollout
+    p = make(env, "alpha")
+    now = 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    cfg = {"route": {"glm_work": {"min_tasks": 6, "min_base": 4, "worse_p": 1.0}}}
+    for _ in range(4):
+        _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
+    for i in range(6):
+        tid = _gs_decided(p, t0 + i * 3600, 0, arm="glm")
+        d = tmp_path / f"run-{tid}"
+        d.mkdir()
+        (d / "output.jsonl").write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+        p.db.x("UPDATE runs SET dir=? WHERE task=? AND role='worker'", (str(d), tid))
+    p.set_config("route.glm_work", {**cfg["route"]["glm_work"], "model": _GS_GLM})
+    expected = glmshare.judge(p, cfg, now)
+    assert expected["state"] == "worse"
+    glmshare._TAILS.clear()
+    monkeypatch.setattr(glmshare, "_TAIL_READS", 2, raising=False)
+    reads = []
+    real_open = open
+
+    def slow_open(file, mode="r", *args, **kwargs):
+        if str(file).endswith("output.jsonl") and "b" in mode:
+            reads.append(str(file))
+            time.sleep(0.05)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", slow_open)
+    _roll(capsys, "waves", "glm_work", "alpha")
+    _roll(capsys, "set", "glm_work", "auto")
+    started = time.monotonic()
+    assert rollout.wave_tick(now, glmshare.judge, {p.name: p}) == []
+    elapsed = time.monotonic() - started
+    assert len(reads) == 2 and elapsed < 0.5, (len(reads), elapsed)
+    assert rollout.wave_tick(now + 3600, glmshare.judge, {p.name: p}) == []
+    assert len(reads) == 4
+    recs = rollout.wave_tick(now + 7200, glmshare.judge, {p.name: p})
+    assert [(r["op"], r["project"]) for r in recs] == [("project_rollback", "alpha")]
+    assert len(reads) == 6 and expected["why"][:200] in rollout.rolled_back("glm_work")["alpha"]["why"]
+    glmshare._TAILS.clear()
+
+
 
 def test_the_wave_gate_waits_then_advances_once_every_project_of_the_wave_is_ok_once_an_hour(env, capsys, tmp_path):
     from ttp import rollout

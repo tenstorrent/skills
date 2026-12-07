@@ -134,6 +134,21 @@ def test_glm_share_judge_waits_for_enough_glm_tasks_then_compares_with_the_proje
     v = glmshare.judge(p, {"route": {"glm_work": {"min_tasks": 3, "min_base": 5, "rollback_pts": 50}}}, now)
     assert v["state"] == "wait" and "holding the wave: first review pass rate" in v["why"]
 
+def test_tail_cache_tolerates_eviction_by_a_concurrent_judge(tmp_path, monkeypatch):
+    from ttp import glmshare
+    output = tmp_path / "output.jsonl"
+    output.write_text(json.dumps({"message": {"model": _GS_GLM}}) + "\n")
+
+    class Evicted(dict):
+        def pop(self, key, *args):
+            self.clear()   # a concurrent judge evicts the selected entry before this judge removes it
+            return super().pop(key, *args)
+
+    monkeypatch.setattr(glmshare, "_TAIL_CAP", 1)
+    monkeypatch.setattr(glmshare, "_TAILS", Evicted(old=((0, 0), "old")))
+    assert glmshare._last_model(output) == _GS_GLM
+
+
 
 def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatch):
     from ttp import deviceab, glmshare, glmwork
@@ -163,9 +178,10 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", slow_open)
-    d = Daemon(p.base)
     enabled = {"route": {"glm_work": {**cfg["route"]["glm_work"], "on": True, "model": _GS_GLM}}}
-    d.cfg = enabled
+    p.set_config("route.glm_work", enabled["route"]["glm_work"])
+    d = Daemon(p.base)
+    d._load_config()
     monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
     progressed = []
     monkeypatch.setattr(deviceab, "tick", lambda db, cfg, at: progressed.append(at) or {})
@@ -187,31 +203,49 @@ def test_glm_judge_reads_run_tails_off_the_daemon_loop(env, tmp_path, monkeypatc
     assert not job.is_alive() and len(reads) == 6
     d.cfg = {}
     assert loop_pass(judge_due=False) is None   # disabling the route drops the pending verdict
-    d.cfg = enabled
+    d._load_config()
     loop_pass()                  # re-enabling starts a fresh judge instead of applying the dropped one
     d._glm_work_job.join(timeout=10)
-    d.cfg = dict(enabled)
-    assert loop_pass(judge_due=False) is None   # a replacement config never applies the previous snapshot's verdict
-    loop_pass()                  # its own snapshot gets a fresh verdict
-    d._glm_work_job.join(timeout=10)
-    assert not d._glm_work_job.is_alive()
+    d._load_config()             # tick() replaces the config dict without changing the judged settings
     complete = loop_pass(judge_due=False)
     assert complete["state"] == expected["state"]
     assert complete["why"] == expected["why"][:300]
+
+    loop_pass()
+    d._glm_work_job.join(timeout=10)
+    d.cfg = json.loads(json.dumps(enabled))
+    d.cfg["route"]["glm_work"]["min_tasks"] += 1
+    assert loop_pass(judge_due=False) == complete   # a real settings change drops the old verdict
+    assert d._glm_work_out is None
+    glmshare._TAILS.clear()
+
+
+def test_a_glm_judge_exception_keeps_the_last_verdict(env, monkeypatch):
+    from ttp import glmshare, glmwork
+    from ttp.daemon import Daemon
+    p = make(env)
+    now = 1_000_000_000.0
+    p.set_config("route.glm_work", {"on": True, "model": _GS_GLM})
+    d = Daemon(p.base)
+    d._load_config()
+    monkeypatch.setattr("ttp.daemon.time.time", lambda: now)
+    held = {"state": "ok", "why": "last complete verdict", "ts": now - 3600}
+    p.db.set_kv(glmwork.HELD_KV, held)
 
     def fail_judge(*args):
         raise RuntimeError("no verdict")
 
     monkeypatch.setattr(glmshare, "judge", fail_judge)
-    previous = d._glm_work_job
-    loop_pass()
-    assert d._glm_work_job is not previous
+    d._run_class_checked = 0.0
+    d._device_ab_checked = d._rollout_waves_checked = now
+    d._glm_work_judged = 0.0
+    d.watch_run_classes()
     d._glm_work_job.join(timeout=10)
     assert not d._glm_work_job.is_alive()
-    assert d._glm_work_out is not None and d._glm_work_out[0]["state"] == "wait", d._glm_work_out
-    failed = loop_pass(judge_due=False)
-    assert failed["state"] == "wait" and "judge failed: RuntimeError" in failed["why"]
-    glmshare._TAILS.clear()
+    assert d._glm_work_out is None
+    d._glm_work_judged = now
+    d.watch_run_classes()
+    assert p.db.kv(glmwork.HELD_KV) == held
 
 
 _GS_CFG = {"route": {"glm_work": {"min_tasks": 4, "min_base": 4, "worse_p": 1.0}}}
