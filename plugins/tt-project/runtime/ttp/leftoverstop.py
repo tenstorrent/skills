@@ -533,7 +533,7 @@ def own_orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple
         else:
             found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,
                           "pgid": pid if _pgrp(pid) == pid else None})
-    return found, kept
+    return sorted(found, key=lambda t: t["pid"]), sorted(kept, key=lambda t: t["pid"])
 
 
 def stop_orphans(p: Project, pids=None, by: str = "ttp leftover-procs --orphans --stop", dry: bool = False) -> dict:

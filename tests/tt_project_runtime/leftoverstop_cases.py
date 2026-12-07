@@ -469,14 +469,15 @@ def test_a_deleted_folder_in_a_running_test_session_is_not_a_deleted_sandbox(env
     from ttp import leftoverstop, service
     p = make(env)
     unit = service.unit_name(p)
-    live, dead = tmp_path / "ttp-pytest-1-live", tmp_path / "ttp-pytest-1-dead"
+    monkeypatch.setattr(leftoverstop, "SANDBOX", "fake-sess")   # tmp_path itself sits in the host's real sandbox
+    live, dead = tmp_path / "fake-sess-live", tmp_path / "fake-sess-dead"
     for d, owner in ((live, "105 112"), (dead, "105 999")):
         d.mkdir()
         (d / "owner").write_text(owner)
     procs = {105: {"cg": unit, "env": {"TTP_RUN_ID": "7"}},
              116: {"cg": unit, "env": {}, "cwd": f"{live}/x/repo (deleted)"},
              117: {"cg": unit, "env": {}, "cwd": f"{dead}/x/repo (deleted)"},
-             118: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/ttp-pytest-1-removed/x/repo (deleted)"},
+             118: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/fake-sess-removed/x/repo (deleted)"},
              119: {"cg": unit, "env": {}, "cwd": f"{tmp_path}/elsewhere/repo (deleted)"}}
     monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, procs))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
