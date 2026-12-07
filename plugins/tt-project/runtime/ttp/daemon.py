@@ -11791,7 +11791,9 @@ class Daemon:
         if (t.get("not_before") or 0) > now:
             return f"`{probe[:100]}`" if probe else f"its retry timer, {((t['not_before'] - now) / 60):.0f} min left"
         got = self._probe_rc.get(t["id"])
-        if probe and (not got or got[2] != res.get("retry_when") or got[0] in NOT_YET_RCS):
+        mine = got and got[2] == res.get("retry_when")
+        # With no answer of its own kept, a hand-off probe_waiting probes (it has waiting_since) still waits.
+        if probe and (got[0] in NOT_YET_RCS if mine else isinstance(res.get("waiting_since"), (int, float))):
             return f"`{probe[:100]}`"
         return ""
 

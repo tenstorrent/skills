@@ -53,7 +53,8 @@ TAIL_BYTES = 65536   # how much of a run's output.jsonl tail is read to see whet
 ALERT_TEXT_CHARS = 600   # how much of the message an alert quotes
 REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
 DEFAULTS = {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24,
-            "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270}
+            "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270,
+            "fold_s": 3600}   # a follow-up folds into an unanswered episode no older than this
 DONE_STATES = ("done", "failed", "cancelled")
 
 _MARK_RE = re.compile(r"^\s*(?:\[urgent\]|urgent\s*[:!\-]|\*\*urgent\*\*)", re.I)
@@ -142,10 +143,12 @@ def _ids(rec: dict) -> str:
     return ids[0] if len(ids) == 1 else ", ".join(ids[:-1]) + " and " + ids[-1]
 
 
-def _episode(db, recs: dict, chat) -> dict | None:
-    """The open episode of `chat`: its first urgent message, not yet answered (a folded one never leads)."""
+def _episode(db, recs: dict, chat, now: float, c: dict) -> dict | None:
+    """The open episode of `chat`: its first urgent message, not yet answered and no older than `fold_s`
+    (a folded one never leads)."""
     for r in recs.values():
-        if r.get("chat") == chat and not r.get("closed") and not r.get("fold") and not _answered(db, r):
+        if r.get("chat") == chat and not r.get("closed") and not r.get("fold") \
+                and now - r["ts"] < float(c["fold_s"]) and not _answered(db, r):
             return r
     return None
 
@@ -183,7 +186,7 @@ def scan(p, cfg: dict | None, now: float) -> list[dict]:
         if not urgent:
             continue
         ts = float(m["ts"])
-        lead_rec = _episode(db, recs, m["chat"])
+        lead_rec = _episode(db, recs, m["chat"], now, c)
         if lead_rec:
             # A follow-up in the chat of an episode not yet answered: the episode's one ack, holding note
             # and alert cover it, so its own post flags are set and only the reach ladder and the
@@ -285,7 +288,7 @@ def _reached_text(rec: dict, p, now: float) -> str:
              else "No coordinator turn is running")
     how = (f"a turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}" if rec.get("cut")
            else {"steer": "it was steered into a running turn", "in_turn": "a turn has it in its prompt",
-                 "next": "the next turn was started for it"}.get(rec.get("reached")))
+                 "next": "it waits for the next turn"}.get(rec.get("reached")))
     return f"{state}{'; ' + how if how else ''}; nothing has answered by {timefmt.short(rec['late'], p, now)}."
 
 

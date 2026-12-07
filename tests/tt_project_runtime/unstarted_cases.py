@@ -855,7 +855,8 @@ def test_an_urgent_task_asleep_on_a_timed_retry_when_is_held_by_it_with_no_probe
     tid = p.db.add_task("sleeps until a time", "s\nurgent: the user ordered it", kind="work", tier="light",
                         origin="user")
     p.db.x("UPDATE tasks SET labels=?, created=? WHERE id=?", (json.dumps(["resource:box-a"]), start - 3600, tid))
-    p.db.update_task(tid, not_before=start + 60, result=dump_result({"status": "waiting", "retry_when": probe}))
+    p.db.update_task(tid, not_before=start + 60, result=dump_result({"status": "waiting", "retry_when": probe,
+                                                          "waiting_since": start}))
     monkeypatch.setattr("ttp.daemon.log", lambda _p, line: None)
 
     def check(at):

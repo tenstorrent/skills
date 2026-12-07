@@ -684,7 +684,7 @@ def test_urgent_follow_ups_in_one_chat_fold_into_one_ack_one_holding_note_and_on
     alerts = [r for r in _urg_outs(p, "alert") if f"#{a}" in r["text"]]
     assert len(alerts) == 1 and all(f"#{m}" in alerts[0]["text"] for m in (a, b, d)), alerts
     assert f"#{other}" not in alerts[0]["text"]
-    assert f"#{b}" in _urg_outs(p, "urgent_ack")[0]["text"] or f"#{b}" in _urg_outs(p, "urgent_late")[0]["text"]
+    assert all(f"#{m}" in _urg_outs(p, "urgent_late")[0]["text"] for m in (a, b, d))
     recs = msgurgent.records(p.db)
     assert recs[str(a)]["covers"] == [b, d] and recs[str(b)]["fold"] == a
     assert len(_urg_outs(p, "urgent_ack")) == 2, "one for the chat's episode, one for the other chat"
@@ -717,3 +717,17 @@ def test_urgent_the_alert_states_the_live_turn_state(env):
         msgurgent.tick(p, p.config(), now=now2 + at)
     text = _urg_outs(p, "alert")[1]["text"]
     assert "No coordinator turn is running" in text and "has been running" not in text, text
+
+
+def test_urgent_a_message_after_an_old_unanswered_episode_starts_a_new_one(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    a = _urg_inbound(p, "urgent: the stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    later = now + c["fold_s"] + 10
+    b = _urg_inbound(p, "urgent: still down", ts=later)
+    msgurgent.tick(p, p.config(), now=later + 1)
+    assert not msgurgent.records(p.db)[str(b)].get("fold") and msgurgent.records(p.db)[str(a)].get("covers") is None
+    assert len(_urg_outs(p, "urgent_ack")) == 2
