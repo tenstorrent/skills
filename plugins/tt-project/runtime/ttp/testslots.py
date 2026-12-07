@@ -320,6 +320,26 @@ def load_guard() -> str:
             + " (CPU limit checks.load_guard); no new suite starts until it drops, running ones go on")
 
 
+def start_hot(workers: int | None = None) -> str:
+    """Why no local check starts now, or "": the host's 1-minute load average plus the workers the run
+    would start (`workers`, default one run's top, sizes()) is at or above checks.load_guard (load_guard_factor())
+    times its cores. Unlike load_guard() no load pass lifts it, urgent and push runs included: they wait for the
+    load to drop and then go first. 0 turns it off; an unreadable load never holds a run."""
+    factor = load_guard_factor()
+    if not factor:
+        return ""
+    ld, c = checkcap._loadavg(), checkcap.cores()
+    if ld != ld or ld == float("inf"):
+        return ""
+    if workers is None:
+        workers = (sizes() or (0, 0))[1]
+    if ld + workers < factor * c:
+        return ""
+    return (f"the host's load of {ld:.1f} plus this run's {workers} workers is not under "
+            + (f"its {c} cores" if factor == 1.0 else f"{factor:g} x its {c} cores")
+            + " (checks.load_guard); no check starts here until it drops")
+
+
 LOAD_PASS = "test-slots-load-pass"   # check-slots/test-slots-load-pass.lock: the one push or urgent run past the load guard
 LOAD_URGENT = "test-slots-load-urgent"   # the one urgent run (priority 1 or better) past it beside LOAD_PASS's
 LOAD_OWED = "test-slots-load-owed"   # the one priority-0 run (owed to the user) past it beside LOAD_PASS's
@@ -388,6 +408,8 @@ def load_passes(priority: int | None = None, push: bool = False, since: float | 
 def load_held(priority: int | None = None, push: bool = False, since: float | None = None) -> str:
     """load_guard()'s reason while it holds this run (load_passes: no pass of its free, and this thread's
     run holds none: reserve_load_pass), else ""."""
+    if hot := start_hot():
+        return hot
     why = load_guard()
     return "" if not why or reserved_pass() is not None or load_passes(priority, push, since) else why
 
@@ -407,6 +429,9 @@ def reserve_load_pass(holder: str, priority: int | None = None, push: bool = Fal
     gone), so without it every other parked run would see the floor free too and take a host-wide slot
     only to wait under the guard. "" once this run holds a pass or the guard is off, else the guard's
     reason (pool_gate's LOAD_GATE one)."""
+    if hot := start_hot():
+        release_load_pass()
+        return f"{LOAD_GATE}{hot}"
     if reserved_pass() is not None or not (load := load_guard()):
         return ""
     try:
@@ -818,6 +843,8 @@ class _SlotWait:
         the rest wait: _GO once the host is not overloaded for this run, else its Grant, None or _AGAIN."""
         tests = self.kind is TESTS
         push = bool(self.push_key)
+        if tests and (hot := start_hot()):   # no pass and no push bound lifts it: the run waits, then goes first
+            return self._load_wait(hot, bounded=False)
         if tests and self.passed is None and (load := load_guard()) \
                 and load_passes(self.priority, push, self.arrival):
             self.passed = locks.try_take(load_pass_paths(self.priority, push, self.arrival), self.holder,
@@ -834,8 +861,8 @@ class _SlotWait:
                 self.waits(SLOT_WAITS)
         return _GO
 
-    def _load_wait(self, load: str):
-        bound = push_load_wait_s(self.cfg) if self.push_key and not self.in_pool else None
+    def _load_wait(self, load: str, bounded: bool = True):
+        bound = push_load_wait_s(self.cfg) if bounded and self.push_key and not self.in_pool else None
         if bound is not None and time.time() - self.start >= bound \
                 and (f := locks.try_take([reserved_path(self.push_key)], self.holder, "push test slots",
                                          extra=self._extra())):

@@ -509,10 +509,15 @@ def _local_load_why() -> str:
     from . import checkcap, checkspill
     load = checkcap.sustained_load()
     return checkspill._near(checkcap.cores(), load, load)
+def _start_load_why() -> str:
+    """_local_load_why, or why a new run would not start here now: its own workers would put the 1-minute
+    load at the cores (testslots.start_hot)."""
+    from . import testslots
+    return testslots.start_hot() or _local_load_why()
 def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
     """For a bounded time, retry spill instead of starting a local check on an overloaded host."""
     from . import checkspill
-    why = _local_load_why()
+    why = _start_load_why()
     if not why:
         return None, cmd
     if not checkspill.hosts(p.config()):
@@ -531,7 +536,7 @@ def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
             checkspill.PROBE_DEADLINE.reset(token)
         if claim is not None:
             return claim, sent
-        why = _local_load_why()
+        why = _start_load_why()
         if not why:
             return None, cmd
         left = deadline - time.monotonic()

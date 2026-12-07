@@ -1,0 +1,5 @@
+---
+"tt-project": patch
+---
+
+A check run starts on the project's own host only while the host's 1-minute load plus the run's own test workers stays under its cores (`checks.load_guard`, 0 turns it off). Over that, the post-landing suite re-probes the spill hosts and goes to one that answers; every local run (push checks, the post-landing suite, `ttp checks`) otherwise waits, re-checking every few seconds with no model call and showing the reason in status. No load pass, push wait bound or urgent priority lets a run start over it: urgent runs wait for the load to drop, then go first.

@@ -13998,3 +13998,80 @@ def test_running_checks_do_not_shrink_the_cap_they_hold(env, monkeypatch):
     monkeypatch.setattr(checkcap, "live_cores_on", lambda: True)
     assert checkcap.default_limit() == 3, "8 foreign busy cores leave room for the 3 running only"
     assert checkcap.cores_short([checkcap.slot_dir() / "checks.0.lock"]).startswith("0 of 32 cores free now")
+
+
+def _fake_load1(monkeypatch, load, cores=8):
+    """A fixed 1-minute load average on `cores` cores, the load guard on (no /proc/stat: the sustained demand
+    reads 0, so only the start gate sees the load)."""
+    from ttp import checkcap, testslots
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "1")
+    monkeypatch.setattr(checkcap, "cores", lambda: cores)
+    monkeypatch.setattr(checkcap, "_loadavg", lambda: load[0])
+    monkeypatch.setattr(checkcap, "sustained_load", lambda now=None: 0.0)
+    monkeypatch.setattr(testslots, "sizes", lambda cfg=None, cores=None, kind=testslots.TESTS: (4, 2))
+
+
+def test_a_local_check_start_needs_the_load_plus_its_workers_under_the_cores(env, monkeypatch):
+    """The 1-minute load plus the run's own workers at or over the cores holds a new local check (start_hot),
+    whatever its priority; under them it starts; checks.load_guard 0 turns it off."""
+    from ttp import testslots
+    load = [6.0]
+    _fake_load1(monkeypatch, load)
+    why = testslots.start_hot()
+    assert "load of 6.0 plus this run's 2 workers is not under its 8 cores" in why and "checks.load_guard" in why, why
+    load[0] = 5.9
+    assert testslots.start_hot() == ""
+    load[0] = 110.0
+    assert testslots.start_hot(0) and testslots.load_held(1, push=True) == testslots.start_hot(), \
+        "a free pass (urgent, push, floor) lifts nothing"
+    assert testslots.reserve_load_pass("run", 1, push=True) == f"{testslots.LOAD_GATE}{testslots.start_hot()}"
+    assert testslots.reserved_pass() is None
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "0")
+    assert testslots.start_hot() == "" and testslots.load_held(1, push=True) == ""
+
+
+def test_a_run_over_the_load_waits_with_its_reason_for_every_priority_and_starts_once_it_drops(env, monkeypatch):
+    """A regular, a push and an urgent run each wait while the load is at the cores (no load pass, no push
+    bound), tell why and show it on their lane, and start once the load drops."""
+    import threading
+    from ttp import testslots
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    load = [110.0]
+    _fake_load1(monkeypatch, load)
+    for kw in ({}, {"push_key": "branch", "priority": 3}, {"priority": 1}):
+        told, waits, got = [], [], []
+        assert testslots.acquire("held", told.append, wait_s=0.3, waits=waits.append, **kw) is None
+        assert any("waiting to start: the host's load of 110.0" in t for t in told), told
+        assert waits and waits[0].startswith(testslots.LOAD_WAITS), waits
+        t = threading.Thread(target=lambda: got.append(testslots.acquire("go", wait_s=10, **kw)))
+        t.start()
+        time.sleep(0.2)
+        assert not got, "it waits while the load stays"
+        load[0] = 1.0
+        t.join(10)
+        assert got and got[0] is not None, "it starts once the load drops"
+        got[0].close()
+        load[0] = 110.0
+
+
+def test_a_post_landing_run_spills_over_load_when_a_host_answers_else_waits_for_a_local_slot(env, monkeypatch):
+    """With the project host's load plus the run's workers at its cores, the post-landing run re-probes the
+    spill hosts and goes to the one that answers; with none answering it falls to the local slot, whose wait
+    holds it (above), never a start under the load."""
+    from ttp import postland, testslots
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    load, said = [110.0], []
+    _fake_load1(monkeypatch, load)
+    assert postland._start_load_why() == testslots.start_hot() != ""
+    monkeypatch.setattr(postland, "LOCAL_SPILL_POLL_S", 0.01)
+    monkeypatch.setattr(postland, "LOCAL_SPILL_WAIT_S", 0.1)
+    monkeypatch.setattr(postland, "_spill", lambda *a: ("claim", "sent"))
+    assert postland._spill_while_loaded(p, "cmd", "a" * 40, said.append, "") == ("claim", "sent")
+    assert any("waiting up to" in line for line in said), said
+    monkeypatch.setattr(postland, "_spill", lambda *a: (None, "cmd"))
+    said.clear()
+    assert postland._spill_while_loaded(p, "cmd", "a" * 40, said.append, "") == (None, "cmd")
+    assert any("falling back locally" in line for line in said), said
+    load[0] = 1.0
+    assert postland._start_load_why() == ""
