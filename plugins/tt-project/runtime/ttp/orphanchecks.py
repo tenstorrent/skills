@@ -78,7 +78,7 @@ def list_script(tag: str) -> str:
             "[ -O \"$p\" ] || continue\n"
             "c=$(readlink \"$p/cwd\" 2>/dev/null) || continue\n"
             "case \"$c\" in \"$b\"/ttp-check.*' (deleted)') ;; *) continue;; esac\n"
-            "r=${c#*/ttp-check.}; d=\"${c%%/ttp-check.*}/ttp-check.${r%%[/ ]*}\"\n"
+            "r=${c#\"$b\"/ttp-check.}; d=\"$b/ttp-check.${r%%[/ ]*}\"\n"
             "[ ! -e \"$d\" ] || continue\n"
             "case \" $seen \" in *\" $d \"*) continue;; esac\n"
             f"seen=\"$seen $d\"; echo {LIST_MARK} \"$d\" - - {GONE_AGE}\ndone; echo {SKIP_MARK} $k; exit 0")

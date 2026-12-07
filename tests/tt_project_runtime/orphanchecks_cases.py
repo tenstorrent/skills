@@ -88,6 +88,27 @@ def test_a_remote_check_still_running_in_a_removed_checkout_is_stopped(tmp_path,
         proc.wait()
 
 
+def test_a_removed_checkout_is_found_when_the_hosts_temp_folder_sits_in_a_ttp_check_folder(tmp_path, monkeypatch):
+    """A spill run's own temp folder is <run>/.git/ttp-temp of a ttp-check.* folder: the scan names the removed
+    checkout inside the temp folder, never that outer folder."""
+    from ttp import orphanchecks
+    _oc_env(tmp_path, monkeypatch)
+    remote = tmp_path / "ttp-check.outer0001" / ".git" / "ttp-temp"
+    remote.mkdir(parents=True)
+    monkeypatch.setenv("FAKE_REMOTE_TMP", str(remote))
+    gone = _oc_checkout(remote, "gone", orphanchecks.owner_line())
+    proc = _oc_sleep_in(gone, tmp_path)
+    try:
+        shutil.rmtree(gone)
+        (rec,) = orphanchecks.scan("box1")
+        assert rec["dir"] == str(gone) and rec["groups"] == str(proc.pid)
+        assert proc.wait(timeout=15) is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
 def test_a_remote_check_names_its_owner_and_its_cleanup_stops_what_the_run_left_behind(tmp_path):
     """remotecheck writes this machine's tag and its own pid into the checkout (outside the work tree), and
     once the run ends its cleanup stops a process the run left running there, not only removes the folder."""
