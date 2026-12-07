@@ -66,7 +66,7 @@ def test_a_stalled_tick_writes_the_stall_report_the_watchdog_reads(env):
     assert watchdog.stalled_step(p, os.getpid(), rec["at"] + 1) is None   # it moved since
 
 
-def _fake_proc(root, pid, unit, start, ticks):
+def _boxload_proc(root, pid, unit, start, ticks):
     d = root / str(pid)
     d.mkdir(exist_ok=True)
     (d / "stat").write_text(f"{pid} (x) S 1 1 1 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 {start} 0 0")
@@ -82,11 +82,11 @@ def test_box_load_names_load_against_cores_and_the_top_project_by_cgroup(tmp_pat
     (root / "meminfo").write_text("MemAvailable: 1048576 kB\n")
     hz = os.sysconf("SC_CLK_TCK")
     for pid, unit in ((10, "tt-project-busy"), (11, "tt-project-quiet"), (12, None)):
-        _fake_proc(root, pid, unit, 5, 0)
+        _boxload_proc(root, pid, unit, 5, 0)
 
     def sleep(_):   # over the window: busy used 8 cores, quiet 1, the rest 3
         for pid, unit, cores in ((10, "tt-project-busy", 8), (11, "tt-project-quiet", 1), (12, None, 3)):
-            _fake_proc(root, pid, unit, 5, int(cores * 0.5 * hz))
+            _boxload_proc(root, pid, unit, 5, int(cores * 0.5 * hz))
     text = boxload.describe(tmp_path, proc=root, cores=96, window=0.5, sleep=sleep)
     assert text.startswith("box load 276.4 on 96 cores (2.9x); most CPU: tt-project-busy 8 cores, "), text
     assert "processes outside tt-project 3 cores" in text and "quiet" not in text

@@ -237,7 +237,7 @@ def ack_now(p, cfg: dict | None, db, now: float | None = None) -> list[str]:
         recs, acked = records(db), []
         for key, rec in recs.items():
             if rec.get("acked") is None and not rec.get("closed") and not _answered(db, rec):
-                db.post("out", ack_text(q, rec), chat=rec["chat"], kind=ACK_KIND, severity="normal", keep_tag=True)
+                db.post("out", ack_text(q, rec), chat=rec["chat"], kind="urgent_ack", severity="normal", keep_tag=True)
                 rec["acked"] = now
                 acked.append(key)
         if acked:

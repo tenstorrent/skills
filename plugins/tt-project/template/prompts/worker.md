@@ -296,8 +296,7 @@ No `result.json`, no credit.
   (your task branch), never in `timeout`; never plain `ttp push` in the background. Foreground commands your rules need get your
   longest timeout.
 <!-- /ttp:if wait -->
-- A command that needs root and a time limit is `sudo timeout N cmd`, never `timeout N sudo cmd`: the timeout then
-  ends the root child itself, while a timeout killing `sudo` leaves that child running as root, which you cannot end.
+- A root command with a time limit is `sudo timeout N cmd`, never `timeout N sudo cmd` (that leaves the root child running).
 - Anything still running when you stop dies with you unless detached: `ttp detach <name> -- <cmd>`
   writes `<name>.log` and `.rc` in your run folder and prints the `retry_when`.
 <!-- ttp:if device -->
