@@ -5502,7 +5502,7 @@ def _cmd_checks(a) -> None:
                     passed, failed = False, c
                     from . import sharedchecks
                     own_out = _log_since(out, log, check_start)
-                    ids, complete = sharedchecks.failing_ids(own_out)
+                    ids, complete = sharedchecks.failing_ids(own_out, push.one_pytest_run(c))
                     fail_ids = ids if complete else []
                     if cwd != top and not clean.path.is_dir():
                         tree_gone = _tree_gone(clean, c, head)
@@ -5712,7 +5712,7 @@ def _cmd_checks(a) -> None:
                     pass
                 env_why = push.env_problem(ran_out, top) or ""
                 # Tests that also failed for a reason of their own make it the change's failure, never the env's.
-                real = push.assertion_failures(ran_out, top) if env_why else []
+                real = push.assertion_failures(ran_out, top, push.one_pytest_run(failed or "")) if env_why else []
                 # Its tree copy timed out: that host is kept off now, never a second full timeout there.
                 from . import remotecheck
                 slow = rc == remotecheck.FAULT_RC and not env_why and remotecheck.COPY_TIMEOUT in ran_out
@@ -5731,7 +5731,7 @@ def _cmd_checks(a) -> None:
             spent = bool(env_cfg) and checkspill.env_rerun_spent(checkspill.fails(p.state, head, key), env_cfg)
             if not timed_out and rc != UPGRADE_BUSY:   # a host fault or timeout is the host's: never this head's record
                 from . import sharedchecks
-                ids = sharedchecks.failing_ids(ran_out)[0]
+                ids = sharedchecks.failing_ids(ran_out, push.one_pytest_run(failed or ""))[0]
                 checkspill.fail_add(p.state, head, key, spilled.host,
                                     f"import:{env_why.partition(' not installed')[0]}" if env_cfg else
                                     "ids:" + hashlib.sha1("\n".join(ids).encode()).hexdigest()[:12] if ids
@@ -5916,7 +5916,7 @@ def _cmd_checks(a) -> None:
             f.seek(start)
             text = f.read().decode("utf-8", errors="replace")
         env_problem = push.env_problem(text, top) if failed in todo else None
-        also = bool(env_problem) and bool(push.assertion_failures(text, top))
+        also = bool(env_problem) and bool(push.assertion_failures(text, top, push.one_pytest_run(failed or "")))
         if env_problem and spilled:   # a note about that host's checks env, not about this machine's
             env_problem = f"{env_problem} (on spill host {spilled.host})"
         ran, output = failed in todo and rc is not None, text
@@ -7697,7 +7697,7 @@ def _checks_judge(a, p: Project | None, c, rc: int, output: str, cwd: str, env: 
     if not p or getattr(a, "release", False) or getattr(a, "purpose", None) not in (None, "candidate"):
         return None
     if not push.judgeable_cmd(c):
-        if ids := gatejudge.judgeable(rc, output, p.config()):
+        if ids := gatejudge.judgeable(rc, output, p.config(), push.one_pytest_run(c)):
             # Never skip a judgement silently: say the failures stood unjudged, and how a check that
             # is one pytest run can be marked so it is judged.
             line = (f"{c}: {len(ids)} failing test(s) not judged against the base: the check is not one plain "
@@ -7707,7 +7707,7 @@ def _checks_judge(a, p: Project | None, c, rc: int, output: str, cwd: str, env: 
         return None
     remote = push.remote_host(c)
     cfg = p.config()
-    ids = gatejudge.judgeable(rc, output, cfg)
+    ids = gatejudge.judgeable(rc, output, cfg, push.one_pytest_run(c))
     if not ids:
         return None
     s = gatejudge.settings(cfg)

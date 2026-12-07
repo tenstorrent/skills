@@ -66,13 +66,13 @@ def mark(head: str, branch: str, target: str, onto: str, files: list, textual: b
     return out
 
 
-def cap_failure(tail: str, pattern: str | None = None) -> dict | None:
+def cap_failure(tail: str, pattern: str | None = None, one_run: bool = False) -> dict | None:
     """{"ids", "over"} when a failed check's output shows it failed only on prompt size cap tests:
     pytest's complete list of failing ids (sharedchecks.failing_ids), each named like one (`pattern`,
-    default CAP_TESTS). `over` lists each measured overshoot ({"test", "size", "cap", "by"}) the output
+    default CAP_TESTS; `one_run`: see failing_ids). `over` lists each measured overshoot ({"test", "size", "cap", "by"}) the output
     kept, possibly none. None for any other failure."""
     from .sharedchecks import failing_ids
-    ids, complete = failing_ids(tail or "")
+    ids, complete = failing_ids(tail or "", one_run)
     try:
         rx = re.compile(pattern or CAP_TESTS)
     except (re.error, TypeError):

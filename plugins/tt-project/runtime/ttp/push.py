@@ -685,6 +685,12 @@ def one_pytest_run(cmd: str) -> bool:
     return pytest_runs(cmd) == 1 if said is None else bool(said)
 
 
+def failure_one_run(fail: dict) -> bool:
+    """A stored check_failure.json record's check starts pytest exactly once (one_pytest_run); False when it names no check."""
+    cfg = fail.get("check")
+    return bool(cfg) and bool(c := check_list([cfg])) and one_pytest_run(c[0])
+
+
 def venv_python(top: str | Path, env: dict | None = None) -> Path | None:
     """The python of the repository's venv (.venv/ or venv/, with pytest installed in it) in the
     worktree `top`, else in its main checkout (a linked worktree has no copy of an ignored venv), else
@@ -928,14 +934,14 @@ def test_failures(output: str) -> bool:
     return bool(_TEST_FAILED.search(output))
 
 
-def assertion_failures(output: str, top: str) -> list[str]:
+def assertion_failures(output: str, top: str, one_run: bool = False) -> list[str]:
     """The tests a run's output shows failing for a reason of their own, not on an import of a package the
     repo lacks (env_problem): each failing id whose traceback and summary message name no such module, or
     ["(failed tests)"] when tests failed and pytest named none. Any one of them makes the run a real
     failure of the change, its missing package only a note about that checks env."""
     if not test_failures(output):
         return []
-    ids, _ = sharedchecks.failing_ids(output)
+    ids, _ = sharedchecks.failing_ids(output, one_run)
     if not ids:
         return ["(failed tests)"]
     blocks, msgs, lacked = sharedchecks.failure_blocks(output, ids), sharedchecks.summary_msgs(output), {}
@@ -5290,7 +5296,7 @@ def _tests_gate(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], hea
     if p is None or not p.exists() or not _gated(cmd):
         return CHECKS_FAILED
     cfg = p.config()
-    ids = gatejudge.judgeable(seen.get("rc"), seen.get("text") or "", cfg)
+    ids = gatejudge.judgeable(seen.get("rc"), seen.get("text") or "", cfg, one_pytest_run(cmd))
     if not ids:
         return CHECKS_FAILED
     s, now, host_ = gatejudge.settings(cfg), time.time(), gatejudge.host()

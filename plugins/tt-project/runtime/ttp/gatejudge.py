@@ -130,12 +130,13 @@ def not_collected(output: str) -> list[str]:
     return sorted(set(_NOT_COLLECTED.findall(output or "")))
 
 
-def judgeable(rc: int | None, output: str, cfg: dict) -> list[str]:
-    """The failing ids of a check that exited 1 with a complete list of at most max_ids, else []."""
+def judgeable(rc: int | None, output: str, cfg: dict, one_run: bool = False) -> list[str]:
+    """The failing ids of a check that exited 1 with a complete list of at most max_ids, else []. `one_run`: see
+    sharedchecks.failing_ids."""
     s = settings(cfg)
     if not s["on"] or rc != 1 or sharedchecks.stopped_early(output):
         return []
-    ids, complete = sharedchecks.failing_ids(output)
+    ids, complete = sharedchecks.failing_ids(output, one_run)
     return ids if complete and ids and len(ids) <= s["max_ids"] else []
 
 

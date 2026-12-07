@@ -76,7 +76,7 @@ def derive(runs: Path, now: float | None = None) -> list[str]:
     `runs` (a project's run directories) over DERIVE_WINDOW_S, most first; a test some run recorded
     taking DERIVE_FAST_S or more (slowtests, or a derived pre-stage's own DURATIONS) is left out. A
     run's directory keeps its last failure (FAILURE) and, once it detached, the detached checks' pid file."""
-    from . import sharedchecks, slowtests
+    from . import push, sharedchecks, slowtests
     from .cli import CHECKS_PID
     since = (time.time() if now is None else now) - DERIVE_WINDOW_S
     runs_of: dict[str, int] = {}
@@ -101,7 +101,7 @@ def derive(runs: Path, now: float | None = None) -> list[str]:
         if not isinstance(fail, dict) or fail.get("kind") != "check_failed" \
                 or fail.get("purpose", "candidate") != "candidate":
             continue
-        for i in sharedchecks.failing_ids(str(fail.get("output") or ""))[0]:
+        for i in sharedchecks.failing_ids(str(fail.get("output") or ""), push.failure_one_run(fail))[0]:
             runs_of[i] = runs_of.get(i, 0) + 1
     ranked = sorted((i for i in runs_of if i not in slow), key=lambda i: (-runs_of[i], i))
     return ranked[:DERIVE_MAX]
@@ -184,7 +184,7 @@ def _shared_with_base(p, output: str, checks: list, top: str, env: dict, base: s
     stands) when the output does not name every failing test, a test passes on the base, or the base
     rerun cannot tell (cannot start, times out, names no failure)."""
     from . import cleantree, push, pushpass, sharedchecks, worktree
-    ids, whole = sharedchecks.failing_ids(output)
+    ids, whole = sharedchecks.failing_ids(output, True)   # derived_command starts pytest once
     if not ids or not whole:
         return False
     say(f"pre-stage: rerunning its {len(ids)} failing test(s) on the base {base[:12]} to see whether the base "
@@ -218,7 +218,7 @@ def _shared_with_base(p, output: str, checks: list, top: str, env: dict, base: s
     if res.timed_out or res.error:
         say(f"pre-stage: the base rerun could not tell ({res.error or 'timed out'}); the failure stands")
         return False
-    on_base = set(sharedchecks.failing_ids(got)[0]) if res.rc else set()
+    on_base = set(sharedchecks.failing_ids(got, True)[0]) if res.rc else set()
     new = [i for i in ids if i not in on_base]
     if new:
         say(f"pre-stage: {len(new)} of its failing test(s) pass on the base {base[:12]}, so the change "

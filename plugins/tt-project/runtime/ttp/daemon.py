@@ -19830,7 +19830,7 @@ class Daemon:
         if not isinstance(fail, dict) or fail.get("kind") != "check_failed" or not isinstance(fail.get("head"), str):
             return False
         head, out = fail["head"], str(fail.get("output") or "")
-        ids, complete = sharedchecks.failing_ids(out)
+        ids, complete = sharedchecks.failing_ids(out, push.failure_one_run(fail))
         if not head or not ids or not complete:
             return False
         started = _read_checks_pid(run_dir).get("ts")
@@ -23011,7 +23011,7 @@ class Daemon:
         if not head or tip != head:
             return False
         db, now, output = self.p.db, time.time(), str(fail.get("output") or "")
-        ids, complete = sharedchecks.failing_ids(output)
+        ids, complete = sharedchecks.failing_ids(output, push.failure_one_run(fail))
         try:
             if ids:
                 sigs = sharedchecks.failure_sigs(output, ids)

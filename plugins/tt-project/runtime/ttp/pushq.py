@@ -2791,7 +2791,9 @@ def _settle(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
     trim = None
     if "check_failed" in states and trims < conflictfix.TRIM_MAX:
         r = next(r for r in current if r["status"] == "check_failed")
-        trim = conflictfix.cap_failure(str(_detail(r).get("tail") or ""), _delivery(p).get("push_cap_tests"))
+        dt = _detail(r)
+        trim = conflictfix.cap_failure(str(dt.get("tail") or ""), _delivery(p).get("push_cap_tests"),
+                                       push.one_pytest_run(str(dt.get("cmd") or "")))
     args = (p, task, b, m, prev, summary, target)
     if carry.state(db, tid) and (kind := carry.settle_kind(states, trim)):
         return carry.on_settle(p, task, kind, b, m, now, _after_push_set(p, None))
@@ -2842,7 +2844,7 @@ def _settle_check_failed(p: Project, task: dict, b: dict, m: dict, prev: dict, s
             f"`{cmd}`\n{tail}")
     # The review found no code fault: only the checks failed (reviewcap's area cap and the
     # coordinator's effort rules read review_failure and the failing ids).
-    ids, complete = sharedchecks.failing_ids(str(d.get("tail") or ""))
+    ids, complete = sharedchecks.failing_ids(str(d.get("tail") or ""), push.one_pytest_run(cmd))
     db.update_task(tid, status="failed", blocked_reason=None, result=dump_result(
         {**prev, "status": "failed", "summary": f"{text}\n(review: {summary})"[:1500],
          "review_failure": "check_only", sharedchecks.FAILING_KEY: ids, sharedchecks.COMPLETE_KEY: complete,
@@ -3189,7 +3191,8 @@ def _apply_tip(db, st: dict, b: dict, m: dict, rows: list[dict], results: dict, 
         tried |= {r["id"] for r in rows if r["id"] in shown}
         st["bad_tip"] = {"tip": tip, "fails": fails, "tried": sorted(tried), "at": now,
                          "cmd": cmd, "alerted": bool(same and bad.get("alerted")) or fails >= TIP_FAILS,
-                         "ids": sharedchecks.failing_ids(str(d.get("tail") or first.get("tail") or ""))[0]}
+                         "ids": sharedchecks.failing_ids(str(d.get("tail") or first.get("tail") or ""),
+                                                         push.one_pytest_run(str(cmd)))[0]}
         if fails >= TIP_FAILS and not (same and bad.get("alerted")):
             later.append((BAD_TIP_ALERT, f"The push branch {b['target']} fails its own checks at {_short(tip)} "
                                          f"(`{cmd}`) in {fails} push batches in a row. The queue no longer checks "

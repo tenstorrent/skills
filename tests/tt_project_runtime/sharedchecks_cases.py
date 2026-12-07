@@ -939,3 +939,89 @@ def test_the_tip_rerun_runs_its_tests_niced(env, monkeypatch):
     assert child[-1].endswith("tests/test_a.py::test_x 'tests/test_b.py::test_y[1 2]'") and "-m pytest -q" in child[-1]
     assert kw["env"]["TTP_NO_DEVICE"] == "1"
     worktree._git(p.root, "worktree", "remove", "--force", str(d._tip_dir(key) / "wt"), check=False)
+
+
+def _nested_run(ids, cmd_ids=("x.py::inner",)):
+    """The output of one pytest run whose failing test ran pytest itself: its captured output holds FAILED lines and a
+    summary header of its own, then comes this run's own short test summary."""
+    inner = _pytest_out(list(cmd_ids))
+    captured = "_" * 12 + " test_x " + "_" * 12 + "\n" + inner + "-" * 10 + " Captured stdout call " + "-" * 10 + "\n" + inner
+    return "..F.\n" + "=" * 10 + " FAILURES " + "=" * 10 + "\n" + captured + _pytest_out(list(ids), passed=9)
+
+
+def _cut_nested_run(ids):
+    """The same run cut off before its last summary line: not complete."""
+    return _nested_run(ids).rsplit("=" * 20 + " short test summary info", 1)[0] \
+        + "=" * 20 + " short test summary info " + "=" * 20 + f"\nFAILED {ids[0]} - boom\n"
+
+
+def test_the_gate_batch_resume_and_cap_readers_of_a_one_pytest_check_read_only_its_last_summary_section(tmp_path):
+    """A failing test that runs pytest prints FAILED lines and a header of its own: for a check that starts pytest
+    once, the tests gate, batch resume, the cap-test reader and the assertion reader name only the run's own ids,
+    and a log cut before its summary still counts as not complete (never judged, never rerun)."""
+    from ttp import batch, conflictfix, gatejudge, push
+    one, ids = "python3 -m pytest -q a.py", ["a.py::t1", "a.py::t2"]
+    out, cut = _nested_run(ids), _cut_nested_run(ids)
+    assert gatejudge.judgeable(1, out, {}, True) == sorted(ids)
+    assert gatejudge.judgeable(1, out, {}) == [], "read whole, the nested lines make the list incomplete"
+    assert gatejudge.judgeable(1, cut, {}, True) == []
+    assert batch.Batch._rerun_ids(None, one, 1, out) == sorted(ids)
+    assert batch.Batch._rerun_ids(None, one, 1, cut) == []
+    cap = _nested_run(["a.py::test_prompt_size"])
+    assert conflictfix.cap_failure(cap, None, True)["ids"] == ["a.py::test_prompt_size"]
+    assert conflictfix.cap_failure(cap) is None, "read whole, the nested test's id is no cap test"
+    assert conflictfix.cap_failure(_cut_nested_run(["a.py::test_prompt_size"]), None, True) is None
+    assert push.assertion_failures(out, str(tmp_path), True) == sorted(ids)
+    assert "x.py::inner" in push.assertion_failures(out, str(tmp_path))
+    two = push.Check("python3 -m pytest -q a.py && python3 -m pytest -q b.py")
+    assert not push.one_pytest_run(two) and not push.failure_one_run({"check": None})
+    assert push.failure_one_run({"check": push.Check(one).config()}) and not push.failure_one_run({"check": two.config()})
+
+
+def test_the_daemon_prestage_and_queue_tip_readers_of_a_one_pytest_check_ignore_a_failing_tests_nested_summary(
+        env, monkeypatch, tmp_path):
+    """The daemon's shared-failure hold, the pre-stage's derived ids and the push queue's failing-tip ids read a one-pytest
+    check's last summary section only; the same log of a check that starts pytest twice is read whole."""
+    from ttp import checkprestage, cli, pushq
+    p = make(env)
+    d, _ = _shared_daemon(p, monkeypatch)
+    out = _nested_run(_IDS)
+    _seed_other_failures(p, _IDS, output=_pytest_out(_IDS))
+    tid, _run = _shared_fail_task(p, tmp_path, out)
+    d._probe_passed(p.db.task(tid), time.time())
+    assert json.loads(p.db.task(tid)["result"])["shared_hold"]["ids"] == sorted(_IDS)
+    runs = tmp_path / "runs"
+    for rid, check in ((1, "python3 -m pytest -q a.py"), (2, "python3 -m pytest -q a.py && python3 -m pytest -q b.py")):
+        (runs / str(rid)).mkdir(parents=True)
+        (runs / str(rid) / checkprestage.FAILURE).write_text(json.dumps({"kind": "check_failed", "output": out,
+                                                                          "check": check}))
+        (runs / str(rid) / cli.CHECKS_PID).write_text("{}")
+    got = checkprestage.derive(runs)
+    assert all(i in got for i in _IDS) and got.count("x.py::inner") == 1, "only the two-pytest check shows the nested id"
+    for cmd, expect in (("python3 -m pytest -q a.py", sorted(_IDS)),
+                        ("python3 -m pytest -q a.py && python3 -m pytest -q b.py", ["x.py::inner", *sorted(_IDS)])):
+        st = {}
+        pushq._apply_tip(p.db, st, {"target": "up/main"}, {"outcome": "tip_failed", "tip": "a" * 40,
+                                                          "tip_check": {"cmd": cmd, "tail": out}}, [], {}, 1.0)
+        assert sorted(st["bad_tip"]["ids"]) == sorted(expect), (cmd, st)
+
+
+def test_ttp_checks_judges_a_one_pytest_check_by_its_last_summary_section(env, monkeypatch):
+    """`ttp checks` hands the tests gate whether the failed check starts pytest once: a marked wrapper counts, a
+    two-pytest command does not."""
+    import types
+    from ttp import cli, gatejudge, push
+    p = make(env)
+    marked = push.Check("make test")
+    marked.pytest = True
+    seen = []
+
+    def fake(rc, output, cfg, one_run=False):
+        seen.append(one_run)
+        return []
+    monkeypatch.setattr(gatejudge, "judgeable", fake)
+    a = types.SimpleNamespace(release=False, purpose=None)
+    for c in ("python3 -m pytest -q a.py", marked, "python3 -m pytest -q a.py && python3 -m pytest -q b.py"):
+        assert cli._checks_judge(a, p, c, 1, _nested_run(_IDS), ".", {}, "a" * 40, "b" * 40, ".", None, None,
+                                 None, None) is None
+    assert seen == [True, True, False]

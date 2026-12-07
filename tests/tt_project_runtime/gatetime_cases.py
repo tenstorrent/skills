@@ -1467,3 +1467,26 @@ def test_post_land_completed_local_run_records_its_real_grant_after_log_rotation
     assert postland._here_run(p, cmd, pushed, p.root, dict(os.environ), lambda line: None, {}, 1) == 0
     held = [row for row in checkcap.wait_records(p.state) if "held_s" in row]
     assert len(held) == 1 and held[0]["held_s"] >= 0 and held[0]["grant_id"], held
+
+
+def test_a_failed_forward_revert_names_only_the_last_summary_sections_tests_for_a_one_pytest_check(env):
+    """The failing tests a failed revert's event names come from pytest's last summary section when its check starts
+    pytest once, never from a FAILED line a failing test printed into its own captured output."""
+    from ttp import pushq, sharedchecks
+    p = make(env)
+    inner = "FAILED tests/t.py::test_inner - x\n= short test summary info =\n= 1 failed in 0.1s =\n"
+    tail = ("_" * 8 + " test_z " + "_" * 8 + "\n" + inner + "= short test summary info =\n"
+            "FAILED tests/t.py::test_y - bad\n= 1 failed in 0.1s =\n")
+    seen = {}
+    for cmd in ("python3 -m pytest -q tests", "python3 -m pytest -q a && python3 -m pytest -q b"):
+        fix = p.db.add_task(f"Fix #9 ch9{len(seen)}: post-landing tests fail", kind="code",
+                            labels=["start_when:landed:#77", "start_after:2d"])
+        rev = p.db.add_task(f"Revert #9 ch9{len(seen)}: post-landing tests fail", kind="review", status="pushing")
+        p.db.update_task(fix, labels=[f"start_when:landed:#{rev}"])
+        row = {"status": "check_failed", "branch": "ttp/postland-revert-x", "head": "a" * 40,
+               "detail": json.dumps({"cmd": cmd, "tail": tail})}
+        pushq._settle_check_failed(p, p.db.task(rev), {"id": "b9"}, {}, {}, "ok", "up/main", [row])
+        seen[cmd] = json.loads(p.db.task(rev)["result"])[sharedchecks.FAILING_KEY]
+    one, two = seen.values()
+    assert one == ["tests/t.py::test_y"], one
+    assert "tests/t.py::test_inner" in two, "a check that starts pytest twice is read whole"

@@ -2920,7 +2920,7 @@ class Batch:
             return []
         if rc not in (1, None) or sharedchecks.stopped_early(tail):
             return []
-        ids, complete = sharedchecks.failing_ids(tail)
+        ids, complete = sharedchecks.failing_ids(tail, push.one_pytest_run(cmd))
         if not complete or not ids or len(ids) > cap:
             return []
         return ids
@@ -3208,7 +3208,7 @@ class Batch:
                     if why := pushpass.probe_record(self.p, tree, label, eid, ok, tail, self.id):
                         say(f"could not record the cap probe of {cmd}: {why}")
                 if not ok:
-                    return (str(cmd), tail) if conflictfix.cap_failure(tail, rx) else False
+                    return (str(cmd), tail) if conflictfix.cap_failure(tail, rx, push.one_pytest_run(cmd)) else False
         finally:
             if slot is not None:
                 slot.close()
