@@ -131,7 +131,7 @@ def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     fetch = what[1]
     aliases, number = [_fetch_alias(fetch)], ""
     if fetch[:2] == ["pr", "view"]:
-        target = fetch[2] if len(fetch) > 2 and not fetch[2].startswith("-") else ""
+        target = fetch[2] if fetch[2:] and not fetch[2].startswith("-") else ""
         repo = next((fetch[i + 1] for i, x in enumerate(fetch[:-1]) if x in ("-R", "--repo")),
                     os.environ.get("GH_REPO", ""))
         number = target.lstrip("#") if target.lstrip("#").isdigit() else ""
