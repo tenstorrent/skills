@@ -589,7 +589,9 @@ def arm(flag: str, reason: str = "", by: str = "user", project: str = "", eviden
         if model:
             return f"{flag} re-armed in {name}: alternate {model} is used there again"
         p = local_projects().get(project)
-        return f"{flag} re-armed in {project}: {'on' if on(flag, project, _raw(p) if p else None) else 'off'} for it again"
+        result = f"{flag} re-armed in {project}: {'on' if on(flag, project, _raw(p) if p else None) else 'off'} for it again"
+        note = (evidence or {}).get("model_check")
+        return f"{note}\n{result}" if note else result
     with _locked():
         fz = frozen(flag)
         if not fz:
@@ -1087,8 +1089,6 @@ def run(a) -> int:
         if why:
             print(f"ttp rollout arm: {why}", flush=True)
             return 2
-        if evidence.get("model_check"):
-            print(evidence["model_check"], flush=True)
     elif coord:   # the coordinator session, a third class: set and promote within its level, on a reason; the rest refused
         why, to = coordinator_refusal(a, (a.reason or "").strip())
         if why:
