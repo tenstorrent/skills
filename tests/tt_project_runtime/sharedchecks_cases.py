@@ -1027,6 +1027,28 @@ def test_ttp_checks_judges_a_one_pytest_check_by_its_last_summary_section(env, m
     assert seen == [True, True, False]
 
 
+_NESTED_FAIL_TEST = '''def test_outer():
+    print("FAILED x.py::inner - AssertionError: boom")
+    print("1 failed, 3 passed in 0.10s")
+    {tail}
+'''
+
+
+def _nested_checks_run(env, tmp_path, monkeypatch, tail, cmd="python3 -m pytest -q -p no:cacheprovider tests/"):
+    """`ttp checks --release` of a one-pytest check whose one failing test prints a failed pytest run of its own
+    before it ends with `tail`: (check_failure.json, what checkwall.record_run got as `fails`)."""
+    from ttp import cli, checkwall
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_gate.py").write_text(_NESTED_FAIL_TEST.format(tail=tail))
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "t"], check=True)
+    seen = []
+    real = checkwall.record_run
+    monkeypatch.setattr(checkwall, "record_run", lambda *a, **kw: seen.append(kw.get("fails")) or real(*a, **kw))
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--release", "--", cmd])
+    return json.loads((run / "check_failure.json").read_text()), seen
 
 def test_stopped_early_of_a_one_pytest_check_ignores_a_nested_stop_line_before_its_last_summary_section():
     """A failing test that runs pytest with `-x` prints a stop line of its own: only the last summary section counts
@@ -1107,10 +1129,100 @@ def test_the_failing_tip_record_keeps_the_one_run_flag_and_reads_the_last_summar
     assert pushq._known_bad(p.db, [])["one_run"] is True
 
 
+def test_the_prestage_base_rerun_reads_the_last_summary_section_and_skips_a_cut_log(monkeypatch, tmp_path):
+    """The pre-stage's base rerun names the ids of the last summary section of its (one-pytest) output only, and does
+    not start when the log was cut before it."""
+    from ttp import checkprestage, cleantree
+
+    def no_checkout(*a, **kw):
+        raise cleantree.Error("no checkout")
+    monkeypatch.setattr(cleantree, "Checkout", no_checkout)
+    said = []
+    call = lambda out: checkprestage._shared_with_base(None, out, [], str(tmp_path), {}, "b" * 40, said.append)
+    assert call(_nested_run(_IDS)) is False
+    assert said[0].endswith(", ".join(sorted(_IDS))) and "x.py::inner" not in said[0] and "could not run" in said[1]
+    said.clear()
+    assert call(_cut_nested_run(_IDS)) is False and said == [], "a cut log is no complete list: nothing is rerun"
 
 
+def test_the_tests_gate_judges_the_ids_of_a_one_pytest_checks_last_summary_section_only(env, monkeypatch, tmp_path):
+    """push._tests_gate hands the gate judge a one-pytest check's own failing ids; a two-pytest check, a cut log
+    or a log of the whole run's lines never reaches it."""
+    from ttp import gatejudge, push
+    p = make(env)
+    monkeypatch.setattr(push, "_merge_base", lambda *a: "")
+    monkeypatch.setattr(push, "_nearest_base", lambda *a: "")
+    judged = []
+
+    class Judged(Exception):
+        pass
+
+    def judge(ids, *a, **kw):
+        judged.append(list(ids))
+        raise Judged
+
+    monkeypatch.setattr(gatejudge, "judge", judge)
+    one = "python3 -m pytest -q a.py"
+    two = "python3 -m pytest -q a.py && python3 -m pytest -q b.py"
+
+    def gate(cmd, text):
+        return push._tests_gate(cmd, tmp_path, {}, lambda _m: None, "a" * 40, "origin/proj", {"rc": 1, "text": text}, p)
+    with pytest.raises(Judged):
+        gate(one, _nested_run(_IDS))
+    assert judged == [sorted(_IDS)]
+    assert gate(two, _nested_run(_IDS)) == push.CHECKS_FAILED
+    assert gate(one, _cut_nested_run(_IDS)) == push.CHECKS_FAILED
+    assert judged == [sorted(_IDS)]
 
 
+_OWN = ["tests/test_a.py::test_one"]
+_TWO_PYTEST = "python3 -m pytest -q a.py && python3 -m pytest -q b.py"
+
+
+def _marked_check():
+    from ttp import push
+    c = push.Check("make test")
+    c.pytest = True
+    return c.config()
+
+
+@pytest.mark.parametrize("check, cut, ids, complete", [
+    ("python3 -m pytest -q", False, _OWN, True),
+    (_marked_check(), False, _OWN, True),
+    (_TWO_PYTEST, False, _OWN + ["x.py::inner"], False),
+    ("python3 -m pytest -q", True, _OWN + ["x.py::inner"], False)])
+def test_the_daemon_precheck_failure_lists_the_last_summary_section_of_a_one_pytest_check(
+        env, monkeypatch, check, cut, ids, complete):
+    """A review failed by the daemon's pre-review checks lists the ids of the last summary section, complete, for a
+    check that starts pytest once (a marked wrapper too); a two-pytest check reads the whole output, and a cut log is
+    never complete."""
+    from ttp import sharedchecks
+    s = _pq(env, monkeypatch)
+    out = (_cut_nested_run if cut else _nested_run)(_OWN)
+    d, started = _precheck_review(s, monkeypatch, fail={"output": out, "check": check})
+    d.dispatch()
+    res = json.loads(s.p.db.task(s.review)["result"])
+    assert res["review_failure"] == "precheck" and started == []
+    assert res[sharedchecks.FAILING_KEY] == sorted(ids) and res[sharedchecks.COMPLETE_KEY] is complete, res
+
+
+def test_the_daemon_shared_hold_and_the_prestage_derive_never_take_a_cut_log_for_a_complete_list(env, monkeypatch, tmp_path):
+    """A one-pytest check's log cut before its last summary lists the failing tests of the whole log and is no
+    complete list: the shared hold is not made and the pre-stage derive still names the ids it can read."""
+    from ttp import checkprestage, cli
+    p = make(env)
+    d, _ = _shared_daemon(p, monkeypatch)
+    _seed_other_failures(p, _IDS, output=_pytest_out(_IDS))
+    tid, _run = _shared_fail_task(p, tmp_path, _cut_nested_run(_IDS))
+    d._probe_passed(p.db.task(tid), time.time())
+    assert "shared_hold" not in json.loads(p.db.task(tid)["result"] or "{}")
+    runs = tmp_path / "runs" / "1"
+    runs.mkdir(parents=True)
+    (runs / checkprestage.FAILURE).write_text(json.dumps({"kind": "check_failed", "output": _cut_nested_run(_IDS),
+                                                          "check": "python3 -m pytest -q a.py"}))
+    (runs / cli.CHECKS_PID).write_text("{}")
+    got = checkprestage.derive(tmp_path / "runs")
+    assert "x.py::inner" in got and _IDS[0] in got, "a cut log is read whole, nested lines included"
 
 
 _NESTED_CAP_SUITE = _CAP_SUITE.replace('''    _log("cap")
@@ -1150,3 +1262,46 @@ def test_the_batchs_first_failed_entry_asks_for_a_cap_probe_of_a_one_pytest_chec
     assert probed == [], "read whole, the nested test's id is no cap test"
 
 
+def test_ttp_checks_reads_the_failing_ids_and_the_env_problem_of_a_one_pytest_check_by_its_last_summary_section(
+        env, tmp_path, monkeypatch):
+    """`ttp checks` records a failing one-pytest check's own ids (not the failing test's nested ones), and a missing
+    package is an env problem unless an assertion failed in the last summary section."""
+    failure, fails = _nested_checks_run(env, tmp_path, monkeypatch, "assert False")
+    assert fails == [["tests/test_gate.py::test_outer"]], fails
+    (tmp_path / "b").mkdir()
+    failure, _ = _nested_checks_run(env, tmp_path / "b", monkeypatch,
+                                    'raise ModuleNotFoundError("No module named \'zzz_absent_pkg\'")')
+    assert failure.get("env_problem") and not failure.get("env_note"), failure
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a check script under the macOS temp folder never spills")
+@pytest.mark.parametrize("own, imp", [("tests/test_a.py::test_own", False), ("tests/test_a.py::test_imp", True)])
+def test_a_one_pytest_check_failing_on_a_spill_host_is_read_by_its_last_summary_section(
+        env, tmp_path, monkeypatch, own, imp):
+    """On a spill host the failing test's nested run (an assertion failure of its own) is no part of the verdict: the
+    host's failure record keeps the ids of the last summary section only, and a missing package named only there is the
+    spill env's fault, not a real failure of the change."""
+    import hashlib
+    import threading
+    from ttp import checkspill, cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    out = _nested_run([own])
+    if imp:
+        out = out.replace(f"FAILED {own} - AssertionError: boom",
+                          f"FAILED {own} - ModuleNotFoundError: No module named 'yaml'").replace(
+            "..F.\n", "..F.\nE   ModuleNotFoundError: No module named 'yaml'\n", 1)
+    (tmp_path / "out.txt").write_text(out)
+    script = tmp_path / "check.sh"
+    script.write_text(f'case "$(pwd)" in */remote/ttp-check.*) cat {tmp_path / "out.txt"}; exit 1;; esac\n')
+    p.set_config("delivery.push_checks", [{"run": f"sh {script}", "pytest": True}])   # a wrapper that starts pytest once
+    lane = _spill_lane(p, repo)
+    threading.Timer(6, lane.close).start()
+    with contextlib.suppress(SystemExit):   # the check passes here, rerun on this machine, whatever the spill host said
+        cli.main(["checks", "--fresh"])
+    recs = json.loads((p.state / checkspill.FAILS_FILE).read_text())
+    if imp:
+        fail = json.loads((run / "check_failure.json").read_text())
+        assert "yaml" in fail["env_problem"] and "env_note" not in fail, fail
+        assert recs and recs[0]["sig"] == "import:yaml", recs
+    else:
+        assert recs and recs[0]["sig"] == "ids:" + hashlib.sha1(own.encode()).hexdigest()[:12], recs
