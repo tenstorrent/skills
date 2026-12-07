@@ -676,9 +676,11 @@ def max_words(cfg: dict) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else PR_BODY_MAX_WORDS
 
 
-def body_form_problem(bodies: list[str], cfg: dict, cwd: str | None = None) -> str | None:
+def body_form_problem(bodies: list[str], cfg: dict, cwd: str | None = None,
+                      live_body: str | None = None) -> str | None:
     """Why PR `bodies` may not be sent: internal references, or more words of prose than the cap
-    (delivery.pr_body_max_words, default PR_BODY_MAX_WORDS; only project config raises it)."""
+    (delivery.pr_body_max_words, default PR_BODY_MAX_WORDS; only project config raises it). On an edit,
+    `live_body` is the current PR body: new prose over both it and the cap is refused."""
     bodies = [b for b in bodies if b and b.strip()]
     if not bodies:
         return None
@@ -691,7 +693,8 @@ def body_form_problem(bodies: list[str], cfg: dict, cwd: str | None = None) -> s
         if len(b.split()) <= cap:
             continue
         template = _template_lines(cwd) if template is None else template
-        if (n := prose_words(b, template)) > cap:
+        if (n := prose_words(b, template)) > cap and (
+                live_body is None or n > prose_words(live_body, template)):
             why.append(f"it has {n} words of prose, over the cap of {cap} (delivery.pr_body_max_words)")
             break
     return f"refused: the PR body is not sent: {'; '.join(why)}. {FORM_HOW}." if why else None
@@ -712,7 +715,7 @@ def _read_body(path: str, stdin_text: str | None) -> str | None:
 
 
 def _form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict | None,
-                  cwd: str | None = None) -> str | None:
+                  cwd: str | None = None, live_body: str | None = None) -> str | None:
     """body_form_problem for the body `gh pr create|edit <args>` sets (none: --fill, an editor); a
     relative --body-file is read from `cwd` (None: this process's)."""
     from .prbody import CREATE_VALUES, EDIT_VALUES, _scan
@@ -724,10 +727,12 @@ def _form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict |
                                         else os.path.join(cwd, opts[k]), stdin_text)] if b is not None]
     except ValueError as e:
         return str(e)
-    return body_form_problem(bodies, _project_config() if cfg is None else cfg) if bodies else None
+    return body_form_problem(bodies, _project_config() if cfg is None else cfg, live_body=live_body) \
+        if bodies else None
 
 
-def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None) -> str | None:
+def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
+                      live_body: str | None = None) -> str | None:
     """body_form_problem for a PR body a `gh api` call writes: a REST POST/PATCH to a pulls endpoint
     (`body` field, --input JSON) or a GraphQL createPullRequest/updatePullRequest."""
     from . import prbody
@@ -740,7 +745,7 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None)
                   prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False)[1])
     except prbody._Unread:
         return None   # gh cannot send what it cannot read either
-    return body_form_problem(bodies, _project_config() if cfg is None else cfg)
+    return body_form_problem(bodies, _project_config() if cfg is None else cfg, live_body=live_body)
 
 
 def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None = None,
@@ -989,7 +994,8 @@ def _no_reviewers(seen: list | None, text: str) -> str:
 
 
 def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _depth: int = 0,
-          allowed: set | None = None, seen: list | None = None, cfg: dict | None = None) -> str | None:
+          allowed: set | None = None, seen: list | None = None, cfg: dict | None = None,
+          live_body: str | None = None) -> str | None:
     """Why `gh <args>` must not run, or None when it may. `real` is the real gh (to look PRs up).
     PRs it lets out of draft on their approval are added to `allowed`, to spend once it ran. Each
     attempt to mark a PR ready or request human reviewers is added to `seen` as (action, PR keys).
@@ -1005,7 +1011,8 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
                 if re.search(r"\bpr\s+(ready|create)\b|\bapi\b|markPullRequestReadyForReview|draft|reviewer", text):
                     return f"refused: the gh alias {cmd!r} runs a shell command that may change a PR's draft state"
                 return None
-            return check(_expand(expansion, rest), real, db, stdin_text, _depth + 1, allowed, seen, cfg)
+            return check(_expand(expansion, rest), real, db, stdin_text, _depth + 1, allowed, seen, cfg,
+                         live_body)
     if cmd in ("pr", "issue", "release", "api"):   # what others read ends with the AI-authorship tag (aitag)
         from . import aitag
         why = aitag.gh_problem(cmd, rest, _project_config() if cfg is None else cfg, stdin_text)
@@ -1040,10 +1047,12 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
         if sub == "edit":
             if _humans(_opts(more, ("--add-reviewer",))):
                 return _no_reviewers(seen, " ".join(more))
-            return _form_problem("edit", more, stdin_text, cfg) or _body_problem("edit", more, real, stdin_text, cfg)
+            return (_form_problem("edit", more, stdin_text, cfg, live_body=live_body)
+                    or _body_problem("edit", more, real, stdin_text, cfg))
     if cmd == "issue" and rest[:1] == ["edit"]:   # a PR is an issue: this may rewrite a PR's body
         from . import prbody
-        return prbody.issue_problem(rest[1:], _project_config() if cfg is None else cfg, real, stdin_text)
+        return (_form_problem("edit", rest[1:], stdin_text, cfg, live_body=live_body)
+                or prbody.issue_problem(rest[1:], _project_config() if cfg is None else cfg, real, stdin_text))
     if os.environ.get("TTP_RUN_DIR"):
         from . import credguard
         why = credguard.gh_refusal(args)
@@ -1053,7 +1062,8 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
         if why:
             return why
     if cmd == "api":
-        return (_check_api(rest, real, db, stdin_text, allowed, seen) or _api_form_problem(rest, stdin_text, cfg)
+        return (_check_api(rest, real, db, stdin_text, allowed, seen)
+                or _api_form_problem(rest, stdin_text, cfg, live_body)
                 or _api_body_problem(rest, real, stdin_text, cfg))
     return None
 
@@ -1451,10 +1461,12 @@ def main(argv: list[str], own_dir: str) -> int:
     db, allowed, seen = None, set(), []
     try:
         db = _project_db()
-        why = check(args, real, db, stdin_text, allowed=allowed, seen=seen)
-        if not why:   # a body edit never overwrites a description changed since the run read it
-            from . import prread
-            why = prread.gate_body_edit(args, real, stdin_text)
+        from . import prread
+        live = []
+        why = prread.gate_body_edit(args, real, stdin_text, live)
+        if not why:
+            why = check(args, real, db, stdin_text, allowed=allowed, seen=seen,
+                        live_body=live[-1] if live else None)
     except Exception as e:   # fails closed only for the calls it guards
         guarded = (args[:2] in (["pr", "ready"], ["pr", "create"]) or args[:1] == ["api"]
                    or os.environ.get("TTP_RUN_DIR") and (args[:1] == ["release"] or args[:2] in (

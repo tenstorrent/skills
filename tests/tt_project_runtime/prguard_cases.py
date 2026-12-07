@@ -525,6 +525,42 @@ def test_pr_body_word_cap_skips_comments_code_and_template_lines(tmp_path):
     assert body_form_problem([long], {}, str(tmp_path)) and body_form_problem(["", "  "], {}) is None
 
 
+def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_path):
+    p = make(env)
+    p.set_config("delivery.pr_body_max_words", 360)
+    run, live = tmp_path / "run", tmp_path / "live.md"
+    run.mkdir()
+    live.write_text("word\n" * 385)
+    gh = _gh_runner(p, tmp_path, run_dir=run, body=live, pulls="7")
+
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    edit = tmp_path / "edit.md"
+    same = "changed\n" + "word\n" * 384
+    edit.write_text(same)
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+    assert rc == 0 and len(ran) == 1, err
+
+    live.write_text(same)
+    for args in (("issue", "edit", "7", "-R", "acme/widgets", "--body", same),
+                 ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", f"body={same}")):
+        assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+        rc, err, ran = gh(*args)
+        assert rc == 0 and ran, (args, err)
+
+    assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
+    edit.write_text(same + "added\n")
+    rc, err, ran = gh("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+    assert rc == 1 and ran == [] and "386 words of prose, over the cap of 360" in err, err
+
+    create = tmp_path / "create.md"
+    create.write_text("word\n" * 361)
+    rc, err, ran = gh("pr", "create", "--draft", "--body-file", str(create))
+    assert rc == 1 and ran == [] and "361 words of prose, over the cap of 360" in err, err
+
+    no_record = _gh_runner(p, tmp_path, body=live)
+    rc, err, ran = no_record("pr", "edit", "7", "--body", same)
+    assert rc == 1 and ran == [] and "385 words of prose, over the cap of 360" in err, err
+
 def test_workers_gh_refuses_a_pr_body_with_internal_ids_or_over_the_cap_on_every_route(env, tmp_path):
     """Every project: nothing is sent, the refusal names each phrase and tells the run to rewrite."""
     p = make(env)

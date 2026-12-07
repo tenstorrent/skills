@@ -106,9 +106,11 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
     return "edit", fetch, bodies[-1]
 
 
-def gate_body_edit(args: list[str], real: str, stdin_text: str | None) -> str | None:
+def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
+                   live_body: list[str] | None = None) -> str | None:
     """Record a run's PR body read, or refuse a body edit made on a stale or missing read (None: let
-    it through). Outside a run, nothing."""
+    it through). Outside a run, nothing. `live_body` receives the fetched text for the caller's other
+    edit checks, without another fetch."""
     run = os.environ.get("TTP_RUN_DIR")
     what = run and _edit_target(args, stdin_text, real)
     if not what or isinstance(what, str):
@@ -119,6 +121,8 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None) -> str | 
     if live is None:
         return "refused: could not read the PR's live body to check this edit against it" if kind == "edit" else None
     key, text = live
+    if live_body is not None:
+        live_body.append(text)
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
     with flocked(state.with_name(f"{STATE}.lock")):
         seen = read_dict(state)
