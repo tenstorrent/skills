@@ -5116,6 +5116,45 @@ def _quota_bridge(monkeypatch, tmp_path, mock_chat, *answers):
     return code, st, slept, len([r for r in up.seen if r["path"].endswith("/chat/completions")])
 
 
+@pytest.mark.parametrize("mode,timeout_s,stopped", [
+    ("worker", 600, None), ("worker-deadline", 30, "timeout"), ("bench", 30, None)])
+def test_minute_quota_waits_are_server_wait_bounded_by_the_runs_own_rule(
+        monkeypatch, tmp_path, mock_chat, mode, timeout_s, stopped):
+    from ttp import benchrun, chatbridge, project, runner
+    body = _minute_body(time.time() + 85)
+    up = mock_chat(*[(429, body)] * 6, _OK)
+    run_dir, _, run_env = _chat_run(tmp_path, up)
+    spec = json.loads((run_dir / "run.json").read_text())
+    spec.update(stall_s=2, timeout_s=timeout_s)
+    if mode == "bench":
+        spec.update(agent_time=True, ceiling_s=600)
+    (run_dir / "run.json").write_text(json.dumps(spec))
+    clock = tmp_path / "awake"
+    clock.write_text("0")
+    monkeypatch.setenv("TTP_HOME", run_env["TTP_HOME"])
+    monkeypatch.setattr(project, "HOME_DIR", Path(run_env["TTP_HOME"]))
+    monkeypatch.setenv("TTP_TEST_AWAKE_FILE", str(clock))
+    monkeypatch.setenv("TTP_TEST_POLL_S", "0.01")
+
+    def wait(seconds):
+        time.sleep(0.03)   # let the runner observe the fake-clock wait without waiting 85 real seconds
+        clock.write_text(str(float(clock.read_text()) + seconds))
+
+    start = chatbridge.Bridge.start
+    def start_waiting(self):
+        got = start(self)
+        self._sleep = wait
+        return got
+    monkeypatch.setattr(chatbridge.Bridge, "start", start_waiting)
+    runner.supervise(run_dir)
+    info = json.loads((run_dir / "exit.json").read_text())
+    assert info.get("stopped") == stopped and (info["rc"] == 0) == (stopped is None), info
+    assert "quota_until" not in info["bridge"] and benchrun.endpoint_fault(info) == "", info
+    assert info["bridge"]["server"]["wait_s"] > (450 if stopped is None else 0), info
+    if mode == "bench":
+        assert info["limits"]["rule"] == "agent_time" and info["limits"]["agent_s"] < timeout_s, info
+
+
 def test_a_minute_quota_429_is_waited_out_inside_the_run_and_the_same_call_succeeds(monkeypatch, tmp_path, mock_chat):
     from ttp import chatbridge, glmquota
     from ttp.chatbridge import QUOTA_JITTER_S
@@ -5156,58 +5195,51 @@ def test_an_hourly_quota_429_near_its_reset_is_waited_out_but_never_paces_as_a_m
     assert pace("example/model") == 0 and glmquota._read(glmquota._file(glmquota.PACE_KEY)) == {}
 
 
-def test_minute_quota_waits_stop_the_run_past_their_bound(monkeypatch, tmp_path, mock_chat):
-    from ttp.chatbridge import QUOTA_WAIT_MAX_S
+def test_minute_quota_waits_continue_until_the_same_call_succeeds(monkeypatch, tmp_path, mock_chat):
     body = _minute_body(time.time() + 85)
     code, st, slept, sent = _quota_bridge(monkeypatch, tmp_path, mock_chat, *[(429, body)] * 6, _OK)
-    # Each wait is ~85-90 s: three fit in the bound, the fourth 429 stops the run as a quota cut.
-    assert code == 429 and len(slept) == 3 and sent == 4 and sum(slept) <= QUOTA_WAIT_MAX_S, (slept, st)
-    assert st["quota_until"] and st["quota"]["window_s"] == 60
+    # Repeated minute windows are server wait, not a reason to end the run: all six are waited out.
+    assert code == 200 and len(slept) == 6 and sent == 7 and sum(slept) > 450, (slept, st)
+    assert "quota_until" not in st and st["quota_waited_s"] == round(sum(slept), 1)
+    assert st["server"]["wait_s"] == round(sum(slept), 1), "server wait, not agent silence"
 
 
-def test_a_calls_pace_and_quota_waits_stay_under_the_agent_clients_timeout(monkeypatch, tmp_path):
+def test_a_calls_pace_waits_and_short_quota_windows_keep_their_bounds(monkeypatch, tmp_path):
     from ttp import glmquota, project
-    from ttp.chatbridge import QUOTA_JITTER_S, QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, UPSTREAM_TIMEOUT_S, short_quota_wait
+    from ttp.chatbridge import QUOTA_SHORT_S, short_quota_wait
     monkeypatch.setattr(project, "HOME_DIR", tmp_path)
     now = 1_800_000_030.0
     glmquota.pace_full("example/model", {"limit": 25, "window_s": 60}, now)
     waits = [glmquota.pace("example/model", now, target=1) for _ in range(40)]
     # Past PACE_AHEAD minutes out a call is sent unpaced (and the minute 429 is then waited out), so no
-    # single pace wait passes PACE_AHEAD minutes; with all of a run's quota waits, a call's held time
-    # stays well under the client's call timeout.
+    # single pace wait passes PACE_AHEAD minutes.
     assert max(waits) <= glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S and waits.count(0.0) > 1, waits
-    assert max(waits) + QUOTA_WAIT_MAX_S < UPSTREAM_TIMEOUT_S * 0.75
-    assert QUOTA_SHORT_S + QUOTA_JITTER_S[1] <= QUOTA_WAIT_MAX_S
     for ahead in (60, 89, 91, 5000):
         detail = json.dumps(_minute_body(now + ahead))
         left = short_quota_wait(detail, glmquota.parse(detail), now)
         assert left is not None and left <= QUOTA_SHORT_S or ahead > QUOTA_SHORT_S and left is None, (ahead, left)
 
 
-def test_one_calls_pace_and_quota_waits_together_stay_under_the_agent_clients_timeout(
-        monkeypatch, tmp_path, mock_chat):
+def test_quota_waits_do_not_consume_the_calls_capacity_retry_budget(monkeypatch, tmp_path, mock_chat):
     import random
     from ttp import chatbridge, glmquota, project
-    from ttp.chatbridge import CALL_HOLD_MAX_S, QUOTA_JITTER_S, UPSTREAM_TIMEOUT_S, Bridge
+    from ttp.chatbridge import CALL_HOLD_MAX_S, QUOTA_JITTER_S, Bridge
     monkeypatch.setattr(project, "HOME_DIR", tmp_path)
     maxpace = glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S
     monkeypatch.setattr(glmquota, "pace", lambda *a, **k: maxpace)   # every attempt is booked the longest wait
-    # The minute cap resets 80 s after the bridge's clock reads the 429, and each quota wait draws the
-    # longest jitter: the call's waits are then the same on every run, however busy the host.
     now = 1_800_000_000.0
     real = chatbridge.short_quota_wait
     monkeypatch.setattr(chatbridge, "short_quota_wait", lambda detail, got, at=None: real(detail, got, now))
     monkeypatch.setattr(random, "uniform", lambda a, b: b)
-    up = mock_chat(*[(429, _minute_body(now + 80))] * 8, _OK)   # and still refused by the minute cap
+    up = mock_chat(*[(429, _minute_body(now + 80))] * 8, _OK)
     with Bridge(up.url, _CB_KEY, "example/model", quota={"key": "cloud", "window_s": 3600}) as b:
         slept = []
         b._sleep = slept.append
-        _post(b, _HI)
-    # A pace, the first quota wait, the second pace; the next quota wait would pass the call hold with one
-    # more pace after it, so the call stops there.
-    assert slept == [maxpace, 80 + QUOTA_JITTER_S[1], maxpace], slept
-    assert sum(slept) <= CALL_HOLD_MAX_S < UPSTREAM_TIMEOUT_S, slept
-    assert sum(slept) + 80 + QUOTA_JITTER_S[1] + maxpace > CALL_HOLD_MAX_S, slept
+        code, _ = _post(b, _HI)
+        st = b.stats()
+    assert code == 200 and "quota_until" not in st
+    assert slept == [maxpace, 80 + QUOTA_JITTER_S[1]] * 8 + [maxpace], slept
+    assert sum(slept) > CALL_HOLD_MAX_S, slept
 
 
 def _book(glmquota, model, n, now, target=23):

@@ -139,8 +139,8 @@ NEVER_FITS_RE = re.compile(r"request too large|insufficient.{0,20}(?:credit|quot
 # A 429 whose body says code quota_exceeded: the endpoint's token quota is used up until its resets_at
 # (an hourly window). Waiting inside the run cannot help: the runner ends the run for a provider fallback.
 # A short window (a per-minute request cap, or a resets_at at most QUOTA_SHORT_S away) is waited out inside
-# the run instead, QUOTA_JITTER_S past its reset, up to QUOTA_WAIT_MAX_S per run; past that the run stops as above.
-QUOTA_SHORT_S, QUOTA_WAIT_MAX_S, QUOTA_JITTER_S = 90.0, 300.0, (1.0, 5.0)
+# the run instead, QUOTA_JITTER_S past its reset. Repeated windows are bounded by the run's own time limit.
+QUOTA_SHORT_S, QUOTA_JITTER_S = 90.0, (1.0, 5.0)
 # One call's waits together (pace, quota, busy retries and the in-flight slot) stay under this: the agent
 # client times a call out at UPSTREAM_TIMEOUT_S.
 CALL_HOLD_MAX_S = 0.75 * UPSTREAM_TIMEOUT_S
@@ -1617,17 +1617,12 @@ class Bridge:
             self.busy["waited_s"] += wait
         return wait
 
-    def _quota_wait(self, model: str, got: dict, left: float, held: float = 0.0) -> float | None:
-        """The wait before a call a short quota window refused goes out again, `left` plus jitter; None once
-        this run's quota waits (summed over its calls) would pass QUOTA_WAIT_MAX_S, or once this call's held
-        time (`held`: its waits so far) plus this wait plus one more pace wait would pass CALL_HOLD_MAX_S.
-        A minute window's 429 marks the model's minute full (glmquota.pace)."""
+    def _quota_wait(self, model: str, got: dict, left: float) -> float:
+        """The wait before a call a short quota window refused goes out again, `left` plus jitter. It is
+        server wait, not part of the call's capacity-retry budget. A minute window's 429 marks the model's
+        minute full (glmquota.pace)."""
         wait = left + random.uniform(*QUOTA_JITTER_S)
-        if held + wait + glmquota.PACE_AHEAD * 60 + glmquota.PACE_JITTER_S > CALL_HOLD_MAX_S:
-            return None
         with self._swap_lock:
-            if self.quota_waited + wait > QUOTA_WAIT_MAX_S:
-                return None
             self.quota_waited += wait
         if self.quota and got.get("window_s") == 60:   # an hourly body near its reset: no minute cap; quota off: no pacing
             glmquota.pace_full(model, got, adaptive=self.quota.get("pace_adaptive", True))
@@ -1682,8 +1677,8 @@ class Bridge:
                     continue
                 got = glmquota.parse(detail, e.headers) if e.code == 429 else {}
                 left = short_quota_wait(detail, got) if e.code == 429 else None
-                if left is not None and (wait := self._quota_wait(used, got, left, held[0])) is not None:
-                    held[0] += wait
+                if left is not None:
+                    wait = self._quota_wait(used, got, left)
                     self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
                     self._sleep(wait)
                     continue

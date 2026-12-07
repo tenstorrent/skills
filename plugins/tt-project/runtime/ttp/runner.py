@@ -809,9 +809,10 @@ def supervise(run_dir: Path) -> int:
                     pass
                 st["lease"] = now
             credit = min(locks.waited(run_dir), timeout_s)
-            wait = bridge.server_wait_s() if agent_rule and bridge is not None else 0.0
+            wait = bridge.server_wait_s() if bridge is not None else 0.0
             lim["up"], lim["wait"] = up, wait
-            hit = serverhealth.limit_hit(up, wait, timeout_s, ceiling if agent_rule else 0.0, credit)
+            hit = serverhealth.limit_hit(up, wait if agent_rule else 0.0, timeout_s,
+                                         ceiling if agent_rule else 0.0, credit)
             if hit:
                 threading.Thread(target=stop, args=(hit,), daemon=True).start()
             if stall_s:
