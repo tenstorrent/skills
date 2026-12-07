@@ -679,6 +679,12 @@ def pytest_runs(cmd: str) -> int:
     return len(_PYTEST_RUN.findall(cmd)) + len(_PYTEST_WRAPPED.findall(cmd))
 
 
+def one_pytest_run(cmd: str) -> bool:
+    """`cmd` runs pytest exactly once: a check's `"pytest"` key, when set, says so; else push.pytest_runs counts."""
+    said = getattr(cmd, "pytest", None)
+    return pytest_runs(cmd) == 1 if said is None else bool(said)
+
+
 def venv_python(top: str | Path, env: dict | None = None) -> Path | None:
     """The python of the repository's venv (.venv/ or venv/, with pytest installed in it) in the
     worktree `top`, else in its main checkout (a linked worktree has no copy of an ignored venv), else

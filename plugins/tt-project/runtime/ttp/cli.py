@@ -6244,7 +6244,7 @@ def _spill_failed_ids(rc: int, output: str, cmd: str) -> list[str]:
     from . import push, sharedchecks
     if rc != 1 or sharedchecks.stopped_early(output):
         return []
-    ids, complete = sharedchecks.failing_ids(output, push.pytest_runs(cmd) == 1)
+    ids, complete = sharedchecks.failing_ids(output, push.one_pytest_run(cmd))
     return ids if complete and len(ids) <= _RETRY_IDS_MAX else []
 
 

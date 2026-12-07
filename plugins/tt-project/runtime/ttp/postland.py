@@ -626,7 +626,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         rc, text = run(sha, cmd)
         if rc == 0:
             continue
-        one_run = push.pytest_runs(cmd) == 1
+        one_run = push.one_pytest_run(cmd)
         ids, complete = sharedchecks.failing_ids(text, one_run)
         if not ids and (done := sharedchecks.ran_clean(text)):   # a rerun would end the same: none is spent
             after.append(f"`{cmd}` ran every test{on()} ({done}) but exited {rc} after them: "
@@ -705,7 +705,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
 def _failed(run, cmd, at: str, ids: list[str], where: str = "base") -> set[str] | None:
     """gatejudge.failed_of for a rerun of `ids` at `at`, reading one pytest run's last summary section only."""
     from . import gatejudge, push
-    return gatejudge.failed_of(*run(at, cmd, ids), ids, where, push.pytest_runs(cmd) == 1)
+    return gatejudge.failed_of(*run(at, cmd, ids), ids, where, push.one_pytest_run(cmd))
 
 
 def _failing_at_tip(job: dict, run, cmd, sha: str, ids: list[str]) -> list[str]:

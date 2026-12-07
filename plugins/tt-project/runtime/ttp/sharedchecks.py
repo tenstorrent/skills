@@ -88,7 +88,7 @@ def failing_ids(output: str, one_run: bool = False) -> tuple[list[str], bool]:
     too) as there are FAILED/ERROR lines. `one_run` (the check starts pytest exactly once) reads only the last summary
     section; otherwise the whole output is read, so a run's failures are never dropped for a later run's.
     Any other runner's output gives ([], False)."""
-    lines = _ID.findall(_final_section(output) if one_run else output)
+    lines = _ID.findall(_final_section(output) if one_run else output or "")
     ids = sorted(set(lines))
     s = pytest_summary(output)
     if not ids or not s:

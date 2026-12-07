@@ -82,6 +82,12 @@ def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_
     rerun = lambda at, cmd, ids: (1, nested)
     assert postland._failed(rerun, "python3 -m pytest -q a.py", "x", ["a.py::t1"], "head") == {"a.py::t1"}
     assert postland._failed(rerun, two, "x", ["a.py::t1"], "head") is None
+    # A wrapper that hides pytest from the command line is marked by its check's "pytest" key, as resume reads it.
+    from ttp import push
+    marked = push.Check("make test")
+    marked.pytest = True
+    assert push.one_pytest_run(marked) and not push.one_pytest_run("make test")
+    assert cli._spill_failed_ids(1, nested, marked) == ["a.py::t1"]
 
 
 def test_failing_ids_reads_pytest_summaries_and_nothing_else():
