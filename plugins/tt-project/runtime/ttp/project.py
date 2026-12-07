@@ -930,7 +930,8 @@ EXTRA_KEYS = {
     # device_timeout_max_s: a ceiling on device-job timeouts (off: unset); see device_timeout_max.
     # host_commands, host_command_timeout_s: what `ttp host-run` may run on the host through the daemon
     # and for how long (hostrun.py; none, 120 s).
-    "runner": {"device_timeout_max_s", "host_commands", "host_command_timeout_s"},
+    # cpu_ceiling_pct: the project's worker CPU ceiling, a share 0-100 of the host's cores (workercpu.setting).
+    "runner": {"device_timeout_max_s", "host_commands", "host_command_timeout_s", "cpu_ceiling_pct"},
     # forbidden_patterns, forbidden_patterns_file: text memory and charter writes refuse (forbidden.py).
     "memory": {"forbidden_patterns", "forbidden_patterns_file"},
     # outage_owner_budget_min (60), outage_task_due_min (30), outage_escalate_min (30): when a shared

@@ -706,13 +706,15 @@ def supervise(run_dir: Path) -> int:
             except OSError as e:   # the agent writes the file itself, masked at the end
                 ends[f] = f
                 print(f"runner: output goes unmasked until the run ends: {type(e).__name__}", flush=True)
-        cpu_low = 0
+        cpu_low, low_label = 0, None
         if "cpu_ceiling_pct" in spec:   # a worker or reviewer run: its own CPU-ceiling scope (workercpu)
             from . import workercpu
             pct = int(spec["cpu_ceiling_pct"] or 0)
             argv, label = workercpu.wrap(argv, pct, name := workercpu.unit_name("worker"))
             if (opts := workercpu.scoped(argv)) is not None:   # the run's own cgroup is the scope now (push._boxed reads it)
                 env[workercpu.ENV] = str(pct)
+                low_label = run_dir / workercpu.LABEL_FILE   # should the scope not start: SCOPE_SH says so there
+                env[workercpu.LABEL_ENV], cpu_low = str(low_label), workercpu.LOW_NICE
                 if cg := workercpu.scope_cgroup(env.pop("TTP_CGROUP", None), name, f"--slice={workercpu.SLICE}" in opts):
                     env["TTP_CGROUP"] = cg
             elif pct and workercpu._why_not():   # no scope: the lowest priority instead (workercpu)
@@ -734,7 +736,7 @@ def supervise(run_dir: Path) -> int:
             pump.start()
         if cpu_low:
             from . import workercpu
-            threading.Thread(target=workercpu.keep_low, args=(child, cpu_low), name="cpu low",
+            threading.Thread(target=workercpu.keep_low, args=(child, cpu_low, low_label), name="cpu low",
                              daemon=True).start()
     except OSError as e:
         # The agent never started (E2BIG: an argument or the whole command line past the kernel's

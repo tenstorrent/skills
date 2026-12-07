@@ -14344,6 +14344,10 @@ def config_value(p, key: str, val):
     if key == "providers_allowed":
         from . import provallow
         val = provallow.of(val, p.config().get("providers"))
+    if key == "runner.cpu_ceiling_pct":
+        from . import workercpu
+        if why := workercpu.problem(val):
+            raise ValueError(why.replace("; no ceiling is used", ""))
     if key == "coordinator.conclusion_floor":
         from . import tierfloor
         val = tierfloor.floor_of(val)

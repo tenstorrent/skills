@@ -74,17 +74,20 @@ def test_a_ceiling_scope_carries_a_quota_and_a_low_weight_or_the_command_runs_as
 def test_a_worker_run_goes_in_a_ceiling_scope_records_it_and_never_fails_for_the_lack_of_one(env, tmp_path, monkeypatch):
     from ttp import runner, workercpu
     log = _fake_scope(tmp_path, monkeypatch)
-    for pct, ctl in ((40, "cpu memory pids"), (40, "memory pids"), (0, "cpu")):
+    for pct, ctl, fails in ((40, "cpu memory pids", False), (40, "memory pids", False), (40, "cpu", True), (0, "cpu", False)):
         _fake_scope(tmp_path, monkeypatch, controllers=ctl)
+        if fails:
+            _failing_systemd_run(tmp_path, monkeypatch)
         run_dir = tmp_path / f"run{pct}{len(ctl)}"
         run_dir.mkdir()
         (run_dir / "prompt.md").write_text("x")
-        code = "import os; print('ceiling', os.environ.get('TTP_WORKER_CPU'))"
+        code = ("import os; print('ceiling', os.environ.get('TTP_WORKER_CPU'), os.environ.get('TTP_CPU_LABEL'), "
+                "os.environ.get('TTP_CGROUP') == open('/proc/self/cgroup').read().strip())")
         (run_dir / "run.json").write_text(json.dumps({
             "argv": [sys.executable, "-c", code], "env": {"PATH": os.environ["PATH"]}, "cwd": str(tmp_path),
             "timeout_s": 30, "stall_s": 30, "provider": "fake", "cpu_ceiling_pct": pct, "nice": 5}))
         kept = []
-        monkeypatch.setattr(workercpu, "keep_low", lambda child, nice: kept.append(nice))
+        monkeypatch.setattr(workercpu, "keep_low", lambda child, nice, label=None: kept.append((nice, label)))
         runner.supervise(run_dir)
         ex = json.loads((run_dir / "exit.json").read_text())
         assert ex["rc"] == 0, "the run itself never fails for the ceiling"
@@ -93,10 +96,14 @@ def test_a_worker_run_goes_in_a_ceiling_scope_records_it_and_never_fails_for_the
         if not pct:
             assert not (run_dir / workercpu.LABEL_FILE).exists() and "ceiling None" in out and kept == [], "off: no line"
         elif "cpu memory" in ctl:
-            assert "CPUQuota=" in label and "ceiling 40" in out and kept == []
+            assert "CPUQuota=" in label and "ceiling 40 None" in out
+            assert kept == [(workercpu.LOW_NICE, run_dir / workercpu.LABEL_FILE)], "its sessions, should the scope not start"
+        elif fails:
+            assert label.startswith("no CPU ceiling (a systemd-run scope did not start (systemd-run exited 1))")
+            assert "ceiling None None" in out, "a scope that did not start: the run is not marked as ceilinged"
         else:
-            assert label.startswith("no CPU ceiling") and "ceiling None" in out
-            assert kept == [workercpu.LOW_NICE], "no scope: the run and its sessions at the lowest priority"
+            assert label.startswith("no CPU ceiling") and "ceiling None None" in out
+            assert kept == [(workercpu.LOW_NICE, None)], "no scope: the run and its sessions at the lowest priority"
     assert "CPUWeight=20" in log.with_suffix(".log.run").read_text()
 
 
@@ -175,7 +182,7 @@ def test_a_scope_that_fails_at_run_time_runs_the_command_at_the_lowest_priority_
         r = subprocess.run(workercpu.wrap([sys.executable, "-c", code], 50, f"ttp-x-3{i}")[0], capture_output=True,
                            text=True, timeout=30)
         assert r.returncode == 3 and r.stdout == f"ran at {max(os.nice(0), workercpu.LOW_NICE)}\n", "it still runs, niced"
-        said = "ttp: the CPU-ceiling scope did not start (systemd-run exited 1): the command runs without one"
+        said = "ttp: a systemd-run scope did not start (systemd-run exited 1): the command runs without one"
         assert (said in r.stderr) == (i == 0), "the reason once, not on every run"
     check = workercpu.wrap([sys.executable, "-c", code], 50, "ttp-x-4", nice=0)[0]
     assert subprocess.run(check, capture_output=True, text=True, timeout=30).stdout == f"ran at {os.nice(0)}\n", \
@@ -191,7 +198,42 @@ def test_a_check_quota_scope_that_fails_at_run_time_still_runs_the_check(env, tm
     rc = _main_in_process(cpuquota, {"idle": 2.0, "busy": 2.0, "probe": "", "every": 30.0, "cgroup": ""},
                           ["sh", "-c", f'echo ran > {out}; exit 4'])
     assert rc == 4 and out.read_text() == "ran\n", "the check ran, with its own exit code"
-    assert "no CPU-quota group (the CPU-quota scope did not start (systemd-run exited 1))" in capfd.readouterr().err
+    assert "no CPU-quota group (a systemd-run scope did not start (systemd-run exited 1))" in capfd.readouterr().err
+    (tmp_path / "fakebin" / "systemd-run").write_text("#!/bin/sh\nkill -TERM $$\n")
+    out.unlink()
+    rc = _main_in_process(cpuquota, {"idle": 2.0, "busy": 2.0, "probe": "", "every": 30.0, "cgroup": ""},
+                          ["sh", "-c", f"echo ran > {out}"])
+    assert rc == 143 and not out.exists(), "a systemd-run the run's stop ended: the check never runs after it"
+
+
+def test_a_scope_systemd_run_ended_by_a_signal_runs_nothing_after_it(env, tmp_path, monkeypatch):
+    from ttp import workercpu
+    _failing_systemd_run(tmp_path, monkeypatch)
+    (tmp_path / "fakebin" / "systemd-run").write_text("#!/bin/sh\nkill -TERM $$\n")
+    out = tmp_path / "ran"
+    r = subprocess.run(workercpu.wrap(["sh", "-c", f"echo ran > {out}"], 50, "ttp-x-5")[0], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 143 and not out.exists() and "did not start" not in r.stderr
+
+
+def test_a_scoped_runs_sessions_are_lowered_only_once_its_scope_did_not_start(tmp_path, monkeypatch):
+    from ttp import workercpu
+    label = tmp_path / workercpu.LABEL_FILE
+    label.write_text("40% of 8 cores (CPUQuota=400%, CPUWeight=20)\n")
+    swept, polls = [], iter([None, None, None, 0])
+
+    class Child:
+        pid = 7
+
+        def poll(self):
+            return next(polls)
+
+    def sleep(_):   # after the first look, SCOPE_SH says its scope did not start
+        label.write_text("no CPU ceiling (a systemd-run scope did not start (systemd-run exited 1))\n")
+    monkeypatch.setattr(workercpu, "lower_tree", lambda pid, nice, done: swept.append((pid, nice)))
+    monkeypatch.setattr(workercpu.time, "sleep", sleep)
+    workercpu.keep_low(Child(), 19, label)
+    assert swept == [(7, 19), (7, 19)], "the first look finds the scope holding it: nothing lowered"
 
 
 def _fake_autogroups(monkeypatch, tree, nice=None):
@@ -250,3 +292,16 @@ def test_a_scoped_runs_cgroup_is_its_scope_so_its_detached_jobs_start_in_place_a
     assert workercpu.scope_cgroup("0::/system.slice/x.service", "n", True) is None
     assert workercpu.scope_cgroup(None, "n", True) is None
     assert workercpu.ENV in detach._SKIP_ENV, "a job the daemon starts from a run's saved env gets its own scope"
+
+
+def test_ttp_config_sets_the_cpu_ceiling_as_a_whole_share_0_to_100(env, capsys):
+    from ttp import cli
+    p = make(env)
+    for val in ("50", "0"):
+        cli.main(["config", "demo", "runner.cpu_ceiling_pct", val])
+        assert p.raw_config()["runner"]["cpu_ceiling_pct"] == int(val)
+    for val in ("101", "-1", '"half"'):
+        with pytest.raises(SystemExit):
+            cli.main(["config", "demo", "runner.cpu_ceiling_pct", val])
+        assert "is not a number 0-100" in capsys.readouterr().err
+        assert p.raw_config()["runner"]["cpu_ceiling_pct"] == 0

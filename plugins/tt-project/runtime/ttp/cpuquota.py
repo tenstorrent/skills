@@ -43,6 +43,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 # A scope's command: `sh -c STARTED_SH <mark> <command...>` removes the mark and becomes the command, so a
 # mark still there once systemd-run returned means the scope never started and the command never ran.
 STARTED_SH = 'rm -f "$0"; exec "$@"'
+NOT_STARTED = "a systemd-run scope did not start"   # one reason for both scopes: said once, not by turns
 
 
 def _cores(v) -> float | None:
@@ -280,8 +281,9 @@ def main(args: list) -> int:
                       file=sys.stderr, flush=True)
     if child is not None:
         _rmdir(child)
-    elif mark.exists():   # systemd-run failed before the command ran: it runs without a group, never failed for it
+    elif mark.exists():
         mark.unlink(missing_ok=True)
-        _say_once(f"the CPU-quota scope did not start (systemd-run exited {rc})")
-        return _exec(argv)
+        if rc > 0:   # systemd-run failed before the command ran: it runs without a group, never failed for it
+            _say_once(f"{NOT_STARTED} (systemd-run exited {rc})")
+            return _exec(argv)
     return rc if rc >= 0 else 128 - rc

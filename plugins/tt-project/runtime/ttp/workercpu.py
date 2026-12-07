@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from . import cpuquota
 
@@ -55,14 +56,22 @@ LOW_NICE = 19            # nice of a run or job (and its sessions) where no scop
 SWEEP_S = 5              # how often keep_low looks for new sessions of a run
 PROBE_CACHE_S = 60       # how long _why_not's answer holds
 NAME = "ttp-cpu-ceiling"   # SCOPE_SH's $0
+LABEL_ENV = "TTP_CPU_LABEL"   # a run's label file, for SCOPE_SH to rewrite should its scope not start
 # `sh -c SCOPE_SH NAME <mark> <once file> <fallback nice> <systemd-run options> <command...>`: the scope's
-# command first removes the mark, so a mark still there once systemd-run returned means the scope never
-# started; the command then runs with no scope, at the fallback nice (0: as it is), the reason said once.
-SCOPE_SH = ('m=$1 f=$2 n=$3 o=$4; shift 4; : >"$m" 2>/dev/null || exec systemd-run $o -- "$@"; '
+# command first removes the mark, so a mark still there once systemd-run failed means the scope never
+# started; the command then runs with no scope, at the fallback nice (0: as it is), the reason said once,
+# no longer marked as ceilinged, and a run's label (LABEL_ENV, never passed on) says so. A systemd-run a
+# signal ended (the run stopped) runs nothing.
+SCOPE_SH = (f'm=$1 f=$2 n=$3 o=$4 l=${{{LABEL_ENV}-}}; shift 4; unset {LABEL_ENV}; '
+            ': >"$m" 2>/dev/null || exec systemd-run $o -- "$@"; '
             f'systemd-run $o -- sh -c \'{cpuquota.STARTED_SH}\' "$m" "$@"; c=$?; [ -e "$m" ] || exit $c; rm -f "$m"; '
-            'w="the CPU-ceiling scope did not start (systemd-run exited $c)"; '
+            '[ $c -gt 0 ] && [ $c -lt 128 ] || exit $c; '
+            f'w="{cpuquota.NOT_STARTED} (systemd-run exited $c)"; '
             '[ "$(cat "$f" 2>/dev/null)" = "$w" ] || { echo "ttp: $w: the command runs without one" >&2; '
-            '{ printf %s "$w" >"$f"; } 2>/dev/null; }; [ "$n" = 0 ] || { echo "$n" >"/proc/$$/autogroup"; } 2>/dev/null; '
+            '{ mkdir -p "${f%/*}"; printf %s "$w" >"$f"; } 2>/dev/null; }; '
+            f'unset {ENV}; [ -z "${{TTP_CGROUP+x}}" ] || TTP_CGROUP=$(cat /proc/self/cgroup 2>/dev/null); '
+            '[ -z "$l" ] || { echo "no CPU ceiling ($w); lowest CPU priority (nice $n)" >"$l"; } 2>/dev/null; '
+            '[ "$n" = 0 ] || { echo "$n" >"/proc/$$/autogroup"; } 2>/dev/null; '
             '[ "$n" = 0 ] || ! command -v nice >/dev/null || exec nice -n "$n" "$@"; exec "$@"')
 
 _probe: tuple[float, str | None] = (0.0, None)
@@ -257,10 +266,16 @@ def lower_tree(root: int, nice: int, done: set) -> int:
     return n
 
 
-def keep_low(child, nice: int) -> None:
+def keep_low(child, nice: int, label: Path | None = None) -> None:
     """Runner thread for a run no scope holds: every SWEEP_S, until the agent `child` ends, each session it
-    or its commands start goes to autogroup nice `nice`. A process that left the run's tree is not seen."""
+    or its commands start goes to autogroup nice `nice`. A process that left the run's tree is not seen.
+    With `label`, a scoped run's: only once SCOPE_SH wrote there that its scope did not start."""
     done: set = set()
     while child.poll() is None:
-        lower_tree(child.pid, nice, done)
+        try:
+            unheld = label is None or label.read_text().startswith("no CPU ceiling")
+        except OSError:
+            unheld = False
+        if unheld:
+            lower_tree(child.pid, nice, done)
         time.sleep(SWEEP_S)
