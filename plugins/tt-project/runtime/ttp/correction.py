@@ -211,16 +211,12 @@ def _message_sign_off_tail(text: str) -> frozenset:
     return frozenset(got[max(1, len(got) - SIGN_OFF_TAIL):])
 
 
-def _canonical_effort(level: str) -> str:
-    return "xhigh" if level.startswith("extra") else level
-
-
 def _anchored(text: str, msgs=()) -> tuple[frozenset, frozenset]:
     """(the anchors `text` names, the words those anchors are written with); a bare '#N' in `msgs` (the
     message ids of its chat) or in a PR, repo or message ref (_NOT_TASK) is no task anchor."""
     low = str(text or "").lower().replace("’", "'")
     refs = [m.span() for m in _NOT_TASK.finditer(low)]
-    ms = [(f"effort:{_canonical_effort(next(g for g in m.groups() if g))}", m) for m in _EFFORT.finditer(low)]
+    ms = [(f"effort:{_norm_effort(next(g for g in m.groups() if g))}", m) for m in _EFFORT.finditer(low)]
     ms += [(f"model:{m.group(1)}", m) for m in _MODEL.finditer(low)]
     ms += [(f"key:{m.group(0)}", m) for m in _KEY.finditer(low) if m.group(0).rsplit(".", 1)[1] not in NOT_KEYS]
     ms += [(f"#{m.group(1)}", m) for m in _TASK.finditer(low)
@@ -821,7 +817,7 @@ def _repeat_clause(db: DB, since: float) -> str:
 
 def _norm_effort(v) -> str:
     low = " ".join(str(v or "").lower().replace("_", "-").split())
-    return _canonical_effort(low) if low in (*EFFORTS, "extra-high", "extra high") else low
+    return ("xhigh" if low.startswith("extra") else low) if low in (*EFFORTS, "extra-high", "extra high") else low
 
 
 def _model_ok(claimed: str, used: str) -> bool:
