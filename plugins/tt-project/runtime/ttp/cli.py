@@ -7044,7 +7044,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
     With `restart` (detached checks), a newer runtime installed while it waits (checkcap.upgraded) ends the
     wait with checkcap.Upgraded once it let go of all it held; it is asked only while waiting, never once
     the slot is granted and the commands may start. A host-wide checks slot granted before such an
-    upgrade is kept across the re-execution with its lane (checkcap.keep_slot). `yielder()` as for _checks_slot: its checkjoin.Yield
+    upgrade is released before the re-execution and taken anew with its lane. `yielder()` as for _checks_slot: its checkjoin.Yield
     ends the wait with all it held let go. `moved()` (_HeadMoved), asked with the cancel request, names why
     the run is dropped once its task replaced the head it waits for: the wait ends as a cancel does. With
     `urgent` an urgent run that would wait for the host-wide slot takes a reserved urgent one (checkcap.acquire),
@@ -7069,7 +7069,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
     local = [c for c in cmds if not push.remote_host(c)]
     in_tree = bool(p and top and any(cleantree.authoring(c) for c in local))
     suite = tree = slot = None
-    # The lanes these checks held when they re-executed for an upgraded runtime (_checks_reexec): kept.
+    # Adopt locks handed over by an older runtime, so they can be released normally here too.
     kept = testslots.adopt_lanes(os.environ.pop(testslots.LANE_ENV, ""))
     # And the host-wide checks slot it was granted then, only with its lane: never one held while it
     # waits for a lane.
@@ -7251,8 +7251,8 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
             _checks_drop(run_dir, str(e) or "cancelled", rc=False)
         die(f"ttp checks: {said}", 1)
     except checkcap.Upgraded as e:
-        # Its queue places and test slots go back before it re-executes; a lane and a host-wide checks
-        # slot it holds are kept (_checks_reexec), so it never queues again behind later arrivals for them.
+        # Its queue places, test slots, lane and host-wide checks slot go back before it re-executes;
+        # the new runtime queues for them again at this run's original arrival.
         if slot is not None and slot.tests is not None:
             slot.tests.close()
             slot.tests = None
@@ -7276,15 +7276,15 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
     """Run these waiting detached checks again with the runtime installed now (version `new`,
     checkcap.Upgraded), as the same process: exec keeps its pid and start time, so checks.pid, the
     launcher's `go` and a cancel request still name it, and its checks.rc is written once at its end.
-    It keeps the checks lanes it holds (`lanes`, testslots.keep_lanes) and a host-wide checks slot it was
-    granted (`slot`, checkcap.keep_slot: no other waiter takes it in between) and queues again for the
-    rest at its arrival time `arrived` and its task's priority `prio`, so it keeps its place. Called only
-    while it waits, holding nothing else; returns only when the exec failed, with the lanes and the slot
-    let go (freed as a dead holder's are). With `rerank` (checkcap.Reranked) its task's priority changed (`new`
-    is the new one): the same runtime re-executes (RERANK_ENV: once per priority) and reads it at its start.
-    An upgrade drops the spill hosts a rerun kept off (`spill_off`): the checks may pass there with the new
-    runtime, so a run parked here spills again at its next bound. Checks the old runtime would not spill
-    (`spill` false) are not kept off the spill hosts: the new runtime reads them again."""
+    Before exec, let go of every checks lane and host-wide checks slot it owns, adopted or still only
+    inherited; no owned lock descriptor crosses into the new runtime. It queues for them again at its arrival time
+    `arrived` and its task's priority `prio`, so it keeps its place but another queued run may take one
+    first. Called only while it waits, holding nothing else; returns only when the exec failed. With
+    `rerank` (checkcap.Reranked) its task's priority changed (`new` is the new one): the same runtime
+    re-executes (RERANK_ENV: once per priority) and reads it at its start. An upgrade drops the spill
+    hosts a rerun kept off (`spill_off`): the checks may pass there with the new runtime, so a run parked
+    here spills again at its next bound. Checks the old runtime would not spill (`spill` false) are not
+    kept off the spill hosts: the new runtime reads them again."""
     from . import checkcap, checkspill, testslots
     if arrived is not None:
         os.environ[checkcap.ARRIVED_ENV] = repr(arrived)
@@ -7298,20 +7298,24 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
         os.environ[checkcap.RERANK_ENV] = new
     else:
         os.environ[checkcap.REEXEC_ENV] = new
-    if lanes is not None and (spec := testslots.keep_lanes(lanes)):
-        os.environ[testslots.LANE_ENV] = spec
-        if slot is not None and (spec := checkcap.keep_slot(slot)):
-            os.environ[checkcap.KEPT_ENV] = spec
-    elif slot is not None:   # no lane to keep it with: the new process queues for both
-        slot.close()
-        slot = None
+    for key, many in ((testslots.LANE_ENV, True), (checkcap.KEPT_ENV, False)):
+        try:
+            rows = json.loads(os.environ.pop(key, "") or ("[]" if many else "null"))
+        except ValueError:
+            continue
+        for row in (rows if many else [rows]) if isinstance(rows, list) else []:
+            try:
+                os.close(int(row[0]))   # inherited even if its path changed: this run owns that descriptor
+            except (OSError, TypeError, ValueError, IndexError):
+                pass
+    for grant in (lanes, slot):
+        if grant is not None:
+            grant.close()
     tell((f"its task {'turned urgent' if checkcap.is_urgent(int(new)) else 'changed priority'} (priority {new}) while "
           f"these checks waited at priority {prio if prio is not None else '-'}: re-executing "
           if rerank else
           f"runtime {__version__} was upgraded to {new} while these checks waited: re-executing with it ")
-         + f"(same pid{', keeping its checks lane' if os.environ.get(testslots.LANE_ENV) else ''}"
-         f"{' and its host-wide checks slot' if os.environ.get(checkcap.KEPT_ENV) else ''}), "
-         f"queueing again at their arrival "
+         + f"(same pid, holding no checks lane or host-wide checks slot), queueing again at their arrival "
          f"{timefmt.clock(now=arrived) if arrived is not None else 'now'} and priority "
          f"{new if rerank else prio if prio is not None else '-'}")
     for f in (out, sys.stdout, sys.stderr):
@@ -7319,8 +7323,12 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
     namer = _CHECK_NAMER["on"] and _CHECK_NAMER["rc"]
     _checks_names_off(unblock=False)   # a stop it took ends these checks here, not lost in the exec
     launcher = PLUGIN_ROOT / "bin" / "ttp"
-    argv = [sys.executable, str(launcher), *sys.argv[1:]] if launcher.is_file() \
-        else [sys.executable, "-m", "ttp", *sys.argv[1:]]
+    if not launcher.is_file():
+        from .project import HOME_DIR
+        launcher = HOME_DIR / "lib" / "current" / "bin" / "ttp"
+    if not launcher.is_file():
+        raise OSError(errno.ENOENT, f"no runtime launcher for the re-executed checks: {launcher}")
+    argv = [sys.executable, str(launcher), *sys.argv[1:]]
     try:
         # The launcher selects a whole runtime hold while an upgrade rewrites the live tree. Plain
         # `-m ttp` bypasses it and can start against a mixture of old and new files.
@@ -7328,12 +7336,6 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
     except OSError as e:
         if namer:
             _checks_name_senders(namer)
-        os.environ.pop(testslots.LANE_ENV, None)
-        os.environ.pop(checkcap.KEPT_ENV, None)
-        if lanes is not None:
-            lanes.close()   # the wait starts again from its lane
-        if slot is not None:
-            slot.close()
         tell(f"could not re-execute with runtime {new} ({e.strerror or e}): waiting on with {__version__}")
         # (a failed rank re-execution keeps RERANK_ENV: that priority is not tried again, the run waits on at its own)
 

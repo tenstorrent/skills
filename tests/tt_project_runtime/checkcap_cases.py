@@ -4977,11 +4977,9 @@ class _ReExec(BaseException):
     """What the stand-in for os.execv raises: the process would be replaced here."""
 
 
-def _upgrade_child_checks(monkeypatch, upgrade, handover: bool = False) -> list:
+def _upgrade_child_checks(monkeypatch, upgrade) -> list:
     # cli.main's `ttp checks` as the detached child runs it (own_group: _checks_slot's `detached`), with
-    # checkcap.upgraded answering `upgrade()` and os.execv recorded instead of run. With `handover` the
-    # kept lane and slot fds are duplicated as an exec keeps them, so a second cli.main in this process
-    # can adopt them as the re-executed run does while the old run's file objects close.
+    # checkcap.upgraded answering `upgrade()` and os.execv recorded instead of run.
     from ttp import checkcap, checkspill, cli, testslots
     real = cli._checks_slot
     monkeypatch.setattr(cli, "_checks_slot",
@@ -4993,24 +4991,15 @@ def _upgrade_child_checks(monkeypatch, upgrade, handover: bool = False) -> list:
     execs = []
 
     def execv(path, argv):
-        # The lanes handed over: each still the open, inheritable file it names, labelled with this pid.
-        lanes = [(os.get_inheritable(fd), os.path.samestat(os.fstat(fd), os.stat(name)),
-                  json.loads(pathlib.Path(name).read_text()).get("pid"))
-                 for fd, name in json.loads(os.environ.get(testslots.LANE_ENV) or "[]")]
+        lanes = json.loads(os.environ.get(testslots.LANE_ENV) or "[]")
         execs.append((path, list(argv), {k: os.environ.get(k) for k in keys}, lanes))
-        if handover:
-            if spec := os.environ.get(testslots.LANE_ENV):
-                os.environ[testslots.LANE_ENV] = json.dumps([[os.dup(fd), name] for fd, name in json.loads(spec)])
-            if spec := os.environ.get(checkcap.KEPT_ENV):
-                fd, name = json.loads(spec)
-                os.environ[checkcap.KEPT_ENV] = json.dumps([os.dup(fd), name])
         raise _ReExec()
     monkeypatch.setattr(os, "execv", execv)
     return execs
 
 
 @pytest.mark.parametrize("waits_for", ["checks slot", "test slots"])
-def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_keeps_its_place(
+def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_keeps_its_arrival(
         env, tmp_path, monkeypatch, waits_for):
     # A wrapper queued before a runtime upgrade adopts it while it waits (#4252: lanes held by wrappers
     # enforcing the old slot arithmetic), for the checks slot and, holding its lane, for its test slots.
@@ -5049,10 +5038,9 @@ def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_k
         assert envs[checkcap.REEXEC_ENV] == "99.0.0" and not envs[checkspill.OFF_ENV], "spill hosts stay allowed"
         log = (run / "checks.log").read_text()
         assert log.count("re-executing with it") == 1, log
-        # It keeps its lane for the new process and lets go of its slots and queue places; the new process
-        # queues for them at its old arrival.
-        assert lanes == [(True, True, os.getpid())], lanes
-        assert "keeping its checks lane" in log
+        # It lets go of its lane, slots and queue places; the new process queues for them at its old arrival.
+        assert lanes == [] and not envs[checkcap.KEPT_ENV]
+        assert "holding no checks lane or host-wide checks slot" in log
         assert not locks.queued(checkcap.slot_dir(), checkcap.RESOURCE)
         assert not locks.queued(checkcap.slot_dir(), testslots.TESTS.resource)
         assert envs[checkcap.ARRIVED_ENV] == repr(arrived) and cli._checks_arrived() == arrived
@@ -5060,6 +5048,96 @@ def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_k
         for g in held:
             g.close()
         t.join(30)
+
+
+def test_reexec_releases_adopted_and_inherited_locks_before_exec(tmp_path, monkeypatch):
+    # The exec boundary is observable here: another opener can take every lane and host slot, including
+    # locks that were adopted and locks whose descriptors were only inherited, and no lock env crosses.
+    from ttp import checkcap, cli, locks, testslots
+    paths = {name: tmp_path / name for name in ("lane", "slot", "inherited-lane", "inherited-slot")}
+    files = {name: locks.try_take([path], name) for name, path in paths.items()}
+    assert all(files.values())
+    lane = testslots.Grant(0, [files["lane"]])
+    slot = checkcap.Slot(files["slot"])
+    inherited_fds = []
+    for name, env, single in (("inherited-lane", testslots.LANE_ENV, False),
+                              ("inherited-slot", checkcap.KEPT_ENV, True)):
+        fd = os.dup(files[name].fileno())
+        os.set_inheritable(fd, True)
+        inherited_fds.append(fd)
+        files[name].close()
+        row = [fd, str(paths[name])]
+        monkeypatch.setenv(env, json.dumps(row if single else [row]))
+    taken, seen = {}, {}
+
+    def execv(path, argv):
+        seen.update(os.environ)
+        for name, lock_path in paths.items():
+            taken[name] = locks.try_take([lock_path], f"probe {name}")
+        raise _ReExec()
+
+    monkeypatch.setattr(os, "execv", execv)
+    try:
+        with pytest.raises(_ReExec):
+            cli._checks_reexec("99.0.0", 1234.5, 3, True, lambda _line: None, io.StringIO(),
+                               lanes=lane, slot=slot)
+        assert all(taken.values()), taken
+        assert testslots.LANE_ENV not in seen and checkcap.KEPT_ENV not in seen
+        assert seen[checkcap.ARRIVED_ENV] == "1234.5"
+    finally:
+        for grant in (*taken.values(), lane, slot):
+            if grant is not None:
+                grant.close()
+        for fd in inherited_fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def test_reexec_with_no_runtime_launcher_raises_a_harness_fault(tmp_path, monkeypatch):
+    # Never fall back to importing the old runtime from PYTHONPATH when both launcher paths are gone.
+    from ttp import cli, project
+    monkeypatch.setattr(cli, "PLUGIN_ROOT", tmp_path / "old")
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path / "home")
+    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("must not exec through the old module tree"))
+    with pytest.raises(OSError, match="no runtime launcher"):
+        cli._checks_reexec("99.0.0", None, 3, True, lambda _line: None, io.StringIO())
+
+
+@pytest.mark.parametrize("kind", ["lane", "slot"])
+def test_reexec_closes_an_inherited_lock_whose_path_was_replaced(tmp_path, monkeypatch, kind):
+    # A handover path can name a replacement inode while its descriptor still holds the original lock.
+    # Re-exec owns that descriptor and closes it even though adoption would refuse the mismatch.
+    from ttp import checkcap, cli, locks, testslots
+    original, held = tmp_path / "published", tmp_path / "held"
+    f = locks.try_take([original], "holder")
+    fd = os.dup(f.fileno())
+    os.set_inheritable(fd, True)
+    f.close()
+    original.rename(held)
+    original.write_text("replacement")
+    row = [fd, str(original)]
+    key = testslots.LANE_ENV if kind == "lane" else checkcap.KEPT_ENV
+    monkeypatch.setenv(key, json.dumps([row] if kind == "lane" else row))
+    from ttp import checklane
+    monkeypatch.setattr(checklane, "cost", lambda *a, **k: {})
+    def no_lane(*a, **k):
+        raise _ReExec()
+    monkeypatch.setattr(testslots, "suite_hold", no_lane)
+    with pytest.raises(_ReExec):   # the real caller adopts and pops the environment before this point
+        cli._checks_slot_take(None, tmp_path, None, "a" * 40, None, lambda *a: None, 0.0, time.time(), "",
+                              None, None, None, {}, "", ["true"], "test")
+    probe = locks.try_take([held], "probe")
+    try:
+        assert probe is not None and key not in os.environ
+    finally:
+        if probe is not None:
+            probe.close()
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class _SlotAsked(BaseException):
@@ -5079,7 +5157,7 @@ def test_a_reexecuted_checks_run_decides_spill_again_and_keeps_only_the_callers_
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     params = inspect.signature(cli._checks_slot).parameters
     new = []
-    execs = _upgrade_child_checks(monkeypatch, lambda: new[0] if new else "", handover=True)
+    execs = _upgrade_child_checks(monkeypatch, lambda: new[0] if new else "")
     monkeypatch.setenv(checkcap.ARRIVED_ENV, repr(time.time() - 600))
     monkeypatch.setenv(checkspill.OFF_ENV, caller_off)
     verdict = [False]   # the old code's: these checks may not spill
@@ -5174,15 +5252,16 @@ def test_adopt_lanes_takes_only_the_open_lane_files_it_names(env, tmp_path):
     a = locks.try_take([tmp_path / "lane-a"], "run 1")
     b = tmp_path / "lane-b"
     b.write_text("{}")
-    assert testslots.keep_lanes(testslots.Grant()) == "" and testslots.adopt_lanes("") is None
+    assert testslots.adopt_lanes("") is None
     assert testslots.adopt_lanes("not json") is None
-    spec = testslots.keep_lanes(testslots.Grant(0, [a]))
     fd = a.fileno()
+    os.set_inheritable(fd, True)
+    spec = json.dumps([[fd, str(tmp_path / "lane-a")]])
     assert os.get_inheritable(fd) and json.loads(spec) == [[fd, str(tmp_path / "lane-a")]]
-    # A spec naming another file than its fd is refused and lets that fd go (no double owner).
     dup = os.dup(fd)
     assert testslots.adopt_lanes(json.dumps([[dup, str(b)]])) is None
-    os.close(dup)
+    with pytest.raises(OSError):
+        os.fstat(dup)
     dup = os.dup(fd)
     g = testslots.adopt_lanes(json.dumps([[dup, str(tmp_path / "lane-a")]]))
     assert g is not None and g.k == 0 and not os.get_inheritable(dup) and g.files[0].name == str(tmp_path / "lane-a")
@@ -5207,16 +5286,15 @@ def _rival_checks_slot(got: list):
     return t
 
 
-def test_a_checks_run_granted_its_host_wide_slot_keeps_it_across_an_upgrade_reexec(env, tmp_path, monkeypatch):
-    # A run granted the host's checks slot that still waits for test slots re-executes for an upgraded
-    # runtime (note 44bd0bbfdb6de827: it gave the slot back and queued again at the back, four times): the
-    # re-executed run holds the same slot, and a waiter queued meanwhile never gets it until the run ended.
+def test_a_checks_run_releases_its_granted_host_slot_before_an_upgrade_reexec(env, tmp_path, monkeypatch):
+    # A run granted the host's checks slot lets it go before re-executing, then queues at its old arrival;
+    # a waiter can take it in between instead of inheriting a lock descriptor.
     import threading
     from ttp import checkcap, cli, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     new = []
     execs = _upgrade_child_checks(
-        monkeypatch, lambda: new[0] if new and os.environ.get(checkcap.REEXEC_ENV) != new[0] else "", handover=True)
+        monkeypatch, lambda: new[0] if new and os.environ.get(checkcap.REEXEC_ENV) != new[0] else "")
     monkeypatch.setenv(checkcap.ARRIVED_ENV, repr(time.time() - 600))
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
     monkeypatch.setenv("TTP_TEST_POOL", "2")
@@ -5237,30 +5315,25 @@ def test_a_checks_run_granted_its_host_wide_slot_keeps_it_across_an_upgrade_reex
     rival = None
     try:
         assert _wait_for(lambda: "waiting for a host-wide" in log() and checkcap.state()["running"]), log()
-        slot_label = checkcap.state()["running"]
         rival = _rival_checks_slot(got)
         assert _wait_for(lambda: checkcap.state()["queued"])
         new.append("99.0.0")
         t.join(30)
         assert not t.is_alive() and ended == ["exec"] and not ran.exists()
-        (_, _, envs, _), = execs
-        fd, name = json.loads(envs[checkcap.KEPT_ENV])
-        assert json.loads(pathlib.Path(name).read_text()).get("pid") == os.getpid()
-        assert "keeping its checks lane and its host-wide checks slot" in log()
-        assert checkcap.state()["running"] == slot_label and not got, "held through the exec: the rival waits"
-        # The re-executed run adopts its slot and lane and waits only for its test slots.
+        (_, _, envs, lanes), = execs
+        assert not lanes and not envs[checkcap.KEPT_ENV]
+        assert "holding no checks lane or host-wide checks slot" in log()
+        assert _wait_for(lambda: bool(got)), "the rival takes the released slot at the exec boundary"
         t = threading.Thread(target=go)
         t.start()
         assert _wait_for(lambda: log().count("waiting for a host-wide") >= 2), log()
-        assert checkcap.state()["running"] == slot_label and not got
-        assert len(checkcap.state()["queued"]) == 1, "only the rival queues for a checks slot"
         for g in held:
             g.close()
         t.join(30)
         assert not t.is_alive() and ran.exists() and ended[1:] in ([], [0], [None]), ended
         rival.join(30)
-        assert got and got[0] >= ran.stat().st_mtime, "the rival got the slot only once the run had ended"
-        assert log().count("host-wide checks slot taken") <= 1, "the kept slot is never granted again"
+        assert got[0] < ran.stat().st_mtime, "the rival ran before the re-executed checks"
+        assert log().count("host-wide checks slot taken") >= 2, "the new runtime takes its slot again"
     finally:
         for g in held:
             g.close()
@@ -5276,7 +5349,7 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     new = []
     execs = _upgrade_child_checks(
-        monkeypatch, lambda: new[0] if new and os.environ.get(checkcap.REEXEC_ENV) != new[0] else "", handover=True)
+        monkeypatch, lambda: new[0] if new and os.environ.get(checkcap.REEXEC_ENV) != new[0] else "")
     arrived = time.time() - 600
     monkeypatch.setenv(checkcap.ARRIVED_ENV, repr(arrived))
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
@@ -5300,7 +5373,7 @@ def test_a_waiting_checks_run_reexecuted_for_an_upgrade_queues_again_at_its_firs
         t.join(30)
         assert ended == ["exec"] and not tickets()
         (_, _, envs, _), = execs
-        assert not envs[checkcap.KEPT_ENV], "it held no checks slot to keep"
+        assert not envs[checkcap.KEPT_ENV], "no host-slot descriptor crosses the exec"
         t = threading.Thread(target=go)
         t.start()
         assert _wait_for(lambda: tickets())
@@ -5344,8 +5417,8 @@ def _reexec_child_probe(tmp_path, lost, run_checks):
     lane_path, slot_path = tmp_path / "lane", tmp_path / "slot"
     lane, slot_file = locks.try_take([lane_path], "lane"), locks.try_take([slot_path], "slot")
     assert lane is not None and slot_file is not None
-    lane_spec = "not json" if lost else testslots.keep_lanes(testslots.Grant(0, [lane]))
-    slot_spec = checkcap.keep_slot(checkcap.Slot(slot_file))
+    lane_spec = "not json" if lost else json.dumps([[lane.fileno(), lane.name]])
+    slot_spec = json.dumps([slot_file.fileno(), slot_file.name])
     fds = (slot_file.fileno(),) if lost else (lane.fileno(), slot_file.fileno())
     marker = tmp_path / "released"
     code = f"""
@@ -5415,7 +5488,7 @@ def run_checks(_):
 def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, monkeypatch):
     from ttp import checkcap, cli, locks, testslots
     lane = locks.try_take([tmp_path / "lane"], "lane")
-    retry_env = {testslots.LANE_ENV: testslots.keep_lanes(testslots.Grant(0, [lane]))}
+    retry_env = {testslots.LANE_ENV: json.dumps([[lane.fileno(), lane.name]])}
     lane.close()   # adoption released it and popped its environment entry
     monkeypatch.delenv(testslots.LANE_ENV, raising=False)
     monkeypatch.delenv(checkcap.KEPT_ENV, raising=False)
@@ -5467,7 +5540,8 @@ def test_a_kept_checks_slot_is_freed_when_the_reexec_fails_or_its_process_dies(e
     code = ("import json, os, sys\n"
             "from ttp import checkcap, locks\n"
             "f = locks.try_take([__import__('pathlib').Path(sys.argv[1])], 'holder')\n"
-            "os.environ[checkcap.KEPT_ENV] = checkcap.keep_slot(checkcap.Slot(f))\n"
+            "os.set_inheritable(f.fileno(), True)\n"
+            "os.environ[checkcap.KEPT_ENV] = json.dumps([f.fileno(), f.name])\n"
             "os.execv(sys.executable, [sys.executable, '-c', 'import os, sys, time\\n"
             "from ttp import checkcap\\n"
             "s = checkcap.adopt_slot(os.environ[checkcap.KEPT_ENV])\\n"
@@ -5555,7 +5629,7 @@ def _reexec_retry_released(run, pid, p):
 
 
 def _reexec_check_command(tmp_path, scenario, ran, fds):
-    if scenario == "check-oserror":
+    if scenario in ("removed-runtime", "check-oserror"):
         command = tmp_path / "check-program"
         command.write_text("#!/bin/sh\n")
         command.chmod(0o755)
@@ -5594,9 +5668,25 @@ def _park_reexec(run, pid, p, held, go=None):
     (run / checksqueue.PARK).unlink()
 
 
+def _reexec_remove_original(rt):
+    # Patch the old tree before its child imports it: the upgrade deletes that whole tree at re-exec.
+    original = rt / "ttp" / "cli.py"
+    where = '    launcher = PLUGIN_ROOT / "bin" / "ttp"'
+    original.write_text(original.read_text().replace(
+        where, "    shutil.rmtree(PLUGIN_ROOT)   # the old installation disappears at the upgrade\n" + where, 1))
+    original.write_text(original.read_text().replace(
+        "        os.execv(sys.executable, argv)",
+        '        print(f"ttp checks: re-exec launcher {argv[1]}; old runtime present: {PLUGIN_ROOT.exists()}", flush=True)\n'
+        "        os.execv(sys.executable, argv)", 1))
+
+
 def _reexec_selected_runtime(rt, scenario, run, pid):
     from ttp import cli
     selected = rt
+    if scenario == "removed-runtime":
+        selected = Path(os.environ["TTP_HOME"]) / "lib" / "current" / "runtime"
+        shutil.copytree(rt, selected, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(RUNTIME.parent / "bin", selected.parent / "bin")
     if scenario == "old-hold":
         selected = rt.parent / ".git" / "ttp-runtime-hold-check"
         shutil.copytree(rt, selected, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -5670,13 +5760,14 @@ def _reexec_free_holders(scenario, run, pid, p, held):
         _reexec_retry_released(run, pid, p)
 
 
-@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "startup-failure", "granted-startup-failure", "cleanup-failure",
-                                      "persistent-startup-failure", "deleted-cwd", "check-oserror", "parked"])
+@pytest.mark.parametrize("scenario", ["old-hold", "new-runtime", "removed-runtime", "startup-failure",
+                                      "granted-startup-failure", "cleanup-failure", "persistent-startup-failure",
+                                      "deleted-cwd", "check-oserror", "parked"])
 def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_writes_its_rc(
         env, tmp_path, monkeypatch, capsys, scenario):
     # The whole path: a detached child waits for the checks slot while an upgrade replaces its live
-    # runtime. Its launcher takes a whole hold or the complete new tree, and a startup fault is never
-    # confused with an OSError from the check command itself.
+    # runtime. Its launcher takes a whole hold or the complete new tree, including when the original
+    # installation disappears, and a startup fault is never confused with an OSError from the check itself.
     import signal
     from ttp import checkcap, cli, locks, testslots
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
@@ -5690,6 +5781,8 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
     monkeypatch.delenv(checkcap.REEXEC_ENV, raising=False)
     held = _reexec_holders(scenario, monkeypatch, checkcap, testslots)
+    if scenario == "removed-runtime":
+        _reexec_remove_original(rt)
     ran = tmp_path / "ran"
     pid = None
     try:
@@ -5706,7 +5799,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if scenario != "persistent-startup-failure":
             assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
             assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
-            assert "keeping its checks lane" in (run / "checks.log").read_text()
+            assert "holding no checks lane or host-wide checks slot" in (run / "checks.log").read_text()
             waited = json.loads((run / cli.CHECKS_SLOT_WAIT).read_text())
             assert waited["arrived"] == json.loads((run / cli.CHECKS_PID).read_text())["arrived"]
             lanes = locks.holder_records(testslots.lane_paths(p.name, None, None))
@@ -5716,9 +5809,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         _reexec_free_holders(scenario, run, pid, p, held)
         held = []
         assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
-        want = {"old-hold": "0", "new-runtime": "0", "startup-failure": "0", "granted-startup-failure": "0",
-                "cleanup-failure": "75", "persistent-startup-failure": "75", "deleted-cwd": "0",
-                "check-oserror": "1", "parked": "0"}[scenario]
+        want = {"cleanup-failure": "75", "persistent-startup-failure": "75", "removed-runtime": "1", "check-oserror": "1"}.get(scenario, "0")
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
         assert ran.exists() is (want == "0")
         if ran.exists():
@@ -5726,6 +5817,9 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         log, out = (run / "checks.log").read_text(), (run / "checks.out").read_text()
         assert log.count("re-executing with it") == 1
         assert f"runtime module {selected / 'ttp' / 'cli.py'}" in out
+        if scenario == "removed-runtime":
+            assert f"re-exec launcher {selected.parent / 'bin' / 'ttp'}" in out
+            assert "old runtime present: False" in out and "holding no checks lane" in log
         assert out.count("harness fault") == (2 if scenario in ("cleanup-failure", "persistent-startup-failure")
                                                 else scenario in ("startup-failure", "granted-startup-failure"))
         if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure", "persistent-startup-failure"):
@@ -5742,7 +5836,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
             assert "resolving the worktree through Path.cwd" in out
         assert cli._checks_report(run) == 0   # a completed probe, for success and both kinds of failure
         assert scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure",
-                            "persistent-startup-failure", "check-oserror") or \
+                            "persistent-startup-failure", "removed-runtime", "check-oserror") or \
             testslots.SUITE not in fds.read_text()
     finally:
         for g in held:
@@ -9755,7 +9849,7 @@ def test_a_waiting_detached_checks_run_reexecutes_for_a_runtime_tree_change_and_
         assert not t.is_alive() and ended == ["exec"] and not ran.exists()
         (path, argv, envs, lanes), = execs
         assert envs[checkcap.REEXEC_ENV] == f"{ttp.__version__}+{checkcap._tree(pkg)}", envs
-        assert lanes == [(True, True, os.getpid())], "its lane is kept for the new process"
+        assert not lanes and not envs[checkcap.KEPT_ENV], "no lane or host-slot descriptor crosses the exec"
         assert not locks.queued(checkcap.slot_dir(), checkcap.RESOURCE), "its queue ticket goes with it"
         assert envs[checkcap.ARRIVED_ENV] == repr(arrived) and cli._checks_arrived() == arrived, "its place"
     finally:
