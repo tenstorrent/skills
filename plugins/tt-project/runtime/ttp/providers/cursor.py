@@ -237,7 +237,7 @@ class Cursor(Provider):
     def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
         # The CLI keeps each chat in <config>/chats/<md5 of the resolved cwd>/<chatId>/store.db, its config
         # CURSOR_CONFIG_DIR, else $XDG_CONFIG_HOME/cursor, else ~/.cursor (read from cursor-agent
-        # 2026.10.22's bundle; it loads a chat only when that store.db exists). Another cwd spelling: any folder.
+        # 2026.10.22's bundle; it loads a chat only when that store.db exists).
         if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
             return False
         bases = []
@@ -246,11 +246,11 @@ class Cursor(Provider):
                 bases.append(Path(e["CURSOR_CONFIG_DIR"]).expanduser())
             elif (e.get("XDG_CONFIG_HOME") or "").strip():
                 bases.append(Path(e["XDG_CONFIG_HOME"]).expanduser() / "cursor")
+        # Each cwd has its own folder, so another spelling is the resolved path, never a walk of them all.
+        homes = [hashlib.md5(p.encode(), usedforsecurity=False).hexdigest()
+                 for p in dict.fromkeys([os.path.abspath(cwd), os.path.realpath(cwd)])] if cwd else []
         for base in dict.fromkeys([*bases, Path.home() / ".cursor"]):
-            chats = base / "chats"
-            here = hashlib.md5(os.path.abspath(cwd).encode(), usedforsecurity=False).hexdigest() if cwd else ""
-            if here and (chats / here / session_id / "store.db").is_file() \
-                    or any(chats.glob(f"*/{session_id}/store.db")):
+            if any((base / "chats" / h / session_id / "store.db").is_file() for h in homes):
                 return True
         return False
 

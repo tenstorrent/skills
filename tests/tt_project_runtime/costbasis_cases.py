@@ -430,7 +430,8 @@ def test_a_forked_run_books_its_subagent_calls_at_each_ones_model(env):
     run_dir = d.p.runs / str(r["id"])
     run_dir.mkdir(parents=True)
     cfg = p.base / "agent-config"
-    (run_dir / "run.json").write_text(json.dumps({"env": {"CLAUDE_CONFIG_DIR": str(cfg)}, "argv": []}))
+    (run_dir / "run.json").write_text(json.dumps({"env": {"CLAUDE_CONFIG_DIR": str(cfg)}, "argv": [],
+                                                 "cwd": "/some/worktree"}))
     lines = [{"type": "system", "subtype": "init", "session_id": "F1", "model": "claude-opus-5-5"},
              _sub_msg("m-main", "claude-opus-5-5", output_tokens=900),
              {"type": "assistant", "message": {"id": "m-main2", "model": "claude-opus-5-5", "content": [

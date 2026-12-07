@@ -168,23 +168,39 @@ class Codex(Provider):
         return int(got.get("last_context") or 0) if got and got.get("compacted") else None
 
     def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
-        # Rollouts are saved as sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME (the
-        # run's own, when it had one). Not in the official docs: if the layout moves, this finds
-        # nothing and the lost run starts fresh, as before.
-        if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
-            return False
-        own = (env or {}).get("CODEX_HOME")
-        homes = ([Path(own).expanduser()] if own else []) + [codex_home()]
-        return any(any((h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl")) for h in dict.fromkeys(homes))
+        return bool(self.session_paths(session_id, cwd, env))
 
     def session_paths(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
-        if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
+        # Rollouts are saved as sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME (the
+        # run's own, when it had one). A version 7 id (Codex's own) names its day, so only that day and
+        # the ones either side are looked in; the copy a fork writes has a random id and is in today's
+        # folder, so the last three days come first, and only such an id not found there looks in every
+        # day folder (session_paths_wide is the full search). A daemon step calls this. Not in the
+        # official docs: if the layout moves, this finds nothing and the lost run starts fresh.
+        if not re.fullmatch(r"[A-Za-z0-9-]+", session_id or ""):
             return []
-        own = (env or {}).get("CODEX_HOME")
-        homes = ([Path(own).expanduser()] if own else []) + [codex_home()]
-        return [f for h in dict.fromkeys(homes) for f in (h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl")]
+        days = _session_days(session_id)
+        found = [f for h in _codex_homes(env) for d in days or _recent_days()
+                 for f in (h / "sessions").glob(f"{d}/rollout-*-{session_id}.jsonl")]
+        if found or days:
+            return found
+        return [f for h in _codex_homes(env) for f in (h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl")]
 
-    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str) -> str:
+    wide_session_search = True
+
+    def session_paths_wide(self, session_id: str, env: dict | None, until: float) -> tuple[list[Path], bool]:
+        if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
+            return [], True
+        out: list[Path] = []
+        for h in _codex_homes(env):
+            for f in (h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl"):
+                out.append(f)
+                if time.monotonic() > until:
+                    return out, False
+        return out, True
+
+    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, src_cwd: str = "") -> str:
+        """A copy of the rollout `exec resume` continues; rollouts are filed by day, so `src_cwd` is not used."""
         # `codex fork` is interactive only and `codex exec` has none (0.160), so a copy that `exec resume
         # <new id>` continues: the rollout's whole lines up to its last finished turn (a task_complete
         # event: a wake still running leaves a partial turn) with the old id swapped for the new one (session
@@ -994,6 +1010,28 @@ def _rollout_total(path: Path, since: float | None, until: float | None = None) 
 def codex_home() -> Path:
     """Where Codex keeps its login and saved sessions."""
     return Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
+
+
+def _codex_homes(env: dict | None) -> list[Path]:
+    """The run's own CODEX_HOME (another account's), then the daemon's."""
+    own = (env or {}).get("CODEX_HOME")
+    return list(dict.fromkeys(([Path(own).expanduser()] if own else []) + [codex_home()]))
+
+
+def _recent_days() -> list[str]:
+    now = datetime.now(timezone.utc)
+    return [(now - timedelta(days=d)).strftime("%Y/%m/%d") for d in (0, 1, 2)]
+
+
+def _session_days(session_id: str) -> list[str]:
+    """The sessions/ day folders (YYYY/MM/DD) a rollout of `session_id` can be in: a version 7 id starts
+    with the creation time in milliseconds, so its day and the ones either side (the folder uses local
+    time). [] for any other id, which has no time."""
+    hexed = (session_id or "").replace("-", "")
+    if not (len(hexed) == 32 and hexed[12] == "7" and re.fullmatch(r"[0-9a-fA-F]+", hexed)):
+        return []
+    day = datetime.fromtimestamp(int(hexed[:12], 16) / 1000, timezone.utc)
+    return [(day + timedelta(days=d)).strftime("%Y/%m/%d") for d in (-1, 0, 1)]
 
 
 def _auth() -> dict | None:

@@ -435,10 +435,11 @@ class Provider:
     # (ctxfork: a run on another model than the session's starts from such a copy).
     fork_tail = False
 
-    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str) -> str:
+    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, src_cwd: str = "") -> str:
         """Copy the saved session `session_id` to a new session `new_id` that a run in `cwd` with the
         environment `env` resumes (resume_args(new_id)), so the run starts from its history and never
-        writes into it (ctxfork.py); "" once done, else why not."""
+        writes into it (ctxfork.py); "" once done, else why not. `src_cwd` is the cwd of the run that saved
+        the session when it is not `cwd` (a provider that files sessions by cwd looks there)."""
         return f"{self.name} cannot fork a saved session"
 
     def fork_gap(self, src_provider: str) -> str:
@@ -461,17 +462,18 @@ class Provider:
         return ""
 
     def start_from_session(self, src_provider: str, session_id: str, cwd: str, env: dict | None,
-                           new_id: str, tail_tokens: int = 0) -> str:
+                           new_id: str, tail_tokens: int = 0, src_cwd: str = "") -> str:
         """The one way any caller (a worker forking the coordinator, a follow-up resuming its worker's
         session) starts a run on this provider from a saved session: copy `session_id`, saved by a
         `src_provider` run, to `new_id`, which resume_args(new_id) continues; the source is never
-        written. `tail_tokens` (fork_tail providers only): copy only about that many tokens of its last
+        written. `src_cwd` is the working directory the source run had (a session is saved under its run's
+        own, not this run's; empty: this run's). `tail_tokens` (fork_tail providers only): copy only about that many tokens of its last
         turns. "" once done, else why not (the caller then takes the disk block)."""
         if tail_tokens and not self.fork_tail:
             return f"{self.name} cannot copy only a session's last turns"
         return self.fork_gap(src_provider) or (
-            self.fork_session(session_id, cwd, env, new_id, tail_tokens=tail_tokens) if tail_tokens
-            else self.fork_session(session_id, cwd, env, new_id))
+            self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd, tail_tokens=tail_tokens) if tail_tokens
+            else self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd))
 
     def own_instructions(self, session_id: str, cwd: str, env: dict | None, text: str) -> str:
         """Give a worker or reviewer run that resumes a saved session (a fork of the coordinator's, a
@@ -525,6 +527,15 @@ class Provider:
         """The transcript files the agent keeps for `session_id` (subagents' too), for masking stored
         secrets in them once a run ends (redact.scrub_run); [] when the agent keeps none."""
         return []
+
+    wide_session_search = False   # True where session_paths_wide can find a session its cwd lookup missed
+
+    def session_paths_wide(self, session_id: str, env: dict | None, until: float) -> tuple[list[Path], bool]:
+        """The transcript files for `session_id` wherever the agent keeps sessions, and whether the search
+        finished before the monotonic time `until`. A walk of the agent's whole session tree: only in a
+        detached job (redact.scrub_run), never in a daemon step. `env` is the run's environment (its
+        config directory)."""
+        return [], True
 
     def append_system_args(self, path: Path) -> list[str]:
         """Arguments that add the text in `path` to the agent's system prompt, where a provider

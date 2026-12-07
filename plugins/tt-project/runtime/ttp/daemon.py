@@ -1718,6 +1718,7 @@ class Daemon:
         self._stacks = register_stack_dump(self.p.state)
         self._mark_start()
         self._recover_upgrade()
+        self._resume_scrubs()
         try:   # a project made before home zones gets one, once (timefmt.migrate)
             if timefmt.migrate(self.p, log=lambda m: log(self.p, m)):
                 self._load_config()
@@ -6337,8 +6338,7 @@ class Daemon:
     def _transcripts(self, r: dict, run_dir: Path, session: str) -> list[Path]:
         """Claude Code's session log of a Claude run's session and its subagents' logs (claude.calls_cost
         reads each call's final usage there): under the run's own CLAUDE_CONFIG_DIR, else the daemon's, in
-        the folder its working directory names (run.json), else wherever session_paths finds them."""
-        from .providers import claude
+        the folder its working directory names (run.json)."""
         if not session or not re.fullmatch(r"[A-Za-z0-9-]+", session):
             return []
         try:
@@ -6347,14 +6347,6 @@ class Daemon:
             spec = {}
         env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
         cwd = str(spec.get("cwd") or "")
-        if cwd:
-            slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
-            own = env.get("CLAUDE_CONFIG_DIR")
-            for base in dict.fromkeys(([Path(own).expanduser()] if own else []) + [claude.claude_config_dir()]):
-                folder = base / "projects" / slug
-                if (folder / f"{session}.jsonl").is_file():
-                    sub = folder / session
-                    return [folder / f"{session}.jsonl", *(sorted(sub.glob("**/*.jsonl")) if sub.is_dir() else [])]
         try:
             return get_provider("claude").session_paths(session, cwd, env)
         except Exception:
@@ -6435,7 +6427,8 @@ class Daemon:
         env = spec.get("env") if isinstance(spec, dict) and isinstance(spec.get("env"), dict) else None
         usd, unknown = 0.0, set()
         try:
-            got = claude.subagent_calls(run_dir / "output.jsonl", usage.session_id or r["session_id"] or "", env)
+            got = claude.subagent_calls(run_dir / "output.jsonl", usage.session_id or r["session_id"] or "", env,
+                                         str(spec.get("cwd") or "") if isinstance(spec, dict) else "")
             rows = localspend.table(localspend.overrides())
             for c in got:
                 model = c["model"] or _priced_model(r, usage)
@@ -6840,7 +6833,7 @@ class Daemon:
             redact.scrub_run(run_dir, step=True, left=left)
             if left:
                 pid = redact.scrub_later(left, run_dir / "scrub.log")
-                log(p, f"run {r['id']}: {len(left)} file(s) too big or past the time limit to mask in the daemon "
+                log(p, f"run {r['id']}: {len(left)} file(s) too big, past the time limit or in an unfound session folder to mask in the daemon "
                        f"step ({', '.join(Path(f).name for f in left[:5])}): "
                        + (f"masked by detached job {pid} (scrub.log)" if pid else "the detached masking job did not start"))
         except Exception:
@@ -16096,6 +16089,18 @@ class Daemon:
         if change and not (seen and (seen.get("was"), seen.get("now")) == (change["was"], change["now"])):
             log(self.p, f"host check: project.json names {change['was']}, this machine is {change['now']}")
             self.alert("integrity-host", integrity.host_text(change), severity="high", every_s=0)
+
+    def _resume_scrubs(self) -> None:
+        """A recent run's masking that was still searching every project folder for its session (redact
+        WIDE_MARK "pending") when the daemon stopped starts again as a detached job, never in a step."""
+        try:
+            rows = self.p.db.q("SELECT id, dir FROM runs WHERE ended>? AND role!='coordinator'",
+                               (time.time() - 2 * 86400,))
+            n = redact.resume_wide([self._run_dir(dict(r)) for r in rows], lambda d: d / "scrub.log")
+            if n:
+                log(self.p, f"resumed {n} masking job(s) that were searching for a session")
+        except Exception:
+            log(self.p, "resuming the pending masking jobs failed\n" + traceback.format_exc())
 
     def _recover_upgrade(self) -> None:
         """A `ttp upgrade` cut short (a reboot mid-way) is finished or rolled back (upjournal), at start and

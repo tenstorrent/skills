@@ -25101,7 +25101,7 @@ def test_codex_keeps_its_thread_id_and_resumes_it(env, tmp_path, monkeypatch):
     assert Codex().resume_args("") == [] and Codex().resume_args("../x") == [] and Codex().resume_args("a*") == []
     # Rollouts are kept by date under CODEX_HOME: the daemon's, or the run's own.
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
-    day = tmp_path / "own" / "sessions" / "2026" / "09" / "30"
+    day = tmp_path / "own" / "sessions" / "2025" / "10" / "01"   # the day THREAD (a version 7 id) names
     day.mkdir(parents=True)
     (day / f"rollout-2026-09-30T10-00-00-{THREAD}.jsonl").write_text("{}\n")
     assert not Codex().session_saved(THREAD, "/w")
@@ -25401,7 +25401,7 @@ def test_cursor_resumes_a_chat_and_loads_plugins_when_its_cli_can(env, tmp_path,
     store.parent.mkdir(parents=True)
     store.write_bytes(b"")
     assert Cursor().session_saved("s-9", "/w", run_env) and Cursor().session_saved("s-9", "/w/", run_env)
-    assert Cursor().session_saved("s-9", "/other", run_env), "a chat filed under another cwd spelling"
+    assert not Cursor().session_saved("s-9", "/other", run_env), "only the cwd's own chat folder is checked"
     assert not Cursor().session_saved("s-8", "/w", run_env) and not Cursor().session_saved("s-9", "/w")
     assert not Cursor().session_saved("../s-9", "/w", run_env) and not Cursor().session_saved("*", "/w", run_env)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))

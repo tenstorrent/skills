@@ -482,7 +482,8 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
                 or _hop_capped(p, cfg, src, task) if src else ""
             if src and not gap:
                 new = str(uuid.uuid4())
-                gap = prov.start_from_session(src["provider"] or provider, src["session"], cwd, env, new)
+                gap = prov.start_from_session(src["provider"] or provider, src["session"], cwd, env, new,
+                                              src_cwd=_run_cwd(p, src["run"]))
                 if not gap:
                     lane = {"lane": src["lane"]} if src.get("lane") else {}
                     lead = lane_lead if lane else own_lead if src.get("own") else resume_lead
@@ -499,7 +500,7 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
                 st = p.db.kv(coordsession.KEY)
                 new = str(uuid.uuid4())
                 why = prov.start_from_session(str(st.get("provider") or provider), str(st["id"]), cwd, env, new,
-                                              tail_tokens=tail)
+                                              tail_tokens=tail, src_cwd=str(p.base))
                 if not why:
                     tokens = int(as_float(st.get("context_tokens"), 0))
                     return {"how": "fork", "why": f"session {str(st['id'])[:8]}" + (f"; no resume: {gap}" if gap else ""),
@@ -526,6 +527,16 @@ def on_disk(p, cfg: dict, why: str, now: float | None = None) -> dict:
         return {"how": "disk", "why": why, "lead": disk_block(p, cfg, now)}
     except Exception as e:
         return {"how": "none", "why": f"{why}; disk block failed: {type(e).__name__}: {e}"[:300], "lead": ""}
+
+
+def _run_cwd(p, run_id) -> str:
+    """The working directory run `run_id` had, from its run.json ("" when unknown): its session is saved
+    under it, not under the run that continues it."""
+    try:
+        spec = json.loads((p.runs / str(run_id) / "run.json").read_text())
+        return str(spec.get("cwd") or "") if isinstance(spec, dict) else ""
+    except (OSError, ValueError):
+        return ""
 
 
 def _resume_gap(src: dict, prov, provider: str) -> str:

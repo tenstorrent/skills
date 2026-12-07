@@ -27,6 +27,7 @@ Nothing here prints or logs a value: callers get the masked text, or a count.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -42,6 +43,8 @@ MAX_FILE_BYTES = 256 << 20       # a run file bigger than this is left alone, an
 # Inside a daemon step (a run's end, the detached-job sweep): a file bigger than this, and every file not
 # reached within STEP_SCRUB_S of a run's scrub, is masked by a detached job (scrub_later), never read there.
 STEP_FILE_BYTES = 8 << 20
+WIDE_MARK = "scrub.wide"   # in a run folder: "pending" or "done" (the search of every project folder)
+WIDE_SCRUB_S = 120.0   # what that search may take, in its detached job
 STEP_SCRUB_S = 10.0
 SESSION_HEAD_BYTES = 4 << 20     # session_id reads no more of a run's output than this
 BUILTIN = ("jev", "slack")       # slots whose other fields (via, user_id, url) are not secret
@@ -332,14 +335,58 @@ def scrub_run(run_dir: Path, step: bool = False, left: list | None = None) -> in
     if sid and isinstance(spec, dict) and spec.get("provider"):
         try:
             from .providers import get_provider
-            paths = get_provider(spec["provider"]).session_paths(sid, str(spec.get("cwd") or ""),
-                                                                 spec.get("env") or {})
+            prov = get_provider(spec["provider"])
+            paths = prov.session_paths(sid, str(spec.get("cwd") or ""), spec.get("env") or {})
         except Exception:
-            paths = []
+            prov, paths = None, []
         for p in paths:
             if out_of_time():
                 return n
             n += scrub_file(p, cap, left)
+        n += _scrub_elsewhere(run_dir, prov, sid, spec, paths, step, left, cap)
+    return n
+
+
+def _scrub_elsewhere(run_dir: Path, prov, sid: str, spec: dict, paths: list, step: bool, left: list,
+                     cap: int) -> int:
+    """A session not in the folder its working directory names (moved, or not yet written): the search of
+    every project folder is too long for a daemon step, so a step marks the run (WIDE_MARK, "pending") and
+    leaves the folder for scrub_later, whose pass searches under WIDE_SCRUB_S and marks it "done"; a pass
+    that ran out of time leaves "pending", which the daemon's start picks up again (resume_wide)."""
+    if prov is None or not getattr(prov, "wide_session_search", False) or any(p.name.endswith(f"{sid}.jsonl") for p in paths):
+        return 0
+    from .project import durable_write
+    mark = run_dir / WIDE_MARK
+    if step:
+        if not mark.exists():
+            with contextlib.suppress(OSError):
+                durable_write(mark, "pending\n")
+                left.append(run_dir)
+        return 0
+    if mark.exists() and mark.read_text(errors="replace").strip() == "done":
+        return 0
+    try:
+        found, finished = prov.session_paths_wide(sid, spec.get("env") or {}, time.monotonic() + WIDE_SCRUB_S)
+    except Exception:
+        return 0
+    n = sum(scrub_file(p, cap, left) for p in found)
+    with contextlib.suppress(OSError):
+        durable_write(mark, "done\n" if finished else "pending\n")
+    return n
+
+
+def resume_wide(run_dirs: list, log_for) -> int:
+    """Starts scrub_later again for each run folder still marked "pending" (a wide search a restart or its
+    time limit cut off); returns how many it started. `log_for(run_dir)` is the job's log path."""
+    n = 0
+    for d in run_dirs:
+        d = Path(d)
+        try:
+            pending = (d / WIDE_MARK).read_text(errors="replace").strip() == "pending"
+        except OSError:
+            continue
+        if pending and scrub_later([d], log_for(d)) is not None:
+            n += 1
     return n
 
 

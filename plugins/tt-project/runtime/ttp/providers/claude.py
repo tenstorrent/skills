@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
@@ -414,32 +415,47 @@ class Claude(Provider):
         return ["--resume", session_id] if session_id and self.supports("--resume") else []
 
     def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
-        # Transcripts live per working directory, under the directory's path with every character
-        # but letters and digits as "-" (long paths are shortened, so look in the others too). A run
-        # given its own CLAUDE_CONFIG_DIR (another account) kept them there, not in the daemon's.
-        name = f"{session_id}.jsonl"
         if not session_id or "/" in session_id:
             return False
-        own = (env or {}).get("CLAUDE_CONFIG_DIR")
-        for base in dict.fromkeys(([Path(own).expanduser()] if own else []) + [claude_config_dir()]):
-            projects = base / "projects"
-            if (projects / re.sub(r"[^a-zA-Z0-9]", "-", cwd) / name).is_file() or any(projects.glob(f"*/{name}")):
-                return True
-        return False
+        return any((f / f"{session_id}.jsonl").is_file() for f in _session_folders(cwd, env))
 
     def session_paths(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
+        """The session's transcript and its subagents' in the folder its working directory names, under
+        the run's own config directory and the daemon's. Never a walk of every project: a daemon step
+        calls this (session_paths_wide is the search for a session kept elsewhere)."""
         if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
             return []
-        own = (env or {}).get("CLAUDE_CONFIG_DIR")
         out: list[Path] = []
-        for base in dict.fromkeys(([Path(own).expanduser()] if own else []) + [claude_config_dir()]):
-            projects = base / "projects"
-            out += [*projects.glob(f"*/{session_id}.jsonl"), *projects.glob(f"*/{session_id}/**/*.jsonl")]
+        for folder in _session_folders(cwd, env):
+            out += [f for f in (folder / f"{session_id}.jsonl",) if f.is_file()]
+            out += sorted((folder / session_id).glob("**/*.jsonl"))
         return out
+
+    wide_session_search = True
+
+    def session_paths_wide(self, session_id: str, env: dict | None, until: float) -> tuple[list[Path], bool]:
+        """The session's files in any project folder (a moved working directory), and whether the search
+        finished before the monotonic time `until`. Walks every project: never inside a daemon step."""
+        if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
+            return [], True
+        out: list[Path] = []
+        for base in _config_dirs(env):
+            try:
+                with os.scandir(base / "projects") as it:
+                    for d in it:
+                        if time.monotonic() > until:
+                            return out, False
+                        folder = Path(d.path)
+                        out += [f for f in (folder / f"{session_id}.jsonl",) if f.is_file()]
+                        out += sorted((folder / session_id).glob("**/*.jsonl"))
+            except OSError:
+                continue
+        return out, True
 
     fork_tail = True
 
-    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, tail_tokens: int = 0) -> str:
+    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, tail_tokens: int = 0,
+                     src_cwd: str = "") -> str:
         # A copy, not `--fork-session`: Claude Code looks a session up under the run's working directory
         # (and its config directory), and the coordinator runs elsewhere. The copy starts at the session's
         # last compaction and ends at its last whole answer with no tool call open (a wake still running
@@ -450,7 +466,7 @@ class Claude(Provider):
         slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
         if len(slug) > 200:   # Claude Code shortens such a folder's name with a hash
             return "the run's working directory path is too long to place a session copy"
-        src = [x for x in self.session_paths(session_id, cwd, env) if x.name == f"{session_id}.jsonl"]
+        src = [x for x in self.session_paths(session_id, src_cwd or cwd, env) if x.name == f"{session_id}.jsonl"]
         if not src:
             return "the session's transcript is not on disk"
         raw = max(src, key=lambda x: x.stat().st_mtime).read_text(errors="replace")
@@ -929,7 +945,7 @@ def calls_cost(path: Path, overrides: dict | None = None, transcripts=(), tail: 
     return price_calls(per, overrides, logged)
 
 
-def subagent_calls(output_path: Path, session_id: str, env: dict | None = None) -> list[dict]:
+def subagent_calls(output_path: Path, session_id: str, env: dict | None = None, cwd: str = "") -> list[dict]:
     """A run's subagent API calls (the Agent or Task tool, nested ones too), which its result's usage
     leaves out: [{"model", "usage"}], each message once at its fullest reading (most output tokens).
     Read from the stream's events with parent_tool_use_id set and from the session's subagent
@@ -953,7 +969,7 @@ def subagent_calls(output_path: Path, session_id: str, env: dict | None = None) 
     for n, ev in enumerate(prov._events(Path(output_path))):
         if ev.get("parent_tool_use_id"):
             take(n, ev, "stream")
-    for path in prov.session_paths(session_id, "", env):
+    for path in prov.session_paths(session_id, cwd, env):
         if "subagents" in path.parts:
             for n, ev in enumerate(prov._events(path)):
                 take(n, ev, str(path))
@@ -979,6 +995,25 @@ def _whole_answer(row: dict) -> bool:
 def claude_config_dir() -> Path:
     """Where Claude Code keeps credentials and session transcripts."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+
+
+def _config_dirs(env: dict | None) -> list[Path]:
+    """The run's own config directory (another account's), then the daemon's."""
+    own = (env or {}).get("CLAUDE_CONFIG_DIR")
+    return list(dict.fromkeys(([Path(own).expanduser()] if own else []) + [claude_config_dir()]))
+
+
+def _session_folders(cwd: str, env: dict | None) -> list[Path]:
+    """Claude Code's transcript folders for a working directory: its path with every character but
+    letters and digits as "-" (one over 200 characters is cut and hashed, so the folders with that
+    start), under each config directory. None without a directory."""
+    if not cwd:
+        return []
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+    out: list[Path] = []
+    for base in _config_dirs(env):
+        out += [base / "projects" / slug] if len(slug) <= 200 else (base / "projects").glob(f"{slug[:200]}-*")
+    return out
 
 
 def claude_config_path() -> Path:

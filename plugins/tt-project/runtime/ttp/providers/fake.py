@@ -96,7 +96,8 @@ class Fake(Provider):
         path = Path(d) / f"{session_id}.jsonl" if d and session_id else None
         return [path] if path and path.is_file() else []
 
-    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str) -> str:
+    def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, src_cwd: str = "") -> str:
+        """Copy the saved session; the fake keeps all sessions in one folder, so `src_cwd` is not used."""
         src = self.session_paths(session_id, cwd, env)
         if not src:
             return "no saved session"

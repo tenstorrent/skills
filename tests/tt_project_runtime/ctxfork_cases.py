@@ -185,7 +185,7 @@ def test_fork_session_per_provider(env, monkeypatch, tmp_path):
         "the session's transcript is not on disk"
     own = tmp_path / "other-account"   # the run's own config directory gets the copy
     new = str(uuid.uuid4())
-    assert claude.fork_session(sid, "/w", {"CLAUDE_CONFIG_DIR": str(own)}, new) == ""
+    assert claude.fork_session(sid, "/w", {"CLAUDE_CONFIG_DIR": str(own)}, new, src_cwd="/somewhere/else") == ""
     assert (own / "projects" / "-w" / f"{new}.jsonl").is_file()
     assert "cannot fork" in get("cursor").fork_session(sid, "/w", None, str(uuid.uuid4()))
     assert get("chat").session_format == claude.session_format and not get("cursor").session_format
@@ -195,7 +195,7 @@ def test_fork_session_per_provider(env, monkeypatch, tmp_path):
                    + json.dumps({"type": "system", "subtype": "compact_boundary", "sessionId": sid}) + "\n"
                    + src.read_text())
     new = str(uuid.uuid4())
-    assert claude.fork_session(sid, "/w", None, new) == ""
+    assert claude.fork_session(sid, "/w", None, new, src_cwd="/somewhere/else") == ""
     rows = [json.loads(x) for x in (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()]
     assert rows[0]["subtype"] == "compact_boundary" and "before compaction" not in json.dumps(rows)
     monkeypatch.setenv("TTP_FAKE_SESSIONS", str(tmp_path / "fake"))
@@ -218,7 +218,7 @@ def test_fork_session_ends_at_a_text_or_structured_answer_never_at_another_open_
     def last(*tail):
         (folder / f"{sid}.jsonl").write_text("\n".join([_fork_line("user", sid, "wake"), *tail]) + "\n")
         new = str(uuid.uuid4())
-        why = claude.fork_session(sid, "/w", None, new)
+        why = claude.fork_session(sid, "/w", None, new, src_cwd="/src")
         if why:
             return why
         rows = (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()
@@ -280,10 +280,14 @@ def test_a_forked_run_records_the_copied_sessions_total_as_its_base(env, monkeyp
     assert got["how"] == "fork" and got["base_usd"] == 700.0, got
 
 
+_FORK_CWDS: dict = {}   # session id -> the cwd its fixture run had (written into run.json by _ok_run)
+
+
 def _worker_session(cfg_dir, cwd, sid, said="I changed daemon.py and handed off"):
     """A finished worker run's transcript: its prompt and its last answer, a text."""
     folder = cfg_dir / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
     folder.mkdir(parents=True, exist_ok=True)
+    _FORK_CWDS[sid] = str(cwd)
     path = folder / f"{sid}.jsonl"
     path.write_text("\n".join([_fork_line("user", sid, "the task's prompt"),
                                _fork_line("assistant", sid, [{"type": "text", "text": said}])]) + "\n")
@@ -292,9 +296,13 @@ def _worker_session(cfg_dir, cwd, sid, said="I changed daemon.py and handed off"
 
 def _ok_run(p, tid, sid, provider="claude", ended=None, role="worker"):
     ended = time.time() - 60 if ended is None else ended
-    return p.db.x("INSERT INTO runs(task, role, provider, started, ended, status, session_id, note) "
-                  "VALUES(?,?,?,?,?,'ok',?,?)", (tid, role, provider, ended - 600, ended, sid,
-                                                json.dumps({"session_id": sid})))
+    rid = p.db.x("INSERT INTO runs(task, role, provider, started, ended, status, session_id, note) "
+                 "VALUES(?,?,?,?,?,'ok',?,?)", (tid, role, provider, ended - 600, ended, sid,
+                                               json.dumps({"session_id": sid})))
+    if sid in _FORK_CWDS:   # a run's session is saved under its own cwd, which its run.json names
+        (p.runs / str(rid)).mkdir(parents=True, exist_ok=True)
+        (p.runs / str(rid) / "run.json").write_text(json.dumps({"cwd": _FORK_CWDS[sid]}))
+    return rid
 
 
 def _start(p, d, tid, role="worker", provider="claude"):
@@ -478,6 +486,8 @@ def test_a_related_worker_task_resumes_a_recent_runs_session_one_lane_at_a_time_
     s_b = str(uuid.uuid4())
     _worker_session(cfg_dir, tmp_path / "wt-b", s_b, "acted")
     p.db.x("UPDATE runs SET status='ok', ended=?, session_id=? WHERE id=?", (time.time() - 10, s_b, rid_b))
+    spec_b = json.loads((p.runs / str(rid_b) / "run.json").read_text())
+    (p.runs / str(rid_b) / "run.json").write_text(json.dumps({**spec_b, "cwd": str(tmp_path / "wt-b")}))
     c = p.db.add_task("next step", "x", kind="work", origin="coordinator", depends_on=[b])
     p.set_config("coordinator.session.worker_lane_max", 1)
     d.cfg = p.config()
@@ -1168,7 +1178,7 @@ def test_a_last_turns_copy_opens_on_a_user_turn_and_its_start_moves_only_in_step
     def copy(cap):
         (folder / f"{sid}.jsonl").write_text("\n".join(lines) + "\n")
         new = str(uuid.uuid4())
-        assert claude.fork_session(sid, "/w", None, new, tail_tokens=cap) == ""
+        assert claude.fork_session(sid, "/w", None, new, tail_tokens=cap, src_cwd="/somewhere/else") == ""
         return [json.loads(x) for x in (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()]
 
     rows = copy(3000)

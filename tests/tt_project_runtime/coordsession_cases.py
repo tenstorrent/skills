@@ -2627,7 +2627,7 @@ def test_codex_session_context_reads_each_call_and_compaction_from_its_rollout(t
     from ttp.providers.codex import Codex
     thread = "0199a213-81c0-7800-8aa1-bbab2a035a53"
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "none"))
-    day = tmp_path / "own" / "sessions" / "2026" / "11" / "06"
+    day = tmp_path / "own" / "sessions" / "2025" / "10" / "01"   # the day the version 7 id names
     day.mkdir(parents=True)
     tc = lambda ts, i, o: {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {  # noqa: E731
         "last_token_usage": {"input_tokens": i, "cached_input_tokens": i // 2, "output_tokens": o}}}}
@@ -2890,7 +2890,10 @@ def test_cursor_coordinator_resumes_its_session_across_wakes_and_a_restart(env, 
     cfg_dir = tmp_path / "cursorcfg"
     monkeypatch.setenv("CURSOR_CONFIG_DIR", str(cfg_dir))
     help_text = CURSOR_HELP + "  --resume [chatId]          Resume a chat session\n"
-    store = cfg_dir / "chats" / "x" / "s-9" / "store.db"
+    from ttp.project import Project
+    from ttp.providers.base import scratch_dir
+    cwd_md5 = hashlib.md5(scratch_dir(str(Project(env["repo"]).base)).encode(), usedforsecurity=False).hexdigest()
+    store = cfg_dir / "chats" / cwd_md5 / "s-9" / "store.db"   # the chat's own folder: the coordinator cwd's md5
 
     def between(i):
         if i == 2:   # its chat store gone: a new session, never a blind resume of a lost chat
@@ -2956,7 +2959,10 @@ def _cs_provider_project(env, monkeypatch, tmp_path, provider):
         else:
             cfg_dir = tmp_path / "cursorcfg"
             monkeypatch.setenv("CURSOR_CONFIG_DIR", str(cfg_dir))
-            saved = cfg_dir / "chats" / "x" / "s-9" / "store.db"
+            from ttp.project import Project
+            from ttp.providers.base import scratch_dir
+            saved = cfg_dir / "chats" / hashlib.md5(scratch_dir(str(Project(env["repo"]).base)).encode(),
+                                                    usedforsecurity=False).hexdigest() / "s-9" / "store.db"
             usage = {"inputTokens": 2_000, "outputTokens": 100, "cacheReadTokens": 1_000, "cacheWriteTokens": 0}
             stdout = _codex_events(*CURSOR_STREAM_OK[:-1], {**CURSOR_STREAM_OK[-1], "usage": usage,
                                                             "result": json.dumps({"actions": []})})
