@@ -5796,7 +5796,7 @@ def _cmd_checks(a) -> None:
                 if wait_kept:
                     os.environ[_WAIT_KEPT_ENV] = wait_kept
                 os.environ[checkspill.OFF_ENV] = no_spill
-                if not timed_out and not env_why and failed in todo and (ids := _spill_failed_ids(rc, own_out or ran_out)):
+                if not timed_out and not env_why and failed in todo and (ids := _spill_failed_ids(rc, own_out or ran_out, failed)):
                     os.environ[_RETRY_IDS_ENV] = json.dumps({"n": todo.index(failed), "ids": ids, "host": spilled.host})
                 os.environ[_RERUN_HEAD_ENV] = head   # the commit the spill host tested, in a clean checkout of it
                 if join_rec:   # the run here registers again; its followers queue again and join that one (checkjoin)
@@ -6238,13 +6238,13 @@ def _rerun_head(git: list[str], sha: str) -> str:
     return got.stdout.strip() if got.returncode == 0 else ""
 
 
-def _spill_failed_ids(rc: int, output: str) -> list[str]:
+def _spill_failed_ids(rc: int, output: str, cmd: str) -> list[str]:
     """The test ids a check that exited 1 on a spill host failed, when its output lists them all (pytest ran
     to the end), else []: its rerun runs only these, the rest having passed there."""
-    from . import sharedchecks
+    from . import push, sharedchecks
     if rc != 1 or sharedchecks.stopped_early(output):
         return []
-    ids, complete = sharedchecks.failing_ids(output)
+    ids, complete = sharedchecks.failing_ids(output, push.pytest_runs(cmd) < 2)
     return ids if complete and len(ids) <= _RETRY_IDS_MAX else []
 
 

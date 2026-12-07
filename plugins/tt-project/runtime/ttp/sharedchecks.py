@@ -82,12 +82,12 @@ def settings(cfg: dict) -> dict:
             "tip_timeout_s": float(c.get("shared_tip_timeout_s", TIP_TIMEOUT_S))}
 
 
-def failing_ids(output: str) -> tuple[list[str], bool]:
+def failing_ids(output: str, one_run: bool = True) -> tuple[list[str], bool]:
     """The failing pytest ids in a check's output, and whether they are all of them: pytest's last
     summary line (bare or in '=' bars) counts as many failures and errors (a plugin's 'subtests failed'
-    too) as there are FAILED/ERROR lines. Any other
-    runner's output gives ([], False)."""
-    lines = _ID.findall(_final_section(output))
+    too) as there are FAILED/ERROR lines. `one_run` False (the check starts pytest more than once) reads
+    the whole output, so an earlier run's failures are never dropped. Any other runner's output gives ([], False)."""
+    lines = _ID.findall(_final_section(output) if one_run else output)
     ids = sorted(set(lines))
     s = pytest_summary(output)
     if not ids or not s:

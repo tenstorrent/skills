@@ -612,7 +612,7 @@ def _drive(p: Project, job: dict, checks: list, run) -> dict:
 
 
 def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
-    from . import gatejudge, sharedchecks
+    from . import gatejudge, push, sharedchecks
     sha, points = job["sha"], job["points"]
     flaky: list[str] = []
     cut: list[str] = []   # runs cut short that passed on their rerun
@@ -626,7 +626,8 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
         rc, text = run(sha, cmd)
         if rc == 0:
             continue
-        ids, complete = sharedchecks.failing_ids(text)
+        one_run = push.pytest_runs(cmd) < 2
+        ids, complete = sharedchecks.failing_ids(text, one_run)
         if not ids and (done := sharedchecks.ran_clean(text)):   # a rerun would end the same: none is spent
             after.append(f"`{cmd}` ran every test{on()} ({done}) but exited {rc} after them: "
                          + " | ".join(sharedchecks.after_tests(text)))
@@ -638,7 +639,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
                 cut.append(f"`{cmd}` exited {rc}{first} without a complete list of failing tests, then passed on a "
                            f"rerun{on()}")
                 continue
-            ids, complete = sharedchecks.failing_ids(text2)
+            ids, complete = sharedchecks.failing_ids(text2, one_run)
             if not ids or not complete:
                 return {"outcome": "interrupted", "cmd": str(cmd), "tail": text2[-3000:],
                         "why": f"`{cmd}` exited {rc}{first}, then {rc2}{on()} on a rerun, each time without a "

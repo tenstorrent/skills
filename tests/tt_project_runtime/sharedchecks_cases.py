@@ -60,6 +60,20 @@ def test_failing_ids_ignores_the_failed_lines_a_failing_tests_captured_output_ho
     assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n") == (["a.py::t"], True)
 
 
+def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_the_last_summary_section():
+    """Two sessions that both fail: reading only the last section would name the second's failures as the whole
+    list, and a rerun of those alone would pass the first's. The reader, the post-land judge and the spill rerun
+    take the whole output and call it incomplete."""
+    from ttp import cli, postland, sharedchecks
+    out = _pytest_out(["a.py::t1"]) + _pytest_out(["b.py::t2"])
+    two = "python3 -m pytest -q a.py && python3 -m pytest -q b.py"
+    assert sharedchecks.failing_ids(out, False) == (["a.py::t1", "b.py::t2"], False)
+    assert cli._spill_failed_ids(1, out, two) == []
+    assert cli._spill_failed_ids(1, _pytest_out(["b.py::t2"]), "python3 -m pytest -q b.py") == ["b.py::t2"]
+    got = postland._judge(None, {"sha": "x", "points": []}, [two], lambda sha, cmd, ids=None: (1, out), {})
+    assert got["outcome"] == "interrupted"
+
+
 def test_failing_ids_reads_pytest_summaries_and_nothing_else():
     from ttp import sharedchecks
     assert sharedchecks.failing_ids(_pytest_out(_IDS)) == (sorted(_IDS), True)
