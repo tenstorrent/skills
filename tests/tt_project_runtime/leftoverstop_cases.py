@@ -409,7 +409,8 @@ def _orph_world(tmp_path, p, procs):
         (d / "stat").write_text(f"{pid} (x) S {s.get('ppid', 1)} {s.get('pgid', pid)} 0 0 0 0 0 0 0 0 1 0 0 0 20 0 1 0 {pid + 7} 0 256\n")
         unit = f"/app.slice/{s['cg']}.service" if s.get("cg") else "/user.slice/session-1.scope"
         (d / "cgroup").write_text(f"0::/user.slice{unit}\n")
-        (d / "cmdline").write_bytes(s.get("cmd", "sh -c loop").replace(" ", "\0").encode() + b"\0")
+        argv = s.get("argv") or s.get("cmd", "sh -c loop").split(" ")
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
         env = s.get("env")
         if env is not None:
             (d / "environ").write_bytes(b"\0".join(f"{k}={v}".encode() for k, v in env.items()) + b"\0")
@@ -436,12 +437,14 @@ def _orph_procs(p, tmp_path):
         108: {"env": {"TTP_PROJECT": gone}, "cwd": sandbox},                                 # outside any unit
         109: {"cg": unit, "env": None, "cwd": sandbox},                                      # environ unreadable
         110: {"cg": unit, "env": {"TTP_PROJECT": gone}, "cmd": "tt-device-mcp run -- sleep 60"},   # a broker client
+        111: {"cg": unit, "env": {"TTP_PROJECT": str(p.base)}, "argv": ["sh", "-c", "while :; do /x/tt-device-mcp run -- sleep 60; done"]},   # no marker: nothing owns it; a loop that only names the client
     }
 
 
 def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, tmp_path, monkeypatch):
     """In the project's own service cgroup: a process whose TTP_PROJECT folder is gone (even carrying a
-    detach marker) or whose cwd is a deleted test sandbox is an orphan, with its leader's group. A live
+    detach marker), whose cwd is a deleted test sandbox or that carries no run, task or detach marker is an
+    orphan, with its leader's group (a shell loop that only names the broker client is one, not a client). A live
     detached job, another unit's process, one outside any unit, a run's descendant and an unreadable one
     are not; a device user is reported and kept."""
     from ttp import leftoverstop
@@ -449,9 +452,9 @@ def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, 
     monkeypatch.setattr(leftoverstop, "PROC", _orph_world(tmp_path, p, _orph_procs(p, tmp_path)))
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: {105})
     found, kept = leftoverstop.orphans(p)
-    assert {t["pid"] for t in found} == {100, 101, 103}
+    assert {t["pid"] for t in found} == {100, 101, 103, 111}
     assert [t["pid"] for t in kept] == [107, 110] and "device" in kept[0]["why"] and "broker" in kept[1]["why"]
-    assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103}
+    assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103, 111: 111}
     assert "deleted test sandbox" in next(t for t in found if t["pid"] == 103)["why"]
     assert "no longer exists" in next(t for t in found if t["pid"] == 100)["why"]
 
@@ -477,13 +480,13 @@ def test_leftover_procs_orphans_lists_then_stops_them_with_one_receipt(env, tmp_
     out = capsys.readouterr().out
     assert e.value.code == 2 and "stopped pid 103" in out and "stopped pid 107" not in out
     (targets, group_ok), = ended
-    assert {t["pid"] for t in targets} == {100, 101, 103}
+    assert {t["pid"] for t in targets} == {100, 101, 103, 111}
     assert group_ok(100) and not group_ok(103)   # group 100 is all orphans; 103's holds a live job
     from ttp import service
     unit = service.unit_name(p)
     _orph_world(tmp_path, p, {112: {"cg": unit, "env": {"TTP_PROJECT": str(tmp_path / "gone")}, "ppid": 100, "pgid": 100}})
     assert group_ok(100), "a child of the orphan that forked after the listing is an orphan too"
-    _orph_world(tmp_path, p, {113: {"cg": unit, "env": {"TTP_PROJECT": str(p.base)}, "ppid": 1, "pgid": 100}})
+    _orph_world(tmp_path, p, {113: {"cg": unit, "env": {"TTP_PROJECT": str(p.base), "TTP_RUN_ID": "9"}, "ppid": 1, "pgid": 100}})
     assert not group_ok(100), "a live process that joined the group after the listing keeps the group from being signalled"
     ev = p.db.one("SELECT severity, status, text FROM events WHERE kind=?", (leftoverstop.ORPHAN_EVENT,))
     assert ev["severity"] == "low" and "pid 100" in ev["text"] and "pid 103" in ev["text"]
@@ -498,3 +501,12 @@ def test_orphans_ignores_a_project_without_orphans(env, tmp_path, capsys, monkey
     with pytest.raises(SystemExit) as e:
         cli.main(["leftover-procs", "--orphans", "--stop"])
     assert e.value.code == 0 and "no orphaned processes" in capsys.readouterr().out
+
+
+def test_leftover_procs_stop_without_a_task_or_orphans_is_refused(env, capsys, monkeypatch):
+    from ttp import cli
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--stop"])
+    assert e.value.code != 0 and "task id" in capsys.readouterr().err

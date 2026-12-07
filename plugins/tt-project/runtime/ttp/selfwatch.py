@@ -33,7 +33,7 @@ process and not under the daemon, is ended after LEAK_GRACE_S (Leaks, end_leaks:
 pid at a time and only while its start time is unchanged). Each end is audited (pid, task, command line, CPU,
 age) in an event and the log, and alerted once. Never selected by name, never another project's.
 Orphans (leftoverstop.orphans, Daemon._self_orphans): a process in this project's own service cgroup whose
-project folder is gone or whose working folder is a deleted test sandbox, with no live run or the daemon
+project folder is gone, whose working folder is a deleted test sandbox or that has no run, task or detach marker, with no live run or the daemon
 above it, is stopped at once (sandbox) or when it is the top forking parent at ORPHAN_SPAWN_S for two
 samples (needs the burst above); TERM, KILL after 5 s, by process group, one low receipt event. A process
 holding a device, a device broker's client, or outside the cgroup, is never touched, only reported. `ttp leftover-procs --orphans [--stop]

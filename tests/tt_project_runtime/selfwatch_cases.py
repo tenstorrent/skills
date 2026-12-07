@@ -776,10 +776,10 @@ def test_the_daemon_stops_orphans_in_a_deleted_sandbox_at_once_and_forking_ones_
     s = dict(selfwatch.DEFAULTS)
     fast = lambda pid, rate=60.0: {"forkers": [{"pid": 999, "spawn_s": 500.0}, {"pid": pid, "spawn_s": rate}]}
     got = d._self_orphans(fast(100), {**s, "act": False}, 1000.0)
-    assert ended == [] and {x["pid"] for x in got["orphans"]} == {100, 101, 103}, "act off: reported only"
+    assert ended == [] and {x["pid"] for x in got["orphans"]} == {100, 101, 103, 111}, "act off: reported only"
     assert [x["pid"] for x in got["orphans_kept"]] == [107, 110], "a device user and a broker client are reported, never stopped"
     got = d._self_orphans({}, s, 1010.0)
-    assert ended == [103] and {x["pid"] for x in got["orphans"]} == {100, 101}, "the sandbox one goes at once"
+    assert ended == [103] and {x["pid"] for x in got["orphans"]} == {100, 101, 111}, "the sandbox one goes at once"
     for snap in (fast(100), fast(100, 5.0), fast(100)):
         d._self_orphans(snap, s, 1020.0)
         assert ended == [103], "one fast sample, or fast samples with a slow one between: not yet"

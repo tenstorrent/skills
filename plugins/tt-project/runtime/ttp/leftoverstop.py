@@ -30,9 +30,9 @@ which checks again. Linux only (/proc); elsewhere nothing is attributable and no
 
 Orphans (orphans(), stop_orphans(), `ttp leftover-procs --orphans [--stop] [--dry-run]`, and the self-watch
 stop in daemon.check_self_watch): a process of this user in this project's own service cgroup that no live run
-or the daemon owns (none is among its ancestors in that cgroup) and whose owner is gone: its TTP_PROJECT
-folder no longer exists, or its working directory is a deleted test sandbox. It needs no task, and a
-`ttp detach` marker does not shield it. A device or device lock's user, and a broker client, is left alone and reported; a process
+or the daemon owns (none is among its ancestors in that cgroup) and that nothing owns: its TTP_PROJECT
+folder no longer exists, its working directory is a deleted test sandbox, or it carries no run, task, run
+folder or detach marker. It needs no task, and a `ttp detach` marker does not shield one whose folder is gone. A device or device lock's user, and a broker client, is left alone and reported; a process
 outside the cgroup is never read as one. SIGTERM, SIGKILL after TERM_S, a leader's group whole only when
 every member is an orphan; one receipt event (ORPHAN_EVENT, low)."""
 from __future__ import annotations
@@ -83,6 +83,13 @@ def _uid(pid: int) -> int | None:
         return (PROC / str(pid)).stat().st_uid
     except OSError:
         return None
+
+
+def _argv(pid: int) -> list[str]:
+    try:
+        return [a.decode(errors="replace") for a in (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]]
+    except OSError:
+        return []
 
 
 def _cmd(pid: int) -> str:
@@ -460,15 +467,19 @@ SANDBOX_WHY = "its working folder is a deleted test sandbox"
 
 
 def _stale(pid: int, env: dict) -> str:
-    """Why `pid`'s owner is gone ("" when it is not): its TTP_PROJECT folder no longer exists, or its
-    working directory is a deleted test sandbox."""
+    """Why `pid` has no owner ("" when it has one): its TTP_PROJECT folder no longer exists, its working
+    directory is a deleted test sandbox, or it carries no run, task, run folder or detach marker at all."""
     if env.get("TTP_PROJECT") and not os.path.exists(env["TTP_PROJECT"]):
         return "its project folder no longer exists"
+    if not any(env.get(k) for k in ("TTP_RUN_ID", "TTP_TASK", "TTP_RUN_DIR", "TTP_DETACHED")):
+        why = "no run, task or detached job owns it"
+    else:
+        why = ""
     try:
         cwd = os.readlink(PROC / str(pid) / "cwd")
     except OSError:
-        return ""
-    return SANDBOX_WHY if cwd.endswith(" (deleted)") and SANDBOX in cwd else ""
+        return why
+    return SANDBOX_WHY if cwd.endswith(" (deleted)") and SANDBOX in cwd else why
 
 
 def _under(pid: int, unit: str, guarded: set[int]) -> bool:
@@ -501,7 +512,7 @@ def orphans(p: Project, pids=None, guarded: set[int] | None = None) -> tuple[lis
             continue
         cmd = churnwatch.clean(_cmd(pid)[:CMD_CHARS])
         if dev := _device_why(p, pid) or ("a device broker's client: end it through the broker"
-                                          if _client(_cmd(pid).split()) else None):
+                                          if _client(_argv(pid)) else None):
             kept.append({"pid": pid, "cmd": cmd, "why": dev})
         else:
             found.append({"pid": pid, "start": start, "cmd": cmd, "why": why,

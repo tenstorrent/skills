@@ -9355,6 +9355,8 @@ def cmd_leftover_procs(a) -> None:
     if a.orphans:
         sys.exit(_leftover_orphans(a))
     if a.stop is not None:
+        if a.stop < 0:
+            die("ttp leftover-procs --stop: give the task id, or use --orphans")
         sys.exit(_leftover_stop(a))
     path = a.result or os.environ.get("TTP_RESULT_JSON") or ""
     tid = a.task if a.task is not None else os.environ.get("TTP_TASK_ID", "")
