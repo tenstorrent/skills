@@ -591,12 +591,13 @@ def test_a_needs_review_inline_verdict_is_not_requeued_by_the_review_sweep(env, 
     assert ev["status"] == "queued"
 
 
-@pytest.mark.parametrize("verdict", ["changes_needed", "ready"])
+@pytest.mark.parametrize("verdict", ["changes_needed", "ready", "needs_review"])
 def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verdict):
     from ttp import carry
     from ttp.daemon import Daemon
     s = _inline(env, monkeypatch)
-    result = dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
+    result = {"status": "needs_review", "summary": "the coordinator must judge this"} if verdict == "needs_review" \
+        else dict(_REVIEW_PASS(s) if verdict == "ready" else _REVIEW_FAIL, status="done", metrics={"verdict": verdict})
     _verdict(env, s, result)
     # The stored shape the duplicate-review path left: its own phase says what runs next, while the
     # owner waits on a standalone Review. An open one still owns the wait; once cancelled, the carry resumes.
@@ -614,7 +615,7 @@ def test_a_cancelled_stray_review_resumes_the_carry_round(env, monkeypatch, verd
     d._review_swept = 0.0
     d.sweep_reviews()
     t = s.p.db.task(s.code)
-    phase = "queued" if verdict == "ready" else "fix"
+    phase = {"changes_needed": "fix", "ready": "queued", "needs_review": "review"}[verdict]
     status = "pushing" if verdict == "ready" else "queued"
     assert (carry.state(s.p.db, s.code)["phase"], t["status"]) == (phase, status)
     assert s.p.db.q("SELECT id FROM tasks ORDER BY id") == before, "recovery never queues another review"
