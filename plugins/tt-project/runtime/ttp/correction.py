@@ -84,7 +84,7 @@ RESEND_S = 60   # the same words again this soon are one message delivered twice
 # Anchors: what makes a short instruction specific enough that its repeat is one ('yes go ahead' has
 # none). An anchored instruction repeats an earlier one sharing an anchor and at least half its content
 # words other than the anchors' own (ANCHOR_SHARE), and ANCHOR_MIN anchors or ANCHOR_MIN such words
-# ('Review #4151' after 'Push #4151' shares only the anchor: a new instruction), checked against
+# (a review of a task after its push shares only the anchor: a new instruction), checked against
 # at most REPEAT_NEAR earlier clauses per anchor. A model or effort anchor alone names no class, so it
 # needs one more shared word.
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -95,8 +95,8 @@ _KEY = re.compile(r"\b[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]+)+\b")   # checks.wrap_
 NOT_KEYS = frozenset("py md json jsonl sh txt yaml yml toml js ts html css log cfg ini csv com org net io dev "
                      "ai".split())   # a file name or a domain, not a config key
 _TASK = re.compile(r"(?:#|\btask\s*#|\btask\s+)(\d+)\b")
-# A '#N' that names no task: a PR, issue, repo or message ref ('PRs #7, #8 and #16', 'PR: #7',
-# 'PR carrying #7': up to two plain words between, none of them relational or naming a task) and the
+# A '#N' that names no task: a PR, issue, repo or message ref (a single reference or list, with
+# up to two plain words between its kind and id, none relational or naming a task) and the
 # rest of its list, or 'owner/repo#7'. A bare '#N' that is a message id of the same chat, either
 # direction, is none either (_cited); 'task #N' always is one.
 _NOT_TASK = re.compile(r"(?:\b(?:prs?|pulls?|pull\s+requests?|issues?|repos?|repositor(?:y|ies)|msgs?|messages?)"
@@ -106,6 +106,7 @@ _NOT_TASK = re.compile(r"(?:\b(?:prs?|pulls?|pull\s+requests?|issues?|repos?|rep
                        r"(?:\s*(?:,\s*(?:and|or)\b|,|&|/|\band\b|\bor\b)\s*#\d+\b)*")
 ANCHOR_SHARE = 0.5
 ANCHOR_MIN = 2
+MIN_ANCHOR_CLAUSE_WORDS = 2   # an anchored instruction needs a subject beyond its anchor
 COMMON_DF = 10   # a word in this many earlier clauses is common talk, not what a clause is about
 STOP = frozenset("a an the to of for on in at and or is are be it its this that these those with by from as "
                  "please pls now just again also do does you we i me my our your all any then than so but if "
@@ -147,7 +148,8 @@ ASK_STOP = frozenset("""
     alternative task tasks user project restriction restrictions charter policy policies rule rules allowed
     forbids forbidden prohibits prohibited""".split())
 ASK_WORDS = 3   # shared subject words that make a message touch an open ask
-# A correction's subject test (_about) drops the project's common words first: the subject words of at
+PLURAL_MIN_LEN = 4   # shorter words ending in s are not treated as plurals
+# A correction's subject test (_correction_task_match) drops the project's common words first: the subject words of at
 # least COMMON_SHARE of its last COMMON_TASKS task titles and specs, and of COMMON_MIN+ of them
 # (the project's name, 'plugin', 'draft', 'device'). Sharing only those names no common subject.
 COMMON_TASKS = 200
@@ -186,9 +188,10 @@ def sentences(text: str) -> list[tuple[str, ...]]:
 
 
 SIGN_OFF_BODY = 4   # words a message says above its last line for that line to read as a sign-off
+SIGN_OFF_TAIL = 2   # sentences at a message's end where standing boilerplate can sit
 
 
-def _closing(text: str) -> tuple[str, ...] | None:
+def _message_sign_off(text: str) -> tuple[str, ...] | None:
     """The sentence alone on the last line of a message that says something of its own above it (a sign-off),
     or None: under a bare opener ("Still wrong.") the last line is the message itself."""
     lines = [x for x in str(text or "").splitlines() if x.strip()]
@@ -200,14 +203,14 @@ def _closing(text: str) -> tuple[str, ...] | None:
 STANDING_ENDS = 3   # earlier messages that must end with a sentence for it to be standing boilerplate
 
 
-def _closing_tail(text: str) -> frozenset:
+def _message_sign_off_tail(text: str) -> frozenset:
     """The last two sentences of a message, never its first: where a sender's standing closing line sits, on its
     own line or after the body, with or without a short trailer under it."""
     got = sentences(text)
-    return frozenset(got[max(1, len(got) - 2):])
+    return frozenset(got[max(1, len(got) - SIGN_OFF_TAIL):])
 
 
-def _effort(level: str) -> str:
+def _canonical_effort(level: str) -> str:
     return "xhigh" if level.startswith("extra") else level
 
 
@@ -216,7 +219,7 @@ def _anchored(text: str, msgs=()) -> tuple[frozenset, frozenset]:
     message ids of its chat) or in a PR, repo or message ref (_NOT_TASK) is no task anchor."""
     low = str(text or "").lower().replace("’", "'")
     refs = [m.span() for m in _NOT_TASK.finditer(low)]
-    ms = [(f"effort:{_effort(next(g for g in m.groups() if g))}", m) for m in _EFFORT.finditer(low)]
+    ms = [(f"effort:{_canonical_effort(next(g for g in m.groups() if g))}", m) for m in _EFFORT.finditer(low)]
     ms += [(f"model:{m.group(1)}", m) for m in _MODEL.finditer(low)]
     ms += [(f"key:{m.group(0)}", m) for m in _KEY.finditer(low) if m.group(0).rsplit(".", 1)[1] not in NOT_KEYS]
     ms += [(f"#{m.group(1)}", m) for m in _TASK.finditer(low)
@@ -250,13 +253,13 @@ def clauses(text: str, msgs=()) -> list[tuple[tuple[str, ...], frozenset, bool, 
         words = tuple(re.findall(r"[a-z0-9]+(?:'[a-z]+)?", part.lower()))
         if words:
             anc, own = _anchored(part, msgs)
-            rest = frozenset(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
-                             for w in _content(words) - own)
+            rest = frozenset(w[:-1] if len(w) >= PLURAL_MIN_LEN and w.endswith("s") and not w.endswith("ss") else w
+                             for w in _content_words(words) - own)
             out.append((words, anc, part.rstrip().endswith("?"), rest))
     return out
 
 
-def _content(words: tuple) -> frozenset:
+def _content_words(words: tuple) -> frozenset:
     return frozenset(w for w in words if w not in STOP)
 
 
@@ -280,8 +283,8 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
     inbound message of the last REPEAT_S already had (or an anchored instruction of any length one
     already gave): the first message that said it, and the sentence as first said. A routine report
     (`report`: a push acknowledgment, a status line naming a commit) asks for nothing and never repeats, nor
-    does a sign-off (`_closing`: the line a sender ends each message with, an earlier one ended with too, or
-    `_closing_tail`: a closing sentence at least STANDING_ENDS earlier messages ended with)."""
+    does a sign-off (`_message_sign_off`: the line a sender ends each message with, an earlier one ended with too, or
+    `_message_sign_off_tail`: a closing sentence at least STANDING_ENDS earlier messages ended with)."""
     now = time.time() if now is None else now
     new = sorted((m for m in msgs if m.get("direction", "in") == "in" and m.get("kind", "user") != "finding"
                   and (m.get("text") or "").strip() and not report(m.get("text"))), key=lambda m: int(m["id"]))
@@ -293,8 +296,8 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
     first: dict[tuple, tuple[int, str]] = {}   # normalized sentence: (first id, its words)
     last: dict[tuple, float] = {}              # normalized sentence: when it was last said
     recent: list[tuple[frozenset, tuple]] = []
-    closed: set[tuple] = set()               # sentences an earlier message ended with (`_closing`)
-    ends: Counter = Counter()                # sentence: how many earlier messages ended with it (`_closing_tail`)
+    closed: set[tuple] = set()               # sentences an earlier message ended with (`_message_sign_off`)
+    ends: Counter = Counter()                # sentence: how many earlier messages ended with it (`_message_sign_off_tail`)
     by_anchor: dict[str, list[tuple]] = {}   # anchor: (id, ts, non-anchor content, clause, anchors)
     df: Counter = Counter()   # content word: how many earlier clauses had it
     out, i = {}, 0
@@ -306,8 +309,8 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
                     first[s] = (int(rows[i]["id"]), " ".join(s))
                     recent.append((frozenset(s), s))
                 last[s] = float(rows[i]["ts"] or 0)
-            closed.add(_closing(rows[i]["text"]))
-            ends.update(_closing_tail(rows[i]["text"]))
+            closed.add(_message_sign_off(rows[i]["text"]))
+            ends.update(_message_sign_off_tail(rows[i]["text"]))
             for words, anc, ask, rest in clauses(rows[i]["text"], cited.get(rows[i]["chat"], ())):
                 df.update(rest)
                 for a in anc if not ask else ():
@@ -316,7 +319,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
                     del got[:-REPEAT_NEAR]
             i += 1
         recent = recent[-REPEAT_NEAR:]
-        ts, end, tail = float(m.get("ts") or now), _closing(m.get("text")), _closing_tail(m.get("text"))
+        ts, end, tail = float(m.get("ts") or now), _message_sign_off(m.get("text")), _message_sign_off_tail(m.get("text"))
         for s in sentences(m.get("text") or ""):
             if s in tail and ends[s] >= STANDING_ENDS:   # a standing closing line many messages end with: no repeat
                 continue
@@ -331,7 +334,7 @@ def repeats(db: DB, msgs: list[dict], now: float | None = None) -> dict[int, tup
         if mid in out:
             continue
         for words, anc, ask, said in clauses(m.get("text") or "", cited.get(m.get("chat"), ())):
-            if ask or not anc or len(_content(words)) < 2:
+            if ask or not anc or len(_content_words(words)) < MIN_ANCHOR_CLAUSE_WORDS:
                 continue
             cands = sorted({c for a in anc for c in by_anchor.get(a, ())},
                            key=lambda c: (c[0], c[3]))   # oldest first
@@ -350,7 +353,7 @@ def report(text: str) -> bool:
                                and not any(r in x for r in REJECTS) for x in lines)
 
 
-def _same(text: str) -> str:
+def _normalized_text(text: str) -> str:
     return " ".join(str(text or "").lower().split())
 
 
@@ -362,14 +365,14 @@ def resends(db: DB, msgs: list[dict], now: float | None = None) -> set[int]:
     now = time.time() if now is None else now
     out = set()
     for m in msgs:
-        said = _same(m.get("text") or "")
+        said = _normalized_text(m.get("text") or "")
         if m.get("direction", "in") != "in" or m.get("kind", "user") != "user" or not said:
             continue
         ts, relayed = float(m.get("ts") or now), bool((m.get("context") or "").strip())
         rows = db.q("SELECT ts, chat, text FROM messages WHERE direction='in' AND kind='user' AND ts>=? AND id<? "
                     "ORDER BY id DESC LIMIT ?", (min(now, ts) - (REPEAT_S if relayed else RESEND_S), int(m["id"]),
                                                  REPEAT_ROWS))
-        if any(_same(r["text"]) == said and (float(r["ts"]) >= ts - RESEND_S or relayed and r["chat"] == m.get("chat"))
+        if any(_normalized_text(r["text"]) == said and (float(r["ts"]) >= ts - RESEND_S or relayed and r["chat"] == m.get("chat"))
                for r in rows):
             out.add(int(m["id"]))
     return out
@@ -393,7 +396,7 @@ def _pending(db: DB, now: float) -> list[dict]:
     return out
 
 
-def _about(db: DB, mid: int, cls):
+def _correction_task_match(db: DB, mid: int, cls):
     """Whether a task's title and spec (one string) are about correction message `mid` of class `cls`:
     it cites the message ('correction #<id>', 'msg #<id>', 'message #<id>'), names a class anchor, or
     shares ASK_WORDS+ subject words with the message. A class of number anchors only ('#<n>', 'msg#<n>')
@@ -424,12 +427,12 @@ def _common(db: DB) -> set[str]:
 
 def _later_fix(db: DB, rec: dict) -> str:
     """The first harness (or upstream:) task added since correction `rec` arrived that is about it
-    (_about). Any other harness task is no fix of it."""
+    (_correction_task_match). Any other harness task is no fix of it."""
     rows = db.q(f"SELECT id, title, spec FROM tasks WHERE created>=? AND (kind IN ({','.join('?' * len(FIX_KINDS))}) "
                 "OR lower(title) LIKE 'upstream:%') ORDER BY id", (float(rec.get("ts") or 0), *FIX_KINDS))
     if not rows:
         return ""
-    about = _about(db, int(rec["msg"]), rec.get("class"))
+    about = _correction_task_match(db, int(rec["msg"]), rec.get("class"))
     return next((f"#{r['id']}" for r in rows if about(f"{r['title'] or ''}\n{r['spec'] or ''}")), "")
 
 
@@ -460,6 +463,10 @@ def false_ask_answer(db: DB, rec: dict) -> bool:
     return bool(ask and said) and not answered_open_ask(said["text"], ask["text"])
 
 
+BARE_TASK_ID_MAX = 6   # digits of a bare task id; longer digit strings are considered as commit ids
+TASK_ID_GROUP = 2   # the id capture in the task-reference pattern shared by link_fix and relink
+
+
 def link_fix(p, tid: int, target: str, repo: str | None = None) -> str:
     """Record the later fix of the correction class whose fix task `tid` was cancelled: `target` is a
     done task of this project ('#<id>', '<id>' or '<project>#<id>') or a commit in `repo`, the harness or
@@ -476,10 +483,10 @@ def link_fix(p, tid: int, target: str, repo: str | None = None) -> str:
                          f"correction's fix with `ttp task <project> relink-fix <correction> <task> --why ...`)")
     t = target.strip()
     m = re.fullmatch(r"(?:([\w.-]+)?#|task:)?(\d{1,6})", t)
-    if m and (t[0] == "#" or "#" in t or t.startswith("task:") or len(t) < 7):
+    if m and (t[0] == "#" or "#" in t or t.startswith("task:") or len(t) <= BARE_TASK_ID_MAX):
         if m.group(1) and m.group(1) != p.name:
             raise ValueError(f"not recorded: {t} is a task of project {m.group(1)}, not {p.name}")
-        fid = int(m.group(2))
+        fid = int(m.group(TASK_ID_GROUP))
         fix = p.db.task(fid)
         if not fix or fid == tid:
             raise ValueError(f"not recorded: no task #{fid} in project {p.name}" if not fix
@@ -546,7 +553,7 @@ def relink(p, mid: int, target: str, why: str, now: float | None = None) -> str:
         raise ValueError(f"not recorded: {t!r} is not a task id ('#<id>')")
     if m.group(1) and m.group(1) != p.name:
         raise ValueError(f"not recorded: {t} is a task of project {m.group(1)}, not {p.name}")
-    fid = int(m.group(2))
+    fid = int(m.group(TASK_ID_GROUP))
     if not p.db.task(fid):
         raise ValueError(f"not recorded: no task #{fid} in project {p.name}")
     recs = _records(p.db)
@@ -591,12 +598,12 @@ def answers(db: DB, m: dict, now: float | None = None) -> str:
         return ""   # a stop order or added scope, contradicting nothing stated: an order, not a correction
     if any(line.lstrip().startswith(">") for line in text.splitlines()):
         return "quotes earlier output"
-    spans = [_same(a or b) for a, b in _QUOTED.findall(text)]
+    spans = [_normalized_text(a or b) for a, b in _QUOTED.findall(text)]
     spans = [x for x in spans if len(x.split()) >= QUOTE_WORDS]
     if spans:
         outs = db.q("SELECT text FROM messages WHERE direction='out' AND ts>=? AND id<? ORDER BY id DESC LIMIT ?",
                     (now - REPEAT_S, int(m["id"]), REPEAT_NEAR))
-        said = [_same(r["text"]) for r in outs]
+        said = [_normalized_text(r["text"]) for r in outs]
         if any(x in o for x in spans for o in said):
             return "quotes earlier output"
     return "contradicts it" if any(_rejects(low, REJECTS) for low in clauses) else ""
@@ -647,7 +654,7 @@ def tag(why: str, mid: int | None = None) -> str:
 
 
 def class_fix(db: DB, actions: list, summary: str, mid: int, since: float, why: str = "", cls=()) -> str:
-    """The turn's class fix for message `mid` of class `cls`: '#<task>' it added that is about it (_about),
+    """The turn's class fix for message `mid` of class `cls`: '#<task>' it added that is about it (_correction_task_match),
     'reason' its summary gave, or ''. For a repeated request (`why`) any queued change about it counts: a
     task of a kind not in NOT_FIX_KINDS. A task about another correction of the turn is no fix of this one."""
     req = str(why or "").startswith(REQUEST)
@@ -655,7 +662,7 @@ def class_fix(db: DB, actions: list, summary: str, mid: int, since: float, why: 
               and (a.get("kind") in FIX_KINDS or str(a.get("title") or "").strip().lower().startswith("upstream:")
                    or (req and str(a.get("kind") or "work") not in NOT_FIX_KINDS))]
     if titles:
-        about = _about(db, mid, cls)
+        about = _correction_task_match(db, mid, cls)
         for row in db.q(f"SELECT id, title, spec FROM tasks WHERE created>=? AND title IN "
                         f"({','.join('?' * len(titles))}) ORDER BY id", (since, *titles)):
             if about(f"{row['title'] or ''}\n{row['spec'] or ''}"):
@@ -680,7 +687,7 @@ def _class(why: str, text: str, msgs=()) -> list[str]:
     return sorted(out)
 
 
-def _refuse(recs: list[dict], rec: dict, fix: str, now: float) -> str:
+def _refuse_repeated_reason(recs: list[dict], rec: dict, fix: str, now: float) -> str:
     """`fix` for `rec`, or '' when it is a reason ('none') and another correction of the same class
     already got one within REFUSE_S: then `rec` is marked refused with that one's id. A refused one
     stays refused on 'not a correction'; a class fix clears it."""
@@ -702,14 +709,14 @@ def _refuse(recs: list[dict], rec: dict, fix: str, now: float) -> str:
 def settle(db: DB, note: dict, actions: list, summary: str, started: float, now: float | None = None) -> None:
     """After a coordinator turn: record its flagged messages with their class fix, and mark the
     correction lines its digest showed (those recorded before it started) as shown, with this turn's
-    class fix if it made one. A second 'none' for one class within REFUSE_S is refused (_refuse)."""
+    class fix if it made one. A second 'none' for one class within REFUSE_S is refused (_refuse_repeated_reason)."""
     now = time.time() if now is None else now
     recs = _records(db)
     by_msg = {int(r["msg"]): r for r in recs}
     for r in recs:
         if not r.get("fix") and (not r.get("shown") or r.get("refused")) and float(r.get("ts") or 0) < started:
             r["shown"] = True
-            r["fix"] = _refuse(recs, r, class_fix(db, actions, summary, int(r["msg"]), started, r.get("why") or "",
+            r["fix"] = _refuse_repeated_reason(recs, r, class_fix(db, actions, summary, int(r["msg"]), started, r.get("why") or "",
                                                  r.get("class")) or _later_fix(db, r), now)
     got = {int(k): v for k, v in (note.get("corrections") or {}).items()}
     rows = [dict(r) for r in db.q(f"SELECT id, text, chat FROM messages WHERE id IN ({','.join('?' * len(got))})",
@@ -720,10 +727,10 @@ def settle(db: DB, note: dict, actions: list, summary: str, started: float, now:
                else _class(str(why), texts.get(mid, ""), cited.get(chats.get(mid), ())))
         fix = class_fix(db, actions, summary, mid, started, str(why), cls)
         if mid in by_msg:
-            by_msg[mid]["fix"] = by_msg[mid].get("fix") or _refuse(recs, by_msg[mid], fix, now)
+            by_msg[mid]["fix"] = by_msg[mid].get("fix") or _refuse_repeated_reason(recs, by_msg[mid], fix, now)
             continue
         rec = {"msg": mid, "ts": now, "why": str(why)[:80], "class": cls, "shown": False}
-        rec["fix"] = _refuse(recs, rec, fix, now)
+        rec["fix"] = _refuse_repeated_reason(recs, rec, fix, now)
         recs.append(rec)
         by_msg[mid] = rec
     recs = [r for r in recs if now - float(r.get("ts") or 0) <= KEEP_S][-KEEP_N:]
@@ -758,6 +765,9 @@ def digest_lines(db: DB, now: float | None = None) -> list[str]:
     return out
 
 
+AUDIT_SHOW = 8   # most corrections shown in full on the daily audit line
+
+
 def audit_line(db: DB, since: float) -> str:
     """The self-efficiency audit's line: each correction since `since` and its class fix, and the
     repeated instructions with the most repeated one; '' with none."""
@@ -771,8 +781,8 @@ def audit_line(db: DB, since: float) -> str:
         return f"class fix {fix}" if fix.startswith("#") else "none (reason given)" if fix == "reason" \
             else "none (not a correction)" if fix == "not" else "none"
     return (f"corrections from the user or a chat: {len(got)}, {sum(str(r.get('fix') or '').startswith('#') for r in got)} "
-            "with a class fix: " + "; ".join(f"#{r['msg']} ({r.get('why')}) {fixed(r)}" for r in got[:8])
-            + (f"; and {len(got) - 8} more" if len(got) > 8 else "") + _repeat_clause(db, since))
+            "with a class fix: " + "; ".join(f"#{r['msg']} ({r.get('why')}) {fixed(r)}" for r in got[:AUDIT_SHOW])
+            + (f"; and {len(got) - AUDIT_SHOW} more" if len(got) > AUDIT_SHOW else "") + _repeat_clause(db, since))
 
 
 def repeat_summary(db: DB, since: float) -> dict:
@@ -805,7 +815,7 @@ def _repeat_clause(db: DB, since: float) -> str:
 
 def _norm_effort(v) -> str:
     low = " ".join(str(v or "").lower().replace("_", "-").split())
-    return _effort(low) if low in (*EFFORTS, "extra-high", "extra high") else low
+    return _canonical_effort(low) if low in (*EFFORTS, "extra-high", "extra high") else low
 
 
 def _model_ok(claimed: str, used: str) -> bool:
@@ -813,9 +823,12 @@ def _model_ok(claimed: str, used: str) -> bool:
     return a in b or b in a
 
 
-def _run_id(v) -> int | None:
+def _result_run_id(v) -> int | None:
     m = re.fullmatch(r"\s*#?(\d+)\s*", str(v)) if isinstance(v, (int, str)) and not isinstance(v, bool) else None
     return int(m.group(1)) if m else None
+
+
+MODEL_FAMILY_MIN_LEN = 3   # shortest word that can distinguish a model family
 
 
 def _llm_families(db: DB) -> frozenset:
@@ -826,7 +839,7 @@ def _llm_families(db: DB) -> frozenset:
                                  for t in (prov.get("tiers") or {}).values() if isinstance(t, dict)),
            *(r["model"] for r in db.q("SELECT DISTINCT model FROM runs WHERE model IS NOT NULL AND model != ''"))]
     return frozenset(w for i in ids for w in re.findall(r"[a-z]+", str(i or "").lower())
-                     if len(w) >= 3 and w not in _NOT_FAMILY)
+                     if len(w) >= MODEL_FAMILY_MIN_LEN and w not in _NOT_FAMILY)
 
 
 def _names_llm(value: str, families: frozenset) -> bool:
@@ -846,13 +859,13 @@ def check_claims(db: DB, result, run_id: int | None) -> tuple:
         return result, []
     rows: list[tuple[str, dict, int | None]] = []
     if isinstance(result.get("metrics"), dict):
-        rows.append(("metrics", result["metrics"], _run_id(result["metrics"].get("run", run_id))))
+        rows.append(("metrics", result["metrics"], _result_run_id(result["metrics"].get("run", run_id))))
     for key in CLAIM_KEYS:
         got = result.get(key)
         items = got.items() if isinstance(got, dict) else enumerate(got) if isinstance(got, list) else ()
         for name, row in items:
             if isinstance(row, dict) and "run" in row:
-                rows.append((f"{key}[{name!r}]" if isinstance(name, str) else f"{key}[{name}]", row, _run_id(row["run"])))
+                rows.append((f"{key}[{name!r}]" if isinstance(name, str) else f"{key}[{name}]", row, _result_run_id(row["run"])))
     said = lambda r, k: isinstance(r.get(k), str) and bool(r[k].strip())
     families = _llm_families(db) if any(rid and said(r, "model") for _, r, rid in rows) else frozenset()
     llm = lambda r: [k for k in (LLM_KEY, "model") if said(r, k) and (k == LLM_KEY or _names_llm(r[k], families))]
@@ -904,6 +917,7 @@ _WRONG = re.compile(r"\b(?:not|never|instead of|rather than|no longer|isn't|aren
 _WRONG_END = re.compile(r"\s+(?:but|and|so|as|because|which|while)\s+", re.I)
 _TOK = re.compile(r"[a-z0-9][a-z0-9._#/-]*")
 _VALUE_KINDS = ("effort", "model")   # anchor kinds that are a value; the rest (keys, aliases, ids) name a subject
+ANCHOR_CONTEXT = 3   # tokens on either side of a value that can name its kind
 _HEAD = re.compile(r"^\s*Correction \(user msg #(\d+)\)\s*:?\s*", re.I)
 
 
@@ -915,7 +929,7 @@ def _anchors(text: str, spans: list[tuple[int, int]] = ()) -> tuple[set[str], se
     toks = [(m.group().rstrip("._-/"), m.start()) for m in _TOK.finditer(low)]
     out, inside = set(), set()
     for i, (t, at) in enumerate(toks):
-        near = [x for x, _ in toks[max(0, i - 3):i + 4]]
+        near = [x for x, _ in toks[max(0, i - ANCHOR_CONTEXT):i + ANCHOR_CONTEXT + 1]]
         found = set()
         if t in _EFFORT_LEVELS and (t == "xhigh" or any(x.startswith("effort") for x in near)):
             found.add(f"effort:{t}")
@@ -997,13 +1011,16 @@ def contradicts(c: dict, text: str) -> str:
     return ""
 
 
+CORRECTION_LINE_MAX = 240   # longest correction entry quoted in a refusal
+
+
 def repeated(p, text: str, now: float | None = None) -> str:
     """A Correction entry of the last CLAIM_DAYS whose wrong value `text` restates: 'memory [name]
     (correction of user msg #N, which corrected '<value>'): "<entry>"', or ''."""
     from .project import CORRECTION_PREFIX, _stamp_ts
     if not (text or "").strip():
         return ""
-    since = (time.time() if now is None else now) - CLAIM_DAYS * 86400
+    since = (time.time() if now is None else now) - CLAIM_DAYS * DAY
     stored = p.db.kv(CLAIMS_KEY, {}) or {}
     for e in reversed(p._memory_entries()):
         if not e["body"].startswith(CORRECTION_PREFIX) or _stamp_ts(e["created"]) < since:
@@ -1014,6 +1031,6 @@ def repeated(p, text: str, now: float | None = None) -> str:
         hit = contradicts(c, text) if c else ""
         if hit:
             line = " ".join(e["body"].split())
-            line = line if len(line) <= 240 else line[:237].rstrip() + "..."
+            line = line if len(line) <= CORRECTION_LINE_MAX else line[:CORRECTION_LINE_MAX - len("...")].rstrip() + "..."
             return f"memory [{e['name']}] (user msg #{c['msg']} corrected '{hit}'): \"{line}\""
     return ""
