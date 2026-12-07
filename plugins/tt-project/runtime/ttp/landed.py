@@ -422,6 +422,73 @@ def on_push(p, repo: Path, shas: list[str], tip: str) -> str:
     return ""
 
 
+def own_pushed(p, tid: int, repo: Path | None = None, tip: str = "") -> list[str]:
+    """The commits of task `tid`'s successful direct pushes, when every one is on the push branch."""
+    repo = repo or p.root
+    try:
+        tip = tip or _commit(repo, _push_ref(p, repo))
+    except ValueError:
+        return []
+    if not tip:
+        return []
+    out = []
+    from . import push, pushclaim
+    for marker in sorted((p.state / push.DETACHED).glob(f"t{tid}-*.json")):
+        m = read_dict(marker)
+        if m.get("status") != "pushed":
+            continue
+        if m.get("remote") == push.LOCAL:
+            target_ok = not _git(repo, "remote").stdout.split() and m.get("branch") == push.target(p, repo)[1]
+        else:
+            _, target = pushclaim._marker_target(p, {**m, "repo": str(repo)})
+            target_ok = bool(target) and target == pushclaim._default(p, repo)
+        if str(m.get("task") or tid) != str(tid) or not target_ok:
+            return []
+        full = _commit(repo, str(m.get("sha") or m.get("head") or ""))
+        if not full or not on_push(p, repo, [full], tip):
+            return []
+        out.append(full)
+    return out
+
+
+def _pushed_files(repo: Path, shas: list[str]) -> set[str] | None:
+    """The files the commits themselves change, None when git cannot read them."""
+    out = set()
+    for sha in shas:
+        r = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "--root", "-m",
+                 "--first-parent", "-z", sha)
+        if r.returncode != 0:
+            return None
+        out.update(filter(None, r.stdout.split("\0")))
+    return out
+
+
+def _unheld_files(repo: Path, head: str, shas: list[str], tip: str, exclude=(),
+                  only: set[str] | None = None) -> list[str] | None:
+    """Files of `head` whose contents none of `shas` holds, None when the scan cannot run."""
+    r = _git(repo, "merge-base", head, tip)
+    mb = r.stdout.strip()
+    if r.returncode != 0 or not mb:
+        return None
+    from .push import path_matches
+    out = []
+    r = _git(repo, "diff", "--name-only", "--no-renames", "-z", mb, head, "--", ".", *_BOOKKEEPING)
+    if r.returncode != 0:
+        return None
+    for f in filter(None, r.stdout.split("\0")):
+        if only is not None and f not in only or any(path_matches([f], g) for g in exclude):
+            continue
+        for sha in shas:
+            r = _git(repo, "diff", "--quiet", sha, head, "--", f)
+            if r.returncode == 0:
+                break
+            if r.returncode > 1:
+                return None
+        else:
+            out.append(f)
+    return out
+
+
 def _push_ref(p, repo: Path) -> str:
     """The push branch to look on: <remote>/<branch>, or the local refs/heads/<branch> when the repo
     has no such remote (a remote-less repo pushes nowhere, so its branch is the local one)."""
@@ -848,7 +915,14 @@ def record_superseded(p, tid: int, sha: str, ref: str | None = None, repo: str |
             kind != "review" and str(task.get("branch") or "").strip()))):
         raise ValueError(f"not recorded: task #{tid} is {status}, not done"
                          + (" or a code or harness task, or one with a branch, in review" if status == "review" else ""))
-    if kind == "harness" and not ref and not repo:
+    own = own_pushed(p, tid) if kind != "harness" and not ref and not repo else []
+    full = _commit(p.root, sha) if own else ""
+    if full in own:
+        from . import integrate
+        head = integrate.member_head(p.root, tid) or _commit(p.root, f"refs/heads/{task.get('branch') or ''}")
+        _record_superseded(p.db, tid, head or "", full)
+        words = f"task #{tid}: recorded as superseded by {full[:10]} (its own push is on the push branch)"
+    elif kind == "harness" and not ref and not repo:
         words = _record_harness(p, task, sha)
     else:
         words = _record_work(p, task, sha, ref, repo)
@@ -958,7 +1032,7 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, ha
                                    "refs/heads", "refs/remotes").stdout.split() if h != branch]
         if not holders:
             raise ValueError(f"not recorded: {full[:10]} is on no branch of {repo} but {branch}; "
-                             "name the ref that holds it with --ref")
+                             f"name the ref that holds it with --ref {_push_ref(p, repo)}")
         tip, words = full, f"{full[:10]} is on {holders[0]} in {repo}"
         landed_as_rebased = False
     # The task's own head, already on the --ref target (its own push was cancelled and the work landed
@@ -987,7 +1061,7 @@ def _record_gates(p, repo: Path, branch: str, ref: str, head: str, full: str, ha
         raise ValueError(f"not recorded: {full[:10]} changes none of the files branch {branch} changes "
                          f"(compared: the files of {full[:10]} against the files branch {branch} changed since it left "
                          f"{ref or 'the push branch'}); if the work landed earlier on a branch, pass it with "
-                         "--ref <branch>: a commit already on that local or remote-tracking ref is accepted")
+                         f"--ref {ref or _push_ref(p, repo)}: a commit already on that local or remote-tracking ref is accepted")
     return words, as_rebased
 
 
@@ -1011,7 +1085,7 @@ def _record_work(p, task: dict, sha: str, ref: str | None, repo: str | None) -> 
         # that never had a branch at all: --ref is a ref that already holds the commit.
         if not ref:
             raise ValueError(f"task #{tid} has no branch on record; name the branch that holds its work, "
-                             "or a ref its commit is on, with --ref <branch>")
+                             f"or a ref its commit is on, with --ref {_push_ref(p, p.root)}")
         extra = _run_dir_repos(p, tid)
         heads = [(r, h) for r in dict.fromkeys([*repos, *extra, p.root]) if (h := _commit(r, f"refs/heads/{ref}"))]
         if not heads or any(_git(r, "merge-base", "--is-ancestor", sha, h).returncode == 0 for r, h in heads):
@@ -1262,6 +1336,18 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
     or `ttp task <project> superseded <id> <sha>` counts again. `event`: wake the coordinator once per task.
     Returns the shas it recorded; `recheck` (an automatic re-derivation of the same verdict) records
     none of the shas a supersession won back, so the recorded verdict, not the re-derived one, stands."""
+    from . import integrate, push
+    try:
+        tip = _commit(p.root, _push_ref(p, p.root))
+    except ValueError:
+        tip = ""
+    head = integrate.member_head(p.root, tid)
+    exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
+    files = _unheld_files(p.root, head, shas, tip, exclude) if head and tip else []
+    if files:
+        why += f"; unheld lines are in {', '.join(files[:8])}" + (", ..." if len(files) > 8 else "")
+    elif files is None:
+        why += "; the unheld-file scan failed, so its file names are unavailable"
     now = time.time()
     revived = _revived_shas(p.db, tid) if recheck else set()
     live = [s for s in dict.fromkeys(s for s in shas if s) if s not in revived]
@@ -1270,12 +1356,14 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
                "ON CONFLICT(task, sha) DO UPDATE SET why=excluded.why, ts=excluded.ts",
                (int(tid), sha, why, now))
     fp = f"{DROP_EVENT}:{int(tid)}:{min(live, default='')[:12]}"   # a later drop of a re-landed change wakes again
+    ref = _push_ref(p, p.root) if tip else "the-push-branch"
     if event and live and not p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
                (now, "daemon", DROP_EVENT, fp, "normal",
                 f"#{tid} was recorded as landed, but its change is not on the push branch: {why}. Re-land it "
                 f"(a code task that continues #{tid}), or record where it did land with `ttp task <project> "
-                f"superseded {tid} <sha>`; landed:#{tid} waits until then."[:4000], "queued", int(tid)))
+                f"superseded {tid} <sha> --ref {ref}`; landed:#{tid} waits until then."[:4000],
+                "queued", int(tid)))
     return live
 
 
@@ -1360,7 +1448,11 @@ def _carried(p, repo: Path, tid: int, tip: str, shas: list[str], src: str, rebas
             or on_push(p, repo, [head], tip) \
             or any(_commit(repo, s) and _holds_part(repo, head, _commit(repo, s), exclude) for s in shas):
         return ""
-    if rebased:
+    if rebased or push.kept_off(p.db.task(tid) or {}, None, (p.config() or {}).get("delivery") or {}):
+        return ""
+    own = own_pushed(p, tid, repo, tip)
+    touched = _pushed_files(repo, own) if own else None
+    if own and touched and _unheld_files(repo, head, own, tip, exclude, touched) == []:
         return ""
     return (f"{src or 'its landing'} ({', '.join(s[:10] for s in shas)}) does not hold its own head "
             f"{head[:10]}, which is on no push branch tip")
@@ -1460,6 +1552,9 @@ def abandon(p, tid: int, why: str) -> str:
         raise ValueError(f"not abandoned: task #{tid} is {task.get('status')}, not done (cancel an open task)")
     if prev := abandoned(p.db, tid):
         raise ValueError(f"task #{tid} is already abandoned ({prev[0]})")
+    if own := own_pushed(p, tid):
+        raise ValueError(f"not abandoned: task #{tid} has its own push on the push branch; record it with "
+                         f"`ttp task {p.name} superseded {tid} {own[-1]}`")
     carry = carriers(p.db, tid)
     shas, src = recorded(p.db, tid, carry)
     rc, words = (0, f"{src}, {shas[0][:10]}") if shas else check(p, p.root, tid=tid)

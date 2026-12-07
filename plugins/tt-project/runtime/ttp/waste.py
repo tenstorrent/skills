@@ -224,6 +224,14 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     prev: dict[int, dict] = {}
     last: dict[int, dict] = {}
     ids = sorted({r["task"] for r in runs if r["task"] is not None})
+    if p is None and runs and Path(db.path).parent.parent.name == "tt-project":
+        from .project import Project
+        p = Project(Path(db.path).parent.parent)
+    if p is not None:
+        from . import landed
+        for tid in set(ids) & sets.get("superseded", set()):
+            if landed.own_pushed(p, tid):
+                sets["superseded"].remove(tid)
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
         for r in db.q(f"SELECT id, task, dir, status FROM runs WHERE task IN ({','.join('?' * len(part))}) "

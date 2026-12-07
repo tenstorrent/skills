@@ -566,7 +566,7 @@ def test_superseded_ref_names_the_branch_of_a_done_task_whose_work_is_in_a_secon
 
     assert ttp_task("superseded", str(tid2), relanded) not in (0, None)
     err = capsys.readouterr().err
-    assert "no branch on record" in err and "--ref <branch>" in err
+    assert "no branch on record" in err and "--ref origin/proj" in err
     assert ttp_task("superseded", str(tid2), relanded[:12], "--ref", f"ttp/t{tid2}-missing") not in (0, None)
     assert str(second) in capsys.readouterr().err, "the error names the repositories checked"
     assert ttp_task("superseded", str(tid2), relanded[:12], "--ref", f"ttp/t{tid2}-x") == 0
@@ -13026,7 +13026,7 @@ def _no_remote_claim_setup(env, monkeypatch, tmp_path, on_branch):
     pushes = p.state / "pushes"
     pushes.mkdir(parents=True, exist_ok=True)
     (pushes / f"t{tid}-own.json").write_text(json.dumps({
-        "run": run, "repo": str(path), "head": head, "sha": head, "remote": "local", "branch": "proj",
+        "run": run, "task": str(tid), "repo": str(path), "head": head, "sha": head, "remote": "local", "branch": "proj",
         "target": "local/proj", "own": True, "status": "pushed", "exit": 0}))
     return p, dmod.Daemon(p.base), tid, head
 
@@ -14321,7 +14321,7 @@ def test_superseded_reads_the_cwd_repository_and_accepts_a_commit_already_on_the
     _git_out(repo, "fetch", "-q", "origin")
     assert ttp_task("superseded", str(tid), unrelated) not in (0, None)
     err = capsys.readouterr().err
-    assert "changes none of the files" in err and "compared:" in err and "--ref <branch>" in err
+    assert "changes none of the files" in err and "compared:" in err and "--ref origin/proj" in err
     assert ttp_task("superseded", str(tid), unrelated, "--ref", "origin/proj") == 0
     assert "recorded as superseded" in capsys.readouterr().out
 
@@ -24765,7 +24765,7 @@ def test_a_failing_own_notes_scan_never_stops_pushq_tend_from_finalizing_a_batch
     assert ev and "the scan broke" in ev[0]["text"], _pq_events(s.p, mark)
 
 
-def _notes_setup(env, monkeypatch, land_code):
+def _notes_setup(env, monkeypatch, land_code, own=False, extra=False):
     """A code task whose branch adds code and a root NOTES.md, its code landed on origin/proj by a
     review that never pushes NOTES.md (delivery.push_exclude_paths); (task id, head, landed sha, review id)."""
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
@@ -24775,10 +24775,16 @@ def _notes_setup(env, monkeypatch, land_code):
     p.set_config("delivery.push_exclude_paths", "NOTES.md")
     _commit(path, "NOTES.md", "".join(f"note line {i} that stays off the push branch\n" for i in range(9)))
     head = _git_out(path, "rev-parse", "HEAD")
+    if extra:
+        _commit(path, "feature.txt", "a code line that is long enough to be counted\n" * 4)
+        head = _git_out(path, "rev-parse", "HEAD")
     if land_code:
-        _git_out(other, "fetch", "-q", str(path), branch)
-        _git_out(other, "cherry-pick", code)
-        _git_out(other, "push", "-q", "origin", "HEAD:proj")
+        if own:
+            _git_out(path, "push", "-q", "origin", f"{code}:proj")
+        else:
+            _git_out(other, "fetch", "-q", str(path), branch)
+            _git_out(other, "cherry-pick", code)
+            _git_out(other, "push", "-q", "origin", "HEAD:proj")
         _git_out(repo, "fetch", "-q", "origin")
     landed = _git_out(repo, "rev-parse", "origin/proj")
     from ttp import integrate
@@ -24791,6 +24797,11 @@ def _notes_setup(env, monkeypatch, land_code):
     p.db.update_task(rid, status="done", updated=now - 4000)
     p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now - 200, tid))
     _ran(p, tid, now - 190)
+    if own:
+        folder = p.state / "pushes"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"t{tid}-own.json").write_text(json.dumps({
+            "task": str(tid), "status": "pushed", "sha": landed, "head": code, "target": "origin/proj"}))
     return p, tid, head, landed, rid
 
 
@@ -24812,7 +24823,108 @@ def test_a_head_adding_unlanded_code_lines_still_reads_dropped(env, monkeypatch)
     lines are left out of the judgement."""
     from ttp import landed
     p, tid, head, _, _ = _notes_setup(env, monkeypatch, land_code=False)
-    assert [t for t, _ in landed.drops(p, record=False)] == [tid], "the unlanded code is still a drop"
+    assert [t for t, _ in landed.drops(p)] == [tid], "the unlanded code is still a drop"
+    ev = p.db.one("SELECT text FROM events WHERE kind='landing_dropped' AND task=?", (tid,))
+    assert ev and "feature.txt" in ev["text"] and "--ref origin/proj" in ev["text"]
+
+
+def test_a_task_own_push_keeps_its_landing_when_its_head_adds_only_new_notes(env, monkeypatch):
+    from ttp import landed
+    p, tid, head, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    p.set_config("delivery.push_exclude_paths", "")
+    from ttp import integrate
+    assert integrate.member_head(p.root, tid) == head
+    assert landed.drops(p, record=False) == []
+    marker = p.state / "pushes" / f"t{tid}-own.json"
+    data = json.loads(marker.read_text())
+    data.pop("task")
+    data["repo"] = str(p.root / "second-land")
+    (p.root / "second-land").mkdir()
+    marker.write_text(json.dumps(data))
+    assert landed.own_pushed(p, tid) == [pushed]
+    marker.write_text(json.dumps({**data, "target": "origin/another"}))
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid], "another destination is no own push-branch landing"
+
+
+def test_an_own_push_does_not_cover_a_duplicate_line_added_to_its_code(env, monkeypatch):
+    from ttp import landed
+    p, tid, _, _, _ = _notes_setup(env, monkeypatch, land_code=True, own=True, extra=True)
+    p.set_config("delivery.push_exclude_paths", "")
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid]
+
+
+@pytest.mark.parametrize("flag,kept", [("local notes only", True), (True, True), (False, False),
+                                       (0, False), ("false", False), ("0", False), ("", False)])
+def test_a_no_push_hand_off_is_not_a_dropped_landing(env, monkeypatch, flag, kept):
+    from ttp import landed
+    p, tid, _, _, _ = _notes_setup(env, monkeypatch, land_code=False)
+    p.db.update_task(tid, result=json.dumps({"status": "done", "no_push": flag}))
+    assert bool(landed.drops(p, record=False)) is not kept
+
+
+def test_own_push_evidence_uses_retired_tips_and_never_accepts_a_failed_scan(env, monkeypatch):
+    from ttp import landed
+    p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    p.set_config("delivery.push_exclude_paths", "")
+    assert landed.retire_tip(p, pushed) == pushed
+    assert landed.own_pushed(p, tid, tip="0" * 40) == [pushed]
+    real = landed._git
+
+    def failed_scan(repo, *args, **kw):
+        if args[:2] == ("diff", "--name-only") and "-z" in args:
+            return subprocess.CompletedProcess(args, 2, "", "cannot read the head")
+        return real(repo, *args, **kw)
+    monkeypatch.setattr(landed, "_git", failed_scan)
+    assert [t for t, _ in landed.drops(p)] == [tid]
+    ev = p.db.one("SELECT text FROM events WHERE kind='landing_dropped' AND task=?", (tid,))
+    assert ev and "unheld-file scan failed" in ev["text"]
+
+
+def test_own_push_evidence_reads_a_local_push_marker(env, monkeypatch, tmp_path):
+    from ttp import landed
+    p, _, tid, head = _no_remote_claim_setup(env, monkeypatch, tmp_path, on_branch=True)
+    p.set_config("delivery.push_branch", "proj")
+    assert landed.own_pushed(p, tid) == [head]
+
+
+def test_an_own_pushed_sha_needs_no_ref_and_cannot_be_abandoned(env, monkeypatch, capsys):
+    from ttp import landed
+    p, tid, head, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    with pytest.raises(ValueError, match=f"superseded {tid} {pushed}"):
+        landed.abandon(p, tid, "dropping the landed work")
+    assert _ttp_task(p, "superseded", str(tid), pushed) == 0
+    assert "recorded as superseded" in capsys.readouterr().out
+    assert landed.superseded(p.db, [tid]) == {tid: [(head, pushed)]}
+
+
+def test_an_empty_own_push_diff_and_a_branchless_task_follow_the_same_rules(env, monkeypatch):
+    from ttp import landed
+    p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    p.set_config("delivery.push_exclude_paths", "")
+    monkeypatch.setattr(landed, "_pushed_files", lambda repo, shas: set())
+    assert [t for t, _ in landed.drops(p, record=False)] == [tid]
+    monkeypatch.undo()
+    bare = p.db.add_task("branchless own push", "s", kind="code", origin="user")
+    p.db.update_task(bare, status="done", branch=None)
+    (p.state / "pushes" / f"t{bare}-own.json").write_text(json.dumps({
+        "status": "pushed", "sha": pushed, "target": "origin/proj"}))
+    assert "recorded as superseded" in landed.record_superseded(p, bare, pushed)
+    assert landed.superseded(p.db, [bare]) == {bare: [("", pushed)]}
+
+
+def test_an_abandoned_task_with_its_own_push_is_not_waste_and_its_facts_say_landed(env, monkeypatch):
+    from ttp import landed, taskfacts, waste
+    p, tid, _, pushed, _ = _notes_setup(env, monkeypatch, land_code=True, own=True)
+    p.set_config("delivery.push_exclude_paths", "")
+    landed.drops(p)
+    p.db.x("INSERT INTO task_abandoned(task, why, ts) VALUES(?,?,?)", (tid, "mistakenly dropped", time.time()))
+    now = time.time()
+    p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+           (tid, "worker", "claude", "ok", now - 10, now, 2.0, "{}"))
+    rep = waste.report(p.db, now - 20, now + 1, p.config())
+    assert rep["buckets"]["superseded"]["runs"] == 0
+    facts = taskfacts.fact_line(p, tid)
+    assert "no push or landing recorded" not in facts and pushed[:10] in facts
 
 
 def test_a_push_whose_worktree_vanished_says_so_and_exits_as_a_harness_fault(env, tmp_path):
