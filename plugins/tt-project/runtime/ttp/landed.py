@@ -1345,7 +1345,7 @@ def drop(p, tid: int, shas: list[str], why: str, event: bool = True, recheck: bo
     exclude = push.exclude_list(((p.config() or {}).get("delivery") or {}).get("push_exclude_paths"))
     files = _unheld_files(p.root, head, shas, tip, exclude) if head and tip else []
     if files:
-        why += f"; unheld lines are in {', '.join(files[:8])}" + (", ..." if len(files) > 8 else "")
+        why += f"; unheld lines are in {', '.join(files)}"
     elif files is None:
         why += "; the unheld-file scan failed, so its file names are unavailable"
     now = time.time()
