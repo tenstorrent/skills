@@ -24,11 +24,22 @@ def test_quoted_commands_the_cli_takes_and_plain_text_pass():
         assert configquote.refused(text) == "", text
 
 
-def test_an_unknown_key_or_a_project_key_with_no_project_is_refused():
+def test_an_unknown_key_a_host_wide_key_per_project_or_a_project_key_with_no_project_is_refused():
     from ttp import configquote
+    assert "did you mean" in configquote.problem("ttp config checks.spill_instal true")
+    assert "ttp config --account machine.max_workers VALUE" in configquote.problem(
+        "ttp config myproject machine.max_workers 3")
+    assert "ttp config --account machine.max_workers VALUE" in configquote.problem("ttp config machine.max_workers 3")
     assert "did you mean" in configquote.problem("ttp config myproject checks.spill_instal true")
     assert "ttp config <project> checks.spill_install true" in configquote.problem(
         "ttp config checks.spill_install true")
+
+
+def test_a_command_on_its_own_line_in_a_code_fence_is_checked_too():
+    from ttp import configquote
+    assert "ttp config <project> checks.spill_install" in configquote.refused(
+        "Run:\n```\n$ ttp config --account checks.spill_install true\n```\n")
+    assert configquote.refused("Run:\n```sh\nttp config myproject checks.spill_install true\n```\n") == ""
 
 
 def test_the_cli_error_names_the_per_project_form():

@@ -2060,9 +2060,8 @@ class Project:
                                f"restore it before changing settings")
         if why := section_value_problem(dotted, value) or key_type_problem(dotted, value):
             raise ValueError(why)
-        if dotted in HOST_WIDE_KEYS:
-            raise ValueError(f"{dotted} is host-wide, one value for every project on this machine: "
-                             f"ttp config --account {dotted} VALUE")
+        if why := host_wide_problem(dotted):
+            raise ValueError(why)
         before = copy.deepcopy(raw)
         node = raw
         parts = dotted.split(".")
@@ -3714,6 +3713,13 @@ def account_key_problem(dotted: str) -> str | None:
         return None
     per = f"; it is set per project: ttp config <project> {dotted} VALUE" if unknown_key_hint(dotted) is None else ""
     return f"{dotted} is not an account-level setting{per}; the account-level ones are: {', '.join(account_keys())}"
+
+
+def host_wide_problem(dotted: str) -> str | None:
+    """Why `ttp config <project> <dotted> VALUE` is refused (one value for every project on this machine), else None."""
+    if dotted in HOST_WIDE_KEYS:
+        return f"{dotted} is host-wide, one value for every project on this machine: ttp config --account {dotted} VALUE"
+    return None
 
 
 def set_account_setting(dotted: str, value: Any) -> None:
