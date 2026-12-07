@@ -5311,7 +5311,7 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
 def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped):
     """A remote check's pytest tree is inside the run directory its EXIT trap removes, on a pass or a stop."""
     from ttp import remotecheck
-    q = tmp_path / "ttp-check.temp0001"
+    q = tmp_path / "ttp-check.temp 0001"
     q.mkdir()
     subprocess.run(["git", "init", "-q", str(q)], check=True)
     host_tmp = tmp_path / "host-tmp"

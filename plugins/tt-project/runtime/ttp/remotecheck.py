@@ -498,7 +498,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
     tmp = f"{q}/.git/ttp-temp"
     cmd = (f"mkdir -p {tmp}\nexport TMPDIR={tmp} TMP={tmp} TEMP={tmp} PYTEST_DEBUG_TEMPROOT={tmp} "
-           f"GIT_CEILING_DIRECTORIES=\"${{GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}}{tmp}:{q}/.git\"\n{cmd}")
+           f"GIT_CEILING_DIRECTORIES=\"${{GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}}\"{tmp}:{q}/.git\n{cmd}")
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
         w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME"'
