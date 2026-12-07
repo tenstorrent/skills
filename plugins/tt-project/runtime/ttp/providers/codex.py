@@ -52,6 +52,7 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -175,10 +176,10 @@ class Codex(Provider):
     def session_paths(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
         # Rollouts are saved as sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME (the
         # run's own, when it had one). A version 7 id (Codex's own) names its day, so only that day and
-        # the ones either side are looked in; the copy a fork writes has a random id and is in today's
-        # folder, so the last three days are looked in. Every day folder is session_paths_wide's search,
-        # off the loop. A daemon step calls this. Not in the
-        # official docs: if the layout moves, this finds nothing and the lost run starts fresh.
+        # the ones either side are looked in, as for a fork's copy (base.new_session_id); any other id
+        # names no day, so the last three days are looked in. Every day folder is session_paths_wide's
+        # search, off the loop. A daemon step calls this. Not in the official docs:
+        # if the layout moves, this finds nothing and the lost run starts fresh.
         if not re.fullmatch(r"[A-Za-z0-9-]+", session_id or ""):
             return []
         days = _session_days(session_id)
@@ -1026,10 +1027,13 @@ def _session_days(session_id: str) -> list[str]:
     """The sessions/ day folders (YYYY/MM/DD) a rollout of `session_id` can be in: a version 7 id starts
     with the creation time in milliseconds, so its day and the ones either side (the folder uses local
     time). [] for any other id, which has no time."""
-    hexed = (session_id or "").replace("-", "")
-    if not (len(hexed) == 32 and hexed[12] == "7" and re.fullmatch(r"[0-9a-fA-F]+", hexed)):
+    try:
+        u = uuid.UUID(session_id or "")
+    except ValueError:
         return []
-    day = datetime.fromtimestamp(int(hexed[:12], 16) / 1000, timezone.utc)
+    if u.version != 7:
+        return []
+    day = datetime.fromtimestamp((u.int >> 80) / 1000, timezone.utc)
     return [(day + timedelta(days=d)).strftime("%Y/%m/%d") for d in range(-ID_DAY_SLACK, ID_DAY_SLACK + 1)]
 
 

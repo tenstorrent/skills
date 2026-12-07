@@ -68,11 +68,11 @@ import json
 import os
 import re
 import time
-import uuid
 
 from . import coordsession
 from .coordroute import OWN_SQL   # the coordinator's own session, never a lane or shadow turn
 from .project import durable_write
+from .providers.base import new_session_id
 from .util import as_float
 
 KEY = "coord_context"
@@ -481,7 +481,7 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
             gap = _resume_gap(src, prov, provider) or _cross_model(src, model) or _fork_rejected(p, task, "resume") \
                 or _hop_capped(p, cfg, src, task) if src else ""
             if src and not gap:
-                new = str(uuid.uuid4())
+                new = new_session_id()
                 gap = prov.start_from_session(src["provider"] or provider, src["session"], cwd, env, new,
                                               src_cwd=_run_cwd(p, src["run"]))
                 if not gap:
@@ -498,7 +498,7 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
                 or _fork_rejected(p, task, "fork")
             if not why:
                 st = p.db.kv(coordsession.KEY)
-                new = str(uuid.uuid4())
+                new = new_session_id()
                 why = prov.start_from_session(str(st.get("provider") or provider), str(st["id"]), cwd, env, new,
                                               tail_tokens=tail, src_cwd=str(p.base))
                 if not why:

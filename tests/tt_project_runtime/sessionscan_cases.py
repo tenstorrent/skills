@@ -208,6 +208,33 @@ def test_sessionscan_codex_looks_in_the_days_of_the_session_only(tmp_path, monke
     assert c.session_paths_wide("aaaa-bbbb", {}, time.monotonic() - 1) == ([], False)   # cut before any day folder
 
 
+def test_sessionscan_codex_finds_a_forked_copy_days_after_the_fork(env, monkeypatch, tmp_path):
+    """A fork's copy gets a time-ordered (version 7) id, so a follow-up or resume a week later still finds
+    it by its day; a random id would be looked for in the last three days only."""
+    from datetime import datetime, timedelta, timezone
+    from ttp import coordsession, ctxfork
+    from ttp.providers import codex as codex_mod, get_provider as get
+    from ttp.providers.base import new_session_id
+    monkeypatch.delenv("TTP_TEST_WORKER_CONTEXT")
+    home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    _fork_fake_codex(tmp_path, monkeypatch)
+    p = make(env)
+    csid = new_session_id()
+    src = _fork_codex_rollout(home, csid)
+    today = home / "sessions" / datetime.now(timezone.utc).strftime("%Y/%m/%d")   # the day its id names
+    today.mkdir(parents=True, exist_ok=True)
+    src.rename(today / src.name)
+    p.db.set_kv(coordsession.KEY, {"id": csid, "provider": "codex", "context_tokens": 7000})
+    got = ctxfork.prepare(p, p.config(), get("codex"), "codex", str(p.root), None)
+    assert got["how"] == "fork", got
+    later = datetime.now(timezone.utc) + timedelta(days=7)
+    monkeypatch.setattr(codex_mod, "_recent_days", lambda: [(later - timedelta(days=d)).strftime("%Y/%m/%d")
+                                                            for d in range(codex_mod.RECENT_DAYS)])
+    _ss_walk_guard(monkeypatch, tmp_path)
+    assert get("codex").session_saved(got["session"], str(p.root), None)
+
+
 def test_sessionscan_cursor_checks_the_cwds_own_chat_folder_only(tmp_path, monkeypatch):
     import hashlib
     import os
