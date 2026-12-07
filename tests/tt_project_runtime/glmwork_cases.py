@@ -867,3 +867,30 @@ def test_a_rearm_scope_applies_to_a_project_with_its_own_glm_work_setting_too(en
     assert glmwork.scope(glmwork.ring_gate(own, "alpha", raw)) == "single_defect"
     own = {"route": {"glm_work": {"on": True, "model": _GW_MODEL, "scope": "all"}}}
     assert glmwork.scope(glmwork.ring_gate(own, "alpha", own)) == "all", "the project's own scope wins"
+
+
+class _OwnDb:
+    path = "/nonexistent/own/tt-project/state/project.db"
+
+
+_GUARDED_SPECS = {
+    "service": "Goal: free the port.\n1. Run `systemctl --user stop ttp-web` before the test.",
+    "ledger": "Goal: record the repair.\n1. Run `ttp machines change add m1 'fix' --undo true --expires 1h`.",
+    "scratch": "Goal: replay it.\n1. Write the replay under ~/.tt-project/scratch/rep and delete it after.",
+    "harness": "Goal: fix the note.\n1. Edit {other}/tt-project/memory/notes.md in the other project.",
+}
+
+
+def test_the_router_keeps_a_task_naming_what_the_glm_guard_refuses_on_the_core_provider(env, tmp_path):
+    from ttp import glmwork
+    cfg = _gw_cfg()
+    cfg["route"]["glm_work"]["device"] = True   # the device keeper stays out of the way of the ledger one
+    (tmp_path / "other" / "tt-project" / "state").mkdir(parents=True)   # another project's harness folder
+    for key, spec in _GUARDED_SPECS.items():
+        got = glmwork.spec_keeps({"kind": "code", "title": "Tidy", "spec": spec.format(other=tmp_path / "other")}, cfg, _OwnDb())
+        assert got.startswith("guard: the task names"), (key, got)
+    for key, spec in {"service": "Never run systemctl --user stop here; fix the parser.",
+                      "own harness": "Goal: fix it in /nonexistent/own/tt-project/harness/x.py.",
+                      "read-only machines": "Goal: read `ttp machines status` and report.",
+                      "plain": "Goal: tidy the helper and add a test."}.items():
+        assert glmwork.spec_keeps({"kind": "code", "title": "Tidy", "spec": spec}, cfg, _OwnDb()) == "", key

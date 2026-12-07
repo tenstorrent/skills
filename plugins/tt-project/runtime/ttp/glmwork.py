@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+from pathlib import Path
 
 from .util import num_in, task_labels
 
@@ -105,6 +107,12 @@ REMOTE_CMD = re.compile(rf"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:{_SSH_OPT})*(?:[\w.-]
 # A `ttp machines` call a spec names, to the end of its code span, clause or line: the guard refuses each one that
 # glmguard.read_only does not call a read (a machine-ledger write), so such a run bounces too (_ledger_write).
 MACHINES_CALL = re.compile(r"\bttp\s+(machines\b(?:[^\n`;|&),.]|\.(?=\S))*)")
+
+# A bench or replay scratch tree a spec names under the harness's home folder: its runs clear it themselves, and the
+# guard refuses a delete there that the run did not make.
+SCRATCH_TREE = re.compile(r"\.tt-project/(?:scratch|model-bench)/")
+# A path a spec names in a project's tt-project folder (its logs, records and rules): a write there is refused.
+HARNESS_PATH = re.compile(r"(?<![\w.-])((?:~|/)[\w.~/-]*?/tt-project)/(?:logs|state|memory|harness|CHARTER\.md|config\.json)\b")
 
 # A spec that has the run commit into the project's harness tree, outside its worktree: the guard refuses
 # every such write, so Opus does that work.
@@ -254,8 +262,6 @@ COMPARE_LINE = ("\nTo read or run another commit's files, copy them into your sc
 # Work and commits stay in the worktree the run was given: one it makes itself is outside what the guard allows.
 WORKTREE_LINE = ("\nWork and commit only in the worktree you were given. Never run `git worktree add` or work in a copy "
                  "under `/tmp`, even if the task text says to work in your own worktree.\n")
-
-
 def code_lines(advisor: bool = False) -> str:
     """The prompt blocks a TT-arm run on a code task gets after the task text."""
     return size_check(advisor) + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
@@ -468,6 +474,14 @@ def _ledger_write(m: re.Match) -> bool:
     return not glmguard.read_only([w for w in words if w[:1] != "-"], [w for w in words if w[:1] == "-"])
 
 
+def _foreign_harness(m: re.Match, db) -> bool:
+    """A HARNESS_PATH match in another project's tt-project folder than `db`'s own (known only with `db`)."""
+    from . import glmguard
+    own = os.path.realpath(Path(db.path).parent.parent) if db is not None else ""
+    d = os.path.realpath(os.path.expanduser(m[1]))
+    return bool(own) and d != own and glmguard.project_dir(Path(d))
+
+
 def _goal_line(task: dict) -> str:
     """`task`'s title and the first line of its own words: what the task is for, apart from later steps."""
     lines = [ln for ln in own_spec(task.get("spec")).splitlines() if ln.strip()]
@@ -569,7 +583,7 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
     own words and resources only. A bounce of a task this keeps was a routing miss, not the arm's (glmshare.quality)."""
     from . import codearm, deviceplan, glmguard
     kind = str(task.get("kind") or "")
-    text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
+    text = raw = f"{task.get('title') or ''}\n{task.get('spec') or ''}"   # raw: a steer's notes count too (the refusals they name)
     if PERSON.search(text) and not drafts_on(cfg) or any(map(PERSON.match, _goal_line(task).splitlines())):
         return "person"   # a task whose goal line opens with an outward post runs on Opus whatever the redirect
     if kind in ("question", "work") and REVIEW_TITLE.search(str(task.get("title") or "")):
@@ -592,6 +606,12 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
         return "guard: the run works on the GLM guard's own files, which a GLM run may not touch"
     if not deviceplan.on(cfg) and (_device(task, cfg) or db is not None and _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
+    for rx, keep, what in ((glmguard.SERVICE_RE, None, "a service stop, start or restart"),
+                           (MACHINES_CALL, _ledger_write, "a machine-ledger write"),
+                           (SCRATCH_TREE, None, "a bench or replay scratch tree"),
+                           (HARNESS_PATH, lambda m: _foreign_harness(m, db), "another project's harness path")):
+        if _unnegated(rx, raw, keep):
+            return f"guard: the task names {what}, which the GLM guard may refuse, so it runs on Opus"
     step = next((w for pos, w in glmguard.named_steps(text, not deviceplan.on(cfg))
                  if not NEGATED.search(text[max(0, pos - 40):pos])), "")
     if step:

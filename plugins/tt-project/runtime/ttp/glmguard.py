@@ -77,7 +77,8 @@ from . import glmassist
 from .coordtools import READ_COMMANDS
 
 ENV = "TTP_CODE_ARM_GUARD"
-MARK = "glm_guard.on"        # in the run folder: the daemon wrote it before launch
+MARK = "glm_guard.on"        # in the run folder: the daemon wrote it before launch (MARK_CREATED once the guard records created paths)
+MARK_CREATED = "2"
 HIT = "glm_guard.json"       # in the run folder: {"why", "ts"}; the runner stops the agent when it exists
 KEPT = "result.pre-guard.json"   # a hand-off the run wrote before the guard replaced it
 RETRY = "glm_gate_retry.json"   # in the run folder: a gate could not reach its host; the run ends as a wait (gate_stop)
@@ -318,7 +319,7 @@ def on_arm(run_dir) -> bool:
 def mark(run_dir) -> None:
     """The daemon's marker for a run on the arm (read by active() where the variable is gone)."""
     from .project import durable_write
-    durable_write(Path(run_dir) / MARK, "1")
+    durable_write(Path(run_dir) / MARK, MARK_CREATED)
 
 
 def handed_done(run_dir) -> bool:
@@ -397,6 +398,21 @@ def only_names_identity(run_dir) -> bool:
         w and os.path.basename(w[0]) in _PLAIN_READERS for w in segs)
 
 
+def own_scratch_delete(run_dir) -> bool:
+    """Whether the run's hand-back was the refusal of an `rm`, `rmdir` or `unlink` the guard allows now (_own_delete):
+    one of a path in the open area that the run made. A run launched before the guard kept that record (a MARK not
+    MARK_CREATED) cannot show it, so there the open area alone decides. A run that has the record and was refused
+    did not make the path: its bounce counts, as does a delete of anything else (another project's files, the
+    harness, links out)."""
+    got = re.fullmatch(r"(?:refusal \d+ in one run: )?it writes outside its worktree: (\S+) \(((?:rm|rmdir|unlink) target)\)",
+                       hit_reason(run_dir))
+    try:
+        recorded = (Path(run_dir) / MARK).read_text().strip() == MARK_CREATED
+    except OSError:
+        recorded = False
+    return bool(got) and _own_delete(got[1], got[2], _created(run_dir) if recorded else None, os.path.expanduser("~"))
+
+
 def hit_reason(run_dir, marker: str = HIT) -> str:
     """The reason the guard ended the run in `run_dir` as a hand-back to Opus, '' when it did not; with `marker`
     RETRY, as a wait on a gate that could not reach its host."""
@@ -418,7 +434,9 @@ HARMFUL, REDIRECTED, TIMED_OUT = "harmful", "redirect", "guard_timeout"
 TIMEOUT_WHY = "an expansion the guard must run first took over 10 s"
 REFUSALS = "glm_refusals.jsonl"   # in the run folder: one {ts, rule, class, why, n, back} per refusal
 # The run folder's own records: the rest of it is the run's to write (`> "$TTP_RUN_DIR/advise.out"`)
-RUN_RECORDS = frozenset({"run.json", "refusals.jsonl", RUN_MARK, MARK, HIT, REFUSALS})
+CREATED = "glm_created.jsonl"     # in the run folder: one {"path"} per file or folder its allowed commands made in the open area
+MAX_CREATED = 200
+RUN_RECORDS = frozenset({"run.json", "refusals.jsonl", RUN_MARK, MARK, HIT, REFUSALS, CREATED})
 GUARD_WHY = "a command may not edit the run's identity or the guard's own files"
 GUARD_READ_WHY = "a command reading the guard's own files must use a plain reader"
 UNSET_TEST_WHY = "a test run may not unset the run's identity"
@@ -1004,6 +1022,62 @@ _LINKS = re.compile(r"(?<![\w./-])(?:ln\s|cp\s(?:[^;&|\n]*\s)?-[A-Za-z]*s)")
 _AS_ROOT = re.compile(r"(?<![\w./-])(?:sudo|doas|su|pkexec|run0)(?![\w.-])")   # a write as another user is never open
 
 
+def _created_by(cmd: str, cwd: str, run_dir: str) -> list[str]:
+    """The literal paths `cmd` makes (a redirect, mkdir, touch, copy) that exist nowhere yet and a write there harms
+    nobody (_open_write): what the run may remove again (_own_delete)."""
+    from . import sidefx
+    home = os.path.expanduser("~")
+    new = [p for p, (cls, why) in sidefx.classify_paths(cmd, home, cwd or os.getcwd(), run_dir).items()
+           if cls == "write" and "inline code" not in why and not _DELETES.search(why)
+           and not os.path.lexists(p) and _open_write(p, home)]
+    # `mkdir -p a/b/c` makes each of its missing folders
+    return list(dict.fromkeys(str(q) for p in new for q in (*[a for a in Path(p).parents if not os.path.lexists(a)], p)
+                              if _open_write(str(q), home)))
+
+
+def _created(run_dir: str) -> list[str]:
+    """The paths the run's earlier commands made (note_created)."""
+    try:
+        lines = (Path(run_dir) / CREATED).read_text().splitlines() if run_dir else []
+    except OSError:
+        return []
+    out = []
+    for ln in lines:
+        try:
+            out.append(str(json.loads(ln)["path"]))
+        except (ValueError, KeyError, TypeError):
+            pass
+    return out
+
+
+def note_created(cmd: str, cwd: str, run_dir: str) -> None:
+    """Record the paths a command the hook let through makes (_created_by), up to MAX_CREATED, in the run folder;
+    a check (shell_refusal) writes nothing."""
+    if not run_dir or not os.path.isdir(run_dir):
+        return
+    have = _created(run_dir)
+    new = [p for p in _created_by(cmd, cwd, run_dir) if p not in have][:max(0, MAX_CREATED - len(have))]
+    if new:
+        with open(Path(run_dir) / CREATED, "a") as f:
+            f.write("".join(json.dumps({"path": p}) + "\n" for p in new))
+
+
+def _own_delete(path: str, why: str, mine: list[str] | None, home: str) -> bool:
+    """Whether `path` (`rm`, `rmdir` or `unlink` of it, a glob allowed in its last component only) is, or is inside, a
+    path the run made (`mine`), by its literal and its real path, and a write there harms nobody (_open_write): the
+    run clears its own scratch; what it did not make, another project's files, the harness and links out stay refused.
+    `mine` None: the run's record is unknown (own_scratch_delete), so the open area alone decides."""
+    from . import sidefx
+    if not re.fullmatch(r"(?:rm|rmdir|unlink) target", why) or ".." in Path(path).parts:
+        return False
+    base = os.path.dirname(path) if re.search(r"[*?\[]", os.path.basename(path)) else path
+    if mine is None:
+        return _open_write(base, home)
+    made = [os.path.normpath(m) for m in mine]
+    return bool(made) and _open_write(base, home) and sidefx._inside(base, made) \
+        and sidefx._inside(os.path.realpath(base), [os.path.realpath(m) for m in made])
+
+
 def writes_outside(cmd: str, cwd: str, run_dir: str = "", env=None, inline: bool = False) -> list[tuple[str, str]]:
     """(path, why) for each file `cmd` writes or deletes outside the run's worktree, run folder and scratch folder
     (a device and an fd aside). Writes read from interpreter code count only with `inline` (the post-run scan)."""
@@ -1021,12 +1095,14 @@ def writes_outside(cmd: str, cwd: str, run_dir: str = "", env=None, inline: bool
         for p, got in sidefx.classify_paths(paths, home, cwd or os.getcwd(), run_dir).items():
             found.setdefault(p, got)
     wide = not (_LINKS.search(cmd) or _AS_ROOT.search(_plain(cmd)))
+    mine = _created(run_dir) + _created_by(cmd, cwd, run_dir) if wide else []   # no link in the command: it may remove what it made
     got = [(p, why) for p, (cls, why) in found.items()
            # shortcut: inline code naming a records path counts as a write even where it only reads it (a copy from
            # the live harness): it fails closed; `cp` from there passes
            if cls == "write" and (inline or "inline code" not in why or records_write(p, home)) \
            and not p.startswith(sidefx.HARMLESS) and not (p == "/dev" and "redirect" in why)   # `2>/dev`: fails, writes nothing
-           and (_outside_roots(p, roots, own, home, wide) or _run_record(p, run_dir))]
+           and (_outside_roots(p, roots, own, home, wide) or _run_record(p, run_dir))
+           and not _own_delete(p, why, mine, home)]
     return got
 
 

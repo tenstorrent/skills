@@ -391,7 +391,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
         wants = effort.wants_deep(t.get("result"))
-        kept = arm == "glm" and (bounced or wants) and (glmwork.spec_keeps(t, cfg) or keeps and keeps(t))   # a routing miss: the router keeps it on core now
+        kept = arm == "glm" and (bounced or wants) and (glmwork.spec_keeps(t, cfg, db) or keeps and keeps(t))   # a routing miss: the router keeps it on core now
         counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"])]
         if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
             continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
@@ -435,11 +435,12 @@ def _policy_keeps(p):
 def _infra_bounce(run_dir) -> bool:
     """Whether a bounce of the run in `run_dir` was the harness's own fault, which counts against no arm:
     its guard timed out (glmguard.TIMED_OUT), the guard refused a read-only command for naming the run's identity
-    (glmguard.only_names_identity), or its last Opus advisor call timed out (glmassist.last_call_timed_out) and no
-    guard refusal followed."""
+    (glmguard.only_names_identity) or an rm of a path the run may clear (glmguard.own_scratch_delete), or its last
+    Opus advisor call timed out (glmassist.last_call_timed_out) and no guard refusal followed."""
     from . import glmassist, glmguard
     kind = glmguard.hit_kind(run_dir)
-    return kind == glmguard.TIMED_OUT or bool(kind) and glmguard.only_names_identity(run_dir) \
+    return kind == glmguard.TIMED_OUT or bool(kind) and (glmguard.only_names_identity(run_dir)
+                                                         or glmguard.own_scratch_delete(run_dir)) \
         or not kind and bool(run_dir) and glmassist.last_call_timed_out(run_dir)
 
 

@@ -1645,6 +1645,12 @@ def pre_tool_use(payload: dict, stage: str = "before") -> tuple[dict | None, Non
         _log_refusal(_refusal_command(payload), kind=_refusal["kind"],
                      reason=str(spec.get("permissionDecisionReason") or ""),
                      **{k: _refusal[v] for k, v in (("guard", "guard"), ("class", "cls")) if _refusal[v]})
+    elif spec.get("permissionDecision") != "deny" and payload.get("tool_name") == "Bash" \
+            and isinstance(judged.get("tool_input"), dict):
+        from . import glmguard
+        if glmguard.glm_run() is not None:   # what an allowed command makes, the run may remove again
+            glmguard.note_created(str(judged["tool_input"].get("command") or ""), str(payload.get("cwd") or ""),
+                                  os.environ.get("TTP_RUN_DIR", ""))
     return out, None
 
 

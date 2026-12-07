@@ -1095,6 +1095,10 @@ def test_glm_guard_checks_write_nothing_and_the_live_hook_lets_every_runs_temp_w
         assert pre(f"mkdir -p {u} && echo x > {u}/a") != "deny"
         os.mkdir(u)
         assert pre("ttp land 5") == "deny"
+        assert u in glmguard._created(str(rd)), "the live hook records what an allowed command made"
+        v = f"{u}-denied"
+        assert pre(f"mkdir -p {v} && ttp land 5") == "deny"
+        assert v not in glmguard._created(str(rd)), "a refused command made nothing"
         monkeypatch.setenv("TTP_RUN_DIR", str(rd2))
         assert pre(f"echo y > {u}/c") != "deny", "another run's write there harms no one either"
     finally:
@@ -4175,6 +4179,75 @@ def test_the_judge_counts_a_guard_refusal_of_a_read_only_command_naming_the_iden
     (rd / hook.REFUSALS_FILE).write_text(json.dumps({"guard": "records", "reason": "it writes outside its worktree: /x",
                                                      "command": grep}) + "\n")
     assert not glmshare._infra_bounce(str(rd))
+
+
+@_pytest.mark.away_from_tmp
+def test_glm_guard_lets_a_run_delete_the_scratch_it_made_and_refuses_the_rest(monkeypatch, tmp_path):
+    """cells: guard_own_scratch_rm"""
+    from ttp import glmguard
+    wt, rd = _glm_run_env(monkeypatch, tmp_path)
+    mine = Path("/tmp") / f"ttp-guard-test-{os.getpid()}"
+    theirs = Path("/tmp") / f"ttp-guard-test-other-{os.getpid()}"
+    theirs.mkdir(exist_ok=True)
+    try:
+        run = lambda cmd: glmguard.shell_refusal(cmd, str(wt), str(rd), {"TTP_RUN_DIR": str(rd)})
+        make = f"mkdir -p {mine}/rep && echo x > {mine}/rep/a.log"
+        assert run(make) is None   # the run makes it, then clears it
+        assert not (rd / glmguard.CREATED).exists(), "a check writes nothing"
+        glmguard.note_created(make, str(wt), str(rd))   # the live hook, once the command was let through
+        mine.mkdir(exist_ok=True)
+        (mine / "rep").mkdir(exist_ok=True)
+        assert run(f"rm -f {mine}/rep/*.log") is None, "a glob below a path the run made"
+        assert run(f"rm -rf {mine}/rep") is None
+        assert run(f"rm -rf {mine}") is None
+        for cmd in (f"rm -f {theirs}/*.log", f"rm -f {mine}/../{theirs.name}/*.log", "rm -rf /tmp/*",
+                    f"rm -rf {tmp_path}/proj/state"):
+            assert "it writes outside its worktree" in (run(cmd) or ""), cmd
+        assert run(f"rm -f {mine}/rep/*.log {theirs}/*.log"), "one glob the run did not make refuses the whole command"
+    finally:
+        shutil.rmtree(mine, ignore_errors=True)
+        shutil.rmtree(theirs, ignore_errors=True)
+
+
+@_pytest.mark.away_from_tmp
+def test_the_judge_counts_a_refusal_of_a_delete_the_guard_now_allows_as_no_bounce_and_no_other(tmp_path):
+    """cells: judge_own_scratch_rm"""
+    from ttp import glmguard, glmshare
+    area = Path("/tmp") / f"ttp-guard-test-{os.getpid()}"
+    (area / "other" / "tt-project" / "state").mkdir(parents=True, exist_ok=True)
+    try:
+        home = Path.home()
+        cases = [(f"{area}/rep (rm target)", True), (f"{area}/rep/*.log (rm target)", True),
+                 (f"{area}/rep (rmdir target)", True),
+                 (f"{area}/../rep (rm target)", False),             # climbs out
+                 (f"{area}/rep (sed -i target)", False),            # an overwrite, not a delete
+                 (f"{home}/.hidden-entry/keys (rm target)", False),
+                 (f"{area}/other/tt-project/state (rm target)", False),   # another project's harness
+                 ("/etc/hosts (rm target)", False), (f"{area}/$X (rm target)", False)]
+        got = []
+        for i, (what, _) in enumerate(cases):
+            rd = tmp_path / str(i)
+            rd.mkdir()
+            glmguard.hit(rd, f"it writes outside its worktree: {what}")
+            got.append(glmshare._infra_bounce(str(rd)))
+        assert got == [ok for _, ok in cases]
+        rd = tmp_path / "other"   # any other refusal keeps counting
+        rd.mkdir()
+        glmguard.hit(rd, "it stops a service")
+        assert not glmshare._infra_bounce(str(rd))
+        rd = tmp_path / "third"   # the hand-back the count of refusals made carries that prefix
+        rd.mkdir()
+        glmguard.hit(rd, f"refusal 3 in one run: it writes outside its worktree: {area}/rep/*.log (rm target)")
+        assert glmshare._infra_bounce(str(rd))
+        rd = tmp_path / "new"   # a run that keeps the record of what it made and was refused did not make the path
+        rd.mkdir()
+        glmguard.mark(rd)
+        glmguard.hit(rd, f"it writes outside its worktree: {area}/rep (rm target)")
+        assert not glmshare._infra_bounce(str(rd))
+        (rd / glmguard.CREATED).write_text(json.dumps({"path": f"{area}/rep"}) + "\n")
+        assert glmshare._infra_bounce(str(rd))
+    finally:
+        shutil.rmtree(area, ignore_errors=True)
 
 
 @_pytest.mark.away_from_tmp
