@@ -48,6 +48,8 @@ def test_a_shell_comment_or_a_following_command_is_not_read_as_arguments():
     from ttp import configquote
     assert configquote.refused("```\nttp config myproject checks.spill_install true  # turn it on\n```") == ""
     assert configquote.refused("`ttp config myproject checks.spill_install true && ttp restart`") == ""
+    assert configquote.refused("`ttp config myproject checks.spill_install true; ttp restart`") == ""
+    assert configquote.refused("`ttp config myproject checks.spill_install true|tee x`") == ""
 
 
 def test_the_cli_error_names_the_per_project_form():

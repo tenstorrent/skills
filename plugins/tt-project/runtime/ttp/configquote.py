@@ -23,13 +23,10 @@ def problem(cmd: str) -> str | None:
     """Why `ttp config` would refuse the setting command `cmd` ("ttp config ..."), else None."""
     from .project import _known_keys, account_key_problem, host_wide_problem, unknown_key_hint
     try:
-        words = shlex.split(cmd, comments=True)[2:]
+        # The next shell command is not this one's arguments; a cut inside a quoted value fails to parse and passes.
+        words = shlex.split(re.split(r"&&|\|\||[;|]", cmd, maxsplit=1)[0], comments=True)[2:]
     except ValueError:
         return None
-    for i, w in enumerate(words):
-        if w in ("&&", "||", ";", "|"):   # the next shell command is not this one's arguments
-            words = words[:i]
-            break
     pos, flags, add, it = [], set(), None, iter(words)
     for w in it:
         if not w.startswith("--"):
