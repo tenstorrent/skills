@@ -740,13 +740,21 @@ def _api_form_problem(args: list[str], stdin_text: str | None, cfg: dict | None,
     rest = REST_PR_RE.match(endpoint) and method in ("POST", "PATCH")
     if not rest and not prbody.is_graphql(endpoint):
         return None
+    tagged = []
     try:
-        action, bodies = ("edit", prbody._rest_bodies(args, stdin_text, None)) if rest else \
-            prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False)
+        bodies = prbody._rest_bodies(args, stdin_text, None) if rest else \
+            prbody._graphql_bodies(args, stdin_text, None, match=prbody.GQL_PR_ONLY_RE.search, issues=False,
+                                   tagged=tagged)[1]
     except prbody._Unread:
         return None   # gh cannot send what it cannot read either
-    return body_form_problem(bodies, _project_config() if cfg is None else cfg,
-                             live_body=live_body if action == "edit" else None)
+    if rest:
+        tagged = [("edit", b) for b in bodies]
+    config = _project_config() if cfg is None else cfg
+    for action, body in tagged:
+        why = body_form_problem([body], config, live_body=live_body if action == "edit" else None)
+        if why:
+            return why
+    return None
 
 
 def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None = None,
@@ -756,7 +764,7 @@ def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None
     A body it cannot read yet (stdin, a file the same command writes) is left to the wrapper."""
     from . import prread
     live_body = prread.recorded_body(args, stdin_text)
-    if args[:2] in (["pr", "create"], ["pr", "edit"]):
+    if args[:2] in (["pr", "create"], ["pr", "edit"], ["issue", "edit"]):
         return _form_problem(args[1], args[2:], stdin_text, cfg, cwd, live_body)
     if args[:1] == ["api"]:
         return _api_form_problem(args[1:], stdin_text, cfg, live_body)

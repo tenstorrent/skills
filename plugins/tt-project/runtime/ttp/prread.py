@@ -20,8 +20,7 @@ from .project import durable_write
 from .util import flocked, read_dict
 
 VIEW_VALUES = {"-R", "--repo", "--json", "-q", "--jq", "-t", "--template"}
-STATE = "pr-bodies.json"
-LIVE_STATE = "pr-live.json"
+STATE, LIVE_STATE = "pr-bodies.json", "pr-live.json"
 FETCH_TIMEOUT_S = 60
 GQL_EDIT_RE = re.compile(r"\b(updatePullRequest|updateIssue)\b")
 
@@ -123,34 +122,32 @@ def _fetch_alias(fetch: list[str]) -> str:
 
 def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
     """The live body this run recorded for this edit's PR or GraphQL node, if it read it."""
+    from .prbody import _repo_name
+    from .prguard import REST_PR_RE, pr_key
     run = os.environ.get("TTP_RUN_DIR")
     what = run and _edit_target(args, stdin_text, "")
     if not what or isinstance(what, str) or what[0] != "edit":
         return None
     fetch = what[1]
-    aliases = [_fetch_alias(fetch)]
+    aliases, number = [_fetch_alias(fetch)], ""
     if fetch[:2] == ["pr", "view"]:
         target = fetch[2] if len(fetch) > 2 and not fetch[2].startswith("-") else ""
-        repo = os.environ.get("GH_REPO", "")
-        for flag in ("-R", "--repo"):
-            if flag in fetch:
-                repo = fetch[fetch.index(flag) + 1]
+        repo = next((fetch[i + 1] for i, x in enumerate(fetch[:-1]) if x in ("-R", "--repo")),
+                    os.environ.get("GH_REPO", ""))
+        number = target.lstrip("#") if target.lstrip("#").isdigit() else ""
         if target.startswith(("http://", "https://")):
-            from .prguard import pr_key
             aliases.append(pr_key(target))
         elif target and repo:
-            from .prbody import _repo_name
             name = _repo_name(repo)
-            aliases.append(f"{name.lower()}#{target.lstrip('#')}" if name else "")
+            aliases.append(f"{name}#{target.lstrip('#')}" if name else "")
     elif fetch[:1] == ["api"]:
-        from .prguard import REST_PR_RE
         aliases += [x[3:] for x in fetch if x.startswith("id=")]
-        for arg in fetch[1:]:
-            m = REST_PR_RE.match(arg)
-            if m and m.group(4):
-                aliases.append(f"{m.group(1)}/{m.group(2)}#{m.group(4)}".lower())
+        matches = [REST_PR_RE.match(x) for x in fetch[1:]]
+        aliases += [f"{m.group(1)}/{m.group(2)}#{m.group(4)}".lower() for m in matches if m and m.group(4)]
     records = read_dict(Path(run) / LIVE_STATE)
-    return next((records[k] for k in aliases if k in records), None)
+    matches = [v for k, v in records.items() if number and k.endswith("#" + number)]
+    return next((records[k] for k in aliases if k in records),
+                matches[0] if len(matches) == 1 else None)
 
 
 def gate_body_edit(args: list[str], real: str, stdin_text: str | None,

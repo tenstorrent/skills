@@ -425,7 +425,8 @@ def graphql_bodies_any(args: list[str], stdin_text: str | None, cwd: str | None,
 
 def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, real: str | None = None,
                     host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True,
-                    nodes: list[str] | None = None) -> tuple[str, list[str]]:
+                    nodes: list[str] | None = None,
+                    tagged: list[tuple[str, str]] | None = None) -> tuple[str, list[str]]:
     """The action and the PR bodies a GraphQL createPullRequest or updatePullRequest sets, and an
     updateIssue's unless every node it names is a plain issue (`issues`). Only the queries `match`
     keeps are read."""
@@ -461,7 +462,8 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
     for q in queries:
         if issues and not GQL_PR_ONLY_RE.search(q) and _plain_issues(q, variable, value, real, host):
             continue
-        for block, string, var in GQL_BODY_RE.findall(q):
+        for m in GQL_BODY_RE.finditer(q):
+            block, string, var = m.groups()
             if var:
                 bodies.append(_text(variable(var)))
             elif string or not block:
@@ -470,17 +472,26 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
                 except ValueError:
                     bodies.append(string)
             else:
-                bodies.append(textwrap.dedent(block.replace('\\"""', '"""')).strip("\n"))
-        for var in GQL_INPUT_VAR_RE.findall(q):   # the whole input object passed as a variable
-            v = variable(var)
+                bodies.append(textwrap.dedent(block.replace('\\\"\"\"', '"""')).strip("\n"))
+            if tagged is not None:
+                tagged.append((_graphql_action_at(q, m.start()), bodies[-1]))
+        for m in GQL_INPUT_VAR_RE.finditer(q):   # the whole input object passed as a variable
+            v = variable(m.group(1))
             if isinstance(v, dict) and "body" in v:
                 bodies.append(_text(value(v["body"])))
+                if tagged is not None:
+                    tagged.append((_graphql_action_at(q, m.start()), bodies[-1]))
         if nodes is not None:
             try:
                 nodes.extend(_graphql_ids(q, variable, value))
             except _Unread:
                 pass   # no node to fetch: the edit keeps the read-before-edit refusal
     return action, bodies
+
+
+def _graphql_action_at(q: str, pos: int) -> str:
+    operations = list(GQL_PR_ONLY_RE.finditer(q, 0, pos))
+    return "create" if operations and operations[-1].group(1) == "createPullRequest" else "edit"
 
 
 def _graphql_ids(q: str, variable, value) -> list[str]:

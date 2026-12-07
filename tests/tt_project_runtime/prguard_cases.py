@@ -546,7 +546,7 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
                                   "tool_input": {"command": shlex.join(("gh", *args))}})[0]
         assert not (out and out["hookSpecificOutput"]["permissionDecision"] == "deny"), out
 
-    args = ("pr", "edit", "7", "-R", "acme/widgets", "--body-file", str(edit))
+    args = ("pr", "edit", "7", "--body-file", str(edit))
     hook_allows(args)
     rc, err, ran = gh(*args)
     assert rc == 0 and len(ran) == 1, err
@@ -575,6 +575,9 @@ def test_pr_body_edit_cap_compares_the_new_prose_with_the_live_body(env, tmp_pat
     why = prguard._api_form_problem(["graphql", "-f", mixed, "-f", "new=" + "word\n" * 361,
                                      "-f", f"body={same}"], None, p.config(), live_body=live.read_text())
     assert why and "361 words of prose, over the cap of 360" in why, why
+    why = prguard._api_form_problem(["graphql", "-f", mixed, "-f", "new=short",
+                                     "-f", f"body={same}"], None, p.config(), live_body=live.read_text())
+    assert why is None, why
 
     edit.write_text(same + "added\n")
     assert gh("pr", "view", "7", "-R", "acme/widgets")[0] == 0
