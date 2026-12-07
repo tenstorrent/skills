@@ -153,7 +153,12 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
     if not what:
         return allow() if allow else None
     kind, fetch, body = what
-    live = _gh_fetch(real, fetch)
+    try:
+        live = _gh_fetch(real, fetch)
+    except Queued:
+        if kind == "edit":
+            raise
+        live = None
     state = Path(run) / STATE
     if live is None:
         if kind == "edit":

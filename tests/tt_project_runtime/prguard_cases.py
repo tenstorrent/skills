@@ -961,6 +961,13 @@ def test_a_pr_body_edit_whose_live_body_read_fails_still_refuses(env, tmp_path, 
     assert rc == 1 and ran == [] and "could not read" in err
 
 
+def test_a_plain_pr_body_read_still_runs_when_the_guard_fetch_is_queued(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_BODY_RC", "75")
+    gh, _, _ = _body_race(env, tmp_path)
+    rc, err, _ = gh("pr", "view", "7", "-R", "acme/widgets", "--json", "title,body")
+    assert rc == 0, err
+
+
 def test_a_pr_body_edit_with_no_read_is_refused_once_then_passes(env, tmp_path):
     gh, run, live = _body_race(env, tmp_path)
     edit = ("api", "-X", "PATCH", "repos/acme/widgets/pulls/7", "-f", "body=new")
