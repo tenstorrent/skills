@@ -4,6 +4,10 @@
 # no network is needed.
 from __future__ import annotations
 
+# A run on the fake spill host works in tmp_path/remote/ttp-check.*; the marker names that folder so it never
+# depends on the temp root (a spill run's own TMPDIR holds /ttp-check. and /.git/ too).
+REMOTE_MARK = "/remote/ttp-check."
+
 _RC_FAKE_SSH = r'''#!/bin/sh
 # A fake ssh: drops -o options and the host, runs the last argument with sh -c. Host "down" is
 # unreachable; FAKE_SSH_FAIL=<text> exits 255 at once on a script holding it (reading nothing);
@@ -168,7 +172,7 @@ def test_a_remote_check_runs_on_a_git_checkout_of_exactly_head_and_cleans_up(tmp
     assert (out / "tree").read_text().strip() == tree, "the exact head, as git archive copies it"
     assert (out / "status").read_text() == "" and (out / "a").read_text() == "a\n"
     assert (out / "env").read_text() == 'hi "there"'
-    assert "/ttp-check." in (out / "pwd").read_text() and "hello" in said and "ttp-remote-rc" not in said
+    assert REMOTE_MARK in (out / "pwd").read_text() and "hello" in said and "ttp-remote-rc" not in said
     assert _rc_left(tmp_path) == []
     assert _rc_run(tmp_path, repo, "exit 3")[0] == 3
     rc, said = _rc_run(tmp_path, repo, "exit 75")
@@ -499,7 +503,7 @@ def test_ttp_checks_on_a_check_host_names_it_and_waits_when_it_cannot_reach_it(e
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["hosts"] == {cmd: "box1"}, rec
     assert f"$ {cmd} (on box1)" in (run / "checks.log").read_text()
-    assert "/ttp-check." in log.read_text() and _rc_left(tmp_path) == []
+    assert REMOTE_MARK in log.read_text() and _rc_left(tmp_path) == []
     tasks = p.db.one("SELECT COUNT(*) n FROM tasks")["n"]
     for host, fake in (("down", {}), ("box1", {"FAKE_SSH_FAIL": "mktemp"})):
         for k, v in fake.items():
@@ -559,7 +563,7 @@ def test_ttp_push_runs_its_checks_on_the_check_host_and_waits_when_ssh_fails(env
     monkeypatch.setenv("FAKE_REMOTE_TMP", str(remote))
     _commit(repo, "mine.txt", "mine\n")
     assert _ttp_push() == 0
-    assert "/ttp-check." in log.read_text()
+    assert REMOTE_MARK in log.read_text()
     _commit(repo, "more.txt", "more\n")
     monkeypatch.setenv("FAKE_SSH_FAIL", "mktemp")   # reachable for the probe, gone for the check
     assert _ttp_push() == push.BUSY
@@ -582,7 +586,7 @@ def test_a_push_batch_runs_on_the_check_host_and_holds_on_its_fault(env, monkeyp
     monkeypatch.setenv("FAKE_REMOTE_TMP", str(remote))
     rc, m = _run_batch(p, _batch_marker(p, [_entry(repo, "e1", {"plugins/p/f1.txt": "1\n"})]), monkeypatch)
     assert rc == 0 and m["outcome"] == "pushed", m
-    assert "/ttp-check." in log.read_text()
+    assert REMOTE_MARK in log.read_text()
     monkeypatch.setenv("FAKE_SSH_FAIL", "mktemp")
     rc, m = _run_batch(p, _batch_marker(p, [_entry(repo, "e2", {"plugins/p/f2.txt": "2\n"})], bid="b2"), monkeypatch)
     assert rc == push.BUSY and m["outcome"] == "env_fault" and _statuses(m) == ["requeued"], m
@@ -645,7 +649,7 @@ def test_a_paused_fixed_check_host_is_a_fault_with_no_ssh_and_runs_again_once_th
     (run / "checks.json").unlink()
     cli.main(["checks", "--fresh"])
     assert json.loads((run / "checks.json").read_text())["passed"] is True
-    assert "/ttp-check." in log.read_text() and ssh_calls(), "it ran there"
+    assert REMOTE_MARK in log.read_text() and ssh_calls(), "it ran there"
     pauses[0][0](True)
     p.set_config("delivery.push_checks", [{"run": cmd, "host": "local"}])
     n = len(ssh_calls())
@@ -776,7 +780,7 @@ def test_busy_checks_spill_to_the_first_reachable_allowed_host_and_name_it(env, 
     text = (run / "checks.log").read_text()
     assert "down (ssh cannot reach it" in text and "spilling to check-host-b" in text, text
     assert f"$ {cmd} (on check-host-b)" in text
-    assert "/ttp-check." in log.read_text() and _rc_left(tmp_path) == []
+    assert REMOTE_MARK in log.read_text() and _rc_left(tmp_path) == []
     assert checkspill.holders(p.name) == [], "the claim ends with the run"
     claim = checkspill._claim("check-host-a", 1, {"project": p.name, "task": "7", "pid": os.getpid(),
                                                   "since": time.time(), "what": "pytest -q", "host": "check-host-a"})
@@ -814,7 +818,7 @@ def test_spill_skips_hosts_that_are_not_allowed_busy_or_down_and_keeps_waiting_h
     for why in ("unlisted (not in the machines list",
                 "check-host-c (paused: user hold)", "down (ssh cannot reach it", "check-host-a (its "):
         assert why in text, (why, text)
-    assert "/ttp-check." not in log.read_text(), "it ran here"
+    assert REMOTE_MARK not in log.read_text(), "it ran here"
     assert checkspill.allowed(p, p.config(), "check-host-a") == ""
 
 
@@ -866,7 +870,7 @@ def test_spill_skips_a_host_another_project_paused_by_alias_or_host_name_until_t
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     text = (run / "checks.log").read_text()
     assert "check-host-a (paused by third: held); check-host-b (paused by other: repair)" in text, text
-    assert "/ttp-check." not in log.read_text(), "it ran here"
+    assert REMOTE_MARK not in log.read_text(), "it ran here"
     shared.update_pause("check-host-a", lambda was: None)
     other.db.set_kv(dbm.PAUSED_RESOURCES_KEY, {})
     assert checkspill.allowed(p, p.config(), "check-host-a") == checkspill.allowed(p, p.config(), "check-host-b") == ""
@@ -920,7 +924,7 @@ def test_spill_hosts_set_while_a_run_waits_take_it_at_its_next_bound(env, tmp_pa
     assert rec["head"] == head, rec
     assert "spilling to check-host-a" in (run / "checks.log").read_text()
     ran = log.read_text()
-    assert "/ttp-check." in ran and "a\n" in ran and "moved" not in ran, ran
+    assert REMOTE_MARK in ran and "a\n" in ran and "moved" not in ran, ran
 
 
 def test_a_run_with_no_spill_hosts_keeps_waiting_here_in_bounds(env, tmp_path, monkeypatch):
@@ -943,7 +947,7 @@ def test_a_run_with_no_spill_hosts_keeps_waiting_here_in_bounds(env, tmp_path, m
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     assert picks == [] and "spilling" not in (run / "checks.log").read_text()
-    assert "/ttp-check." not in log.read_text(), "it ran here"
+    assert REMOTE_MARK not in log.read_text(), "it ran here"
     assert len(reads) >= 4, "the spill settings are read again at each bound"
 
 
@@ -955,7 +959,7 @@ def test_a_run_that_does_not_pass_on_a_spill_host_runs_again_here(env, tmp_path,
     from ttp import checkspill, cli, envfault
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     log = tmp_path / "where.log"
-    cmd = f'case "$PWD" in */ttp-check.*) pwd >> {log}; exit 1;; esac; pwd >> {log}'
+    cmd = f'case "$PWD" in */remote/ttp-check.*) pwd >> {log}; exit 1;; esac; pwd >> {log}'
     p.set_config("delivery.push_checks", [cmd])
     real_off = checkspill.spill_off_add
     lane = None
@@ -983,7 +987,7 @@ def test_a_run_that_does_not_pass_on_a_spill_host_runs_again_here(env, tmp_path,
         text = (run / "checks.log").read_text()
         assert "did not pass on spill host check-host-a" in text, text
         where = log.read_text().splitlines()
-        assert where and "/ttp-check." not in where[-1], where
+        assert where and REMOTE_MARK not in where[-1], where
         assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
 
 
@@ -1000,7 +1004,7 @@ def test_a_rerun_here_after_a_spill_failure_checks_the_spilled_commit_whatever_t
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     log = tmp_path / "where.log"
     p.set_config("delivery.push_checks", [f'cat a.txt >> {log}; test -e b.txt && exit 1; '
-                                          'case "$PWD" in */ttp-check.*) exit 1;; esac; exit 0'])
+                                          'case "$PWD" in */remote/ttp-check.*) exit 1;; esac; exit 0'])
     real_off = checkspill.spill_off_add
     lane = None
 
@@ -1081,10 +1085,10 @@ def test_a_spilled_run_stays_on_its_spill_host_when_the_shared_ssh_connection_re
         assert rec["passed"] is True and remotecheck.MUX_REFUSED in text, (refusals, rec)
         where = log.read_text().splitlines()
         if refusals == "1":
-            assert rec["spilled_to"] == "check-host-a" and len(where) == 1 and "/ttp-check." in where[0], rec
+            assert rec["spilled_to"] == "check-host-a" and len(where) == 1 and REMOTE_MARK in where[0], rec
             assert "did not pass on spill host" not in text, text
         else:
-            assert "spilled_to" not in rec and "/ttp-check." not in where[-1], (rec, where)
+            assert "spilled_to" not in rec and REMOTE_MARK not in where[-1], (rec, where)
             assert "did not pass on spill host check-host-a" in text and "on each of 3 tries" in text, text
         assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
         assert _rc_left(tmp_path) == []
@@ -1124,7 +1128,7 @@ def test_a_run_that_fails_tests_on_a_spill_host_reruns_only_those_tests_here_and
     fail = ("printf 'FAILED tests/test_x.py::test_a - boom\\nFAILED tests/test_y.py::test_b - boom\\n"
             "%s\\n' \"$TAIL\"; exit 1")
     cmd = (f'echo "$PWD ids=$(printf %s \"$TTP_PYTEST_SELECT_IDS\" | tr \'\\n\' ,)" >> {log}; '
-           f'case "$PWD" in */ttp-check.*) {fail};; esac; test -e {mark} && {{ {fail}; }}; exit 0')
+           f'case "$PWD" in */remote/ttp-check.*) {fail};; esac; test -e {mark} && {{ {fail}; }}; exit 0')
     p.set_config("delivery.push_checks", [cmd])
     for tail, fails_here, passed, ids in (
             ("2 failed, 9 passed in 0.10s", False, True, "tests/test_x.py::test_a,tests/test_y.py::test_b"),
@@ -1147,7 +1151,7 @@ def test_a_run_that_fails_tests_on_a_spill_host_reruns_only_those_tests_here_and
         assert "did not pass on spill host check-host-a (exit 1)" in text, text
         assert ("running only the 2 test(s)" in text) is bool(ids), text
         where = log.read_text().splitlines()
-        assert "/ttp-check." in where[0] and "/ttp-check." not in where[-1], where
+        assert REMOTE_MARK in where[0] and REMOTE_MARK not in where[-1], where
         assert where[-1].endswith(f"ids={ids}"), where
 
 
@@ -1168,7 +1172,7 @@ def test_a_real_pytest_rerun_after_a_spill_failure_runs_only_the_failed_tests_an
     ids = [f"{cat}::test_host_catalogues_expose_the_same_plugins", f"{cat}::test_only_finder_is_installed_by_default"]
     fail = "printf '" + "".join(f"FAILED {i} - boom\\n" for i in ids) + "2 failed, 11 passed in 0.10s\\n'; exit 1"
     p.set_config("delivery.push_checks", [
-        f'case "$PWD" in */ttp-check.*) {fail};; esac; '
+        f'case "$PWD" in */remote/ttp-check.*) {fail};; esac; '
         # The test's own HOME hides a user-site pytest: this session's one is put after the select plugin.
         f'PYTHONPATH="$PYTHONPATH:{site}" '
         f"{sys.executable} -m pytest -q -p no:cacheprovider --rootdir={repo_root} {repo_root / cat}"])
@@ -1211,13 +1215,13 @@ def test_checks_that_fail_on_a_spill_host_run_again_only_here_and_a_host_fault_s
     text = (run / "checks.log").read_text()
     assert "did not pass on spill host check-host-a (exit 75)" in text and "spilling to check-host-b" in text, text
     assert "on this machine only" not in text and mark.exists(), text
-    assert all("/ttp-check." in w for w in log.read_text().splitlines()), "both runs were on spill hosts"
+    assert all(REMOTE_MARK in w for w in log.read_text().splitlines()), "both runs were on spill hosts"
     # Failing on a spill host: here next, never host b, whatever is free; failing here too fails the run.
     for fails_here in (False, True):
         log.write_text("")
         (p.state / checkspill.FAILS_FILE).unlink(missing_ok=True)   # each scenario is its own run of the head
         seen = len((run / "checks.log").read_text())
-        p.set_config("delivery.push_checks", [f'pwd >> {log}; case "$PWD" in */ttp-check.*) exit 1;; esac; '
+        p.set_config("delivery.push_checks", [f'pwd >> {log}; case "$PWD" in */remote/ttp-check.*) exit 1;; esac; '
                                               + ("exit 1" if fails_here else "exit 0")])
         lane = _spill_lane(p, repo)
         _close_when_back(lane, run, "on this machine only")
@@ -1233,7 +1237,7 @@ def test_checks_that_fail_on_a_spill_host_run_again_only_here_and_a_host_fault_s
         assert "did not pass on spill host check-host-a (exit 1)" in text and "on this machine only" in text, text
         assert "spilling to check-host-b" not in text, text
         where = log.read_text().splitlines()
-        assert len(where) == 2 and "/ttp-check." in where[0] and "/ttp-check." not in where[1], where
+        assert len(where) == 2 and REMOTE_MARK in where[0] and REMOTE_MARK not in where[1], where
     assert checkspill.holders(p.name) == []
 
 
@@ -1269,7 +1273,7 @@ def test_the_same_check_hanging_on_two_spill_hosts_fails_the_run_and_a_host_faul
     monkeypatch.setattr(checkwall, "wait", wait)
     monkeypatch.setenv("TTP_TASK", "8416")
     log = tmp_path / "where.log"
-    p.set_config("delivery.push_checks", [{"run": f'pwd >> {log}; case "$PWD" in */ttp-check.*) touch {hung}; '
+    p.set_config("delivery.push_checks", [{"run": f'pwd >> {log}; case "$PWD" in */remote/ttp-check.*) touch {hung}; '
                                                   f'sleep 30;; esac', "silent_s": 2}])
     lane = _spill_lane(p, repo)
     threading.Timer(_load_scaled(90), lane.close).start()   # bounded: a run that never fails here frees it
@@ -1286,7 +1290,7 @@ def test_the_same_check_hanging_on_two_spill_hosts_fails_the_run_and_a_host_faul
     assert len(verdict) == 1 and "check-host-c" not in verdict[0] and "not run again" in verdict[0], text
     assert "spilling to check-host-c" not in text and "running them again" in text, text
     where = log.read_text().splitlines()
-    assert len(where) == 2 and all("/ttp-check." in w for w in where), "two spill hosts, then no rerun anywhere"
+    assert len(where) == 2 and all(REMOTE_MARK in w for w in where), "two spill hosts, then no rerun anywhere"
     assert checkwall.last_timeout(p.state, "8416"), "the hang is the task's timeout"
     # A host's fault, then one hang: on once more, where it passes.
     git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
@@ -1388,7 +1392,7 @@ def test_a_run_waiting_here_moves_to_a_spill_host_once_its_lock_frees(env, tmp_p
     assert len(busy) == 3, busy
     text = (run / "checks.log").read_text()
     assert "check-host-a (busy (held by another run" in text and "spilling to check-host-a" in text, text
-    assert "/ttp-check." in log.read_text()
+    assert REMOTE_MARK in log.read_text()
     assert checkspill.holders(p.name) == []
 
 
@@ -1977,7 +1981,7 @@ def test_a_spill_run_past_the_wall_cap_or_on_a_stalled_link_runs_again_here(env,
     monkeypatch.setenv("TTP_TASK", "4212")
     monkeypatch.setenv(checkwall.ENV, "3")
     log = tmp_path / "where.log"
-    cmd = f'case "$PWD" in */ttp-check.*) pwd >> {log}; sleep 30;; esac; pwd >> {log}'
+    cmd = f'case "$PWD" in */remote/ttp-check.*) pwd >> {log}; sleep 30;; esac; pwd >> {log}'
     p.set_config("delivery.push_checks", [cmd])
     lane = _spill_lane(p, repo)
     threading.Timer(1.5, lane.close).start()
@@ -1989,7 +1993,7 @@ def test_a_spill_run_past_the_wall_cap_or_on_a_stalled_link_runs_again_here(env,
     text = (run / "checks.log").read_text()
     assert "did not pass on spill host check-host-a (past the 3 s wall-time cap)" in text, text
     where = log.read_text().splitlines()
-    assert "/ttp-check." in where[0] and "/ttp-check." not in where[-1], where
+    assert REMOTE_MARK in where[0] and REMOTE_MARK not in where[-1], where
     assert checkwall.last_timeout(p.state, "4212") is None
 
 
@@ -2293,7 +2297,7 @@ def test_a_wrapped_run_spills_only_when_its_project_says_the_wrapper_needs_no_de
         held.close()
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
-    assert "/ttp-check." in log.read_text() and not mark.exists(), "it ran there, without the wrapper"
+    assert REMOTE_MARK in log.read_text() and not mark.exists(), "it ran there, without the wrapper"
     # Unset (unknown) or true (needs a device): it waits here, then runs here behind the wrapper.
     raw = json.loads(p.config_path.read_text())
     raw["checks"].pop("wrap_needs_device")
@@ -2304,7 +2308,7 @@ def test_a_wrapped_run_spills_only_when_its_project_says_the_wrapper_needs_no_de
     cli.main(["checks", "--fresh", "--", cmd])
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and "spilled_to" not in rec, rec
-    assert "/ttp-check." not in log.read_text() and mark.read_text() == "wrapped\n"
+    assert REMOTE_MARK not in log.read_text() and mark.read_text() == "wrapped\n"
     assert f"no spill host can take these checks: {checkspill.WRAP_NOTE}" in (run / "checks.log").read_text()
     c = push.with_wrap(push.check_list(["make test"]), (str(wrapper),))
     for v in (None, True, "false", 0):
@@ -2372,7 +2376,7 @@ def test_busy_checks_spill_to_one_host_of_a_machine_with_several_hosts(env, tmp_
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "host-b" and rec["hosts"] == {cmd: "host-b"}, rec
     assert "spilling to cluster-a:host-b" in (run / "checks.log").read_text()
-    assert "/ttp-check." in log.read_text() and checkspill.holders(p.name) == []
+    assert REMOTE_MARK in log.read_text() and checkspill.holders(p.name) == []
     assert checkspill.kept_off(checkspill.spill_off_add("", "host-b", False)) == {"host-b"}
 
 
@@ -2565,7 +2569,7 @@ def test_a_saturated_disk_sends_a_new_run_to_a_spill_host_before_any_wait_here(e
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     assert picks == [1], "the spill hosts were tried first, once"
-    assert "/ttp-check." not in log.read_text(), "it ran here"
+    assert REMOTE_MARK not in log.read_text(), "it ran here"
 
 
 def test_spill_device_gate_never_counts_a_pool_check_runs_hold_on_a_bare_alias_as_a_device_job(
@@ -2724,7 +2728,7 @@ def test_a_check_kept_here_for_a_path_of_this_machine_says_why_in_the_run_log_an
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
     text = (run / "checks.log").read_text()
     assert f"{scan} runs here, not on check-host-a: it names a path of this machine" in text, text
-    assert f"{test} runs here" not in text and "/ttp-check." in log.read_text()
+    assert f"{test} runs here" not in text and REMOTE_MARK in log.read_text()
     assert checkspill.why_here(push.check_list([str(scan)])[0]).startswith("it names a path of this machine")
     assert checkspill.why_here(push.check_list([test])[0]) == ""
     suite = "python3 -m pytest -q --rootdir=/srv/proj tests/"
@@ -2802,8 +2806,8 @@ def test_a_split_run_spills_its_tests_and_runs_its_agent_cli_check_here_for_one_
     (which that host lacks) runs on this machine in the same run, both in one passing verdict."""
     rec, text, ran, here = _split_run(env, tmp_path, monkeypatch, 0)
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", (rec, text)
-    assert len(ran) == 1 and "/ttp-check." in ran[0], ran
-    assert len(here) == 1 and "/ttp-check." not in here[0], here
+    assert len(ran) == 1 and REMOTE_MARK in ran[0], ran
+    assert len(here) == 1 and REMOTE_MARK not in here[0], here
     assert "did not pass on spill host" not in text, text
     # The log and the record name the host each check really ran on: the claude check, run here, none.
     assert f"$ pwd >> {tmp_path / 'spilled.log'} (on check-host-a)" in text, text
@@ -2824,7 +2828,7 @@ def test_a_split_run_keeps_a_plain_agent_cli_command_after_the_dashes_here(env, 
     run here like a configured one: one passing verdict, never a crash on the check's spill fields."""
     rec, text, ran, here = _split_run(env, tmp_path, monkeypatch, 0, extra=True)
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", (rec, text)
-    assert len(ran) == 1 and len(here) == 1 and "/ttp-check." not in here[0], (ran, here, text)
+    assert len(ran) == 1 and len(here) == 1 and REMOTE_MARK not in here[0], (ran, here, text)
 
 
 def test_a_split_off_check_timing_out_here_is_the_verdict_without_a_rerun(env, tmp_path, monkeypatch):
@@ -3024,7 +3028,7 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
         lane.close()
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
-    assert "/ttp-check." in log.read_text() and wlog.read_text() == "pool-wrapped\n"
+    assert REMOTE_MARK in log.read_text() and wlog.read_text() == "pool-wrapped\n"
     assert "on check-host-a the checks run behind their spill wrapper ./pool-wrap.sh" in (run / "checks.log").read_text()
     # The remote wrapper missing there: a host fault, the run goes on here and its pass counts.
     log.unlink()
@@ -3044,7 +3048,7 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
                and "checks.spill_wrap_cmd" in x for x in lines), lines
     assert "check commands run at low priority, behind" in text and "(checks.nice)" in text, "nice_line_logged here"
     checkspill.note_limit(p.name, "")
-    assert "/ttp-check." not in log.read_text().splitlines()[-1] and len(log.read_text().splitlines()) == 1
+    assert REMOTE_MARK not in log.read_text().splitlines()[-1] and len(log.read_text().splitlines()) == 1
     assert not wlog.exists()
     # Without the opt-in a host-local check waits here.
     p.set_config("delivery.push_checks", [{"run": cmd, "host": "local", "spill_wrap_cmd": "./pool-wrap.sh"}])
@@ -3267,7 +3271,7 @@ def test_a_remote_check_ships_python_files_out_of_its_tree_and_exports_literals_
     assert (seen / "mod").read_text().strip() == "shipped"
     assert (seen / "status").read_text() == "", "the shipped file is not in the tree the check sees"
     pp = (seen / "pp").read_text()
-    assert pp.endswith(f"/{remotecheck.SHIP_DIR}:/own") and "/ttp-check." in pp, pp
+    assert pp.endswith(f"/{remotecheck.SHIP_DIR}:/own") and REMOTE_MARK in pp, pp
     assert (seen / "sel").read_text() == odd
     assert _rc_left(tmp_path) == []
     gone = remotecheck.argv("true", "box1", py=(str(tmp_path / "missing.py"),))
@@ -3334,7 +3338,7 @@ def test_a_spilled_failure_on_base_and_head_is_judged_on_the_spill_host_and_land
     assert rec["excused"][0]["host"] == "check-host-a", rec
     assert "did not pass on spill host" not in text, "no rerun here"
     runs = [line.split(" ", 1) for line in marks.read_text().splitlines()]
-    assert all("/ttp-check." in where for where, _ in runs), runs
+    assert all(REMOTE_MARK in where for where, _ in runs), runs
     assert len(runs) == 1, ("failing on the base too: no head rerun", runs, text)
     assert "(rerun on the base" in text and "(rerun on the head" not in text, text
     # The base (no conftest there) ran on the spill host too: its saved result is that host's.
@@ -3451,7 +3455,7 @@ def test_spill_first_sends_a_run_to_an_idle_spill_host_with_its_lane_here_free_a
     cli.main(["checks", "--fresh"])
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
-    assert "/ttp-check." in log.read_text(), "it ran on the spill host's copy"
+    assert REMOTE_MARK in log.read_text(), "it ran on the spill host's copy"
     text = (run / "checks.log").read_text()
     assert "spilling to check-host-a: spill first (delivery.checks_spill_first)" in text, text
     monkeypatch.setattr(checkcap, "acquire", real_acquire)
@@ -3461,7 +3465,7 @@ def test_spill_first_sends_a_run_to_an_idle_spill_host_with_its_lane_here_free_a
     cli.main(["checks", "--fresh"])
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and "spilled_to" not in rec, rec
-    assert log.read_text().strip() and "/ttp-check." not in log.read_text(), "it ran here"
+    assert log.read_text().strip() and REMOTE_MARK not in log.read_text(), "it ran here"
 
 
 def test_a_run_held_here_by_the_load_guard_or_a_cap_goes_to_a_spill_host_at_its_next_bound(env, tmp_path, monkeypatch):
@@ -3786,7 +3790,7 @@ def test_a_check_reading_git_history_stays_here_and_the_rest_of_its_run_spills(e
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
     where = log.read_text().splitlines()
-    assert len(where) == 2 and sum("/ttp-check." in w for w in where) == 1, where
+    assert len(where) == 2 and sum(REMOTE_MARK in w for w in where) == 1, where
 
 
 def test_spill_first_setting_is_validated(env):
@@ -3889,7 +3893,7 @@ def test_import_only_failure_reruns_once(env, tmp_path, monkeypatch):
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     # The script is part of the commit, named by a relative path: a path of this machine (tmp_path is one,
     # outside /dev/shm on Linux) would keep the check here (checkspill.host_path), never trying a spill host.
-    (repo / "check.sh").write_text('case "$(pwd)" in */ttp-check.*)\n'
+    (repo / "check.sh").write_text('case "$(pwd)" in */remote/ttp-check.*)\n'
                                    "  printf 'ERROR collecting tests/test_x.py\\nE   ModuleNotFoundError: No module named '"
                                    "\\''nosuchpkg'\\''\\n'; exit 2;;\nesac\n")
     git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
@@ -3967,7 +3971,7 @@ def test_assertion_failures_not_env(env, tmp_path, monkeypatch):
     assert push.env_problem(only, top) and push.assertion_failures(only, top) == [], "the import alone: env's"
     (tmp_path / "out.txt").write_text(out)
     script = tmp_path / "check.sh"
-    script.write_text(f'case "$(pwd)" in */ttp-check.*) cat {tmp_path / "out.txt"}; exit 1;; esac\n')
+    script.write_text(f'case "$(pwd)" in */remote/ttp-check.*) cat {tmp_path / "out.txt"}; exit 1;; esac\n')
     cmd = f"sh {script}"
     p.set_config("delivery.push_checks", [cmd])
     lane = _spill_lane(p, repo)
@@ -3995,7 +3999,7 @@ def test_same_failure_same_host_not_rerun(env, tmp_path, monkeypatch):
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     script = tmp_path / "check.sh"
-    script.write_text('case "$(pwd)" in */ttp-check.*)\n'
+    script.write_text('case "$(pwd)" in */remote/ttp-check.*)\n'
                       "  printf 'FAILED tests/test_a.py::test_x - AssertionError\\n1 failed in 1s\\n'; exit 1;;\nesac\n")
     cmd = f"sh {script}"
     p.set_config("delivery.push_checks", [cmd])
@@ -4102,9 +4106,9 @@ def test_a_push_batch_spills_its_checks_first_and_a_spill_host_fault_reruns_them
     assert batch.run_batch(s.p, marker) == 0
     assert read_dict(marker)["outcome"] == "pushed", read_dict(marker)
     where = log.read_text().splitlines()
-    assert where and "/ttp-check." in where[0], where
+    assert where and REMOTE_MARK in where[0], where
     if fault:
-        assert len(where) == 3 and "/ttp-check." not in where[-1], where
+        assert len(where) == 3 and REMOTE_MARK not in where[-1], where
     else:
         assert len(where) == 1, where
     assert checkspill.holders(s.p.name) == [], "the claim ends with the batch"
@@ -4148,12 +4152,12 @@ def test_a_direct_push_spills_its_checks_first_as_ttp_checks_does(env, tmp_path,
     assert _git_out(repo, "rev-parse", "origin/proj") == _git_out(repo, "rev-parse", "HEAD")
     where = log.read_text().splitlines()
     if mode == "first":
-        assert len(where) == 1 and "/ttp-check." in where[0], where
+        assert len(where) == 1 and REMOTE_MARK in where[0], where
     elif mode == "fault":
-        assert len(where) >= 2 and "/ttp-check." in where[0] and "/ttp-check." not in where[-1], where
+        assert len(where) >= 2 and REMOTE_MARK in where[0] and REMOTE_MARK not in where[-1], where
         assert any("running it here" in m for m in said), said
     elif mode == "pinned":
-        assert "/ttp-check." not in where[0] and "pinned" in where, where
+        assert REMOTE_MARK not in where[0] and "pinned" in where, where
     else:
         assert where == [str(repo.resolve())] or where == [str(repo)], where
     assert checkspill.holders(p.name) == [], "the claim ends with the push"
@@ -4185,7 +4189,7 @@ def test_a_busy_spill_host_moves_a_push_check_to_the_next_one_with_no_env_fault(
     assert push.push(repo, "origin", "proj", checks, 1, say=said.append) == 0, said
     assert _git_out(repo, "rev-parse", "origin/proj") == _git_out(repo, "rev-parse", "HEAD")
     where = log.read_text().splitlines()
-    assert len(where) == 1 and "/ttp-check." in where[0], (where, said)   # ran on the second spill host
+    assert len(where) == 1 and REMOTE_MARK in where[0], (where, said)   # ran on the second spill host
     text = "\n".join(said)
     first = next(h for h in ("check-host-a", "check-host-b") if f"spill host {h} is busy" in text)
     assert "its own soak" in text and "not pushing" not in text and "running it here" not in text, text
@@ -4209,7 +4213,7 @@ def test_every_spill_host_busy_runs_the_push_check_here_ahead_of_the_projects_fu
         other.close()
     text = "\n".join(said)
     where = log.read_text().splitlines()
-    assert where and "/ttp-check." not in where[-1], (where, text)   # ran here
+    assert where and REMOTE_MARK not in where[-1], (where, text)   # ran here
     assert "no spill host could take" in text and "landing checks go first" in text, text
     # Its slot came at once, not after the other suite or the 60 s bound: the grant's own wait says so (the
     # whole push's wall time also counts the spill tries, which a loaded host stretches).
@@ -4264,7 +4268,7 @@ def test_push_own_spills_its_checks_first_too(env, tmp_path, monkeypatch):
     said: list[str] = []
     assert push.publish(repo, "origin", "own", push.check_list([cmd]), say=said.append, base=base, p=p) == 0, said
     where = log.read_text().splitlines()
-    assert len(where) == 1 and "/ttp-check." in where[0], where
+    assert len(where) == 1 and REMOTE_MARK in where[0], where
     assert checkspill.holders(p.name) == []
 
 
@@ -4360,14 +4364,14 @@ def test_a_spilled_push_batch_check_reruns_only_here_with_its_selection(env, tmp
     m = read_dict(marker)
     assert m["checks"].get("id_probes"), m
     lines = log.read_text().splitlines()
-    first = next(n for n, ln in enumerate(lines) if "/ttp-check." in ln)
-    spilled = [ln for ln in lines if "/ttp-check." in ln]
+    first = next(n for n, ln in enumerate(lines) if REMOTE_MARK in ln)
+    spilled = [ln for ln in lines if REMOTE_MARK in ln]
     # The one full run only: once the search knows the failing tests, the passing entry runs no second full run.
     assert len(spilled) == 1 and spilled[0].endswith(" none"), lines
     reruns = [ln for ln in lines[first + 1:] if not ln.endswith(" none")]
     # The judge's at the head; the tip and entry 1 do not collect test_g.py, so it is not rerun there.
     assert len(reruns) >= 1, lines
-    assert all("/ttp-check." not in ln and "test_g" in ln.split(" ", 1)[1] for ln in reruns), lines
+    assert all(REMOTE_MARK not in ln and "test_g" in ln.split(" ", 1)[1] for ln in reruns), lines
 
 
 def test_push_hard_tests_is_a_known_delivery_key_the_batch_reads():
@@ -4530,7 +4534,7 @@ def test_on_a_workstation_a_heavy_run_waits_for_a_busy_spill_host_and_never_runs
     cli.main(["checks", "--fresh"])
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
-    assert len(picks) == 2 and "/ttp-check." in log.read_text()
+    assert len(picks) == 2 and REMOTE_MARK in log.read_text()
     assert "waiting for a busy spill host (check-host-a), not running here" in (run / "checks.log").read_text()
 
 
@@ -4595,7 +4599,7 @@ def test_on_a_workstation_checks_that_fail_on_two_spill_hosts_fail_without_anoth
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is False, rec
     where = log.read_text().splitlines()
-    assert len(where) == 2 and all("/ttp-check." in w for w in where), where
+    assert len(where) == 2 and all(REMOTE_MARK in w for w in where), where
     text = (run / "checks.log").read_text()
     assert "failed on spill hosts check-host-a, check-host-b (exit 1): the change's failure" in text, text
     assert checkspill.fail_hosts("a:fail,b:fault,a:fail,c:env.k.1,d:fail") == ["a", "d"]
@@ -4614,7 +4618,7 @@ def test_on_a_workstation_a_heavy_run_falls_back_here_only_when_every_spill_host
     cli.main(["checks", "--fresh"])
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and "spilled_to" not in rec, rec
-    assert checkspill.LAST_BUSY == [] and "/ttp-check." not in log.read_text(), "it ran here"
+    assert checkspill.LAST_BUSY == [] and REMOTE_MARK not in log.read_text(), "it ran here"
     assert "waiting for a busy spill host" not in (run / "checks.log").read_text()
     monkeypatch.setattr(checkspill, "pick", lambda *a, **k: pytest.fail("a light run tried the spill hosts"))
     p.set_config("delivery.push_checks", ["sh -n /dev/null"])
@@ -4662,7 +4666,7 @@ def test_a_worker_run_beside_a_host_pinned_suite_spills_at_once_while_this_host_
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-b", rec
     where = log.read_text().splitlines()
-    assert len(where) == 2 and all("/ttp-check." in ln for ln in where), where
+    assert len(where) == 2 and all(REMOTE_MARK in ln for ln in where), where
     text = (run / "checks.log").read_text()
     assert "(on check-host-a)" in text and "(on check-host-b)" in text, text
 
@@ -4700,8 +4704,8 @@ def test_a_push_batch_beside_a_host_pinned_suite_spills_and_its_light_check_take
     assert read_dict(marker)["outcome"] == "pushed", read_dict(marker)
     where = log.read_text().splitlines()
     assert sorted(ln.split()[0] for ln in where) == ["light", "own", "pinned"], where
-    assert all("/ttp-check." in ln for ln in where if not ln.startswith("light")), where
-    assert not any("/ttp-check." in ln for ln in where if ln.startswith("light")), "the light check ran here"
+    assert all(REMOTE_MARK in ln for ln in where if not ln.startswith("light")), where
+    assert not any(REMOTE_MARK in ln for ln in where if ln.startswith("light")), "the light check ran here"
     assert checkspill.holders(s.p.name) == []
 
 
@@ -5066,7 +5070,7 @@ def test_an_import_failure_on_two_spill_hosts_raises_one_high_event_and_no_strik
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     script = tmp_path / "check.sh"
-    script.write_text('case "$(pwd)" in */ttp-check.*)\n'
+    script.write_text('case "$(pwd)" in */remote/ttp-check.*)\n'
                       "  printf 'ERROR collecting tests/test_x.py\\nE   ModuleNotFoundError: No module named '"
                       "\\''nosuchpkg'\\''\\n'; exit 2;;\nesac\n")
     p.set_config("delivery.push_checks", [f"sh {script}"])
@@ -5173,7 +5177,7 @@ def test_a_spilled_failure_strikes_its_host_once_the_run_passes_here_and_a_host_
     import threading
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
-    cmd = 'case "$PWD" in */ttp-check.*) echo "E   AssertionError: host-only difference"; exit 1;; esac'
+    cmd = 'case "$PWD" in */remote/ttp-check.*) echo "E   AssertionError: host-only difference"; exit 1;; esac'
     p.set_config("delivery.push_checks", [cmd])
     for fake, want in (({"FAKE_SSH_FAIL": "mktemp"}, None), ({}, 1)):
         for k, v in fake.items():

@@ -45,6 +45,21 @@ def _shared_daemon(p, monkeypatch):
     return d, started
 
 
+def test_failing_ids_ignores_the_failed_lines_a_failing_tests_captured_output_holds():
+    """A failing test of this tooling prints FAILED lines, a summary header and a count of its own into its captured
+    output, which pytest shows before its own summary: only the last section names this run's failures, so a
+    finished run with FAILED entries is a complete list, never a cut-short one."""
+    from ttp import sharedchecks
+    nested = _pytest_out(["test_g.py::test_g", "test_h.py::test_h"])   # what the failing test printed
+    captured = "_" * 12 + " test_x " + "_" * 12 + "\n" + nested + "-" * 10 + " Captured stdout call " + "-" * 10 + "\n" + nested
+    out = "..F.\n" + "=" * 10 + " FAILURES " + "=" * 10 + "\n" + captured + _pytest_out(_IDS, passed=9)
+    assert sharedchecks.failing_ids(out) == (sorted(_IDS), True)
+    # Its summary counting more than the lines shown is still cut output.
+    assert sharedchecks.failing_ids("..F.\n" + captured + _pytest_out(_IDS, extra_failed=1))[1] is False
+    # No header of its own (-rN): the whole text is read, as before.
+    assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n") == (["a.py::t"], True)
+
+
 def test_failing_ids_reads_pytest_summaries_and_nothing_else():
     from ttp import sharedchecks
     assert sharedchecks.failing_ids(_pytest_out(_IDS)) == (sorted(_IDS), True)

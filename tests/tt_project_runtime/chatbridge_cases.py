@@ -5430,7 +5430,7 @@ def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open
         with Bridge("http://127.0.0.1:9", _CB_KEY, "example/full", quota=quota) as b:
             slept = []
             b._sleep = slept.append
-            b._open = lambda req: (_ for _ in ()).throw(urllib.error.URLError("refused"))
+            b._open = lambda req, left=None: (_ for _ in ()).throw(urllib.error.URLError("refused"))
             _post(b, _HI)
         assert (bool(slept) and 0 < slept[0] <= 62) == paced, (quota, slept)
     # A counting error never holds a call: pace answers 0 and the bridge sends it.
@@ -5438,7 +5438,7 @@ def test_glm_pacing_keeps_concurrent_calls_under_the_minute_limit_and_fails_open
     assert glmquota.pace("example/model", now) == 0
     with Bridge("http://127.0.0.1:9", _CB_KEY, "example/model", quota=q) as b:
         b._sleep = lambda s: pytest.fail(f"paced {s} s on a counting error")
-        b._open = lambda req: (_ for _ in ()).throw(urllib.error.URLError("refused"))
+        b._open = lambda req, left=None: (_ for _ in ()).throw(urllib.error.URLError("refused"))
         assert _post(b, _HI)[0] != 200   # it went to _open, no pacing wait
 
 

@@ -217,6 +217,26 @@ def test_a_quoted_phrase_and_a_short_item_still_hit(env):
     assert len(out) == 1 and "bin/farm.sh:2 (farm, reboot)" in out[0], out
 
 
+def test_a_project_under_a_dot_git_temp_root_still_has_its_tools_scanned(env, tmp_path):
+    """The scan skips .git, __pycache__ and node_modules folders inside bin/ and hooks/, never an ancestor of the
+    project: a spill run's temp root is <run>/.git/ttp-temp, so every tool there used to be skipped."""
+    from ttp import restriction_audit
+    short = "Never reboot the build farm (user msg #7)."
+    p = make(env)
+    (p.root / "bin" / "sub" / "__pycache__").mkdir(parents=True)
+    (p.root / "bin" / "farm.sh").write_text("#!/bin/sh\n# skip reboot while the farm is busy\n")
+    (p.root / "bin" / "sub" / "__pycache__" / "skip.sh").write_text("# skip reboot on the farm\n")
+    p.charter_path.write_text("# demo\n\n## Restrictions\n- Never merge. (user msg #1)\n")
+    hidden = tmp_path / "run" / ".git" / "ttp-temp"
+    hidden.mkdir(parents=True)
+    link = hidden / "proj"
+    link.symlink_to(p.root)
+    p.harness = link / p.harness.relative_to(p.root)
+    p.root = link
+    out = restriction_audit.restriction_tools(p, [(short, "", "the farm is gone")], [])
+    assert len(out) == 1 and "bin/farm.sh:2 (farm, reboot)" in out[0] and "skip.sh" not in out[0], out
+
+
 # A large tool tree where every stem of the item is under 5% of the lines, but some are on many of them.
 _ITEM = ("Never let a worker build or queue a nightly job while the fleet is offline; drain it first and "
          "keep the 'cold spare' idle (user msg #77).")

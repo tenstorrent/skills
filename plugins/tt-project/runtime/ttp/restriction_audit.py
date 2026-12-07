@@ -480,7 +480,7 @@ def restriction_tools(p: Project, loosened: list[tuple], batch: list[int],
                 if time.monotonic() > end:
                     cut = "reading the tool files"
                     break
-                if not f.is_file() or any(x in f.parts for x in (".git", "__pycache__", "node_modules")):
+                if not f.is_file() or any(x in f.relative_to(top).parts for x in (".git", "__pycache__", "node_modules")):
                     continue
                 seen += 1
                 try:

@@ -87,12 +87,26 @@ def failing_ids(output: str) -> tuple[list[str], bool]:
     summary line (bare or in '=' bars) counts as many failures and errors (a plugin's 'subtests failed'
     too) as there are FAILED/ERROR lines. Any other
     runner's output gives ([], False)."""
-    lines = _ID.findall(output or "")
+    lines = _ID.findall(_final_section(output))
     ids = sorted(set(lines))
     s = pytest_summary(output)
     if not ids or not s:
         return ids, False
     return ids, failed(s[1]) == len(lines)
+
+
+_SECTION = re.compile(r"^=+ short test summary info =+\s*$", re.M)
+
+
+def _final_section(output: str) -> str:
+    """The text from pytest's last 'short test summary info' header on, when its final summary line follows it:
+    the captured output of a failing test (a test of this very tooling prints FAILED lines and a header of its own)
+    comes before it and names no failure of this run. Else all of `output`."""
+    text = output or ""
+    heads = list(_SECTION.finditer(text))
+    if heads and _SUMMARY.search(text, heads[-1].end()):
+        return text[heads[-1].start():]
+    return text
 
 
 def pytest_summary(output: str) -> tuple[str, dict[str, int]] | None:
