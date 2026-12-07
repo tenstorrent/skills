@@ -11778,8 +11778,9 @@ class Daemon:
     def _own_wait(self, t: dict, now: float) -> str:
         """The short form of the wait a queued task sleeps on by its own hand-off ("" for none): its
         retry_when (its own checks, a detached job, any probe) or its retry timer while not_before is
-        ahead, or a retry_when not yet woken whose last probe answer was "not yet" (NOT_YET_RCS) in
-        the moment between its timer running out and probe_waiting putting it back to sleep. Only a
+        ahead, or a retry_when not yet woken with no answer of its probe yet or the last one "not yet"
+        (NOT_YET_RCS) in the moment between its timer running out and probe_waiting putting it back
+        to sleep (a restart forgets the answers, so no answer is no end of the wait). Only a
         waiting hand-off not yet woken, with no start gate (deferral) in force, is its own wait: the
         daemon's own backoffs (resource busy, a failed start, a lock retry) set not_before too."""
         res = load_result(t["result"]) if t.get("result") else {}
@@ -11790,7 +11791,7 @@ class Daemon:
         if (t.get("not_before") or 0) > now:
             return f"`{probe[:100]}`" if probe else f"its retry timer, {((t['not_before'] - now) / 60):.0f} min left"
         got = self._probe_rc.get(t["id"])
-        if probe and "woke" not in res and got and got[2] == res.get("retry_when") and got[0] in NOT_YET_RCS:
+        if probe and (not got or got[2] != res.get("retry_when") or got[0] in NOT_YET_RCS):
             return f"`{probe[:100]}`"
         return ""
 

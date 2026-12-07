@@ -136,11 +136,26 @@ def _answered(db, rec: dict) -> bool:
     return bool(row)
 
 
+def _ids(rec: dict) -> str:
+    """The message ids one episode covers, as "#3", "#3 and #4" or "#3, #4 and #5"."""
+    ids = [f"#{m}" for m in (rec["mid"], *(rec.get("covers") or []))]
+    return ids[0] if len(ids) == 1 else ", ".join(ids[:-1]) + " and " + ids[-1]
+
+
+def _episode(db, recs: dict, chat) -> dict | None:
+    """The open episode of `chat`: its first urgent message, not yet answered (a folded one never leads)."""
+    for r in recs.values():
+        if r.get("chat") == chat and not r.get("closed") and not r.get("fold") and not _answered(db, r):
+            return r
+    return None
+
+
 def ack_text(p, rec: dict) -> str:
     who = "The coordinator is on it" + (
         f" (task #{', #'.join(map(str, rec['tasks']))} " + ("owns" if len(rec["tasks"]) == 1 else "own") + " it)"
         if rec.get("tasks") else "")
-    return _tagged(p.db, f"Got your urgent message ({timefmt.short(rec['ts'], p, rec['ts'])}). {who}. First finding due by "
+    many = "s " + _ids(rec) if rec.get("covers") else ""
+    return _tagged(p.db, f"Got your urgent message{many} ({timefmt.short(rec['ts'], p, rec['ts'])}). {who}. First finding due by "
             f"{timefmt.short(rec['find_due'], p, rec['ts'])}.")
 
 
@@ -168,6 +183,18 @@ def scan(p, cfg: dict | None, now: float) -> list[dict]:
         if not urgent:
             continue
         ts = float(m["ts"])
+        lead_rec = _episode(db, recs, m["chat"])
+        if lead_rec:
+            # A follow-up in the chat of an episode not yet answered: the episode's one ack, holding note
+            # and alert cover it, so its own post flags are set and only the reach ladder and the
+            # reply that closes it run for it.
+            lead_rec["covers"] = [*(lead_rec.get("covers") or []), m["id"]]
+            lead_rec["tasks"] = sorted({*(lead_rec.get("tasks") or []), *_owners(db, m["text"] or "")})
+            recs[str(m["id"])] = {"mid": m["id"], "chat": m["chat"], "ts": ts, "why": why, "tasks": [],
+                                  "fold": lead_rec["mid"], "acked": now, "held": now, "late": now,
+                                  "escalated": now, "nudged": now, "closed": None, "reached": None}
+            new.append(recs[str(m["id"])])
+            continue
         rec = {"mid": m["id"], "chat": m["chat"], "ts": ts, "why": why, "tasks": _owners(db, m["text"] or ""),
                "ack_due": ts + float(c["ack_s"]), "find_due": ts + float(c["first_s"]),
                "second_due": ts + float(c["first_s"]) + float(c["second_s"]),
@@ -226,8 +253,9 @@ def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]
             rec["held"] = now
             changed = True
             out.append(f"hold {key}")
-            db.post("out", _tagged(db, f"Holding note, not a finding: your urgent message from "
-                                       f"{timefmt.short(rec['ts'], p, now)} is with the coordinator, which has not "
+            many = rec.get("covers")
+            db.post("out", _tagged(db, f"Holding note, not a finding: your urgent message{'s ' + _ids(rec) if many else ''} from "
+                                       f"{timefmt.short(rec['ts'], p, now)} {'are' if many else 'is'} with the coordinator, which has not "
                                        f"posted its first finding yet. Next check {timefmt.short(max(rec['find_due'], now + 60), p, now)}."),
                     chat=rec["chat"], kind="urgent_late", severity="high", keep_tag=True)
         if rec.get("late") is None and now >= rec["find_due"]:
@@ -239,7 +267,8 @@ def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]
             rec["escalated"] = now
             changed = True
             out.append(f"escalated {key}")
-            db.post("out", f"Urgent message #{rec['mid']} in chat {rec['chat'] or 'all'} still has no reply after "
+            db.post("out", f"Urgent message{'s' if rec.get('covers') else ''} {_ids(rec)} in chat {rec['chat'] or 'all'} still "
+                      f"{'have' if rec.get('covers') else 'has'} no reply after "
                       f"{int((now - rec['ts']) // 60)} min (received {timefmt.short(rec['ts'], p, now)}). "
                       f"{_reached_text(rec, p, now)}",
                   chat=None, kind="alert", severity="high")
@@ -249,19 +278,19 @@ def tick(p, cfg: dict | None, now: float | None = None, steer=None) -> list[str]
 
 
 def _reached_text(rec: dict, p, now: float) -> str:
-    """What the reach ladder did with the message, for the escalated alert."""
-    at = timefmt.short(rec["late"], p, now)
-    if rec.get("cut"):
-        return (f"A coordinator turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}; "
-                f"the next turn has not answered by {at}.")
-    return {"steer": f"It was steered into the running coordinator turn, which has not answered by {at}.",
-            "in_turn": f"A coordinator turn has it in its prompt and has not answered by {at}.",
-            "next": f"No coordinator turn was running; the next one has not answered by {at}."
-            }.get(rec.get("reached"), f"The coordinator has not answered by {at}.")
+    """The coordinator's turn state as it is now, and what the reach ladder did with the message, for the
+    escalated alert."""
+    run = _running(p.db)
+    state = (f"A coordinator turn has been running since {timefmt.short(run['started'], p, now)}" if run
+             else "No coordinator turn is running")
+    how = (f"a turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}" if rec.get("cut")
+           else {"steer": "it was steered into a running turn", "in_turn": "a turn has it in its prompt",
+                 "next": "the next turn was started for it"}.get(rec.get("reached")))
+    return f"{state}{'; ' + how if how else ''}; nothing has answered by {timefmt.short(rec['late'], p, now)}."
 
 
 def _late(p, db, rec: dict, now: float, steer) -> None:
-    text = (f"Urgent message #{rec['mid']} in chat {rec['chat'] or 'all'} got no finding by "
+    text = (f"Urgent message{'s' if rec.get('covers') else ''} {_ids(rec)} in chat {rec['chat'] or 'all'} got no finding by "
             f"{timefmt.short(rec['find_due'], p, now)} ({rec['why']}). Post the first finding in that chat now "
             f"(`ttp urgent-reply`, or a reply action), with times.")
     it = {"key": f"urgent#{rec['mid']}", "chat": rec["chat"] or "all", "tasks": rec.get("tasks") or [],

@@ -623,6 +623,7 @@ def test_urgent_no_nudge_to_a_turn_without_the_message_and_none_without_a_turn(e
     from ttp import msgurgent
     rec = msgurgent.records(p.db)[str(mid)]
     assert rec["nudged"] is None and rec["held"] is not None
+    p.db.post("out", "answered", chat="c1", kind="reply")   # the next message starts a new episode
     p, run, mid, first = _urg_replay(env, turn_at=0, has_it=False)
     rec = msgurgent.records(p.db)[str(mid)]
     assert rec["nudged"] is None and rec["held"] is not None
@@ -662,3 +663,57 @@ def test_urgent_a_short_first_finding_window_still_gets_the_holding_note_with_a_
     assert out == [f"hold {mid}", f"late {mid}"], out
     held = _urg_outs(p, "urgent_late")
     assert len(held) == 1 and msgurgent.timefmt.short(now + 241, p, now) in held[0]["text"], held[0]["text"]
+
+
+def test_urgent_follow_ups_in_one_chat_fold_into_one_ack_one_holding_note_and_one_alert(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    a = _urg_inbound(p, "urgent: the stream is down", ts=now)
+    b = _urg_inbound(p, "urgent: more findings, same order", ts=now + 20)
+    d = _urg_inbound(p, "urgent: and one more", ts=now + 40)
+    other = _urg_inbound(p, "urgent: a different chat", chat="c2", ts=now + 45)
+    msgurgent.tick(p, p.config(), now=now + 50)
+    msgurgent.tick(p, p.config(), now=now + c["hold_s"] + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    c1 = [r for r in _urg_outs(p) if r["chat"] == "c1" or r["kind"] == "alert" and "#" + str(a) in r["text"]]
+    assert [r["kind"] for r in c1].count("urgent_ack") == 1, [r["text"] for r in c1]
+    assert [r["kind"] for r in c1].count("urgent_late") == 1
+    alerts = [r for r in _urg_outs(p, "alert") if f"#{a}" in r["text"]]
+    assert len(alerts) == 1 and all(f"#{m}" in alerts[0]["text"] for m in (a, b, d)), alerts
+    assert f"#{other}" not in alerts[0]["text"]
+    assert f"#{b}" in _urg_outs(p, "urgent_ack")[0]["text"] or f"#{b}" in _urg_outs(p, "urgent_late")[0]["text"]
+    recs = msgurgent.records(p.db)
+    assert recs[str(a)]["covers"] == [b, d] and recs[str(b)]["fold"] == a
+    assert len(_urg_outs(p, "urgent_ack")) == 2, "one for the chat's episode, one for the other chat"
+    # The episode is answered: its messages close, and a later one starts a new episode with its own ack.
+    p.db.post("out", "first finding", chat="c1", kind="reply")
+    later = _urg_inbound(p, "urgent: new trouble", ts=now + 700)
+    msgurgent.tick(p, p.config(), now=now + 710)
+    recs = msgurgent.records(p.db)
+    assert all(recs[str(m)]["closed"] for m in (a, b, d)) and not recs[str(later)].get("fold")
+    assert len(_urg_outs(p, "urgent_ack")) == 3
+
+
+def test_urgent_the_alert_states_the_live_turn_state(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    _urg_inbound(p, "urgent: the stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 2)   # no turn: reached "next"
+    _urg_turn(p, env["tmp"], started=now + 100)   # a turn starts afterwards, still running at the alert
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    text = _urg_outs(p, "alert")[0]["text"]
+    assert "A coordinator turn has been running since" in text and "No coordinator turn" not in text, text
+    p.db.x("UPDATE runs SET status='ok'")   # the turn ended; a fresh episode with no turn at all
+    p.db.post("out", "first finding", chat="c1", kind="reply")
+    now2 = time.time()
+    _urg_inbound(p, "urgent: down again", ts=now2)
+    for at in (2, c["first_s"] + 1, c["first_s"] + c["second_s"] + 1):
+        msgurgent.tick(p, p.config(), now=now2 + at)
+    text = _urg_outs(p, "alert")[1]["text"]
+    assert "No coordinator turn is running" in text and "has been running" not in text, text

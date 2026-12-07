@@ -838,6 +838,38 @@ def test_an_urgent_task_asleep_on_its_own_wait_is_never_held_by_nothing_and_coun
     assert got[asleep]["fingerprint"] == f"urgent_start:{asleep}:{rid}" and "held by nothing now" in got[asleep]["text"]
 
 
+def test_an_urgent_task_asleep_on_a_timed_retry_when_is_held_by_it_with_no_probe_answer_kept(env, monkeypatch):
+    """check_urgent_start: a waiting urgent task whose planned-check timer ran out while the daemon holds
+    no answer of its retry_when probe (a restart forgot it, the probe was re-pointed) is still held by that
+    wait, never by nothing; an answer that is not "not yet" (it passed) ends it."""
+    from ttp.daemon import Daemon, dump_result
+    p = make(env)
+    _no_events(p)
+    p.db.x("UPDATE tasks SET status='done'")
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    d.update_gates()
+    d.settling = lambda: False
+    start = time.time()
+    probe = f'test "$(date +%s)" -ge {int(start) + 7200}'
+    tid = p.db.add_task("sleeps until a time", "s\nurgent: the user ordered it", kind="work", tier="light",
+                        origin="user")
+    p.db.x("UPDATE tasks SET labels=?, created=? WHERE id=?", (json.dumps(["resource:box-a"]), start - 3600, tid))
+    p.db.update_task(tid, not_before=start + 60, result=dump_result({"status": "waiting", "retry_when": probe}))
+    monkeypatch.setattr("ttp.daemon.log", lambda _p, line: None)
+
+    def check(at):
+        monkeypatch.setattr(time, "time", lambda: at)
+        d._urgent_start_checked = at - 60
+        d.check_urgent_start()
+        return {e["task"] for e in p.db.q("SELECT * FROM events WHERE fingerprint LIKE 'urgent_start:%'")}
+    assert not d._probe_rc and tid not in check(start + 20 * 60)
+    d._probe_rc[tid] = (1, start + 20 * 60, probe)
+    assert tid not in check(start + 21 * 60)
+    d._probe_rc[tid] = (0, start + 22 * 60, probe)
+    assert tid in check(start + 23 * 60), "its probe passed: nothing holds it"
+
+
 def test_the_daemons_own_backoffs_and_start_gates_are_never_an_urgent_tasks_own_wait(env, monkeypatch):
     """check_urgent_start: not_before set by the daemon (a dispatch backoff: resource busy +30 s, a
     failed start +60 s, a lock retry) or a start_after deferral is not the task's own wait: an urgent
