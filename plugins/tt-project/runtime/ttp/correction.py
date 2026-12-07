@@ -47,9 +47,10 @@ from . import relaypin
 from .db import DB
 
 KEY = "corrections"   # kv: [{"msg", "ts", "why", "fix", "shown"}], newest last
-KEEP_S = 7 * 86400
-KEEP_N = 200
 DAY = 86400
+WEEK_S = 7 * DAY
+KEEP_S = WEEK_S
+KEEP_N = 200
 # Phrases of a message pointing out a miss. Generic and short: a false flag costs one tag and at most
 # one Course check line; a missed one leaves the class gap open.
 PHRASES = ("why didn't", "why did nobody", "why did no one", "why hasn't", "why haven't", "why wasn't",
@@ -76,7 +77,7 @@ FIX_KINDS = ("harness",)
 # (0.75: one word changed in 8 is 7/9), checked against only the newest REPEAT_NEAR sentences, and at
 # most REPEAT_ROWS messages are read, so a flag costs the same however long the chat is.
 REPEAT_WORDS = 5
-REPEAT_S = 7 * 86400
+REPEAT_S = WEEK_S
 REPEAT_J = 0.75
 REPEAT_NEAR = 400
 REPEAT_ROWS = 1000
@@ -130,7 +131,7 @@ _SHA = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
 _STATUS = re.compile(r"^\W*(?:[\w.-]+(?:\s+[\w.-]+)?:\s*)?(?:not\s+)?(?:[a-z-]+ed|ok|done|up[- ]to[- ]date)\b")
 _ASKS = re.compile(r"[?!]|\b(?:please|pls|must|should|need|needs|why|stop|don't|do not|never|always|make sure)\b")
 _QUOTED = re.compile(r'"([^"\n]{8,300})"|“([^”\n]{8,300})”')
-REFUSE_S = 7 * 86400   # a second 'none' for the same class this soon is refused
+REFUSE_S = WEEK_S   # a second 'none' for the same class this soon is refused
 CLASS_ANCHORS = ("#", "key:", "msg#")   # the anchors specific enough to name a correction's class
 _NOT = r"\s*:\s*not\s+a\s+correction\b"
 # The open-ask overlap test (ask_words, answered_open_ask): words that name no ask's subject. Common
@@ -464,7 +465,17 @@ def false_ask_answer(db: DB, rec: dict) -> bool:
 
 
 BARE_TASK_ID_MAX = 6   # digits of a bare task id; longer digit strings are considered as commit ids
-TASK_ID_GROUP = 2   # the id capture in the task-reference pattern shared by link_fix and relink
+_TASK_REF = re.compile(r"(?:([\w.-]+)?#|task:)?(?P<id>\d{1,6})")
+
+
+def _own_task_id(p, text: str) -> int | None:
+    """The id of a task reference in `text`, or None when it has another shape. A project prefix must be `p`."""
+    m = _TASK_REF.fullmatch(text)
+    if not m:
+        return None
+    if m.group(1) and m.group(1) != p.name:
+        raise ValueError(f"not recorded: {text} is a task of project {m.group(1)}, not {p.name}")
+    return int(m.group("id"))
 
 
 def link_fix(p, tid: int, target: str, repo: str | None = None) -> str:
@@ -482,11 +493,9 @@ def link_fix(p, tid: int, target: str, repo: str | None = None) -> str:
         raise ValueError(f"not recorded: task #{tid} is {task.get('status')}, not cancelled (re-point a "
                          f"correction's fix with `ttp task <project> relink-fix <correction> <task> --why ...`)")
     t = target.strip()
-    m = re.fullmatch(r"(?:([\w.-]+)?#|task:)?(\d{1,6})", t)
-    if m and (t[0] == "#" or "#" in t or t.startswith("task:") or len(t) <= BARE_TASK_ID_MAX):
-        if m.group(1) and m.group(1) != p.name:
-            raise ValueError(f"not recorded: {t} is a task of project {m.group(1)}, not {p.name}")
-        fid = int(m.group(TASK_ID_GROUP))
+    if _TASK_REF.fullmatch(t) and (t[0] == "#" or "#" in t or t.startswith("task:") \
+            or len(t) <= BARE_TASK_ID_MAX):
+        fid = _own_task_id(p, t)
         fix = p.db.task(fid)
         if not fix or fid == tid:
             raise ValueError(f"not recorded: no task #{fid} in project {p.name}" if not fix
@@ -548,12 +557,9 @@ def relink(p, mid: int, target: str, why: str, now: float | None = None) -> str:
     if not why:
         raise ValueError("not recorded: say why the fix changes (--why)")
     t = str(target or "").strip()
-    m = re.fullmatch(r"(?:([\w.-]+)?#|task:)?(\d{1,6})", t)
-    if not m:
+    fid = _own_task_id(p, t)
+    if fid is None:
         raise ValueError(f"not recorded: {t!r} is not a task id ('#<id>')")
-    if m.group(1) and m.group(1) != p.name:
-        raise ValueError(f"not recorded: {t} is a task of project {m.group(1)}, not {p.name}")
-    fid = int(m.group(TASK_ID_GROUP))
     if not p.db.task(fid):
         raise ValueError(f"not recorded: no task #{fid} in project {p.name}")
     recs = _records(p.db)
