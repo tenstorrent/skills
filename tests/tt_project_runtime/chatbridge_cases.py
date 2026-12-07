@@ -5756,8 +5756,103 @@ def test_chatbridge_cuts_a_call_the_endpoint_never_answers_at_the_call_limit_and
     err = json.loads(text)["error"]
     assert err["type"] == "api_error" and "did not answer" in err["message"], err
     assert st["faults"] == {"down": 2, "hung": 2}
-    rows = st["server"]["per_call"] if "per_call" in st.get("server", {}) else []
-    assert not rows or all(r.get("status") != "ok" for r in rows), rows
+    rows = st["server"]["per_call"]
+    assert rows and all(r["st"] != "ok" for r in rows), rows
+
+
+_FULL = (429, {"error": {"message": "at capacity"}}, {"Retry-After": "50"})   # a wait far past a short call limit
+
+
+def _cut_bridge(up, **kw):
+    from ttp.chatbridge import Bridge
+    b = Bridge(up.url, _CB_KEY, "m", call_timeout_s=kw.pop("call_timeout_s", 1), **kw)
+    b._jitter = lambda w: w
+    return b
+
+
+def _no_answer(text, call_s):
+    err = json.loads(text)["error"]
+    assert err["type"] == "api_error" and f"did not answer within {call_s} s" in err["message"], err
+
+
+def test_chatbridge_cuts_a_call_whose_busy_wait_would_pass_the_call_limit_without_sleeping(mock_chat):
+    up = mock_chat(_FULL, _OK)
+    with _cut_bridge(up, busy_wait_s=600) as b:
+        slept = []
+        b._sleep = slept.append
+        code, text = _post(b, _HI)
+        st = b.stats()
+    assert code == 500 and slept == [] and len(up.seen) == 1, (code, slept, len(up.seen))
+    _no_answer(text, 1)
+    assert st["faults"] == {"down": 1, "hung": 1}, st
+    rows = st["server"]["per_call"]
+    assert [r["st"] for r in rows] == ["capacity", "stream"] and rows[-1]["wait_s"] < 0.5, rows
+
+
+def test_chatbridge_cuts_a_call_whose_quota_wait_would_pass_the_call_limit_without_sleeping(monkeypatch, mock_chat):
+    from ttp import chatbridge
+    monkeypatch.setattr(chatbridge, "short_quota_wait", lambda detail, got: 50.0 if "quota" in detail else None)
+    up = mock_chat((429, _minute_body(time.time() + 50)), _OK)
+    with _cut_bridge(up) as b:
+        slept = []
+        b._sleep = slept.append
+        code, text = _post(b, _HI)
+        st = b.stats()
+    assert code == 500 and slept == [] and len(up.seen) == 1, (code, slept, len(up.seen))
+    _no_answer(text, 1)
+    assert st["faults"] == {"down": 1, "hung": 1}, st
+    rows = st["server"]["per_call"]
+    assert [r["st"] for r in rows] == ["capacity", "stream"] and rows[-1]["wait_s"] < 0.5, rows
+
+
+def test_chatbridge_cuts_a_call_whose_wait_ran_out_the_limit_at_the_top_of_the_loop(mock_chat):
+    up = mock_chat((429, {"error": {"message": "at capacity"}}, {"Retry-After": "1"}), _OK)
+    with _cut_bridge(up, call_timeout_s=2, busy_wait_s=600) as b:
+        b._sleep = lambda s: time.sleep(2.2)   # the wait itself runs past the limit
+        code, text = _post(b, _HI)
+        st = b.stats()
+    assert code == 500 and len(up.seen) == 1, (code, len(up.seen))   # no second send after the limit
+    _no_answer(text, 2)
+    assert st["faults"] == {"down": 1, "hung": 1}, st
+    rows = st["server"]["per_call"]
+    assert rows[-1]["st"] == "stream" and rows[-1]["wait_s"] < 0.5, rows
+
+
+def test_chatbridge_cut_adds_only_the_wait_not_already_recorded_to_the_server_wait(mock_chat):
+    up = mock_chat((429, {"error": {"message": "at capacity"}}, {"Retry-After": "1"}), _FULL, _OK)
+    with _cut_bridge(up, call_timeout_s=3, busy_wait_s=600) as b:
+        t0 = time.monotonic()
+        code, text = _post(b, _HI)   # sleeps 1 s for real, then the next wait is past the limit: cut
+        spent = time.monotonic() - t0
+        waited = b.calls.wait_s()
+    _no_answer(text, 3)
+    assert code == 500 and spent >= 1.0, (code, spent)
+    assert waited <= spent + 0.3, (waited, spent)   # each second of the call counted once
+
+
+def test_chatbridge_a_swap_during_a_cut_goes_again_and_the_new_model_gets_a_fresh_limit(mock_chat):
+    up = mock_chat(_FULL, _OK)
+    with _cut_bridge(up, busy_wait_s=600) as b:
+        b._sleep = lambda s: None
+        swaps = []
+
+        def swapped(used):
+            if swaps:
+                return False
+            swaps.append(used)
+            with b._swap_lock:
+                b.model = "alt-model"
+            return True
+        b._swapped = swapped
+        cut = []
+        real_cut = b._cut
+        b._cut = lambda h, used: cut.append(real_cut(h, used)) or cut[-1]
+        b.call_s = 1
+        code, text = _post(b, _HI)
+        st = b.stats()
+    assert cut == [False] and swaps == ["m"], (cut, swaps)   # the cut returned False: the call went again
+    assert code == 200 and [r["body"]["model"] for r in up.seen if r["path"].endswith("/chat/completions")] == ["m", "alt-model"]
+    assert [r["st"] for r in st["server"]["per_call"]][-2:] == ["stream", "ok"], st["server"]["per_call"]
 
 
 def test_chatbridge_does_not_cut_a_slow_answer_under_the_call_limit_and_zero_turns_the_limit_off():

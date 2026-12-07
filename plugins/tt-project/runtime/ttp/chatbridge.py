@@ -1564,6 +1564,7 @@ class Bridge:
                 held[0] += pace
             self.calls.sleep_wait(pace)
             self._sleep(pace)
+            h.ttp_mark = time.monotonic()
         room = self.timeout if held is None else min(self.timeout, max(CALL_HOLD_MAX_S - held[0], 0.0))
         if (left := self._call_left(h)) is not None:
             room = min(room, max(left, 0.0))
@@ -1581,6 +1582,7 @@ class Bridge:
             if held is not None:
                 held[0] += slot.waited_s
             self.calls.sleep_wait(slot.waited_s)
+            h.ttp_mark = time.monotonic()
         call = self.calls.begin()
         try:
             resp = self._open(req, self._call_left(h))
@@ -1598,6 +1600,7 @@ class Bridge:
                     self.inflight.refusals += 1
             inflight.record_call(code if isinstance(code, int) else 0, model=model)
             call.end(0, "capacity" if code in (429, 503) else "other")
+            h.ttp_mark = time.monotonic()
             raise
         h.ttp_call, h.ttp_slot = call, slot
         return resp
@@ -1609,6 +1612,7 @@ class Bridge:
             slot.release()
         if call is not None:
             call.end(out, status)
+            h.ttp_mark = time.monotonic()
             inflight.record("ok" if status == "ok" else "error", model=slot.model if slot else None)
 
     def _open(self, req: dict, left: float | None = None):
@@ -1666,9 +1670,10 @@ class Bridge:
     def _cut(self, h, used: str) -> bool:
         """The call ran out of its time with no answer: a failed, slow call in the record, a hung fault (the client
         retries, a few times), and the reply. False when a mid-run swap took over: the call goes again."""
-        spent = self.call_s - (self._call_left(h) or 0.0)
+        self._end_call(h, 0, "other")   # an attempt still open has its own row
+        spent = max(time.monotonic() - getattr(h, "ttp_mark", time.monotonic()), 0.0)
         call = self.calls.begin()
-        call.t0 -= spent   # a row as long as the wait: the per-turn watch reads it as a slow turn
+        call.t0 -= spent   # a row as long as the wait not yet recorded (earlier attempts and sleeps have theirs)
         call.end(0, "stream")
         self._fault(0)
         self._hung(TimeoutError())
@@ -1685,7 +1690,8 @@ class Bridge:
         a 400 naming the stream sends it again without."""
         tries, waited = 0, 0.0   # this call's capacity waits (busy_wait)
         held = [0.0]   # this call's waits (pace, busy, slot): no bytes reach the client meanwhile
-        h.ttp_end, seen = time.monotonic() + self.call_s if self.call_s > 0 else None, self.model
+        h.ttp_mark = time.monotonic()   # the call's wait recorded up to here (rows and sleeps): _cut adds only what is after it
+        h.ttp_end, seen = h.ttp_mark + self.call_s if self.call_s > 0 else None, self.model
         while True:
             with self._swap_lock:   # one model and its own fields: a swap in another call changes all three
                 used, fields = self.model, dict(self.fields)
@@ -1743,6 +1749,7 @@ class Bridge:
                         continue
                     self.calls.sleep_wait(wait)   # the same call again after the reset, in this run
                     self._sleep(wait)
+                    h.ttp_mark = time.monotonic()
                     try:
                         gone = h.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
                     except (BlockingIOError, InterruptedError):
@@ -1774,6 +1781,7 @@ class Bridge:
                     held[0] += wait
                     self.calls.sleep_wait(wait)
                     self._sleep(wait)
+                    h.ttp_mark = time.monotonic()
                     continue
                 self._fault(e.code, detail)
                 if self._swapped(used):
