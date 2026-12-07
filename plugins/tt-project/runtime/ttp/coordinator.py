@@ -4287,9 +4287,12 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 memory_budget_check(p)
             elif t == "memory_forget":
                 gone = _users_withdrawal(p, str(a.get("name") or ""), user_turn, a.get("why"), messages)
+                refiled = gone and _duplicate_refile(p, gone, a.get("why"))
                 p.forget_memory(str(a.get("name") or ""), why=a.get("why"))
-                if gone:   # the user withdrew it: its text, searched for in what still binds (echoes)
-                    echoes.record(db, f"memory [{gone['name']}] withdrawn", gone["body"], explicit=True)
+                if gone:   # a withdrawal or duplicate re-file: search what still binds for its text
+                    echoes.record(db, f"memory [{gone['name']}] withdrawn", gone["body"],
+                                  kind=echoes.COMPACTED if refiled else echoes.WITHDRAWN,
+                                  explicit=not refiled)
                 memory_budget_check(p)
             elif t == "charter_update" and a.get("both_hold") and not (a.get("text") or a.get("quote")
                                                                     or a.get("replaces")):
@@ -8865,6 +8868,17 @@ def _withdrawn(db, old: str, user_turn: bool, why: str | None, new: str = "",
     quoted = [echoes._flat(next(g for g in m.groups() if g)) for m in echoes._QUOTED.finditer(f"{why}\n{new}")]
     return any(q and q in said for q in quoted) or inferred and any(
         ph in said for ph in echoes.phrases(old) if not echoes._weak(ph))
+
+
+def _duplicate_refile(p: Project, entry: dict, why: str | None) -> bool:
+    """Whether the coordinator forgot `entry` as a duplicate, with no user withdrawal cited and another
+    live entry restating it. Only that whole case softens an inferred user withdrawal to a compaction."""
+    from .project import USER_CITE
+    if not re.match(r"\s*duplicate\b", why or "", re.I) or USER_CITE.search(why or ""):
+        return False
+    live = {e["name"]: echoes._flat(e["body"]) for e in p._memory_entries() if e["name"] != entry["name"]}
+    rec = {"old": entry["body"], "source": ""}
+    return any(echoes._live_holds(live, ph, rec) for ph in echoes.phrases(entry["body"]))
 
 
 def _users_withdrawal(p: Project, name: str, user_turn: bool, why: str | None,

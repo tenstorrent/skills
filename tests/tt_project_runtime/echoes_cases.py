@@ -437,6 +437,30 @@ def test_a_dedupe_on_the_users_turn_is_no_withdrawal_unless_it_cites_or_quotes_t
     assert coord._withdrawn(p.db, dup, False, "duplicate", messages=[said]) is False
 
 
+def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fix(env):
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    rule = "Use `archive-queue` for scheduled exports (user msg #5)."
+    said = _echo_said(p, "Use `archive-queue` for scheduled exports.")
+
+    def forget(why):
+        old = p.add_memory(rule, kind="fact")
+        live = p.add_memory(rule, kind="restriction", standing=True)
+        p.db.set_kv(echoes.RETIRED_KEY, [])
+        coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": why}], user_turn=True, turn=1,
+                    messages=[said])
+        rec = echoes.records(p)[0]
+        hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]
+                and h["label"] == f"memory [{live.stem}]"]
+        p.forget_memory(live.stem, why="user msg #7 ended it")
+        return rec, hits
+
+    rec, hits = forget("duplicate of the standing entry")
+    assert rec["kind"] == echoes.COMPACTED and [h["class"] for h in hits] == ["advisory"]
+    rec, hits = forget("user msg #7 withdrew it")
+    assert rec["kind"] == echoes.WITHDRAWN and [h["class"] for h in hits] == ["directive"]
+
+
 def test_a_supersedes_on_the_users_turn_is_a_withdrawal_only_when_it_cites_new_user_words(env):
     from ttp import coordinator as coord, echoes
     p = make(env)
