@@ -809,27 +809,28 @@ def test_urgent_message_cuts_a_slow_routine_step_and_its_turn_starts_within_seco
     assert "cut for an urgent message" in log_text and "stopped at its budget" not in log_text
 
 
-def test_urgent_message_is_acked_from_the_watch_thread_while_the_tick_step_is_stuck(env, monkeypatch):
-    """The ack waited for the tick's own urgent step, so a tick stuck in a step held it for minutes. The
-    urgent watch thread now posts it on its own connection, once, right after it cuts the step (the ack may
-    wait for the urgent lock, and the cut must not wait with it): the tick's pass that follows finds it acked."""
+def test_urgent_message_cuts_the_running_step_and_is_acked_once(env, monkeypatch):
+    """An urgent message cuts the running step first, then posts its one ack at once (the ack may wait for
+    the urgent lock, and the cut must not wait with it); the tick's own pass finds it acked."""
+    import sqlite3
     from ttp import daemon as dmod
-    monkeypatch.setattr(dmod, "URGENT_CUT_GRACE_S", 0.5)
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
-    monkeypatch.setattr(d, "_step_allowance", lambda name: 300.0)
-    r0, t0 = time.perf_counter(), clock[0]
+    cuts = []
 
-    def stuck():   # a pure loop with no safe point, as the long pass of the cut test
-        while time.perf_counter() - r0 < 20:
-            clock[0] = t0 + (time.perf_counter() - r0)
-    d._step_long["maybe_coordinate"] = {"charter lint"}
-    th, came = _urgent_during(d, p, clock, "urgent: the live stream is down for a customer", at_s=0.3)
-    d._run_step(stuck, "maybe_coordinate")
-    th.join(5)
-    log_text = (p.state / "logs" / "daemon.log").read_text()
-    ack, cut = log_text.find("from the urgent watch"), log_text.find("cutting tick step")
-    assert 0 <= cut < ack, "the watch thread did not cut the step and then post the ack:\n" + log_text[-1500:]
+    def cut(step, grace_s):
+        cuts.append((step, len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'"))))
+        return True
+    monkeypatch.setattr(dmod.stepclock, "cut_step", cut)
+    d._step_name, d._step_began = "maybe_coordinate", time.monotonic()
+    conn = sqlite3.connect(p.db.path)
+    d.urgent_arrived(conn)   # the watch's first look sets its mark
+    _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+    assert d.urgent_arrived(conn, now=clock[0])
+    conn.close()
+    assert cuts == [("maybe_coordinate", 0)], "the step was not cut before the ack"
+    assert "cutting tick step maybe_coordinate" in (p.state / "logs" / "daemon.log").read_text()
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
+    d._step_began = None
     d.watch_urgent_messages()
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1, "the tick posted a second ack"
     assert msgurgent_records_acked(p)

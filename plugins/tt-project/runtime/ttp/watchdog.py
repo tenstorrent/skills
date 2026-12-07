@@ -93,11 +93,6 @@ def stalled_step(p: Project, pid: int, since: float) -> str | None:
         return None
 
 
-def stall_load(p: Project, pid: int) -> str:
-    """The box load the stalled daemon pid named in STALL_FILE (boxload.box_load_text), else ''."""
-    return str(_daemon_stall_record(p, pid).get("load") or "")
-
-
 def last_tick(p: Project, pid: int) -> float | None:
     """When daemon pid last showed progress: its heartbeat (a completed tick, or a step of a long one),
     else its start or the last step of its first tick."""
@@ -150,7 +145,7 @@ def _clear_if_ticking(p: Project, pid: int) -> None:
 
 def _recover(p: Project, pid: int, since: float, now: float, cfg: dict, grace_s: float, dump_wait_s: float,
              step: str | None = None) -> str:
-    mins, load = int((now - since) // 60), stall_load(p, pid)
+    mins = int((now - since) // 60)
     where = f" (stalled in tick step {step or '(before the steps)'})" if step is not None else ""
     log(p, f"watchdog: daemon pid={pid} alive but completed no tick for {mins} min{where}; dumping its stacks "
            f"and restarting it")
@@ -162,7 +157,7 @@ def _recover(p: Project, pid: int, since: float, now: float, cfg: dict, grace_s:
     db.set_kv(RESTARTS_KEY, restarts)
     db.set_kv(HANG_KEY, {"pid": pid, "at": now, "dump": str(dump), "restarted": ok, "how": how})
     told = (f"Project {p.name}: its daemon (pid {pid}) was alive but completed no tick for {mins} min{where}. "
-            + (load[:1].upper() + load[1:] + ". " if load else "") + f"Its stacks are in {dump}. ")
+            f"Its stacks are in {dump}. ")
     told += (f"The watchdog restarted it ({how}); running workers were kept." if ok else
              f"The watchdog could not restart it: {how}.")
     db.post("out", told, kind="alert", severity="low" if ok else "high", ref=HANG_REF)

@@ -62,7 +62,6 @@ def test_a_stalled_tick_writes_the_stall_report_the_watchdog_reads(env):
     rec = json.loads((p.state / dm.STALL_FILE).read_text())
     assert rec["pid"] == os.getpid() and rec["step"] == "reap_runs" and rec["at"] >= before
     assert watchdog.stalled_step(p, os.getpid(), before - 1) == "reap_runs"
-    assert "load" in rec and watchdog.stall_load(p, os.getpid()) == rec["load"] and watchdog.stall_load(p, 7) == ""
     assert watchdog.stalled_step(p, os.getpid(), rec["at"] + 1) is None   # it moved since
 
 
@@ -784,15 +783,15 @@ def test_db_kv_many_reads_present_keys_in_one_query_leaving_missing_ones_out_and
     assert p.db.kv_many(()) == {}
 
 
-def test_the_watchdog_alert_names_the_box_load_the_stall_report_carried(env, monkeypatch):
+def test_a_restart_alert_never_names_box_load_from_a_stored_stall_record(env, monkeypatch):
     from ttp import daemon as dm
     from ttp import watchdog
     p = make(env)
-    restarts, since = _tickhang_watchdog(p, monkeypatch)
-    load = "box load 276.0 on 96 cores (2.9x); most CPU: tt-project-other 40.0 cores"
-    (p.state / dm.STALL_FILE).write_text(json.dumps({"pid": 424242, "step": "reap_runs", "at": since + 300, "load": load}))
+    _, since = _tickhang_watchdog(p, monkeypatch)
+    (p.state / dm.STALL_FILE).write_text(json.dumps({"pid": 424242, "step": "reap_runs", "at": since + 300,
+                                                     "load": "box load 276.0 on 96 cores (2.9x)"}))
     now = time.time()
     watchdog.check(p, now=now)
     assert watchdog.check(p, now=now + watchdog.CONFIRM_S) == "restarted"
     [told] = p.db.q("SELECT text FROM messages WHERE ref='daemon-hang' AND kind='alert'")
-    assert "Box load 276.0 on 96 cores (2.9x); most CPU: tt-project-other 40.0 cores. Its stacks" in told["text"], told["text"]
+    assert "reap_runs" in told["text"] and "box load" not in told["text"].lower(), told["text"]

@@ -2176,7 +2176,7 @@ class Daemon:
         if stalled:   # for ttp.watchdog: a stall in a named step restarts sooner than a silent hang
             wall = time.time()
             durable_write(self.p.state / STALL_FILE, json.dumps({"pid": os.getpid(), "step": step or "",
-                                                                 "load": load, "at": wall, "moved": wall - (now - moved)}))
+                                                                 "at": wall, "moved": wall - (now - moved)}))
         log(self.p, f"{what}, in step {step or '(none yet)'}{'; ' + load if load else ''}{'; the tick is in ' + self._overrun['where'] if self._overrun['where'] else ''}; "
                     f"every thread's stack is in {path}")
         return self._overrun
