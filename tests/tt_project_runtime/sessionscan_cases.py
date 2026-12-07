@@ -198,13 +198,14 @@ def test_sessionscan_codex_looks_in_the_days_of_the_session_only(tmp_path, monke
     _ss_walk_guard(monkeypatch, tmp_path)
     c = Codex()
     assert c.session_paths(v7, "", {}) == [rollout] and c.session_saved(v7, "/w", {})
-    assert c.session_paths(_SS_SID, "", {}) == [plain]   # no time in the id: every day folder
+    assert c.session_paths(_SS_SID, "", {}) == [plain]   # no time in the id: the last three days
     assert c.session_paths("x*", "", {}) == []
     assert c.session_paths("aaaa-bbbb", "", {}) == [] and not c.session_saved("aaaa-bbbb", "/w", {})
     monkeypatch.undo()
     monkeypatch.setenv("CODEX_HOME", str(home))
     got, done = c.session_paths_wide("aaaa-bbbb", {}, time.monotonic() + 60)
     assert got == [old] and done
+    assert c.session_paths_wide("aaaa-bbbb", {}, time.monotonic() - 1) == ([], False)   # cut before any day folder
 
 
 def test_sessionscan_cursor_checks_the_cwds_own_chat_folder_only(tmp_path, monkeypatch):

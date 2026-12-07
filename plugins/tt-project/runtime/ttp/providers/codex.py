@@ -190,10 +190,10 @@ class Codex(Provider):
             return [], True
         out: list[Path] = []
         for h in _codex_homes(env):
-            for f in (h / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl"):
-                out.append(f)
+            for day in sorted((h / "sessions").glob("*/*/*")):
                 if time.monotonic() > until:
                     return out, False
+                out.extend(day.glob(f"rollout-*-{session_id}.jsonl"))
         return out, True
 
     def fork_session(self, session_id: str, cwd: str, env: dict | None, new_id: str, src_cwd: str = "") -> str:
