@@ -1026,7 +1026,7 @@ def check_slot(head: str, say: Callable[[str], None], who: str = "", priority: s
         return checkcap.acquire(who, f"push checks on {head[:12]}", say, project_name=name,
                                 priority=prio, state=state, owns=owns,
                                 startable=None if os.environ.get(testslots.HELD_ENV)
-                                else lambda: not testslots.load_held(prio) and testslots.pool_room(cfg, name))
+                                else lambda: not testslots.load_held(prio, cfg=cfg) and testslots.pool_room(cfg, name))
     # Under a fixed checks.test_project_max its run counts against the project's cap first (project_lane),
     # its priority slot included: the priority slot goes past the host-wide cap, never past the project's.
     lane = project_lane(proj, say, repo, who)

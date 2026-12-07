@@ -14022,7 +14022,7 @@ def test_a_local_check_start_needs_the_load_plus_its_workers_under_the_cores(env
     load[0] = 5.9
     assert testslots.start_hot() == ""
     load[0] = 110.0
-    assert testslots.start_hot(0) and testslots.load_held(1, push=True) == testslots.start_hot(), \
+    assert testslots.start_hot(workers=0) and testslots.load_held(1, push=True) == testslots.start_hot(), \
         "a free pass (urgent, push, floor) lifts nothing"
     assert testslots.reserve_load_pass("run", 1, push=True) == f"{testslots.LOAD_GATE}{testslots.start_hot()}"
     assert testslots.reserved_pass() is None
@@ -14130,5 +14130,97 @@ def test_the_start_gate_counts_workers_just_started_and_keeps_the_urgent_first_i
     for t in threads:
         t.join(10)
     assert all(results.values())
+    for g in results.values():
+        g.close()
+
+
+def test_a_lone_run_always_starts_on_an_idle_host_whatever_its_workers(env, monkeypatch):
+    """A run's own workers count only up to just under the start gate's limit: on a 1-core host whose run
+    top is over its cores, or under a load_guard factor below 1, an idle host starts a lone run (acquire
+    grants it); any load still holds it, and the reason names no zero workers."""
+    from ttp import checkcap, testslots
+    load = [0.0]
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "1")
+    monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", "1")
+    monkeypatch.setattr(checkcap, "_loadavg", lambda: load[0])
+    monkeypatch.setattr(checkcap, "sustained_load", lambda now=None: 0.0)
+    assert testslots.sizes()[1] >= 1 and testslots.start_hot() == ""
+    g = testslots.acquire("lone", wait_s=0.5)
+    assert g is not None, "an idle 1-core host starts a lone run"
+    g.close()
+    load[0] = 1.0
+    assert "load of 1.0 is not under its 1 cores" in testslots.start_hot(), testslots.start_hot()
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "0.5")
+    monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", "4")
+    assert "plus this run's 1 workers is not under 0.5 x its 4 cores" in testslots.start_hot(workers=8)
+    load[0] = 0.0
+    assert testslots.start_hot(workers=8) == ""
+
+
+def test_the_start_gate_counts_the_run_size_of_the_runs_own_project(env, monkeypatch):
+    """load_held, reserve_load_pass, pool_gate, the push checks' slot gate and the post-landing gate count one
+    run's top for the run's own project (its checks.test_run_max), not the host's default."""
+    from ttp import checkcap, postland, push, testslots
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "1")
+    monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", "8")
+    monkeypatch.setattr(checkcap, "_loadavg", lambda: 6.0)
+    monkeypatch.setattr(checkcap, "sustained_load", lambda now=None: 0.0)
+    monkeypatch.setattr(checkcap, "cores", lambda: 16)   # the host's default run top: 4
+    small = {"checks": {"test_run_max": 1}}
+    assert testslots.sizes() == (8, 4) and testslots.sizes(small) == (8, 1)
+    assert testslots.load_held(3) and testslots.load_held(3, cfg=small) == ""
+    assert testslots.reserve_load_pass("run", 3).startswith(testslots.LOAD_GATE)
+    assert testslots.reserve_load_pass("run", 3, cfg=small) == ""
+    assert testslots.pool_gate({}, None, full=True).startswith(testslots.LOAD_GATE)
+    assert not testslots.pool_gate(small, None, full=True).startswith(testslots.LOAD_GATE)
+    assert postland._start_load_why(small) == "" != postland._start_load_why()
+    p = make(env)
+    p.set_config("checks.test_run_max", 1)
+    gates = []
+
+    class Taken(Exception):
+        pass
+
+    def take(*a, **k):
+        gates.append(k["startable"])
+        raise Taken
+    monkeypatch.setattr(checkcap, "acquire", take)
+    with pytest.raises(Taken):
+        push.check_slot("abc", lambda s: None, proj=p)
+    assert gates[0](), "the push checks' slot gate counts the project's own run top"
+
+
+def test_a_push_run_held_by_the_start_gate_keeps_first_place_in_the_hosts_line(env, monkeypatch):
+    """A push run that waited on the start gate holds the host's line at an owed run's priority, as one that
+    found the pool full does: once the load drops with every slot held it is first, ahead of an older routine
+    run of the same priority, and takes the next freed slots."""
+    from ttp import checkcap, locks, testslots
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(testslots, "recent_workers", lambda now=None: 0)
+    load = [110.0]
+    _fake_load1(monkeypatch, load)   # 8 cores, a pool of 4, a run's 2 workers
+    held = [locks.try_take([f], "holder", "x") for f in testslots.paths(4)]
+    results = {}
+
+    def run(name, **kw):
+        results[name] = testslots.acquire(name, wait_s=10, priority=3, **kw)
+    threads = []
+    for name, kw in (("routine", {}), ("push", {"push_key": "branch"})):
+        threads.append(threading.Thread(target=run, args=(name,), kwargs=kw))
+        threads[-1].start()
+        time.sleep(0.3)
+    load[0] = 1.0
+    time.sleep(0.3)   # both past the start gate, every slot held
+    queued = locks.queued(checkcap.slot_dir(), testslots.TESTS.resource)
+    order = [testslots._ticket_label(t).split()[0] for t in locks.urgent_order(queued)]
+    assert order == ["push", "routine"], order
+    for f in held[:2]:
+        f.close()
+    threads[1].join(5)
+    assert results.get("push") and "routine" not in results, "the push run takes the slots that free first"
+    for f in held[2:]:
+        f.close()
+    threads[0].join(5)
+    assert results.get("routine")
     for g in results.values():
         g.close()

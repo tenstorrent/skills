@@ -342,12 +342,14 @@ def recent_workers(now: float | None = None) -> int:
                and float(locks.read_label(f).get("since") or 0) > since)
 
 
-def start_hot(workers: int | None = None) -> str:
+def start_hot(cfg: dict | None = None, workers: int | None = None) -> str:
     """Why no local check starts now, or "": the host's 1-minute load average, plus the workers of runs
     started within its lag (recent_workers), plus the workers this run would start (`workers`, default one
-    run's top, sizes()), is at or above checks.load_guard (load_guard_factor()) times the host's physical
-    cores (load_cores()). Unlike load_guard() no load pass lifts it, urgent and push runs included: they
-    wait for the load to drop and then go first. 0 turns it off; an unreadable load never holds a run."""
+    run's top for the project of `cfg`, sizes(cfg)), is at or above checks.load_guard (load_guard_factor())
+    times the host's physical cores (load_cores()). The run's own workers count only up to just under that
+    limit, so a lone run always starts on an idle host. Unlike load_guard() no load pass lifts it, urgent and
+    push runs included: they wait for the load to drop, keeping their place in the host's line. 0 turns it
+    off; an unreadable load never holds a run."""
     factor = load_guard_factor()
     if not factor:
         return ""
@@ -355,12 +357,13 @@ def start_hot(workers: int | None = None) -> str:
     if ld != ld or ld == float("inf"):
         return ""
     if workers is None:
-        workers = (sizes() or (0, 0))[1]
+        workers = (sizes(cfg) or (0, 0))[1]
+    workers = min(workers, math.ceil(factor * c) - 1)
     recent = recent_workers()
     if ld + recent + workers < factor * c:
         return ""
     return (f"the host's load of {ld:.1f}" + (f" plus {recent} workers just started" if recent else "")
-            + f" plus this run's {workers} workers is not under "
+            + (f" plus this run's {workers} workers" if workers else "") + " is not under "
             + (f"its {c} cores" if factor == 1.0 else f"{factor:g} x its {c} cores")
             + " (checks.load_guard); no check starts here until it drops")
 
@@ -430,10 +433,11 @@ def load_passes(priority: int | None = None, push: bool = False, since: float | 
         return False
 
 
-def load_held(priority: int | None = None, push: bool = False, since: float | None = None) -> str:
-    """load_guard()'s reason while it holds this run (load_passes: no pass of its free, and this thread's
-    run holds none: reserve_load_pass), else ""."""
-    if hot := start_hot():
+def load_held(priority: int | None = None, push: bool = False, since: float | None = None,
+              cfg: dict | None = None) -> str:
+    """start_hot(cfg)'s reason, else load_guard()'s while it holds this run (load_passes: no pass of its
+    free, and this thread's run holds none: reserve_load_pass), else ""."""
+    if hot := start_hot(cfg):
         return hot
     why = load_guard()
     return "" if not why or reserved_pass() is not None or load_passes(priority, push, since) else why
@@ -447,14 +451,14 @@ def reserved_pass():
 
 
 def reserve_load_pass(holder: str, priority: int | None = None, push: bool = False,
-                      since: float | None = None) -> str:
+                      since: float | None = None, cfg: dict | None = None) -> str:
     """Take this run's load pass (load_pass_paths) the moment its gate passes under the load guard, and
     hold it across its wait for a host-wide checks slot until acquire takes it with its grant: a parked
     run that passed the gate stops counting for floor_ahead (its lane's gate is "", its PARKED ticket
     gone), so without it every other parked run would see the floor free too and take a host-wide slot
     only to wait under the guard. "" once this run holds a pass or the guard is off, else the guard's
-    reason (pool_gate's LOAD_GATE one)."""
-    if hot := start_hot():
+    reason (pool_gate's LOAD_GATE one); start_hot(cfg) lets go of its pass and holds it whatever pass it has."""
+    if hot := start_hot(cfg):
         release_load_pass()
         return f"{LOAD_GATE}{hot}"
     if reserved_pass() is not None or not (load := load_guard()):
@@ -489,7 +493,7 @@ def full_startable(grant, cfg: dict | None, project_name: str | None, holder: st
     if gate:
         release_load_pass()
     else:
-        gate = reserve_load_pass(holder, priority, since=since)
+        gate = reserve_load_pass(holder, priority, since=since, cfg=cfg)
     return gate_lanes(grant, gate)
 
 
@@ -873,10 +877,8 @@ class _SlotWait:
         the rest wait: _GO once the host is not overloaded for this run, else its Grant, None or _AGAIN."""
         tests = self.kind is TESTS
         push = bool(self.push_key)
-        if tests and (hot := start_hot(self._workers())):   # no pass and no push bound lifts it
-            if self.ticket is None:   # it keeps its place in the host's line, so the most urgent goes first once the load drops
-                self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
-                                            group=self.name, priority=self.priority)
+        if tests and (hot := start_hot(self.cfg, self._workers())):   # no pass and no push bound lifts it
+            self._host_ticket()   # its place in the host's line, so the first in it starts once the load drops
             return self._load_wait(hot, bounded=False)
         if tests and self.passed is None and (load := load_guard()) \
                 and load_passes(self.priority, push, self.arrival):
@@ -1021,9 +1023,8 @@ class _SlotWait:
             # From the pool, ahead of the host's line: while none is free it holds the line's first
             # place (an owed run's priority), so the slots that free next are its.
             c.k, c.files = _take_lane(c.ps, c.own, c.room, self.holder, self.what, self._extra())
-            if not c.k and self.ticket is None:
-                self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
-                                            group=self.name, priority=checkcap.OBLIGATION_PRIORITY)
+            if not c.k:
+                self._host_ticket()
             c.why = f"all {c.pool} are held; first in the host's line as push or urgent checks"
         elif push and self.kind is TESTS and others_wait(self.name) and \
                 (f := locks.try_take([reserved_path(self.push_key)], self.holder, "push test slots",
@@ -1060,11 +1061,17 @@ class _SlotWait:
             c.own, c.own_free = urgent, _lanes_free(urgent)
             self.what = f"{self.kind.name} slots (urgent: its project's budget is held by less urgent runs)"
 
-    def _host_line(self, c: SimpleNamespace) -> None:
-        """Queue in the host's line (most urgent first, then arrival) and take lanes once first in it."""
+    def _host_ticket(self) -> None:
+        """Its place in the host's line, unless it holds one: an in-pool push run's at an owed run's
+        priority (checkcap.OBLIGATION_PRIORITY), so the slots that free next are its; any other run's at its own."""
         if self.ticket is None:
             self.ticket = locks.enqueue(checkcap.slot_dir(), self.kind.resource, self.holder, self.arrival,
-                                        group=self.name, priority=self.priority)
+                                        group=self.name, priority=checkcap.OBLIGATION_PRIORITY if self.in_pool
+                                        else self.priority)
+
+    def _host_line(self, c: SimpleNamespace) -> None:
+        """Queue in the host's line (most urgent first, then arrival) and take lanes once first in it."""
+        self._host_ticket()
         q = locks.urgent_order(locks.queued(checkcap.slot_dir(), self.kind.resource))
         if q and q[0] == self.ticket and c.free < c.need:
             # First in line, it keeps its place until a full run's fewest slots are free.
@@ -1473,7 +1480,7 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     to whichever polls first; one its own gate holds otherwise keeps none. A routine run also leaves `need`
     to each urgent run of its own project parked for its test slots that could start, whatever its arrival
     (own_urgent_parked: OWN_RESERVE). The reason names the term that failed, for status (checklane._parked)."""
-    if full and (why := load_held(priority, since=since)):
+    if full and (why := load_held(priority, since=since, cfg=cfg)):
         return f"{LOAD_GATE}{why}"
     if (ahead := checkcap.starved_ahead(project_name, since, priority=priority, cost=cost)):
         return f"{len(ahead)}{STARVED_GATE}"

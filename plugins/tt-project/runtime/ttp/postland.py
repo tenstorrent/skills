@@ -513,7 +513,7 @@ def _start_load_why(cfg: dict | None = None) -> str:
     """_local_load_why, or why a new run would not start here now: its own workers would put the 1-minute
     load at the cores (testslots.start_hot)."""
     from . import testslots
-    return testslots.start_hot((testslots.sizes(cfg) or (0, 0))[1]) or _local_load_why()
+    return testslots.start_hot(cfg) or _local_load_why()
 def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
     """For a bounded time, retry spill instead of starting a local check on an overloaded host."""
     from . import checkspill
