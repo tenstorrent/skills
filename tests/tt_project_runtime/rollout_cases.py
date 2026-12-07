@@ -1548,6 +1548,50 @@ def test_a_run_re_arms_one_project_on_evidence_and_records_it_in_the_ledger(env,
     assert code == 0 and f"last re-armed in {target.name} by a run: fix #{fix}" in out and "replay 7" in out
 
 
+def _rearm_tt_run(target, run_id, model, started=None):
+    """An ended TT-model run of the re-armed project, on the fake model `model`."""
+    d = target.runs / str(run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    at = started if started is not None else time.time() - 60
+    target.db.x("INSERT INTO runs(id,role,provider,model,status,started,ended,dir) VALUES(?,?,?,?,?,?,?,?)",
+                (run_id, "worker", "chat", model, "ok", at, at + 1, str(d)))
+
+
+def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeypatch, capsys):
+    """With five recent TT runs, a replay on an unused model is refused with the live models and counts;
+    a replay on one of them passes, and below five runs the check is skipped and the arm says so."""
+    from ttp import project, rollout
+    p, target, fix, head, older = _rearm_setup(env, monkeypatch)
+    _roll(capsys, "set", "glm_device", "2")
+    project.set_account_setting("rollout.run_rearm", True)
+    _rearm_daemon(target, head)
+    monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
+
+    for run_id, model in enumerate(("model-b", "model-b", "model-c", "model-c", "model-c"), 100):
+        _rearm_tt_run(target, run_id, model)
+    replay = _rearm_runs(target, "done")
+    _rearm_tt_run(target, int(replay), "model-a")
+    rollout.stop_project("glm_device", target.name, "a quality regression")
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
+    assert code == 2 and "model-a served none" in out
+    assert "model-b (2)" in out and "model-c (3)" in out
+    assert target.name in rollout.rolled_back("glm_device")
+
+    target.db.x("UPDATE runs SET model=? WHERE id=?", ("model-b", int(replay)))
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
+    assert code == 0 and "re-armed in " + target.name in out
+    assert target.name not in rollout.rolled_back("glm_device")
+
+    target.db.x("DELETE FROM runs WHERE id>=100")
+    for run_id, model in enumerate(("model-b", "model-c", "model-c"), 100):
+        _rearm_tt_run(target, run_id, model)
+    replay = _rearm_runs(target, "done")
+    rollout.stop_project("glm_device", target.name, "another quality regression")
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", str(fix), "--replay", replay)
+    assert code == 0 and "recent TT-model check skipped: 3 runs in the last 2 days (need 5)" in out
+    assert target.name not in rollout.rolled_back("glm_device")
+
+
 def _push_landed_fix(p, repo, title, path):
     """Another fix task landed on the push branch the way _rearm_setup's is: (task, landed head)."""
     fix = p.db.add_task(title, "s", kind="code", status="done", branch=f"ttp/t-{path}")

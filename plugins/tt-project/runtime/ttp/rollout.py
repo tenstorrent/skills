@@ -968,9 +968,45 @@ def rearm_refusal(a) -> tuple[str, dict]:
     why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
     if why:
         return why, {}
-    return "", {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
+    why, model_note = rearm_replay_model(target, p, replay_file)
+    if why:
+        return why, {}
+    evidence = {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
                 "run_task": os.environ.get("TTP_TASK") or "", "fix": fix, "deployed": commit,
                 "replay": replay, "replay_file": replay_file}
+    if model_note:
+        evidence["model_check"] = model_note
+    return "", evidence
+
+
+def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
+    """(why, skip notice): a replay must use a model that served the target's recent TT runs. The replay
+    itself is excluded from those runs, so it cannot make its otherwise unused model look live."""
+    from pathlib import Path
+    from . import glmshare
+    now = time.time()
+    path = Path(replay_file)
+    owner = next((q for q in (target, p) if path.parent.parent == q.runs.resolve() and path.parent.name.isdigit()), None)
+    row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
+                                 (int(path.parent.name),))
+    replay_id = row["id"] if owner is target and row else -1
+    counts = {}
+    rows = target.db.q("SELECT id, provider, model, note, dir FROM runs WHERE started>=? AND started<? "
+                       "AND status!='running' AND model!='' AND id!=? ORDER BY id",
+                       (now - 2 * 86400, now, replay_id))
+    for r in rows:
+        if glmshare.row_on_tt(r):
+            model = glmshare.served_model(r["model"], r["note"], r["dir"])
+            counts[model] = counts.get(model, 0) + 1
+    total = sum(counts.values())
+    if total < 5:
+        return "", f"recent TT-model check skipped: {total} runs in the last 2 days (need 5)"
+    model = glmshare.served_model(row["model"], row["note"], row["dir"]) if row and glmshare.row_on_tt(row) else ""
+    if model not in counts:
+        used = ", ".join(f"{m} ({n})" for m, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+        return (f"replay model {model or 'unrecorded'} served none of {target.name}'s {total} recent TT-model runs "
+                f"in the last 2 days; recent runs used {used}"), ""
+    return "", ""
 
 
 def rearm_deployed(target) -> tuple[dict | None, str]:
@@ -1051,6 +1087,8 @@ def run(a) -> int:
         if why:
             print(f"ttp rollout arm: {why}", flush=True)
             return 2
+        if evidence.get("model_check"):
+            print(evidence["model_check"], flush=True)
     elif coord:   # the coordinator session, a third class: set and promote within its level, on a reason; the rest refused
         why, to = coordinator_refusal(a, (a.reason or "").strip())
         if why:
