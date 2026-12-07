@@ -167,6 +167,14 @@ def _tagged(db, text: str) -> str:
     return f"{text} {tag}" if tag else text
 
 
+def any_urgent(cfg: dict | None, rows, now: float) -> bool:
+    """Whether one of `rows` (inbound messages: id, ts, text, context) is urgent and fresh enough for
+    scan to ack: the daemon's urgent watch then cuts the tick step running (Daemon.urgent_arrived)."""
+    c = config(cfg)
+    return bool(c.get("enabled", True)) and any(
+        now - float(ts) <= float(c["stale_s"]) and classify(cfg, text or "", ctx or "")[0] for _i, ts, text, ctx in rows)
+
+
 def scan(p, cfg: dict | None, now: float) -> list[dict]:
     """Classify the inbound messages since the cursor; a record and the ack for each urgent one, at most
     `stale_s` old (an older one is a restart's backlog: the turn reads it, nobody waits on an ack)."""

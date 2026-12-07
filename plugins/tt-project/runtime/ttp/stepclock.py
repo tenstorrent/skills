@@ -69,6 +69,7 @@ _orig: dict = {}
 # The daemon logs them per window (Daemon._log_spawns): how much process churn each step causes.
 _spawned: dict[tuple[str, str], int] = {}
 _spawn_lock = threading.Lock()
+_cut_lock = threading.Lock()   # end() against preempt()
 
 
 def _count_spawn(args) -> None:
@@ -102,8 +103,28 @@ def begin(name: str, budget_s: float, slack_s: float) -> None:
 
 
 def end() -> None:
-    _disarm()
-    _s.step, _s.soft, _s.hard, _s.thread, _s.depth, _s.pending = "", None, None, None, 0, False
+    with _cut_lock:   # a preempt from another thread never re-arms the alarm once its handler is gone
+        _disarm()
+        _s.step, _s.soft, _s.hard, _s.thread, _s.depth, _s.pending = "", None, None, None, 0, False
+
+
+def preempt(step: str, grace_s: float) -> bool:
+    """From another thread: step `step`, if it is the one open, has spent its budget now (over() is true,
+    so a looping step stops before its next item) and is stopped within `grace_s` if it has not ended by
+    then (a critical() section still finishes first). False when that step is not open."""
+    with _cut_lock:
+        if _s.hard is None or _s.step != step:
+            return False
+        now = time.monotonic()
+        _s.soft = min(_s.soft, now)
+        if _s.hard > now + grace_s:
+            _s.hard = now + grace_s
+            if _s.armed:
+                try:
+                    signal.setitimer(signal.ITIMER_REAL, max(grace_s, 0.001))
+                except (ValueError, OSError):
+                    pass
+        return True
 
 
 def active() -> bool:

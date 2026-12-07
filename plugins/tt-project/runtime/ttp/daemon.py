@@ -26,6 +26,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 from typing import Iterator
 import sys
@@ -423,6 +424,8 @@ STEP_BUDGET_S = 30
 # the step the review starts at the tier it was given, so slow diff reads never hold back ready work.
 REVIEW_DIFF_LEFT = 0.5
 STEP_HARD_SLACK_S = 5
+URGENT_POLL_S = 2.0   # the urgent watch thread reads new inbound messages this often (_watch_urgent)
+URGENT_CUT_GRACE_S = 3.0   # a step cut for an urgent message stops at its next safe point, or after this
 STOP_FRAMES = 6         # code frames a stop names, innermost first (_stopped_at)
 STOP_SQL_CHARS = 200    # SQL text a stop inside a DB query names
 DIGEST_REUSE_S = 120    # a coordinator digest built by a pass that was stopped is reused this long
@@ -1389,6 +1392,9 @@ class Daemon:
         self._step_worst: tuple[float, str, int | None] = (0.0, "", None)   # its slowest item so far
         self._step_cursor: dict[str, object] = {}   # step -> the last item done before its budget ran out
         self._digest_memo: tuple | None = None   # the coordinator digest a stopped pass built (_maybe_coordinate)
+        self._urgent_seen: int | None = None   # the last inbound message id the urgent watch read (urgent_arrived)
+        self._urgent_due = False   # an urgent message came in: the urgent watch runs before the next step
+        self._cut_step = ""   # the step urgent_arrived cut: its stop is no budget overrun
         self._step_at: dict[str, object] = {}   # step -> the _resume_order item it is on now
         self._overseer_kicked = 0.0   # when check_overseer last started the overseer
         self._step_slow_said: dict[str, float] = {}   # step -> when its last tick_step_slow was raised
@@ -1794,6 +1800,7 @@ class Daemon:
         from .web import serve
         threading.Thread(target=serve, args=(self,), daemon=True).start()
         self._watch_ticks()
+        self._watch_urgent()
         self.check_integrity(start=True)
         while not self.stopping:
             try:
@@ -2193,6 +2200,7 @@ class Daemon:
         skipped (returning `default`); a running step ends at its next safe point (_step_over, a
         finish round rolled back: StopRequested) or finishes what it began."""
         name = name or step.__name__
+        self._urgent_first(name)
         if self.stopping:   # a stop skips the tick's remaining steps; each is its own transaction
             self._stop_skipped.append(name)
             return default
@@ -2205,7 +2213,7 @@ class Daemon:
         self._step_name = name
         self._step_began = self._step_mark = time.monotonic()
         self._step_holder, self._step_task, self._step_worst = "", None, (0.0, "", None)
-        self._step_killed, self._step_where = "", ""
+        self._step_killed, self._step_where, self._cut_step = "", "", ""
         self._step_at.pop(name, None)
         result = default
         try:
@@ -2225,9 +2233,13 @@ class Daemon:
                 self._step_where = _stopped_at(e.__traceback__)
             if name in self._step_at:
                 self._step_cursor[name] = self._step_at[name]
-            log(self.p, f"tick step {name} stopped at its budget ({e})")
+            if self._cut_step == name:   # cut for an urgent message, not slow: no stuck count, no long pass
+                log(self.p, f"tick step {name} cut for an urgent message ({e})")
+            else:
+                log(self.p, f"tick step {name} stopped at its budget ({e})")
             try:
-                self._step_stuck_on(name)
+                if self._cut_step != name:
+                    self._step_stuck_on(name)
             except Exception:
                 log(self.p, "tick step stuck record error: " + traceback.format_exc().replace("\n", " | ")[:2000])
         except StopRequested as e:   # a stop ended it at a safe point: the next daemon picks it up
@@ -2258,7 +2270,58 @@ class Daemon:
         self._step_holder, self._step_began = "", None
         self._step_at.pop(name, None)
         self._progress()
+        if self._cut_step == name:
+            self._cut_step = ""
+        self._urgent_first(name)
         return result
+
+    def _urgent_first(self, name: str) -> None:
+        """An urgent message came in (urgent_arrived): its ack and turn (watch_urgent_messages) run now,
+        before step `name` or right after it, not after the rest of the tick."""
+        if self._urgent_due and name != "watch_urgent_messages" and not self.stopping:
+            self._urgent_due = False
+            self._run_step(self.watch_urgent_messages)
+
+    def _watch_urgent(self, every_s: float = URGENT_POLL_S) -> None:
+        """A thread that reads new inbound messages every `every_s` on its own read-only connection and,
+        on an urgent one, cuts the tick step running (urgent_arrived): a slow routine pass (a digest
+        build, a long pass) never holds an urgent turn for minutes."""
+        def watch() -> None:
+            conn = None
+            while not self.stopping:
+                try:
+                    if conn is None:
+                        conn = sqlite3.connect(f"file:{self.p.db.path}?mode=ro", uri=True, timeout=1)
+                    self.urgent_arrived(conn)
+                except Exception:   # never in the way of the tick; the tick's own urgent step still runs
+                    log(self.p, "urgent watch error: " + traceback.format_exc().replace("\n", " | ")[:1000])
+                    if conn is not None:
+                        conn.close()
+                    conn = None
+                time.sleep(every_s)
+        threading.Thread(target=watch, daemon=True, name="urgent-watch").start()
+
+    def urgent_arrived(self, conn, now: float | None = None) -> bool:
+        """New inbound messages since the last look (the first look only sets the mark): on an urgent one
+        (msgurgent.any_urgent), the urgent watch runs before the next step (_urgent_first) and the step
+        running now is cut (stepclock.preempt: it stops at its next safe point, at most URGENT_CUT_GRACE_S
+        on), its place kept for the next tick. Runs on the urgent watch thread, `conn` its own."""
+        if self._urgent_seen is None:
+            self._urgent_seen = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
+            return False
+        rows = conn.execute("SELECT id, ts, text, context FROM messages WHERE direction='in' AND id>? "
+                            "ORDER BY id LIMIT 200", (self._urgent_seen,)).fetchall()
+        if not rows:
+            return False
+        self._urgent_seen = int(rows[-1][0])
+        if not msgurgent.any_urgent(self.cfg, rows, time.time() if now is None else now):
+            return False
+        self._urgent_due = True
+        step = self._step_name if self._step_began is not None else ""
+        if step and step != "watch_urgent_messages" and stepclock.preempt(step, URGENT_CUT_GRACE_S):
+            self._cut_step = step
+            log(self.p, f"urgent message {rows[-1][0]}: cutting tick step {step} so its turn starts now")
+        return True
 
     def _step_budget(self) -> float:
         """Seconds a tick step may run: config watchdog.step_budget_s, else STEP_BUDGET_S."""
@@ -2272,8 +2335,8 @@ class Daemon:
         t = time.monotonic()
         self._step_charge(t)
         self._step_holder, self._step_task, self._step_mark = holder, task, t
-        return self._stopping or (self._step_began is not None
-                                  and t - self._step_began >= (self._step_allow or self._step_budget()))
+        return self._stopping or self._cut_step == self._step_name != "" or (
+            self._step_began is not None and t - self._step_began >= (self._step_allow or self._step_budget()))
 
     def _step_left(self) -> float | None:
         """Seconds the running tick step has left of its budget, or None outside a step."""
