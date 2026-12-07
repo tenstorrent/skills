@@ -2148,7 +2148,7 @@ def _known_bad(db, rows: list[dict]) -> dict | None:
         return None
     tried = set(bad.get("tried") or [])
     fresh = next((n for n, r in enumerate(rows) if r["id"] in tried), len(rows))
-    return {"tip": bad["tip"], "fresh": fresh, "cmd": bad.get("cmd"),
+    return {"tip": bad["tip"], "fresh": fresh, "cmd": bad.get("cmd"), "one_run": bad.get("one_run"),
             "ids": [str(i) for i in bad.get("ids") or []] if isinstance(bad.get("ids"), list) else []}
 
 
@@ -2793,7 +2793,7 @@ def _settle(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
         r = next(r for r in current if r["status"] == "check_failed")
         dt = _detail(r)
         trim = conflictfix.cap_failure(str(dt.get("tail") or ""), _delivery(p).get("push_cap_tests"),
-                                       push.one_pytest_run(str(dt.get("cmd") or "")))
+                                       push.detail_one_run(dt))
     args = (p, task, b, m, prev, summary, target)
     if carry.state(db, tid) and (kind := carry.settle_kind(states, trim)):
         return carry.on_settle(p, task, kind, b, m, now, _after_push_set(p, None))
@@ -2844,7 +2844,7 @@ def _settle_check_failed(p: Project, task: dict, b: dict, m: dict, prev: dict, s
             f"`{cmd}`\n{tail}")
     # The review found no code fault: only the checks failed (reviewcap's area cap and the
     # coordinator's effort rules read review_failure and the failing ids).
-    ids, complete = sharedchecks.failing_ids(str(d.get("tail") or ""), push.one_pytest_run(cmd))
+    ids, complete = sharedchecks.failing_ids(str(d.get("tail") or ""), push.detail_one_run(d))
     db.update_task(tid, status="failed", blocked_reason=None, result=dump_result(
         {**prev, "status": "failed", "summary": f"{text}\n(review: {summary})"[:1500],
          "review_failure": "check_only", sharedchecks.FAILING_KEY: ids, sharedchecks.COMPLETE_KEY: complete,
@@ -3180,7 +3180,8 @@ def _apply_tip(db, st: dict, b: dict, m: dict, rows: list[dict], results: dict, 
     d = m.get("tip_check") if isinstance(m.get("tip_check"), dict) else {}
     first = next((x.get("detail") for x in results.values() if isinstance(x.get("detail"), dict)
                   and x["detail"].get("cmd")), {}) or {}
-    cmd = d.get("cmd") or first.get("cmd") or "the push checks"
+    src = d if d.get("cmd") else first
+    cmd = src.get("cmd") or "the push checks"
     if outcome == "tip_failed" and tip:
         same = bad.get("tip") == tip
         fails = int(bad.get("fails") or 0) + 1 if same else 1
@@ -3191,8 +3192,9 @@ def _apply_tip(db, st: dict, b: dict, m: dict, rows: list[dict], results: dict, 
         tried |= {r["id"] for r in rows if r["id"] in shown}
         st["bad_tip"] = {"tip": tip, "fails": fails, "tried": sorted(tried), "at": now,
                          "cmd": cmd, "alerted": bool(same and bad.get("alerted")) or fails >= TIP_FAILS,
+                         "one_run": push.detail_one_run({**src, "cmd": cmd}),
                          "ids": sharedchecks.failing_ids(str(d.get("tail") or first.get("tail") or ""),
-                                                         push.one_pytest_run(str(cmd)))[0]}
+                                                         push.detail_one_run({**src, "cmd": cmd}))[0]}
         if fails >= TIP_FAILS and not (same and bad.get("alerted")):
             later.append((BAD_TIP_ALERT, f"The push branch {b['target']} fails its own checks at {_short(tip)} "
                                          f"(`{cmd}`) in {fails} push batches in a row. The queue no longer checks "

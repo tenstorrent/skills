@@ -6244,9 +6244,10 @@ def _spill_failed_ids(rc: int, output: str, cmd: str) -> list[str]:
     """The test ids a check that exited 1 on a spill host failed, when its output lists them all (pytest ran
     to the end), else []: its rerun runs only these, the rest having passed there."""
     from . import push, sharedchecks
-    if rc != 1 or sharedchecks.stopped_early(output):
+    one_run = push.one_pytest_run(cmd)
+    if rc != 1 or sharedchecks.stopped_early(output, one_run):
         return []
-    ids, complete = sharedchecks.failing_ids(output, push.one_pytest_run(cmd))
+    ids, complete = sharedchecks.failing_ids(output, one_run)
     return ids if complete and len(ids) <= _RETRY_IDS_MAX else []
 
 

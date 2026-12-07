@@ -685,6 +685,12 @@ def one_pytest_run(cmd: str) -> bool:
     return pytest_runs(cmd) == 1 if said is None else bool(said)
 
 
+def detail_one_run(d: dict) -> bool:
+    """A queue detail's check (its "cmd") starts pytest exactly once: the "one_run" it stored beside the plain-string
+    cmd (a check's `"pytest"` key does not survive the string), else one_pytest_run of the cmd."""
+    return d["one_run"] if isinstance(d.get("one_run"), bool) else one_pytest_run(str(d.get("cmd") or ""))
+
+
 def failure_one_run(fail: dict) -> bool:
     """A stored check_failure.json record's check starts pytest exactly once (one_pytest_run); False when it names no check."""
     cfg = fail.get("check")

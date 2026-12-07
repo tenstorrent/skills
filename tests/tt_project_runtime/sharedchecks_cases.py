@@ -1025,3 +1025,128 @@ def test_ttp_checks_judges_a_one_pytest_check_by_its_last_summary_section(env, m
         assert cli._checks_judge(a, p, c, 1, _nested_run(_IDS), ".", {}, "a" * 40, "b" * 40, ".", None, None,
                                  None, None) is None
     assert seen == [True, True, False]
+
+
+
+def test_stopped_early_of_a_one_pytest_check_ignores_a_nested_stop_line_before_its_last_summary_section():
+    """A failing test that runs pytest with `-x` prints a stop line of its own: only the last summary section counts
+    for a check starting pytest once, and a real stop in that section still does."""
+    from ttp import sharedchecks
+    stop = "!" * 10 + " stopping after 1 failures " + "!" * 10 + "\n"
+    out = _nested_run(_IDS).replace("..F.\n", "..F.\n" + stop, 1)
+    assert sharedchecks.stopped_early(out) and not sharedchecks.stopped_early(out, True)
+    assert sharedchecks.stopped_early(_pytest_out(_IDS).replace("3.21s", "3.21s\n" + stop), True)
+
+
+def _pq_check_failed(env, monkeypatch, detail):
+    """A review the push queue failed by a batch whose push checks failed with `detail` (the batch marker's detail):
+    its settled task."""
+    s = _pq(env, monkeypatch)
+    _pq_plan(s, outcome="nothing", row="check_failed", tip="ab" * 20, detail=detail)
+    _pq_hand_off(env, s)
+    _pq_batch(s)
+    _pq_tend(s)
+    return s.p.db.task(s.review)
+
+
+_CAP = ["tests/test_a.py::test_prompt_size"]
+
+
+@pytest.mark.parametrize("extra, out, trimmed", [
+    ({"cmd": "make test", "one_run": True}, _nested_run(_CAP), True),
+    ({"cmd": "make test"}, _nested_run(_CAP), False),     # a plain string says nothing: read whole
+    ({"cmd": "python3 -m pytest -q a.py"}, _nested_run(_CAP), True),   # an older record: from its command
+    ({"cmd": "make test", "one_run": True}, _cut_nested_run(_CAP), False),
+])
+def test_the_push_queue_trim_of_a_cap_failure_reads_the_stored_one_run_flag(env, monkeypatch, extra, out, trimmed):
+    """The cap trim of a failed batch reads a check's last summary section when the detail says (`one_run`, which
+    survives a check the plain-string cmd cannot name, e.g. a wrapper marked `pytest`) or its command starts pytest
+    once; a log cut before its summary is no cap failure."""
+    from ttp import conflictfix
+    t = _pq_check_failed(env, monkeypatch, {**extra, "tail": out})
+    assert (t["status"] == "queued" and json.loads(t["result"]).get(conflictfix.TRIMS) == 1) == trimmed, t
+
+
+@pytest.mark.parametrize("extra, out, ids, complete", [
+    ({"cmd": "make test", "one_run": True}, _nested_run(_IDS), sorted(_IDS), True),
+    ({"cmd": "make test"}, _nested_run(_IDS), sorted([*_IDS, "x.py::inner"]), False),
+    ({"cmd": "python3 -m pytest -q a.py"}, _nested_run(_IDS), sorted(_IDS), True),
+    ({"cmd": "make test", "one_run": True}, _cut_nested_run(_IDS), sorted([*_IDS[:1], "x.py::inner"]), False),
+])
+def test_a_review_failed_by_push_checks_lists_the_ids_of_the_last_summary_section_the_detail_names(
+        env, monkeypatch, extra, out, ids, complete):
+    """The check-only failure's id list and its completeness flag read the last summary section only for a check the
+    detail marks (`one_run`) or whose command starts pytest once; a cut log is never complete."""
+    from ttp import sharedchecks
+    t = _pq_check_failed(env, monkeypatch, {**extra, "tail": out})
+    res = json.loads(t["result"])
+    assert t["status"] == "failed" and res["review_failure"] == "check_only", t
+    assert res[sharedchecks.FAILING_KEY] == ids and res[sharedchecks.COMPLETE_KEY] is complete, res
+
+
+def test_the_failing_tip_record_keeps_the_one_run_flag_and_reads_the_last_summary_section(env, monkeypatch):
+    """The push queue's bad-tip record names only its check's own failing ids, keeps whether the check starts pytest
+    once beside its plain-string command, and hands both to the next batch; a log cut before its summary names
+    ids that are read whole."""
+    from ttp import pushq
+    p = make(env)
+    tip = {"outcome": "tip_failed", "tip": "a" * 40}
+    for tip_check, ids, one in (({"cmd": "make test", "one_run": True, "tail": _nested_run(_IDS)}, sorted(_IDS), True),
+                                ({"cmd": "make test", "tail": _nested_run(_IDS)}, sorted([*_IDS, "x.py::inner"]), False),
+                                ({"cmd": "python3 -m pytest -q a.py", "tail": _cut_nested_run(_IDS)},
+                                 sorted([_IDS[0], "x.py::inner"]), True)):
+        st = {}
+        pushq._apply_tip(p.db, st, {"target": "up/main"}, {**tip, "tip_check": tip_check}, [], {}, 1.0)
+        assert (sorted(st["bad_tip"]["ids"]), st["bad_tip"]["one_run"]) == (ids, one), (tip_check, st)
+    # The record of a batch of a check marked in its results' detail (no tip_check) keeps the flag too.
+    st = {}
+    pushq._apply_tip(p.db, st, {"target": "up/main"}, tip, [], {"1": {"detail": {"cmd": "make test", "one_run": True,
+                                                                                 "tail": _nested_run(_IDS)}}}, 1.0)
+    assert st["bad_tip"]["one_run"] is True and sorted(st["bad_tip"]["ids"]) == sorted(_IDS), st
+    p.db.set_kv(pushq.KV, {"bad_tip": {**st["bad_tip"], "fails": pushq.TIP_FAILS}})
+    assert pushq._known_bad(p.db, [])["one_run"] is True
+
+
+
+
+
+
+
+
+_NESTED_CAP_SUITE = _CAP_SUITE.replace('''    _log("cap")
+''', '''    _log("cap")
+    print("=" * 10 + " short test summary info " + "=" * 10)
+    print("FAILED zz.py::inner - boom")
+    print("1 failed in 0.10s")
+''')
+
+
+def test_a_batch_cap_probe_of_a_one_pytest_check_reads_only_the_probes_own_summary_section(env, monkeypatch):
+    """The cap test that fails prints a pytest summary of its own: the batch's cap probe still finds the entry that
+    breaks the cap, and the failing entry's detail keeps the one-run flag the push queue's readers use."""
+    monkeypatch.setitem(globals(), "_CAP_SUITE", _NESTED_CAP_SUITE)
+    p, origin, heads, log = _cap_suite_batch(env, monkeypatch)
+    rc, m = _run_batch(p, _batch_marker(p, heads), monkeypatch)
+    assert _statuses(m) == ["pushed"] * 3 + ["check_failed", "requeued"], m
+    assert m["checks"]["cap_probes"] == 4, m["checks"]
+    assert m["results"][3]["detail"]["one_run"] is True, m["results"][3]
+
+
+def test_the_batchs_first_failed_entry_asks_for_a_cap_probe_of_a_one_pytest_check_by_its_last_summary_section():
+    """With entry 1 failing, the tip is cap probed (its cap tests alone) only when the entry's check failed on
+    cap tests by its last summary section."""
+    import types
+    from ttp import batch
+    probed = []
+    ns = types.SimpleNamespace(tip_tried=0, d={}, _caps=lambda *a: probed.append(a) or False,
+                               _tip_ids=lambda *a: True)
+    cap = _nested_run(["a.py::test_prompt_size"])
+    fails = {1: ("python3 -m pytest -q a.py", cap)}
+    batch.Batch._first_failed(ns, "t" * 40, [(0, None)], {}, ["python3 -m pytest -q a.py"], fails, {}, False, set())
+    assert len(probed) == 1
+    probed.clear()
+    fails = {1: ("python3 -m pytest -q a.py && python3 -m pytest -q b.py", cap)}
+    batch.Batch._first_failed(ns, "t" * 40, [(0, None)], {}, ["x"], fails, {}, False, set())
+    assert probed == [], "read whole, the nested test's id is no cap test"
+
+

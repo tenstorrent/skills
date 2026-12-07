@@ -1658,6 +1658,8 @@ class Batch:
     # results
 
     def _set(self, i: int, status: str, **detail) -> None:
+        if isinstance(detail.get("cmd"), str) and detail["cmd"]:
+            detail["one_run"] = push.one_pytest_run(detail["cmd"])     # a Check's "pytest" key, lost in the str
         self.status[i], self.detail[i] = status, detail
 
     def results(self) -> list[dict]:
@@ -2918,9 +2920,10 @@ class Batch:
         cmd = _here(cmd)
         if cmd == STALE or push.remote_host(cmd) or not pushpass.resumable(cmd):
             return []
-        if rc not in (1, None) or sharedchecks.stopped_early(tail):
+        one_run = push.one_pytest_run(cmd)
+        if rc not in (1, None) or sharedchecks.stopped_early(tail, one_run):
             return []
-        ids, complete = sharedchecks.failing_ids(tail, push.one_pytest_run(cmd))
+        ids, complete = sharedchecks.failing_ids(tail, one_run)
         if not complete or not ids or len(ids) > cap:
             return []
         return ids
@@ -3286,7 +3289,7 @@ class Batch:
         self.tip_tried = carried[0][0] + 1   # entry 1, and those before it that carried nothing
         if bad:
             return self._tip_red(tip, known)
-        if conflictfix.cap_failure(fails[1][1], self.d.get("push_cap_tests")) \
+        if conflictfix.cap_failure(fails[1][1], self.d.get("push_cap_tests"), push.one_pytest_run(fails[1][0])) \
                 and self._caps(tip, checks, tip) is None:
             say(f"entry 1 breaks a prompt size cap the tip {tip[:10]} keeps (its cap tests alone)")
             return 0, None, fails[1]
@@ -3631,7 +3634,7 @@ class Batch:
         if failed is not None or f is None or f[0] in (STALE, push.NONE_APPLY) or k >= len(carried):
             return {}
         heads = [[self.entries[i].get("id"), self.entries[i].get("head")] for i, _ in carried[k:]]
-        return {"known_fail": {"heads": heads, "cmd": f[0], "tail": f[1]}}
+        return {"known_fail": {"heads": heads, "cmd": f[0], "tail": f[1], "one_run": push.one_pytest_run(f[0])}}
 
     def _known_fail(self, carried: list) -> tuple[str, str] | None:
         """The (cmd, tail) a stopped search saw the full head of exactly these entries (same queue ids and
@@ -3702,13 +3705,16 @@ class Batch:
         """tip_failed for a tip known to fail on its own, without checking it alone again."""
         return self._tip_fails(f"the tip of {self.target} fails its checks on its own (known from earlier batches, "
                         f"not checked alone again), and no entry here fixes it", known.get("cmd") or "the push checks",
-                        f"{tip[:10]} failed its checks on its own in earlier batches")
+                        f"{tip[:10]} failed its checks on its own in earlier batches",
+                        known.get("one_run") if isinstance(known.get("one_run"), bool) else None)
 
-    def _tip_fails(self, message: str, cmd: str, tail: str) -> tuple[int, None, None]:
-        """tip_failed: the tip of the target fails its checks on its own (`cmd`, its output `tail`)."""
+    def _tip_fails(self, message: str, cmd: str, tail: str, one_run: bool | None = None) -> tuple[int, None, None]:
+        """tip_failed: the tip of the target fails its checks on its own (`cmd`, its output `tail`; `one_run`:
+        the stored flag of a check known from earlier batches, else push.one_pytest_run(cmd))."""
         self.message = message
         say(message)
-        self.detail_tip = {"cmd": cmd, "tail": tail}
+        self.detail_tip = {"cmd": cmd, "tail": tail,
+                           "one_run": push.one_pytest_run(cmd) if one_run is None else one_run}
         return 0, None, None
 
 

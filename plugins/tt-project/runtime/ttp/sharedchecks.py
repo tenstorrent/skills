@@ -147,9 +147,10 @@ def after_tests(output: str, n: int = 6) -> list[str]:
 _STOPPED = re.compile(r"^!+ (?:stopping after \d+ failures?|.*KeyboardInterrupt.*) !+$|^Interrupted: |^KeyboardInterrupt$", re.M)
 
 
-def stopped_early(output: str) -> bool:
-    """True when pytest's output shows it stopped before running every test."""
-    return bool(_STOPPED.search(output or ""))
+def stopped_early(output: str, one_run: bool = False) -> bool:
+    """True when pytest's output shows it stopped before running every test. `one_run`: see failing_ids (a
+    nested run's stop line before the last summary section is not this check's)."""
+    return bool(_STOPPED.search(_final_section(output or "") if one_run else output or ""))
 
 
 # pytest pads a long test's header with one '_' a side; '_ _ _ _' (a traceback's frame separator) is none.
