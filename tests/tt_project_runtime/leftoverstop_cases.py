@@ -456,6 +456,8 @@ def test_orphans_are_this_project_s_own_unit_processes_whose_owner_is_gone(env, 
     found, kept = leftoverstop.own_orphans(p)
     assert {t["pid"] for t in found} == {100, 101, 103, 111, 115}
     assert [t["pid"] for t in kept] == [107, 110] and "device" in kept[0]["why"] and "broker" in kept[1]["why"]
+    back = leftoverstop.own_orphans(p, pids=sorted((t["pid"] for t in found + kept), reverse=True))
+    assert [t["pid"] for t in back[0]] == sorted(t["pid"] for t in found) and [t["pid"] for t in back[1]] == [107, 110]
     assert {t["pid"]: t["pgid"] for t in found} == {100: 100, 101: None, 103: 103, 111: 111, 115: 115}
     assert "deleted test sandbox" in next(t for t in found if t["pid"] == 103)["why"]
     assert "deleted test sandbox" in next(t for t in found if t["pid"] == 115)["why"]
