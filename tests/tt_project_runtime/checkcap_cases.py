@@ -14254,16 +14254,22 @@ def test_a_push_run_held_by_the_start_gate_keeps_first_place_in_the_hosts_line(e
 
     def run(name, **kw):
         results[name] = testslots.acquire(name, wait_s=10, priority=3, **kw)
+
+    def order(n):   # the host's line once it holds n runs (polled: no fixed sleep window)
+        end = time.time() + 5
+        while True:
+            queued = locks.queued(checkcap.slot_dir(), testslots.TESTS.resource)
+            if len(queued) >= n or time.time() > end:
+                return [testslots._ticket_label(t).split()[0] for t in locks.urgent_order(queued)]
+            time.sleep(0.02)
     threads = []
-    for name, kw in (("routine", {}), ("push", {"push_key": "branch"})):
+    for n, (name, kw) in enumerate((("routine", {}), ("push", {"push_key": "branch"})), 1):
         threads.append(threading.Thread(target=run, args=(name,), kwargs=kw))
         threads[-1].start()
-        time.sleep(0.3)
+        order(n)   # the routine run is in line first, so it is the older
     load[0] = 1.0
     time.sleep(0.3)   # both past the start gate, every slot held
-    queued = locks.queued(checkcap.slot_dir(), testslots.TESTS.resource)
-    order = [testslots._ticket_label(t).split()[0] for t in locks.urgent_order(queued)]
-    assert order == ["push", "routine"], order
+    assert order(2) == ["push", "routine"], order(2)
     for f in held[:2]:
         f.close()
     threads[1].join(5)
