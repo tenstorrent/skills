@@ -218,7 +218,7 @@ ISSUE_URL_RE = re.compile(r"^https?://([^/\s]+)/([^/\s]+)/([^/\s]+)/(issues|pull
 
 
 def issue_problem(args: list[str], cfg: dict, real: str | None = None, stdin_text: str | None = None,
-                  cwd: str | None = None) -> str | None:
+                  cwd: str | None = None, form=None) -> str | None:
     """Why `gh issue edit <args>` must not run under the project's PR body check, or None: it sets the
     body of an issue that is a PR, or of one the lookup cannot tell from a plain issue."""
     conf, why = _conf(cfg)
@@ -240,7 +240,7 @@ def issue_problem(args: list[str], cfg: dict, real: str | None = None, stdin_tex
             continue
         path = f"repos/{repo}" if repo else "repos/{owner}/{repo}"   # gh fills these from the current repo
         if pr or is_pull(real, path, number, ["--hostname", host] if host else []) is not False:
-            return _check_body(conf, opts, "edit", repo, stdin_text, cwd)
+            return (form() if form else None) or _check_body(conf, opts, "edit", repo, stdin_text, cwd)
     return None
 
 
@@ -297,7 +297,7 @@ API_PULLS_RE = re.compile(r"^/?(?:repos/([^/]+)/([^/]+)|repositories/(\d+))/pull
 API_ISSUE_RE = re.compile(r"^/?(?:repos/([^/]+)/([^/]+)|repositories/(\d+))/issues/(\d+)/?$")
 GQL_PR_RE = re.compile(r"\b(createPullRequest|updatePullRequest|updateIssue)\b")
 GQL_PR_ONLY_RE = re.compile(r"\b(createPullRequest|updatePullRequest)\b")
-GQL_ID_RE = re.compile(r'\bid\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\$(\w+))')
+GQL_ID_RE = re.compile(r'\b(?:id|pullRequestId)\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\$(\w+))')
 # A `body:` argument: a block string, a string or a variable.
 GQL_BODY_RE = re.compile(r'\bbody\s*:\s*(?:"""((?:[^"\\]|\\.|"(?!""))*)"""|"((?:[^"\\\n]|\\.)*)"|\$(\w+))')
 GQL_INPUT_VAR_RE = re.compile(r"\binput\s*:\s*\$(\w+)")
@@ -424,7 +424,8 @@ def graphql_bodies_any(args: list[str], stdin_text: str | None, cwd: str | None,
 
 
 def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, real: str | None = None,
-                    host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True) -> tuple[str, list[str]]:
+                    host: list[str] = (), match=GQL_PR_RE.search, issues: bool = True,
+                    nodes: list[str] | None = None) -> tuple[str, list[str]]:
     """The action and the PR bodies a GraphQL createPullRequest or updatePullRequest sets, and an
     updateIssue's unless every node it names is a plain issue (`issues`). Only the queries `match`
     keeps are read."""
@@ -474,18 +475,28 @@ def _graphql_bodies(args: list[str], stdin_text: str | None, cwd: str | None, re
             v = variable(var)
             if isinstance(v, dict) and "body" in v:
                 bodies.append(_text(value(v["body"])))
+        if nodes is not None:
+            try:
+                nodes.extend(_graphql_ids(q, variable, value))
+            except _Unread:
+                pass   # no node to fetch: the edit keeps the read-before-edit refusal
     return action, bodies
+
+
+def _graphql_ids(q: str, variable, value) -> list[str]:
+    nodes = [_text(variable(var)) if var else string for string, var in GQL_ID_RE.findall(q)]
+    for var in GQL_INPUT_VAR_RE.findall(q):
+        v = variable(var)
+        if isinstance(v, dict):
+            nodes += [_text(value(v[k])) for k in ("id", "pullRequestId") if k in v]
+    return nodes
 
 
 def _plain_issues(q: str, variable, value, real: str | None, host: list[str]) -> bool:
     """Every node an updateIssue query names (`id:` inline, in a variable or in its input object) is a
     plain issue, as the real gh tells it. None named, or one not told: False (the body is checked)."""
-    nodes = []
     try:
-        nodes += [_text(variable(var)) if var else string for string, var in GQL_ID_RE.findall(q)]
-        for var in GQL_INPUT_VAR_RE.findall(q):
-            v = variable(var)
-            nodes.append(_text(value(v.get("id"))) if isinstance(v, dict) else "")
+        nodes = _graphql_ids(q, variable, value)
     except _Unread:
         return False
     return bool(nodes) and all(node_type(real, n, host) == "Issue" for n in nodes)

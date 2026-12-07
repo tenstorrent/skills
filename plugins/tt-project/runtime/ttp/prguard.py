@@ -753,10 +753,12 @@ def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None
     """The PR body rule (body_form_problem) for one `gh <args>` command line, before it runs: the tool
     hook's check on every provider (hook.pre_tool_use), the same rule this wrapper applies in check().
     A body it cannot read yet (stdin, a file the same command writes) is left to the wrapper."""
+    from . import prread
+    live_body = prread.recorded_body(args, stdin_text)
     if args[:2] in (["pr", "create"], ["pr", "edit"]):
-        return _form_problem(args[1], args[2:], stdin_text, cfg, cwd)
+        return _form_problem(args[1], args[2:], stdin_text, cfg, cwd, live_body)
     if args[:1] == ["api"]:
-        return _api_form_problem(args[1:], stdin_text, cfg)
+        return _api_form_problem(args[1:], stdin_text, cfg, live_body)
     return None
 
 
@@ -1051,8 +1053,9 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
                     or _body_problem("edit", more, real, stdin_text, cfg))
     if cmd == "issue" and rest[:1] == ["edit"]:   # a PR is an issue: this may rewrite a PR's body
         from . import prbody
-        return (_form_problem("edit", rest[1:], stdin_text, cfg, live_body=live_body)
-                or prbody.issue_problem(rest[1:], _project_config() if cfg is None else cfg, real, stdin_text))
+        return prbody.issue_problem(
+            rest[1:], _project_config() if cfg is None else cfg, real, stdin_text,
+            form=lambda: _form_problem("edit", rest[1:], stdin_text, cfg, live_body=live_body))
     if os.environ.get("TTP_RUN_DIR"):
         from . import credguard
         why = credguard.gh_refusal(args)

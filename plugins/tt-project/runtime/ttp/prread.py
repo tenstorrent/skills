@@ -4,8 +4,8 @@ The gh wrapper (prguard.main) records a hash of each PR body a run reads (`gh pr
 the PR) in the run folder, and before each body edit (`gh pr edit --body/--body-file`, a REST PATCH
 setting `body`, the same on an issue that is a PR) fetches the live body: changed, or never read in
 this run, the edit is refused and the live text saved for the run to merge its change into. The body
-itself is compared, not updatedAt. A GraphQL edit setting a PR body is refused in a run (`gh pr edit`
-checks it); gh aliases are not covered.
+itself is compared, not updatedAt. A GraphQL edit fetches its PR by node id for the same check; gh
+aliases are not covered.
 """
 from __future__ import annotations
 
@@ -88,9 +88,17 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
     rest = args[1:]
     endpoint, method = _api_target(rest)
     if is_graphql(endpoint):
-        if _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search)[1]:
-            return "refused: edit a PR body with `gh pr edit --body-file`, which checks it against the live body"
-        return None
+        nodes = []
+        bodies = _graphql_bodies(rest, stdin_text, None, real, api_host(rest), match=GQL_EDIT_RE.search,
+                                 nodes=nodes)[1]
+        if not bodies:
+            return None
+        if len(nodes) != 1:
+            return "refused: edit one PR body per call in a run, so each is checked against its live body"
+        query = "query=query($id:ID!){node(id:$id){... on PullRequest {url body}}}"
+        fetch = ["api", *api_host(rest), "graphql", "-f", query, "-f", f"id={nodes[0]}",
+                 "--jq", ".data.node | {url, body}"]
+        return "edit", fetch, bodies[-1]
     m = REST_PR_RE.match(endpoint) or API_ISSUE_RE.match(endpoint)
     if not m or not m.group(4):
         return None
@@ -104,6 +112,22 @@ def _edit_target(args: list[str], stdin_text: str | None, real: str) -> tuple[st
                                                    api_host(rest)) is False:
         return None   # no body set, or a plain issue
     return "edit", fetch, bodies[-1]
+
+
+def _recorded_path(run: str, fetch: list[str]) -> Path:
+    return Path(run) / f"pr-live-{_body_hash(json.dumps(fetch))}.md"
+
+
+def recorded_body(args: list[str], stdin_text: str | None) -> str | None:
+    """The live body this run's read-before-edit gate recorded for this edit's target, if any."""
+    run = os.environ.get("TTP_RUN_DIR")
+    what = run and _edit_target(args, stdin_text, "")
+    if not what or isinstance(what, str) or what[0] != "edit":
+        return None
+    try:
+        return _recorded_path(run, what[1]).read_text()
+    except OSError:
+        return None
 
 
 def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
@@ -125,6 +149,7 @@ def gate_body_edit(args: list[str], real: str, stdin_text: str | None,
         live_body.append(text)
     saved = Path(run) / ("pr-body-" + re.sub(r"[^\w.-]+", "-", key) + ".md")
     with flocked(state.with_name(f"{STATE}.lock")):
+        durable_write(_recorded_path(run, fetch), text)
         seen = read_dict(state)
         stale = kind != "read" and seen.get(key) != _body_hash(text)
         # An edit records its own body before it runs: if it then fails, the next edit is refused once and re-reads.
