@@ -14295,6 +14295,15 @@ def cmd_config(a) -> None:
             _refuse_user_only_in_run(k)
         mid = int(str(a.user_msg).lstrip("#"))
         setter, grant = configwho.by("user", msgs=[mid], task=setter.get("task"), run=setter.get("run"), via="user-msg"), mid
+    elif a.user_msg and configwho.role(setter) == "coordinator":
+        # The coordinator's shell route for a value the user set: the same cite its config_set takes.
+        from . import relay
+        own = coordinator._logged_grant(p.db, {"user_msg": str(a.user_msg).lstrip("#"), "quote": a.quote}, a.key,
+                                        relay.agent_orders(p.config()))
+        if not own:
+            die(f"{a.key}: --user-msg refused: --quote is not in message #{str(a.user_msg).lstrip('#')}'s own words "
+                f"(or, with {relay.AGENT_KEY} on, the owner's agent's), or the user set {a.key} after it")
+        setter, grant = configwho.by("user", msgs=own, run=setter.get("run"), via="user-msg"), own[0]
     try:
         p.set_config(a.key, val, by=setter)
     except (RuntimeError, ValueError) as e:   # project.json unreadable with no last good copy; a section given
@@ -19015,7 +19024,13 @@ def ttp_parser():
                         "ttp config --chat-settable KEY [VALUE]; KEY `list` prints every accepted key")
     s.add_argument("--user-msg", metavar="ID",
                    help="inside a run: set budget.daily_usd or budget.weekly_usd to the value the user's own "
-                        "chat message ID names (its verbatim words must name the cap and the exact value)")
+                        "chat message ID names (its verbatim words must name the cap and the exact value); in the "
+                        "coordinator's shell, with --quote, change any other key on that message's word, as a "
+                        "config_set citing `user_msg` and `quote` does")
+    s.add_argument("--quote", metavar="WORDS",
+                   help="with --user-msg in the coordinator's shell: the message's own words asking for the change "
+                        "(with coordinator.agent_orders_as_user on, also words labelled the owner's word via the "
+                        "owner's agent)")
     s.add_argument("--why", metavar="KEY",
                    help="who set KEY (user with the message id, coordinator, worker task, harness, default, upgrade "
                         "or migration) and when, then its logged changes (old -> new, setter, undo); keys set before "

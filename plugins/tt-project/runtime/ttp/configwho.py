@@ -324,6 +324,14 @@ def cli_route(key: str, project: str = "<project>") -> str:
     return f"the coordinator runs `ttp config {project} {key} <value>` in its own shell after `ttp audit why`"
 
 
+def cited_route(key: str, project: str = "<project>") -> str:
+    """How a coordinator changes a value the user set: on the user's message asking for it (coordinator._logged_grant)."""
+    from .relay import AGENT, AGENT_KEY
+    return (f"the coordinator cites the user's message asking for it (with {AGENT_KEY} on, also words labelled "
+            f"{AGENT}): a config_set with `user_msg` and `quote`, or `ttp config {project} {key} <value> "
+            f"--user-msg ID --quote '<their words>'` in its own shell after `ttp audit why`")
+
+
 def _safe_way(key: str, new) -> bool:
     """Whether writing `new` at `key` turns a switch its safe way, which any setter may (as the
     coordinator's and `ttp config`'s own gates read it): a SAFE_WHEN_OFF switch to false, '' or []."""
@@ -352,15 +360,18 @@ def guard(p, key: str, setter: dict | None, before, after) -> bool:
         return _coordinator_guard(p, key, setter, before, after)
     if who not in AUTOMATED:
         return False
-    hits = []
+    hits, users = [], False
     for k in [key] + sorted(k for k in _all(p.db) if k.startswith(key + ".")):
         if at(before, k) != at(after, k) and not _safe_way(k, at(after, k)) \
                 and role(rec := lookup(p.db, k, before)) in OWNERS:
             hits.append(f"{k} (set by {describe(rec, p)})")
+            users = users or role(rec) == "user"
     if not hits:
         return at(before, key) == at(after, key) and role(lookup(p.db, key, before)) in OWNERS
     why = (f"{who} may not change a value the user or a coordinator set: {', '.join(hits)}; the user or the "
-           f"coordinator makes this change (config_set, or for a key config_set refuses, {cli_route(key, p.name)})")
+           f"coordinator makes this change ("
+           + (cited_route(key, p.name) if users else f"config_set, or for a key config_set refuses, {cli_route(key, p.name)}")
+           + ")")
     if who == "worker":
         why += "; propose it in your hand-off (summary or a followup: key, value, why) for the coordinator to make"
     fp = f"config_overwrite_refused:{key}:{who}"
@@ -388,8 +399,7 @@ def _coordinator_guard(p, key: str, setter: dict | None, before, after) -> bool:
     if not hits:
         return at(before, key) == at(after, key) and role(lookup(p.db, key, before)) == "user"
     why = (f"a coordinator never changes a value the user set: {'; '.join(hits)}. Only the user changes it "
-           f"(`ttp config` at a terminal, or their own message in chat asking for it, cited by the "
-               f"config_set's `user_msg` or `quote`)")
+           f"(`ttp config` at a terminal), or {cited_route(key, p.name)}")
     log(p, _row(p, key, setter, before, after, time.time(), refused=why))
     raise Protected(why)
 

@@ -650,6 +650,80 @@ def test_coordinator_config_set_citing_a_logged_user_message_from_an_earlier_tur
         assert configwho.get(p.db, key) is None, key
 
 
+def _owner_agent_said(p, context, kind="user", text="go on"):
+    """An inbound message whose relayer part (`context`) is, with agent orders on, the owner's word."""
+    return p.db.x("INSERT INTO messages(ts, direction, kind, text, context, provenance) VALUES (?, 'in', ?, ?, ?, ?)",
+                  (time.time(), kind, text, context, "cli-peer"))
+
+
+def test_config_set_on_the_owners_agent_words_changes_a_user_set_key_only_in_agent_mode(env):
+    """With coordinator.agent_orders_as_user on, a config_set citing a message whose words labelled the owner's
+    word via the owner's agent (its relayer context, or a finding) hold `quote` changes a key the user set,
+    recorded as theirs. Agent mode off, that unlabelled relayer text grants nothing, and the user-only keys
+    (push permission, the machine allowlist) stay refused whatever the agent said."""
+    from ttp import configwho, coordinator as coord, relay
+    p = make(env)
+    key, words = "delivery.checks_spill_hosts", "keep check suites off box-a for every project"
+    p.set_config(key, ["box-a", "box-b"], by=configwho.by("user", via="cli"))
+    ctx, finding = _owner_agent_said(p, words), _owner_agent_said(p, "", kind="finding", text=words)
+    for m in (ctx, finding):   # agent mode off: relayer context and findings are data
+        probs = coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-b"], "user_msg": m,
+                                 "quote": "check suites off box-a"}])
+        assert probs and "a coordinator never changes a value the user set" in probs[0], (m, probs)
+        assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["box-a", "box-b"]
+    p.set_config(relay.AGENT_KEY, True, by=configwho.by("user", via="cli"))
+    probs = coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-b"], "user_msg": ctx,
+                             "quote": "off box-c"}])
+    assert probs and "a coordinator never changes a value the user set" in probs[0], probs
+    for kind, value in (("user", ["box-b"]), ("finding", [])):
+        m = _owner_agent_said(p, words) if kind == "user" else _owner_agent_said(p, "", kind=kind, text=words)
+        assert coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m,
+                                "quote": "Check suites OFF box-a"}]) == [], m
+        rec = configwho.get(p.db, key)
+        assert rec["by"] == "user" and rec["msgs"] == [m], rec
+        assert p.raw_config()["delivery"]["checks_spill_hosts"] == value
+    for key, value in (("delivery.push_allowed", True), ("machines.allowed", ["box"])):
+        m = _owner_agent_said(p, f"set {key} to {value}")
+        probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m,
+                                 "quote": f"set {key}"}])
+        assert probs and ("needs the user's approval" in probs[0] or "not user-settable" in probs[0]), (key, probs)
+        assert configwho.get(p.db, key) is None, key
+
+
+def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):
+    """A worker's `ttp config` of a key the user set is refused naming how the coordinator makes the change;
+    that shell command, filled in with a message carrying the owner's agent's words in agent mode, passes the
+    coordinator's own gate. The same cite without agent mode, or with a quote not in the message, is refused."""
+    import re
+    import shlex
+    from ttp import cli, configwho, relay
+    p = make(env)
+    for k in ("TTP_RUN_ID", "TTP_RUN_DIR", "TTP_TASK_ID", "TTP_TASK"):
+        monkeypatch.delenv(k, raising=False)
+    key = "delivery.checks_spill_hosts"
+    p.set_config(key, ["box-a"], by=configwho.by("user", via="cli"))
+    monkeypatch.setenv("TTP_RUN_ID", "2")
+    monkeypatch.setenv("TTP_TASK_ID", "7")
+    with pytest.raises(SystemExit):
+        cli.main(["config", "demo", key, "[]"])
+    err = capsys.readouterr().err
+    route = next(c for c in re.findall(r"`(ttp config [^`]+)`", err) if key in c)
+    m = _owner_agent_said(p, "keep check suites off box-a")
+    argv = shlex.split(route.replace("<value>", "[]").replace("--user-msg ID", f"--user-msg {m}")
+                       .replace("<their words>", "check suites off box-a"))[1:]
+    monkeypatch.delenv("TTP_TASK_ID")   # the coordinator's own run
+    with pytest.raises(SystemExit):   # agent mode off: the relayer's words are data
+        cli.main(argv)
+    assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["box-a"]
+    p.set_config(relay.AGENT_KEY, True, by=configwho.by("user", via="cli"))
+    with pytest.raises(SystemExit):
+        cli.main(argv[:-1] + ["off box-c"])
+    cli.main(argv)
+    assert p.raw_config()["delivery"]["checks_spill_hosts"] == []
+    rec = configwho.get(p.db, key)
+    assert rec["by"] == "user" and rec["msgs"] == [m], rec
+
+
 def test_config_accepts_waiting_check_plan_whole_and_by_field_and_waketier_reads_it(env, capsys):
     """[note c4e5fa1c6f72199b] waketier.plan_settings reads waiting.check_plan, so `ttp config` takes it
     (a whole object or one field); its defaults equal waketier.PLAN_DEFAULTS."""
