@@ -7276,16 +7276,17 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
     """Run these waiting detached checks again with the runtime installed now (version `new`,
     checkcap.Upgraded), as the same process: exec keeps its pid and start time, so checks.pid, the
     launcher's `go` and a cancel request still name it, and its checks.rc is written once at its end.
-    Before exec, let go of every checks lane and host-wide checks slot it owns, adopted or still only
-    inherited; no owned lock descriptor crosses into the new runtime. It queues for them again at its arrival time
-    `arrived` and its task's priority `prio`, so it keeps its place but another queued run may take one
-    first. Called only while it waits, holding nothing else; returns only when the exec failed. With
-    `rerank` (checkcap.Reranked) its task's priority changed (`new` is the new one): the same runtime
-    re-executes (RERANK_ENV: once per priority) and reads it at its start. An upgrade drops the spill
-    hosts a rerun kept off (`spill_off`): the checks may pass there with the new runtime, so a run parked
-    here spills again at its next bound. Checks the old runtime would not spill (`spill` false) are not
+    Before exec, let go of the checks lanes and host-wide checks slot it holds (_checks_slot_take
+    adopted any it inherited); no owned lock descriptor crosses into the new runtime. It queues for
+    them again at its arrival time `arrived` and its task's priority `prio`, so it keeps its place but
+    another queued run may take one first. Called only while it waits, holding nothing else; returns
+    only when the exec failed or no runtime launcher is left. With `rerank` (checkcap.Reranked) its
+    task's priority changed (`new` is the new one): the same runtime re-executes (RERANK_ENV: once per
+    priority) and reads it at its start. An upgrade drops the spill hosts a rerun kept off
+    (`spill_off`): the checks may pass there with the new runtime, so a run parked here spills again at
+    its next bound. Checks the old runtime would not spill (`spill` false) are not
     kept off the spill hosts: the new runtime reads them again."""
-    from . import checkcap, checkspill, testslots
+    from . import checkcap, checkspill
     if arrived is not None:
         os.environ[checkcap.ARRIVED_ENV] = repr(arrived)
     if checkspill.all_off(spill_off):   # what cmd_checks took out of the environment: no spill host for these checks
@@ -7298,16 +7299,6 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
         os.environ[checkcap.RERANK_ENV] = new
     else:
         os.environ[checkcap.REEXEC_ENV] = new
-    for key, many in ((testslots.LANE_ENV, True), (checkcap.KEPT_ENV, False)):
-        try:
-            rows = json.loads(os.environ.pop(key, "") or ("[]" if many else "null"))
-        except ValueError:
-            continue
-        for row in (rows if many else [rows]) if isinstance(rows, list) else []:
-            try:
-                os.close(int(row[0]))   # inherited even if its path changed: this run owns that descriptor
-            except (OSError, TypeError, ValueError, IndexError):
-                pass
     for grant in (lanes, slot):
         if grant is not None:
             grant.close()
@@ -7326,10 +7317,10 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
     if not launcher.is_file():
         from .project import HOME_DIR
         launcher = HOME_DIR / "lib" / "current" / "bin" / "ttp"
-    if not launcher.is_file():
-        raise OSError(errno.ENOENT, f"no runtime launcher for the re-executed checks: {launcher}")
     argv = [sys.executable, str(launcher), *sys.argv[1:]]
     try:
+        if not launcher.is_file():
+            raise OSError(errno.ENOENT, f"no runtime launcher: {launcher}")
         # The launcher selects a whole runtime hold while an upgrade rewrites the live tree. Plain
         # `-m ttp` bypasses it and can start against a mixture of old and new files.
         os.execv(sys.executable, argv)

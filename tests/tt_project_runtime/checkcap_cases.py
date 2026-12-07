@@ -5050,24 +5050,15 @@ def test_a_waiting_detached_checks_run_reexecutes_with_an_upgraded_runtime_and_k
         t.join(30)
 
 
-def test_reexec_releases_adopted_and_inherited_locks_before_exec(tmp_path, monkeypatch):
-    # The exec boundary is observable here: another opener can take every lane and host slot, including
-    # locks that were adopted and locks whose descriptors were only inherited, and no lock env crosses.
+def test_reexec_releases_its_lane_and_slot_before_exec(tmp_path, monkeypatch):
+    # The exec boundary is observable here: another opener can take the lane and host slot the run held,
+    # and no lock env crosses; only its arrival does.
     from ttp import checkcap, cli, locks, testslots
-    paths = {name: tmp_path / name for name in ("lane", "slot", "inherited-lane", "inherited-slot")}
+    paths = {name: tmp_path / name for name in ("lane", "slot")}
     files = {name: locks.try_take([path], name) for name, path in paths.items()}
     assert all(files.values())
     lane = testslots.Grant(0, [files["lane"]])
     slot = checkcap.Slot(files["slot"])
-    inherited_fds = []
-    for name, env, single in (("inherited-lane", testslots.LANE_ENV, False),
-                              ("inherited-slot", checkcap.KEPT_ENV, True)):
-        fd = os.dup(files[name].fileno())
-        os.set_inheritable(fd, True)
-        inherited_fds.append(fd)
-        files[name].close()
-        row = [fd, str(paths[name])]
-        monkeypatch.setenv(env, json.dumps(row if single else [row]))
     taken, seen = {}, {}
 
     def execv(path, argv):
@@ -5088,21 +5079,44 @@ def test_reexec_releases_adopted_and_inherited_locks_before_exec(tmp_path, monke
         for grant in (*taken.values(), lane, slot):
             if grant is not None:
                 grant.close()
-        for fd in inherited_fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
 
-def test_reexec_with_no_runtime_launcher_raises_a_harness_fault(tmp_path, monkeypatch):
-    # Never fall back to importing the old runtime from PYTHONPATH when both launcher paths are gone.
-    from ttp import cli, project
+def test_reexec_with_no_runtime_launcher_waits_on_and_never_fails_the_checks(env, tmp_path, monkeypatch):
+    # Both launcher paths gone (never a fallback to the old module tree): the exec could not happen, so the
+    # run keeps its stop-signal senders and waits on with the runtime it runs, then runs its checks.
+    import threading
+    from ttp import checkcap, cli, project
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "PLUGIN_ROOT", tmp_path / "old")
     monkeypatch.setattr(project, "HOME_DIR", tmp_path / "home")
-    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("must not exec through the old module tree"))
-    with pytest.raises(OSError, match="no runtime launcher"):
-        cli._checks_reexec("99.0.0", None, 3, True, lambda _line: None, io.StringIO())
+    execs = _upgrade_child_checks(
+        monkeypatch, lambda: "" if os.environ.get(checkcap.REEXEC_ENV) == "99.0.0" else "99.0.0")
+    told = []
+    assert cli._checks_name_senders(tmp_path / cli.CHECKS_RC)
+    try:
+        cli._checks_reexec("99.0.0", None, 3, True, told.append, io.StringIO())
+        assert cli._CHECK_NAMER["on"], "its stop-signal senders were not restored"
+    finally:
+        cli._checks_names_off()
+    assert "could not re-execute with runtime 99.0.0" in told[-1] and "no runtime launcher" in told[-1]
+    monkeypatch.setenv(checkcap.REEXEC_ENV, "")   # the whole run, as a detached child meets the upgrade
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
+    held, ran, ended = checkcap.acquire("other"), tmp_path / "ran", []
+
+    def go():
+        try:
+            ended.append(cli.main(["checks", "--", "sh", "-c", f"touch {ran}"]))
+        except SystemExit as e:
+            ended.append(e.code)
+    t = threading.Thread(target=go)
+    t.start()
+    try:
+        log = lambda: (run / "checks.log").read_text() if (run / "checks.log").exists() else ""
+        assert _wait_for(lambda: "waiting on with" in log()), log()
+    finally:
+        held.close()
+        t.join(60)
+    assert not t.is_alive() and not execs and ended in ([0], [None]) and ran.exists(), (ended, log())
 
 
 @pytest.mark.parametrize("kind", ["lane", "slot"])
