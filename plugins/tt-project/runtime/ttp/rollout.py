@@ -1001,7 +1001,7 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     total = sum(counts.values())
     if total < 5:
         return "", f"recent TT-model check skipped: {total} runs in the last 2 days (need 5)"
-    model = glmshare.served_model(row["model"], row["note"], row["dir"]) if row and glmshare.row_on_tt(row) else ""
+    model = glmshare.served_model(row["model"], row["note"], row["dir"]) if row else ""
     if model not in counts:
         used = ", ".join(f"{m} ({n})" for m, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
         return (f"replay model {model or 'unrecorded'} served none of {target.name}'s {total} recent TT-model runs "
