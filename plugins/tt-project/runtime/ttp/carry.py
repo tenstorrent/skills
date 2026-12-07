@@ -75,8 +75,14 @@ def resume_from_review(daemon, task: dict) -> bool:
     s = state(db, task["id"])
     if not s or not enabled(daemon.cfg, task, db, daemon.p):
         return False
-    if not daemon._cancelled_review(task, s["head"]):
+    cancelled = daemon._cancelled_review(task, s["head"])
+    if not cancelled:
         return False
+    from . import dispatchguard
+    cause = db.one("SELECT MAX(ts) AS ts FROM events WHERE task=? AND kind=?", (cancelled, dispatchguard.CANCELLED))
+    latest = db.one("SELECT MAX(ended) AS ended FROM runs WHERE task=? AND role=?", (task["id"], ROLE))
+    if not cause or float((latest or {}).get("ended") or 0) >= float(cause["ts"] or 0):
+        return False   # a newer inline verdict supersedes the old cancellation
     if db.one("SELECT id FROM tasks WHERE kind='review' AND status NOT IN ('done','failed','cancelled') "
               "AND labels LIKE ?", (f'%"auto_review:{task["id"]}"%',)):
         return False
