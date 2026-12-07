@@ -15,6 +15,8 @@ def _real_home(tmp_path, monkeypatch):
     (home / ".gitconfig").write_text("[user]\n\tname = Scratch Tester\n\temail = scratch@example.com\n")
     (home / ".git-credentials").write_text("https://u:secret@example.com\n")
     monkeypatch.setenv("HOME", str(home))
+    # A cold checks-env build precedes the scratch HOME; its pip cache is setup, not a check's write.
+    monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path / "pip-cache"))
     from ttp import scratchhome
     monkeypatch.setattr(scratchhome, "_own", [])   # a foreground run's own folder, removed when it exits
     for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "GIT_CONFIG_GLOBAL",
@@ -203,10 +205,12 @@ def test_a_check_in_the_scratch_home_reuses_the_real_tool_cache(env, tmp_path, m
     assert out.read_text() == str(home)
 
 
-def test_a_spilled_check_runs_in_a_scratch_home_in_its_run_folder_there(tmp_path):
+def test_a_spilled_check_runs_in_a_scratch_home_in_its_run_folder_there(tmp_path, monkeypatch):
     # (d) on the other host: HOME in the run's folder there (removed with it), that host's own
     # .gitconfig copied in, nothing shipped from here, its real HOME unchanged; without the setting, as before.
     from ttp import scratchhome
+    # runnerenv.remote_lines builds a cold checks env before scratchhome.remote_lines runs.
+    monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path / "pip-cache"))
     repo = _rc_repo(tmp_path)
     rhome = tmp_path / "rhome"
     rhome.mkdir()
