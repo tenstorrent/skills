@@ -542,9 +542,9 @@ def test_the_ssh_wrapper_keeps_its_socket_path_under_the_unix_limit(tmp_path):
     os.rmdir("/tmp/" + "d" * 40)
 
 
-def _slow_mux_run(tmp_path, calls=1, **extra):
-    """Wrapper calls to a master that is up, with the slow-master probe; waits for the probe to end. The log of
-    the fake ssh and the stop records."""
+def _slow_mux_run(tmp_path, calls=1, stop=None, **extra):
+    """Wrapper calls to a master that is up, with the slow-master probe; waits for the stop's record (stop
+    "logged"), the stop call ("called") or the probe's end. The log of the fake ssh and the stop records."""
     import shutil
     import subprocess
     import tempfile
@@ -559,17 +559,19 @@ def _slow_mux_run(tmp_path, calls=1, **extra):
                                timeout=30)
             assert r.returncode == 0
         stops, end = th / "ssh-mux-stops.log", time.time() + 15
-        while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end and not stops.exists() \
-                and not any(w in (tmp_path / "log").read_text() for w in ("probe-end", " -O stop ")):
+        mark = {"called": " -O stop ", None: "probe-end"}.get(stop)
+        while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end \
+                and not (mark in (tmp_path / "log").read_text() if mark else stops.exists()):
             time.sleep(0.1)
-        time.sleep(1)   # a stop after the probe's end, or the stop's record after the stop
+        if mark:
+            time.sleep(1)   # a stop after the probe's end, or the stop's record after the stop
         return (tmp_path / "log").read_text().splitlines(), cm, stops.read_text().splitlines() if stops.exists() else []
     finally:
         shutil.rmtree(cm)
 
 
 def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_path):
-    log, cm, stops = _slow_mux_run(tmp_path, calls=2, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3,
+    log, cm, stops = _slow_mux_run(tmp_path, calls=2, stop="logged", TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3,
                                    FAKE_CP="/x/0123abcd")
     probes = [x for x in log if "ControlMaster=no" in x]
     assert len(probes) == 1 and probes[0].endswith("-o BatchMode=yes host-a true")   # never the caller's command
@@ -580,7 +582,7 @@ def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_pat
 
 
 def test_the_ssh_wrapper_records_no_stop_that_ssh_refused(tmp_path):
-    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=30, FAKE_STOP_RC=255)
+    log, _, stops = _slow_mux_run(tmp_path, stop="called", TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=30, FAKE_STOP_RC=255)
     assert len([x for x in log if " -O stop " in x]) == 1 and not stops
 
 
@@ -595,7 +597,7 @@ def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, e
 def test_the_ssh_wrapper_probes_no_master_when_slow_mux_s_is_0(tmp_path):
     log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=0, FAKE_PROBE_DELAY=3)
     assert not [x for x in log if "ControlMaster=no" in x or " -O stop " in x] and not stops
-    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3)   # the same call, on
+    log, _, stops = _slow_mux_run(tmp_path, stop="logged", TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3)   # the same call, on
     assert len([x for x in log if " -O stop " in x]) == 1 and len(stops) == 1
 
 
