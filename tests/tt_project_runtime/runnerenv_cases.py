@@ -129,6 +129,36 @@ def test_check_env_turns_the_user_site_off_and_fronts_the_pinned_env(tmp_path, m
     assert env["PATH"].split(os.pathsep)[0] == str(Path(info["path"]) / "bin")
 
 
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_runs_checks_and_a_batchs_checks_resolve_the_same_python3(env, tmp_path, monkeypatch, capsys, inside):
+    # With the project's venv on, `ttp checks` (from a shell inside that venv or not) and the push queue's
+    # checks put the same python3 first: the pinned env's, then the venv's, so a run's pass carries.
+    import shutil
+    from types import SimpleNamespace
+    from ttp import batch, cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    venv = p.root / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    for name in ("python", "python3"):
+        (venv / "bin" / name).symlink_to(sys.executable)
+    pinned = str(Path(runnerenv.ensure()["path"]) / "bin" / "python3")
+    if inside:   # a worker shell with the venv activated
+        monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+        monkeypatch.setenv("PATH", f"{venv / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    else:
+        monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    out = tmp_path / "which"
+    cli.main(["checks", "--", "sh", "-c", f"command -v python3 > {out}"])
+    assert out.read_text().strip() == pinned
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)   # the daemon's push queue has no venv of its own
+    me = SimpleNamespace(p=p, wt=repo, tip="", check_run_dir=str(run), branch="b")
+    benv = batch.Batch._check_env(me)
+    assert shutil.which("python3", path=benv["PATH"]) == pinned
+    assert benv["VIRTUAL_ENV"] == str(venv.resolve()) and str(venv.resolve() / "bin") in benv["PATH"].split(os.pathsep)
+
+
 def test_ttp_checks_never_import_a_newer_pytest_from_the_user_site(env, tmp_path, monkeypatch, capsys):
     # A pytest 99.0 in the user site (as `pip install --user` puts it) is what python3 imports without
     # the pinned env; a `ttp checks` run never sees it.

@@ -4890,7 +4890,10 @@ def _cmd_checks(a) -> None:
     print(f"ttp checks: {runnerenv.describe(pyenv)}", flush=True)
     venv_vars = {}
     if p and not os.environ.get("VIRTUAL_ENV") and (pv := worktree.project_venv(p, top)):
-        venv_vars = worktree.venv_env(pv, runnerenv.apply(dict(os.environ), lock)["PATH"])
+        # the venv on, behind the pinned env's bin (push.check_env with a venv base): a batch's checks
+        # then resolve the same python3 as this run's
+        on = worktree.venv_env(pv, os.environ.get("PATH", ""))
+        venv_vars = {**on, "PATH": runnerenv.apply({**os.environ, **on}, lock)["PATH"]}
     # The python a bare pytest runs with (push.venv_cmd): an extra spelled with it runs the same tests.
     vpy = str(push.venv_python(top, {**os.environ, **venv_vars}) or "")
     mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top)

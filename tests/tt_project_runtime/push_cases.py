@@ -20199,9 +20199,10 @@ def _task_pass(p, repo, cmds, targeted=False, suite=False, venv=False):
             c.env, c.targeted = ((testpick.FILES_ENV, "tests/test_a.py"),), True
     (run := repo.parent / "task-run").mkdir(exist_ok=True)
     run_env = push.check_env("checks", run_dir=str(run))
-    if venv:   # `ttp checks` turns on the project's venv when the shell has none
-        from ttp import worktree
-        run_env.update(worktree.venv_env(worktree.project_venv(p, repo), run_env["PATH"]))
+    if venv:   # `ttp checks` turns on the project's venv when the shell has none, behind the pinned env
+        from ttp import runnerenv, worktree
+        on = worktree.venv_env(worktree.project_venv(p, repo), os.environ.get("PATH", ""))
+        run_env.update({**on, "PATH": runnerenv.apply({**os.environ, **on})["PATH"]})
     parts = pushpass.check_env_parts(repo, cmds, run_env)
     head = _git_out(repo, "rev-parse", "HEAD")
     cli._record_pass(p, pushpass.tree_of(repo, "HEAD"), cmds, "candidate", "", [pushpass.digest(x) for x in parts],
@@ -20240,7 +20241,7 @@ def test_a_push_batch_carries_a_tasks_own_full_checks_pass_of_the_same_change(en
         assert len(ran) == 1 and not m["checks"].get("carried"), out
 
 
-@pytest.mark.parametrize("case", ["venv", "other_vars"])
+@pytest.mark.parametrize("case", ["venv", "inside_venv", "other_vars"])
 def test_a_push_batch_carries_a_tasks_pass_made_in_the_project_venv_and_says_why_one_does_not(
         env, monkeypatch, capsys, case):
     """A task's `ttp checks` pass ran with the project's venv on (worktree.project_venv): the batch's checks run
@@ -20259,14 +20260,20 @@ def test_a_push_batch_carries_a_tasks_pass_made_in_the_project_venv_and_says_why
     monkeypatch.setenv("TTP_RUN_ID", "41")
     task = env["tmp"] / "t1"   # a task's own worktree: the project's venv lies outside it
     _git_out(repo, "worktree", "add", "-q", "-b", "t1", str(task), "HEAD")
-    _task_pass(p, task, [check], venv=True)
+    if case == "inside_venv":   # a worker shell with the venv already active: its checks run as it is
+        with monkeypatch.context() as m:
+            m.setenv("VIRTUAL_ENV", str(venv.resolve()))
+            m.setenv("PATH", f"{venv.resolve() / 'bin'}{os.pathsep}{os.environ['PATH']}")
+            _task_pass(p, task, [check])
+    else:
+        _task_pass(p, task, [check], venv=True)
     if case == "other_vars":
         monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:cacheprovider")
     rc, m = _run_batch(p, _batch_marker(p, heads), monkeypatch)
     assert rc == 0 and m["outcome"] == "pushed", m
     out = capsys.readouterr().out
     ran = log.read_text().split() if log.exists() else []
-    if case == "venv":
+    if case != "other_vars":
         assert ran == [] and "(the task's own ttp checks run 41)" in m["checks"]["carried"][0], out
     else:
         assert len(ran) == 1 and not m["checks"].get("carried"), out

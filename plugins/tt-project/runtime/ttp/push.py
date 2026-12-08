@@ -1338,7 +1338,7 @@ check_cfg: dict | None = None   # the project config check_env reads checks.scra
 
 
 def check_env(mode: str, tip: str = "", run_dir: str | None = None, branch: str = "",
-              lock: Path | None = None, cfg: dict | None = None) -> dict[str, str]:
+              lock: Path | None = None, cfg: dict | None = None, base: dict | None = None) -> dict[str, str]:
     """The environment push_checks run in. TTP_PUSH_MODE says what they gate: `target` (`ttp push`
     or the push queue, to delivery.push_branch), `own` (`ttp push --own`, the task's own branch) or
     `checks` (`ttp checks`, which pushes nothing). TTP_PUSH_TIP is the tip of the branch pushed to,
@@ -1349,10 +1349,13 @@ def check_env(mode: str, tip: str = "", run_dir: str | None = None, branch: str 
     leak-pattern file when it has one (leakfile). Every check runs in the pinned Python env built
     from `lock` (default runnerenv.LOCK), the user site off: runnerenv.Unavailable when it cannot be made.
     Every check also gets a throwaway HOME (in a guarded run's scratch, checkdirs.scratch), unless `cfg` (default
-    check_cfg) turns checks.scratch_home off (scratchhome); a refused checks.home_files copies nothing."""
-    output = checkdirs.writable(run_dir if run_dir is not None else os.environ.get("TTP_RUN_DIR"))
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and k not in checkcap.RUN_ONLY_ENV}  # a `ttp checks` run's own state stays out of its checks
-    if pp := check_pythonpath(os.environ):
+    check_cfg) turns checks.scratch_home off (scratchhome); a refused checks.home_files copies nothing.
+    `base` (default os.environ) is the env they start from: one with a project venv on keeps the pinned
+    env's bin in front of the venv's, as `ttp checks` has it, so both resolve the same python3."""
+    src = os.environ if base is None else base
+    output = checkdirs.writable(run_dir if run_dir is not None else src.get("TTP_RUN_DIR"))
+    env = {k: v for k, v in src.items() if k != "PYTHONPATH" and k not in checkcap.RUN_ONLY_ENV}  # a `ttp checks` run's own state stays out of its checks
+    if pp := check_pythonpath(src):
         env["PYTHONPATH"] = pp
     env = leakfile.with_path(env)   # the account's leak-pattern file, by path, for a check's temp HOME
     # host-state stand-ins on PATH, after only the pinned env's bin (which holds none of their commands)

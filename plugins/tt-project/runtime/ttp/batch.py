@@ -2561,16 +2561,17 @@ class Batch:
         `head` changed checks.python_lock itself (runnerenv.changed_by): runnerenv.Unavailable then."""
         cfg = self.p.config()
         lock = push.runnerenv.lock_of(cfg, self.wt)
+        # the project's venv, as `ttp checks` turns it on, behind the pinned env's bin: a task's own pass
+        # then ran with this python3 (_task_carried)
+        base = None
+        if not os.environ.get("VIRTUAL_ENV") and (pv := worktree.project_venv(self.p, self.wt)):
+            base = {**os.environ, **worktree.venv_env(pv, os.environ.get("PATH", ""))}
         try:
-            env = push.check_env("target", self.tip, self.check_run_dir, self.branch, lock=lock, cfg=cfg)
+            return push.check_env("target", self.tip, self.check_run_dir, self.branch, lock=lock, cfg=cfg, base=base)
         except push.runnerenv.Unavailable as e:
             if head and push.runnerenv.changed_by(self.wt, cfg, self.tip or "", head):
                 raise
             raise envfault.Fault(push.runnerenv.fault(lock, e)) from e
-        # the project's venv, as `ttp checks` turns it on: a task's own pass then ran in this env (_task_carried)
-        if not os.environ.get("VIRTUAL_ENV") and (pv := worktree.project_venv(self.p, self.wt)):
-            env.update(worktree.venv_env(pv, env["PATH"]))
-        return env
 
     def _check(self, head: str, checks: list[str]) -> tuple[str, str] | None:
         """Check `head` in the worktree: None when it passes, else (command, output tail). The stale
