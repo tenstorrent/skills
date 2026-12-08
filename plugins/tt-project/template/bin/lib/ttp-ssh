@@ -47,10 +47,11 @@
 # reuses a master starts at most one background probe per destination a minute (<dir>/<destination>.probe.lock
 # holds its start epoch; flock keeps it to one at a time): a session through that master alone
 # (ControlMaster=no, remote command `true`, never the caller's), ended once it runs the threshold. One still
-# setting up then (it ends by that TERM, rc 143; a probe that ends by itself stops nothing), while -O check still
+# setting up then (it ends by that TERM, rc 143; a probe that ends by itself, or by any other TERM, stops nothing; each
+# -O check the probe makes also ends at the threshold), while -O check still
 # names the same master (its pid) as before it, stops that one master (-O stop: it takes no new sessions and removes its socket, sessions
 # already open or starting run on), so the next call opens a fresh one, and appends
-# "<epoch> <destination> <socket name> <seconds>" to <tt-project home>/ssh-mux-stops.log.
+# "<epoch> <destination> <socket name> <seconds waited>" (to that TERM, not the whole setup) to <tt-project home>/ssh-mux-stops.log.
 # Re-entry (an "ssh" further down PATH that execs plain ssh, finding this script again in the same
 # process) ends with 125 and a message instead of looping: the pid is marked before every exec.
 set -f
@@ -272,6 +273,15 @@ if [ -n "$dest" ]; then
         case $last in ''|*[!0-9]*) last=0 ;; esac
         [ $(($(date +%s) - last)) -ge 60 ]
     }
+    # Runs "$@" for at most $thr s, then TERMs it; cut=1 when that TERM ended it. "$@" runs in a session of its own
+    # where setsid exists, and the timer ignores TERM, so a TERM to the caller's process group neither ends nor cuts it.
+    cap() {
+        ( trap - TERM; exec $sid "$@" ) & c=$!
+        ( trap 'kill -USR1 $y; exit 1' USR1; sleep "$thr" & y=$!; wait $y; kill $c ) >/dev/null 2>&1 & d=$!
+        r=0; wait $c || r=$?
+        kill -USR1 $d 2>/dev/null; cut=; ! wait $d || cut=1
+        return $r
+    }
     # The slow-master probe (see the header), detached from the caller's output and its TERM.
     probe() {
         thr=${TTP_SSH_SLOW_MUX_S:-0}
@@ -284,20 +294,18 @@ if [ -n "$dest" ]; then
         shift $(($# - k))
         (
             trap '' HUP INT TERM
+            sid=; ! command -v setsid >/dev/null 2>&1 || sid=setsid
             if command -v flock >/dev/null 2>&1; then
                 exec 8>>"$pf"; flock -n 8 || exit 0
                 fresh || exit 0
             fi
             t0=$(date +%s)
             echo "$t0" > "$pf"
-            m=$("$real" $mux -O check "$@" 2>&1 8>&-) || exit 0
-            ( trap - TERM; exec "$real" -o ControlMaster=no ${mux#-o ControlMaster=auto } -o BatchMode=yes "$@" true 8>&- ) & p=$!
-            ( trap 'kill $z; exit' TERM; sleep "$thr" & z=$!; wait $z; kill $p ) & w=$!
-            rc=0; wait $p || rc=$?
-            kill $w 2>/dev/null
-            [ $rc -eq 143 ] || exit 0
+            m=$(cap "$real" $mux -O check "$@" 2>&1 8>&-) || exit 0
+            rc=0; cap "$real" -o ControlMaster=no ${mux#-o ControlMaster=auto } -o BatchMode=yes "$@" true 8>&- || rc=$?
+            [ $rc -eq 143 ] && [ -n "$cut" ] || exit 0
             s=$(($(date +%s) - t0))
-            [ "$("$real" $mux -O check "$@" 2>&1 8>&-)" = "$m" ] || exit 0
+            [ "$(cap "$real" $mux -O check "$@" 2>&1 8>&-)" = "$m" ] || exit 0
             "$real" $mux -O stop "$@" 8>&- || exit 0
             h=$("$real" $mux -G "$@" 8>&- | sed -n 's/^controlpath //p' | head -n 1)
             h=${h##*/}

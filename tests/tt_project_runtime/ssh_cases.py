@@ -333,6 +333,9 @@ _FAKE_SSH = """#!/bin/sh
 # that exists while a master is up; unset: always up) and names the master's pid (the file FAKE_MPID, else 4242) as
 # ssh does. `-fN` is the wrapper's command-less master open.
 case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [ -e "$FAKE_MASTER" ] || exit 1
+  # FAKE_CHECK_HANG: a file counting checks; the check numbered FAKE_CHECK_HANG_AT hangs.
+  [ -z "$FAKE_CHECK_HANG" ] || { echo >> "$FAKE_CHECK_HANG"
+    [ "$(wc -l < "$FAKE_CHECK_HANG")" -ne "$FAKE_CHECK_HANG_AT" ] || exec sleep 30; }
   echo "Master running (pid=$(cat "$FAKE_MPID" 2>/dev/null || echo 4242))" >&2; exit 0 ;; esac
 # `-G` prints its words and the resolved config (not logged): FAKE_HOSTS holds "alias=hostname=port" words; other names
 # resolve to themselves.
@@ -351,7 +354,8 @@ case " $* " in *" -fN "*)
   exit "${FAKE_RC:-0}" ;; esac
 # The wrapper's slow-master probe (ControlMaster=no) replaces the master first (FAKE_SWAP: a new pid in FAKE_MPID),
 # takes FAKE_PROBE_DELAY s, logs its end (also when TERM ends it), and fails with FAKE_PROBE_RC when set; the caller's
-# own command takes FAKE_CMD_DELAY s.
+# own command takes FAKE_CMD_DELAY s. Its rc 143 on TERM stands for a slow channel open only: a real mux client
+# installs its TERM handler once the session opens, and then exits 255.
 case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_SWAP" ] || echo 777 > "$FAKE_MPID"
   [ -z "$FAKE_PROBE_DELAY" ] || { trap 'kill $z; echo probe-end >> "$FAKE_LOG"; exit 143' TERM
     sleep "$FAKE_PROBE_DELAY" & z=$!; wait $z; echo probe-end >> "$FAKE_LOG"; }
@@ -542,9 +546,12 @@ def test_the_ssh_wrapper_keeps_its_socket_path_under_the_unix_limit(tmp_path):
     os.rmdir("/tmp/" + "d" * 40)
 
 
-def _slow_mux_run(tmp_path, calls=1, stop=None, **extra):
+def _slow_mux_run(tmp_path, calls=1, stop=None, term_group=False, **extra):
     """Wrapper calls to a master that is up, with the slow-master probe; waits for the stop's record (stop
-    "logged"), the stop call ("called") or the probe's end. The log of the fake ssh and the stop records."""
+    "logged"), the stop call ("called") or the probe's end. With term_group, the caller's process group gets a TERM
+    once the probe session starts. The log of the fake ssh and the stop records."""
+    import os
+    import signal
     import shutil
     import subprocess
     import tempfile
@@ -555,10 +562,14 @@ def _slow_mux_run(tmp_path, calls=1, stop=None, **extra):
         (tmp_path / "log").unlink(missing_ok=True)
         ssh, e = _wrapper_env(tmp_path, TTP_SSH_CM_DIR=cm, TTP_HOME=th, **extra)
         for _ in range(calls):
-            r = subprocess.run([str(ssh), "-o", "BatchMode=yes", "host-a", "uptime"], env=e, capture_output=True,
-                               timeout=30)
-            assert r.returncode == 0
+            r = subprocess.Popen([str(ssh), "-o", "BatchMode=yes", "host-a", "uptime"], env=e,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            assert r.wait(timeout=30) == 0
         stops, end = th / "ssh-mux-stops.log", time.time() + 15
+        if term_group:
+            while "ControlMaster=no" not in (tmp_path / "log").read_text() and time.time() < end:
+                time.sleep(0.05)
+            os.killpg(r.pid, signal.SIGTERM)
         mark = {"called": " -O stop ", None: "probe-end"}.get(stop)
         while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end \
                 and not (mark in (tmp_path / "log").read_text() if mark else stops.exists() and stops.read_text()):
@@ -591,6 +602,43 @@ def test_the_ssh_wrapper_records_no_stop_that_ssh_refused(tmp_path):
 def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, extra):
     log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_MPID=tmp_path / "mpid", **extra)
     assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops
+
+
+def test_the_ssh_wrapper_keeps_a_master_when_a_term_to_the_callers_group_hits_the_probe(tmp_path):
+    log, _, stops = _slow_mux_run(tmp_path, term_group=True, TTP_SSH_SLOW_MUX_S=4, FAKE_PROBE_DELAY=2)
+    assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops
+
+
+@pytest.mark.parametrize("at,delay", [(2, 0), (3, 30)], ids=["check before the session", "check after it"])
+def test_the_ssh_wrapper_probe_ends_a_hanging_control_check_at_the_threshold(tmp_path, at, delay):
+    """The wrapper's own check is the first; the probe's come second and, after a slow session, third."""
+    import fcntl
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    cm = pathlib.Path(tempfile.mkdtemp(prefix="cm", dir="/tmp"))
+    try:
+        ssh, e = _wrapper_env(tmp_path, TTP_SSH_CM_DIR=cm, TTP_HOME=tmp_path / "th", TTP_SSH_SLOW_MUX_S=2,
+                              FAKE_PROBE_DELAY=delay, FAKE_CHECK_HANG=tmp_path / "checks", FAKE_CHECK_HANG_AT=at)
+        r = subprocess.run([str(ssh), "-o", "BatchMode=yes", "host-a", "uptime"], env=e, capture_output=True,
+                           timeout=30, start_new_session=True)
+        assert r.returncode == 0
+        checks, end = tmp_path / "checks", time.time() + 2 * 2 + 3   # each step of the probe ends by the threshold
+        while len(checks.read_text().splitlines()) < at and time.time() < end:   # the hang began: the lock is held
+            time.sleep(0.05)
+        with open(next(cm.glob("*.probe.lock")), "a") as f:
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.time() < end, "the probe still holds its lock"
+                    time.sleep(0.1)
+        log = (tmp_path / "log").read_text()
+        assert len(checks.read_text().splitlines()) == at and " -O stop " not in log
+    finally:
+        shutil.rmtree(cm)
 
 
 def test_the_ssh_wrapper_probes_no_master_when_slow_mux_s_is_0(tmp_path):
