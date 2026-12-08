@@ -1272,15 +1272,33 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         else f"spill host {remote_host(cmd)} could not run {was}: {where_to}")
     if here is None:
         return cmd, BUSY
-    seen.clear()
-    token = _LANDING_FIRST.set(True)   # a landing check sent back here never queues behind other full checks
-    try:
-        slot = here()
-    except checkcap.Unavailable as e:
-        say(f"{e}; not pushing")
-        return was, CHECKS_FAILED
-    finally:
-        _LANDING_FIRST.reset(token)
+
+    def again():   # while the load guard holds it here: the spill hosts again, the one that failed included
+        got = _respill(was, "", say, f"the load guard holds {was} here", proj, held=True)
+        return got if got[0] is not None else None
+    every = checkspill.after_s(proj.config() if proj else None)   # as often as `ttp checks` tries them
+    while True:
+        seen.clear()
+        token = _LANDING_FIRST.set(True)   # a landing check sent back here never queues behind other full checks
+        try:
+            with testslots.load_spill(again, every):
+                slot = here()
+            break
+        except checkcap.Unavailable as e:
+            say(f"{e}; not pushing")
+            return was, CHECKS_FAILED
+        except testslots.Spilled as s:
+            claim, nxt = s.got
+        finally:
+            _LANDING_FIRST.reset(token)
+        say(f"{was}: moved to spill host {claim.host} while the load guard held it here")
+        try:
+            rc = _run_one(nxt, repo, env, say, seen)
+        finally:
+            claim.close()
+        if rc != BUSY:
+            return nxt, rc
+        cmd = nxt
     name, left = proj.name if proj else "", remote_host(cmd)
     with slot:
         checkspill.note_here(name, f"spill host {left} could not run it; its claim on {first} is held until they end",
@@ -1292,14 +1310,15 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
 
 
 def _respill(was: Any, off: str, say: Callable[[str], None], why_here: str,
-             proj: Project | None) -> tuple[Any, Any]:
+             proj: Project | None, held: bool = False) -> tuple[Any, Any]:
     """Check `was` sent to the next spill host checkspill.spill_run picks for project `proj` with the hosts in
     `off` kept off: (its claim, the check sent there), else (None, None): no spill host can take it, or trying
-    them failed."""
+    them failed. `held`: the load guard holds it here (spill_run's `held`)."""
     if proj is None or not proj.exists():
         return None, None
     try:
-        claim, got = checkspill.spill_run(proj, proj.config(), [was], say, "push checks", off=off, why_here=why_here)
+        claim, got = checkspill.spill_run(proj, proj.config(), [was], say, "push checks", off=off, why_here=why_here,
+                                          held=held)
     except Exception as e:   # noqa: BLE001
         say(f"spill hosts not tried again ({e})")
         return None, None

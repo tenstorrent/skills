@@ -176,7 +176,8 @@ LOAD_NEAR = 0.75   # default checks.spill_load_near (load_near): no check starts
 # with this machine's runs granted there and not yet in it, is this x its cores
 LOAD_LAG_S = 90.0   # default checks.spill_hold_s (hold_s): a claim this recent may not show in its host's 1-minute
 # load yet, so its granted workers count as load
-BACKOFF_S, BACKOFF_MAX_S = 60.0, 900.0   # an unreachable host is not probed again for this long, doubling per failure
+BACKOFF_S, BACKOFF_MAX_S = 60.0, 900.0   # default checks.spill_backoff_s and _max_s (backoff_s): an unreachable host
+#                                          is not probed again for this long, doubling per failure
 DEVICE_SUFFIX = "-device"
 DEVICE_WHY = "a device job runs there: "   # how a device-busy reason starts (device_busy, _device_holders)
 BROKER_TIMEOUT_S = 10.0   # one read of a broker's status; past it the device locks alone decide
@@ -1682,16 +1683,39 @@ def host_state(host: str) -> dict:
 def _note_host(host: str, cores: int = 0, load: float | None = None, failed: str = "",
                now: float | None = None) -> None:
     """Record a probe of `host`: its cores and load (which ends a back-off), or `failed` (why it did not
-    answer), which backs it off BACKOFF_S, doubling per failure in a row up to BACKOFF_MAX_S. Shared by
-    every project of this machine, so one unreachable host costs one probe timeout per back-off, not one
+    answer), which backs it off backoff_s()'s first, doubling per failure in a row up to its second. Shared
+    by every project of this machine, so one unreachable host costs one probe timeout per back-off, not one
     per pick."""
     now = time.time() if now is None else now
     st = host_state(host)
     if failed:
-        n = int(st.get("fails") or 0) + 1
-        st.update(fails=n, why=failed[:200], until=now + min(BACKOFF_MAX_S, BACKOFF_S * 2 ** (n - 1)))
+        n, (first, most) = int(st.get("fails") or 0) + 1, backoff_s()
+        st.update(fails=n, why=failed[:200], until=now + min(most, first * 2 ** (n - 1)))
     else:
         st = {"cores": cores, "load": load, "at": now}
+    _save_state(host, st)
+
+
+def backoff_s() -> tuple[float, float]:
+    """checks.spill_backoff_s and checks.spill_backoff_max_s (TTP_CHECKS_SPILL_BACKOFF_S and _MAX_S, else the
+    account's; default BACKOFF_S, BACKOFF_MAX_S): a host whose probe failed is not probed again for the
+    first, doubling per failure in a row up to the second."""
+    from .diskgate import _limit
+    first = _limit("spill_backoff_s", BACKOFF_S)
+    return first, max(first, _limit("spill_backoff_max_s", BACKOFF_MAX_S))
+
+
+def clear_backoff(host: str) -> bool:
+    """End `host`'s probe back-off (_note_host), as a check that ran there or a probe that answered shows it
+    reachable: True when it had one."""
+    st = host_state(host)
+    if not st.get("fails"):
+        return False
+    _save_state(host, {k: v for k, v in st.items() if k not in ("fails", "why", "until")})
+    return True
+
+
+def _save_state(host: str, st: dict) -> None:
     try:
         claim_dir().mkdir(parents=True, exist_ok=True)
         from . import project
@@ -2584,12 +2608,17 @@ def known_good(p, cfg: dict | None, alias: str, now: float | None = None) -> tup
     run detached on `alias` behind its spill wrapper (the probe's own time limit is far shorter than a
     suite). Passed: the host is lifted (lift), exit 0. Running: exit 1. Refused there (exit 75, a busy host
     or a host fault): started again now, no strike. Failed: started again after KNOWN_GOOD_RETRY_S.
-    Not quarantined: exit 0."""
+    Not quarantined: exit 0, once a probe answers if its probes were backing off (backed_off)."""
     from . import detach
     now = time.time() if now is None else now
     off = _strikes(p.db)["hosts"].get(alias, {}).get("off")
     if not isinstance(off, dict):
-        return 0, "not quarantined"
+        if not backed_off(host := target(alias)[1], now):
+            return 0, "not quarantined"
+        _, why, _ = probe(host, beside_device=True)   # an answer ends its back-off (_note_host), a device job too
+        if host_state(host).get("fails"):
+            return 1, f"not quarantined; still backed off: {why}"
+        return 0, "not quarantined; it answered, so its probe back-off ended"
     rc = _known_good_rc(p, alias)
     if off.get("probe"):
         st, code = detach.state(rc)

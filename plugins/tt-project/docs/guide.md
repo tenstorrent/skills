@@ -3408,9 +3408,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   others' grants and never take the same idle cores. A grant counts until its run ends or for
   `checks.spill_hold_s`, whichever is first; a dead run's grant counts for nothing. Both are account settings
   (`ttp config --account checks.spill_load_near 0.75`): `checks.spill_load_near` (default 0.75) and
-  `checks.spill_hold_s` (default 90 s). A host whose probe fails backs off (60 s,
-  doubling to 15 min, for every project on the machine) and is tried last until then. On a workstation or laptop,
-  `delivery.checks_remote_only` (default `auto`: on there; `true`/`false` overrides) makes a heavy run wait
+  `checks.spill_hold_s` (default 90 s). A host whose probe fails backs off (`checks.spill_backoff_s`, default
+  60 s, doubling to `checks.spill_backoff_max_s`, default 15 min, for every project on the machine) and is tried
+  last until then; a check that runs there, or `ttp checks --spill-probe <host>` getting an answer, ends it. A
+  push or batch check a spill host sent back here tries the spill hosts again while the load guard holds it.
+  On a workstation or laptop, `delivery.checks_remote_only` (default `auto`: on there; `true`/`false` overrides) makes a heavy run wait
   for a busy spill host instead of taking a place here; it runs here, niced, only when every host is out of
   reach. Light checks (plugin validate, quick lints) stay here. A check that runs an agent CLI (`claude`, `codex`,
   `cursor-agent`, also inside `sh -c`), such as `claude plugin validate --strict`, or says `"host": "local"`, stays

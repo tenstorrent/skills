@@ -4232,6 +4232,43 @@ def test_a_load_held_push_batch_check_with_no_spill_host_stays_here_beside_a_che
         assert len(claims) == took and [c for c, _, _ in run] == cmds
 
 
+def test_a_push_batch_check_sent_back_by_its_spill_host_moves_to_a_spill_host_that_answers_while_load_held(
+        monkeypatch):
+    """A push batch check whose spill host failed it, with no other spill host free, comes here; while the load
+    guard holds it here the spill hosts are tried again and it runs on the first that takes it."""
+    import types
+    from ttp import batch, push, testslots
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 3600)   # the project's checks_spill_after_s paces the tries
+    was = push.check_list(["pytest tests"])[0]
+    first, moved = (types.SimpleNamespace(spilled=True, was=was, host=h) for h in ("spill-a", "spill-b"))
+    monkeypatch.setattr(push, "remote_host", lambda c: getattr(c, "host", ""))
+    monkeypatch.setattr(push, "remote_fault", lambda c, rc, cwd, said="": {"why": "ssh"} if c is first else None)
+    ran, waits = [], []
+
+    def spill(cmds, head, claims, held=False):   # nothing free at first; spill-b takes it on the held retry
+        if not held:
+            return cmds
+        claims.append(types.SimpleNamespace(host="spill-b"))
+        return [moved]
+
+    def own(cmd, slot):   # the load guard holds a check here
+        if push.remote_host(cmd):
+            return slot
+        waits.append(cmd)
+        testslots.spill_now()
+        return "slot here"
+    b = types.SimpleNamespace(id="b1", wt="wt", failed_runs={}, _spill=spill,
+                              p=types.SimpleNamespace(config=lambda: {"delivery": {"checks_spill_after_s": 0}}),
+                              _respill=lambda cmd, head, fault, claims: was,
+                              _run_check=lambda cmd, env, base: (ran.append(cmd) or 0, ""))
+    b._held_here = lambda *a: batch.Batch._held_here(b, *a)
+    claims = []
+    cmd, rc, tail, slot = batch.Batch._run_own(b, first, "a" * 40, "", {}, {}, own, types.SimpleNamespace(
+        env=dict, close=lambda: None), claims)
+    assert (cmd, rc) == (moved, 0) and ran == [first, moved] and waits == [was], (cmd, ran, waits)
+    assert [c.host for c in claims] == ["spill-b"] and slot != "slot here"
+
+
 def _spill_push(env, tmp_path, monkeypatch, cmd):
     """A _push_setup project whose push checks (`cmd`) may spill to the one allowed host check-host-a."""
     from ttp import checkspill, machines
@@ -5167,6 +5204,43 @@ def test_the_known_good_probe_lifts_a_quarantine_only_once_its_detached_run_pass
     assert checkspill._strikes(p.db)["hosts"]["check-host-a"]["n"] == 0
     assert len(_spill_events(p, "Spill host check-host-a is back")) == 1
     assert checkspill.known_good(p, cfg, "check-host-a", now)[0] == 0 and len(starts) == 3
+
+
+def test_the_spill_probe_back_off_takes_its_keys_and_an_answering_spill_probe_ends_it(env, tmp_path, monkeypatch):
+    """A failed probe backs its host off checks.spill_backoff_s, doubling up to checks.spill_backoff_max_s
+    (default 60 s and 900 s); `ttp checks --spill-probe` on a host not quarantined probes a backed-off one,
+    and its answer ends the back-off, as clear_backoff does after a check ran there."""
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    cfg = p.config()
+    assert checkspill.backoff_s() == (60.0, 900.0)
+    monkeypatch.setenv("TTP_CHECKS_SPILL_BACKOFF_S", "10")
+    monkeypatch.setenv("TTP_CHECKS_SPILL_BACKOFF_MAX_S", "30")
+    assert checkspill.backoff_s() == (10.0, 30.0)
+    now = time.time()
+    for wait in (10, 20, 30, 30):
+        checkspill._note_host("check-host-a", failed="ssh cannot reach it", now=now)
+        assert checkspill.host_state("check-host-a")["until"] == now + wait
+    assert checkspill.backed_off("check-host-a", now)
+    answers = [False]
+
+    def probe(host, beside_device=False):
+        assert beside_device, "a device job there is still an answer"
+        if answers[0]:
+            checkspill._note_host(host, cores=8, load=0.5)
+            return 4, "", ""
+        checkspill._note_host(host, failed="ssh cannot reach it")
+        return 0, "ssh cannot reach it", ""
+    monkeypatch.setattr(checkspill, "probe", probe)
+    code, said = checkspill.known_good(p, cfg, "check-host-a", now)
+    assert code == 1 and "backed off" in said, said
+    answers[0] = True
+    code, said = checkspill.known_good(p, cfg, "check-host-a", now)
+    assert code == 0 and "ended" in said and not checkspill.backed_off("check-host-a", now), said
+    assert checkspill.known_good(p, cfg, "check-host-b", now) == (0, "not quarantined"), "no back-off: no probe"
+    checkspill._note_host("check-host-b", failed="ssh cannot reach it", now=now)
+    assert checkspill.clear_backoff("check-host-b") and not checkspill.backed_off("check-host-b", now)
+    assert not checkspill.clear_backoff("check-host-b"), "nothing left to clear"
 
 
 def test_a_late_config_fault_lifts_the_quarantine_its_failure_caused(env, tmp_path, monkeypatch):

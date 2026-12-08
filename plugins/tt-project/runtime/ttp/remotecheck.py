@@ -1166,6 +1166,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         if rc is not None:   # its env step passed there: a mark from an earlier failure no longer holds
             from . import checkspill
             checkspill.down_clear(host)
+            checkspill.clear_backoff(host)
         if no_wrap:
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                 "so the check did not run (never unwrapped)"), ""

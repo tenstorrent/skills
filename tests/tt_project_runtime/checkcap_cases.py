@@ -14207,6 +14207,116 @@ def test_push_checks_held_by_the_load_guard_wait_here_with_no_spill_host_or_all_
         load[0] = 110.0
 
 
+def _sent_back(monkeypatch, tmp_path, takes, moved_rc=0):
+    """push._run_or_here's setting for a check its spill host sent back (BUSY): _run_one faked (BUSY for that
+    check, `moved_rc` for one moved to spill-a, 0 here; each command it ran recorded) and push._respill faked
+    (spill-a takes it on the calls numbered in `takes`, else no spill host). Returns (the sent-back check,
+    ran, respill calls)."""
+    import types
+    from ttp import checkspill, push
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
+    cmd = push.check_list(["exit 75"])[0]
+    cmd.spilled, cmd.was, cmd.spill_host = True, push.check_list(["true"])[0], "spill-a"
+    ran, calls = [], []
+
+    def run_one(c, repo, env, say, seen):
+        ran.append(c)
+        return push.BUSY if c is cmd else moved_rc if "(on spill-a)" in str(c) else 0
+
+    def respill(was, off, say, why_here, proj, held=False):
+        calls.append((off, held))
+        if len(calls) not in takes:
+            return None, None
+        return types.SimpleNamespace(host="spill-a", close=lambda: None), f"{was} (on spill-a)"
+    monkeypatch.setattr(push, "_run_one", run_one)
+    monkeypatch.setattr(push, "_respill", respill)
+    return cmd, ran, calls
+
+
+def test_a_push_check_sent_back_by_its_spill_host_and_held_by_the_load_guard_moves_to_a_spill_host_that_answers(
+        env, tmp_path, monkeypatch):
+    """A push check its spill host could not run, sent back here and held by the load guard, tries the spill
+    hosts again (the one that failed included) once per delivery.checks_spill_after_s and runs on the first
+    that takes it, while the load stays up."""
+    import threading
+    from ttp import checkcap, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(checkcap, "POLL_S", 0.02)
+    p.set_config("delivery.checks_spill_after_s", 0.1)
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 3600)   # the project's setting paces the tries, not this
+    load = [110.0]
+    _fake_load1(monkeypatch, load)
+    cmd, ran, calls = _sent_back(monkeypatch, tmp_path, {3})
+    told, got = [], []
+    t = threading.Thread(target=lambda: got.append(push._run_or_here(
+        cmd, tmp_path, {}, told.append, {}, lambda: push.check_slot("abc", told.append, priority="branch-key", proj=p),
+        p)), daemon=True)
+    t.start()
+    t.join(10)
+    load[0] = 1.0   # lets a stuck wait end
+    t.join(10)
+    assert got and got[0] == (f"{cmd.was} (on spill-a)", 0), (got, told)
+    assert ran == [cmd, f"{cmd.was} (on spill-a)"], "never run here"
+    assert len(calls) == 3 and calls[-1] == ("", True), calls
+    assert any("moved to spill host spill-a while the load guard held it here" in x for x in told), told
+    assert checkcap.state()["running"] == [], "nothing held here"
+
+
+def test_a_push_check_sent_back_by_its_spill_host_waits_for_the_load_guard_with_no_spill_host_answering(
+        env, tmp_path, monkeypatch):
+    """With no spill host taking it on any try, a sent-back push check still waits while the load stays up and
+    runs here once the load guard lets it."""
+    import threading
+    from ttp import checkcap, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(checkcap, "POLL_S", 0.02)
+    p.set_config("delivery.checks_spill_after_s", 0.05)
+    load = [110.0]
+    _fake_load1(monkeypatch, load)
+    cmd, ran, calls = _sent_back(monkeypatch, tmp_path, set())
+    told, got = [], []
+    t = threading.Thread(target=lambda: got.append(push._run_or_here(
+        cmd, tmp_path, {}, told.append, {}, lambda: push.check_slot("abc", told.append, priority="branch-key", proj=p),
+        p)), daemon=True)
+    t.start()
+    assert _wait_for(lambda: any("waiting to start: the host's load of 110.0" in x for x in told))
+    time.sleep(0.4)
+    assert not got and len(calls) >= 3, "it waits here while the spill hosts are tried again"
+    load[0] = 1.0
+    t.join(30)
+    assert got and got[0] == (cmd.was, 0) and ran == [cmd, cmd.was], (got, ran)
+
+
+def test_a_push_check_moved_off_the_load_guard_and_sent_back_again_waits_there_once_more(env, tmp_path, monkeypatch):
+    """A sent-back push check that moved to a spill host while the load guard held it, and was sent back by
+    that host too, waits at the load guard again (trying the spill hosts) and runs here once it lets it."""
+    import threading
+    from ttp import checkcap, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(checkcap, "POLL_S", 0.02)
+    p.set_config("delivery.checks_spill_after_s", 0.05)
+    load = [110.0]
+    _fake_load1(monkeypatch, load)
+    cmd, ran, calls = _sent_back(monkeypatch, tmp_path, {2}, push.BUSY)
+    told, got = [], []
+    t = threading.Thread(target=lambda: got.append(push._run_or_here(
+        cmd, tmp_path, {}, told.append, {}, lambda: push.check_slot("abc", told.append, priority="branch-key", proj=p),
+        p)), daemon=True)
+    t.start()
+    assert _wait_for(lambda: len(calls) >= 4), calls
+    assert not got and ran == [cmd, f"{cmd.was} (on spill-a)"], "back at the load guard, trying the hosts again"
+    load[0] = 1.0
+    t.join(30)
+    assert got and got[0] == (cmd.was, 0) and ran[-1] == cmd.was, (got, ran)
+
+
 def test_a_post_landing_run_spills_over_load_when_a_host_answers_else_waits_for_a_local_slot(env, monkeypatch):
     """With the project host's load plus the run's workers at its cores, the post-landing run re-probes the
     spill hosts and goes to the one that answers; with none answering it falls to the local slot, whose wait

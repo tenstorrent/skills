@@ -2793,7 +2793,8 @@ class Batch:
 
     def _run_own(self, cmd, head: str, tree: str, env: dict, extra: dict, own, slot, claims: list):
         """Run `cmd` on its host under the slot `own` gives it; a spilled check whose host fails it is
-        moved on (_respill) to the next spill host, else here. Returns (the check as run, rc, tail, slot).
+        moved on (_respill) to the next spill host, else here, where a load guard wait tries the spill hosts
+        again (_held_here). Returns (the check as run, rc, tail, slot).
         A fault of the check host, not `head`, raises envfault.Fault: push_phase holds the batch. A
         raise closes the slot it took (the caller's finally closes only the one it handed in)."""
         try:
@@ -2801,7 +2802,8 @@ class Batch:
             rc, tail = self._run_check(cmd, {**env, **extra, **slot.env()}, env)
             while getattr(cmd, "spilled", False) and (fault := push.remote_fault(cmd, rc, self.wt)):
                 cmd = self._respill(cmd, head, fault, claims)   # the next spill host, else here
-                slot = own(cmd, slot)
+                slot, cmd = self._held_here([(cmd, None, None)], 0, head, claims, lambda s, c=cmd: own(c, s), slot,
+                                            checkspill.after_s(self.p.config()))
                 rc, tail = self._run_check(cmd, {**env, **slot.env()}, env)
             if fault := push.remote_fault(cmd, rc, self.wt, str(tail or "")):
                 raise envfault.Fault(fault)
@@ -2837,15 +2839,16 @@ class Batch:
             claims.append(claim)
         return out
 
-    def _held_here(self, run: list, n: int, head: str, claims: list, here, slot):
-        """_check's (`here(slot)`, run[n]'s check); while the load guard holds it there (testslots.load_spill), the
-        spill hosts are tried again and run[n:] moves to the first that takes them (its claim joins `claims`)."""
+    def _held_here(self, run: list, n: int, head: str, claims: list, here, slot, every: float | None = None):
+        """_check's (`here(slot)`, run[n]'s check); while the load guard holds it there (testslots.load_spill, a
+        try per `every` s), the spill hosts are tried again and run[n:] moves to the first that takes them (its
+        claim joins `claims`)."""
         def move():
             k = len(claims)   # a new claim, not a check pinned to its own host, is a move
             got = self._spill([c for c, _, _ in run[n:]], head, claims, held=True)
             return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if len(claims) > k else None
         try:
-            with testslots.load_spill(move):
+            with testslots.load_spill(move, every):
                 return here(slot), run[n][0]
         except testslots.Spilled as moved:
             run[n:] = moved.got

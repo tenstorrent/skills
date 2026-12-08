@@ -473,11 +473,11 @@ class Spilled(Exception):
 
 
 @contextlib.contextmanager
-def load_spill(try_spill: Callable[[], Any]):
-    """While in it, a run the load guard holds here (spill_now) calls `try_spill()` at most once per
-    LOAD_SPILL_S, the first a full LOAD_SPILL_S after it enters (its caller tried the spill hosts just
-    before); a truthy result raises Spilled with it. The guard still counts all of the host's load."""
-    token = _LOAD_SPILL.set([try_spill, time.time()])
+def load_spill(try_spill: Callable[[], Any], every: float | None = None):
+    """While in it, a run the load guard holds here (spill_now) calls `try_spill()` at most once per `every`
+    seconds (default LOAD_SPILL_S), the first a full `every` after it enters (its caller tried the spill hosts
+    just before); a truthy result raises Spilled with it. The guard still counts all of the host's load."""
+    token = _LOAD_SPILL.set([try_spill, time.time(), LOAD_SPILL_S if every is None else every])
     try:
         yield
     finally:
@@ -486,7 +486,7 @@ def load_spill(try_spill: Callable[[], Any]):
 
 def spill_now() -> None:
     """For a run the load guard holds here: its load_spill try, when one is due (else nothing)."""
-    if (s := _LOAD_SPILL.get()) is None or time.time() - s[1] < LOAD_SPILL_S:
+    if (s := _LOAD_SPILL.get()) is None or time.time() - s[1] < s[2]:
         return
     s[1] = time.time()
     if got := s[0]():
