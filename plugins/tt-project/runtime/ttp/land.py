@@ -173,8 +173,8 @@ def _checks(p: Project, wt: Path, new: str, base: str, say: Callable[[str], None
         return why
     try:
         # Spill first (delivery.checks_spill_first): a spill host before the branch's priority slot here.
-        slot, todo = push.spill_slot(todo, new, say, p, "landing checks")
-        slot = slot or push.check_slot(new, say, proj=p, priority=_slot_key(wt, branch))
+        slot, todo = push.held_slot(todo, new, say, lambda _: push.check_slot(new, say, proj=p, priority=_slot_key(wt, branch)),
+                                    p, "landing checks")
     except push.checkcap.Unavailable as e:
         say(f"{e}; not landing")
         return CHECKS_FAILED

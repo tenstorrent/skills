@@ -97,7 +97,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable
+from typing import Any, Callable
 
 from . import checkcap, checkwait, hostcpu, locks, poll_s, project, repoid
 
@@ -441,6 +441,39 @@ def load_held(priority: int | None = None, push: bool = False, since: float | No
         return hot
     why = load_guard()
     return "" if not why or reserved_pass() is not None or load_passes(priority, push, since) else why
+
+
+LOAD_SPILL_S = 60.0   # at most one spill try per this many seconds while the load guard holds a run here
+_LOAD_SPILL: contextvars.ContextVar[list | None] = contextvars.ContextVar("ttp_load_spill", default=None)
+
+
+class Spilled(Exception):
+    """A run the load guard held here moved to a spill host (load_spill): `got` is what its try returned."""
+
+    def __init__(self, got):
+        super().__init__("moved to a spill host")
+        self.got = got
+
+
+@contextlib.contextmanager
+def load_spill(try_spill: Callable[[], Any]):
+    """While in it, a run the load guard holds here (spill_now) calls `try_spill()` at most once per
+    LOAD_SPILL_S, the first a full LOAD_SPILL_S after it enters (its caller tried the spill hosts just
+    before); a truthy result raises Spilled with it. The guard still counts all of the host's load."""
+    token = _LOAD_SPILL.set([try_spill, time.time()])
+    try:
+        yield
+    finally:
+        _LOAD_SPILL.reset(token)
+
+
+def spill_now() -> None:
+    """For a run the load guard holds here: its load_spill try, when one is due (else nothing)."""
+    if (s := _LOAD_SPILL.get()) is None or time.time() - s[1] < LOAD_SPILL_S:
+        return
+    s[1] = time.time()
+    if got := s[0]():
+        raise Spilled(got)
 
 
 _RESERVED = threading.local()   # .grant: the load pass this thread's run took at its gate (reserve_load_pass)
@@ -921,6 +954,7 @@ class _SlotWait:
         self.guarded = load
         if self.stop and (why := self.stop()):
             raise checkcap.Cancelled(why)
+        spill_now()
         if self.wait_s is not None and time.time() - self.start >= self.wait_s:
             return None
         time.sleep(poll_s(POLL_S))

@@ -1023,10 +1023,15 @@ def check_slot(head: str, say: Callable[[str], None], who: str = "", priority: s
         # Its slot is taken once its test slots could be (pool_room) and the host's load lets a suite
         # start (load_held: one run per load pass passes the guard): it never holds one while it waits for either.
         cfg = proj.config() if proj else {}
+
+        def startable() -> bool:
+            if testslots.load_held(prio, cfg=cfg):
+                testslots.spill_now()   # held by the load guard: the spill hosts again (held_slot)
+                return False
+            return testslots.pool_room(cfg, name)
         return checkcap.acquire(who, f"push checks on {head[:12]}", say, project_name=name,
                                 priority=prio, state=state, owns=owns,
-                                startable=None if os.environ.get(testslots.HELD_ENV)
-                                else lambda: not testslots.load_held(prio, cfg=cfg) and testslots.pool_room(cfg, name))
+                                startable=None if os.environ.get(testslots.HELD_ENV) else startable)
     # Under a fixed checks.test_project_max its run counts against the project's cap first (project_lane),
     # its priority slot included: the priority slot goes past the host-wide cap, never past the project's.
     lane = project_lane(proj, say, repo, who)
@@ -1042,8 +1047,13 @@ def check_slot(head: str, say: Callable[[str], None], who: str = "", priority: s
         priority = ""
     # The run's share of the host's test-worker slots, held and freed with the checks slot (testslots);
     # push-priority checks take the branch's reserved test slot when the pool has none free.
-    slot.tests = testslots.acquire(who, say, cfg=proj.config() if proj else {}, project_name=name or "",
-                                   push_key=priority)
+    try:
+        slot.tests = testslots.acquire(who, say, cfg=proj.config() if proj else {}, project_name=name or "",
+                                       push_key=priority)
+    except BaseException:   # moved to a spill host (testslots.Spilled) or stopped: nothing held here
+        slot.close()
+        lane is not None and lane.close()
+        raise
     _with_lane(slot, lane)
     return slot
 
@@ -1115,7 +1125,12 @@ def run_slot(run: list, head: str, say: Callable[[str], None], priority: str = "
             claims = []
     pats = checklane.light_patterns(cfg)
     if any(not remote_host(c) and not checklane.is_light(str(c), pats) for c in run):
-        slot = check_slot(head, say, priority=priority, proj=proj, repo=repo)
+        try:
+            slot = check_slot(head, say, priority=priority, proj=proj, repo=repo)
+        except BaseException:
+            for c in claims + [m.spill for m in moved]:
+                c is not None and c.close()
+            raise
     else:
         # Remote-only checks still take one of the project's lanes under a fixed checks.test_project_max.
         slot = _with_lane(checkcap.Slot(), project_lane(proj, say, repo) if hosts else None)
@@ -1193,6 +1208,27 @@ def spill_slot(cmds: list, head: str, say: Callable[[str], None], proj: Project 
     slot = checkcap.Slot()
     slot.spill = claim
     return slot, out
+
+
+def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[[list], Any],
+              proj: Project | None = None, what: str = "push checks") -> tuple[Any, list]:
+    """spill_slot's (slot, `cmds` sent there), else (the slot `here(cmds)` takes, `cmds`). While the load
+    guard holds that wait (testslots.spill_now), the spill hosts are tried again at most once per
+    testslots.LOAD_SPILL_S, through spill_slot's probe and its cache, and the run moves to the first that
+    takes it; with none set, or all refusing, it waits here as before."""
+    slot, out = spill_slot(cmds, head, say, proj, what)
+    if slot is not None:
+        return slot, out
+
+    def again():
+        got = spill_slot(cmds, head, say, proj, what)
+        return got if got[0] is not None else None
+    try:
+        with testslots.load_spill(again):
+            return here(cmds), cmds
+    except testslots.Spilled as s:
+        say(f"{what} on {head[:10]}: moved to spill host {s.got[0].spill.host} while the load guard held them here")
+        return s.got
 
 
 # Set while a landing check a busy spill host sent back takes its slot here: project_lane lets it go first.
@@ -4447,8 +4483,8 @@ def _own_checks(repo: Path, remote: str, branch: str, head: str, base: str | Non
         return why
     try:
         # Spill first (delivery.checks_spill_first): a spill host before the own-branch lane here.
-        slot, todo = spill_slot(todo, head, say, p)
-        slot = slot or run_slot(todo, head, say, priority=own_lane_key(repo, remote, cfg), proj=p, repo=repo)
+        slot, todo = held_slot(todo, head, say, lambda c: run_slot(c, head, say, priority=own_lane_key(repo, remote, cfg),
+                                                                   proj=p, repo=repo), p)
     except checkcap.Unavailable as e:
         say(f"{e}; not pushing")
         return CHECKS_FAILED
@@ -4853,8 +4889,8 @@ def _round_checks(repo: Path, remote: str, branch: str, run: list, head: str, ti
     exit code first."""
     try:
         # Spill first (delivery.checks_spill_first): a spill host before the push priority slot here.
-        slot, run = spill_slot(run, head, say)
-        slot = slot or run_slot(run, head, say, priority=priority_key(repo, remote, branch), repo=repo)
+        slot, run = held_slot(run, head, say, lambda c: run_slot(c, head, say, priority=priority_key(repo, remote, branch),
+                                                                 repo=repo))
     except checkcap.Unavailable as e:
         say(f"{e}; not pushing")
         return CHECKS_FAILED, 0.0, {}, set()

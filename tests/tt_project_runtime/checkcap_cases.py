@@ -14106,6 +14106,86 @@ def test_a_run_over_the_load_waits_with_its_reason_for_every_priority_and_starts
         load[0] = 110.0
 
 
+def _spill_tries(monkeypatch, frees_at):
+    """push.spill_slot faked: no spill host takes the checks until call `frees_at` (None: never), then one does
+    (a slot holding host spill-a's claim, the checks marked sent there). Returns the list of call times."""
+    import types
+    from ttp import checkcap, push
+    calls = []
+
+    def fake(cmds, head, say, proj=None, what="push checks"):
+        calls.append(time.time())
+        if frees_at is None or len(calls) < frees_at:
+            return None, cmds
+        slot = checkcap.Slot()
+        slot.spill = types.SimpleNamespace(host="spill-a", close=lambda: None)
+        return slot, [f"{c} (on spill-a)" for c in cmds]
+    monkeypatch.setattr(push, "spill_slot", fake)
+    return calls
+
+
+def test_push_checks_held_by_the_load_guard_move_to_a_spill_host_once_one_frees(env, monkeypatch):
+    """Push checks that found no spill host at start and wait here on the load guard, on the push branch's
+    priority slot or in an ordinary turn, try the spill hosts again at most once per testslots.LOAD_SPILL_S and
+    move to the first that takes them while the load stays up, holding nothing here once they do."""
+    import threading
+    from ttp import checkcap, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(checkcap, "POLL_S", 0.02)
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 0.2)
+    _fake_load1(monkeypatch, [110.0])
+    for key in ("branch-key", ""):
+        calls, told, got = _spill_tries(monkeypatch, 3), [], []
+        t = threading.Thread(target=lambda: got.append(push.held_slot(
+            ["pytest tests"], "a" * 40, told.append, lambda c: push.check_slot("abc", told.append, priority=key, proj=p),
+            p)))
+        start = time.time()
+        t.start()
+        t.join(30)
+        assert got, "it moved without the load dropping"
+        slot, cmds = got[0]
+        assert slot.spill.host == "spill-a" and cmds == ["pytest tests (on spill-a)"]
+        assert slot.f is None and slot.tests is None and checkcap.state()["running"] == [], "nothing held here"
+        assert any("moved to spill host spill-a while the load guard held them here" in x for x in told), told
+        assert len(calls) == 3 and all(b - a >= 0.19 for a, b in zip(calls, calls[1:])), \
+            "one spill try per testslots.LOAD_SPILL_S, the first at start"
+        assert calls[-1] - start < 5
+        slot.close()
+
+
+def test_push_checks_held_by_the_load_guard_wait_here_with_no_spill_host_or_all_refusing(env, monkeypatch):
+    """With no spill hosts set, or every try refused, push checks held by the load guard wait here as before and
+    take their slot here once the load drops; the guard still counts all of the host's load."""
+    import threading
+    from ttp import checkcap, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 0.05)
+    load = [110.0]
+    _fake_load1(monkeypatch, load)
+    for refusing in (False, True):
+        calls = _spill_tries(monkeypatch, None) if refusing else []
+        told, got = [], []
+        t = threading.Thread(target=lambda: got.append(push.held_slot(
+            ["pytest tests"], "a" * 40, told.append, lambda c: push.check_slot("abc", told.append, priority="branch-key",
+                                                                               proj=p), p)))
+        t.start()
+        assert _wait_for(lambda: any("waiting to start: the host's load of 110.0" in x for x in told))
+        time.sleep(0.3)
+        assert not got, "it waits here while the load stays"
+        assert not refusing or len(calls) >= 3, "the spill hosts were tried again meanwhile"
+        load[0] = 1.0
+        t.join(30)
+        slot, cmds = got[0]
+        assert slot.f is not None and slot.tests is not None and not getattr(slot, "spill", None) \
+            and cmds == ["pytest tests"]
+        slot.close()
+        load[0] = 110.0
+
+
 def test_a_post_landing_run_spills_over_load_when_a_host_answers_else_waits_for_a_local_slot(env, monkeypatch):
     """With the project host's load plus the run's workers at its cores, the post-landing run re-probes the
     spill hosts and goes to the one that answers; with none answering it falls to the local slot, whose wait
