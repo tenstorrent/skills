@@ -1058,11 +1058,13 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
             # GLM work: the live path's hand-off check, its gap sent back once in the same words (handoffcheck)
             row["send_backs"] = 0
             try:   # a check that breaks never loses a cell that spent (the live path's rule)
-                bad = handoff_gap(cfg, spec, ws, start, run, cell is None)
-            except (OSError, RuntimeError, subprocess.SubprocessError):
+                bad = (cap := min(1, handoffcheck.max_sendbacks(cfg))) and handoff_gap(cfg, spec, ws, start, run,
+                                                                                    cell is None)
+                first = run_spend(prov, run, row) if bad else None
+            except Exception:
                 bad = None
-            if (cap := min(1, handoffcheck.max_sendbacks(cfg))) and bad:
-                first, sent, run = run_spend(prov, run, row), run, tmp / "run-2"
+            if bad:
+                sent, run = run, tmp / "run-2"
                 prov, wall, hung = launch(run, ws, f"{text}\n\n{handoffcheck.reason(bad, 1, cap)}", arm, copts, cfg,
                                           hidden, cell_env, conf, own, cell)
                 row.update(send_backs=1, wall_s=round(row["wall_s"] + wall, 1))

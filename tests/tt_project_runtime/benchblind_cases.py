@@ -165,7 +165,9 @@ def test_bench_blind_scores_a_head_to_head_run_folder_blind_end_to_end(env, tmp_
             "'/run.json'))['model'])\" >> mod.py && ")
     monkeypatch.setenv("TTP_FAKE_SHELL", _BENCH_FIX.replace(" && git", " && " + sign + "git"))
     out = tmp_path / "h2h"
-    rows = benchrun.run(tmp_path / "bench", out, arms, 2, 7, _bench_opts(tmp_path), p.config())
+    cfg = p.config()   # the fake agent's hand-off has no self_check lines: no send-back here
+    cfg["worker"] = {**(cfg.get("worker") or {}), "handoff_check_max_sendbacks": 0}
+    rows = benchrun.run(tmp_path / "bench", out, arms, 2, 7, _bench_opts(tmp_path), cfg)
     assert len(rows) == 4 and all(r["outcome"] == "pass" and r["session_id"] for r in rows), rows
     cells = json.loads((out / "cells.json").read_text())["cells"]
     assert [c["task"] for c in cells] == [f"{tid}-r1", f"{tid}-r2"]
