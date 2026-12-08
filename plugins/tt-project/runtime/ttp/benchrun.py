@@ -1053,12 +1053,16 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
             copts = {**opts, "timeout_s": max(60, int(opts["timeout_s"] - row["planner_wall_s"]))}
         prov, wall, hung = launch(run, ws, text, arm, copts, cfg, hidden, cell_env, conf, own, cell)
         row["wall_s"] = wall
-        first = None
+        first = sent = None
         if not hung and glmshare.on_glm(arm.get("provider"), arm.get("model"), None):
             # GLM work: the live path's hand-off check, its gap sent back once in the same words (handoffcheck)
             row["send_backs"] = 0
-            if (cap := min(1, handoffcheck.max_sendbacks(cfg))) and (bad := handoff_gap(cfg, spec, ws, start, run)):
-                first, run = run_spend(prov, run, row), tmp / "run-2"
+            try:   # a check that breaks never loses a cell that spent (the live path's rule)
+                bad = handoff_gap(cfg, spec, ws, start, run, cell is None)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                bad = None
+            if (cap := min(1, handoffcheck.max_sendbacks(cfg))) and bad:
+                first, sent, run = run_spend(prov, run, row), run, tmp / "run-2"
                 prov, wall, hung = launch(run, ws, f"{text}\n\n{handoffcheck.reason(bad, 1, cap)}", arm, copts, cfg,
                                           hidden, cell_env, conf, own, cell)
                 row.update(send_backs=1, wall_s=round(row["wall_s"] + wall, 1))
@@ -1071,9 +1075,11 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
                 pass
             return add_spend(row, first)
         try:
-            return add_spend(_finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own, cfg), first)
+            return add_spend(_finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own, cfg, sent),
+                             first)
         except Exception as e:   # the agent ran and spent: record the cell, so a rerun skips it
-            return {**row, "outcome": "error", "passed": False, "why": [f"{type(e).__name__}: {e}"[:500]]}
+            return add_spend({**row, "outcome": "error", "passed": False, "why": [f"{type(e).__name__}: {e}"[:500]]},
+                             first)
     finally:
         restore_logins(logins)
         if cell is not None:
@@ -1101,21 +1107,25 @@ def add_spend(row: dict, first: dict | None) -> dict:
     return row
 
 
-def handoff_gap(cfg: dict, spec: str, ws: Path, start: str, run: Path) -> dict | None:
+def handoff_gap(cfg: dict, spec: str, ws: Path, start: str, run: Path, cover: bool) -> dict | None:
     """The live GLM hand-off check (handoffcheck.builtin_check) on a cell's hand-off and its diff from `start`, as
     {name, output}, or None when it passes or owes none. The checks bound to a project's records (its probe,
-    size split and slop gate) do not apply to a cell."""
+    size split and slop gate) do not apply to a cell; the covering tests run only when `cover` (a cell not
+    isolated: they run on the host, where an isolated cell's agent code must not)."""
     handoff = _read_json(run / "result.json")
     if not isinstance(handoff, dict) or handoff.get("status") not in handoffcheck.STATUSES:
         return None
     bench._git(ws, "add", "-A")
     diff = bench._git(ws, "diff", "--cached", "--no-color", "--no-ext-diff", "-U0", start).stdout
-    bad = handoffcheck.glm_test_hygiene(diff)
+    from . import slop
+    bad, noisy = handoffcheck.glm_test_hygiene(diff), slop.new_noisy(ws, start, "HEAD")
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
+        + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
+            *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
         + handoffcheck.handoff_gaps(diff, spec, handoff)
     if handoff["status"] in ("done", "needs_review"):
-        out += [g for g in (handoffcheck.selfcheck_gap({}, handoff, run),
-                            handoffcheck.covering_gap(cfg, ws, "HEAD", diff, handoff, run, fork=start)[0]) if g]
+        out += [g for g in (handoffcheck.selfcheck_gap({}, handoff, run), cover and handoffcheck.covering_gap(
+            cfg, ws, "HEAD", diff, handoff, run, fork=start)[0]) if g]
     return {"name": handoffcheck.GLM_CHECK, "output": "\n".join(out)} if out else None
 
 
@@ -1434,22 +1444,24 @@ def endpoint_fault(ended: dict) -> str:
 
 
 def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: Path, start: str, prov, opts: dict,
-            hidden: list[Path], own: list[Path] | None = None, cfg: dict | None = None) -> dict:
+            hidden: list[Path], own: list[Path] | None = None, cfg: dict | None = None, sent: Path | None = None) -> dict:
     """Audit and grade a cell whose agent has run, filling `row` as it goes (its cost first); the grade runs
-    at `cfg`'s checks.nice (the project's config)."""
+    at `cfg`'s checks.nice (the project's config). `sent`: the run a hand-off check sent back, audited and kept too."""
     from . import testslots
     row.update(run_spend(prov, run, row))
-    transcript = (run / "output.jsonl").read_bytes() if (run / "output.jsonl").exists() else b""
+    runs = [r for r in (sent, run) if r is not None]
+    transcript = b"\n".join((r / "output.jsonl").read_bytes() for r in runs if (r / "output.jsonl").exists())
     audited, outputs = None, None
     ended, handoff = _read_json(run / "exit.json"), _read_json(run / "result.json")
     ended = ended if isinstance(ended, dict) else {}
     if row.get("harness"):
-        if (run / "trajectory.json").exists():   # mini-swe-agent's messages: the transcript the audit reads
-            transcript += b"\n" + (run / "trajectory.json").read_bytes()
+        if trajs := [(r / "trajectory.json").read_bytes() for r in runs if (r / "trajectory.json").exists()]:
+            # mini-swe-agent's messages: the transcript the audit reads
+            transcript += b"\n" + b"\n".join(trajs)
             # the audit reads the agent's own calls only: the plain-text log and the tool replies in the
             # trajectory hold what tools printed (a `git ls-remote` inside a file it read is not a call)
-            audited = agent_records((run / "trajectory.json").read_bytes())
-            outputs = trajectory_output((run / "trajectory.json").read_bytes())
+            audited = b"\n".join(agent_records(t) for t in trajs)
+            outputs = "\n".join(trajectory_output(t) for t in trajs)
     if ((ended.get("bridge") or {}).get("usage") or {}).get("dropped_tool_calls") is not None:   # one tool call kept per reply
         row["dropped_tool_calls"] = ended["bridge"]["usage"]["dropped_tool_calls"]
     if "bridge" in ended:   # the spill arm ("off": no spill ran), so a later bench can split its rows by arm
@@ -1507,6 +1519,9 @@ def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: P
     if (run / "codex-home").is_dir():   # the Codex arm's config files (its sessions are in output.jsonl)
         for f in sorted((run / "codex-home").glob("*.toml")):
             shutil.copyfile(f, keep / f"codex-{f.name}")
+    for name in ("output.jsonl", "trajectory.json", "result.json") if sent else ():
+        if (sent / name).exists():   # the sent-back run's own record
+            shutil.copyfile(sent / name, keep / f"sent-back-{name}")
     durable_write(keep / "diff.patch", diff.decode(errors="replace"))
     durable_write(keep / "tests.log", log_tail)
     return row

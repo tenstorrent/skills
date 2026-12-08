@@ -3139,6 +3139,7 @@ def test_bench_glm_cell_hand_off_missing_self_check_lines_is_sent_back_once_and_
     assert prompts[1].startswith(prompts[0]) and handoffcheck.GLM_CHECK in prompts[1]
     recorded = [json.loads(x) for x in (tmp_path / "o" / "results.jsonl").read_text().splitlines()]
     assert rows[0]["send_backs"] == 1 and recorded[0]["send_backs"] == 1 and recorded[0]["outcome"] == "pass"
+    assert (tmp_path / "o" / "cells" / f"{tid}-r1-glm" / "sent-back-result.json").exists(), "the first run is kept"
     prompts.clear()
     other = benchrun.run(tmp_path / "bench", tmp_path / "o2", {"opus": {"provider": "claude", "model": "m-one",
                                                                          "effort": "high"}}, 1, 7, _bench_opts(tmp_path), cfg)
@@ -3167,3 +3168,25 @@ def test_bench_mini_harness_command_timeout_follows_the_run_limit(tmp_path):
     arm = {"harness": "mini", "model": "org/m", "harness_install": {"bin": str(tmp_path / "mini")}}
     benchrun.harness_files(tmp_path, arm, arm["harness_install"], None, 900)
     assert "environment:\n  timeout: 900\n" in (tmp_path / "mini.yaml").read_text()
+
+
+def test_bench_glm_cell_whose_sent_back_run_hangs_keeps_the_send_back_and_both_runs_spend(env, tmp_path, monkeypatch):
+    from ttp import benchrun
+    p, tid, task = _bench_built(env, tmp_path)
+    monkeypatch.setenv("TTP_FAKE_SHELL", _BENCH_FIX + " && echo '{\"status\": \"done\", \"summary\": \"x\"}'"
+                                                      " > \"$TTP_RUN_DIR/result.json\"")
+    calls, real = [], benchrun.launch
+
+    def launch(run, *a, **k):
+        calls.append(run)
+        prov, wall, hung = real(run, *a, **k)
+        return (prov, 7.0, True) if len(calls) == 2 else (prov, wall, hung)
+    monkeypatch.setattr(benchrun, "launch", launch)
+    monkeypatch.setattr(benchrun, "run_spend", lambda prov, run, arm: {"cost_usd": 0.25, "input_tokens": 40})
+    cfg = p.config()
+    cfg["worker"] = {**(cfg.get("worker") or {}), "handoff_covering_cap_s": 0}
+    row = benchrun.run_cell(tmp_path / "bench", tmp_path / "o", {**task, "repo": None}, {"task": tid, "rep": 1, "arm": "g"},
+                            {"provider": "chat", "model": "org/glm-x", "effort": "high"}, _bench_opts(tmp_path), cfg)
+    assert len(calls) == 2 and calls[1].name == "run-2"
+    assert row["outcome"] == "runner_timeout" and row["send_backs"] == 1 and row["wall_s"] >= 7.0
+    assert row["cost_usd"] == 0.25 and row["input_tokens"] == 40, "the first run's spend is added to the hung run's"
