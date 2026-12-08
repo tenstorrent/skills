@@ -334,7 +334,7 @@ def test_scrub_run_masks_run_files_and_the_agents_session_transcripts(env, monke
     assert (run / "job.log").stat().st_mode & 0o777 == 0o640
     assert _EP_KEY in other.read_text()
     assert redact.scrub_run(run) == 0   # safe to run twice
-    rollout = codex / "sessions" / "2026" / "10" / "28" / f"rollout-2026-10-28T00-00-00-{sid}.jsonl"
+    rollout = codex / "sessions" / _codex_day() / f"rollout-2026-10-28T00-00-00-{sid}.jsonl"
     rollout.parent.mkdir(parents=True)
     rollout.write_text(json.dumps({"msg": 'with "quotes" ' + _EP_KEY}) + "\n")
     (run / "run.json").write_text(json.dumps({"provider": "codex", "cwd": "/w", "env": {"CODEX_HOME": str(codex)}}))

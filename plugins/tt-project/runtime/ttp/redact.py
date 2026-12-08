@@ -28,6 +28,7 @@ Nothing here prints or logs a value: callers get the masked text, or a count.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -44,6 +45,7 @@ MAX_FILE_BYTES = 256 << 20       # a run file bigger than this is left alone, an
 # reached within STEP_SCRUB_S of a run's scrub, is masked by a detached job (scrub_later), never read there.
 STEP_FILE_BYTES = 8 << 20
 WIDE_MARK = "scrub.wide"   # in a run folder: "pending" or "done" (the search of every project folder)
+WIDE_LOCK = "scrub.wide.lock"   # held by the detached job while it searches, so a second job for the run stops
 WIDE_SCRUB_S = 1800.0   # what that search may take, in its detached job (a pass cut off stays "pending")
 STEP_SCRUB_S = 10.0
 SESSION_HEAD_BYTES = 4 << 20     # session_id reads no more of a run's output than this
@@ -372,14 +374,33 @@ def _scrub_elsewhere(run_dir: Path, prov, sid: str, spec: dict, paths: list, ste
         if step:
             left.append(run_dir)
         return 0
-    try:
-        found, finished = prov.session_paths_wide(sid, spec.get("env") or {}, time.monotonic() + WIDE_SCRUB_S)
-    except Exception:
+    held = _wide_lock(run_dir)
+    if held is None:   # another job is searching for this run (one still running when a restart resumed it)
         return 0
-    n = sum(scrub_file(p, cap, left) for p in found)
-    with contextlib.suppress(OSError):
-        durable_write(mark, "done\n" if finished else "pending\n")
+    with held:
+        try:
+            found, finished = prov.session_paths_wide(sid, spec.get("env") or {}, time.monotonic() + WIDE_SCRUB_S)
+        except Exception:
+            return 0
+        n = sum(scrub_file(p, cap, left) for p in found)
+        with contextlib.suppress(OSError):
+            durable_write(mark, "done\n" if finished else "pending\n")
     return n
+
+
+def _wide_lock(run_dir: Path):
+    """The run's WIDE_LOCK, taken (closing it, or the job's exit, lets it go), or None while another job
+    holds it. A folder it cannot be made in is searched unlocked."""
+    try:
+        f = open(run_dir / WIDE_LOCK, "a")
+    except OSError:
+        return contextlib.nullcontext()
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def resume_wide(run_dirs: list, log_for) -> int:

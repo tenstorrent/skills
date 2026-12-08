@@ -125,6 +125,7 @@ def test_sessionscan_a_step_scrubs_the_cwd_folder_and_leaves_a_moved_session_to_
 
 
 def test_sessionscan_the_detached_pass_searches_every_folder_and_marks_it_done_or_pending(tmp_path, monkeypatch):
+    import fcntl
     import json
     from ttp import project, redact
     monkeypatch.setattr(project, "HOME_DIR", tmp_path / "empty-home")
@@ -144,6 +145,10 @@ def test_sessionscan_the_detached_pass_searches_every_folder_and_marks_it_done_o
     left: list = []
     assert redact.scrub_run(run, step=True, left=left) == 0 and left == [run]   # a pending run is queued again
     monkeypatch.setattr(redact, "WIDE_SCRUB_S", 60.0)
+    with open(run / redact.WIDE_LOCK, "a") as held:   # another job is searching for this run: this one stops
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert redact.scrub_run(run, wide=True) == 0 and redact.KEY_MASK not in moved.read_text()
+    assert (run / redact.WIDE_MARK).read_text().strip() == "pending"
     assert redact.scrub_run(run, wide=True) == 1 and redact.KEY_MASK in moved.read_text()
     assert (run / redact.WIDE_MARK).read_text().strip() == "done"
     moved.write_text(json.dumps({"c": key}) + "\n")

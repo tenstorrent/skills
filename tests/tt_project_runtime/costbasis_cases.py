@@ -171,7 +171,7 @@ def test_a_cut_off_codex_run_priced_from_its_rollout_tokens_is_booked_as_tokens(
     from ttp.daemon import Daemon, _priced_from_tokens
     from ttp.providers import get_provider
     home = env["tmp"] / "codex-home"
-    (home / "sessions" / "2026" / "11" / "01").mkdir(parents=True)
+    (home / "sessions" / _codex_day()).mkdir(parents=True)
     started = time.time() - 60
     stamp = lambda off: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(started + off))
 
@@ -181,7 +181,7 @@ def test_a_cut_off_codex_run_priced_from_its_rollout_tokens_is_booked_as_tokens(
                 "payload": {"type": "token_count", "info": {"total_token_usage": usage}}}
 
     counts = [_count(stamp(-5), 1000, 0, 200), _count(stamp(30), 6000, 2000, 500)]
-    (home / "sessions" / "2026" / "11" / "01" / "rollout-2026-11-01T10-00-00-0199eeee-ffff.jsonl").write_text(
+    (home / "sessions" / _codex_day() / "rollout-2026-11-01T10-00-00-0199eeee-ffff.jsonl").write_text(
         "".join(json.dumps(rec) + "\n" for rec in counts))
     # no turn.completed: parse leaves the run unpriced (estimated, no cost), so finish_run prices it
     lines = [{"type": "thread.started", "thread_id": "0199eeee-ffff"},

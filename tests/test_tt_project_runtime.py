@@ -15884,6 +15884,12 @@ def _cli_run(env, monkeypatch, provider, stdout, *, stderr="", rc=0, result=None
             (log_dir / "stdin.txt").read_text())
 
 
+def _codex_day(back=0):
+    """A Codex sessions/ day folder (YYYY/MM/DD) `back` UTC days ago: a rollout whose id names no day is
+    looked for only in the last few days, where Codex files it."""
+    return time.strftime("%Y/%m/%d", time.gmtime(time.time() - back * 86400))
+
+
 def _codex_events(*events):
     return "".join(json.dumps(e) + "\n" for e in events)
 
@@ -27599,6 +27605,7 @@ DURABLE_EXEMPT = {
     ("batch.py", "open(f, 'w').writelines(keep)"): "the sequence editor of a batch's rebase rewrites git's own todo file of that rebase in the push worktree, which git reads right after; a crash aborts the rebase and the next batch makes the worktree anew",
     ("daemon.py", "runner.log"): "a log",
     ("redact.py", 'with open(log, "ab") as out:'): "a detached masking job's log (scrub.log), appended to",
+    ("redact.py", 'open(run_dir / WIDE_LOCK, "a")'): "a lock file held while a masking job searches; never written",
     ("daemon.py", "ON_PASS_LOG"): "a log (an on_pass command's output, read only for its tail)",
     ("daemon.py", "pidfile.write_text"): "names a process, which a reboot ends",
     ("live.py", 'os.replace(os.path.join(d, "rc.tmp")'): "the CLI watch's live row's exit code, written fsynced by its detached runner (WATCH_RUNNER, no runtime import); one lost to a crash is reported as a killed run once overdue",

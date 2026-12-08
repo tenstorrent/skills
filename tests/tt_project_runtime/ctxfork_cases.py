@@ -685,7 +685,7 @@ def test_stats_show_how_worker_runs_started_and_follow_ups_resumed(env):
 def _fork_codex_rollout(home, sid, cwd="/coord"):
     """A Codex rollout as `codex exec` 0.160 saves it: session meta, a finished turn naming the thread,
     then a turn still running and a last line still being written."""
-    folder = home / "sessions" / "2026" / "11" / "08"
+    folder = home / "sessions" / _codex_day()
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"rollout-2026-11-08T10-00-00-{sid}.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in [
@@ -808,7 +808,7 @@ def test_each_provider_reports_its_start_mode_through_one_method(monkeypatch, tm
 
 
 def _sub_rollout(home, day, sid, parent, totals, stamp="2026-11-08T10:00:00.000Z"):
-    folder = home / "sessions" / "2026" / "11" / day
+    folder = home / "sessions" / _codex_day(1 if day == "08" else 0)   # "09": the day after
     folder.mkdir(parents=True, exist_ok=True)
     meta = {"id": sid, "session_id": parent or sid}
     if parent:
@@ -855,7 +855,7 @@ def test_codex_sub_agents_count_in_the_run_cost(monkeypatch, tmp_path):
     assert codex._subagent_tokens(out, since) == (5000 + 1000, 0, 2 + 10)   # the grandchild ran after
     # A sub-agent whose first line is still being written is read once it is whole.
     late = str(uuid.uuid4())
-    part = home / "sessions" / "2026" / "11" / "08" / f"rollout-2026-11-08T10-00-00-{late}.jsonl"
+    part = home / "sessions" / _codex_day(1) / f"rollout-2026-11-08T10-00-00-{late}.jsonl"
     part.write_text('{"type": "session_meta", "payload": {"id": "' + late + '", "parent_thread_id": "' + root)
     assert codex._subagent_tokens(out) == (16112 + 5000, 12032, 17 + 2)
     _sub_rollout(home, "08", late, root, [(7, 0, 1)])

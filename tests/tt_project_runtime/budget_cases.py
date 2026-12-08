@@ -4255,7 +4255,7 @@ def test_a_new_billing_word_keeps_the_machines_rows_and_its_sessions_are_shown_a
 def _codex_rollout(home, sid, *totals):
     """A Codex rollout under `home` with one token_count event per (epoch, input, cached, output)."""
     from datetime import datetime, timezone
-    f = home / "sessions" / "2026" / "11" / "01" / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
+    f = home / "sessions" / _codex_day() / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "a") as out:
         for at, inp, cached, outp in totals:
@@ -4309,7 +4309,7 @@ def test_runner_stops_a_codex_run_mid_turn_on_budget(env, tmp_path, monkeypatch)
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.1")
     monkeypatch.setattr(runner, "BUDGET_EVERY_S", 0.1)
     home, sid = tmp_path / "codex", "0199eeee-ffff"
-    roll = home / "sessions" / "2026" / "11" / "01" / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
+    roll = home / "sessions" / _codex_day() / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
     roll.parent.mkdir(parents=True)
     # The child crosses the $0.50 budget at its 6th token count and stops counting at the 10th ($1.00),
     # then stays busy until stopped: however late the runner reads (a loaded host, here each read 1.5 s
@@ -4690,7 +4690,7 @@ def test_cursor_upgrade_from_the_plain_label_is_one_account_switch_with_no_spend
 def _codex_limits(home, sid, *events):
     """Append token_count events to a Codex rollout: (epoch or stamp text, rate_limits, info)."""
     from datetime import datetime, timezone
-    f = home / "sessions" / "2026" / "11" / "01" / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
+    f = home / "sessions" / _codex_day() / f"rollout-2026-11-01T10-00-00-{sid}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "a") as out:
         for at, limits, info in events:

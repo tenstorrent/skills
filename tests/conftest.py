@@ -1266,27 +1266,6 @@ _SELF_ENDING = re.compile(r"-m ttp\.runner |ttp\.providers\.fake ")
 
 
 @pytest.fixture(autouse=True)
-def _codex_rollouts_in_any_day(request, monkeypatch):
-    """A Codex rollout is looked up in its session's own days only; the older tests keep theirs under
-    fixed dates with made-up ids, so there they fall back to every day folder (the full search).
-    The lookup's days have their own tests (test_sessionscan_*), which see the real ones."""
-    if not request.path.name.startswith(_SHARDED) or request.node.name.startswith("test_sessionscan_"):
-        return
-    if "env" in request.fixturenames:
-        request.getfixturevalue("env")   # it reloads the ttp modules: patch the ones the test will use
-    try:
-        from ttp.providers import codex
-    except ImportError:
-        return
-    recent = codex.Codex.session_paths
-
-    def session_paths(self, session_id, cwd, env=None):
-        found = recent(self, session_id, cwd, env)
-        return found or self.session_paths_wide(session_id, env, time.monotonic() + 60)[0]
-    monkeypatch.setattr(codex.Codex, "session_paths", session_paths)
-
-
-@pytest.fixture(autouse=True)
 def _reap_test_processes(request):
     """After each tt-project test that used tmp_path: a process still running in it (its working folder
     there, or its command line naming it) is stopped with its group (reap) and reported as an error of

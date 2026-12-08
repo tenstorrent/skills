@@ -2915,7 +2915,7 @@ def test_codex_coordinator_resumes_its_session_across_wakes_and_a_restart(env, m
     from ttp import coordsession
     home = tmp_path / "codexhome"
     monkeypatch.setenv("CODEX_HOME", str(home))
-    rollout = home / "sessions" / "2026" / "11" / "05" / "rollout-2026-11-05T00-00-00-th-1.jsonl"
+    rollout = home / "sessions" / _codex_day() / "rollout-2026-11-05T00-00-00-th-1.jsonl"
     stream = _codex_events(*_codex_turn(json.dumps({"actions": []}), inp=2000, cached=1000, out=100))
 
     def between(i):
@@ -2953,7 +2953,7 @@ def _cs_provider_project(env, monkeypatch, tmp_path, provider):
         if provider == "codex":
             home = tmp_path / "codexhome"
             monkeypatch.setenv("CODEX_HOME", str(home))
-            saved = home / "sessions" / "2026" / "11" / "05" / "rollout-2026-11-05T00-00-00-th-1.jsonl"
+            saved = home / "sessions" / _codex_day() / "rollout-2026-11-05T00-00-00-th-1.jsonl"
             stdout = _codex_events(*_codex_turn(json.dumps({"actions": []}), inp=2000, cached=1000, out=100))
             help_text, sid = CODEX_EXEC_HELP, "th-1"
         else:
@@ -3855,7 +3855,7 @@ def test_codex_compact_turn_resumes_the_session_with_a_one_token_limit_and_reads
         "resume", "sid-2", "-c", "model_auto_compact_token_limit=1", "-"]
     monkeypatch.setattr(codex, "resume_args", lambda sid: [])
     assert codex.compact_turn(recorded, "sid-1") is None, "a CLI that cannot resume has no such turn"
-    rollout = tmp_path / "sessions" / "2026" / "12" / "03" / "rollout-2026-12-03T00-00-00-sid-1.jsonl"
+    rollout = tmp_path / "sessions" / _codex_day() / "rollout-2026-12-03T00-00-00-sid-1.jsonl"
     rollout.parent.mkdir(parents=True)
     call = {"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {
         "input_tokens": 21000, "output_tokens": 50}}}}

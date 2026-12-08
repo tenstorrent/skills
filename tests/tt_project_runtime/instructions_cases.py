@@ -97,7 +97,7 @@ def _runner_run(tmp_path, monkeypatch, rollout, task="7", run_s=30, until_verdic
     home, sid = tmp_path / "codex", "0199abcd-0002"
     child = tmp_path / "child.py"
     write = "" if rollout is None else (
-        f"from pathlib import Path\nroll = Path({str(home)!r}) / 'sessions/2026/11/02/rollout-x-{sid}.jsonl'\n"
+        f"from pathlib import Path\nroll = Path({str(home)!r}) / 'sessions' / {_codex_day()!r} / 'rollout-x-{sid}.jsonl'\n"
         f"roll.parent.mkdir(parents=True)\nroll.write_text({rollout!r})\n")
     run = f"time.sleep({run_s})\n"
     seen = {"verdict": None, "ticks": 0, "parses": 0}
