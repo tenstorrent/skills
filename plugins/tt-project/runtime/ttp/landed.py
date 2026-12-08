@@ -554,17 +554,10 @@ def _links(db, after: int) -> list[tuple[int, str, str, set[int], set[str], set[
     """(id, branch, kind, ids it carries on, branches it carries on, ids it follows) of each task after
     `after` that may carry another's change on, in id order. A `follows:` link (a follow-up of a done
     task, e.g. a third-round fix) carries only on the predecessor's own branch: carriers judges it."""
-    memo = getattr(db, "_links_memo", None)
     try:
-        token = db.change_token()
-        if memo is None or memo[0] != token or after < memo[1]:   # a scan serves each caller until a write
-            memo = db._links_memo = (token, after, _scan_links(db.q(_CARRIER_SQL, (after,))))
-        return [lk for lk in memo[2] if lk[0] > after]
+        rows = db.q(_CARRIER_SQL, (after,))
     except Exception:
-        return []
-
-
-def _scan_links(rows) -> list[tuple[int, str, str, set[int], set[str], set[int]]]:
+        rows = []
     links = []
     for r in rows:
         try:

@@ -125,8 +125,7 @@ def _refresh_env(cfg: dict, recorded: dict) -> dict:
 def last_own_turn(db) -> float:
     """When the session's last own turn ended (a lane turn resumes no session): the cache's last use
     but for a refresh."""
-    row = db.one("SELECT COALESCE(ended, started) t FROM runs WHERE role='coordinator' AND " + OWN_SQL
-                 + " ORDER BY COALESCE(ended, started) DESC LIMIT 1")   # newest first off the runs_role_last index
+    row = db.one("SELECT MAX(COALESCE(ended, started)) t FROM runs WHERE role='coordinator' AND " + OWN_SQL)
     return float(row["t"] or 0) if row else 0.0
 
 

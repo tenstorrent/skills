@@ -104,7 +104,7 @@ def candidates(db: DB, cfg: dict, now: float | None = None) -> list[tuple[dict, 
     # Project pauses and host sleeps (the daemon's record): time nothing could run is no age.
     pauses = (projpause.windows(db, min(float(t["created"] or now) for t in rows), now)
               + (db.kv("host_sleeps", []) or []))
-    states = db.task_states({d for t in rows for d in dependency_ids(t)})
+    states = {r["id"]: r["status"] for r in db.q("SELECT id, status FROM tasks")}
     # A task expired before and open again was requeued (the recorded undo): it ages from that requeue,
     # never from its creation, so the undo sticks for a fresh expire_h (dead_dep_h when blocked again).
     back = {int(r["task"]): float(r.get("at") or 0) for r in db.kv(KEY, []) or [] if r.get("task")}
