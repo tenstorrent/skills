@@ -2912,7 +2912,8 @@ def test_open_task_reads_use_the_open_index_and_ledger_and_precheck_reads_skip_t
 
 
 @pytest.mark.parametrize("name, folder", [("dispatch", None), ("tend_pushes", "pushes"),
-                                          ("reconcile_tasks", None), ("reap_locks", None)])
+                                          ("tend_pushes", "host-run"), ("reconcile_tasks", None),
+                                          ("reap_locks", None)])
 def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floor_passes(env, monkeypatch, name, folder):
     """dispatch, tend_pushes, reconcile_tasks and reap_locks run again only once a table they read is written
     (by any connection), what a gate lets start or a folder they read changes, or SKIP_FLOOR_S passes; a
@@ -2941,6 +2942,17 @@ def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floo
     other.close()
     d._run_step(step)
     assert len(calls) == n + 1, "a task written by another process: it runs"
+    for sql in ("INSERT INTO runs(task,role,started) VALUES(1,'worker',1)", "UPDATE runs SET status='done', ended=2",
+                "INSERT INTO push_queue(task,branch,head,target,created,updated) VALUES(1,'b','h','t',0,0)"):
+        for _ in range(2):
+            d._run_step(step)
+        n = len(calls)
+        other = sq.connect(str(p.db.path))
+        other.execute(sql)
+        other.commit()
+        other.close()
+        d._run_step(step)
+        assert len(calls) == n + 1, f"{sql.split('(')[0]}: it runs"
     d._run_step(step)
     n = len(calls)
     d.gates["fake"] = dmod.bud.Gate("fake", "yellow", max_parallel=1)
