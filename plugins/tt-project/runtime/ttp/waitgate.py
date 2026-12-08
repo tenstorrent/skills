@@ -412,8 +412,10 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     except Exception:   # a rule that cannot tell holds nothing
         held = None
     # A planned check or a timer wake is no event: under a known outage it sleeps with no turn, and the
-    # outage's end (cleared or expired) wakes it once. wake_now, `urgent:` and user orders wake (escalated).
-    quiet = not prev.get("escalated_wake") and (not woke or prev.get("wake_reason") == "plan_check")
+    # outage's end (cleared or expired, or its own probe answering other than "not yet") wakes it once.
+    # wake_now, `urgent:` and user orders wake (escalated).
+    quiet = not prev.get("escalated_wake") and (not woke or prev.get("wake_reason") == "plan_check") \
+        and not (probe and probe[0] not in _not_yet())
     try:
         down = outage_hold(task, prev, now) if quiet else None
     except Exception:   # an unreadable ledger holds nothing

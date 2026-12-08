@@ -1841,3 +1841,21 @@ def test_a_wait_under_a_known_outage_sleeps_only_until_the_outage_expires_then_w
     _gate_skip(p, tid, d, now + 60)
     d = _gate_decide(p, tid, now=now + 601)   # expired, no clear: the next quiet wake is one turn
     assert d.wake and d.by == "event" and "box-a ended" in d.reason, d
+
+
+def test_a_wait_whose_own_probe_passes_under_a_known_outage_wakes_at_once(env, tmp_path):
+    """The task's own retry_when is its outage's end probe: once it exits 0 (the route answers again) the
+    task wakes, whatever its check plan, even while the outage record is still open."""
+    from ttp import machine_ledger as ml, machines, waitgate
+    p = make(env)
+    machines.add("box-a")
+    now = time.time()
+    tid = _gate_task(p, tmp_path, "ssh box-a test -e /tmp/done || exit 1")
+    ml.set_outage("box-a", "hardware repair", "other-project", "2d", now=now - 60)
+    for plan in ("plain", "jev", None):
+        _gate_set(p, tid, woke="probe passed", wake_reason="probe", plan_by=plan)
+        d = _gate_decide(p, tid, now=now, probe=(0, "done"))
+        assert d.wake and waitgate.OUTAGE_SLEEP not in d.reason, (plan, d)
+        _gate_set(p, tid, woke="", wake_reason=None)   # a timer wake while its probe still says "not yet"
+        d = _gate_decide(p, tid, now=now + 1, probe=(1, "not yet"))
+        assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), (plan, d)
