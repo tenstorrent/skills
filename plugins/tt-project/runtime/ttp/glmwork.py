@@ -319,6 +319,8 @@ def run_lines(cfg: dict, task: dict, routed: dict | None, run_prov: str, note: d
     is_device = deviceplan.device(task, cfg)
     if on_glm and is_device and deviceplan.on(cfg):   # Opus plans, GLM runs only that plan
         assist, note[deviceplan.KEY] = deviceplan.assist(assist, cfg, task), True
+    if assist and assist.get("plan_first") and task.get("kind") == "code" and not assist.get("device"):
+        assist = {**assist, "code": True}   # its plan adds the acceptance checklist (glmassist.CODE_PLAN)
     if assist:   # ask-Opus switches, logged per run
         note[glmassist.KEY] = assist
         prompt += glmassist.prompt_lines(assist)

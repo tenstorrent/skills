@@ -2010,3 +2010,31 @@ def test_a_glm_hand_off_gets_the_defined_literals_and_callers_lines_in_the_one_s
     assert "`defined:` line cites" in out and "the ref namespace `refs/tags/archive/`" in out, out
     assert "runtime/ttp/daemon.py:4: keep(git, 1)" in out and out.count("Asked once") == 1, out
     assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"
+
+
+def test_criteria_gap_names_the_acceptance_items_the_criteria_line_leaves_out(tmp_path):
+    from ttp import glmassist, handoffcheck
+    assert handoffcheck.criteria_gap(None, {"self_check": "criteria: A1"}) is None
+    assert handoffcheck.criteria_gap(tmp_path, {"self_check": "holds: none"}) is None, "no plan on record"
+    (tmp_path / glmassist.LOG).write_text(json.dumps({"kind": "plan", "ok": True,
+                                                      "answer": "Acceptance:\nA1. a\nA2. b\nA3. c [not checkable]\n"}))
+    out = handoffcheck.criteria_gap(tmp_path, {"self_check": "criteria: A1 -> f.py hunk 1, test_a; A11 none"})
+    assert "maps 1 of the 3" in out and "misses A2, A3" in out, out
+    full = {"self_check": {"criteria": "A1 f.py test_a; A2 g.py test_b; A3 not checkable: wording"}}
+    assert handoffcheck.criteria_gap(tmp_path, full) is None
+
+
+def test_a_plan_first_glm_hand_off_gets_the_criteria_line_in_the_one_send_back(env, tmp_path):
+    from ttp import glmassist, handoffcheck, route
+    p, git, commit = _scope_repo(env)
+    git("checkout", "-q", "-b", "ttp/cr1")
+    commit("runtime/ttp/tool.py", "VALUE = 1\n")
+    git("checkout", "-q", "-")
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/cr1")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / glmassist.LOG).write_text(json.dumps({"kind": "plan", "ok": True, "answer": "A1. a\nA2. b\n"}) + "\n")
+    done = {"status": "done", "self_check": "holds: none\ncriteria: A1 tool.py:1\ntests: 1 passed"}
+    out = handoffcheck.verdict(p, {}, glm, done, run_dir)["failed"]["output"]
+    assert "misses A2" in out and out.count("Asked once") == 1, out
+    assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"

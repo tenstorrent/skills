@@ -692,6 +692,37 @@ def test_glmassist_plan_first_holds_the_push_until_a_plan_is_on_record(env, tmp_
         glmassist.ask(run_dir, "again", cwd=str(tmp_path), plan=True, run=_ga_reply(), binary="claude")
 
 
+def test_a_plan_first_code_run_gets_the_acceptance_checklist_plan_and_a_criteria_line(env, tmp_path):
+    from ttp import glmassist, glmwork
+    cfg = {"route": {"glm_work": {"plan_first": True}}}
+    routed = {glmwork.KEY: "glm", "to": "chat"}
+    note = {}
+    prompt, _ = glmwork.run_lines(cfg, {"kind": "code", "title": "add a flag", "spec": "add a flag"}, routed, "chat", note)
+    assert note[glmassist.KEY]["code"] and "`criteria:` line" in prompt
+    for kind, prov in (("work", "chat"), ("code", "claude")):   # not a code task, or not on GLM: no checklist
+        note = {}
+        prompt, _ = glmwork.run_lines(cfg, {"kind": kind, "title": "t", "spec": "t"}, routed, prov, note)
+        assert not (note.get(glmassist.KEY) or {}).get("code") and "`criteria:` line" not in prompt
+    for lim, has in (({**glmassist.for_run(cfg), "code": True}, True),
+                     (glmassist.for_run(cfg), False)):
+        run_dir = tmp_path / f"run{has}"
+        run_dir.mkdir()
+        glmassist.arm(run_dir, lim)
+        seen = []
+        glmassist.ask(run_dir, "add a flag", cwd=str(tmp_path), plan=True, run=_ga_reply("1. x", seen=seen), binary="claude")
+        assert seen[0][1].startswith(glmassist.PLAN) and (glmassist.CODE_PLAN in seen[0][1]) == has
+
+
+def test_acceptance_reads_the_item_ids_of_the_last_plan_on_record(tmp_path):
+    from ttp import glmassist
+    assert glmassist.acceptance(tmp_path) == []
+    answer = ("Acceptance:\n- **A1**: keep the flag off by default\nA2. add the key [not checkable]\n"
+              "  * A3) test it\nBoundaries: see A1 and A2\nA2: repeated\n")
+    (tmp_path / glmassist.LOG).write_text(json.dumps({"kind": "plan", "ok": True, "answer": answer}) + "\n"
+                                          + json.dumps({"kind": "plan", "ok": False, "answer": "A9. x"}) + "\n")
+    assert glmassist.acceptance(tmp_path) == ["A1", "A2", "A3"]
+
+
 def test_glmassist_cli_advise_refuses_outside_an_armed_run_and_answers_inside_one(env, tmp_path, monkeypatch, capsys):
     from ttp import cli, glmassist
     p = make(env)

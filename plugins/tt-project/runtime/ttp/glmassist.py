@@ -35,6 +35,14 @@ SYSTEM = ("You advise an agent on another model that is doing a software task. A
 PLAN = ("Write a short numbered plan for the task below: the files and functions to change, the change in each, "
         "the tests to add or run, and the risks. Read the repository as needed. If the task should not be done "
         "on this model, answer with one line starting 'needs_opus:' and why.")
+CODE_PLAN = ("\n\nThis is a code task. Begin your answer with these four headed parts, then the plan:\n"
+             "Acceptance: a checklist with one item per requirement of the task (each \"do not\" line, each Update "
+             "line, each Acceptance line), numbered A1, A2, ..., each one no test can check marked [not checkable].\n"
+             "Boundaries: the boundary cases the change must handle (empty, missing, one, many, error paths).\n"
+             "Callers: the real entry points and the callers of each function to change, hooks included, as file:line "
+             "from a grep of the repository.\n"
+             "Fail-first: the test to write first, which fails before the change, and the entry point it calls.")
+CRITERIA = "criteria"   # the self_check line mapping each acceptance item of the plan to its hunk and test
 
 
 def _num(v, lo: float, hi: float, default: float) -> float:
@@ -73,6 +81,9 @@ def prompt_lines(s: dict | None) -> str:
         out.append('Before your first edit, run `ttp advise --plan "<the task in your own words, and the files you '
                    'expect to touch>"` and follow the plan it prints; `ttp push` refuses until a plan is on '
                    "record. If the plan starts with needs_opus:, hand the task back to Opus.")
+        if s.get("code"):
+            out.append(f"Add a `{CRITERIA}:` line to your self_check mapping each acceptance item of the plan (A1, "
+                       "A2, ...) to the diff hunk and the test that meet it, or why no test can.")
     if s.get("advisor"):
         out.append(f'When you are stuck or unsure, ask Opus with `ttp advise "<question>"` (read-only, at most '
                    f"{s['max_calls']} questions and {s['max_minutes']:g} minutes in all for this run).")
@@ -154,6 +165,13 @@ def hours(run_dir) -> float:
 
 def planned(run_dir) -> bool:
     return any(r.get("kind") == "plan" and r.get("ok") for r in calls(run_dir))
+
+
+def acceptance(run_dir) -> list[str]:
+    """The acceptance item ids (A1, A2, ...) of the run's last plan on record (CODE_PLAN), [] without one."""
+    plans = [r for r in calls(run_dir) if r.get("kind") == "plan" and r.get("ok")]
+    text = str(plans[-1].get("answer") or "") if plans else ""
+    return list(dict.fromkeys(re.findall(r"(?m)^[\s\-*#]*\**(A\d+)\**[.):]", text)))
 
 
 def push_refusal(run_dir) -> str | None:
@@ -244,8 +262,9 @@ def ask(run_dir, question: str, *, cwd: str, plan: bool = False, db=None, source
             f"{float(lim.get('max_usd') or DEFAULTS['max_usd']):.2f}", "--system-prompt", SYSTEM]
     device = plan and lim.get("device")
     block = deviceplan.source_block(deviceplan.copy_sources(run_dir)) if device else ""
+    head = PLAN + (CODE_PLAN if lim.get("code") else "")
     text = (deviceplan.DEVICE_PLAN + "\n\n" + block + "--- task ---\n" + str(lim.get("task") or "")[:6000] + "\n\n--- the agent's "
-            "words ---\n" if device else PLAN + "\n\n--- task ---\n" if plan else "") + question.strip()
+            "words ---\n" if device else head + "\n\n--- task ---\n" if plan else "") + question.strip()
     if step is not None:
         text = deviceplan.check_text(run_dir, step) or ""
         if not text:

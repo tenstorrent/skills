@@ -294,9 +294,9 @@ def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = Non
 def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None, extra=None) -> str | None:
     """The line a GLM code run's done hand-off owes when its `self_check` lacks one of the labelled lines
     glmwork.SELF_LABELS names (a tests line also needs a count), followed by the lines `extra()` returns (the
-    fail-first, kept-assert, defined, literals and callers checks), called only while the ask is still unmade. It asks once per task
-    (SELF_KEY on the task's result after a daemon send-back, SELF_FILE for this run's Stop hook) and then
-    accepts, so it never costs a bounce or a failure."""
+    fail-first, kept-assert, defined, literals, callers and criteria checks), called only while the ask is still
+    unmade. It asks once per task (SELF_KEY on the task's result after a daemon send-back, SELF_FILE for this run's
+    Stop hook) and then accepts, so it never costs a bounce or a failure."""
     from .db import load_result
     from .glmwork import SELF_LABELS
     check = handoff.get("self_check")
@@ -547,6 +547,20 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict)
             "unchanged:\n" + "\n".join(left[:COVER_SHOW]) + ("\n..." if len(left) > COVER_SHOW else "") +
             "\nCheck each: add a `callers:` line to your hand-off naming each site (file:line) and why it still holds, "
             "or change it.")
+
+
+def criteria_gap(run_dir: Path | None, handoff: dict) -> str | None:
+    """The line a plan-first GLM code run's hand-off owes for each acceptance item of its plan on record
+    (glmassist.acceptance) that its self-check's `criteria:` line does not name."""
+    from . import glmassist
+    items = glmassist.acceptance(run_dir) if run_dir else []
+    named = " ".join(_self_lines(handoff, glmassist.CRITERIA))
+    left = [i for i in items if not re.search(rf"\b{i}\b", named)]
+    if not left:
+        return None
+    return (f"Your `{glmassist.CRITERIA}:` line maps {len(items) - len(left)} of the {len(items)} acceptance items of "
+            f"your plan; it misses {', '.join(left)}. Map each to the diff hunk and the test that meet it, or say why "
+            "no test can.")
 
 
 def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
@@ -877,11 +891,12 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         noisy = []
     noisy = [n for n in noisy if n["at"] not in listed]   # the slop gate's line already lists it
     bad = glm_test_hygiene(diff)
-    def extra() -> list:   # the fail-first, kept-assert, defined, literals and callers lines go out in the one ask
+    def extra() -> list:   # the fail-first, kept-assert, defined, literals, callers and criteria lines: one ask
         first, first_note = failfirst_gap(cfg, root, head, fork, diff, deadline)
         notes.extend([first_note] if first_note else [])
         return [first, asserts_gap(diff, task.get("spec") or "", handoff), defined_gap(root, head, handoff),
-                literals_gap(root, fork, diff), callers_gap(root, fork, head, diff, handoff)]
+                literals_gap(root, fork, diff), callers_gap(root, fork, head, diff, handoff),
+                criteria_gap(run_dir, handoff)]
     own_gap = selfcheck_gap(task, handoff, run_dir, extra) if done else None
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
