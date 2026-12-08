@@ -34,10 +34,10 @@ def enabled(cfg: dict | None) -> bool:
 
 
 def slow_mux_s(cfg: dict | None) -> int:
-    """ssh.slow_mux_s as whole seconds (default 20; 0, or a value that is no number: off)."""
+    """ssh.slow_mux_s as whole seconds (default 20; 0, or a value that is no number of 0 to 86400: off)."""
     ssh = (cfg or {}).get("ssh")
     v = ssh.get("slow_mux_s", 20) if isinstance(ssh, dict) else 20
-    return max(0, int(util.as_float(v, 0)))
+    return int(util.num_in(v, 0, 86400, 0))
 
 
 def env(cfg: dict | None) -> dict[str, str]:

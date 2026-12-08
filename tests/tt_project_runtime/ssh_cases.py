@@ -596,7 +596,8 @@ def test_sshmux_routes_bare_ssh_to_the_wrapper_unless_reuse_is_off():
     assert not sshmux.enabled({"ssh": {"reuse": False}}) and not sshmux.enabled({"ssh": {"reuse": "off"}})
     assert sshmux.env({"ssh": {"reuse": False}}) == {"TTP_SSH_REUSE": "0", "TTP_SSH_SLOW_MUX_S": "20"}
     assert sshmux.env({"ssh": {"slow_mux_s": 0}})["TTP_SSH_SLOW_MUX_S"] == "0"
-    assert sshmux.env({"ssh": {"slow_mux_s": "x"}})["TTP_SSH_SLOW_MUX_S"] == "0"
+    for bad in ("x", True, float("inf"), float("nan"), -5):
+        assert sshmux.env({"ssh": {"slow_mux_s": bad}})["TTP_SSH_SLOW_MUX_S"] == "0", bad
     w = sshmux.wrapper()
     assert w and w.endswith("/bin/ssh")
     assert sshmux.argv(["ssh", "-o", "BatchMode=yes", "h", "true"], {}) == [w, "-o", "BatchMode=yes", "h", "true"]
