@@ -294,7 +294,7 @@ def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = Non
 def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None, extra=None) -> str | None:
     """The line a GLM code run's done hand-off owes when its `self_check` lacks one of the labelled lines
     glmwork.SELF_LABELS names (a tests line also needs a count), followed by the lines `extra()` returns (the
-    fail-first and kept-assert checks), called only while the ask is still unmade. It asks once per task
+    fail-first, kept-assert, defined, literals and callers checks), called only while the ask is still unmade. It asks once per task
     (SELF_KEY on the task's result after a daemon send-back, SELF_FILE for this run's Stop hook) and then
     accepts, so it never costs a bounce or a failure."""
     from .db import load_result
@@ -413,6 +413,140 @@ def asserts_gap(diff_text: str, spec: str, handoff: dict) -> str | None:
     return ("Your diff removes or changes asserts of tests that exist at the base:\n" + "\n".join(left[:COVER_SHOW]) +
             "\nKeep each, or justify it on a `retired:` line in your hand-off that quotes the assert and, in double "
             "quotes, the spec's words that retire it.")
+
+
+def _self_lines(handoff: dict, label: str) -> list[str]:
+    """The text after each `<label>:` line of the hand-off's self_check (a dict joined as `key: value` lines)."""
+    check = handoff.get("self_check")
+    if isinstance(check, dict):
+        check = "\n".join(f"{k}: {v}" for k, v in check.items())
+    return re.findall(rf"(?im)^[\s\-*`\"]*{label}[`\"]*\s*:\s*(.+)$", check if isinstance(check, str) else "")
+
+
+def _git_out(root: Path, *args: str) -> str:
+    """A git command's stdout in `root`, "" when it fails."""
+    try:
+        got = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return got.stdout if got.returncode == 0 else ""
+
+
+def defined_gap(root: Path, head: str, handoff: dict) -> str | None:
+    """The line a GLM hand-off owes for each file:line on its self-check's `defined:` line that the head does not
+    hold: no such file (a path matches a head file exactly or as its unique suffix), a line past the file's end, or
+    a line without the name the entry cites (its backticked or quoted names, else its identifier-like words; a
+    dotted name or a ref also matches by its last part or the part before a placeholder)."""
+    from .glmwork import SELF_LABELS
+    files = _git_out(root, "ls-tree", "-r", "--name-only", head).splitlines()
+    bad = []
+    for item in (i for text in _self_lines(handoff, SELF_LABELS[1]) for i in re.split(r"[;,]\s+|\s+and\s+", text)):
+        cite = re.search(r"([\w./-]+\.\w+):(\d+)", item)
+        if not cite or not files:
+            continue
+        path, num = cite.group(1).lstrip("./"), int(cite.group(2))
+        found = [f for f in files if f == path or f.endswith("/" + path)]
+        if len(found) != 1:
+            bad += [f"{cite.group(0)}: no such file at your head"] if not found else []
+            continue
+        lines = _git_out(root, "show", f"{head}:{found[0]}").splitlines()
+        rest = item.replace(cite.group(0), " ")
+        names = re.findall(r"[`'\"]([^`'\"]+)[`'\"]", rest) or [
+            w for w in re.findall(r"[A-Za-z_][\w./-]*", rest) if re.search(r"[_./A-Z]", w) and len(w) > 2]
+        if num < 1 or num > len(lines):
+            bad.append(f"{cite.group(0)}: the file has {len(lines)} lines")
+        elif names and not any(n in lines[num - 1] or re.split(r"[<{*]", n)[0] in lines[num - 1]
+                               or n.rsplit(".", 1)[-1] in lines[num - 1] for n in names):
+            bad.append(f"{cite.group(0)}: the line does not hold `{names[0]}`: {lines[num - 1].strip()[:120]}")
+    if not bad:
+        return None
+    return ("Your `defined:` line cites what your head does not hold:\n" + "\n".join(bad[:COVER_SHOW]) +
+            "\nCite the file:line that defines each name (grep it at your head), or stop using a name nothing defines.")
+
+
+LITERAL = re.compile(r"(?<!\w)[rbfuRBFU]{0,2}([\"'])((?:\\.|(?!\1).)*)\1")
+GIT_REFS = {"refs/heads/", "refs/tags/", "refs/remotes/", "refs/notes/"}   # git's own namespaces
+NOT_A_KEY = {"json", "jsonl", "md", "py", "txt", "log", "lock", "sh", "toml", "yaml", "yml", "db", "out", "err", "html"}
+
+
+def literals_gap(root: Path, fork: str, diff_text: str) -> str | None:
+    """The line a GLM hand-off owes for each name its diff's non-test string literals introduce that neither the
+    base (at `fork`) holds nor the diff defines: a git ref namespace (`refs/...` up to its last `/` before any
+    placeholder; git's own GIT_REFS aside), a dotted config key whose first part is a config section
+    (project.DEFAULT_CONFIG, EXTRA_KEYS), or a `--flag` of a `ttp` command. A constant's own assignment defines its ref or key, a quoted key part in an
+    added line defines a key, an added `add_argument` line defines a flag."""
+    from .project import DEFAULT_CONFIG, EXTRA_KEYS
+    sections, added = set(DEFAULT_CONFIG) | set(EXTRA_KEYS), [(p, l[1:]) for p, l in _added(diff_text)]
+    text, found = "\n".join(l for _, l in added), {}
+    for path, line in added:
+        if TEST_FILE.search(path) or line.lstrip().startswith("#"):
+            continue
+        const = re.match(r"\s*[A-Z][A-Z0-9_]*\s*[:=]", line)
+        for lit in (m.group(2) for m in LITERAL.finditer(line)):
+            ref = re.match(r"refs/(?:[\w.-]+/)+", re.split(r"[{<*]", lit)[0])
+            key = re.fullmatch(r"([a-z_]+)\.[a-z_]+(?:\.[a-z_]+)*", lit)
+            if ref and not const:
+                found.setdefault(ref.group(0), f"{path}: the ref namespace `{ref.group(0)}`")
+            elif key and key.group(1) in sections and lit.rsplit(".", 1)[-1] not in NOT_A_KEY and not const \
+                    and not re.search(rf"[\"']{re.escape(lit.rsplit('.', 1)[-1])}[\"']", text):
+                found.setdefault(lit, f"{path}: the config key `{lit}`")
+            elif re.match(r"ttp\s", lit) or (re.fullmatch(r"--[a-z][\w-]*", lit) and re.search(r"[\"']ttp[\"']", line)):
+                for flag in re.findall(r"(?<!\S)--[a-z][\w-]*", lit):
+                    if not re.search(rf"add_argument\([^)]*[\"']{re.escape(flag)}[\"']", text):
+                        found.setdefault(flag, f"{path}: the `ttp` flag `{flag}`")
+    if not found or not fork:
+        return None
+    known = GIT_REFS | set(_git_out(root, "grep", "-h", "-o", "-F", *(a for n in found for a in ("-e", n)), fork, "--").split("\n"))
+    left = [why for name, why in found.items() if name not in known]
+    if not left:
+        return None
+    return ("Your diff adds names that neither the base holds nor your diff defines:\n" + "\n".join(left[:COVER_SHOW]) +
+            "\nUse the name the harness already defines (grep the base for where it is written), or define it in your "
+            "diff.")
+
+
+def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict) -> str | None:
+    """The line a GLM hand-off owes for the call sites, outside its diff, of each module- or class-level function
+    whose body its diff changes and the base (at `fork`) already defines: `git grep` over the head's runtime and
+    hooks, tests and `def` lines aside. A site named on a hand-off `callers:` line (its file name and line) counts
+    as checked."""
+    import ast
+    from .aitag import _leaves
+    changed, path = {}, ""
+    for line in (diff_text or "").splitlines():
+        if line.startswith(("diff --git", "+++ ")):
+            path = line[4:].strip().removeprefix("b/") if line.startswith("+++ ") else ""
+        elif (hunk := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)) and path.endswith(".py") and not TEST_FILE.search(path):
+            start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
+            changed.setdefault(path, set()).update(range(start, start + count) if count else [max(start, 1)])
+    names = set()
+    for path, lines in changed.items():
+        try:
+            tree = ast.parse(_git_out(root, "show", f"{head}:{path}"))
+        except (SyntaxError, ValueError):
+            continue
+        old = _git_out(root, "show", f"{fork}:{path}") if fork else ""
+        for node in (n for top in tree.body for n in (top.body if isinstance(top, ast.ClassDef) else [top])):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and len(node.name) > 3 \
+                    and not node.name.startswith("__") and re.search(rf"def {node.name}\(", old) \
+                    and lines & set(range(node.body[0].lineno, node.end_lineno + 1)):
+                names.add(node.name)
+    if not names:
+        return None
+    pat = r"(^|[^A-Za-z0-9_])(" + "|".join(sorted(names)) + r")\("
+    sites = [s for s in _git_out(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/runtime/**", ":(glob)**/hooks/**",
+                                 ":(exclude,glob)**/tests/**", ":(exclude,glob)**/test_*.py").splitlines()
+             if (m := re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)) and not TEST_FILE.search(m.group(1))
+             and int(m.group(2)) not in changed.get(m.group(1), ()) and not re.match(r"\s*(async\s+)?def\s", m.group(3))]
+    named = " ".join(r for text in _leaves(handoff) for r in re.findall(r"(?im)^[\s\-*`\"]*callers[`\"]*\s*:(.+)$", text))
+    left = [f"{m.group(1)}:{m.group(2)}: {m.group(3).strip()[:120]}" for s in sites
+            for m in [re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)] if f"{Path(m.group(1)).name}:{m.group(2)}" not in named]
+    if not left:
+        return None
+    return (f"Your diff changes {', '.join(f'`{n}`' for n in sorted(names))}; these call sites outside it are "
+            "unchanged:\n" + "\n".join(left[:COVER_SHOW]) + ("\n..." if len(left) > COVER_SHOW else "") +
+            "\nCheck each: add a `callers:` line to your hand-off naming each site (file:line) and why it still holds, "
+            "or change it.")
 
 
 def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
@@ -743,10 +877,11 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         noisy = []
     noisy = [n for n in noisy if n["at"] not in listed]   # the slop gate's line already lists it
     bad = glm_test_hygiene(diff)
-    def extra() -> list:   # the fail-first and kept-assert lines go out in the self-check's one ask
+    def extra() -> list:   # the fail-first, kept-assert, defined, literals and callers lines go out in the one ask
         first, first_note = failfirst_gap(cfg, root, head, fork, diff, deadline)
         notes.extend([first_note] if first_note else [])
-        return [first, asserts_gap(diff, task.get("spec") or "", handoff)]
+        return [first, asserts_gap(diff, task.get("spec") or "", handoff), defined_gap(root, head, handoff),
+                literals_gap(root, fork, diff), callers_gap(root, fork, head, diff, handoff)]
     own_gap = selfcheck_gap(task, handoff, run_dir, extra) if done else None
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",

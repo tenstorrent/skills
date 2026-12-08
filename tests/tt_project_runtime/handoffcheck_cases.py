@@ -1926,3 +1926,87 @@ def test_a_glm_hand_off_gets_the_failfirst_and_assert_lines_in_the_self_checks_o
     assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"
     claude = _gw9846_task(p, "claude", "opus", "ttp/ff1")
     assert handoffcheck.verdict(p, {}, claude, done, tmp_path) == {}
+
+
+def test_defined_gap_sends_back_a_cited_line_that_lacks_its_name_and_passes_a_true_one(tmp_path):
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {"runtime/ttp/branchcap.py": "import os\nARCHIVE = \"refs/ttp-archive/\"\n"},
+                            {"runtime/ttp/use.py": "from .branchcap import ARCHIVE\n"})
+    good = {"self_check": "defined: `ARCHIVE` at runtime/ttp/branchcap.py:2, `refs/ttp-archive/` branchcap.py:2"}
+    assert handoffcheck.defined_gap(tmp_path, "HEAD", good) is None
+    bad = {"self_check": {"defined": "`refs/tags/archive/t<N>-*` branchcap.py:1; `ARCHIVE` branchcap.py:9; "
+                                     "`judge` ttp/nowhere.py:3"}}
+    line = handoffcheck.defined_gap(tmp_path, "HEAD", bad)
+    assert "branchcap.py:1: the line does not hold `refs/tags/archive/t<N>-*`" in line, line
+    assert "branchcap.py:9: the file has 2 lines" in line and "ttp/nowhere.py:3: no such file" in line, line
+    assert handoffcheck.defined_gap(tmp_path, "HEAD", {"self_check": "defined: none"}) is None
+
+
+_ARCHIVE_BASE = {"runtime/ttp/branchcap.py": "ARCHIVE = \"refs/ttp-archive/\"\n\ndef keep(git, n):\n"
+                                             "    git(\"update-ref\", f\"{ARCHIVE}t{n}\", \"HEAD\")\n",
+                 "runtime/ttp/cli.py": "def main(ap):\n    ap.add_argument(\"--own\")\n    cfg.get(\"delivery\")\n"
+                                       "    print(\"ttp push --own\", \"delivery.push_branch\")\n"}
+
+
+def test_literals_gap_names_an_invented_ref_namespace_the_code_never_creates(tmp_path):
+    """The archive tips live under the namespace the base writes; a diff reading another one invented it."""
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, _ARCHIVE_BASE, {"runtime/ttp/prune.py":
+                            "def tips(git, n):\n    return git(\"for-each-ref\", f\"refs/tags/archive/t{n}-*\")\n"})
+    line = handoffcheck.literals_gap(tmp_path, base, git("diff", "-U0", base, "HEAD"))
+    assert "runtime/ttp/prune.py: the ref namespace `refs/tags/archive/`" in line, line
+
+
+def test_literals_gap_passes_names_the_base_holds_or_the_diff_defines_and_flags_invented_keys_and_flags(tmp_path):
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, _ARCHIVE_BASE, {"runtime/ttp/new.py": (
+        "MINE = \"refs/ttp-mine/\"\n"
+        "def go(git, n, ap):\n"
+        "    git(\"update-ref\", f\"refs/ttp-archive/t{n}\", f\"refs/heads/x{n}\")\n"
+        "    ap.add_argument(\"--fresh\")\n"
+        "    cfg = {\"delivery\": {\"push_lane\": 1}}\n"
+        "    run(\"ttp push --own --fresh\", \"delivery.push_branch\", \"delivery.push_lane\", \"result.json\")\n"
+        "    run(\"ttp push --invented\", \"review.made_up_key\", \"some.dotted.text\")\n"),
+        "tests/test_new.py": "X = \"refs/tests/only/\"\n"})
+    line = handoffcheck.literals_gap(tmp_path, base, git("diff", "-U0", base, "HEAD"))
+    assert "the `ttp` flag `--invented`" in line and "the config key `review.made_up_key`" in line, line
+    for known in ("refs/ttp-", "refs/heads/", "--own", "--fresh", "push_branch", "push_lane", "result.json",
+                  "some.dotted", "refs/tests/"):
+        assert known not in line, (known, line)
+
+
+def test_callers_gap_lists_untouched_call_sites_until_a_callers_line_names_them(tmp_path):
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {
+        "runtime/ttp/share.py": "def judge(x):\n    return x\n\ndef other(x):\n    return x\n",
+        "runtime/ttp/daemon.py": "from .share import judge\n\ndef tick(x):\n    return judge(x)\n",
+        "hooks/pre.py": "from ttp import share\nok = share.judge(1)\n",
+        "tests/test_share.py": "from ttp.share import judge\nassert judge(1)\n"}, {
+        "runtime/ttp/share.py": "def judge(x):\n    return (x, 'why')\n\ndef other(x):\n    return x\n\ndef added(x):\n"
+                                "    return judge(x)\n"})
+    diff = git("diff", "-U0", base, "HEAD")
+    line = handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, {})
+    assert "Your diff changes `judge`;" in line and "runtime/ttp/daemon.py:4: return judge(x)" in line, line
+    assert "hooks/pre.py:2: ok = share.judge(1)" in line and "test_share" not in line and "share.py:8" not in line, line
+    told = {"self_check": "callers: daemon.py:4 unpacks the pair; pre.py:2 only tests truth"}
+    assert handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, told) is None
+
+
+def test_a_glm_hand_off_gets_the_defined_literals_and_callers_lines_in_the_one_send_back(env, tmp_path):
+    from ttp import handoffcheck, route
+    p, git, commit = _scope_repo(env)
+    for path, text in _ARCHIVE_BASE.items():
+        commit(path, text)
+    commit("runtime/ttp/daemon.py", "from .branchcap import keep\n\ndef tick(git):\n    keep(git, 1)\n")
+    git("checkout", "-q", "-b", "ttp/nr1")
+    commit("runtime/ttp/branchcap.py", "ARCHIVE = \"refs/ttp-archive/\"\n\ndef keep(git, n):\n"
+                                       "    git(\"update-ref\", f\"refs/tags/archive/t{n}-1\", \"HEAD\")\n")
+    git("checkout", "-q", "-")
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/nr1")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    done = {"status": "done", "self_check": "holds: none\ndefined: `refs/tags/archive/` branchcap.py:1\ntests: 3 passed"}
+    out = handoffcheck.verdict(p, {}, glm, done, run_dir)["failed"]["output"]
+    assert "`defined:` line cites" in out and "the ref namespace `refs/tags/archive/`" in out, out
+    assert "runtime/ttp/daemon.py:4: keep(git, 1)" in out and out.count("Asked once") == 1, out
+    assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"
