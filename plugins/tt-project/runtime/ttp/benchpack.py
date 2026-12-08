@@ -102,8 +102,9 @@ def strip_prompt(text: str) -> str:
 ASSIST_LINE = re.compile(r"^(?:Before your first edit, run `ttp advise --plan |When you are stuck or unsure, ask Opus "
                          r"with `ttp advise ).*\n?", re.M)
 # A GLM run's headed sections (the bounce contracts, the code runs' reviews and self-check lines): cut by heading so
-# the text an older release gave a run goes too, not only today's.
-GLM_SECTION = re.compile(r"\n\n## (?:Needs Opus|Before you hand off:)[^\n]*(?:\n[^\n]+)*")
+# the text an older release gave a run goes too, not only today's (the guard's two sections included).
+GLM_SECTION = re.compile(r"\n\n## (?:Needs Opus|Before you hand off:|What the guard refuses|The allowed ways)[^\n]*"
+                         r"(?:\n[^\n]+)*\n?")
 
 
 def strip_glm(text: str) -> str:
@@ -113,7 +114,7 @@ def strip_glm(text: str) -> str:
     text = GLM_SECTION.sub("", text)
     for block in (glmwork.NO_COMMIT_LINE, glmwork.COMPARE_LINE, glmwork.WORKTREE_LINE,
                   deviceplan.glm_lines(True), deviceplan.glm_lines(False),
-                  f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n", f"\n{glmguard.HANDOFF_LINE}\n"):
+                  f"\n{glmguard.HANDOFF_LINE}\n"):
         text = text.replace(block, "")
     return ASSIST_LINE.sub("", text)
 
@@ -121,8 +122,12 @@ def strip_glm(text: str) -> str:
 def arm_blocks(task: dict, arm: dict, cfg: dict) -> str:
     """The blocks a live GLM run of `task` gets (glmwork.run_lines) for an arm the live router would run as GLM
     work, as the daemon's dispatch builds them: a code task on the code arm's provider, model and harness
-    (codearm.settings), any task on the GLM work route's (glmwork.settings); "" for every other arm."""
+    (codearm.settings), any task on the GLM work route's (glmwork.settings); "" for every other arm. The router is
+    the one of the project the task came from (`source_root`), else `cfg`'s."""
     from . import codearm, glmwork
+    if task.get("source_root") and (src := Path(task["source_root"])).is_dir():
+        from .project import Project
+        cfg = Project(src).config()
     task = {"kind": "code", **task}
     code = codearm.settings(cfg) if task["kind"] == "code" else None
     s = code or glmwork.settings(cfg)

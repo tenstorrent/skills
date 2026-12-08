@@ -285,7 +285,9 @@ def test_pack_strips_the_glm_blocks_an_older_release_gave_the_run_and_a_code_arm
     task = {"task": "P-73", "source_task": 73, "title": "t", "spec": "s", "head": ""}
     old = ("\n\n## Before you hand off: the correctness review (older wording)\nReread your diff once.\n"
            "\n\n## Before you hand off: tests and spec steps\nOlder tests line.\n" + glmwork.NO_COMMIT_LINE
-           + "\n\n## Needs Opus or deep thinking (your exit)\nOlder bounce line.\n")
+           + "\n\n## Needs Opus or deep thinking (your exit)\nOlder bounce line.\n"
+           "\n\n## What the guard refuses, and the allowed way (older)\nOlder guard line.\n"
+           "\n\n## The allowed ways\n- Older scratch rule.\n")
     i = _BP_PROMPT.index("Acceptance:")
     _bp_run(tmp_path, db, 73, _BP_PROMPT[:i] + old + "\n" + _BP_PROMPT[i:])
     t = benchpack.attach(task, db, tmp_path / "b")
@@ -296,6 +298,13 @@ def test_pack_strips_the_glm_blocks_an_older_release_gave_the_run_and_a_code_arm
     glm = benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, cfg)
     assert glm.startswith(claude) and "## Needs Opus (your exit)" in glm and glm.count("## Before you hand off") >= 1
     assert "Older" not in glm and glmwork.contract() not in glm
+    # the router is the one of the project the task came from, not the project that runs the bench
+    src = tmp_path / "src"
+    (src / "tt-project" / "harness").mkdir(parents=True)
+    (src / "tt-project" / "harness" / "project.json").write_text(json.dumps(cfg))
+    arm = {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}
+    assert benchpack.read({**t, "source_root": str(src)}, arm, {}) == glm
+    assert benchpack.read({**t, "source_root": str(src)}, {"provider": "claude", "model": "opus"}, cfg) == claude
 
 
 def test_pack_a_glm_arm_on_a_device_task_gets_the_device_lines_once(tmp_path):
