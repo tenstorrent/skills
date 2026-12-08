@@ -46,8 +46,8 @@
 # TTP_SSH_SLOW_MUX_S is a whole number above 0 (config ssh.slow_mux_s; unset or 0: off), a call that
 # reuses a master starts at most one background probe per destination a minute (<dir>/<destination>.probe.lock
 # holds its start epoch; flock keeps it to one at a time): a session through that master alone
-# (ControlMaster=no, remote command `true`, never the caller's), timed. One that takes the threshold or
-# longer stops that one master (-O stop: it takes no new sessions and removes its socket, sessions
+# (ControlMaster=no, remote command `true`, never the caller's), timed. One that succeeds but takes the
+# threshold or longer, while -O check still names the same master (its pid) as before it, stops that one master (-O stop: it takes no new sessions and removes its socket, sessions
 # already open or starting run on), so the next call opens a fresh one, and appends
 # "<epoch> <destination> <socket name> <seconds>" to <tt-project home>/ssh-mux-stops.log.
 # Re-entry (an "ssh" further down PATH that execs plain ssh, finding this script again in the same
@@ -289,9 +289,11 @@ if [ -n "$dest" ]; then
             fi
             t0=$(date +%s)
             echo "$t0" > "$pf"
-            "$real" -o ControlMaster=no ${mux#-o ControlMaster=auto } -o BatchMode=yes "$@" true 8>&-
+            m=$("$real" $mux -O check "$@" 2>&1 8>&-) || exit 0
+            "$real" -o ControlMaster=no ${mux#-o ControlMaster=auto } -o BatchMode=yes "$@" true 8>&- || exit 0
             s=$(($(date +%s) - t0))
             [ $s -ge "$thr" ] || exit 0
+            [ "$("$real" $mux -O check "$@" 2>&1 8>&-)" = "$m" ] || exit 0
             "$real" $mux -O stop "$@" 8>&-
             h=$("$real" $mux -G "$@" 8>&- | sed -n 's/^controlpath //p' | head -n 1)
             h=${h##*/}

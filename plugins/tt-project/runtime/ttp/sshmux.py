@@ -19,7 +19,7 @@ import re
 import time
 from pathlib import Path
 
-from . import project
+from . import project, util
 
 ENV = "TTP_SSH_REUSE"
 SLOW_ENV = "TTP_SSH_SLOW_MUX_S"
@@ -37,10 +37,7 @@ def slow_mux_s(cfg: dict | None) -> int:
     """ssh.slow_mux_s as whole seconds (default 20; 0, or a value that is no number: off)."""
     ssh = (cfg or {}).get("ssh")
     v = ssh.get("slow_mux_s", 20) if isinstance(ssh, dict) else 20
-    try:
-        return max(0, int(float(v)))
-    except (TypeError, ValueError):
-        return 0
+    return max(0, int(util.as_float(v, 0)))
 
 
 def env(cfg: dict | None) -> dict[str, str]:

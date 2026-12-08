@@ -330,8 +330,10 @@ def test_ttp_new_on_another_host_quotes_every_forwarded_word_so_empty_or_spaced_
 # argv; the wrapper is a copy of the template's.
 _FAKE_SSH = """#!/bin/sh
 # The wrapper's control check talks to the local socket only: it is not logged, and answers by FAKE_MASTER (a file
-# that exists while a master is up; unset: always up). `-fN` is the wrapper's command-less master open.
-case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [ -e "$FAKE_MASTER" ]; exit $? ;; esac
+# that exists while a master is up; unset: always up) and names the master's pid (the file FAKE_MPID, else 4242) as
+# ssh does. `-fN` is the wrapper's command-less master open.
+case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [ -e "$FAKE_MASTER" ] || exit 1
+  echo "Master running (pid=$(cat "$FAKE_MPID" 2>/dev/null || echo 4242))" >&2; exit 0 ;; esac
 # `-G` prints its words and the resolved config (not logged): FAKE_HOSTS holds "alias=hostname=port" words; other names
 # resolve to themselves.
 if case " $* " in *" -G "*) true ;; *) false ;; esac; then
@@ -347,9 +349,10 @@ case " $* " in *" -fN "*)
   [ -z "$FAKE_OPEN_ERR" ] || echo "$FAKE_OPEN_ERR" >&2
   [ "${FAKE_RC:-0}" != 0 ] || [ -z "$FAKE_MASTER" ] || : > "$FAKE_MASTER"
   exit "${FAKE_RC:-0}" ;; esac
-# The wrapper's slow-master probe (ControlMaster=no) takes FAKE_PROBE_DELAY s and logs its end; the caller's own
-# command takes FAKE_CMD_DELAY s.
-case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_PROBE_DELAY" ] || { sleep "$FAKE_PROBE_DELAY"; echo probe-end >> "$FAKE_LOG"; } ;;
+# The wrapper's slow-master probe (ControlMaster=no) takes FAKE_PROBE_DELAY s, logs its end, then replaces the master
+# (FAKE_SWAP: a new pid in FAKE_MPID) and fails with FAKE_PROBE_RC when set; the caller's own command takes FAKE_CMD_DELAY s.
+case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_PROBE_DELAY" ] || { sleep "$FAKE_PROBE_DELAY"; echo probe-end >> "$FAKE_LOG"; }
+  [ -z "$FAKE_SWAP" ] || echo 777 > "$FAKE_MPID"; [ -z "$FAKE_PROBE_RC" ] || exit "$FAKE_PROBE_RC" ;;
   *ControlMaster=auto*) [ -z "$FAKE_CMD_DELAY" ] || sleep "$FAKE_CMD_DELAY" ;; esac
 [ -n "$FAKE_PID" ] && { echo $$ > "$FAKE_PID"; exec sleep "${FAKE_SLEEP:-30}"; }
 case " $* " in *"ControlMaster=auto"*) [ -n "$FAKE_MUX_FAIL" ] && { echo "mux_client_hello_exchange: write packet: Broken pipe" >&2; exit 255; } ;; esac
@@ -572,10 +575,11 @@ def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_pat
     assert len(stops) == 1 and stops[0].split()[1:3] == ["host-a", "0123abcd"] and int(stops[0].split()[3]) >= 2
 
 
-@pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4}],
-                         ids=["fast setup", "long remote command"])
+@pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4},
+                                   {"FAKE_PROBE_DELAY": 3, "FAKE_PROBE_RC": 255}, {"FAKE_PROBE_DELAY": 3, "FAKE_SWAP": 1}],
+                         ids=["fast setup", "long remote command", "slow probe failed", "master replaced meanwhile"])
 def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, extra):
-    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, **extra)
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_MPID=tmp_path / "mpid", **extra)
     assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops
 
 
