@@ -9446,6 +9446,7 @@ class Daemon:
                   f"#{task['id']} {task['title']}: {reason}", json.dumps(data), "handled", task["id"]))
             if (now_t := db.task(task["id"])) and isinstance(result, dict):
                 self._wait_started(now_t, result)
+                self._waiting_continues(task, result)
             return
         outcome = CHANGES_NEEDED if rejects else new
         if task["kind"] == "review" and new in ("done", "failed", "pushing", "blocked", "review"):
@@ -9516,7 +9517,7 @@ class Daemon:
                         f"follow-up: {t[:200]}" for t in local)
         notes += "".join(f"\n{line}" for line in claim_lines)
         if len(fups) > MAX_FOLLOWUPS:
-            notes += (f"\nMore proposed follow-ups, with no id of their own (their specs are in {where}; "
+            notes += (f"\nMore proposed follow-ups, each recorded with its id but waking no turn (their specs are in {where}; "
                       f"`ttp task {self.p.name} show {task['id']}` lists every follow-up): "
                       + "; ".join(f"{n}. {str(f['title'])[:120]}" for n, f in enumerate(fups[MAX_FOLLOWUPS:],
                                                                                      MAX_FOLLOWUPS + 1)))
@@ -9769,7 +9770,7 @@ class Daemon:
                  (time.time(), f"task:{task['id']}", "task_notes", "normal",
                   _cut(f"#{task['id']} {task['title']}:{notes}", coord.EVENT_CHARS_BY_KIND["task_notes"], where),
                   "handled" if quiet and len(fups) <= MAX_FOLLOWUPS else "queued", task["id"]))
-        for f in fups[:MAX_FOLLOWUPS]:
+        for n, f in enumerate(fups):
             # A deferred follow-up names when it may start; the coordinator adds it with those fields.
             start = "; ".join(f"{k}: {str(f[k])[:300]}" for k in ("start_after", "start_when") if f.get(k))
             # A `continue:` follow-up the daemon did not queue as the next hop says so: only a task_add
@@ -9778,16 +9779,34 @@ class Daemon:
             tag = f" ({UNQUEUED_TAG}: " + (chaincap.deploy_proposal(f, task["id"])
                                             or f"{held}add it with continues #{task['id']} or drop it") + ")" \
                 if id(f) not in folded and (chaincap.CONT_TITLE.match(str(f["title"])) or held) else ""
-            eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+            eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
                  (time.time(), f"task:{task['id']}", "followup_proposed", "normal",
                   f"proposed follow-up{tag}"
                   + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "") + ": "
                   f"{str(f['title'])[:200]}{f' [{start}]' if start else ''} — "
                   f"{_cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()), FOLLOWUP_SPEC_CHARS, where)}",
-                  "handled" if id(f) in folded else "queued", task["id"]))
+                  "handled" if id(f) in folded or n >= MAX_FOLLOWUPS else "queued", task["id"],
+                  json.dumps({"title": str(f["title"]).strip()[:300]})))
             # The event's id is the follow-up's id (drop-followup, the digest's open list): in its own text.
             db.x("UPDATE events SET text=? WHERE id=?", (_with_id(db.one("SELECT text FROM events WHERE id=?",
                                                                        (eid,))["text"], eid), eid))
+
+    def _waiting_continues(self, task: dict, result: dict) -> None:
+        """A waiting hand-off's `continue:` follow-ups, each recorded once (by title) with its id, quietly: a
+        later run overwrites the hand-off, and unstarted.live_continues reads the title from the event."""
+        fups = result.get("followups") if isinstance(result.get("followups"), list) else []
+        conts = [(str(f["title"]).strip(), f) for f in fups
+                 if isinstance(f, dict) and chaincap.CONT_TITLE.match(str(f.get("title") or "").strip())]
+        for (t, f), eid in zip(conts, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in conts])):
+            if eid is None:
+                eid = self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) "
+                                  "VALUES(?,?,?,?,?,?,?,?)",
+                                  (time.time(), f"task:{task['id']}", "followup_proposed", "normal",
+                                   f"proposed follow-up ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop "
+                                   f"it): {t[:200]} — {str(f.get('spec', ''))[:FOLLOWUP_SPEC_CHARS]}", "handled",
+                                   task["id"], json.dumps({"title": t[:300]})))
+                self.p.db.x("UPDATE events SET text=? WHERE id=?",
+                            (_with_id(self.p.db.one("SELECT text FROM events WHERE id=?", (eid,))["text"], eid), eid))
 
     # money ----------------------------------------------------------------------------------------
     def _refresh_meters(self, every_s: float = METER_EVERY_S) -> None:
@@ -21212,10 +21231,16 @@ class Daemon:
             return
         self._continues_checked = now
         db = self.p.db
+        try:   # a live order's follow-ups first, as must-act items (a task raised there is not raised again below)
+            for key in unstarted.live_continues(db, now):
+                log(self.p, f"{key}: a live order's continue: follow-up is not queued; raised")
+        except Exception as e:
+            log(self.p, f"live-order continue check failed: {e}")
         done = db.q("SELECT DISTINCT e.task FROM events e JOIN tasks t ON t.id=e.task WHERE e.kind='task_done' "
                     "AND e.ts BETWEEN ? AND ? AND t.status='done' AND NOT EXISTS (SELECT 1 FROM events x "
-                    "WHERE x.kind=? AND x.task=e.task) ORDER BY e.task",
-                    (now - CONTINUE_UNQUEUED_WINDOW_S, now - CONTINUE_UNQUEUED_AFTER_S, CONTINUE_UNQUEUED))
+                    "WHERE x.kind IN (?,?) AND x.task=e.task) ORDER BY e.task",
+                    (now - CONTINUE_UNQUEUED_WINDOW_S, now - CONTINUE_UNQUEUED_AFTER_S, CONTINUE_UNQUEUED,
+                     mustact.LIVE_CONT_KIND))
         for row in done:
             task = db.task(row["task"])
             result = load_result(task["result"]) if task else None

@@ -30,7 +30,9 @@ QUEUE_KIND = "queue_wait"   # queuewait.KIND: a wait on a queue or cap past its 
 URGENT_MSG_KIND = "urgent_msg_late"   # msgurgent.EVENT_KIND: an urgent message with no finding by its deadline
 MISSING_KIND = "missing_entry"   # missingentry.KIND: a guard or allowlist refused a step the user ordered
 STALE_GATE_KIND = "stale_gate"   # stalegates.KIND: a task or promise behind a gate that no longer truly blocks it
-KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND)
+LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live order's `continue:` follow-up not queued
+KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
+         LIVE_CONT_KIND)
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200
 SECTION = "Must act now"
@@ -40,7 +42,8 @@ LATE = {obligations.PROMISE_KIND: "promise overdue", obligations.ORDER_KIND: "or
         obligations.PROMISE_SLACK_KIND: "promise far beyond its work",
         QUEUE_KIND: "queue wait", URGENT_MSG_KIND: "urgent message unanswered",
         MISSING_KIND: "guard refused a user-ordered step",
-        STALE_GATE_KIND: "stuck behind a gate that no longer blocks"}
+        STALE_GATE_KIND: "stuck behind a gate that no longer blocks",
+        LIVE_CONT_KIND: "a live order's continue: follow-up is not queued"}
 
 
 def item(ev) -> dict | None:

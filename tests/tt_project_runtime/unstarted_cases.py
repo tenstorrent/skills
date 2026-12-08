@@ -573,8 +573,8 @@ def test_a_handed_off_follow_up_of_any_kind_stays_in_the_digest_until_taken_up_o
 
 
 def test_every_line_listing_a_tasks_follow_ups_prints_their_ids_and_task_show_lists_them(env, capsys):
-    """The proposed-follow-up event and the digest carry the id `drop-followup` takes; the overflow note and the
-    review spec name theirs; `ttp task show` lists each follow-up with its id."""
+    """The proposed-follow-up event and the digest carry the id `drop-followup` takes; follow-ups past the cap
+    get an id too, quietly (no turn woken), and the overflow note says so; `ttp task show` lists each with its id."""
     from ttp import cli, unstarted
     from ttp import coordinator as coord
     from ttp.daemon import MAX_FOLLOWUPS, Daemon
@@ -587,22 +587,24 @@ def test_every_line_listing_a_tasks_follow_ups_prints_their_ids_and_task_show_li
     fups = [{"title": f"Follow-up number {n}", "spec": "do it"} for n in range(1, MAX_FOLLOWUPS + 3)]
     (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "soaked", "followups": fups}))
     Daemon(p.base)._finish_worker({"task": tid}, Usage(cost_usd=1.0), "ok", run_dir)
-    events = p.db.q("SELECT id, kind, text FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))
-    assert len(events) == MAX_FOLLOWUPS
+    events = p.db.q("SELECT id, kind, text, status FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id",
+                    (tid,))
+    assert len(events) == len(fups), "a follow-up past the cap got no id"
+    assert [e["status"] for e in events] == ["queued"] * MAX_FOLLOWUPS + ["handled"] * 2
     for e, f in zip(events, fups):
         assert e["text"].startswith(f"proposed follow-up (id {e['id']}): {f['title']}"), e["text"]
     [notes] = p.db.q("SELECT text FROM events WHERE task=? AND kind='task_notes'", (tid,))
-    assert f"More proposed follow-ups, with no id of their own" in notes["text"] \
+    assert "More proposed follow-ups, each recorded with its id but waking no turn" in notes["text"] \
         and f"`ttp task {p.name} show {tid}`" in notes["text"] \
         and f"{MAX_FOLLOWUPS + 1}. Follow-up number {MAX_FOLLOWUPS + 1}" in notes["text"], notes["text"]
     digest = coord.digest(p, {}, [e["id"] for e in events[:2]], [])
     assert f"proposed follow-up (id {events[0]['id']}): Follow-up number 1" in digest
     assert unstarted.event_ids(p.db, tid, ["Follow-up number 2", f"Follow-up number {MAX_FOLLOWUPS + 2}"]) \
-        == [events[1]["id"], None]
+        == [events[1]["id"], events[-1]["id"]]
     cli.main(["task", p.name, "show", str(tid)])
     out = capsys.readouterr().out
     assert "proposed follow-ups (id: title):" in out and f"- {events[0]['id']}: Follow-up number 1" in out \
-        and "- (no id: it came after the cap" in out and f"Follow-up number {MAX_FOLLOWUPS + 2}" in out, out
+        and "(no id" not in out and f"- {events[-1]['id']}: Follow-up number {MAX_FOLLOWUPS + 2}" in out, out
 
 
 def test_a_follow_up_title_that_starts_another_title_gets_its_own_event_id(env):
@@ -1279,3 +1281,93 @@ def test_the_ready_check_records_a_glm_window_wait_as_a_hold_the_provider_window
     check(start + 120)
     rec = d._ready_acc[tid]["cap1"]
     assert (rec["by"], rec["ready"], throughput._cap_state(rec)) == ("glm_window", True, "capacity_contention"), rec
+
+
+def _live_continue_setup(env, result, order=True):
+    """A task that hands off `result` (its run dir's result.json), owning an open obligation when `order`;
+    returns (project, task id, obligation key or None, check(age_s) -> the must-act events raised)."""
+    from ttp import mustact, obligations, unstarted
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    p.set_config("chains.auto", False)   # no automatic hop: the follow-up waits for a turn
+    tid = p.db.add_task("measure the chat lane", "s", kind="work", tier="standard", origin="coordinator")
+    oid = obligations.add(p, "report the chat lane numbers (user msg #1)", owners=[tid]) if order else None
+    p.db.update_task(tid, status="running")
+    run_dir = env["tmp"] / f"run-{tid}"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps(result))
+    d = Daemon(p.base)
+    d._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+
+    def check(age_s):
+        p.db.x("UPDATE events SET ts=? WHERE kind='followup_proposed'", (time.time() - age_s,))
+        d._continues_checked = 0.0
+        d.check_unqueued_continues()
+        return p.db.q("SELECT * FROM events WHERE kind=? ORDER BY id", (mustact.LIVE_CONT_KIND,))
+    return p, tid, oid, check
+
+
+_LIVE_FUPS = [{"title": "continue: add the second model's lane", "spec": "Run the same rows on the other model."},
+              {"title": "tidy the bench notes", "spec": "Merge the two notes."}]
+
+
+def test_a_live_orders_continue_follow_up_from_a_waiting_hand_off_is_raised_once_after_15_min(env):
+    """A waiting hand-off of a task that owns an open obligation records its `continue:` follow-up with an id
+    (a later run overwrites the hand-off) and, 15 min on with no task taking it up, one must-act item names the
+    obligation, the task and the follow-up: model-free, raised once, settled by a task_add that continues it."""
+    from ttp import mustact, unstarted
+    p, tid, oid, check = _live_continue_setup(env, {
+        "status": "waiting", "summary": "first rows done", "waiting_for": "a free board", "retry_after_s": 900,
+        "followups": _LIVE_FUPS})
+    assert p.db.task(tid)["status"] == "queued"
+    [fup] = p.db.q("SELECT id, text, status, data FROM events WHERE task=? AND kind='followup_proposed'", (tid,))
+    assert fup["status"] == "handled" and f"(id {fup['id']})" in fup["text"] \
+        and json.loads(fup["data"])["title"] == _LIVE_FUPS[0]["title"], "only the continue: one, with its id"
+    p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "later run, no follow-ups"}))
+    assert check(unstarted.LIVE_CONT_AFTER_S - 120) == [], "raised before 15 min"
+    [ev] = check(unstarted.LIVE_CONT_AFTER_S + 60)
+    it = mustact.item(ev)
+    assert ev["status"] == "queued" and ev["task"] == tid and it["tasks"] == [tid] and it["obligations"] == [oid]
+    assert oid in ev["text"] and f"#{tid}" in ev["text"] and _LIVE_FUPS[0]["title"] in ev["text"] \
+        and f"drop-followup {fup['id']}" in ev["text"], ev["text"]
+    assert it["key"] in mustact.block(p.db, [ev["id"]])
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+    assert len(check(unstarted.LIVE_CONT_AFTER_S + 60)) == 1, "raised twice"
+    # A second waiting hand-off with the same follow-up records no second id.
+    run_dir = env["tmp"] / f"run-{tid}"
+    (run_dir / "result.json").write_text(json.dumps({"status": "waiting", "summary": "more rows",
+                                                     "waiting_for": "a free board", "followups": _LIVE_FUPS}))
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p.db.update_task(tid, status="running")
+    Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 1
+    assert mustact.acted(it, [{"type": "task_add", "title": _LIVE_FUPS[0]["title"], "continues": tid}], [0])
+
+
+def test_a_live_orders_continue_follow_up_the_coordinator_dropped_is_not_raised(env):
+    from ttp import unstarted
+    p, tid, oid, check = _live_continue_setup(env, {"status": "done", "summary": "rows done",
+                                                    "followups": _LIVE_FUPS})
+    [fup] = [e for e in p.db.q("SELECT id, text FROM events WHERE task=? AND kind='followup_proposed'", (tid,))
+             if _LIVE_FUPS[0]["title"] in e["text"]]
+    unstarted.drop_followup(p.db, fup["id"], "the other lane is out of scope")
+    assert check(unstarted.LIVE_CONT_AFTER_S + 60) == [], "a dropped follow-up was raised"
+
+
+def test_a_live_orders_continue_follow_up_a_task_took_up_is_not_raised(env):
+    """A done hand-off's `continue:` follow-up the daemon queued as the next hop is taken up: nothing to raise."""
+    from ttp import chaincap, unstarted
+    p, tid, oid, check = _live_continue_setup(env, {"status": "done", "summary": "rows done",
+                                                    "followups": _LIVE_FUPS})
+    assert [chaincap.prev_of(t) for t in p.db.q("SELECT * FROM tasks WHERE id>?", (tid,))] == [tid]
+    assert check(unstarted.LIVE_CONT_AFTER_S + 60) == [], "a follow-up a task took up was raised"
+
+
+def test_a_continue_follow_up_of_a_task_with_no_live_order_keeps_the_30_min_check_only(env):
+    from ttp import unstarted
+    p, tid, _, check = _live_continue_setup(env, {"status": "done", "summary": "rows done",
+                                                  "followups": _LIVE_FUPS}, order=False)
+    assert check(unstarted.LIVE_CONT_AFTER_S + 60) == []
+    assert check(unstarted.MAX_AGE_S - 60) == []

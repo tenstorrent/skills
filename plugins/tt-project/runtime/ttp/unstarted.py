@@ -280,6 +280,49 @@ def drop_followup(db, event_id: int, why: str) -> str:
     return f"follow-up {event_id} of #{e['task']} dropped"
 
 
+LIVE_CONT_AFTER_S = 900   # a live order's `continue:` follow-up no task took up is raised this long after its hand-off
+
+
+def live_continues(db, now: float | None = None) -> list[str]:
+    """Model-free: each `continue:` follow-up of the last MAX_AGE_S, proposed LIVE_CONT_AFTER_S ago or more by a task
+    that serves a live order (it owns an open obligation, order or promise, or continues a task that does), that
+    no later task took up (continues the task or takes the title) and the coordinator did not drop or fold, raises
+    one must-act item naming the obligation keys, the task and the follow-up, once per task and title. Follow-ups
+    of other tasks keep check_unqueued_continues alone. Returns the keys raised."""
+    import json
+    from . import chaincap, mustact, obligations
+    now = time.time() if now is None else now
+    keys = obligations.open_keys_by_task(db)
+    out: list[str] = []
+    if not keys:
+        return out
+    for e in db.q("SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND task IS NOT NULL "
+                  "AND ts BETWEEN ? AND ? AND text NOT LIKE '%(folded into #%' AND COALESCE(data,'') NOT LIKE "
+                  "'%\"dropped\"%' AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%' ORDER BY id",
+                  (now - MAX_AGE_S, now - LIVE_CONT_AFTER_S)):
+        title = str(load_result(e["data"]).get("title") or fup_title(db, e)).strip()
+        src = db.task(e["task"])
+        if not src or not chaincap.CONT_TITLE.match(title):
+            continue
+        owned = keys.get(src["id"]) or keys.get(chaincap.prev_of(src) or 0)
+        later = db.q("SELECT id, title, spec, labels, parent FROM tasks WHERE id>?", (src["id"],))
+        if not owned or any(chaincap.prev_of(t) == src["id"] for t in later) or _taken_by(later, title):
+            continue
+        o = obligations.get(db, owned[0]) or {}
+        key = f"live-continue-{e['id']}"
+        text = (f"Task #{src['id']} serves {', '.join(owned)}; its follow-up {e['id']} {title[:200]!r} is not queued "
+                f"{int(LIVE_CONT_AFTER_S // 60)} min after its hand-off. Add it now (task_add continues #{src['id']}, "
+                f"attached to {', '.join(owned)}), or drop it on purpose (`ttp task <project> drop-followup {e['id']} "
+                f"\"<why>\"`).")
+        data = {"must_act": {"key": key, "chat": obligations._chat((o.get("promise") or {}).get("chat")),
+                             "tasks": [int(src["id"])], "kind": mustact.LIVE_CONT_KIND, "obligations": owned,
+                             "followup": int(e["id"])}}
+        if obligations._raise(db, now, f"{mustact.LIVE_CONT_KIND}:{src['id']}:{title.lower()[:200]}",
+                              mustact.LIVE_CONT_KIND, text, int(src["id"]), data):
+            out.append(key)
+    return out
+
+
 def announced(p, now: float | None = None, paused: dict | None = None) -> list[str]:
     """Raise and retire the announced_not_started events (module doc). Returns the fingerprints raised."""
     now = time.time() if now is None else now
