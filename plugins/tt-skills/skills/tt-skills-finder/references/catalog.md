@@ -64,6 +64,17 @@ model bring-up stops with installation instructions before starting work.
 
 Skills work in both hosts; the unattended `multigoal` runner requires Codex's goals app-server API.
 
+## `tt-metal-qb2-model-bringup`
+
+Use when the user wants an unattended, time-budgeted bring-up of a Hugging Face LLM on a Tenstorrent QB2 (four Blackhole
+chips) in tt-metal, with served speed and accuracy checked against the model card. It runs on the QB2 host, starts its own
+Claude session in tmux and watches it. It does not replace `tt-model-bringup`, which is the staged, in-session workflow.
+
+Install or enable it only after the user chooses it:
+
+- **Codex:** `codex plugin add tt-metal-qb2-model-bringup@tenstorrent-skills`.
+- **Claude Code:** `/plugin install tt-metal-qb2-model-bringup@tenstorrent-skills`.
+
 ## `tt-debug-tools`
 
 Drive the Tenstorrent debug tools and read their output: tt-triage, dprint, watcher, asserts, etc.

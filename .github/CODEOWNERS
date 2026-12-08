@@ -21,6 +21,9 @@
 # Staged TTNN model bring-up
 /plugins/tt-model-bringup/ @yieldthought @tchedaTT @odjuricicTT @mvasiljevicTT
 
+# Unattended tt-metal bring-up on QB2
+/plugins/tt-metal-qb2-model-bringup/ @mvasiljevicTT
+
 # Debug tools
 /plugins/tt-debug-tools/ @ppetrovicTT
 
