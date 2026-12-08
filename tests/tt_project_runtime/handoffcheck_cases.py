@@ -1453,6 +1453,25 @@ def test_the_slop_gate_scans_only_the_branchs_own_commits_after_a_rebase_onto_a_
     assert git("rev-parse", worktree.own_base(p, task, "ttp/slop-stacked")[0]) == stacked
 
 
+def test_a_landed_head_is_scanned_from_the_base_tip_it_landed_on_not_its_old_fork_point(env):
+    """Once the head landed on the base (every base holds it), the slop gate and size measure it from the tip
+    the base had just before it landed, so other tasks' commits since its old fork point stay out."""
+    from ttp import handoffcheck, worktree
+    p, git, commit = _scope_repo(env)
+    main = git("rev-parse", "--abbrev-ref", "HEAD")
+    fork = git("rev-parse", "HEAD")
+    commit("src/other_task.py", _SLOPPY)
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/slop-landed", fork)
+    commit("src/own_landed.py", "def own(v):\n    return v + 1\n")
+    git("rebase", "-q", main)
+    git("checkout", "-q", main)
+    git("merge", "-q", "--ff-only", "ttp/slop-landed")
+    task = _slop_task(p, "claude", "opus", "ttp/slop-landed", fork)
+    assert worktree.own_base(p, task, "ttp/slop-landed")[0] == before
+    assert handoffcheck.verdict(p, {}, task, {"status": "done"}, None) == {}
+
+
 def test_the_slop_scan_gets_only_the_time_left_before_the_checks_deadline(env, monkeypatch):
     """By the Stop hook's deadline the slop scan's budget is cut to the time left (never its full
     SLOP_BUDGET_S), and a deadline already past skips the scan with the time-budget note."""
