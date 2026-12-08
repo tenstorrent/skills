@@ -123,7 +123,7 @@ def test_landings_read_the_carrier_links_once_for_all_candidates(env, monkeypatc
         _landed_code(p, now, title=f"landed change {i}")
     calls = []
     real = landed._links
-    monkeypatch.setattr(landed, "_links", lambda db, after: calls.append(after) or real(db, after))
+    monkeypatch.setattr(landed, "_links", lambda db, after, **kw: calls.append(after) or real(db, after, **kw))
     assert len(landings.landed(p.db, now - 86400, now)) == 5
     assert len(calls) <= 2   # the candidates' landing times and the painted tasks' carriers, not one per task
 
