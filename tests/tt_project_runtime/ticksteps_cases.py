@@ -2853,6 +2853,21 @@ def test_the_carrier_scan_is_reused_until_a_write_and_then_sees_the_change(env):
         again = p.db.add_task("fix again", "s", kind="code", labels=[f"continues:{fix}"])
         assert [lk[0] for lk in landed._links(p.db, fix)] == [again] and len(scans) == 3   # a miss scans past `after` only
         assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again] and len(scans) == 4   # an earlier `after` rescans
+        p.db.update_task(fix, status="done")
+        assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again] and len(scans) == 4   # no column it reads
+        with p.db.tx():
+            p.db.conn.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (again,))
+            landed._links(p.db, 0)
+        assert len(scans) == 5   # inside a transaction it scans live and keeps nothing
+        try:
+            with p.db.tx():
+                p.db.conn.execute("INSERT INTO tasks(title, spec, kind, labels, status, created, updated) "
+                                  "VALUES('phantom', 's', 'review', '', 'queued', 0, 0)")
+                assert len(landed._links(p.db, 0)) == 3
+                raise RuntimeError
+        except RuntimeError:
+            pass
+        assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again]   # the rolled-back row is gone
     finally:
         landed._scan_links = real
 

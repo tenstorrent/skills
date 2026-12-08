@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from . import gitcache, gitmemo, replymsg, repoid
+from .billing import table_stamp
 from .db import OPEN_TASKS, dependency_ids, load_result, review_subject
 from .util import read_dict
 
@@ -554,15 +555,14 @@ def _links(db, after: int, reuse: bool = True) -> list[tuple[int, str, str, set[
     """(id, branch, kind, ids it carries on, branches it carries on, ids it follows) of each task after
     `after` that may carry another's change on, in id order. A `follows:` link (a follow-up of a done
     task, e.g. a third-round fix) carries only on the predecessor's own branch: carriers judges it.
-    `reuse`: serve the last scan until a write; False for a one-read batch (Rows), whose own statements
-    stay fixed."""
-    memo = getattr(db, "_links_memo", None)
+    `reuse`: serve the last scan until a column it reads is written; False for a one-read batch (Rows),
+    whose own statements stay fixed."""
     try:
-        if not reuse:
+        if not reuse or db.conn.in_transaction:   # rows read inside a transaction may roll back
             return _scan_links(db.q(_CARRIER_SQL, (after,)))
-        token = db.change_token()
-        if memo is None or memo[0] != token or after < memo[1]:   # a scan serves each caller until a write
-            memo = db._links_memo = (token, after, _scan_links(db.q(_CARRIER_SQL, (after,))))
+        memo, stamp = getattr(db, "_links_memo", None), table_stamp(db.conn, "tasks.carriers")
+        if memo is None or memo[0] != stamp or after < memo[1]:   # a scan serves each caller until a write
+            memo = db._links_memo = (stamp, after, _scan_links(db.q(_CARRIER_SQL, (after,))))
         return [lk for lk in memo[2] if lk[0] > after]
     except Exception:
         return []

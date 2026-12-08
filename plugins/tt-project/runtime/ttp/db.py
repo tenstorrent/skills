@@ -177,6 +177,13 @@ WHEN OLD.ended IS NOT NULL BEGIN
 CREATE TRIGGER IF NOT EXISTS runs_writes_update AFTER UPDATE OF provider, account, started, ended, status, cost_usd ON runs
 WHEN OLD.ended IS NOT NULL OR NEW.ended IS NOT NULL BEGIN
   INSERT INTO table_writes(name, n) VALUES('runs', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;
+-- 'tasks.carriers': a task added or removed, or a column the carrier scan reads changed (landed._links).
+CREATE TRIGGER IF NOT EXISTS tasks_carriers_writes_insert AFTER INSERT ON tasks BEGIN
+  INSERT INTO table_writes(name, n) VALUES('tasks.carriers', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;
+CREATE TRIGGER IF NOT EXISTS tasks_carriers_writes_delete AFTER DELETE ON tasks BEGIN
+  INSERT INTO table_writes(name, n) VALUES('tasks.carriers', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;
+CREATE TRIGGER IF NOT EXISTS tasks_carriers_writes_update AFTER UPDATE OF id, kind, branch, labels, title ON tasks BEGIN
+  INSERT INTO table_writes(name, n) VALUES('tasks.carriers', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;
 -- 'runs.account': any run's provider, account or start changed, running ones too (budget.current_accounts).
 CREATE TRIGGER IF NOT EXISTS runs_account_writes_insert AFTER INSERT ON runs BEGIN
   INSERT INTO table_writes(name, n) VALUES('runs.account', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;
@@ -1408,11 +1415,6 @@ END""")
                 and not (states[d]["status"] == "review" and states[d]["kind"] == "harness"
                          and str(d) in merged))]
         return out
-
-    def change_token(self) -> tuple[int, int]:
-        """Changes when any row changes: this connection's own writes (total_changes) or another
-        connection's (data_version). A reader memoizes a table scan against it, and rescans only after a write."""
-        return self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0]
 
     def tasks_by_ids(self, ids, cols: str = "*") -> dict[int, dict]:
         """{id: row of `cols`} of the tasks among `ids` only (entries that are not ids, e.g. None, are
