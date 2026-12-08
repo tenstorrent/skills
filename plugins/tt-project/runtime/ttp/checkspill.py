@@ -12,6 +12,8 @@ machines list's `hostname` for it (full or short name) matches (banned), a proje
 refused at config time, and `ttp checks status` shows the list. `delivery.checks_spill_exclude` (ssh aliases or
 host names, default none) keeps named hosts out of this project's routes, the pool and checks.spill_beside_device
 included: an alias or the machines list's `hostname` for it matches (is_excluded), and the pick says it skipped them.
+A box tagged `serving` in the machines list (`ttp machines tag <alias> serving`, set before its bring-up
+to serve starts) is kept out the same way for every project (serving): matched as banned, and the pick says so.
 A project's own empty list (`[]`)
 keeps its checks here, the pool too; with neither, checks never leave this machine. A `ttp checks` run that may spill tries the listed hosts in
 order before it takes a place here (`delivery.checks_spill_first`, default true: first), so this machine keeps
@@ -27,7 +29,7 @@ every one out of reach or unusable, and then runs niced in this machine's few te
 and `ttp checks status` show it while it runs (status_lines).
 
 Allowed: listed in one of those structured settings (the project's own list or the account's pool),
-never by charter wording or a machines-list tag, and in the user's machines list (not retired), and not
+never by charter wording or a machines-list tag, and in the user's machines list (not retired, not tagged serving), and not
 paused (a pause of its alias, or a fleet hold of the machine, or a pause of its alias or host name that any
 of the user's projects here set, shared or not: paused_elsewhere), and its machine lock (`ttp lock <alias>`)
 neither held nor reserved by anyone else. The run holds that lock while it runs, shared where the
@@ -507,10 +509,18 @@ def ban_refusal(key: str, v: Any) -> str:
     return ""
 
 
-def banned_listed(cfg: dict | None) -> list[str]:
-    """The hosts in the project's spill list or the account's pool that checks.no_spill_hosts keeps out."""
-    if not no_spill():
-        return []
+def serving(alias: str, known: dict | None = None) -> str:
+    """The machines-list name tagged serving (alerts.serving_machine: a box that serves, or is being brought up
+    to) that spill host `alias` names, else "": matched as banned() matches checks.no_spill_hosts."""
+    from . import alerts, machines
+    known = machines.load() if known is None else known
+    tagged = [n for n, m in known.items() if alerts.serving_machine(m)]
+    return banned(alias, known, [x for n in tagged for x in (n, known[n].get("hostname")) if x])
+
+
+def _raw_listed(cfg: dict | None) -> list[str]:
+    """The project's spill list then the account's pool, before any ban; [] when its own list is empty or
+    malformed."""
     own = ((cfg or {}).get("delivery") or {}).get(KEY)
     try:
         mine = hosts_of(own) if own is not None else []
@@ -518,7 +528,19 @@ def banned_listed(cfg: dict | None) -> list[str]:
         return []
     if own is not None and not mine:
         return []
-    return banned_in(list(dict.fromkeys([*mine, *account_hosts()])))
+    return list(dict.fromkeys([*mine, *account_hosts()]))
+
+
+def banned_listed(cfg: dict | None) -> list[str]:
+    """The hosts in the project's spill list or the account's pool that checks.no_spill_hosts keeps out."""
+    return banned_in(_raw_listed(cfg)) if no_spill() else []
+
+
+def serving_listed(cfg: dict | None) -> list[str]:
+    """The hosts in the project's spill list or the account's pool tagged serving in the machines list."""
+    from . import machines
+    known = machines.load()
+    return [h for h in _raw_listed(cfg) if serving(h, known)]
 
 
 def settable_hosts(v: Any) -> list:
@@ -558,19 +580,11 @@ def hosts(cfg: dict | None) -> list[str]:
 
 def _listed_hosts(cfg: dict | None) -> list[str]:
     """The hosts before delivery.checks_spill_exclude: hosts()."""
-    own = ((cfg or {}).get("delivery") or {}).get(KEY)
-    try:
-        mine = hosts_of(own) if own is not None else []
-    except ValueError:
+    if not (listed := _raw_listed(cfg)):
         return []
-    if own is not None and not mine:
-        return []
-    listed = list(dict.fromkeys([*mine, *account_hosts()]))
-    if not (ban := no_spill()):
-        return listed
     from . import machines
-    known = machines.load()
-    return [h for h in listed if not banned(h, known, ban)]
+    known, ban = machines.load(), no_spill()
+    return [h for h in listed if not (ban and banned(h, known, ban)) and not serving(h, known)]
 
 
 def off_list(project_dir: str, alias: str) -> str:
@@ -590,7 +604,7 @@ def off_list(project_dir: str, alias: str) -> str:
     except Exception:
         return ""
     return (f"{alias} is no longer one of the project's spill hosts (delivery.{KEY}, the account's pool, less "
-            f"{NO_SPILL_KEY}); no check starts there")
+            f"{NO_SPILL_KEY} and boxes tagged serving); no check starts there")
 
 
 def _own_hosts(cfg: dict | None) -> list[str]:
@@ -1105,8 +1119,8 @@ def target(spec: str, known: dict | None = None) -> tuple[str, str]:
 def allowed(p, cfg: dict, alias: str) -> str:
     """"" when the project may run checks on spill host `alias`, else why not: its machine (target) must be
     allowed, and neither the machine nor its host paused. Only structured settings list a host (the
-    project's own list, the account's pool), never charter wording or a machines-list tag; the user's
-    pauses and holds still keep a listed host off."""
+    project's own list, the account's pool), never charter wording; a `serving` tag in the machines list,
+    the user's pauses and holds still keep a listed host off."""
     from . import lockprobe, machine_ledger as ml, machines
     known = machines.load()
     machine, host = target(alias, known)
@@ -1116,6 +1130,8 @@ def allowed(p, cfg: dict, alias: str) -> str:
         return "retired in the machines list"
     if ban := banned(alias, known):
         return f"banned for every project by the account's {NO_SPILL_KEY} ({ban})"
+    if tagged := serving(alias, known):
+        return f"tagged serving in the machines list ({tagged})"
     if is_excluded(cfg, alias, known):
         return f"excluded by the project (delivery.{EXCLUDE_KEY})"
     if alias not in _own_hosts(cfg) and alias not in account_hosts() and machine not in account_hosts():
@@ -2047,6 +2063,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
     rec = {"project": p.name, "task": os.environ.get("TTP_TASK") or "", "run": os.environ.get("TTP_RUN_ID") or "",
            "pid": os.getpid(), "since": time.time(), "what": what[:300]}
     skipped, keep = [*(f"{h} (banned by the account's {NO_SPILL_KEY})" for h in banned_listed(cfg)),
+                     *(f"{h} (tagged serving in the machines list)" for h in serving_listed(cfg)),
                      *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
     if env := env_off(off, cfg):
         tell(f"no spill host could take the checks, waiting here: {env}")

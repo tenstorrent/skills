@@ -13285,6 +13285,14 @@ def cmd_machines(a) -> None:
         return
     if a.action == "set":
         a.action = "add"
+    if a.action in ("tag", "untag"):   # one tag on or off, the others kept (`set --tags` replaces them all)
+        if (cur := mm.load().get(a.alias.strip())) is None:
+            die(f"no machine {a.alias!r} in {mm.path()} (ttp machines add <alias>)")
+        try:
+            tag, tags = mm.tag_list(a.tag)[0], mm.tag_list(cur.get("tags"))
+        except (ValueError, IndexError):
+            die(f"not a tag: {a.tag!r}")
+        a.tags, a.action = ",".join([*(t for t in tags if t != tag), *([tag] if a.action == "tag" else [])]), "add"
     if a.action == "tag-note":
         if a.text is None:   # show it
             n = mm.tag_notes().get((a.tag or "").strip().lower())
@@ -18840,6 +18848,12 @@ def ttp_parser():
     m = ms.add_parser("list", help="list your machines and the tag notes")
     m.add_argument("--json", action="store_true", help="print JSON: alias to machine, plus the tag notes under "
                                                        "\"_tag_notes\" when there are any")
+    m = ms.add_parser("tag", aliases=["untag"], help="add one tag to a machine (untag: remove it), its other tags "
+                                                     "kept (e.g. `tag box-a serving` before its bring-up to serve)")
+    m.add_argument("alias", help="a machine in the list")
+    m.add_argument("tag", help="the tag (e.g. serving)")
+    m.set_defaults(owner=None, fallback=None, note=None, until=None, min_free_gb=None, hostname=None, shared=None,
+                   unshared=False, no_ssh_check=True)
     m = ms.add_parser("tag-note", help="one note for every machine with a tag, shown to every project's coordinator "
                                        "and to workers on those machines")
     m.add_argument("tag", help="the tag (e.g. device)")

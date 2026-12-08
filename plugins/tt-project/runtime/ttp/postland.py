@@ -416,8 +416,9 @@ def drive(p: Project, job: dict, say=print) -> dict:
         """One run, again after gatejudge's bounded backoff while the test lock is busy or no spill host could
         run it (it ran nothing). A spill host that could not run it goes last on the next try, then off
         (checkspill.kept_off): another spill host, else the same one after the backoff, else here (_here_run),
-        also once the backoff is spent, so a check the spill hosts could not run still runs."""
-        run.off, run.here, run.workers = "", False, 0
+        also once the backoff is spent, so a check the spill hosts could not run still runs. A spill host the
+        same command timed out on (exit 124) stays off its later runs (run.cut): they go elsewhere or here."""
+        run.off, run.here, run.workers = run.cut.get(str(cmd), ""), False, 0
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
         if got[0] == gatejudge.BUSY and run.off and not sel:
             run.here = True
@@ -447,6 +448,8 @@ def drive(p: Project, job: dict, say=print) -> dict:
                 if rc == gatejudge.BUSY and (host := push.remote_host(ran) or reprobed
                                               or getattr(claim, "host", "")):
                     run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
+                if got.get("rc") == 124 and (host := push.remote_host(ran) or reprobed or getattr(claim, "host", "")):
+                    run.off = run.cut[str(cmd)] = checkspill.spill_off_add(run.off, host, False)
                 run.hosts.append(push.remote_host(ran) or reprobed or "this host")
             finally:
                 if claim is not None:
@@ -455,7 +458,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         finally:
             tree.close()
 
-    run.hosts, run.off, run.here, run.workers = [], "", False, 0   # where each run ran, for _judge's report
+    run.hosts, run.off, run.here, run.workers, run.cut = [], "", False, 0, {}   # where each run ran: _judge's report
     try:
         return _drive(p, job, checks, run)
     except Busy as ex:

@@ -955,6 +955,34 @@ def test_post_land_retry_after_a_spill_host_fault_keeps_that_host_off(env, tmp_p
     assert closed == ["check-host-a", "check-host-b"] and not local.exists()
 
 
+def test_post_land_suite_cut_short_on_a_spill_host_is_rerun_on_another_never_the_same_one(env, tmp_path, monkeypatch):
+    """A post-landing suite that exits 124 (cut short) on spill host box-a is rerun elsewhere (box-b), never on
+    box-a again, and passes there; nothing runs here."""
+    from ttp import checkcap, checkspill, postland, push
+    local, closed, offs = tmp_path / "local", [], []
+
+    def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
+        offs.append(off)
+        host = "box-b" if "box-a" in checkspill.kept_off(off, cfg) else "box-a"
+        c = push.check_list(["exit 124" if host == "box-a" else f"sh -c \"{_PL_PASS}\""])[0]
+        c.spilled, c.was = True, cmds[0]
+        return _PlClaim(host, closed), [c]
+
+    monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}\"")
+    p.set_config("delivery.checks_spill_hosts", ["box-a", "box-b"])
+    clock = [0.0]
+    monkeypatch.setattr(checkcap, "cores", lambda: 8)
+    monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == (f"post-landing checks passed on {pushed[:10]}; a run cut short "
+                                            "passed on its rerun")
+    assert closed == ["box-a", "box-b"] and "box-a:fail" in offs[-1] and not local.exists(), (closed, offs)
+
+
 def test_post_land_check_its_only_spill_host_cannot_run_runs_here_in_a_checks_slot_on_the_spill_workers(
         env, tmp_path, monkeypatch):
     """With one spill host that cannot run the check, it is retried on that same host after the backoff, then

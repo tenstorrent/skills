@@ -2261,6 +2261,37 @@ def test_the_account_ban_list_keeps_a_spill_host_out_by_alias_or_host_name_and_a
     assert checkspill.no_spill() == [] and "check-host-a" in checkspill.hosts(p.config())
 
 
+def test_a_box_tagged_serving_is_skipped_with_its_reason_and_an_untagged_one_still_spills(env, tmp_path, monkeypatch):
+    """A machines-list `serving` tag (set before a box's bring-up to serve) keeps it out of every spill route,
+    matched by alias or by its host name like checks.no_spill_hosts; the run's log and `ttp checks status` say
+    why, and an untagged host still takes the checks."""
+    from ttp import checkspill, cli, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["box-a", "box-b"], charter=("box-a", "box-b"))
+    machines.add("box-a", tags=["x86"])
+    cli.main(["machines", "tag", "box-a", "serving"])   # its other tags kept
+    assert machines.load()["box-a"]["tags"] == ["x86", "serving"]
+    assert checkspill.hosts(p.config()) == ["box-b"]
+    assert checkspill.serving("box-a") == "box-a" and checkspill.serving("box-b") == ""
+    assert checkspill.allowed(p, p.config(), "box-a") == "tagged serving in the machines list (box-a)"
+    assert checkspill.allowed(p, p.config(), "box-b") == "", "an untagged host still spills"
+    log = tmp_path / "where.log"
+    p.set_config("delivery.push_checks", [f"pwd >> {log}"])
+    lane = _spill_lane(p, repo)
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        lane.close()
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["spilled_to"] == "box-b", rec
+    assert "box-a (tagged serving in the machines list)" in (run / "checks.log").read_text()
+    assert "  spill host box-a took no run: tagged serving in the machines list" in checkspill.pick_lines(p.name)
+    machines.add("box-c", hostname="serve-c.example", tags="x86,SERVING")   # by the box's host name too
+    p.set_config("delivery.checks_spill_hosts", ["box-b", "serve-c"])
+    assert checkspill.hosts(p.config()) == ["box-b"] and checkspill.serving("serve-c") == "serve-c.example"
+    cli.main(["machines", "untag", "box-a", "serving"])
+    assert machines.load()["box-a"]["tags"] == ["x86"] and checkspill.serving("box-a") == ""
+
+
 def test_a_spill_list_naming_a_banned_host_is_refused_and_a_run_may_only_add_to_the_ban_list(
         env, tmp_path, capsys, monkeypatch):
     """`ttp config` and config_set refuse a project spill list or account pool naming a host the account bans;
