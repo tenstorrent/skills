@@ -105,11 +105,12 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     esc_s, proceed_s = float(cfg["hold_escalate_min"]) * 60, float(cfg["hold_proceed_min"]) * 60
     if esc_s <= 0:
         return []
-    ordered = blockledger._ordered(db)
+    held = db.q("SELECT * FROM tasks WHERE status IN ('blocked','waiting','queued') ORDER BY id")
+    ordered = blockledger._ordered(db, held)
     state = {k: v for k, v in (db.kv(KEY, {}) or {}).items()
              if isinstance(v, dict) and now - float(v.get("at") or 0) < KEEP_S}
     out = []
-    for t in db.q("SELECT * FROM tasks WHERE status IN ('blocked','waiting','queued') ORDER BY id"):
+    for t in held:
         if t["id"] not in ordered or not (h := _hold(db, t, now)) or now - h["start"] < esc_s:
             continue
         if OPEN.search(h["reason"]) or _on_open_task(db, t):

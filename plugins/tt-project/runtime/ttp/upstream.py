@@ -1261,11 +1261,21 @@ def resolved_path() -> Path:
     return project.HOME_DIR / RESOLVED_FILE
 
 
+_LEDGER_PARSED: dict = {}   # {"last": ((path, mtime_ns, size), records)}: the ledger as last parsed
+
+
 def _ledger_records() -> list[dict]:
+    """The resolution ledger's records, parsed again only when its file changed. A new list each call
+    (callers append to it); the records are shared and never changed in place."""
     try:
         with open(resolved_path(), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
-            return _lines(f.read())[0]
+            st = os.fstat(f.fileno())
+            key = (str(resolved_path()), st.st_mtime_ns, st.st_size)
+            parsed = _LEDGER_PARSED.get("last")
+            if parsed is None or parsed[0] != key:
+                parsed = _LEDGER_PARSED["last"] = (key, _lines(f.read())[0])
+            return list(parsed[1])
     except FileNotFoundError:
         return []
 

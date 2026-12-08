@@ -234,10 +234,8 @@ def slowest(log_dir: Path | None, n: int = SLOWEST) -> list[tuple[float, str]]:
 
 def speed_task(db, last: dict, lim: float, tests: list[tuple[float, str]]) -> int:
     """Queue one priority-1 code task to bring the landing checks under `lim` (0: one is still open)."""
-    from .db import TERMINAL_TASK_STATES
-    marks = ",".join("?" * len(TERMINAL_TASK_STATES))
-    if db.one(f"SELECT id FROM tasks WHERE labels LIKE ? AND status NOT IN ({marks})",
-              (f'%"{SPEED_LABEL}"%', *TERMINAL_TASK_STATES)):
+    from .db import OPEN_TASKS
+    if db.one(f"SELECT id FROM tasks WHERE labels LIKE ? AND {OPEN_TASKS}", (f'%"{SPEED_LABEL}"%',)):
         return 0
     named = ("\n".join(f"- {k}: {s:.0f}s" for s, k in tests) if tests else
              "- (no durations in the push logs: add --durations=30 to the pytest push check first)")

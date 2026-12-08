@@ -29,7 +29,7 @@ import time
 from . import userpause
 from .coordinator import task_resources
 from .coordroute import OWN_SQL   # a lane or shadow turn is no coordinator turn's price
-from .db import TERMINAL_TASK_STATES as CLOSED, deferral
+from .db import OPEN_TASKS, deferral
 
 QUIET = "quiet: all held"
 LEFT_KEY = "quiet_left"      # kv: {fp, ts, run} the state the last finished coordinator turn left, ts its start
@@ -80,7 +80,7 @@ def hold(task: dict, paused: dict, cfg: dict, now: float) -> str | None:
 
 
 def all_held(db, cfg: dict, now: float) -> bool:
-    tasks = db.q(f"SELECT * FROM tasks WHERE status NOT IN ({','.join('?' * len(CLOSED))})", CLOSED)
+    tasks = db.q(f"SELECT * FROM tasks WHERE {OPEN_TASKS}")
     paused = db.paused_resources()
     return all(hold(t, paused, cfg, now) for t in tasks)   # no open task at all: nothing a turn could start either
 
@@ -90,7 +90,7 @@ def fingerprint(db, cfg: dict, wake_fp: str, pause=None, ledger=None) -> str:
     `pause`: the project pause (projpause.current); `ledger`: the open machine ledger changes and outages."""
     kinds = sorted(routine_kinds(cfg) | set(RECORD_KINDS))
     tasks = [(t["id"], t["status"], t["labels"]) for t in db.q(
-        f"SELECT id, status, labels FROM tasks WHERE status NOT IN ({','.join('?' * len(CLOSED))}) ORDER BY id", CLOSED)]
+        f"SELECT id, status, labels FROM tasks WHERE {OPEN_TASKS} ORDER BY id")]
     msg = db.one("SELECT MAX(id) n FROM messages WHERE direction='in'")
     ev = db.one(f"SELECT MAX(id) n FROM events WHERE kind NOT IN ({','.join('?' * len(kinds))})"
                 if kinds else "SELECT MAX(id) n FROM events", kinds)

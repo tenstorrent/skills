@@ -326,10 +326,10 @@ def append(db: DB, rule: str, task: int | None = None, seconds: float = 0, why: 
                             "source": source}) + "\n")
 
 
-def _ordered(db: DB) -> set[int]:
+def _ordered(db: DB, tasks: list) -> set[int]:
+    """The ids among `tasks` (task rows) that serve an open user order, are priority 1 or user-ordered."""
     owned = obligations.order_tasks(db)
-    return {t["id"] for t in db.q("SELECT * FROM tasks") if t["id"] in owned or int(t["priority"]) <= 1
-            or queuetrim.user_ordered(t)}
+    return {t["id"] for t in tasks if t["id"] in owned or int(t["priority"]) <= 1 or queuetrim.user_ordered(t)}
 
 
 def _union_min(spans: list[tuple[float, float]]) -> float:
@@ -343,14 +343,24 @@ def _union_min(spans: list[tuple[float, float]]) -> float:
 def window_share(db: DB, start: float, end: float, rs: list[dict] | None = None) -> dict:
     """{share, blocked_min, ordered_min} over [start, end] from the ledger's `rs` (rows() of that window): blocked
     minutes of ordered tasks over their wall minutes."""
-    ordered = _ordered(db)
+    rs = rows(db, start, end) if rs is None else rs
+    ended = sorted(unblock.ENDED)
+    # Only tasks alive in the window have wall time there; tasks the ledger names are read too.
+    alive = db.q(f"SELECT * FROM tasks WHERE created<? AND (updated>? OR status NOT IN ({','.join('?' * len(ended))}))",
+                 (end, start, *ended))
+    seen = {t["id"] for t in alive}
+    named = sorted({r["task"] for r in rs if isinstance(r["task"], int) and r["task"] not in seen})
+    for i in range(0, len(named), 500):
+        part = named[i:i + 500]
+        alive += db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)
+    ordered = _ordered(db, alive)
     wall = sum(max(0.0, min(float(t["updated"] if t["status"] in unblock.ENDED else end), end)
                     - max(float(t["created"] or 0), start))
-               for t in db.q("SELECT * FROM tasks") if t["id"] in ordered) / 60
+               for t in alive if t["id"] in ordered) / 60
     by: dict = {}
     safe: dict = {}
     dep: dict = {}
-    for r in rows(db, start, end) if rs is None else rs:
+    for r in rs:
         if r["task"] in ordered and r["minutes"] and r["rule"] not in WORK:
             span = (max(r["start"], start), min(r["end"], end))
             by.setdefault(r["task"], []).append(span)

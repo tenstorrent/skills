@@ -59,6 +59,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     urgent,
 )
 from .db import (
+    OPEN_TASKS,
     TERMINAL_TASK_STATES,
     BranchIndex,
     continues_id,
@@ -1691,8 +1692,7 @@ def overlap_waits(p: Project, rows: list[dict], now: float, tip: str) -> tuple[d
     except (OSError, subprocess.SubprocessError):
         refs = ""
     heads = dict(ln.split("\0", 1) for ln in refs.splitlines() if "\0" in ln)
-    for t in db.q(f"SELECT id, branch FROM tasks WHERE COALESCE(branch, '')!='' AND status NOT IN ({terminal}) "
-                  "ORDER BY id", TERMINAL_TASK_STATES):
+    for t in db.q(f"SELECT id, branch FROM tasks WHERE COALESCE(branch, '')!='' AND {OPEN_TASKS} ORDER BY id"):
         if t["branch"] in heads:
             others.setdefault(t["branch"], {"task": t["id"], "head": heads[t["branch"]], "row": None})
     for q in db.q(f"SELECT q.id, q.task, q.branch, q.head FROM push_queue q JOIN tasks t ON t.id=q.task "

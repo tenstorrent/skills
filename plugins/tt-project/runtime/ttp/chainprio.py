@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .db import DB, TERMINAL_TASK_STATES
+from .db import DB, OPEN_TASKS
 from .util import task_labels
 
 SET_LABEL = "priority_set"   # the coordinator set this task's priority: it no longer follows its chain
@@ -64,9 +64,7 @@ def follow(db: DB, changed: int) -> list[tuple[int, int, int]]:
     (id, old, new) for each hop changed."""
     from .sharedchecks import root
     base = root(db, changed)
-    marks = ",".join("?" * len(TERMINAL_TASK_STATES))
-    rows = db.q(f"SELECT * FROM tasks WHERE origin='daemon' AND status NOT IN ({marks}) AND id!=? ORDER BY id",
-                (*TERMINAL_TASK_STATES, changed))
+    rows = db.q(f"SELECT * FROM tasks WHERE origin='daemon' AND {OPEN_TASKS} AND id!=? ORDER BY id", (changed,))
     out: list[tuple[int, int, int]] = []
     for t in rows:
         if not is_hop(t) or SET_LABEL in task_labels(t) or root(db, t["id"]) != base:

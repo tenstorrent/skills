@@ -2855,3 +2855,34 @@ def test_the_carrier_scan_is_reused_until_a_write_and_then_sees_the_change(env):
         assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again] and len(scans) == 4   # an earlier `after` rescans
     finally:
         landed._scan_links = real
+
+
+def test_open_task_reads_use_the_open_index_and_ledger_and_precheck_reads_skip_the_whole_table(env):
+    import time as _time
+    from ttp import blockledger, coordprecheck, holdescalate, quietgate
+    p = make(env)
+    dead = p.db.add_task("dead", "s")
+    p.db.update_task(dead, status="cancelled")
+    keep = p.db.add_task("keep", "s", priority=1, depends_on=[dead])
+    p.db.update_task(keep, status="blocked")
+    seen = []
+    real_q, real_one = p.db.q, p.db.one
+    p.db.q = lambda sql, args=(): (seen.append((sql, tuple(args))), real_q(sql, args))[1]
+    p.db.one = lambda sql, args=(): (seen.append((sql, tuple(args))), real_one(sql, args))[1]
+    try:
+        quietgate.all_held(p.db, {}, _time.time())
+        quietgate.fingerprint(p.db, {}, "wake")
+        opens = [s for s in seen if "NOT IN" in s[0] and "FROM tasks" in s[0]]
+        assert len(opens) == 2
+        for sql, args in opens:
+            plan = " ".join(r[3] for r in p.db.conn.execute("EXPLAIN QUERY PLAN " + sql, args))
+            assert "tasks_open" in plan, (sql, plan)
+        seen.clear()
+        now = _time.time()
+        share = blockledger.window_share(p.db, now - 3600, now + 60)
+        holdescalate.run(p.db, {}, now)
+        why = coordprecheck.problems(p, [{"type": "task_update", "id": keep, "status": "queued"}])
+    finally:
+        del p.db.q, p.db.one
+    assert share["ordered_min"] > 0 and f"depends on #{dead} which is cancelled" in why[0][1]
+    assert not [s for s, _ in seen if s.strip().endswith("FROM tasks")]

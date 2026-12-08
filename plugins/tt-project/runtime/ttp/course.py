@@ -38,7 +38,7 @@ import time
 from typing import Any
 
 from .coordroute import OWN_SQL   # a lane or shadow turn is no coordinator wake
-from .db import DB, TERMINAL_TASK_STATES, deferral
+from .db import DB, OPEN_TASKS, TERMINAL_TASK_STATES, deferral
 
 KEY = "course_check"
 HEADER = "## Course check (correct course this turn, or say in summary why it is fine)"
@@ -75,8 +75,7 @@ def fails(db: DB, at: float, now: float) -> list[dict]:
     if not at:
         return []
     since, out = now - DAY, []
-    for t in db.q(f"SELECT id, title, spent_usd FROM tasks WHERE status NOT IN ({','.join('?' * len(TERMINAL_TASK_STATES))}) "
-                  "ORDER BY id", TERMINAL_TASK_STATES):
+    for t in db.q(f"SELECT id, title, spent_usd FROM tasks WHERE {OPEN_TASKS} ORDER BY id"):
         runs = db.one("SELECT COUNT(*) n, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE task=? AND role!='coordinator' "
                       f"AND ended>? AND status IN ({','.join('?' * len(BAD_RUNS))}) "
                       "AND COALESCE(note,'') NOT LIKE '%lost_to_reboot%'", (t["id"], since, *BAD_RUNS))

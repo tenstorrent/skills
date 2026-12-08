@@ -42,6 +42,19 @@ def _key(a: dict) -> str:
     return hashlib.sha256(json.dumps(a, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
 
+class _States(dict):
+    """{id: status}, each id read on first use (None: no such task), so a batch reads only the tasks it names."""
+
+    def __init__(self, db):
+        super().__init__()
+        self.db = db
+
+    def get(self, k, default=None):
+        if k not in self and isinstance(k, int):
+            self[k] = self.db.task_states([k]).get(k)
+        return super().get(k, default)
+
+
 def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str]]:
     """(action index, why) of each action coord.apply would refuse, by the checks it can make without
     a side effect; [] when it finds none. Reads the project's tasks and config only. `wakes` (a list):
@@ -58,7 +71,7 @@ def problems(p, actions: list, wakes: list | None = None) -> list[tuple[int, str
     left: dict[bool, int] = {}
     # The statuses this batch's task_updates set: apply runs them in order, so a dependency requeued
     # or a duplicate cancelled earlier in the batch counts as such (no refusal apply would not make).
-    states = {r["id"]: r["status"] for r in db.q("SELECT id, status FROM tasks")}
+    states = _States(db)
     candidates: set[int] = set()   # task_add indexes not refused here; apply alone decides their application
     messages: list[tuple[int, dict, str]] = []   # checked after every task_add, whichever order they were sent
 

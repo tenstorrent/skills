@@ -310,6 +310,7 @@ from .db import (
     PAUSE_BOOT_KEY,
     SEVERITY_RANK,
     SUPERSEDED,
+    OPEN_TASKS,
     TERMINAL_TASK_STATES,
     WORKSPACE_LOCK_TRIES_KEY,
     WORKSPACE_TRIES_KEY,
@@ -4961,9 +4962,8 @@ class Daemon:
         they superseded it), whose outcome it would lose."""
         from . import checkjoin
         tail = re.compile(re.escape(f"{run_dir.parent.name}/{run_dir.name}") + r"(?![\w.-])")
-        marks = ",".join("?" * len(TERMINAL_TASK_STATES))
-        for t in self.p.db.q(f"SELECT id, result FROM tasks WHERE status NOT IN ({marks}) AND result LIKE ?",
-                             (*TERMINAL_TASK_STATES, f"%{run_dir.name}%")):
+        for t in self.p.db.q(f"SELECT id, result FROM tasks WHERE {OPEN_TASKS} AND result LIKE ?",
+                             (f"%{run_dir.name}%",)):
             res = load_result(t["result"])
             waits = [res.get(k) for k in ("retry_when", "on_pass_cmd", "next_step")]
             waits += [w.get(k) for w in (res.get("then") or []) if isinstance(w, dict)
@@ -23221,9 +23221,8 @@ class Daemon:
                 items += got if isinstance(got, list) else []
         own = result.get("tried")
         items += own if isinstance(own, list) else []
-        marks = ",".join("?" * len(TERMINAL_TASK_STATES))
-        open_tasks = db.q(f"SELECT id, spec FROM tasks WHERE status NOT IN ({marks}) AND kind != 'review' "
-                          f"AND id != ?", (*TERMINAL_TASK_STATES, task["id"]))
+        open_tasks = db.q(f"SELECT id, spec FROM tasks WHERE {OPEN_TASKS} AND kind != 'review' AND id != ?",
+                          (task["id"],))
         return cells.hop_cells(missing, result, items, open_tasks)
 
     def _continue_ready(self, task: dict, fups: list[dict]) -> str:

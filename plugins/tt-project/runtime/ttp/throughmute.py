@@ -173,7 +173,7 @@ def normal_form(p, a: dict, batch: list, _home: str, now: float):
     """actionforms: a mute `vet` would give the coordinator for want of an owner, whose `why` names no task,
     gets the one open task whose title or spec names its `match` as the owner (`#<id>` in `why`); None when
     several tasks do, or a task_add of this batch does too (the coordinator then owns it), or nothing is wrong."""
-    from .db import TERMINAL_TASK_STATES
+    from .db import OPEN_TASKS
     why = str(a.get("why") or a.get("reason") or a.get("text") or "").strip()
     match = str(a.get("match") or "").strip()
     if not match or named_tasks(why) or a.get("owner"):
@@ -185,9 +185,8 @@ def normal_form(p, a: dict, batch: list, _home: str, now: float):
     except ValueError:
         return None
     ids = [r["id"] for r in p.db.q(
-        f"SELECT id FROM tasks WHERE status NOT IN ({','.join('?' * len(TERMINAL_TASK_STATES))}) AND "
-        "instr(lower(coalesce(title, '') || char(10) || coalesce(spec, '')), ?) > 0 LIMIT 2",
-        (*TERMINAL_TASK_STATES, match.lower()))]
+        f"SELECT id FROM tasks WHERE {OPEN_TASKS} AND "
+        "instr(lower(coalesce(title, '') || char(10) || coalesce(spec, '')), ?) > 0 LIMIT 2", (match.lower(),))]
     added = [x for x in batch if isinstance(x, dict) and x.get("type") == "task_add"
              and match.lower() in f"{x.get('title') or ''}\n{x.get('spec') or ''}".lower()]
     if len(ids) != 1 or added:

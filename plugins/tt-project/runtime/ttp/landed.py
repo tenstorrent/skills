@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 from . import gitcache, gitmemo, replymsg, repoid
-from .db import TERMINAL_TASK_STATES, dependency_ids, load_result, review_subject
+from .db import OPEN_TASKS, dependency_ids, load_result, review_subject
 from .util import read_dict
 
 LANDED_PROBE = re.compile(r"\s*landed:\s*#?(\d+)\s*")
@@ -1591,8 +1591,8 @@ def abandon(p, tid: int, why: str) -> str:
         raise ValueError(f"not abandoned: task #{tid} is queued to push (entry #{q['id']} of task #{q['task']}, "
                          f"{q['status']}): cancel that first")
     own = []   # the daemon's own review of it: cancelled with the abandon, not left to block it
-    for t in p.db.q(f"SELECT * FROM tasks WHERE id!=? AND status NOT IN ({','.join('?' * len(TERMINAL_TASK_STATES))}) "
-                    f"AND (id IN ({marks}) OR kind='review') ORDER BY id", (tid, *TERMINAL_TASK_STATES, *ids)):
+    for t in p.db.q(f"SELECT * FROM tasks WHERE id!=? AND {OPEN_TASKS} AND (id IN ({marks}) OR kind='review') ORDER BY id",
+                    (tid, *ids)):
         # an open review that covers it as the daemon's auto-review reads it: by dependency or a named branch
         if not (t["id"] in carry or tid in dependency_ids(t) or (branch and branch in named_refs(p, t))):
             continue

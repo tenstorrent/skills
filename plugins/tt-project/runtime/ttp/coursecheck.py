@@ -46,7 +46,7 @@ import json
 import re
 from pathlib import Path
 
-from .db import DB, TERMINAL_TASK_STATES, load_result
+from .db import DB, OPEN_TASKS, load_result
 
 MAX_LINES = 6
 WINDOW_S = 3 * 86400        # wait_stale events and rule-citing asks this recent
@@ -59,7 +59,7 @@ _RULE = re.compile(r"\b(restrictions?|charter|polic(?:y|ies)|rules?|forbid\w*|pr
 
 
 def _open_sql() -> tuple[str, tuple]:
-    return f"status NOT IN ({','.join('?' * len(TERMINAL_TASK_STATES))})", tuple(TERMINAL_TASK_STATES)
+    return OPEN_TASKS, ()
 
 
 def missed(db: DB, at: float) -> list[dict]:

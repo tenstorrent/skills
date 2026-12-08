@@ -2000,3 +2000,16 @@ def test_filed_parses_the_inbox_again_only_after_the_file_changed(env, monkeypat
     parsed.clear()
     assert len(upstream.filed("demo")) == 2 and len(upstream.filed("demo")) == 2 and len(parsed) == 1
     assert upstream.filed("other") == {}
+
+
+def test_the_resolution_ledger_is_parsed_again_only_after_the_file_changed(env, monkeypatch):
+    from ttp import upstream
+    upstream._clean_record({"kind": "ack", "fp": "a" * 12, "project": "demo", "ts": 1})
+    parsed = []
+    real = upstream._lines
+    monkeypatch.setattr(upstream, "_lines", lambda data: (parsed.append(1), real(data))[1])
+    first = upstream._ledger_records()
+    first.append({"kind": "local"})                      # a caller's append never reaches the next read
+    assert [r["kind"] for r in upstream._ledger_records()] == ["ack"] and len(parsed) == 1
+    upstream._clean_record({"kind": "ack", "fp": "b" * 12, "project": "demo", "ts": 2})
+    assert len(upstream._ledger_records()) == 2 and len(parsed) == 2
