@@ -390,16 +390,19 @@ def _scrub_elsewhere(run_dir: Path, prov, sid: str, spec: dict, paths: list, ste
 
 def _wide_lock(run_dir: Path):
     """The run's WIDE_LOCK, taken (closing it, or the job's exit, lets it go), or None while another job
-    holds it. A folder it cannot be made in is searched unlocked."""
+    holds it."""
     try:
         f = open(run_dir / WIDE_LOCK, "a")
     except OSError:
         return contextlib.nullcontext()
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         f.close()
         return None
+    except OSError:   # no lock support there: searched unlocked, like a folder the lock cannot be made in
+        f.close()
+        return contextlib.nullcontext()
     return f
 
 

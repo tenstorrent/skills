@@ -125,6 +125,7 @@ def test_sessionscan_a_step_scrubs_the_cwd_folder_and_leaves_a_moved_session_to_
 
 
 def test_sessionscan_the_detached_pass_searches_every_folder_and_marks_it_done_or_pending(tmp_path, monkeypatch):
+    import errno
     import fcntl
     import json
     from ttp import project, redact
@@ -153,6 +154,12 @@ def test_sessionscan_the_detached_pass_searches_every_folder_and_marks_it_done_o
     assert (run / redact.WIDE_MARK).read_text().strip() == "done"
     moved.write_text(json.dumps({"c": key}) + "\n")
     assert redact.scrub_run(run, wide=True) == 0 and redact.KEY_MASK not in moved.read_text()   # done: not searched again
+    (run / redact.WIDE_MARK).write_text("pending\n")
+
+    def no_locks(f, op):
+        raise OSError(errno.ENOLCK, "no locks")
+    monkeypatch.setattr(redact.fcntl, "flock", no_locks)   # a folder with no lock support is searched unlocked
+    assert redact.scrub_run(run, wide=True) == 1 and redact.KEY_MASK in moved.read_text()
 
 
 def test_sessionscan_pending_marks_are_resumed_after_a_restart(tmp_path, monkeypatch):
