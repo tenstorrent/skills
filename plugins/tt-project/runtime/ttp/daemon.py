@@ -15952,7 +15952,7 @@ class Daemon:
             log(self.p, "charter re-raise: " + traceback.format_exc().replace("\n", " | ")[:1000])
 
     def reap_locks(self) -> None:
-        """Every tick, model-free (ttp.lockreap): reap what keeps a harness lock whose holder is dead,
+        """Each tick it is not skipped (SKIP_UNCHANGED), model-free (ttp.lockreap): reap what keeps a harness lock whose holder is dead,
         or that a detached job of this project left once it and its task ended (the project's slot locks, its shared resources' and the check slots), log each release as an
         event, and keep one lock-wait:<name> alert per lock a waiter has waited on past
         locks.wait_alert_min, naming its live holder (quiet: web app and status, unless the user's own pause

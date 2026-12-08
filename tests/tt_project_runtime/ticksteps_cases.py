@@ -2976,3 +2976,38 @@ def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floo
     monkeypatch.setattr(dmod, "SKIP_FLOOR_S", 0.0)
     d._run_step(step)
     assert len(calls) == n + 1, "its floor passed: it runs on timers alone"
+
+
+def test_a_dispatch_walk_cut_at_its_budget_is_not_a_whole_pass_and_a_signature_error_runs_the_step(env, monkeypatch):
+    """The real dispatch walk stopped at its step budget records no signature, so the next tick goes on with
+    the tasks it did not reach even though nothing was written; a signature that cannot be read runs the step
+    and never ends the tick."""
+    from ttp import daemon as dmod
+    p = make(env)
+    p.db.x("UPDATE tasks SET status='done'")
+    d = dmod.Daemon(p.base)
+    d.cfg["dispatch"] = {**(d.cfg.get("dispatch") or {}), "batch": False}
+    first = p.db.add_task("a", "s", kind="code", tier="light", origin="user", priority=2)
+    second = p.db.add_task("b", "s", kind="code", tier="light", origin="user", priority=2)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.base), None))
+    orig = d._start_hold
+    monkeypatch.setattr(d, "_start_hold", lambda t, *a, **k: (orig(t, *a, **k), "held")[1])
+    over = [True]
+    looks = []
+    monkeypatch.setattr(d, "_step_over", lambda holder, task=None: looks.append(task) or (bool(over) and task == second))   # spent at the second start
+    d._run_step(d.dispatch)
+    assert d._dispatch_walked == [first]
+    assert "dispatch" not in d._step_sigs, "a cut walk is not a whole pass: no signature is recorded"
+    over.clear()
+    looks.clear()
+    d._run_step(d.dispatch)
+    assert looks, "a cut walk is not whole: the next tick walks again though nothing was written"
+    calls = []
+    monkeypatch.setattr(d, "_step_sig", lambda name: 1 / 0)
+
+    def step():
+        calls.append(1)
+    step.__name__ = "reap_locks"
+    d._run_step(step)
+    d._run_step(step)
+    assert len(calls) == 2 and "reap_locks" not in d._step_fails
