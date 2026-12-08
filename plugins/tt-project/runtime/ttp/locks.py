@@ -1794,10 +1794,16 @@ def _urgent(ticket: Path) -> bool:
     return ticket_priority(ticket) <= URGENT_PRIORITY
 
 
+def urgent_rank(priority: float, arrival: float) -> tuple:
+    """A waiter's place in urgent_order: urgent ones (URGENT_PRIORITY or better) first, the most urgent
+    priority first, then by arrival; the rest after them by arrival."""
+    urgent = priority <= URGENT_PRIORITY
+    return (not urgent, priority if urgent else 0, arrival)
+
+
 def urgent_order(q: list[Path]) -> list[Path]:
-    """`q` with its urgent waiters (_urgent) first, the most urgent priority first, then by arrival; the
-    rest after them by arrival. Tickets without a priority (older runtimes) are routine."""
-    return sorted(q, key=lambda t: (not _urgent(t), ticket_priority(t) if _urgent(t) else 0, _arrival(t)))
+    """`q` sorted by urgent_rank. Tickets without a priority (older runtimes) are routine."""
+    return sorted(q, key=lambda t: urgent_rank(ticket_priority(t), _arrival(t)))
 
 
 def streak_path(locks_dir: Path, resource: str) -> Path:

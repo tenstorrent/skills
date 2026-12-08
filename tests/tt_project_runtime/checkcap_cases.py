@@ -8005,6 +8005,37 @@ def test_over_the_load_guard_a_routine_run_waits_and_one_push_or_urgent_run_star
     floor.close()
 
 
+def test_a_routine_waiter_the_load_guard_holds_in_the_host_line_keeps_no_place_before_an_urgent_run(
+        env, monkeypatch):
+    """Over the load guard another project's routine run waits in the host's test-slot line; an urgent run the
+    guard lets through starts past it (as _host_line serves the line), while an urgent waiter more urgent or
+    as urgent and older still goes first, and the guard still holds every run once its passes are taken."""
+    from ttp import checkcap, locks, testslots
+    _host_of_64(monkeypatch, load=84.5)
+    floor, now = _hold_load_floor(), time.time()
+    line = [locks.enqueue(checkcap.slot_dir(), testslots.TESTS.resource, "c p3", now - 900, group="C", priority=3)]
+    passes = []
+    try:
+        assert testslots.pool_gate({}, "pc", full=True, priority=3).startswith(testslots.LOAD_GATE)
+        assert testslots.pool_gate({}, "pb", full=True, priority=1, since=now) == "", "the routine waiter holds none"
+        assert testslots.pool_gate({}, "pb", full=True, priority=3, since=now).startswith(testslots.LOAD_GATE)
+        line.append(locks.enqueue(checkcap.slot_dir(), testslots.TESTS.resource, "c p1", now - 60, group="C",
+                                  priority=1))
+        assert testslots.pool_gate({}, "pb", full=True, priority=1, since=now) == \
+            "1 waiter(s) ahead in the host's test-slot line", "an older urgent waiter goes first"
+        assert testslots.pool_gate({}, "pb", full=True, priority=1, since=now - 120) == "", "a younger one not"
+        assert testslots.pool_gate({}, "pb", full=True, priority=0, since=now) == "", "nor a less urgent one"
+        passes = [locks.try_take([p], "other urgent run") for p in testslots.load_pass_paths(0)
+                  if p.name != f"{testslots.LOAD_FLOOR}.lock"]
+        assert all(passes) and len(passes) == 3, "the owed, urgent and shared passes"
+        assert testslots.pool_gate({}, "pb", full=True, priority=0, since=now).startswith(testslots.LOAD_GATE), \
+            "the guard holds an urgent run once its passes are taken"
+    finally:
+        [p.close() for p in passes if p]
+        [locks.dequeue(t) for t in line]
+        floor.close()
+
+
 def test_two_urgent_runs_of_different_projects_both_start_past_the_load_guard_and_a_routine_one_waits(
         env, monkeypatch):
     """#6556: over the load guard two urgent runs (priority 1) of different projects never serialize behind

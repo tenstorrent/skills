@@ -1497,7 +1497,7 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     pool = pool_now(cfg, s[0], used)
     if used >= pool:
         return f"the host's test pool is full: {used} of {pool} held (limit checks.test_pool)"
-    if (q := locks.queued(checkcap.slot_dir(), TESTS.resource)):
+    if (q := line_ahead(priority, since)):
         return f"{len(q)} waiter(s) ahead in the host's test-slot line"
     own = own_paths(project_name, project_max(cfg, (pool, s[1]), project_name=project_name))
     top = min(s[1], len(own)) if own else s[1]
@@ -1523,6 +1523,18 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     if (n := own_urgent_parked(project_name, priority, room // need)) and room - need * n < need:
         return f"{room} test slot(s) free, a run needs {need}, {need * n} {OWN_RESERVE} ({n})"
     return ""
+
+
+def line_ahead(priority: int | None, since: float | None = None) -> list[Path]:
+    """The waiters in the host's test-slot line (TESTS.resource) that go before a run at `priority` that
+    arrived at `since` (default now): every one for a routine run; for an urgent one (locks.URGENT_PRIORITY
+    or better) only those locks.urgent_order puts first (more urgent, or as urgent and older), as _host_line
+    serves the line. A routine waiter there (one the load guard holds included) keeps no place before it."""
+    q = locks.queued(checkcap.slot_dir(), TESTS.resource)
+    if priority is None or priority > locks.URGENT_PRIORITY:
+        return q
+    rank = locks.urgent_rank(priority, time.time() if since is None else since)
+    return [t for t in q if locks.urgent_rank(locks.ticket_priority(t), locks._arrival(t)) < rank]
 
 
 def own_urgent_parked(project_name: str | None, priority: int | None, fits: int = 0) -> int:
