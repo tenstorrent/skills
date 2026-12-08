@@ -4178,17 +4178,24 @@ def test_a_push_batch_held_by_the_load_guard_moves_its_checks_to_a_spill_host_on
     assert checkspill.holders(s.p.name) == [] and checkcap.state()["running"] == []
 
 
-def test_a_load_held_push_batch_check_with_no_spill_host_stays_here_beside_a_check_on_its_own_host():
+def test_a_load_held_push_batch_check_with_no_spill_host_stays_here_beside_a_check_on_its_own_host(monkeypatch):
     """A push batch's load-held retry moves its checks only when a spill host took them (a new claim): a later
     check pinned to its own host, with no spill host set or all refusing, keeps the run waiting here."""
     import types
-    from ttp import batch, push
+    from ttp import batch, push, testslots
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 0)
     cmds = push.check_list([{"run": "pytest tests"}, {"run": "make soak", "host": "check-host-b"}])
-    run, claims = [(c, f"e{i}", None) for i, c in enumerate(cmds)], []
-    stay = types.SimpleNamespace(_spill=lambda cmds, head, claims, held=False: cmds)
-    assert push.remote_host(cmds[1]) and batch.Batch._held_spill(stay, run, 0, "a" * 40, claims) is None
-    took = types.SimpleNamespace(_spill=lambda cmds, head, claims, held=False: claims.append("claim") or cmds)
-    assert batch.Batch._held_spill(took, run, 0, "a" * 40, claims) == run and claims == ["claim"]
+
+    def held(slot):   # the load guard holds the check here once, then lets it start
+        testslots.spill_now()
+        return "slot here"
+    for took in (False, True):
+        run, claims = [(c, f"e{i}", None) for i, c in enumerate(cmds)], []
+        b = types.SimpleNamespace(id="b1", _spill=lambda cmds, head, claims, held=False:
+                                  (took and claims.append(types.SimpleNamespace(host="check-host-a"))) or cmds)
+        got = batch.Batch._held_here(b, run, 0, "a" * 40, claims, held, "no slot")
+        assert push.remote_host(cmds[1]) and got == ("no slot" if took else "slot here", cmds[0]), (took, got)
+        assert len(claims) == took and [c for c, _, _ in run] == cmds
 
 
 def _spill_push(env, tmp_path, monkeypatch, cmd):

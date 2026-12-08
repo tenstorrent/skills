@@ -2592,14 +2592,13 @@ class Batch:
             if held[0]:
                 return slot
             slot.close()
-            held[0], t0 = True, time.time()
+            t0 = time.time()
             try:
-                return self._slot(head)
-            except BaseException:
-                held[0] = False   # no slot was taken (a spill host took the checks instead)
-                raise
+                slot = self._slot(head)   # raises when a spill host took the checks instead: none held here
             finally:
                 waited[0] += time.time() - t0   # its wait is no check time (gatetime.record)
+            held[0] = True
+            return slot
 
         def waits():
             return waited[0] + gatetime.lock_waits(env.get("TTP_RUN_DIR"), started)
@@ -2617,13 +2616,7 @@ class Batch:
             for n, (cmd, eid, parts) in enumerate(run):
                 if not (held[0] or push.remote_host(cmd) or checklane.is_light(str(cmd), light)
                         or (self.researched and (tree, str(cmd)) in self.failed_runs)):
-                    try:   # while the load guard holds this check here, the spill hosts are tried again
-                        with testslots.load_spill(lambda n=n: self._held_spill(run, n, head, claims)):
-                            slot = here(slot)
-                    except testslots.Spilled as moved:
-                        run[n:], cmd = moved.got, moved.got[0][0]
-                        say(f"push batch {self.id} checks on {head[:10]}: moved to spill host {claims[-1].host} "
-                            "while the load guard held them here")
+                    slot, cmd = self._held_here(run, n, head, claims, here, slot)
                 resume, extra = self._resume(cmd, tree, eid, env, slow)
                 if self.researched and (reuse := self.failed_runs.pop((tree, str(cmd)), None)):
                     rc, tail, reused = *reuse, True   # a search run again (_research) judges this tree's failed run again
@@ -2783,12 +2776,21 @@ class Batch:
             claims.append(claim)
         return out
 
-    def _held_spill(self, run: list, n: int, head: str, claims: list) -> list | None:
-        """_check's checks from run[n] on, sent to a spill host while the load guard holds them here
-        (testslots.load_spill), else None: they keep waiting here."""
-        k = len(claims)   # a new claim, not a check pinned to its own host, is a move
-        got = self._spill([c for c, _, _ in run[n:]], head, claims, held=True)
-        return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if len(claims) > k else None
+    def _held_here(self, run: list, n: int, head: str, claims: list, here, slot):
+        """_check's (`here(slot)`, run[n]'s check); while the load guard holds it there (testslots.load_spill), the
+        spill hosts are tried again and run[n:] moves to the first that takes them (its claim joins `claims`)."""
+        def move():
+            k = len(claims)   # a new claim, not a check pinned to its own host, is a move
+            got = self._spill([c for c, _, _ in run[n:]], head, claims, held=True)
+            return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if len(claims) > k else None
+        try:
+            with testslots.load_spill(move):
+                return here(slot), run[n][0]
+        except testslots.Spilled as moved:
+            run[n:] = moved.got
+            say(f"push batch {self.id} checks on {head[:10]}: moved to spill host {claims[-1].host} "
+                "while the load guard held them here")
+            return slot, run[n][0]
 
     def _respill(self, cmd, head: str, fault: dict, claims: list):
         """Check `cmd`, whose spill host failed (`fault`: ssh or the host, never the change), on the next spill
