@@ -997,7 +997,7 @@ class _SlotWait:
         room = free = max(0, min(top, pool - used))   # never more than the pool has left
         if kind is TESTS and room and (live := live_room(paths(max(pool, checkcap.cores()), kind))) is not None \
                 and live < room:
-            room, sized = live, f", sized to the host's free cores (at least {WORKERS_FLOOR})"
+            room, sized = live, sized + f", sized to the host's free cores (at least {WORKERS_FLOOR})"
         ps, own = paths(pool, kind), ([] if self.in_pool else
                                       own_paths(name, project_max(cfg, (pool, s[1]), kind, name), kind))
         own_free = _own_free(name, own, kind) if own else 0
