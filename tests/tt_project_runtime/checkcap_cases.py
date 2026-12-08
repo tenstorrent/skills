@@ -14106,6 +14106,26 @@ def test_a_run_over_the_load_waits_with_its_reason_for_every_priority_and_starts
         load[0] = 110.0
 
 
+def test_a_run_over_the_load_starts_with_the_workers_that_fit_and_waits_below_its_minimum(env, monkeypatch):
+    """Load 24.5 on 32 cores: a run wanting 8 workers starts now with the 7 that fit, and its grant line names
+    them; at load 31 not even checks.load_guard_min_workers fits, so it waits, as it does at 24.5 with a
+    minimum of 8."""
+    from ttp import testslots
+    load = [24.5]
+    _fake_load1(monkeypatch, load, cores=32)
+    monkeypatch.setattr(testslots, "sizes", lambda cfg=None, cores=None, kind=testslots.TESTS: (16, 8))
+    told = []
+    g = testslots.acquire("fit", told.append, wait_s=0.3)
+    assert g is not None and 2 <= g.k <= 7, (g and g.k, told)
+    assert any(f"{testslots.XDIST_ENV}={g.k}" in t and "checks.load_guard" in t for t in told), told
+    g.close()
+    load[0] = 31.0
+    assert testslots.acquire("full", wait_s=0.3) is None
+    load[0] = 24.5
+    monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD_MIN_WORKERS", "8")
+    assert "8 workers" in testslots.start_hot(workers=8)
+
+
 def _spill_tries(monkeypatch, frees_at):
     """push.spill_slot faked: no spill host takes the checks until call `frees_at` (None: never), then one does
     (a slot holding host spill-a's claim, the checks marked sent there). Returns the list of call times."""

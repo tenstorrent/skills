@@ -341,12 +341,29 @@ def recent_workers(now: float | None = None) -> int:
     return sum(1 for t in checkcap.held_since(paths(max(s[0], checkcap.cores()))) if t > since)   # unreadable: 0
 
 
+def load_guard_min_workers() -> int:
+    """checks.load_guard_min_workers: the fewest test workers a check run starts with under start_hot's
+    limit (TTP_CHECKS_LOAD_GUARD_MIN_WORKERS, else the account's setting, else WORKERS_FLOOR)."""
+    return _account_setting("TTP_CHECKS_LOAD_GUARD_MIN_WORKERS", "load_guard_min_workers") or WORKERS_FLOOR
+
+
+def load_fit() -> int | None:
+    """The most test workers a run may start now with the host's 1-minute load plus recent_workers() still
+    under start_hot's limit, or None with the guard off or the load unreadable."""
+    factor = load_guard_factor()
+    ld = checkcap._loadavg() if factor else float("nan")
+    if ld != ld or ld == float("inf"):
+        return None
+    return math.ceil(factor * load_cores() - ld - recent_workers()) - 1
+
+
 def start_hot(cfg: dict | None = None, workers: int | None = None) -> str:
     """Why no local check starts now, or "": the host's 1-minute load average, plus the workers of runs
     started within its lag (recent_workers), plus the workers this run would start (`workers`, default one
     run's top for the project of `cfg`, sizes(cfg)), is at or above checks.load_guard (load_guard_factor())
-    times the host's physical cores (load_cores()). The run's own workers count only up to just under that
-    limit, so a lone run always starts on an idle host. Unlike load_guard() no load pass lifts it, urgent and
+    times the host's physical cores (load_cores()). The run's own workers count only up to
+    load_guard_min_workers() and just under that limit: a run that fits fewer starts with those (_size takes
+    load_fit()), and a lone run always starts on an idle host. Unlike load_guard() no load pass lifts it, urgent and
     push runs included: they wait for the load to drop, keeping their place in the host's line. 0 turns it
     off; an unreadable load never holds a run."""
     factor = load_guard_factor()
@@ -357,7 +374,7 @@ def start_hot(cfg: dict | None = None, workers: int | None = None) -> str:
         return ""
     if workers is None:
         workers = (sizes(cfg) or (0, 0))[1]
-    workers = min(workers, math.ceil(factor * c) - 1)
+    workers = min(workers, load_guard_min_workers(), math.ceil(factor * c) - 1)
     recent = recent_workers()
     if ld + recent + workers < factor * c:
         return ""
@@ -970,12 +987,14 @@ class _SlotWait:
             return None
         pool, top = s
         top = max(1, min(top, self.most)) if self.most else top
+        sized = ""
+        if kind is TESTS and (fit := load_fit()) is not None and fit < top:   # start with what fits under the load
+            top, sized = max(1, fit), f", sized to fit the host's load under its cores (checks.load_guard)"
         self.guard = _grant_guard(kind)   # let go once it took its slots or found none
         # Slots in use over every pool file there may be (a pool that shrank leaves holders past its end).
         used = len(locks._slot_labels(paths(max(pool, checkcap.cores()), kind)))
         pool = pool_now(cfg, pool, used, kind=kind)
         room = free = max(0, min(top, pool - used))   # never more than the pool has left
-        sized = ""
         if kind is TESTS and room and (live := live_room(paths(max(pool, checkcap.cores()), kind))) is not None \
                 and live < room:
             room, sized = live, f", sized to the host's free cores (at least {WORKERS_FLOOR})"
