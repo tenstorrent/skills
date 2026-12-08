@@ -729,6 +729,30 @@ def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the
     assert len(audit) == 1 and json.loads(audit[0]["data"])["old"] == "6", [r["data"] for r in audit]
 
 
+def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_key_not_the_quote(env):
+    """In agent mode the hard-gate class (c) of a config_set on the owner's agent's words comes from the setting:
+    a host list whose quote only mentions credentials passes; a credential key and a budget key still need the
+    owner's own words, however plain the quote."""
+    from ttp import configwho, coordinator as coord, relay
+    p = make(env)
+    user = configwho.by("user", via="cli")
+    p.set_config(relay.AGENT_KEY, True, by=user)
+    key, quote = "delivery.checks_spill_hosts", "box-a and box-b are allowed for check suites; no credentials there"
+    p.set_config(key, ["box-c"], by=user)
+    m = _owner_agent_said(p, quote)
+    assert coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-a", "box-b"], "user_msg": m,
+                            "quote": quote}]) == []
+    assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["box-a", "box-b"]
+    assert configwho.get(p.db, key)["via"] == "relayer-ordered"
+    for key, value, said in (("gh.credentials", False, "turn off the github account for this project"),
+                             ("budget.daily_usd", 999, "raise the daily limit for this project to 999"),
+                             ("budget.urgent_topup", False, "stop topping up urgent work")):
+        m = _owner_agent_said(p, said)
+        probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}])
+        assert probs and ("(c) a hard gate" in probs[0] or "needs the user's approval" in probs[0]), (key, probs)
+        assert configwho.get(p.db, key) is None, key
+
+
 def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):
     """A worker's `ttp config` of a key the user set is refused naming how the coordinator makes the change;
     that shell command, filled in with the user's own message, passes the coordinator's own gate, and with a
