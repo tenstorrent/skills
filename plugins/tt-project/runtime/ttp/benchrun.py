@@ -224,6 +224,9 @@ def harness_ready(kind: str, version: str = "", root: Path | None = None) -> dic
             "sha256": got.get("sha256") or {}}
 
 
+CELL_TASKS_MAX = 512   # a cell's process cap (bench.cell_tasks_max; 0: none): runner's TasksMax scope
+
+
 def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None, timeout_s: float = 0) -> list[str]:
     """Write the harness arm's launch script (and config) into `run`; returns its argv. The prompt comes on
     stdin; the agent's trajectory (mini-swe-agent) goes to run/trajectory.json. A command mini-swe-agent runs
@@ -1270,7 +1273,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
             "model": arm["model"], "effort": arm["effort"], "timeout_s": opts["timeout_s"],
             "stall_s": opts["stall_s"], "prices": prices, "default_budget_usd": opts["budget_usd"],
             "budget_usd": None if prov.caps_budget and not (inst and provider == "claude") else opts["budget_usd"],
-            "nice": 0,
+            "nice": 0, "tasks_max": n if type(n := (cfg.get("bench") or {}).get("cell_tasks_max")) is int and n >= 0 else CELL_TASKS_MAX,
             **({"cell_net": {"bridge_sock": str(cell.sock("bridge"))}} if cell is not None else {}),
             **({"bridge": {"kind": "claude-cli", "model": arm["model"], "effort": arm["effort"],
                            "budget_usd": opts["budget_usd"]}} if inst and provider == "claude" else

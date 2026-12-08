@@ -346,3 +346,91 @@ def test_ttp_config_sets_the_cpu_ceiling_as_a_whole_share_0_to_100(env, capsys):
             cli.main(["config", "demo", "runner.cpu_ceiling_pct", val])
         assert "is not a number 0-100" in capsys.readouterr().err
         assert p.raw_config()["runner"]["cpu_ceiling_pct"] == 0
+
+
+def _cell_run(tmp_path, name, code, **spec):
+    run_dir = tmp_path / name
+    run_dir.mkdir()
+    (run_dir / "prompt.md").write_text("x")
+    (run_dir / "run.json").write_text(json.dumps({
+        "argv": [sys.executable, "-c", code], "env": {"PATH": os.environ["PATH"]}, "cwd": str(tmp_path),
+        "timeout_s": 30, "stall_s": 30, "provider": "fake", "nice": 0, **spec}))
+    return run_dir
+
+
+def test_a_bench_cell_runs_in_a_process_cap_scope_else_under_rlimit_nproc_and_as_before_without_one(env, tmp_path, monkeypatch, capsys):
+    import re
+    import resource
+    from ttp import runner
+    soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    code = "import resource; print('nproc', resource.getrlimit(resource.RLIMIT_NPROC)[0])"
+    nproc = lambda run: int(re.search(r"nproc (-?\d+)", (run / "output.jsonl").read_text()).group(1))   # noqa: E731
+    log = _fake_scope(tmp_path, monkeypatch).with_suffix(".log.run")
+    runner.supervise(run := _cell_run(tmp_path, "scope", code, tasks_max=64))
+    assert json.loads((run / "exit.json").read_text())["rc"] == 0
+    assert "TasksMax=64" in log.read_text() and "--unit=ttp-cell-" in log.read_text()
+    assert nproc(run) == soft, "in a scope: the scope caps it, not the user's limit"
+    log.unlink()
+    _fake_scope(tmp_path, monkeypatch, controllers="cpu memory")   # no pids controller: no scope can cap it
+    runner.supervise(run := _cell_run(tmp_path, "rlimit", code, tasks_max=64))
+    assert json.loads((run / "exit.json").read_text())["rc"] == 0 and not log.exists()
+    assert "RLIMIT_NPROC instead" in capsys.readouterr().out
+    assert nproc(run) != soft or soft == hard, "the user's limit, lowered to the cap"
+    _fake_scope(tmp_path, monkeypatch)
+    runner.supervise(run := _cell_run(tmp_path, "plain", code))
+    assert nproc(run) == soft and not log.exists(), "not a bench cell: as before"
+
+
+@pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,
+                    reason="RLIMIT_NPROC binds non-root Linux users")
+def test_a_fork_loop_under_the_cells_process_limit_stops_at_the_cap(tmp_path):
+    from ttp import runner
+    loop = ("import os, signal, sys, time\nkids = []\nfor _ in range(1500):\n    try:\n        pid = os.fork()\n"
+            "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(60)\n        os._exit(0)\n"
+            "    kids.append(pid)\nfor k in kids:\n    os.kill(k, signal.SIGKILL)\n    os.waitpid(k, 0)\nprint(len(kids))\n")
+    r = subprocess.run([sys.executable, "-c", loop], capture_output=True, text=True, timeout=120,
+                       preexec_fn=runner._nproc_preexec(None, 200))
+    assert r.returncode == 0, r.stderr
+    assert 0 < int(r.stdout) < 1500, "the loop met the limit long before its own end"
+
+
+def test_a_cells_scope_keeps_a_ceilinged_runs_cpu_limit_and_ends_a_new_session_left_in_it(env, tmp_path, monkeypatch, capsys):
+    from ttp import runner, workercpu
+    log = _fake_scope(tmp_path, monkeypatch).with_suffix(".log.run")
+    monkeypatch.setattr(workercpu, "unit_name", lambda kind: f"ttp-{kind}-1")
+    scope = tmp_path / "cgroup" / "fake.service" / "app.slice" / "ttp-cell-1.scope"   # under the manager's cgroup
+    scope.mkdir(parents=True)
+    code = ("import subprocess\nleft = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+            f"open({str(scope / 'cgroup.procs')!r}, 'w').write(str(left.pid))\n")
+    runner.supervise(run := _cell_run(tmp_path, "left", code, tasks_max=64))
+    assert json.loads((run / "exit.json").read_text())["rc"] == 0
+    pid = int((scope / "cgroup.procs").read_text())
+    stat = Path(f"/proc/{pid}/stat")
+    for _ in range(100):   # killed, then reaped by whoever adopted it
+        if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        raise AssertionError("the cell's new-session leftover outlived the cell")
+    assert "left in the cell's scope" in capsys.readouterr().out and "CPUQuota" not in log.read_text()
+    monkeypatch.setenv(workercpu.ENV, "50")   # started from a ceilinged run: the cell's scope keeps its ceiling
+    argv, cg, why = workercpu.cap_tasks(["true"], 8, "ttp-cell-2")
+    assert why is None and cg == f"0::/fake.service/{workercpu.SLICE}/ttp-cell-2.scope"
+    assert {f"--slice={workercpu.SLICE}", "TasksMax=8"} <= set(workercpu.scoped(argv)) and any(
+        o.startswith("CPUQuota=") for o in workercpu.scoped(argv))
+
+
+def test_what_is_left_in_a_cells_scope_at_its_end_is_killed_whatever_its_session(tmp_path, monkeypatch):
+    from ttp import cpuquota, workercpu
+    monkeypatch.setattr(cpuquota, "CGROUP_ROOT", tmp_path)
+    left = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        scope = tmp_path / "user.slice" / "ttp-cell-1.scope"
+        scope.mkdir(parents=True)
+        (scope / "cgroup.procs").write_text(f"{left.pid}\n")
+        assert workercpu.end_scope("0::/user.slice/ttp-cell-1.scope") >= 1
+        assert left.wait(timeout=10) == -signal.SIGKILL
+        assert workercpu.end_scope("0::/user.slice/gone.scope") == 0, "a scope already gone: nothing to do"
+    finally:
+        left.kill()

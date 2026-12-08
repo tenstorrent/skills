@@ -732,6 +732,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # limits every cell gets alike.
     "bench": {"arms": {}, "reps": 1, "timeout_s": 3600, "stall_s": 900, "budget_usd": 8.0, "test_timeout_s": 900,
               "scratch_home": True,
+              # cell_tasks_max: the most processes and threads one cell's agent may run (runner.py, a
+              # TasksMax scope, else RLIMIT_NPROC); 0: no cap. Unset: benchrun.CELL_TASKS_MAX.
+              "cell_tasks_max": None,
               # The model-bench suite's blind reviewers: the first entry is the main reviewer whose
               # grade decides "would land"; the rest are extras, reported but never gating.
               "blind_reviewers": None,

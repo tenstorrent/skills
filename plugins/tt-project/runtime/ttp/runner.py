@@ -46,6 +46,7 @@ It survives a daemon restart: the daemon re-adopts runs by run_dir, pid and boot
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -314,6 +315,26 @@ def _agent_preexec(nice: int):
         if os.getppid() != parent:   # the runner died before the signal was armed
             os._exit(1)
     return apply, True
+
+
+def _nproc_preexec(preexec, n: int):
+    """`preexec` plus RLIMIT_NPROC at this user's live tasks plus `n`: a rough cap where no scope can hold one."""
+    import resource
+    from . import leftoverstop
+    if not os.path.isdir("/proc"):   # no task count to start from (macOS): no cap rather than a wrong one
+        return preexec
+    live = 0
+    for pid in leftoverstop._uid_pids():
+        with contextlib.suppress(OSError):   # one that exits as it is counted
+            live += len(os.listdir(f"/proc/{pid}/task"))
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    cap = live + n if hard == resource.RLIM_INFINITY else min(hard, live + n)
+
+    def apply() -> None:
+        if preexec:
+            preexec()
+        resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
+    return apply
 
 
 def _start_watchdog(pgid: int):
@@ -662,7 +683,7 @@ def supervise(run_dir: Path) -> int:
     err = open(run_dir / "stderr.log", "wb")
     nice = int(spec.get("nice") or 0)
     preexec, _ = _agent_preexec(nice)
-    bridge, launch_auth, pumps, netfwd, cproc = None, False, [], None, None
+    bridge, launch_auth, pumps, netfwd, cproc, cap_cg = None, False, [], None, None, None
     try:
         if spec.get("bridge"):
             # The chat provider's loopback bridge: a thread of this process, so it ends with the run
@@ -723,6 +744,12 @@ def supervise(run_dir: Path) -> int:
                     durable_write(run_dir / workercpu.LABEL_FILE, label + "\n")
             except OSError:
                 pass
+        if spec.get("tasks_max"):   # a bench cell's process cap, ended whole at its end
+            from . import workercpu
+            argv, cap_cg, why = workercpu.cap_tasks(argv, int(spec["tasks_max"]), workercpu.unit_name("cell"))
+            if why:
+                print(f"runner: no process-cap scope ({why}): RLIMIT_NPROC instead", flush=True)
+                preexec = _nproc_preexec(preexec, int(spec["tasks_max"]))
         try:
             child = subprocess.Popen(argv, stdin=prompt, stdout=ends[out], stderr=ends[err], cwd=cwd, env=env,
                                      start_new_session=True, preexec_fn=preexec)
@@ -955,6 +982,10 @@ def supervise(run_dir: Path) -> int:
         except subprocess.TimeoutExpired:
             pass
     end_leftovers_within(child.pid, run_dir)
+    if cap_cg:   # what in the cell's scope left the agent's group: new sessions, orphans
+        from . import workercpu
+        if n := workercpu.end_scope(cap_cg):
+            print(f"runner: ended {n} processes left in the cell's scope", flush=True)
     remove_files(spec.get("private_files") or [])
     remove_tmp(run_dir, spec)
     if held:

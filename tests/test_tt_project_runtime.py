@@ -567,6 +567,15 @@ def env(tmp_path, monkeypatch, _git_session, _short_tmp):
     # would guard a test's pushes with the installed runtime and that run's project, not the code under test.
     monkeypatch.setenv("PATH", os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
                                                if not _run_wrapper_dir(d)))
+    # Nor does a run ask or start a real systemd scope (a bench cell's process cap): systemctl finds no
+    # manager, systemd-run only runs the command.
+    fake_sd = tmp_path / "fake-systemd"
+    fake_sd.mkdir()
+    (fake_sd / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    (fake_sd / "systemctl").chmod(0o755)
+    (fake_sd / "systemd-run").write_text('#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+    (fake_sd / "systemd-run").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_sd}{os.pathsep}{os.environ['PATH']}")
     # A run's environment makes every git fsync its objects (project.git_fsync_env); test repositories
     # need no power-loss durability, and on some filesystems each `git add` then takes 20x longer.
     # Tests of those settings set and inspect them explicitly.

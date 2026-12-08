@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -55,6 +56,7 @@ LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
 LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
 SWEEP_S = 5              # how often keep_low looks for new sessions of a run
 PROBE_CACHE_S = 60       # how long _why_not's answer holds
+END_ROUNDS, END_GAP_S = 5, 0.05   # end_scope: reads of a scope's processes, and the wait between them
 NAME = "ttp-cpu-ceiling"   # SCOPE_SH's $0
 LABEL_ENV = "TTP_CPU_LABEL"   # a run's label file, for SCOPE_SH to rewrite should its scope not start
 # `sh -c SCOPE_SH NAME <mark> <once file> <fallback nice> <systemd-run options> <command...>`: the scope's
@@ -168,17 +170,62 @@ def wrap(argv: list, pct: int, name: str) -> tuple[list, str]:
         return list(argv), "no extra CPU ceiling (the command already runs in a CPU-quota group)"
     if why := _why_not():
         return list(argv), f"no CPU ceiling ({why}); lowest CPU priority (nice {LOW_NICE})"
+    ceiling, cores, quota, host = _ceiling(pct)
+    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *ceiling]
+    return _in_scope(argv, name, opts, LOW_NICE), (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={WEIGHT}"
+                                                    + (f"; all workers {host}% of the cores)" if host else ")"))
+
+
+def _ceiling(pct: int) -> tuple[list, int, int, int]:
+    """The systemd-run options of a `pct` CPU ceiling (in SLICE where the host share is on), the cores, the
+    quota and the host share."""
     cores = _cpus()
     quota = max(1, round(cores * pct / 100)) * 100
     host = host_pct()
     if host:
         _slice_quota(cores, host)
-    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *([f"--slice={SLICE}"] if host else []),
-            "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={WEIGHT}"]
+    return [*([f"--slice={SLICE}"] if host else []), "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={WEIGHT}"], cores, quota, host
+
+
+def _in_scope(argv: list, name: str, opts: list, low: int) -> list:
     mark = os.path.join(tempfile.gettempdir(), f"{name}.starting")
-    cmd = ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(LOW_NICE), " ".join(opts), *argv]
-    return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={WEIGHT}"
-                 + (f"; all workers {host}% of the cores)" if host else ")"))
+    return ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(low), " ".join(opts), *argv]
+
+
+def cap_tasks(argv: list, n: int, name: str) -> tuple[list, str | None, str | None]:
+    """`argv` in a scope of at most `n` tasks (TasksMax), its cgroup line (end_scope) and None, or `argv`,
+    None and why no scope can hold one. Started in a ceilinged run (ENV), the scope keeps that run's ceiling:
+    leaving the run's scope must not lift it."""
+    if why := cpuquota._systemd("pids"):
+        return list(argv), None, why
+    cg, why = cpuquota.manager()
+    if why:
+        return list(argv), None, why
+    ceiling = _ceiling(int(pct))[0] if (pct := os.environ.get(ENV)) else []
+    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", "-p", f"TasksMax={n}", *ceiling]
+    where = SLICE if f"--slice={SLICE}" in opts else "app.slice"
+    return _in_scope(argv, name, opts, 0), f"0::{cg.rstrip('/')}/{where}/{name}.scope", None
+
+
+def end_scope(cg: str) -> int:
+    """SIGKILL every process left in cap_tasks' scope (`cg`: its /proc/self/cgroup line), whatever its session."""
+    d = cpuquota.CGROUP_ROOT / cg.removeprefix("0::").lstrip("/")
+    n = 0
+    for _ in range(END_ROUNDS):   # a fork between the read and the kill shows in the next read
+        try:
+            pids = [int(x) for x in (d / "cgroup.procs").read_text().split()]
+        except (OSError, ValueError):
+            return n
+        if not pids:
+            break
+        n += len(pids)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(END_GAP_S)
+    return n
 
 
 def scoped(argv: list) -> list | None:

@@ -2656,9 +2656,11 @@ def test_bench_run_arm_harness_types_parse_install_once_into_the_bench_folder_an
     ws.mkdir()
     oc = {"provider": "chat", "model": "org/m", "effort": "max", "harness": "opencode", "harness_install": inst}
     run = tmp_path / "run"
-    benchrun.launch(run, ws, "Do the thing.", oc, _bench_opts(tmp_path, dry_run=False), {}, [], dict(os.environ))
+    benchrun.launch(run, ws, "Do the thing.", oc, _bench_opts(tmp_path, dry_run=False), {"bench": {"cell_tasks_max": 64}},
+                    [], dict(os.environ))
     spec = json.loads((run / "run.json").read_text())
     assert spec["openai_env"] is True and spec["argv"] == ["/bin/sh", str(run / "harness.sh")]
+    assert spec["tasks_max"] == 64, "the cell's process cap is bench.cell_tasks_max"
     argv = (run / "argv.txt").read_text().splitlines()
     assert argv == ["run", "--format", "json", "--auto", "-m", "bench/org/m", "Do the thing."], argv
     conf = json.loads((run / "seen-config.json").read_text())
