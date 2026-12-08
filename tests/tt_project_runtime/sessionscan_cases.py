@@ -204,6 +204,10 @@ def test_sessionscan_codex_looks_in_the_days_of_the_session_only(tmp_path, monke
     c = Codex()
     assert c.session_paths(v7, "", {}) == [rollout] and c.session_saved(v7, "/w", {})
     assert c.session_paths(_SS_SID, "", {}) == [plain]   # no time in the id: the last three days
+    ahead = home / "sessions" / time.strftime("%Y/%m/%d", time.gmtime(time.time() + 86400)) / "rollout-x-cccc-dddd.jsonl"
+    ahead.parent.mkdir(parents=True, exist_ok=True)
+    ahead.write_text("{}\n")
+    assert c.session_paths("cccc-dddd", "", {}) == [ahead]   # filed by a local date ahead of UTC
     assert c.session_paths("x*", "", {}) == []
     assert c.session_paths("aaaa-bbbb", "", {}) == [] and not c.session_saved("aaaa-bbbb", "/w", {})
     monkeypatch.undo()
