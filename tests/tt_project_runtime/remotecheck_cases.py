@@ -622,6 +622,76 @@ def test_ttp_checks_host_refuses_a_host_the_project_may_not_check_on_and_runs_no
         assert not log.exists() and not (run / "checks.json").exists()
 
 
+def test_ttp_checks_host_refusal_reads_spill_hosts_every_check_list_and_the_account_ban(env, monkeypatch):
+    """--host accepts a delivery.checks_spill_hosts entry under the spill pool's own rules (a paused one is
+    refused), a host named only by a task check or another repo's checks, and refuses any of them the account's
+    checks.no_spill_hosts bans. A spill host forced here or there loses its spill pick."""
+    from ttp import checkspill, cli, push
+    p = make(env)
+    cfg = {"delivery": {"checks_spill_hosts": ["spill1"], "task_checks": [{"run": "a", "host": "tbox"}],
+                        push.BY_REPO: {"other": [{"run": "b", "host": "rbox"}]}}}
+    monkeypatch.setattr(checkspill, "allowed", lambda _p, _c, h: "paused (spill1)" if h == "spill1" else "")
+    assert cli._checks_host_refusal(p, cfg, "spill1") == "paused (spill1)"
+    assert [cli._checks_host_refusal(p, cfg, h) for h in ("tbox", "rbox", "local")] == ["", "", ""]
+    monkeypatch.setattr(checkspill, "allowed", lambda *a: "")
+    assert cli._checks_host_refusal(p, cfg, "spill1") == ""
+    monkeypatch.setattr(checkspill, "no_spill", lambda: ["spill1", "rbox"])
+    for h in ("spill1", "rbox"):
+        assert "banned for every project by the account's checks.no_spill_hosts" in cli._checks_host_refusal(p, cfg, h)
+    c = push.Check("pytest -q")
+    c.spill_host = "spill1"
+    for alias, at in (("local", ""), ("box1", "box1")):
+        assert [push.remote_host(x) for x in push.force_host([c], alias)] == [at]
+    assert c.spill_host == "spill1"
+
+
+def test_ttp_checks_host_survives_a_detached_start_its_queued_start_and_a_daemon_restart(env, tmp_path,
+                                                                                        monkeypatch):
+    """A detached `ttp checks --host box1` keeps --host: queued for the daemon (a boxed caller) and started from
+    that queue, in the child's argv and checks.pid, and in the daemon's restart from checks.pid."""
+    import argparse
+    from ttp import checkdirs, cli, detach, push, worktree
+    from ttp import daemon as dmod
+    p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
+    p.set_config("delivery.checks_host", "box1")
+    monkeypatch.setattr(push, "_boxed", lambda: True)
+    cli.main(["checks", "--detach", "--fresh", "--host", "box1", "--", "true"])
+    q = next((p.state / detach.QUEUE).glob("*.json"))
+    assert json.loads(q.read_text())["checks"]["host"] == "box1"
+    got, start = [], cli._checks_start
+    monkeypatch.setattr(cli, "_checks_start", lambda a, *x: got.append(a) or os.getpid())
+    monkeypatch.setattr(detach, "renice", lambda *a: None)
+    detach.tend(p)
+    assert got and got[0].host == "box1"
+    argvs, children, real = [], [], subprocess.Popen
+
+    def popen(argv, **kw):   # the launcher's child: recorded, then a stand-in that ends at once
+        if list(argv[1:4]) != ["-m", "ttp", "checks"]:
+            return real(argv, **kw)
+        argvs.append(list(argv))
+        children.append(real([sys.executable, "-c", "import sys; sys.stdin.read()"], **kw))
+        return children[-1]
+    monkeypatch.setattr(cli, "_checks_start", start)
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+    cleanup = checkdirs.cleanup
+    monkeypatch.setattr(checkdirs, "cleanup", lambda *x, **k: (children[0].wait(timeout=60), cleanup(*x, **k)))
+    run_dir = tmp_path / "det"
+    run_dir.mkdir()
+    a = argparse.Namespace(fresh=False, full=False, light=False, no_device=False, release=False, purpose=None,
+                           cmd=["true"], host="box1")
+    cli._checks_start(a, run_dir, "", "a" * 40, {**os.environ, "TTP_PROJECT": str(p.base)})
+    assert children[0].wait(timeout=60) == 0
+    info = cli._read_checks_pid(run_dir)
+    assert argvs[0][argvs[0].index("--host") + 1] == "box1" and info["host"] == "box1"
+    monkeypatch.setattr(worktree, "is_git", lambda _p: True)
+    monkeypatch.setattr(worktree, "_git", lambda _p, *args: "a" * 40 if args[0] == "rev-parse" else "")
+    d = dmod.Daemon(p.base)
+    started = []
+    monkeypatch.setattr(d, "_start_checks", lambda path, out, run_id, tid, extra, arrived=None: started.append(extra) or True)
+    assert d._restart_checks(1, run_dir, {**info, "worktree": str(tmp_path)}, "r1") == ""
+    assert started[0][started[0].index("--host") + 1] == "box1"
+
+
 def test_ttp_checks_on_a_check_host_run_while_a_power_cycle_of_this_host_is_announced(env, tmp_path, monkeypatch,
                                                                                       capsys):
     """Note 46355c6a511ad7ea: checks that all run on delivery.checks_host are not refused (75) by an announced

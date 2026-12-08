@@ -8183,7 +8183,8 @@ def _checks_detach(a, run_dir: Path, p: Project | None, top: str = "", head: str
         detach.enqueue(p.state, rc, run_dir / CHECKS_OUT, [], top or os.getcwd(), env,
                        checks={"worktree": top, "head": head, "cmd": list(a.cmd), "fresh": bool(a.fresh),
                                "full": bool(getattr(a, "full", False)), "need": need, **_harness_purpose(a),
-                               **({"target": a.target} if getattr(a, "target", None) else {})})
+                               **({"target": a.target} if getattr(a, "target", None) else {}),
+                               **({"host": a.host} if getattr(a, "host", None) else {})})
         print("ttp checks: queued; the daemon starts them outside this command's sandbox")
     else:
         detach.withdraw(rc)   # a marker left without a request (no daemon to take it)
