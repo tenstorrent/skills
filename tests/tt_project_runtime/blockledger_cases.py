@@ -77,6 +77,19 @@ def test_block_ledger_refusals_are_one_row_per_run_and_rule(env):
     assert [(r["rule"], r["n"], r["start"]) for r in rs] == [("full_suite", 10, pytest.approx(now - 7100, abs=1))]
 
 
+
+def test_block_ledger_a_projects_local_guard_refusal_is_a_guard_row(env):
+    from ttp import blockledger as bl
+    p = make(env)
+    now = time.time()
+    t = _bl_task(p, "refused by a local guard", "queued", now)
+    p.db.x("INSERT INTO runs(task,role,status,started,ended) VALUES(?,?,?,?,?)", (t, "worker", "ok", now - 7200, now - 7000))
+    d = p.state / "runs" / str(p.db.one("SELECT max(id) AS i FROM runs")["i"])
+    d.mkdir(parents=True)
+    (d / "refusals.jsonl").write_text(json.dumps({"ts": now - 7100, "kind": "local:no_raw_device.py"}) + "\n")
+    rs = [r for r in bl.rows(p.db, now - 86400, now) if r["source"] == "refusal"]
+    assert [(r["rule"], r["safety"]) for r in rs] == [("local:no_raw_device.py", "guard")]
+
 @pytest.mark.parametrize("reason,kind,want", [
     ("waiting on resource:blx-device", "waiting", "held resource"),
     ("check:abc123 failed", "blocked", "check"),

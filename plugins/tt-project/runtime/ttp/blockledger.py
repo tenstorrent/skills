@@ -15,7 +15,7 @@ told the allowed way and went on) holds 0 minutes but keeps its count. Refusals 
 `top` lists the day's convenience rules with the most minutes (safety rows are listed apart and never
 retire items; `listed` leaves out NOT_TOP and 0-minute rows); `digest_lines` shows each as a
 'top blocker' until `ttp blocked --done <key> --how TEXT`
-(kv `blockledger:done:<key>`), and 'came back' when a done rule holds time again within BACK_S.
+(kv `blockledger:done:<key>`), and 'came back' when a done rule holds time again in the last day, within BACK_S of its mark.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import re
 import time
 from pathlib import Path
 
-from . import convgate, deadwait, glmguard, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
+from . import convgate, deadwait, glmguard, localfault, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
 from .db import DB, START_PASSED
 from .util import loads_dict
 
@@ -257,7 +257,8 @@ def _refusals(db: DB, since: float, until: float) -> list[dict]:
                 kind = str(rec.get("guard") or rec.get("kind") or rec.get("rule") or "refusal")
                 e = by.setdefault(kind, {"ts": ts, "n": {}, "guard": False, "moved": True})
                 e["ts"], e["n"][name] = min(e["ts"], ts), e["n"].get(name, 0) + 1
-                e["guard"] |= rec.get("class") == "harmful" or rec.get("kind") in GUARD_KINDS
+                e["guard"] |= (rec.get("class") == "harmful" or rec.get("kind") in GUARD_KINDS
+                               or localfault.guard_kind(rec.get("kind")))   # a project's own `local:<file>` guard too
                 e["moved"] &= rec.get("class") == REDIRECT or (
                     not back and rec.get("class") is None and rec.get("kind") in MOVES_ON)
         for kind, e in by.items():   # the hook and glmguard both log a GLM refusal: count it once
@@ -411,7 +412,8 @@ def done(db: DB, key: str, how: str) -> None:
 
 
 def status(db: DB, now: float, rs: list[dict] | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
-    """(the day's top convenience rules not yet done, [(key, how)] of done ones that held time again within BACK_S)."""
+    """(the day's top convenience rules not yet done, [(key, how)] of done ones that held time again in the last day).
+    A mark stays BACK_S, but a return that ended over a day ago is old news and lists its key no more."""
     marks = {r["key"][len(DONE):]: (r["ts"], json.loads(r["value"]).get("how", ""))
              for r in db.q("SELECT key, value, ts FROM kv WHERE key LIKE ? AND ts>=?", (DONE + "%", now - BACK_S))}
     opened = top(db, now, 50, rs=rs)
@@ -420,7 +422,8 @@ def status(db: DB, now: float, rs: list[dict] | None = None) -> tuple[list[dict]
         since = min(ts for ts, _ in marks.values())
         for r in listed(rows(db, since, now)):
             k = key_of(r["rule"])
-            if k in marks and r["safety"] == "convenience" and r["start"] > marks[k][0]:
+            if (k in marks and r["safety"] == "convenience" and r["start"] > marks[k][0]
+                    and r["end"] >= now - 86400):
                 back.append((k, marks[k][1]))
                 marks.pop(k)
     gone = {k for k, _ in back} | set(marks)

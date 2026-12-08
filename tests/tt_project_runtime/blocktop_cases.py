@@ -70,6 +70,22 @@ def test_block_top_a_done_rule_that_holds_time_again_comes_back(env):
     assert not any("came back" in l for l in quiet)
 
 
+def test_block_top_a_return_that_ended_over_a_day_ago_is_no_longer_listed_as_came_back(env):
+    from ttp import blockledger as bl, rulecite
+    p = make(env)
+    now = time.time()
+    t = _bt_hold(p, now, 60 * 60, "keep the 60 min hold for the nightly job")
+    key = bl.key_of(next(r for r in bl.rows(p.db, now - 70 * 3600, now) if r["task"] == t)["rule"])
+    bl.done(p.db, key, "lowered it to 5 min")
+    p.db.x("UPDATE kv SET ts=? WHERE key=?", (now - 72 * 3600, bl.DONE + key))   # marked before the hold began
+    p.db.x("UPDATE tasks SET status='done', updated=? WHERE id=?", (now - 48 * 3600, t))
+    p.db.x("INSERT INTO events(ts,source,kind,text,data,status,task) VALUES(?,?,?,?,?,?,?)",
+           (now - 48 * 3600, "t", "task_done", f"#{t} held done", None, "handled", t))   # ended two days ago
+    assert bl.status(p.db, now)[1] == []
+    assert not any("came back" in l for l in rulecite.digest_lines(p.db, now))
+    assert bl.status(p.db, now - 40 * 3600)[1] == [(key, "lowered it to 5 min")], "within its day it came back"
+
+
 def test_blocked_done_command_records_the_key_and_needs_how(env, capsys, monkeypatch):
     from ttp import blockledger as bl, cli
     p = make(env)
