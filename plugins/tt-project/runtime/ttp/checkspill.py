@@ -2277,21 +2277,23 @@ def here_lines(project_name: str) -> list[str]:
     return out
 
 
-def policy_why(cfg: dict, off: str) -> str:
-    """Why spill policy keeps a run here before host eligibility or availability is considered."""
-    return ("spill first is off (delivery." + FIRST_KEY + ")" if not first(cfg) else
+def policy_why(cfg: dict, off: str, held: bool = False) -> str:
+    """Why spill policy keeps a run here before host eligibility or availability is considered. A run the
+    load guard `held` here has waited, as spill first off asks (after_s), so spill first no longer keeps it."""
+    return ("spill first is off (delivery." + FIRST_KEY + ")" if not (held or first(cfg)) else
             "kept off every spill host" if all_off(off) else "")
 
 
-def spill_run(p, cfg: dict, cmds: list, tell, what: str = "", off: str = "", why_here: str = "") -> tuple[Any, list]:
+def spill_run(p, cfg: dict, cmds: list, tell, what: str = "", off: str = "", why_here: str = "",
+              held: bool = False) -> tuple[Any, list]:
     """For a run that takes no `ttp checks` slot here (the push batch's suite, an after-landing suite):
     (claim, `cmds`) with each check that may spill sent to the spill host checkspill.pick claimed, sized to its
     worker grant (cli._spill_to, as `ttp checks` spills), the rest here; (None, `cmds`) when it stays here,
     with why recorded (note_here). Tried only with spill hosts set and spill first on (first); `off` as pick's.
-    The caller closes the claim once the run ends."""
+    The caller closes the claim once the run ends. `held`: the load guard holds the run here (policy_why)."""
     if not hosts(cfg):
         return None, cmds
-    why = policy_why(cfg, off) or here_why(cmds, cfg)
+    why = policy_why(cfg, off, held) or here_why(cmds, cfg)
     if why:
         note_here(p.name, why, what)
         return None, cmds

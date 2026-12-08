@@ -2595,6 +2595,9 @@ class Batch:
             held[0], t0 = True, time.time()
             try:
                 return self._slot(head)
+            except BaseException:
+                held[0] = False   # no slot was taken (a spill host took the checks instead)
+                raise
             finally:
                 waited[0] += time.time() - t0   # its wait is no check time (gatetime.record)
 
@@ -2612,6 +2615,15 @@ class Batch:
             slow.unlink(missing_ok=True)   # this head's run only
         try:
             for n, (cmd, eid, parts) in enumerate(run):
+                if not (held[0] or push.remote_host(cmd) or checklane.is_light(str(cmd), light)
+                        or (self.researched and (tree, str(cmd)) in self.failed_runs)):
+                    try:   # while the load guard holds this check here, the spill hosts are tried again
+                        with testslots.load_spill(lambda n=n: self._held_spill(run, n, head, claims)):
+                            slot = here(slot)
+                    except testslots.Spilled as moved:
+                        run[n:], cmd = moved.got, moved.got[0][0]
+                        say(f"push batch {self.id} checks on {head[:10]}: moved to spill host {claims[-1].host} "
+                            "while the load guard held them here")
                 resume, extra = self._resume(cmd, tree, eid, env, slow)
                 if self.researched and (reuse := self.failed_runs.pop((tree, str(cmd)), None)):
                     rc, tail, reused = *reuse, True   # a search run again (_research) judges this tree's failed run again
@@ -2757,18 +2769,25 @@ class Batch:
             say(f"suite cost not recorded: {e}")
         return None
 
-    def _spill(self, cmds: list, head: str, claims: list) -> list:
+    def _spill(self, cmds: list, head: str, claims: list, held: bool = False) -> list:
         """`cmds` with those that may spill sent to a spill host (checkspill.spill_run, with its worker grant, as
         `ttp checks` spills them), the rest here; its claim joins `claims`. Never fails the batch."""
         try:
             claim, out = checkspill.spill_run(self.p, self.p.config(), cmds, say,
-                                              f"push batch {self.id} checks on {head[:10]}", self.spill_off)
+                                              f"push batch {self.id} checks on {head[:10]}", self.spill_off,
+                                              held=held)
         except Exception as e:   # the spill hosts are a speed-up: the checks run here instead
             say(f"spill hosts not tried ({e}): the checks run here")
             return cmds
         if claim is not None:
             claims.append(claim)
         return out
+
+    def _held_spill(self, run: list, n: int, head: str, claims: list) -> list | None:
+        """_check's checks from run[n] on, sent to a spill host while the load guard holds them here
+        (testslots.load_spill), else None: they keep waiting here."""
+        got = self._spill([c for c, _, _ in run[n:]], head, claims, held=True)
+        return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if any(map(push.remote_host, got)) else None
 
     def _respill(self, cmd, head: str, fault: dict, claims: list):
         """Check `cmd`, whose spill host failed (`fault`: ssh or the host, never the change), on the next spill

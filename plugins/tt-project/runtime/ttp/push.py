@@ -1187,8 +1187,8 @@ def move_off(cmds: list, host: str, head: str, say: Callable[[str], None], proj:
 
 
 def spill_slot(cmds: list, head: str, say: Callable[[str], None], proj: Project | None = None,
-               what: str = "push checks") -> tuple[Any, list]:
-    """With delivery.checks_spill_first on and spill hosts set, the push checks `cmds` go to a spill host
+               what: str = "push checks", held: bool = False) -> tuple[Any, list]:
+    """With delivery.checks_spill_first on (or `held` by the load guard: checkspill.policy_why) and spill hosts set, the push checks `cmds` go to a spill host
     before any place here, as `ttp checks` and the push batch send theirs (checkspill.spill_run): (a slot
     holding that host's claim and no slot here, `cmds` sent there; a check that may not spill but is cheap
     runs here beside them), else (None, `cmds`): check_slot then. A check's own "host" stays its own. The
@@ -1199,7 +1199,8 @@ def spill_slot(cmds: list, head: str, say: Callable[[str], None], proj: Project 
     if proj is None or not cmds or os.environ.get(checkcap.HELD_ENV):
         return None, cmds
     try:
-        claim, out = checkspill.spill_run(proj, proj.config(), cmds, say, f"{what} on {head[:10]}")
+        claim, out = checkspill.spill_run(proj, proj.config(), cmds, say, f"{what} on {head[:10]}",
+                                           held=held)
     except Exception as e:   # noqa: BLE001
         say(f"spill hosts not tried ({e}): the checks run here")
         return None, cmds
@@ -1221,7 +1222,7 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
         return slot, out
 
     def again():
-        got = spill_slot(cmds, head, say, proj, what)
+        got = spill_slot(cmds, head, say, proj, what, held=True)
         return got if got[0] is not None else None
     try:
         with testslots.load_spill(again):

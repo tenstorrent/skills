@@ -4148,6 +4148,36 @@ def test_a_push_batch_spills_its_checks_first_and_a_spill_host_fault_reruns_them
     assert checkspill.holders(s.p.name) == [], "the claim ends with the batch"
 
 
+def test_a_push_batch_held_by_the_load_guard_moves_its_checks_to_a_spill_host_once_one_frees(
+        env, tmp_path, monkeypatch, capsys):
+    """A push batch whose spill host was busy at start and whose checks the load guard then holds here tries the
+    spill hosts again while it waits, with delivery.checks_spill_first off too, and runs them on the first that
+    frees, the load here unchanged."""
+    from ttp import batch, checkcap, checkspill, pushq, testslots
+    log, seen = tmp_path / "where.log", tmp_path / "probed"
+    s = _spill_batch(env, tmp_path, monkeypatch, f"pwd >> {log}")
+    s.p.set_config("delivery.checks_spill_first", False)
+    monkeypatch.setattr(checkspill, "_PROBE", _idle_probe().replace(
+        'echo "ttp-spill $c 0 $n 0"', f'l=0; test -e {seen} || {{ touch {seen}; l=$c; }}\necho "ttp-spill $c $l $n 0"'))
+    monkeypatch.setattr(testslots, "POLL_S", 0.02)
+    monkeypatch.setattr(checkcap, "POLL_S", 0.02)
+    monkeypatch.setattr(testslots, "LOAD_SPILL_S", 0.2)
+    _fake_load1(monkeypatch, [110.0])
+    monkeypatch.setattr(pushq, "batch_argv", lambda marker: [sys.executable, "-c", "pass"])
+    _pq_hand_off(env, s)
+    bid = _pq_batch(s)
+    marker = pathlib.Path(s.p.db.one("SELECT marker FROM push_batches WHERE id=?", (bid,))["marker"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setenv("TTP_RUN_DIR", read_dict(marker)["check_report_dir"])
+    assert batch.run_batch(s.p, marker) == 0
+    out = capsys.readouterr().out
+    assert read_dict(marker)["outcome"] == "pushed", (read_dict(marker), out)
+    where = log.read_text().splitlines()
+    assert len(where) == 1 and REMOTE_MARK in where[0], (where, out)
+    assert "moved to spill host check-host-a while the load guard held them here" in out, out
+    assert checkspill.holders(s.p.name) == [] and checkcap.state()["running"] == []
+
+
 def _spill_push(env, tmp_path, monkeypatch, cmd):
     """A _push_setup project whose push checks (`cmd`) may spill to the one allowed host check-host-a."""
     from ttp import checkspill, machines

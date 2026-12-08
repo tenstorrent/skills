@@ -14113,7 +14113,8 @@ def _spill_tries(monkeypatch, frees_at):
     from ttp import checkcap, push
     calls = []
 
-    def fake(cmds, head, say, proj=None, what="push checks"):
+    def fake(cmds, head, say, proj=None, what="push checks", held=False):
+        assert held == bool(calls), "only a try while the load guard holds the run bypasses spill first"
         calls.append(time.time())
         if frees_at is None or len(calls) < frees_at:
             return None, cmds
