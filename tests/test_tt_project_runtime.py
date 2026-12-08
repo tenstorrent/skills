@@ -41307,7 +41307,8 @@ def test_home_zone_follow_hands_a_user_set_zone_back_to_the_workstation(env):
     from ttp import cli, configwho, timefmt
     p = make(env)
     cli.main(["config", "demo", "home_timezone", "Europe/Paris"])
-    with pytest.raises(ValueError):   # a coordinator never undoes the user's choice on its own
+    timefmt.set_home(p, "Asia/Tokyo", "laptop")
+    with pytest.raises(configwho.Protected):   # a coordinator never undoes the user's choice on its own
         p.set_config("home_timezone", "follow", by=configwho.by("coordinator", via="config_set"))
     cli.main(["config", "demo", "home_timezone", "follow"])
     raw = p.raw_config()
@@ -41315,6 +41316,9 @@ def test_home_zone_follow_hands_a_user_set_zone_back_to_the_workstation(env):
     assert timefmt.set_home(p, "Asia/Tokyo", "laptop", "ttp connect from laptop")
     assert timefmt.follow_push(p, "Europe/Berlin", "laptop")
     assert p.raw_config()["home_timezone"] == "Europe/Berlin"
+    cli.main(["config", "demo", "home_timezone", "Europe/Paris"])
+    timefmt.set_home(p, "Asia/Tokyo", "laptop")
+    assert _home_feed(p)[-1] == "Home time zone kept Europe/Paris (set by the user), workstation laptop reports Asia/Tokyo."
 
 
 def test_the_spend_push_carries_this_machines_zone(env, monkeypatch):

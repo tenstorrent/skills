@@ -271,6 +271,8 @@ def pin(p, by) -> None:
     if (who == "user" or who == "coordinator" and (by or {}).get("via") == "cli") \
             and p.raw_config().get(FROM_KEY) != USER:
         p.set_config(FROM_KEY, USER, by=by)
+        if p.established():   # each workstation zone is logged afresh against this choice
+            p.db.set_kv(KEPT_KEY, "")
 
 
 def follow(p, by) -> None:
