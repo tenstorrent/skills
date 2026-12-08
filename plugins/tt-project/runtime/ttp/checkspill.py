@@ -200,8 +200,8 @@ REAP_AFTER_MIN = 120   # a folder of the ssh user with no process in it, untouch
 # processes all work outside its folder): those are never removed. One of the ssh user's with none of these
 # and older than REAP_AFTER_MIN is a run that died with its host or its link (no EXIT trap ran) and is
 # removed. Another user's folder, whose processes cannot be read, and every folder on a host without /proc
-# or GNU find, count while under RUNNING_MAX_AGE_MIN old.
-_PROBE = ("command -v git >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 || exit 3\n"
+# or GNU find, count while under RUNNING_MAX_AGE_MIN old. A removed run's temp root (remotecheck.scratch_dir) goes with it.
+_PROBE = (remotecheck.RM_FN + "command -v git >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 || exit 3\n"
           "c=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)\n"
           "m=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)\n"
           "t=${TMPDIR:-/tmp}; t=${t%/}; r=$(cd \"$t\" 2>/dev/null && pwd -P)\n"
@@ -219,7 +219,7 @@ _PROBE = ("command -v git >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 || e
           "    case \"$live\" in *\" ${d##*/ttp-check.} \"*) [ -n \"$p\" ] && { n=$((n+1)); continue; };; esac\n"
           "    if [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then n=$((n+1)); continue; fi\n"
           f"    if [ -n \"$(find \"$d\" -maxdepth 0 -mmin -{FRESH_MIN} 2>/dev/null)\" ]; then n=$((n+1))\n"
-          f"    elif [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{REAP_AFTER_MIN} 2>/dev/null)\" ]; then rm -rf \"$d\" 2>/dev/null; fi\n"
+          f"    elif [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{REAP_AFTER_MIN} 2>/dev/null)\" ]; then _ttp_rm \"$d\" \"{remotecheck.SCRATCH_BASE}/ttp-rc-${{d##*/ttp-check.}}\"; fi\n"
           "  done\n"
           "else\n"
           "  n=$(find \"$t\" -maxdepth 1 -name 'ttp-check.*' -type d "

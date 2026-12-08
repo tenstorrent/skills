@@ -68,6 +68,12 @@ TIMING = re.compile(r"Timeout(Error|Expired)?\b|timed out|took too long|too slow
 ENV_DIR = ".git/ttp-env"   # the pinned Python env's maker and lock in the run folder (runnerenv.remote_lines)
 SHIP_DIR = ".git/ttp-py"   # where shipped Python files go in the run folder: never in the tree the check sees
 RUN_PID = ".git/ttp-run.pid"   # the run script's pid in the run folder: checkspill never removes a live run's folder
+SCRATCH_BASE = "/tmp"   # a run's temp root goes here (scratch_dir): short on every host
+# Removes each folder given that is this user's and no link; a tree a check made read-only gets write and search
+# rights first. One line names a folder still left, never rm's own errors (a run's output stays readable).
+RM_FN = ('_ttp_rm() { for d; do [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue; '
+         'rm -rf "$d" 2>/dev/null || { chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d" 2>/dev/null; } '
+         '|| echo "ttp: could not remove $d" >&2; done; }\n')
 NO_ENV = "no-env"     # ... and when the pinned Python env cannot be made there (runnerenv.remote_lines): a host fault
 NO_WRAP = "no-wrap"   # the exit marker's form when the remote wrapper is missing there: a host fault
 WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP_REFUSED_ENV): a host fault
@@ -463,12 +469,12 @@ def _priority(prio: tuple[list, list] | None) -> str:
 # The host's end of a run (its EXIT trap; @Q@ is the run's directory, quoted): what the command left
 # behind ends with it. Its group, then (Linux /proc) every process of this user, bar this shell and its
 # ancestors, whose working directory or an argument is in that directory, the run's own; then the directory.
-_END = """_ttp_end() {
+_END = RM_FN + """_ttp_end() {
   set +e
   cd / || :
   [ -n "${pid:-}" ] && kill -KILL -"$pid" 2>/dev/null
   if [ -r /proc/self/status ]; then
-    root=@Q@ keep=" $$ " p=$$
+    keep=" $$ " p=$$
     while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
       p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null) || p=; keep="$keep$p "
     done
@@ -476,11 +482,14 @@ _END = """_ttp_end() {
       n=${d#/proc/}
       case $keep in *" $n "*) continue ;; esac
       [ -O "$d" ] || continue
-      case $(readlink "$d/cwd" 2>/dev/null) in "$root"|"$root"/*) kill -KILL "$n" 2>/dev/null; continue ;; esac
-      tr '\\0' / < "$d/cmdline" 2>/dev/null | grep -qF -- "$root/" && kill -KILL "$n" 2>/dev/null
+      c=$(readlink "$d/cwd" 2>/dev/null) a=$(tr '\\0' / < "$d/cmdline" 2>/dev/null)
+      for root in @Q@ "$_ttp_s"; do
+        case $c in "$root"|"$root"/*) kill -KILL "$n" 2>/dev/null; continue 2 ;; esac
+        case $a in *"$root/"*) kill -KILL "$n" 2>/dev/null; continue 2 ;; esac
+      done
     done
   fi
-  rm -rf @Q@
+  _ttp_rm @Q@ "$_ttp_s"
 }
 trap _ttp_end EXIT
 """
@@ -492,7 +501,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     (setsid, else perl's setpgrp), with stdin from /dev/null and Ctrl-C and quit at their default, and a watcher that stops that group (TERM,
     then KILL after STOP_GRACE_S) once ssh's stdin ends: without a tty, ssh signals nothing when the
     local side stops or dies, and the command would run on. Then the exit-code marker, and the
-    directory is removed, with what the command left in it (_END), also when a hangup, interrupt or TERM ends the script.
+    directory and its temp root (scratch_dir) are removed, with what the command left in them (_END), also when a hangup, interrupt or TERM ends the script.
     The script's pid goes in RUN_PID first, so the spill probe never removes the folder of a run still going. With `wrap`, the command runs behind it, and a wrapper that is missing or not
     executable there prints the marker's NO_WRAP form instead of starting anything, and one that exits
     FAULT_RC after writing the file WRAP_REFUSED_ENV names prints its WRAP_REFUSED form. With `prio`, it all
@@ -503,13 +512,14 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     starts the command (its own `set -e` step tripping on a busy host) is then a host fault, not the check's exit."""
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
-    tmp = f"{q}/.git/ttp-temp"
-    cmd = (f"mkdir -p {tmp}\nexport TMPDIR={tmp} TMP={tmp} TEMP={tmp} PYTEST_DEBUG_TEMPROOT={tmp} "
-           f"GIT_CEILING_DIRECTORIES=\"${{GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}}\"{tmp}:{q}/.git\n{cmd}")
+    # The temp root comes in as $1 (_ttp_s below): a wrapper that resets the environment passes it on.
+    cmd = ('_ttp_t=$1; shift; mkdir -p "$_ttp_t"\nexport TMPDIR="$_ttp_t" TMP="$_ttp_t" TEMP="$_ttp_t" '
+           'PYTEST_DEBUG_TEMPROOT="$_ttp_t" GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}'
+           f'$_ttp_t:"{q}/.git\n{cmd}')
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
         w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME" GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES"'
-    run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)}".lstrip()
+    run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)} ttp \"$_ttp_s\"".lstrip()
     has = ""
     if wrap:
         exe = shlex.quote(wrap[0])
@@ -527,10 +537,13 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     stop = ("[ -n \"$pid\" ] && { kill -TERM -$pid 2>/dev/null || kill -TERM $pid 2>/dev/null; }; "
             "[ -n \"$watch\" ] && kill $watch 2>/dev/null; exit")
     traps = "".join(f"trap '{stop} {128 + n}' {sig}\n" for sig, n in (("HUP", 1), ("INT", 2), ("TERM", 15)))
-    return (f"cd {q} || exit 97\npid=; watch=\n{owner}{UNBUFFERED}{_END.replace('@Q@', q)}{traps}"
+    # A short temp root of the run's own (scratch_dir), made fresh: one already there is not ours, and the
+    # run's temp files then go in its own folder.
+    scratch = f"_ttp_s={shlex.quote(scratch_dir(shlex.split(q)[0]))}; mkdir -m 700 \"$_ttp_s\" 2>/dev/null || _ttp_s={q}/.git/ttp-temp\n"
+    return (f"cd {q} || exit 97\n{scratch}pid=; watch=\n{owner}{UNBUFFERED}{_END.replace('@Q@', q)}{traps}"
             f"{{ echo $$ > {RUN_PID}; }} 2>/dev/null\n"
             f"{exports_}{has}"
-            f"if command -v bash >/dev/null 2>&1; then set -- {run}; else set -- {w} sh -e -c {shlex.quote(cmd)}; fi\n"
+            f"if command -v bash >/dev/null 2>&1; then set -- {run}; else set -- {w} sh -e -c {shlex.quote(cmd)} ttp \"$_ttp_s\"; fi\n"
             f"{_priority(prio)}"
             # A background job's stdin is /dev/null unless redirected: the watcher reads ssh's from fd 3.
             "exec 3<&0\n"
@@ -587,6 +600,12 @@ def upload_slot(host: str, wait_s: float | None = None):
             _say(f"waiting for a copy slot to {host}: {UPLOADS_PER_HOST} copies to it from this machine run now")
             told = now
         time.sleep(min(2.0, max(0.05, end - now)))
+
+
+def scratch_dir(run_dir: str) -> str:
+    """The temp root of the check run in `run_dir` (a ttp-check.<id> folder): <SCRATCH_BASE>/ttp-rc-<id>, about 30
+    bytes. Under the run's folder, sockets tests made in pytest's temp tree passed the 107-byte AF_UNIX limit."""
+    return f"{SCRATCH_BASE}/ttp-rc-{run_dir.rstrip('/').rsplit('/', 1)[-1].removeprefix('ttp-check.')}"
 
 
 def mktemp_cmd(env=None) -> str:

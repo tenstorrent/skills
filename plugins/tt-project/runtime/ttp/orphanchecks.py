@@ -122,26 +122,29 @@ fi
 
 def reap_script(dirs: list[str], grace_s: int) -> str:
     """The host's side of a reap: for each checkout, the process groups of this user's processes working in
-    it, by number (TERM, then KILL after `grace_s`), never this script's own; then the folder goes.
+    it or its run's temp root (remotecheck.scratch_dir), by number (TERM, then KILL after `grace_s`), never this
+    script's own; then both folders go (remotecheck.RM_FN).
     One REAP_MARK line per checkout: "<mark> <dir> <groups, comma-separated or ->".
     The processes working in it come from one `find` over /proc where find has -lname (GNU, BSD), not a
     `readlink` per process of the account: on a busy host that loop forked thousands of times and the
     cleanup after every check ran for minutes (a fake-ssh test on a loaded test host overran its limit)."""
-    calls = "".join(f"_ttp_reap {shlex.quote(d)} {shlex.quote(_lname(d))}\n" for d in dirs)
-    return ("me=$(id -u); mine=$(ps -o pgid= -p $$ | tr -d ' ')\n"
+    from .remotecheck import RM_FN, scratch_dir
+    calls = "".join(f"_ttp_reap {shlex.quote(d)} {shlex.quote(_lname(d))} {shlex.quote(scratch_dir(d))} "
+                    f"{shlex.quote(_lname(scratch_dir(d)))}\n" for d in dirs)
+    return (f"{RM_FN}me=$(id -u); mine=$(ps -o pgid= -p $$ | tr -d ' ')\n"
             "lname=; find /proc/self/cwd -maxdepth 0 -lname x >/dev/null 2>&1 && lname=1\n"
             "_ttp_reap() {\n"
             "d=$1\n"
             "[ ! -e \"$d\" ] || [ -O \"$d\" ] || return 0\n"
             "if [ -n \"$lname\" ]; then\n"
             "ps_=$(find /proc/[0-9]*/cwd -maxdepth 0 -user \"$me\" \\( -lname \"$2\" -o -lname \"$2/*\" "
-            "-o -lname \"$2 (deleted)\" \\) 2>/dev/null)\n"
+            "-o -lname \"$2 (deleted)\" -o -lname \"$4\" -o -lname \"$4/*\" -o -lname \"$4 (deleted)\" \\) 2>/dev/null)\n"
             "else\n"
             "ps_=\n"
             "for p in /proc/[0-9]*; do\n"
             "[ -O \"$p\" ] || continue\n"
             "c=$(readlink \"$p/cwd\" 2>/dev/null) || continue\n"
-            "case \"$c\" in \"$d\"|\"$d\"/*|\"$d (deleted)\") ps_=\"$ps_ $p/cwd\";; esac\n"
+            "case \"$c\" in \"$d\"|\"$d\"/*|\"$d (deleted)\"|\"$3\"|\"$3\"/*|\"$3 (deleted)\") ps_=\"$ps_ $p/cwd\";; esac\n"
             "done\n"
             "fi\n"
             "gs=\"\"\n"
@@ -154,7 +157,7 @@ def reap_script(dirs: list[str], grace_s: int) -> str:
             "for g in $gs; do kill -TERM \"-$g\" 2>/dev/null; done\n"
             f"[ -z \"$gs\" ] || sleep {int(grace_s)}\n"
             "for g in $gs; do kill -KILL \"-$g\" 2>/dev/null; done\n"
-            "rm -rf \"$d\"\n"
+            "_ttp_rm \"$d\" \"$3\"\n"
             f"set -- $gs; IFS=,; echo {REAP_MARK} \"$d\" \"${{*:--}}\"; unset IFS\n"
             "}\n"
             f"{calls}exit 0")

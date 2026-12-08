@@ -5377,15 +5377,17 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
 @pytest.mark.parametrize("stopped", [False, True], ids=["pass", "killed"])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "environment-resetting-wrapper"])
 @pytest.mark.parametrize("inherited", [None, "", "populated"], ids=["unset", "empty", "populated"])
-def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapped, inherited):
-    """A remote check's pytest tree is inside the run directory its EXIT trap removes, on a pass or a stop."""
+def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, monkeypatch, stopped, wrapped, inherited):
+    """A remote check's pytest tree is in the run's own temp root (scratch_dir), which its EXIT trap removes
+    with the run directory, on a pass or a stop."""
     from ttp import remotecheck
+    monkeypatch.setattr(remotecheck, "SCRATCH_BASE", str(tmp_path))
     q = tmp_path / "ttp-check.temp 0001"
+    scratch = pathlib.Path(remotecheck.scratch_dir(str(q)))
     q.mkdir()
     subprocess.run(["git", "init", "-q", str(q)], check=True)
     inherited_ceiling = str(tmp_path / "inherited-ceiling") if inherited else ""
-    expected_ceilings = ([inherited_ceiling] if inherited_ceiling else []) + [
-        str(q / ".git" / "ttp-temp"), str(q / ".git")]
+    expected_ceilings = ([inherited_ceiling] if inherited_ceiling else []) + [str(scratch), str(q / ".git")]
     host_tmp = tmp_path / "host-tmp"
     host_tmp.mkdir()
     seen, pidf = tmp_path / "temp-tree", tmp_path / "temp.pid"
@@ -5422,14 +5424,72 @@ def test_remote_check_pytest_temp_goes_with_its_run_dir(tmp_path, stopped, wrapp
         else:
             assert proc.wait(timeout=20) == 0
         tree = pathlib.Path(seen.read_text())
-        assert tree.is_relative_to(q / ".git" / "ttp-temp"), "pytest escaped the check's private scratch"
-        assert not tree.exists() and not q.exists(), "the check's temp tree outlived its run"
+        assert tree.is_relative_to(scratch), "pytest escaped the check's private scratch"
+        assert not tree.exists() and not q.exists() and not scratch.exists(), "the check's temp tree outlived its run"
     finally:
         proc.kill()
         proc.wait()
         if pidf.exists():
             with contextlib.suppress(OSError, ValueError):
                 os.kill(int(pidf.read_text()), signal.SIGKILL)
+
+
+def test_a_remote_check_runs_temp_root_is_short_enough_for_unix_sockets():
+    """A run's temp root is a short folder of its own, not <run>/.git/ttp-temp: a socket a test binds in
+    pytest's tree there stays under the 107-byte AF_UNIX limit."""
+    from ttp import remotecheck
+    run_dir = "/tmp/ttp-check.0123abcdXy7Qp2Lm"   # mktemp_cmd's shape: <8 hex host tag><8 random>
+    root = remotecheck.scratch_dir(run_dir)
+    sock = f"{root}/pytest-of-checkusr/pytest-123/test_syslog_handler_sends_rec0/log.sock"
+    assert len(root) < 60 and len(sock) < 107 and not root.startswith(run_dir + "/"), (root, len(sock))
+
+
+def _rc_read_only_tree(top: pathlib.Path) -> None:
+    """A read-only file and a read-only folder holding a file, as tests on a check host leave them."""
+    (top / "ro-dir").mkdir(parents=True)
+    (top / "ro-dir" / "f").write_text("x")
+    (top / "ro-file").write_text("x")
+    (top / "ro-file").chmod(0o444)
+    (top / "ro-dir").chmod(0o555)
+
+
+@pytest.mark.skipif(not shutil.which("dash") and sys.platform != "linux", reason="needs a POSIX sh")
+@pytest.mark.parametrize("end", ["pass", "timeout", "reap"])
+def test_a_remote_check_run_removes_read_only_trees_in_its_folder_and_temp_root(tmp_path, monkeypatch, end):
+    """Tests leave read-only files and folders in the run folder and its temp root: the run's end (a pass, or
+    a timeout, where ssh's stdin closes), and a later reap, still remove both, and print no rm errors."""
+    from ttp import orphanchecks, remotecheck
+    monkeypatch.setattr(remotecheck, "SCRATCH_BASE", str(tmp_path))
+    q = tmp_path / "ttp-check.ro000001"
+    scratch = pathlib.Path(remotecheck.scratch_dir(str(q)))
+    (q / ".git").mkdir(parents=True)
+    shell = shutil.which("dash") or "sh"
+    try:
+        if end == "reap":
+            for top in (q, scratch):
+                _rc_read_only_tree(top)
+            r = subprocess.run([shell, "-c", orphanchecks.reap_script([str(q)], 1)], capture_output=True, text=True,
+                               timeout=60)
+        else:
+            started = tmp_path / "started"
+            make = (f"for t in . \"$TMPDIR\"; do mkdir -p \"$t/ro-dir\"; echo x > \"$t/ro-dir/f\"; "
+                    "echo x > \"$t/ro-file\"; chmod 444 \"$t/ro-file\"; chmod 555 \"$t/ro-dir\"; done; "
+                    f"touch {shlex.quote(str(started))}" + ("; exec sleep 60" if end == "timeout" else ""))
+            proc = subprocess.Popen([shell, "-c", remotecheck._run_script(shlex.quote(str(q)), "", make, "M:")],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if end == "timeout":
+                assert _wait_for(started.exists), "the check started"
+                proc.stdin.close()
+            proc.wait(timeout=60)
+            r = subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.read(), proc.stderr.read())
+            proc.stdin.close()
+            assert started.exists(), r
+        assert not q.exists() and not scratch.exists(), r
+        assert "Permission denied" not in r.stderr and "could not remove" not in r.stderr, r.stderr
+    finally:
+        for top in (q, scratch):
+            subprocess.run(["chmod", "-R", "u+rwX", str(top)], capture_output=True)
+            shutil.rmtree(top, ignore_errors=True)
 
 
 def test_a_tree_copy_timeout_clears_only_once_a_test_copy_to_the_host_finishes_in_time(env, tmp_path, monkeypatch):
