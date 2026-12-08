@@ -157,7 +157,7 @@ def _git(cwd, *args: str) -> str:
 def task_diff(p, task: dict, branch: str) -> tuple[Path, dict | None, str]:
     """(repo, changed paths, error) of task `task`'s `branch` in the task's own code repository: its worktree
     when it has one (a linked worktree reads the refs of the repository it belongs to, wherever that is), else
-    the project root. The base is the task's recorded fork point there, else the project's base branch. The
+    the project root. The base is the task's own start there (worktree.own_base). The
     error ('' when none) names a branch or base that does not resolve there: the caller fails loudly on it."""
     from . import worktree
     path = Path(p.worktrees) / f"t{task['id']}"
@@ -166,11 +166,9 @@ def task_diff(p, task: dict, branch: str) -> tuple[Path, dict | None, str]:
         return root, None, f"task #{task['id']} has no branch on record and no worktree branch"
     if not _git(root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}"):
         return root, None, f"branch {branch} of task #{task['id']} does not exist in {root}"
-    base = worktree.fork_point(root, task["id"])
-    if not base:
-        base = worktree.resolve_base(p)
-        if not _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
-            return root, None, f"no fork point of task #{task['id']} and no base {base} in {root}"
+    base = worktree.own_base(p, task, branch, root)[0]
+    if not base or not _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
+        return root, None, f"no fork point of task #{task['id']} and no base {base} in {root}"
     return root, worktree.diff_lines(p, [branch], base=base, root=root) or {}, ""
 
 

@@ -847,8 +847,8 @@ def _branch_diff(p: Project, task: dict):
         wt = Path(p.worktrees) / f"t{task['id']}"
         root = wt if worktree.is_git(wt) else Path(p.root)
         head = task.get("branch") or ("HEAD" if root == wt else "")
-        base = worktree.fork_point(root, task["id"]) or worktree.resolve_base(p)
-        if not head or not base:
+        base = head and worktree.own_base(p, task, head, root)[0]   # rebased onto a newer base: from that base
+        if not base:
             return None
         got = subprocess.run(["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff", "-U0", f"{base}...{head}"],
                              capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S)

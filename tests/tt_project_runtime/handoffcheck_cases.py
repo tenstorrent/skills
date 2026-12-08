@@ -1421,6 +1421,38 @@ def test_the_slop_gate_is_the_same_on_a_glm_run_and_never_blocks_on_a_broken_sca
     assert "time budget" in got["notes"][0], got
 
 
+def test_the_slop_gate_scans_only_the_branchs_own_commits_after_a_rebase_onto_a_newer_base(env):
+    """A branch rebased (or merged) onto a newer base tip keeps its old recorded fork point: the commits
+    between it and the new base are other tasks', so their slop is never the hand-off's; the slop of the
+    branch's own commit still is. A stacked task's fork point, past the base branch, stays its base."""
+    from ttp import handoffcheck, worktree
+    p, git, commit = _scope_repo(env)
+    main = git("rev-parse", "--abbrev-ref", "HEAD")
+    fork = git("rev-parse", "HEAD")
+    commit("src/other_task.py", _SLOPPY)   # another task lands on the base after this task's worktree was made
+    for how in ("rebase", "merge"):
+        git("checkout", "-q", "-b", f"ttp/slop-{how}", fork)
+        commit(f"src/own_{how}.py", "def own(v):\n    return v + 1\n")
+        git(how, "-q", *(["--no-edit"] if how == "merge" else []), main)
+        git("checkout", "-q", main)
+        task = _slop_task(p, "claude", "opus", f"ttp/slop-{how}", fork)
+        assert handoffcheck.verdict(p, {}, task, {"status": "done"}, None) == {}, how
+        assert git("rev-parse", worktree.own_base(p, task, f"ttp/slop-{how}")[0]) == git("rev-parse", main), how
+    git("checkout", "-q", "ttp/slop-rebase")
+    commit("src/own_sloppy.py", _SLOPPY.replace("calc", "calc_own"))
+    git("checkout", "-q", main)
+    task = _slop_task(p, "claude", "opus", "ttp/slop-rebase", fork)
+    got = handoffcheck.verdict(p, {}, task, {"status": "done"}, None)
+    out = got["failed"]["output"]
+    assert "de-slop scan" in out and "own_sloppy.py" in out and "other_task.py" not in out, got
+    stacked = git("rev-parse", "ttp/slop-merge")
+    git("checkout", "-q", "-b", "ttp/slop-stacked", stacked)
+    commit("src/stacked.py", "def stacked(v):\n    return v - 1\n")
+    git("checkout", "-q", main)
+    task = _slop_task(p, "claude", "opus", "ttp/slop-stacked", stacked)
+    assert git("rev-parse", worktree.own_base(p, task, "ttp/slop-stacked")[0]) == stacked
+
+
 def test_the_slop_scan_gets_only_the_time_left_before_the_checks_deadline(env, monkeypatch):
     """By the Stop hook's deadline the slop scan's budget is cut to the time left (never its full
     SLOP_BUDGET_S), and a deadline already past skips the scan with the time-budget note."""

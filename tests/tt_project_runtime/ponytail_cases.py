@@ -609,3 +609,32 @@ def test_a_code_workers_own_lane_checks_spec_steps_claims_and_stored_states_as_b
                  "every state the daemon really stores for each new record or class",
                  "the feature run on its own diff"):
         assert part in text, part
+
+
+def test_a_task_continuing_a_parent_on_its_unlanded_head_is_measured_by_its_own_commits(env, monkeypatch):
+    """A task continuing a code task starts on that task's unlanded head and inherits its fork point: its size
+    is its own commit past that head, never the parent's commits as well."""
+    from ttp import ponytail, worktree
+    monkeypatch.delenv("TTP_TEST_PONYTAIL")
+    p = make(env)
+
+    def commit(path, name, lines):
+        (path / name).write_text("".join(f"{name} {i}\n" for i in range(lines)))
+        _git_out(path, "add", name)
+        _git_out(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name)
+
+    parent = p.db.add_task("part 1", "spec", kind="code", tier="standard", origin="coordinator")
+    path, branch = worktree.ensure(p, p.db.task(parent))
+    commit(path, "one.py", 30)
+    commit(path, "two.py", 30)
+    p.db.update_task(parent, status="failed", branch=branch)
+    child = p.db.add_task("part 2", "spec", kind="code", tier="standard", origin="coordinator",
+                          labels=[f"continues:{parent}"])
+    path, branch = worktree.ensure(p, p.db.task(child))
+    assert _git_out(path, "rev-parse", "HEAD").strip() == _git_out(p.root, "rev-parse", p.db.task(parent)["branch"]).strip()
+    commit(path, "own.py", 5)
+    p.db.update_task(child, branch=branch)
+    head = _git_out(path, "rev-parse", "HEAD").strip()
+    task = p.db.task(child)
+    assert _git_out(p.root, "rev-list", "--count", f"{worktree.own_base(p, task, branch)[0]}..{head}").strip() == "1"
+    assert ponytail.own_size(p, task, branch, head) == (5, True)

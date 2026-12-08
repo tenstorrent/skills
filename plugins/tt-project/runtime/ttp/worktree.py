@@ -3034,7 +3034,7 @@ def diff_lines(p: Project | None, refs: list[str], base: str = "", root: Path | 
     return out or None
 
 
-def own_base(p: Project, task: dict, ref: str) -> tuple[str, str]:
+def own_base(p: Project, task: dict, ref: str, root: Path | None = None) -> tuple[str, str]:
     """(base, its name) a task's change on `ref` is measured from by size (the split check): of the
     task's fork point (the commit its worktree started from), the configured base (resolve_base), the
     push branch, the remote's default branch (a pull request's usual target) and the push branch's
@@ -3042,7 +3042,9 @@ def own_base(p: Project, task: dict, ref: str) -> tuple[str, str]:
     fewest commits on `ref` (`git rev-list --count base..ref`); ties keep that order. A branch the worker
     made from another base than the project's (a draft PR's branch from the default branch), or from the
     push branch's history before a rewrite, is then measured by its own commits, not by the gap between
-    the two bases. Accepted gap: a PR's target is
+    the two bases, a branch rebased onto a newer base by its commits past that base, and a task continuing a
+    code task on that task's unlanded head (a branch of its own) by its commits past that head. Refs are read in
+    repo `root` (default the project root). Accepted gap: a PR's target is
     not read from the forge (no network here): the remote's default branch stands for it."""
     from .landed import retired_tips
     d = p.config().get("delivery") or {}
@@ -3051,19 +3053,22 @@ def own_base(p: Project, task: dict, ref: str) -> tuple[str, str]:
         configured = resolve_base(p)
     except RuntimeError:
         configured = ""
-    default = _git(p.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
+    repo = root or p.root
+    default = _git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
+    old = p.db.task(old_id) if (old_id := continues_id(task)) else None
+    parent = old["branch"] if old and old["kind"] == "code" and old["branch"] else ""   # started on its unlanded head
     cands = [f"{FORK_POINT_REF}{task['id']}", configured, *((f"origin/{push}", push) if push else ()), default,
-             *retired_tips(p)]
-    found = _resolve_refs(p, [*cands, ref])
+             *retired_tips(p), parent]
+    found = _resolve_refs(p, [*cands, ref], repo)
     if not found.get(ref):
         return configured, configured
     best, seen = None, set()
     for cand in cands:
         sha = found.get(cand)
-        if not sha or sha in seen:
+        if not sha or sha in seen or cand in (ref, task.get("branch")):   # a branch is never its own base (a root on it)
             continue
         seen.add(sha)
-        n = _git(p.root, "rev-list", "--count", f"{sha}..{found[ref]}", check=False)
+        n = _git(repo, "rev-list", "--count", f"{sha}..{found[ref]}", check=False)
         if n.isdigit() and (best is None or int(n) < best[0]):
             name = (f"the commit its worktree started from, {sha[:12]}" if cand.startswith(FORK_POINT_REF) else
                     f"a retired push-branch tip, {sha[:12]}" if cand == sha else cand)
