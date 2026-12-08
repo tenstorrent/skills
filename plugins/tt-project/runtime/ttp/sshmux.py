@@ -24,6 +24,8 @@ from . import project, util
 ENV = "TTP_SSH_REUSE"
 SLOW_ENV = "TTP_SSH_SLOW_MUX_S"
 MARK = "# tt-project ssh wrapper"
+SLOW_MUX_S = 20      # ssh.slow_mux_s default: a reused master's session setup this slow stops it
+SLOW_MUX_MAX = 86400  # a larger ssh.slow_mux_s is no real threshold: off
 
 
 def enabled(cfg: dict | None) -> bool:
@@ -34,10 +36,10 @@ def enabled(cfg: dict | None) -> bool:
 
 
 def slow_mux_s(cfg: dict | None) -> int:
-    """ssh.slow_mux_s as whole seconds (default 20; 0, or a value that is no number of 0 to 86400: off)."""
+    """ssh.slow_mux_s as whole seconds (default SLOW_MUX_S; 0, or a value that is no number of 0 to SLOW_MUX_MAX: off)."""
     ssh = (cfg or {}).get("ssh")
-    v = ssh.get("slow_mux_s", 20) if isinstance(ssh, dict) else 20
-    return int(util.num_in(v, 0, 86400, 0))
+    v = ssh.get("slow_mux_s", SLOW_MUX_S) if isinstance(ssh, dict) else SLOW_MUX_S
+    return int(util.num_in(v, 0, SLOW_MUX_MAX, 0))
 
 
 def env(cfg: dict | None) -> dict[str, str]:
