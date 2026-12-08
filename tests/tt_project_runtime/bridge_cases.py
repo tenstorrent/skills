@@ -2149,9 +2149,10 @@ def test_bridge_agent_alert_grace_min_is_retired_and_an_upgrade_drops_it(env):
     assert cli._drop_retired_keys(p) == [], "a rerun is a no-op"
 
 
-def test_bridge_session_record_is_written_private_and_removed_on_exit(tmp_path):
+def test_bridge_session_record_is_written_private_and_outlives_its_command(tmp_path):
     # cells: session-record
     # The tagged remote command run here by sh, as the box's login shell would, under a temp cache dir.
+    # Its parent (this test, standing in for the session's sshd) still runs: the record stays after it.
     import os
     import subprocess
     from ttp import bridge_relay
@@ -2160,11 +2161,13 @@ def test_bridge_session_record_is_written_private_and_removed_on_exit(tmp_path):
     for tail, rc in ((f'cat "$ttp_rec" > {seen}; stat -c %a "$ttp_rec" >> {seen}; echo "$$" >> {seen}', 0),
                      ("exit 3", 3)):
         cmd = bridge_relay.tagged(["ssh", "--", "box-a", tail], "aaaaaaaaaaaa/box a/auto/0001")[-1]
-        r = subprocess.run(["sh", "-c", cmd], env=dict(os.environ, XDG_CACHE_HOME=str(cache)), timeout=30)
-        assert r.returncode == rc
-        assert (cache / "tt-project").is_dir() and list((cache / "tt-project").iterdir()) == []   # removed on exit
-    sshd_pid, shell_pid, mode, own = seen.read_text().split()
+        r = subprocess.run(["sh", "-c", cmd], env=dict(os.environ, XDG_CACHE_HOME=str(cache)), timeout=30,
+                           stderr=subprocess.PIPE, text=True)
+        assert r.returncode == rc and r.stderr.splitlines()[-1] == f"ttp-bridge-end {rc}"
+        assert [f.name for f in (cache / "tt-project").iterdir()] == ["bridge-aaaaaaaaaaaa+box_a+auto+0001.pid"]
+    sshd_pid, shell_pid, start, mode, own = seen.read_text().split()
     assert sshd_pid == str(os.getpid()) and shell_pid == own and mode == "600"
+    assert start == _start_time(os.getpid())
 
 
 def test_bridge_session_drops_earlier_records_whose_pids_are_all_gone(tmp_path):
@@ -2185,15 +2188,16 @@ def test_bridge_session_drops_earlier_records_whose_pids_are_all_gone(tmp_path):
     cmd = bridge_relay.tagged(["ssh", "--", "box-a", "true"], "aaaaaaaaaaaa/box-a/auto/0004")[-1]
     r = subprocess.run(["sh", "-c", cmd], env=dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache")), timeout=30)
     assert r.returncode == 0
-    assert sorted(f.name for f in recs.iterdir()) == [f"{mine}0002.pid", "bridge-aaaaaaaaaaaa+box-b+auto+0003.pid"]
+    assert sorted(f.name for f in recs.iterdir()) == [f"{mine}0002.pid", f"{mine}0004.pid",   # 0004: the new one
+                                                      "bridge-aaaaaaaaaaaa+box-b+auto+0003.pid"]
 
 
 def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_path):
     # cells: record-cleanup
     # The box's sshd made the stale session non-dumpable: ss shows no pid for its port (a fake ss says
     # nothing), so only its record finds it. A record whose pids are all dead is dropped; a record
-    # naming a live pid (another program, another account, our own sshd) stays for its session's
-    # own trap to remove, and its processes are left alone; another computer's record stays.
+    # naming a live pid (another program, another account, our own sshd) stays, and its processes
+    # are left alone; another computer's record stays.
     import os
     import shlex
     import subprocess
@@ -2227,8 +2231,8 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
         assert "kept rec 1 another account" in out or os.getuid() == 0
         assert not any(f" {dead.pid} " in f" {ln} " for ln in out)
         mine_left = sorted(f.name for f in recs.iterdir() if f.name.startswith("bridge-aaaaaaaaaaaa"))
-        # 0001: its sshd was just ended, its trap removes the record; 0002/0003 name a live pid
-        # (a reused one, pid 1); 0004's pids are all dead: dropped.
+        # 0001: its sshd was live when read, the next cleanup or session drops it; 0002/0003 name a
+        # live pid (a reused one, pid 1); 0004's pids are all dead: dropped.
         assert mine_left == ["bridge-aaaaaaaaaaaa+box-a+auto+0001.pid", "bridge-aaaaaaaaaaaa+box-a+auto+0002.pid",
                              "bridge-aaaaaaaaaaaa+box-a+auto+0003.pid"]
         stale.wait(timeout=10)
@@ -2243,7 +2247,7 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
 def test_bridge_box_cleanup_keeps_a_record_with_one_dead_and_one_live_pid(tmp_path):
     # cells: record-cleanup
     # A record is dropped only when every pid it names is gone: one live pid, here the second,
-    # keeps the record for its session's own trap to remove, and nothing is ended.
+    # keeps the record, and nothing is ended.
     import os
     import subprocess
     from ttp import bridge_relay
@@ -2272,6 +2276,69 @@ def test_bridge_box_cleanup_keeps_a_record_with_one_dead_and_one_live_pid(tmp_pa
             live.wait()
 
 
+def test_bridge_box_cleanup_ends_a_recorded_sshd_whose_session_command_ended(tmp_path):
+    # cells: record-sshd-outlives-command
+    # A reset session: its remote command ran and exited, but its sshd stays, holding the forward port,
+    # with ss hiding its pid and no agent link. The record the command left still names that sshd with
+    # its start time: the cleanup ends it, and the port is free for the redial.
+    import os
+    import shlex
+    import subprocess
+    import sys
+    import time
+    from ttp import bridge_relay
+    cmd = bridge_relay.tagged(["ssh", "--", "box-a", "true"], "aaaaaaaaaaaa/box-a/auto/0001")[-1]
+    code = "import subprocess, sys, time; subprocess.run(['sh', '-c', sys.argv[1]]); time.sleep(300)"
+    rec = tmp_path / "cache" / "tt-project" / "bridge-aaaaaaaaaaaa+box-a+auto+0001.pid"
+    stale = subprocess.Popen(["bash", "-c", f'exec -a "sshd: u@notty" {shlex.quote(sys.executable)} -c '
+                              f'{shlex.quote(code)} {shlex.quote(cmd)}'],
+                             env=dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache")))
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not (rec.exists() and len(rec.read_text().split()) == 3
+                                              and not subprocess.run(["pgrep", "-P", str(stale.pid)],
+                                                                     capture_output=True).stdout):
+            time.sleep(0.1)
+        assert rec.read_text().split()[0] == str(stale.pid)   # the command is gone; its record names the sshd
+        out = _box_cleanup(tmp_path, [(2301, stale.pid, 0)])
+        assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "rec", str(stale.pid)]]
+        assert not [ln for ln in out if ln.startswith("held")]
+        assert stale.wait(timeout=10) is not None
+    finally:
+        if stale.poll() is None:
+            stale.kill()
+            stale.wait()
+
+
+def test_bridge_box_cleanup_spares_a_record_naming_a_reused_pid_another_account_or_agent(tmp_path):
+    # cells: record-sshd-spared
+    # Records the cleanup must not act on: a start time that is not the process's (its pid was reused
+    # by another sshd), another account's process, and another agent's or computer's record that names
+    # a live sshd with its right start time. Nothing is ended and those processes keep running.
+    import os
+    reused, other_agent = _fake_sshd(), _fake_sshd()
+    try:
+        recs = tmp_path / "cache" / "tt-project"
+        recs.mkdir(parents=True)
+        mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
+        (recs / f"{mine}0001.pid").write_text(f"{reused.pid} {reused.pid + 1} {int(_start_time(reused.pid)) + 1}\n")
+        (recs / f"{mine}0002.pid").write_text(f"1 2 {_start_time(1)}\n")
+        for name in ("bridge-aaaaaaaaaaaa+box-a+other+0003.pid", "bridge-bbbbbbbbbbbb+box-a+auto+0004.pid"):
+            (recs / name).write_text(f"{other_agent.pid} {other_agent.pid + 1} {_start_time(other_agent.pid)}\n")
+        out = _box_cleanup(tmp_path, [(2301, "-", 0)])
+        assert not [ln for ln in out if ln.startswith("ended")]
+        assert f"kept rec {reused.pid} not this computer's session" in out
+        assert "kept rec 1 another account" in out or os.getuid() == 0
+        assert not any(f" {other_agent.pid} " in f" {ln} " for ln in out)
+        assert "held 2301 ?" in out
+        assert reused.poll() is None and other_agent.poll() is None
+        assert len(list(recs.iterdir())) == 4
+    finally:
+        for p in (reused, other_agent):
+            p.kill()
+            p.wait()
+
+
 _FAKE_SS = """#!/bin/sh
 # Rows of ROWS (port, pid or -, 1 when ss may show the pid) whose pid still runs (a zombie has ended).
 while read -r port pid vis; do
@@ -2280,6 +2347,12 @@ while read -r port pid vis; do
   echo "LISTEN 0 128 127.0.0.1:$port 0.0.0.0:*$u"
 done < ROWS
 """
+
+
+def _start_time(pid):
+    """A process's start time in clock ticks, /proc/<pid>/stat field 22, as the box-side record keeps it."""
+    with open(f"/proc/{pid}/stat") as f:
+        return f.read().rsplit(") ", 1)[1].split()[19]
 
 
 def _fake_sshd(ignore_term=False):

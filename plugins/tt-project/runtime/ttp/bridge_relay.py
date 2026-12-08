@@ -29,8 +29,10 @@ their real uid, as ps reads it), never its own session or an ancestor of it, fou
   computer's tag for the same box and agent, or its session command already ended;
 - a session record: each session's remote command writes one first,
   `${XDG_CACHE_HOME:-~/.cache}/tt-project/bridge-<computer id>+<box>+<agent>+<session id>.pid` (its
-  sshd's pid and its own, mode 600), and removes it when it exits; the cleanup reads and removes this
-  computer's records for the box and agent, and ends a recorded sshd only while it carries the tag.
+  sshd's pid, its own and its sshd's start time, mode 600), kept while a pid it names lives: a reset
+  session's sshd keeps its ports after its command ends; the cleanup reads this computer's records for
+  the box and agent, drops those whose pids are gone, and ends a recorded sshd that still has the
+  recorded start time (a reused pid has another) or, in a record without one, still carries the tag.
 Each is sent SIGTERM; SIGKILL follows after 5 s only while it lives and a forward port is still held.
 The cleanup then re-checks the ports: it succeeds only once they are free, and otherwise names each
 held port and its owner (when this account can see it). It never uses sudo and leaves untagged
@@ -458,6 +460,10 @@ ENV_AGENT = "TTP_BRIDGE_AGENT"   # bridge.py's name for the service's own agent 
 # `ok <socket>`: the agent there answers (ssh-add -l exits 0, or 1 with no keys); 2, a timeout or a
 # failed exchange is a dead agent. A session whose workstation agent died keeps its socket file, so
 # `-S` alone never notices.
+# `started <pid>`: the process's start time in clock ticks (/proc/<pid>/stat field 22, readable even
+# for an sshd this account cannot otherwise inspect); empty when the process or /proc is gone.
+STARTED = "started() { sed 's/.*) //' \"/proc/$1/stat\" 2>/dev/null | cut -d' ' -f20; }"
+
 AGENT_OK = ("ok() { t=; command -v timeout >/dev/null 2>&1 && t='timeout 10'; "
             'o=$(SSH_AUTH_SOCK="$1" $t ssh-add -l 2>&1); r=$?; [ $r -eq 0 ] || { [ $r -eq 1 ] && '
             "! printf '%s' \"$o\" | grep -qiE 'error fetching|communication with agent'; }; }")
@@ -493,13 +499,14 @@ held() {   # the port has a listener, whether or not this account can see its pr
 }
 any_held() { for q in $ports; do held "$q" && return 0; done; return 1; }
 alive() { kill -0 "$1" 2>/dev/null && case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) false;; esac; }   # a zombie has ended
-""" + AGENT_OK + r"""
-end_one() {   # $1 the port (or link, rec), $2 the pid
+""" + AGENT_OK + "\n" + STARTED + r"""
+end_one() {   # $1 the port (or link, rec), $2 the pid, $3 for rec its recorded start time
   case " $seen " in *" $2 "*) return;; esac; seen="$seen $2"
   case " $mine " in *" $2 "*) echo "kept $1 $2 the cleanup's own session"; return;; esac
   [ "$(ps -o uid= -p "$2" 2>/dev/null | tr -d ' ')" = "$me" ] || { echo "kept $1 $2 another account"; return; }
   case "$(tr '\0' ' ' < "/proc/$2/cmdline" 2>/dev/null)" in sshd*) ;; *) echo "kept $1 $2 not an sshd session"; return;; esac
-  if [ "$1" != link ]; then   # this computer's tagged session; at a port, also one whose session command ended
+  if [ "$1" = rec ] && [ -n "$3" ] && [ "$3" = "$(started "$2")" ]; then :   # the recorded sshd itself
+  elif [ "$1" != link ]; then   # this computer's tagged session; at a port, also one whose session command ended
     ps -o ppid=,args= -e 2>/dev/null | awk -v p="$2" -v t="$tag" -v r="$1" \
       '$1 == p {k = 1; if (index($0, t)) f = 1} END {exit !(f || (!k && r != "rec"))}' \
       || { echo "kept $1 $2 not this computer's session"; return; }
@@ -525,16 +532,16 @@ for port in $ports; do
 done
 for f in "${XDG_CACHE_HOME:-$HOME/.cache}/tt-project/$rec"*.pid; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  pids=; read -r pids < "$f" 2>/dev/null
+  spid=; shpid=; start=; read -r spid shpid start < "$f" 2>/dev/null
   first=1; live=0
-  for pid in $pids; do
+  for pid in $spid $shpid; do
     case "$pid" in ''|*[!0-9]*) continue;; esac
-    case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) live=1; [ "$first" = 1 ] && end_one rec "$pid";; esac
+    case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) live=1; [ "$first" = 1 ] && end_one rec "$pid" "$start";; esac
     first=0
   done
-  # A record whose pids are all dead is a dead session's leftover: dropped. A record naming a
-  # live pid (its session, or a pid another process reused) belongs to that session: it stays
-  # for the trap of the session that wrote it to remove.
+  # A record whose pids are all dead is a dead session's leftover: dropped. One naming a live pid
+  # stays: its sshd may still hold the ports after its command ended, and the next cleanup or
+  # session drops it once the pids are gone.
   [ "$live" = 0 ] && rm -f "$f"
 done
 n=0; while any_held && [ $n -lt 3 ]; do sleep 1; n=$((n+1)); done   # a listener ended a moment ago
@@ -574,15 +581,16 @@ def rec_name(tag: str) -> str:
 
 def tagged(ssh: list[str], tag: str) -> list[str]:
     """The session with its tag at the head of its remote command (a no-op `:` the box can read), then
-    the session record: its sshd's pid and its own, written private and removed when it exits; its last
-    stderr line names its exit code, so the relay can end an ssh that stays up after it. A session killed
-    outright never runs its trap: each new session first drops its earlier records whose pids are all gone."""
+    the session record: its sshd's pid, its own and its sshd's start time, written private. The record
+    outlives the command, since a reset session's sshd can keep its ports after it: each new session
+    first drops its earlier records whose pids are all gone. Its last stderr line names its exit code,
+    so the relay can end an ssh that stays up after it."""
     rec = '"${XDG_CACHE_HOME:-$HOME/.cache}/tt-project/"' + shlex.quote(rec_name(tag) + ".pid")
-    prune = ('for f in "${ttp_rec%+*}"+*.pid; do [ -f "$f" ] && [ ! -L "$f" ] && read -r a b < "$f" && '
+    prune = ('for f in "${ttp_rec%+*}"+*.pid; do [ -f "$f" ] && [ ! -L "$f" ] && read -r a b c < "$f" && '
              '! ps -p "$a" >/dev/null && ! ps -p "${b:-$a}" >/dev/null && rm -f "$f"; done 2>/dev/null; ')
-    return ssh[:-1] + [f": {TAG}{tag}; ttp_rec={rec}; {prune}(umask 077; mkdir -p \"${{ttp_rec%/*}}\" && "
-                       f'echo "$PPID $$" > "$ttp_rec") 2>/dev/null; '
-                       f'trap \'ttp_rc=$?; rm -f "$ttp_rec"; echo "ttp-bridge-end $ttp_rc" >&2\' EXIT; ' + ssh[-1]]
+    return ssh[:-1] + [f": {TAG}{tag}; ttp_rec={rec}; {prune}{STARTED}; (umask 077; mkdir -p \"${{ttp_rec%/*}}\" && "
+                       f'echo "$PPID $$ $(started $PPID)" > "$ttp_rec") 2>/dev/null; '
+                       f'trap \'echo "ttp-bridge-end $?" >&2\' EXIT; ' + ssh[-1]]
 
 
 def cleanup_argv(ssh: list[str], prefix: str, ports: list[int], link: str = "") -> list[str]:
