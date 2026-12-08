@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -208,9 +207,8 @@ def cap_cache_breakpoints(blocks, limit: int = MAX_CACHE_BREAKPOINTS, source: st
 def new_session_id() -> str:
     """A new session id: a version 7 UUID, whose first 48 bits are the time in milliseconds, so a
     provider that files sessions by day (Codex) finds a copy's day from its id."""
-    ms = int(time.time() * 1000) & ((1 << 48) - 1)
-    raw = ms << 80 | 7 << 76 | secrets.randbits(12) << 64 | 0b10 << 62 | secrets.randbits(62)
-    return str(uuid.UUID(int=raw))
+    rand = uuid.uuid4().hex   # its variant bits stay; the time and version replace the rest
+    return str(uuid.UUID(f"{int(time.time() * 1000):012x}7{rand[13:]}"))
 
 
 def find_binary(*names: str) -> str | None:
