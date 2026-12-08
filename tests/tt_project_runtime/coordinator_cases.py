@@ -9753,7 +9753,7 @@ def test_an_end_when_255_is_not_yet_only_when_ssh_cannot_reach_its_host(env, mon
     p = make(env)
     from ttp import coordinator as coord, ends, netwait, pauseends
     up, asked = set(), []
-    monkeypatch.setattr(netwait, "answers", lambda h, env=None: asked.append(h) or h in up)
+    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None: asked.append(h) or h in up)
     probe = "true || ssh -o BatchMode=yes boxa 'test -e /tmp/ready'; exit 255"
     assert coord.apply(p, [{"type": "resource_pause", "resource": "board", "paused": True,
                             "end_when": probe, "reason": "flaky"}]) == []

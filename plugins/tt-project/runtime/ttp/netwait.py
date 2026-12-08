@@ -56,6 +56,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -140,22 +141,28 @@ def hosts(probe: str, output: str = "") -> list[str]:
     return out or list(dict.fromkeys(_OUT_HOST.findall(output or "")))
 
 
-def answers(alias: str, env: dict | None = None) -> bool | str:
+def answers(alias: str, env: dict | None = None, detail: dict | None = None) -> bool | str:
     """ssh reaches `alias`: anything but ssh's own 255 (or no answer at all) means the host answered.
     The machine this runs on (machines.own_host) answers without ssh: a missing route to itself never
     reads as it being down. AGENT (truthy, never "up" to confirm) when the failure is the ssh agent's
-    here (locked or waiting for approval, sshagent.py): it says nothing about the host."""
+    here (locked or waiting for approval, sshagent.py): it says nothing about the host. `detail` gets the
+    ssh's exit code ("rc", None when it never ended), its seconds ("s") and its stderr ("err")."""
     if not alias or alias.startswith("-"):
         return False
     if own(alias):
         return True
+    t0, detail = time.monotonic(), {} if detail is None else detail
+    detail.update(rc=None, err="")
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONFIRM_TIMEOUT_S}", alias, "true"],
                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=CONFIRM_TIMEOUT_S + 20)
     except subprocess.TimeoutExpired:   # a BatchMode ssh that hangs: the agent waiting for approval, if one serves it
+        detail.update(s=time.monotonic() - t0, err="no answer, ssh stopped")
         return AGENT if _pm_agent(alias, env) else False
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        detail.update(s=time.monotonic() - t0, err=f"{type(e).__name__}: {e}")
         return False
+    detail.update(rc=r.returncode, s=time.monotonic() - t0, err=(r.stderr or b"").decode(errors="replace"))
     if r.returncode == UNREACHABLE_RC and sshagent.locked((r.stderr or b"").decode(errors="replace")):
         return AGENT
     return r.returncode != UNREACHABLE_RC
@@ -180,13 +187,16 @@ def own(alias: str) -> bool:
         return False
 
 
-def reach(aliases: list[str], env: dict | None = None) -> dict[str, bool]:
-    """answers() for each alias, all at once: in an outage the pass waits out one timeout, not one each."""
+def reach(aliases: list[str], env: dict | None = None, details: dict | None = None) -> dict[str, bool]:
+    """answers() for each alias, all at once: in an outage the pass waits out one timeout, not one each.
+    `details` gets each alias's answers() detail."""
     names = list(dict.fromkeys(aliases))
     if not names:
         return {}
+    details = {} if details is None else details
+    details.update((h, {}) for h in names)
     with ThreadPoolExecutor(min(len(names), REACH_THREADS)) as ex:
-        return dict(zip(names, ex.map(lambda h: answers(h, env), names)))
+        return dict(zip(names, ex.map(lambda h: answers(h, env, details[h]), names)))
 
 
 def confirm(probe: str, output: str = "", answered=None) -> str:

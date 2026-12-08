@@ -3233,7 +3233,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if why := quotefull.refused(a["text"], "reply", later, asks):
                     raise ValueError(why)
                 a["text"], false = _claims_checked(p, a, notes)
-                a["text"] = links.link_checked(p, _deploy_checked(p, a["text"], notes, a.get("claims")), "reply")
+                a["text"] = links.link_checked(p, _deploy_checked(p, a["text"], notes, a.get("claims")), "reply", cites)
                 if (text := chatdigest.checked(db, cfg, a["text"], a, chat, notes, twins=(dup := []))) is None:
                     out = f"a near-repeat of #{dup[0][0]}, not posted" if dup else "held for the chat's digest"
                     twins += [(m, c, list(a.get("delivers") or []), authored) for m, c in dup]

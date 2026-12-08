@@ -10,7 +10,8 @@ home) is shared by every project here, newest answer wins. The digest shows it n
 (digest_lines, absolute times only, so it changes only when an answer does), and claimcheck marks a reply
 or notify saying a machine cannot be reached false when that machine answered within ssh.reach_fresh_min
 minutes, and unverified when no probe that fresh exists (judge). A locked ssh agent here (netwait.AGENT)
-says nothing about the host and is never recorded."""
+says nothing about the host and is never recorded. Each record also keeps the probe's exit code, seconds
+and the redacted end of its stderr (ERR_CHARS), which a failed probe's digest line shows."""
 from __future__ import annotations
 
 import fcntl
@@ -21,11 +22,12 @@ import shlex
 import subprocess
 import time
 
-from . import machine_ledger as ml, machines, netwait, project, sshmux, timefmt
+from . import machine_ledger as ml, machines, netwait, project, redact, sshmux, timefmt
 
 STATE = "machine-reach.json"
 LOCK = "machine-reach.lock"
 PROBE_S = 1200.0   # ssh.reach_probe_s default: a machine is probed at most this often
+ERR_CHARS = 300   # the end of a probe's stderr a reach record keeps
 FRESH_MIN = 30     # ssh.reach_fresh_min default: a probe this recent backs or refutes a reach claim
 
 
@@ -39,8 +41,9 @@ def read() -> dict[str, dict]:
         if isinstance(data, dict) else {}
 
 
-def record(results: dict, now: float | None = None) -> None:
-    """Keep each listed machine's answer from `results` ({alias: netwait.answers()}), newest wins."""
+def record(results: dict, now: float | None = None, details: dict | None = None) -> None:
+    """Keep each listed machine's answer from `results` ({alias: netwait.answers()}), newest wins, with its
+    `details` (netwait.reach's: exit code, seconds, stderr)."""
     now = time.time() if now is None else now
     known = machines.load()
     got = {a: r is True for a, r in (results or {}).items() if a in known and r is not netwait.AGENT}
@@ -53,10 +56,18 @@ def record(results: dict, now: float | None = None) -> None:
         st = read()
         for a, ok in got.items():
             if now >= float(st.get(a, {}).get("ts") or 0):
-                st[a] = {"ok": ok, "ts": now}
+                st[a] = {"ok": ok, "ts": now} | _detail((details or {}).get(a))
         project.write_json(project.HOME_DIR / STATE, {a: v for a, v in st.items() if a in known}, 0o600)
     finally:
         os.close(fd)
+
+
+def _detail(d: dict | None) -> dict:
+    """A probe's exit code, seconds and stderr end, redacted, for its reach record."""
+    if not d:
+        return {}
+    err = " ".join(redact.scrub(str(d.get("err") or "")).split())[-ERR_CHARS:]
+    return {"rc": d.get("rc"), "s": round(float(d.get("s") or 0), 1)} | ({"err": err} if err else {})
 
 
 def _live() -> dict[str, dict]:
@@ -80,20 +91,24 @@ def cmds(p) -> dict[str, str]:
         if isinstance(got, dict) else {}
 
 
-def _run(cmd: str, env: dict | None) -> bool:
+def _run(cmd: str, env: dict | None, detail: dict) -> bool:
+    t0 = time.monotonic()
     try:
-        return subprocess.run(cmd, shell=True, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=netwait.CONFIRM_TIMEOUT_S + 20).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(cmd, shell=True, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=netwait.CONFIRM_TIMEOUT_S + 20)
+    except (OSError, subprocess.SubprocessError) as e:
+        detail.update(rc=None, s=time.monotonic() - t0, err=f"{type(e).__name__}: {e}")
         return False
+    detail.update(rc=r.returncode, s=time.monotonic() - t0, err=(r.stderr or b"").decode(errors="replace"))
+    return r.returncode == 0
 
 
 def probe(aliases: list[str], env: dict | None = None, via: dict[str, str] | None = None) -> None:
     """Probe each alias and record the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set."""
-    via = via or {}
-    got = netwait.reach([a for a in aliases if a not in via], env)
-    got.update({a: _run(via[a], env) for a in aliases if a in via})
-    record(got)
+    via, details = via or {}, {}
+    got = netwait.reach([a for a in aliases if a not in via], env, details)
+    got.update({a: _run(via[a], env, details.setdefault(a, {})) for a in aliases if a in via})
+    record(got, details=details)
 
 
 def _settings(p) -> tuple[float, float]:
@@ -121,8 +136,15 @@ def digest_lines(p, now: float | None = None) -> list[str]:
         out.append(f"- {a}: held, not probed ({held[a]})" if a in held else
                    f"- {a}: backing off until {timefmt.short(until, p, now)} (connection starts refused), not probed"
                    if until else f"- {a}: never probed" if not r else
-                   f"- {a}: {'answered' if r.get('ok') else 'no answer to'} ssh at {timefmt.short(float(r['ts']), p, now)}")
+                   f"- {a}: {'answered' if r.get('ok') else 'no answer to'} ssh at {timefmt.short(float(r['ts']), p, now)}"
+                   + ("" if r.get("ok") or "s" not in r else f" ({_why(r)})"))
     return out
+
+
+def _why(r: dict) -> str:
+    """A failed probe's exit code, seconds and stderr end, as its digest line shows them."""
+    rc = "no exit (stopped)" if r.get("rc") is None else f"exit {r['rc']}"
+    return f"{rc} after {r['s']}s" + (f": {r['err']}" if r.get("err") else "")
 
 
 # 'From X, ... cannot reach Y' or '... unreachable from X': reach seen from X, not from this host.

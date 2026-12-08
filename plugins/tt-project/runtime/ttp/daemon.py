@@ -17672,9 +17672,9 @@ class Daemon:
         stale = [h for h in dict.fromkeys(hosts) if now - self._host_up.get(h, (False, -1e18))[1] >= 60]
         if stale:
             env = self._probe_env()
-            got = netwait.reach(stale, env)
+            got = netwait.reach(stale, env, details := {})
             self._host_up.update((h, (ok, now)) for h, ok in got.items())
-            reach.record(got, now)
+            reach.record(got, now, details)
 
     def _drop_stale_probe(self, tid: int, probe: str) -> None:
         """The task's probe was re-pointed (`ttp task set-when`): kill a run of the old one and forget

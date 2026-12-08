@@ -23447,7 +23447,7 @@ def test_an_end_probe_255_is_confirmed_off_the_tick_and_names_no_host_is_broken(
     p = make(env)
     from ttp import ends, netwait
     gate = threading.Event()
-    monkeypatch.setattr(netwait, "answers", lambda h, env=None: gate.wait(10) and False)
+    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None: gate.wait(10) and False)
     procs, errs = {}, {}
     pa = "true || ssh boxb true; exit 255"
     procs["a"] = (ends.spawn_probe(p, pa, errs), time.time(), pa)
@@ -42109,7 +42109,7 @@ def test_unreachable_hosts_in_separate_probes_cost_the_tick_one_ssh_timeout_not_
     _ssh_255(p)
     together, asked = threading.Barrier(4, timeout=5), []
 
-    def answers(host, env=None):
+    def answers(host, env=None, detail=None):
         asked.append(host)
         together.wait()   # breaks (5 s) unless all four are asked at once
         return False

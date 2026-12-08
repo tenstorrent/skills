@@ -95,10 +95,24 @@ HIDDEN_TAIL_RE = re.compile(r"<!--(?:(?!<!--).)*?-->\s*\Z", re.S)   # a hidden `
 SIMILAR_BRACKET_RE = re.compile(r"[ \t]*[\[(]\s*(?:" + SIMILAR_RE.pattern + r")\s*[\])][ \t*_~]*\Z", re.I)
 
 
+_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)", re.M)
+_RULE_RE = re.compile(r"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$", re.M)
+
+
+def _closes_draft(body: str, at: int) -> bool:
+    """The tag at `at` ends a draft the reply quotes for sharing, not the reply: on a quoted ('>') line,
+    inside an open code fence, or after a '---' line with the draft's text between."""
+    at += body[at:at + 1] == "\n"
+    if body[body.rfind("\n", 0, at) + 1:].lstrip().startswith(">") or len(_FENCE_RE.findall(body, 0, at)) % 2:
+        return True
+    rules = list(_RULE_RE.finditer(body, 0, at))
+    return bool(rules) and bool(body[rules[-1].end():at].strip())
+
+
 def for_user(text, tags=()):
     """`text` without a trailing AI-authorship tag, for the user's own chats: the default tag, each of
     `tags` (the project's delivery.ai_tag) or a similar disclosure, at the very end only, a few deep.
-    A tag inside the text stays, and so does a text that is only the tag."""
+    A tag inside the text stays, and so does a text that is only the tag or one closing a quoted draft."""
     if not isinstance(text, str) or not text.strip():
         return text
     pats = [re.compile(_EDGE + re.escape(t) + r"[ \t*_~.]*\Z", re.I)
@@ -107,7 +121,7 @@ def for_user(text, tags=()):
     body, tagged = text.rstrip(), False
     for _ in range(4):
         m = next((m for pat in pats if (m := pat.search(body))), None)
-        if not m:
+        if not m or m.re is not HIDDEN_TAIL_RE and _closes_draft(body, m.start()):
             break
         tagged = tagged or m.re is not HIDDEN_TAIL_RE
         body = body[:m.start()].rstrip()

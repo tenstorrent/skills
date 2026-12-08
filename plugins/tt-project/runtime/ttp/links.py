@@ -26,11 +26,12 @@ linkify(text, cfg, fmt) turns each reference into a link:
 - A path in the project's repo that exists at the pushed commit links to the GitHub blob at that
   commit, one on the project host to the web app's file view.
 - A '#N' after 'task', 'run', 'review' or 'ask' (a list such as 'tasks #N, #M and #K' too) links to
-  the web app's page for it. A chat message's '#N' ('Re #N', 'msg #N', 'user msg #N') never links:
+  the web app's page for it. A bare 'run N' links only when the message cites run N (cfg's cited_runs,
+  a reply's `cites`), never before a unit ('run 160 W'). A chat message's '#N' ('Re #N', 'msg #N', 'user msg #N') never links:
   message and task ids overlap. A bare '#N' links as a task only when no message has that id; one
   naming nothing stays as written, as does a '#N' inside a longer token (a branch name, path or URL
   fragment) or right after a repository name ('<repo> #N').
-Existing URLs, markdown links, code spans, code fences and command lines are left alone, so a second
+Existing URLs, markdown links, code spans, code fences, quoted ('>') lines and command lines are left alone, so a second
 pass links nothing twice. problems() names each reference left without a link. Stored records stay
 raw; callers linkify only at the outgoing boundary (the listener's line, the web app's message list
 and asks, `ttp status`), and link_checked() rejects a coordinator post that still names one unlinked.
@@ -50,15 +51,15 @@ from . import gitmemo
 
 MD, TEXT = "md", "text"   # markdown [text](url) for chats, relays and the web app; 'text (url)' elsewhere
 
-# Segments never linkified: code fences, code spans, markdown links, bare URLs, 'word (url)' and
-# command lines (a line starting with a shell command, after indentation or a '$ ' prompt). The
+# Segments never linkified: code fences, code spans, markdown links, bare URLs, 'word (url)', quoted
+# ('>') lines and command lines (a line starting with a shell command, after indentation or a '$ ' prompt). The
 # 'word (url)' shape covers what an earlier pass of this same linkifier wrote, so a second pass links
 # nothing twice.
 COMMANDS = "gh|git|ttp|ssh|sudo|python3?|curl|bash|cd|rm|cp|mv|pytest|make"
 CODE = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 PROTECTED = re.compile(
     CODE.pattern + r"|\[[^\]]*\]\([^)]*\)|https?://\S+|\S+ \(https?://[^)\s]+\)"
-    rf"|^[ \t]*(?:(?:[-*]|\d+\.) )?(?:\$ )?(?:{COMMANDS})\b[^\n]*", re.S | re.M)
+    rf"|^[ \t]*>[^\n]*|^[ \t]*(?:(?:[-*]|\d+\.) )?(?:\$ )?(?:{COMMANDS})\b[^\n]*", re.S | re.M)
 # A '#N' is a whole ref only when no word, '-', '/', '=', '@' or '.word' touches it: otherwise it
 # is part of a longer token (a branch name, path or URL fragment).
 BEFORE = r"(?<![\w/=@-])"
@@ -72,6 +73,7 @@ REF = r"(?<![\w/.-])(?P<rname>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)(?<!\.)#(?P<r
 # clause). Bare 'pull' is a PR only with '#': 'pull 2 images' is a verb. A commit is a hex token after
 # 'commit', 'landed as', 'sha' or a version's '('; it links only when the repo has it.
 UNIT = r"\s*(?:%|(?i:(?:second|sec|minute|min|hour|hr|day|week|month|year)s?|ms|times?(?!\s+out\b))\b)"
+RUN_UNIT_RE = re.compile(r"\s*(?:[kMG]?Hz|[kmM]?[WVA]|[KMGT]i?B|°?C|s)\b|" + UNIT)   # 'run 160 W': a measure, case kept
 NUM = r"(?:#\d+|\d+(?!" + UNIT + r"))" + AFTER
 PR_PHRASE = (r"(?:(?P<qname>(?<![\w/.-])[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?(?:/[A-Za-z0-9_.-]+(?<!\.))?)\s+)?(?<![\w])"
              r"(?P<pword>(?i:(?:PR|pull request|issue)(?P<pl>s)?|pull(?=\s*#)))\s*:?\s*(?P<pnum>" + NUM + ")"
@@ -83,7 +85,8 @@ REPO_NAMED = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)(?<!\.)(?=#\d|\s+(?i:PRs?
 # 'tasks #N, #M and #K': a list's ids share its word). Resolution (cfg's ref_url) decides whether it
 # links; 'review' names the review task, 'ask' its message row. 'Re'/'msg'/'message' name a chat
 # message and stay plain. Without the '#' a kind word takes only a 3+ digit id: 'run 4 at a time'
-# and 'task 2 of 5' are counts.
+# and 'task 2 of 5' are counts. A bare 'run N' links only when the message cites it and no unit follows
+# (_plain_run): 'boards run 160 W' reads as a verb.
 ID_REF = (r"(?i:(?:\b(?P<ikind>tasks?|runs?|reviews?|asks?|msgs?|messages?|re)\b\s*:?\s*)?" + BEFORE +
           r"#(?P<inum>\d+)" + AFTER + r"(?P<ilist>(?:\s*,\s*(?:and\s+|or\s+)?#\d+" + AFTER
           + r"|\s+(?:and|or|&)\s+#\d+" + AFTER + r")*)"
@@ -92,6 +95,12 @@ ID_REF_RE = re.compile(ID_REF)
 KIND = {"task": "task", "run": "run", "review": "task", "ask": "msg"}
 TABLES = {"task": "tasks", "run": "runs", "msg": "messages"}   # where each kind of id lives
 PLAIN = ("msg", "msgs", "message", "messages", "re")   # chat message words: never a link (ids overlap tasks')
+
+
+def _plain_run(m: re.Match, cfg: dict) -> bool:
+    """A bare 'run N' (no '#') whose N the message does not cite (cfg's cited_runs), or before a unit: a verb or count."""
+    return (m.group("kkind") or "").lower() == "run" and (
+        int(m.group("knum")) not in (cfg.get("cited_runs") or ()) or bool(RUN_UNIT_RE.match(m.string, m.end())))
 
 
 def _kind(word: str) -> str:
@@ -281,7 +290,7 @@ def linkify(text: str, cfg: dict, fmt: str = MD) -> str:
             return g["cpre"] + _fmt(sha, f"https://github.com/{single}/commit/{sha}", fmt)
         if g.get("inum") is not None or g.get("knum") is not None:
             word = (g.get("ikind") or g.get("kkind") or "").lower()
-            if word in PLAIN:
+            if word in PLAIN or _plain_run(m, cfg):
                 return m.group(0)
             ilist = g.get("ilist") or ""
             head = m.group(0)[:len(m.group(0)) - len(ilist)]
@@ -363,7 +372,7 @@ def problems(text: str, cfg: dict, files: bool = True) -> list[str]:
             continue
         taken.append(m.span())
         word = (m.group("ikind") or m.group("kkind") or "").lower()
-        if word in PLAIN or (not word and named(text[:m.start()])):
+        if word in PLAIN or (not word and named(text[:m.start()])) or _plain_run(m, cfg):
             continue   # a chat message id or a GitHub ref is left plain on purpose
         ids = [int(m.group("inum") or m.group("knum"))] + [int(x) for x in re.findall(r"#(\d+)", m.group("ilist") or "")]
         for i, n in enumerate(ids):
@@ -582,21 +591,22 @@ def for_user(p, text: str, fmt: str = MD, cfg: dict | None = None, base=UNSET) -
         return text
 
 
-def link_repair(p, text: str, db=None) -> tuple[str, list[str]]:
+def link_repair(p, text: str, db=None, cites=()) -> tuple[str, list[str]]:
     """`text` with every PR, issue, commit, ticket and task reference linked (markdown), and what still
     has no link, one line each. A task page link needs `links.web_base`: without it a task id stays as
     written and is linked by the viewer's side (the listener, the web app) with the address it reaches
     the app at, so no link here ever carries a wrong address or the web token. Files with no URL stay text.
-    `db`: the caller's own connection, which ids are looked up on (p.db belongs to one thread)."""
-    cfg = config(p, db, base=_set_base(p))
+    `db`: the caller's own connection, which ids are looked up on (p.db belongs to one thread). `cites`:
+    the run ids the message cites, the only ones a bare 'run N' links to."""
+    cfg = config(p, db, base=_set_base(p)) | {"cited_runs": {int(c) for c in cites}}
     return linkify(text, cfg), problems(text, cfg, files=False)   # both read the raw text: a URL linkify wrote names no repo
 
 
-def link_checked(p, text: str, what: str) -> str:
+def link_checked(p, text: str, what: str, cites=()) -> str:
     """`text` repaired for posting as `what`; a reference that cannot be linked rejects it (ValueError
     naming each and the fix). A linker fault never loses a message."""
     try:
-        out, bad = link_repair(p, text)
+        out, bad = link_repair(p, text, cites=cites)
     except Exception:
         return text
     if bad:

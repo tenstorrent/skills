@@ -208,6 +208,8 @@ if [ -n "$dest" ]; then
         wait $cpid
         rc=$?
         cpid=
+        # Its error file gone (swept while ssh ran): one plain line stands in for ssh's stderr.
+        [ -e "$err" ] || { echo "ssh $dest: no control-master error file" >"$err"; } 2>/dev/null
         cat "$err" >&2
         if [ $rc -eq 0 ]; then rm -f "$err" "$failf"; [ ! -e "$rec" ] || rm -f "$rec"; return 0; fi
         refusal='Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification'

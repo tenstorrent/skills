@@ -350,6 +350,7 @@ case " $* " in *" -O stop "*) exit "${FAKE_STOP_RC:-0}" ;; esac
 case " $* " in *" -fN "*)
   sleep "${FAKE_OPEN_DELAY:-0}"
   [ -z "$FAKE_OPEN_ERR" ] || echo "$FAKE_OPEN_ERR" >&2
+  [ -z "$FAKE_RM_ERR" ] || rm -f "$TTP_SSH_CM_DIR"/*.err
   [ "${FAKE_RC:-0}" != 0 ] || [ -z "$FAKE_MASTER" ] || : > "$FAKE_MASTER"
   exit "${FAKE_RC:-0}" ;; esac
 # The wrapper's slow-master probe (ControlMaster=no) replaces the master first (FAKE_SWAP: a new pid in FAKE_MPID),
@@ -998,6 +999,14 @@ def test_a_start_that_fails_without_a_refusal_line_starts_no_backoff(tmp_path, s
                                FAKE_RC=255, FAKE_OPEN_ERR="Permission denied (publickey).")
     assert [rc for rc, _ in out] == [255] * 3 and _backoff_rec(tmp_path) is None
     assert len(_opens(log)) == 1 and all("Permission denied" in err for _, err in out)   # ssh's own answer each
+
+
+def test_a_start_whose_error_file_is_gone_says_so_in_one_line(tmp_path, short_cm):
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_RM_ERR=1)
+    rc, err = out[0]
+    assert rc == 255 and err.strip() == "ssh box-a: no control-master error file", err
+    fail = next(short_cm.glob("*.fail"))
+    assert fail.read_text().splitlines()[1:] == ["ssh box-a: no control-master error file"]
 
 
 def test_callers_queued_behind_a_failed_start_fail_with_it_instead_of_retrying(tmp_path, short_cm):

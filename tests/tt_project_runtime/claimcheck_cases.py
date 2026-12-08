@@ -384,7 +384,7 @@ def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines
     assert "## Machine reach" in d and "- box-a: answered ssh at " in d
     # The daemon's step probes only the due machines, in a thread, with a harmless `true`.
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None: asked.append(list(names)) or {n: False for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: False for n in names})
     monkeypatch.setenv("TTP_TEST_REACH", "1")
     d = dm.Daemon(p.base)
     d.check_reach()
@@ -394,9 +394,41 @@ def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines
     assert d._reach is None or not d._reach.is_alive() and asked == [["box-b"]]
     # The daemon's own probe of a waiting task's host is kept too.
     d._host_up.clear()
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None: {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: {n: True for n in names})
     d._check_hosts(["box-b"], time.time())
     assert reach.read()["box-b"]["ok"] is True
+
+
+def test_a_failed_reach_probe_keeps_its_exit_code_seconds_and_redacted_stderr_end_and_the_digest_shows_them(env, tmp_path):
+    import os
+    from ttp import machines, netwait, reach
+    p = make(env)
+    now = time.time()
+    machines.add("box-a")
+    machines.add("box-b")
+    # netwait.answers fills the detail from ssh itself (a stub on PATH).
+    fake = tmp_path / "fbin"
+    fake.mkdir()
+    (fake / "ssh").write_text("#!/bin/sh\necho 'ssh: connect to host box-a port 22: No route to host' >&2\nexit 255\n")
+    (fake / "ssh").chmod(0o755)
+    detail = {}
+    assert netwait.answers("box-a", {**os.environ, "PATH": f"{fake}:/usr/bin:/bin"}, detail) is False
+    assert detail["rc"] == 255 and detail["s"] >= 0 and "No route to host" in detail["err"]
+    kind = "OPENSSH " + "PRIVATE KEY"   # built here, so no key shape sits in the file
+    key = f"-----BEGIN {kind}-----\nabc\n-----END {kind}-----"
+    long = key + " x" * 400 + " the end"
+    reach.record({"box-a": False, "box-b": True}, now - 60,
+                 {"box-a": {"rc": 255, "s": 10.04, "err": long}, "box-b": {"rc": 0, "s": 0.3, "err": ""}})
+    a, b = reach.read()["box-a"], reach.read()["box-b"]
+    assert a["rc"] == 255 and a["s"] == 10.0 and len(a["err"]) <= reach.ERR_CHARS and a["err"].endswith("x the end")
+    assert "PRIVATE KEY" not in a["err"] and b == {"ok": True, "ts": now - 60, "rc": 0, "s": 0.3}
+    reach.record({"box-a": False}, now - 30, {"box-a": {"rc": 255, "s": 1.2, "err": key + "\nNo route to host\n"}})
+    assert "PRIVATE KEY" not in reach.read()["box-a"]["err"] and "abc" not in reach.read()["box-a"]["err"]
+    lines = reach.digest_lines(p, now)
+    assert lines[0].startswith("- box-a: no answer to ssh at ") and lines[0].endswith("(exit 255 after 1.2s: [private key redacted] No route to host)"), lines
+    assert lines[1].startswith("- box-b: answered ssh at ") and "exit" not in lines[1]
+    reach.record({"box-a": False}, now, {"box-a": {"rc": None, "s": 30, "err": "no answer, ssh stopped"}})
+    assert reach.digest_lines(p, now)[0].endswith("(no exit (stopped) after 30.0s: no answer, ssh stopped)")
 
 
 @pytest.mark.parametrize("kind", ["hold", "outage", "pause"])
@@ -420,7 +452,7 @@ def test_the_reach_probe_makes_no_ssh_to_a_held_or_out_machine_and_shows_it_held
     assert lines[0].startswith("- box-a: held, not probed (") and "lent to another team" in lines[0]
     assert lines[1] == "- box-b: never probed"
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None: asked.append(list(names)) or {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: True for n in names})
     monkeypatch.setenv("TTP_TEST_REACH", "1")
     d = dm.Daemon(p.base)
     d.check_reach()
@@ -469,7 +501,7 @@ def test_a_machine_backing_off_after_a_refused_start_is_not_probed_and_reads_as_
     from ttp import netwait
     p = make(env)
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None: asked.append(list(names)) or {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: True for n in names})
     for h in ("box-a", "box-b"):
         machines.add(h)
     now = time.time()

@@ -232,3 +232,17 @@ def test_reflinks_an_unknown_repo_word_never_links_to_another_repo(env):
                    "- tool-a [PR 9](https://github.com/example-org/tool-a/pull/9)\n"
                    "- [tool-c issue 2](https://github.com/example-org/tool-c/issues/2)"), out
     assert bad == ["PR 7: name its repo (owner/repo PR N)"], bad
+
+
+def test_reflinks_a_reply_links_a_bare_run_id_only_when_it_cites_it(env):
+    from ttp import coordinator as coord
+    p = _rl_project(env, web="https://example.com/app")
+    task = p.db.x("INSERT INTO tasks(created,title,spec) VALUES(?,?,?)", (0, "t", ""))
+    for rid in (777, 778):
+        p.db.x("INSERT INTO runs(id,task,role) VALUES(?,?,?)", (rid, task, "worker"))
+    assert coord.apply(p, [{"type": "reply", "chat": "c1", "cites": [777],
+                            "text": "run 777 passed, run 778 is older; the boards run 777 W."}], turn=1) == []
+    (sent,) = _rl_sent(p)
+    assert sent.count("[run 777](") == 1 and "#run=777)" in sent, sent   # cited, but not before a unit
+    assert "run 778 is older" in sent and "#run=778" not in sent, sent   # not cited
+    assert sent.endswith("the boards run 777 W."), sent

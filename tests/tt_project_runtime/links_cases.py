@@ -321,9 +321,9 @@ def test_ids_link_to_their_web_app_page_and_unresolved_ones_stay_as_written(env)
     p.db.x("INSERT INTO runs(id,task,role) VALUES(?,?,?)", (777, task, "worker"))
     msg = p.db.post("out", "task %d is running" % task, kind="reply", severity="normal")
     from ttp import links
-    out = links.for_user(p, f"#4 or task #{task} and run 777 and ask #{msg} and review #{task}")
+    out = links.for_user(p, f"#4 or task #{task} and run #777 and ask #{msg} and review #{task}")
     assert f"#{task}" in out and "](" in out and f"#task={task}" in out, out  # a task id resolves
-    assert "run 777" in out and "#run=777" in out, out                   # a run id
+    assert "run #777" in out and "#run=777" in out, out                   # a run id
     assert f"ask #{msg}" in out and f"#msg={msg}" in out, out            # an ask: its message page
     assert f"[review #{task}](http://127.0.0.1:8123/#task={task})" in out, out  # a review names its task
     assert out.startswith("#4 or "), out                                 # an id that matches nothing stays
@@ -389,7 +389,7 @@ def test_no_outgoing_link_carries_the_web_token_and_a_second_pass_changes_nothin
     p.db.x("INSERT INTO runs(id,task,role) VALUES(?,?,?)", (777, task, "worker"))
     (p.state / "runs/777").mkdir(parents=True, exist_ok=True)
     (p.state / "runs/777/result.json").write_text("{}")
-    text = f"task #{task}, run 777, review #{task} and {p.state / 'runs/777/result.json'}"
+    text = f"task #{task}, run #777, review #{task} and {p.state / 'runs/777/result.json'}"
     for fmt in (links.MD, links.TEXT):
         out = links.for_user(p, text, fmt)
         assert out.count("http://127.0.0.1:8123/#") == 4, out
@@ -600,3 +600,35 @@ def test_the_forwarded_base_proof_row_records_once_per_change(env):
         assert [r["base"] for r in rows()] == [passed, "http://127.0.0.1:9/"]
     finally:
         _stop_web_apps(app)
+
+
+_RUN_CFG = {"ref_url": lambda n, kind: f"http://127.0.0.1:9/#{kind or 'task'}={n}" if n in (160, 1234) else None,
+            "cited_runs": {160}}
+
+
+def test_a_bare_run_number_links_only_when_cited_and_never_before_a_unit():
+    from ttp import links
+    for unit in ("W", "V", "kW", "mV", "A", "MHz", "GHz", "GB", "MB", "C", "s", "ms", "min", "%"):
+        text = f"boards 1, 3 and 4 run 160 {unit} each"
+        assert links.linkify(text, _RUN_CFG) == text, unit          # a verb before a quantity, even when cited
+        assert links.problems(text, _RUN_CFG) == [], unit
+    uncited = dict(_RUN_CFG, cited_runs=set())
+    assert links.linkify("see run 160", uncited) == "see run 160"   # a bare run id the message does not cite
+    assert links.problems("see run 160", uncited) == []
+    assert links.linkify("see run 160", {k: v for k, v in _RUN_CFG.items() if k != "cited_runs"}) == "see run 160"
+    assert links.linkify("see run 160", _RUN_CFG) == "see [run 160](http://127.0.0.1:9/#run=160)"
+    assert links.linkify("see run 160 a second time", _RUN_CFG) == "see [run 160](http://127.0.0.1:9/#run=160) a second time"
+    for text in ("task 1234 a fix", "task 1234 W"):   # the unit rule is for 'run' only, case kept
+        assert links.linkify(text, _RUN_CFG) == text.replace("task 1234", "[task 1234](http://127.0.0.1:9/#task=1234)")
+    for cfg in (_RUN_CFG, uncited):   # '#N' and the other kind words keep their links
+        assert links.linkify("see run #160", cfg) == "see [run #160](http://127.0.0.1:9/#run=160)"
+        assert links.linkify("task 1234 is done", cfg) == "[task 1234](http://127.0.0.1:9/#task=1234) is done"
+
+
+def test_quoted_lines_and_code_fences_are_never_linked():
+    from ttp import links
+    text = "> the box reported run #160 and task 1234\n```\nrun #160\n```\nsee run #160"
+    out = links.linkify(text, _RUN_CFG)
+    assert out.startswith("> the box reported run #160 and task 1234\n```\nrun #160\n```\n"), out
+    assert out.endswith("see [run #160](http://127.0.0.1:9/#run=160)"), out
+    assert links.problems("> run #999 and task 9999", _RUN_CFG) == []
