@@ -284,6 +284,13 @@ LIVE_CONT_AFTER_S = 600   # a live order's `continue:` follow-up no task took up
 # hand-off; with the daemon's 5-minute check that is within 15 minutes
 
 
+def serves(keys: dict, task: dict) -> list[str]:
+    """The open obligation keys task `task` serves (`keys` from obligations.open_keys_by_task): its own, else
+    those of the task it continues."""
+    from . import chaincap
+    return keys.get(task["id"]) or keys.get(chaincap.prev_of(task) or 0) or []
+
+
 def live_continue(db, e, keys: dict) -> tuple | None:
     """(source task, title, open obligation keys) for followup_proposed event `e` when it is a `continue:` follow-up
     of a task that serves a live order (it owns an open obligation, order or promise, or continues a task that does),
@@ -297,7 +304,7 @@ def live_continue(db, e, keys: dict) -> tuple | None:
     src = db.task(e["task"])
     if not src or not chaincap.CONT_TITLE.match(title):
         return None
-    owned = keys.get(src["id"]) or keys.get(chaincap.prev_of(src) or 0)
+    owned = serves(keys, src)
     later = db.q("SELECT id, title, spec, labels, parent FROM tasks WHERE id>?", (src["id"],))
     if not owned or any(chaincap.prev_of(t) == src["id"] for t in later) or _taken_by(later, title):
         return None

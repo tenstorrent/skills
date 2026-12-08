@@ -9800,8 +9800,7 @@ class Daemon:
     def _waiting_continues(self, task: dict, result: dict) -> None:
         """A waiting hand-off's `continue:` follow-ups of a task serving a live order (unstarted.live_continue), each
         recorded once (by title) with its id, quietly: a later run overwrites the hand-off."""
-        keys = obligations.open_keys_by_task(self.p.db)
-        if not (keys.get(task["id"]) or keys.get(chaincap.prev_of(task) or 0)):
+        if not unstarted.serves(obligations.open_keys_by_task(self.p.db), task):
             return
         fups = result.get("followups") if isinstance(result.get("followups"), list) else []
         conts = [(str(f["title"]).strip(), f) for f in fups
