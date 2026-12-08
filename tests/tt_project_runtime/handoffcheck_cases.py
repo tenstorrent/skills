@@ -2058,6 +2058,32 @@ def test_callers_gap_lists_untouched_call_sites_until_a_callers_line_names_them(
         assert handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, form) is None, form
 
 
+def test_the_defined_literals_and_callers_git_reads_stop_at_the_checks_deadline_not_at_a_minute(tmp_path, monkeypatch):
+    """A slow git read in these checks waits at most the hand-off check's time left, and none starts past it."""
+    import subprocess
+    from ttp import gitmemo, handoffcheck
+    git, base = _cover_repo(tmp_path, {"runtime/ttp/share.py": "def judge(x):\n    return x\n"},
+                            {"runtime/ttp/share.py": "def judge(x):\n    return (x, \"refs/made-up/x\")\n"})
+    diff = git("diff", "-U0", base, "HEAD")
+    waits = []
+
+    def slow(cmd, **kw):   # a hung git: it waits out its whole timeout
+        waits.append(kw["timeout"])
+        time.sleep(kw["timeout"])
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+    monkeypatch.setattr(gitmemo, "run", slow)
+    handoff = {"self_check": "defined: `judge` runtime/ttp/share.py:1"}
+    checks = (lambda d: handoffcheck.defined_gap(tmp_path, "HEAD", handoff, d),
+              lambda d: handoffcheck.literals_gap(tmp_path, base, diff, d),
+              lambda d: handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, {}, d))
+    for check in checks:
+        for left, calls in ((0.5, True), (-1, False)):
+            waits.clear()
+            t0 = time.monotonic()
+            assert check(t0 + left) is None, "git cut short tells nothing"
+            assert time.monotonic() - t0 < 2 and bool(waits) == calls and all(0 < w <= 0.5 for w in waits), (left, waits)
+
+
 def test_a_glm_hand_off_gets_the_defined_literals_and_callers_lines_in_the_one_send_back(env, tmp_path):
     from ttp import handoffcheck, route
     p, git, commit = _scope_repo(env)
