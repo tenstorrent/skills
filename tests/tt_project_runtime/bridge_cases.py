@@ -2172,8 +2172,8 @@ def test_bridge_session_record_is_written_private_and_outlives_its_command(tmp_p
 
 def test_bridge_session_drops_earlier_records_whose_pids_are_all_gone(tmp_path):
     # cells: session-record-prune
-    # A session killed outright never ran its trap: the next session of the same tag drops its record
-    # once both pids are gone, with no forward failure; a record naming a live pid and another tag's stay.
+    # A record stays after its session: the next session of the same tag drops it once both
+    # pids are gone, with no forward failure; a record naming a live pid and another tag's stay.
     import os
     import subprocess
     from ttp import bridge_relay
@@ -2327,7 +2327,7 @@ def test_bridge_box_cleanup_spares_a_record_naming_a_reused_pid_another_account_
             (recs / name).write_text(f"{other_agent.pid} {other_agent.pid + 1} {_start_time(other_agent.pid)}\n")
         out = _box_cleanup(tmp_path, [(2301, "-", 0)])
         assert not [ln for ln in out if ln.startswith("ended")]
-        assert f"kept rec {reused.pid} not this computer's session" in out
+        assert f"kept rec {reused.pid} a reused pid" in out
         assert "kept rec 1 another account" in out or os.getuid() == 0
         assert not any(f" {other_agent.pid} " in f" {ln} " for ln in out)
         assert "held 2301 ?" in out

@@ -505,7 +505,8 @@ end_one() {   # $1 the port (or link, rec), $2 the pid, $3 for rec its recorded 
   case " $mine " in *" $2 "*) echo "kept $1 $2 the cleanup's own session"; return;; esac
   [ "$(ps -o uid= -p "$2" 2>/dev/null | tr -d ' ')" = "$me" ] || { echo "kept $1 $2 another account"; return; }
   case "$(tr '\0' ' ' < "/proc/$2/cmdline" 2>/dev/null)" in sshd*) ;; *) echo "kept $1 $2 not an sshd session"; return;; esac
-  if [ "$1" = rec ] && [ -n "$3" ] && [ "$3" = "$(started "$2")" ]; then :   # the recorded sshd itself
+  if [ "$1" = rec ] && [ -n "$3" ]; then   # the recorded sshd itself, not another process with its pid
+    [ "$3" = "$(started "$2")" ] || { echo "kept rec $2 a reused pid"; return; }
   elif [ "$1" != link ]; then   # this computer's tagged session; at a port, also one whose session command ended
     ps -o ppid=,args= -e 2>/dev/null | awk -v p="$2" -v t="$tag" -v r="$1" \
       '$1 == p {k = 1; if (index($0, t)) f = 1} END {exit !(f || (!k && r != "rec"))}' \
