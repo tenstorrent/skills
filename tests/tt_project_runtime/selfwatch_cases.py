@@ -727,6 +727,49 @@ def test_the_daemon_only_reports_a_broker_loop_when_selfwatch_act_is_off_and_ign
     assert stops == []
 
 
+def test_the_daemon_stops_a_detached_driver_whose_broker_jobs_run_from_a_folder_outside_the_runs_folder(env, monkeypatch, tmp_path):
+    import json
+    from ttp import jobstop
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    ws = tmp_path / "checkout" / "tools"
+    for job in range(900, 908):   # failed after a few seconds of setup each, in the driver's own checkout
+        log(job, runtime="6.5s", ws=str(ws))
+    d.check_self_watch()
+    assert stops == [], "no live detached job of this project runs a file there"
+    p.db.x("UPDATE runs SET started=? WHERE id=7", (time.time() - 3600,))
+    (p.runs / "7").mkdir(parents=True, exist_ok=True)
+    (p.runs / "7" / "detached.json").write_text(json.dumps([
+        {"argv": ["bash", str(ws / "fullrun.sh")], "status": "running", "rc": str(tmp_path / "a.rc"), "task": 42}]))
+    monkeypatch.setattr(jobstop, "running", lambda rc: True)
+    p.db.x("INSERT INTO runs(id,task,role,status,dir,started) VALUES(8,42,'worker','done',?,?)",
+           (str(p.runs / "8"), time.time()))
+    (p.runs / "8").mkdir()
+    (p.runs / "8" / "detached.json").write_text((p.runs / "7" / "detached.json").read_text())
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert stops == [], "two runs drive from that folder: whose jobs these are is unknown"
+    (p.runs / "8" / "detached.json").unlink()
+    d._selfwatch_at = 0.0
+    d.check_self_watch()
+    assert len(stops) == 1 and stops[0][1:3] == (42, "selfwatch.broker_loop"), stops
+    ev = p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+    assert len(ev) == 1 and "run 7" in ev[0]["text"] and "907" in ev[0]["text"], ev
+    from ttp import brokerloop
+    assert not brokerloop.names_workspace({"argv": ["bash", "/home/x.sh"]}, "/home"), "too shallow to tell"
+
+
+def test_the_daemon_stops_a_task_whose_broker_jobs_keep_completing_in_a_second_with_no_work(env, monkeypatch, tmp_path):
+    d, p, log, stops = _broker_world(env, monkeypatch, tmp_path)
+    for job in range(900, 908):   # rc 0, but each ended in a second: nothing ran
+        log(job, status="completed", runtime="1.0s")
+    for job in range(910, 920):   # completed jobs that did work are not counted
+        log(job, status="completed", runtime="120.0s")
+    d.check_self_watch()
+    assert len(stops) == 1 and stops[0][1:3] == (42, "selfwatch.broker_loop"), stops
+    ev = p.db.q("SELECT * FROM events WHERE kind='selfwatch_brokerloop'")
+    assert len(ev) == 1 and "8 in the last 10 min" in ev[0]["text"] and "do no work" in ev[0]["text"], ev[0]["text"]
+
+
 def test_a_missing_broker_log_folder_lists_no_failures(tmp_path):
     from ttp import brokerloop
     assert brokerloop.fast_failures(tmp_path / "none", tmp_path, time.time(), 600, 5) == {}

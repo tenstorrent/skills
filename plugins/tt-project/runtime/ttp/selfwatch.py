@@ -38,8 +38,9 @@ above it, is stopped at once (sandbox) or when it forks at ORPHAN_SPAWN_S or mor
 samples (needs the burst above); TERM, KILL after 5 s, by process group, one low receipt event. A process
 holding a device, a device broker's client, or outside the cgroup, is never touched, only reported. `ttp leftover-procs --orphans [--stop]
 [--dry-run]` is the same rule by hand.
-Broker loops (brokerloop): a run folder with broker_fast_n jobs that failed within broker_fast_s in the last
-broker_window_s has its task's live detached jobs stopped and one event raised; its other settings broker_logs.
+Broker loops (brokerloop): a run with broker_fast_n jobs that failed within broker_fast_s, or completed within
+broker_idle_s, in the last broker_window_s has its task's live detached jobs stopped and one event raised; its
+other settings broker_logs.
 Settings: config `selfwatch.<key>` (every_s, window_s, spawn_s, procs, load_x, load_share, grace_s,
 leak_grace_s, leak_term_s, orphan_spawn_s, act), else env TTP_SELFWATCH_<KEY>; 0 turns a limit (leak_grace_s: the leftover reaper) off, act false only reports. The defaults sit
 well above a heavy build or test suite (make -j64 starts some hundreds of processes a second and keeps
@@ -73,7 +74,8 @@ LEAK_GRACE_S = 600.0    # a process of an ended task is left this long before it
 LEAK_TERM_S = 5.0       # between TERM and KILL for a leftover process
 BROKER_FAST_N = 5.0     # broker jobs of one run that failed within BROKER_FAST_S ...
 BROKER_WINDOW_S = 600.0  # ... inside this window stop its task
-BROKER_FAST_S = 5.0     # a broker job that failed this quickly counts
+BROKER_FAST_S = 30.0    # a broker job that failed this quickly counts
+BROKER_IDLE_S = 3.0     # ... and one that completed this quickly: it found nothing to do
 ORPHAN_SAMPLES = 2       # samples in a row an orphan must fork above orphan_spawn_s to be ended
 ORPHAN_SHOWN_S = 3600.0  # an orphan receipt stays on the status line this long
 ORPHAN_CMD_CHARS = 80
@@ -81,7 +83,7 @@ ORPHAN_SPAWN_S = 50.0   # an orphan (leftoverstop.own_orphans) of this project f
 DEFAULTS = {"every_s": EVERY_S, "window_s": WINDOW_S, "spawn_s": SPAWN_S, "procs": PROCS,
             "load_x": LOAD_X, "load_share": LOAD_SHARE, "grace_s": GRACE_S, "act": True,
             "leak_grace_s": LEAK_GRACE_S, "leak_term_s": LEAK_TERM_S, "broker_fast_n": BROKER_FAST_N,
-            "broker_window_s": BROKER_WINDOW_S, "broker_fast_s": BROKER_FAST_S, "broker_logs": brokerloop.LOGS,
+            "broker_window_s": BROKER_WINDOW_S, "broker_fast_s": BROKER_FAST_S, "broker_idle_s": BROKER_IDLE_S, "broker_logs": brokerloop.LOGS,
             "orphan_spawn_s": ORPHAN_SPAWN_S}
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096

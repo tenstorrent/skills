@@ -11574,18 +11574,24 @@ class Daemon:
         return {"orphans": found, "orphans_kept": kept, "orphans_ended": ended[-5:]}
 
     def _self_broker_loops(self, s: dict, now: float) -> None:
-        """A run of this project whose broker jobs keep failing within seconds (brokerloop): once it has
-        selfwatch.broker_fast_n of them in selfwatch.broker_window_s, its task's live detached jobs are stopped
+        """A run of this project whose broker jobs keep ending within seconds with no work done (brokerloop):
+        once it has selfwatch.broker_fast_n of them in selfwatch.broker_window_s, its task's live detached jobs are stopped
         (jobstop.end) and one event on the task names the run and the job ids; the work is not restarted.
         Said once per burst: jobs up to the highest id stopped for are not counted again until that window
         has passed (the broker's ids restart), and a burst with no detached job to stop (the submitter is
-        not one) is said once per window. Only jobs whose workspace is one of this project's run folders are
-        counted or stopped; other jobs' logs are read only to see their workspace."""
+        not one) is said once per window. Only jobs whose workspace is one of this project's run folders, or a
+        folder one of its live detached jobs runs a file from (_broker_driver), are counted or stopped; other
+        jobs' logs are read only to see their workspace."""
         from . import brokerloop, jobstop
         if not s["broker_fast_n"] or not s["broker_window_s"]:
             return
         runs = Path(os.path.realpath(self.p.runs))
-        bad = brokerloop.fast_failures(Path(s["broker_logs"]), runs, now, s["broker_window_s"], s["broker_fast_s"])
+        bad: dict[str, list[int]] = {}
+        for key, ids in brokerloop.fast_failures(Path(s["broker_logs"]), runs, now, s["broker_window_s"],
+                                                 s["broker_fast_s"], s["broker_idle_s"]).items():
+            if name := (key if not key.startswith("/") else
+                        self._broker_driver(key, now) if len(ids) >= s["broker_fast_n"] else None):
+                bad[name] = bad.get(name, []) + ids
         db, seen = self.p.db, dict(self.p.db.kv(brokerloop.KV) or {})
         for name, ids in bad.items():
             last, at, n = seen.get(name) or [0, 0, 1]   # highest job id, when, how many jobs were stopped
@@ -11595,8 +11601,8 @@ class Daemon:
             if len(ids) < s["broker_fast_n"] or not row or (fresh and not n):
                 continue
             task = int(row["task"])
-            why = (f"selfwatch: {len(ids)} broker jobs of run {name} failed within {s['broker_fast_s']:g} s in "
-                   f"{s['broker_window_s'] / 60:g} min")
+            within = f"failed within {s['broker_fast_s']:g} s or completed within {s['broker_idle_s']:g} s"
+            why = f"selfwatch: {len(ids)} broker jobs of run {name} {within} in {s['broker_window_s'] / 60:g} min"
             if not s["act"]:
                 if ids[-1] > getattr(self, "_broker_noact", {}).get(name, 0):
                     self.__dict__.setdefault("_broker_noact", {})[name] = ids[-1]
@@ -11604,7 +11610,7 @@ class Daemon:
                 continue
             stopped = [r for rc in jobstop.task_live_jobs(self.p, task, now)
                        if (r := jobstop.end(self.p, rc, why, task, reason="selfwatch.broker_loop"))]
-            text = (f"Self-watch: task #{task} keeps submitting broker jobs that fail within {s['broker_fast_s']:g} s: "
+            text = (f"Self-watch: task #{task} keeps submitting broker jobs that do no work ({within}): "
                     f"{len(ids)} in the last {s['broker_window_s'] / 60:g} min from run {name} (job ids "
                     f"{', '.join(map(str, ids[-10:]))}). "
                     + (f"{len(stopped)} of its live detached job(s) stopped; the work is not restarted." if stopped else
@@ -11615,6 +11621,31 @@ class Daemon:
             self.alert(f"selfwatch:brokerloop:{name}:{ids[-1]}", text, severity="normal", every_s=0)
             seen[name] = [ids[-1], now, len(stopped)]
             db.set_kv(brokerloop.KV, seen)
+
+    def _broker_driver(self, ws: str, now: float) -> str | None:
+        """The run (folder name) of the one live detached job of this project's open tasks whose command names
+        a file in broker workspace `ws` (brokerloop.names_workspace): the driver of jobs submitted from a
+        folder outside the runs folder. None when no job, or more than one run's, names it: jobs of two
+        drivers in one folder cannot be told apart, so neither is stopped (logged once). Only jobs in a
+        run's detached registry are seen; a driver started another way is not."""
+        from . import brokerloop, detach, jobstop
+        from .db import OPEN_TASKS
+        found = set()
+        for row in self.p.db.q(f"SELECT r.id, r.dir FROM runs r JOIN tasks t ON t.id=r.task WHERE t.{OPEN_TASKS} "
+                               "AND COALESCE(r.started, 0)>?", (now - jobstop.SWEEP_DAYS * 86400,)):
+            try:
+                jobs = json.loads((self._run_dir(row) / detach.REGISTRY).read_text())
+            except (OSError, ValueError):
+                continue
+            if any(isinstance(j, dict) and j.get("status") not in detach.CLOSED and j.get("rc")
+                   and brokerloop.names_workspace(j, ws) and jobstop.running(Path(j["rc"]))
+                   for j in (jobs if isinstance(jobs, list) else [])):
+                found.add(str(row["id"]))
+        if len(found) > 1 and ws not in self.__dict__.setdefault("_broker_shared", set()):
+            self._broker_shared.add(ws)
+            log(self.p, f"self-watch: broker jobs in {ws} keep doing no work, but runs {', '.join(sorted(found))} "
+                        "all run files from it: not stopped")
+        return found.pop() if len(found) == 1 else None
 
     def _self_leaks(self, w, s: dict, now: float, dirs: list) -> dict:
         """Leftover processes of ended tasks (selfwatch.Leaks): this project's processes (by environment)
