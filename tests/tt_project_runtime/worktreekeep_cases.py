@@ -553,3 +553,24 @@ def test_a_plain_folder_in_a_task_worktree_place_raises_no_uncommitted_event_and
     log = (p.logs / "daemon.log").read_text()
     assert log.count(f"task {tid} dropped from the kept list: no git worktree") == 1, log
     assert f"task {tid} kept:" not in log, log
+
+
+def test_a_locked_run_folder_worktree_that_lost_its_git_entry_is_reported_plain_and_left_alone(env):
+    """A locked run-folder worktree (git never marks a locked one prunable) whose .git entry is gone is a
+    plain folder inside the checkout: the sweep says so, without crashing, and neither removes it nor
+    reads the checkout's status as its own."""
+    from pathlib import Path
+    p = make(env)
+    from ttp import worktree
+    done = p.db.add_task("finished", "s", kind="experiment", tier="light", origin="user")
+    p.db.update_task(done, status="done")
+    _, wt = _run_worktree(p, done)
+    worktree.keep(wt)
+    (wt / ".git").unlink()
+    (wt / "notes.md").write_text("kept by hand")
+    _commit_file(p.root, "tracked")
+    (p.root / "tracked.txt").write_text("edited in the checkout, never committed")
+    res = {Path(r["path"]): r for r in worktree.sweep(p)}
+    r = res[wt.resolve()]
+    assert r.get("plain") and r["why"].startswith("no git worktree") and r["task"] == done, r
+    assert (wt / "notes.md").read_text() == "kept by hand"

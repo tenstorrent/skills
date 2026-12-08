@@ -2580,7 +2580,7 @@ class _Sweeper:
         if admitted is None:
             return
         if isinstance(admitted, str):
-            self.out.append({**self.result(path, task, w, None), "plain": True,
+            self.out.append({**self.result(path, task, w, w["rec"] if w else None), "plain": True,
                              "why": f"no git worktree: a plain folder inside the checkout at {admitted}"})
             return
         rec, lock, half = admitted

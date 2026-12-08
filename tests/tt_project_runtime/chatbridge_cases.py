@@ -5740,23 +5740,34 @@ def test_chatbridge_whole_answer_that_trickles_past_the_call_timeout_is_cut_and_
     assert spent < 4 and code == 500 and st["faults"] == {"down": 1, "hung": 1}, (spent, code, st["faults"])
 
 
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
 @pytest.mark.parametrize("delay, n, idle", [
     (0.2, 40, 1),   # a chunk every 0.2 s: never idle for 1 s, 8 s in all
     (1.6, 3, 0),    # a chunk at once, then a gap longer than the call limit, no idle limit
 ])
-def test_chatbridge_stream_that_runs_past_the_call_timeout_is_cut_and_counted_hung(delay, n, idle):
+def test_chatbridge_stream_that_runs_past_the_call_timeout_is_cut_and_counted_hung(path, delay, n, idle):
+    import http.client
     from ttp.chatbridge import Bridge
     up = _SlowChat(delay, [_IDLE_CHUNK] * n, first_s=0)
     try:
         with Bridge(up.url, _CB_KEY, "m", timeout=60, idle_timeout_s=idle, call_timeout_s=1.5) as b:
+            c = http.client.HTTPConnection(*b.server.server_address, timeout=10)
             t0 = time.time()
-            code, text = _post(b, _STREAM_BODY)
+            c.request("POST", path, json.dumps(_STREAM_BODY), {"Content-Type": "application/json", "x-api-key": b.token})
+            try:
+                text = c.getresponse().read().decode()
+            except http.client.IncompleteRead:   # the relay passes a broken stream on as broken
+                text = None
             spent, st = time.time() - t0, b.stats()
+            c.close()
     finally:
         up.close()
     assert spent < 4 and st["faults"] == {"down": 1, "hung": 1}, (spent, st["faults"])
-    err = _cb_events(text)[-1]["error"]
-    assert err["type"] == "api_error" and "call timeout" in err["message"] and text.count("part") < n, err
+    if path == "/v1/chat/completions":
+        assert text is None, text
+    else:
+        err = _cb_events(text)[-1]["error"]
+        assert err["type"] == "api_error" and "call timeout" in err["message"] and text.count("part") < n, err
 
 
 @pytest.mark.parametrize("idle", [1.0, 0])   # 0: no idle limit

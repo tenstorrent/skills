@@ -1827,7 +1827,7 @@ class Bridge:
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
                 return json.loads(resp.read())
             for raw in resp:
-                if end is not None and time.monotonic() > end:
+                if time.monotonic() > end:
                     raise TimeoutError(LATE_ANSWER)
                 if getattr(h, "ttp_call", None) is not None:
                     h.ttp_call.byte()
@@ -1895,8 +1895,11 @@ class Bridge:
             h.send_header("Transfer-Encoding", "chunked")
             h.end_headers()
             usage, seen, status, parts = None, 0, "ok", []
+            end = self._answer_end(h, None)
             try:
                 for raw in resp:
+                    if end is not None and time.monotonic() > end:
+                        raise TimeoutError(LATE_ANSWER)
                     if getattr(h, "ttp_call", None) is not None:
                         h.ttp_call.byte()
                     line = raw.decode("utf-8", "replace").strip()
