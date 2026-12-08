@@ -772,7 +772,7 @@ def _session_conf(run_json: dict) -> str | None:
 def _regrade(bench_dir: Path, task: dict, patch: str, opts: dict) -> tuple[bool | None, str]:
     """The held-out grade (benchrun.grade) of a recorded candidate: its kept diff applied to a fresh copy of the
     base workspace, graded in a fresh venv. (None, why) when the diff does not apply: unscored, never a fail."""
-    from . import benchrun, cellenv
+    from . import benchrun, cellenv, testslots
     tmp = Path(tempfile.mkdtemp(prefix="reaudit-"))
     try:
         ws = tmp / "work"
@@ -782,7 +782,8 @@ def _regrade(bench_dir: Path, task: dict, patch: str, opts: dict) -> tuple[bool 
                                capture_output=True, text=True, timeout=120)
             if r.returncode:
                 return None, f"the kept diff does not apply to the base workspace: {(r.stderr or r.stdout)[-300:]}"
-        venv = cellenv.make(tmp / "grade-venv", opts.get("cell_packages", cellenv.SEED))
+        venv = cellenv.make(tmp / "grade-venv", opts.get("cell_packages", cellenv.SEED),
+                            prefix=testslots.behind_priority([], testslots._cfg()))
         return benchrun.grade(ws, bench_dir, task, opts.get("test_cmd") or benchrun.TEST_CMD,
                               float(opts.get("test_timeout_s") or 900), cellenv.env(venv, benchrun._clean_env()))
     finally:

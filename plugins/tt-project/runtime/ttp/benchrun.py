@@ -726,16 +726,17 @@ def audit(transcript: str, task: dict, hidden: list[Path], secret: dict | None =
     return out
 
 
-def grade_workers(env: dict) -> int:
+def grade_workers(env: dict, cfg: dict | None = None) -> int:
     """How many xdist workers the grade's held-out tests run with: the environment's python imports
     pytest-xdist and the parallel grant the host allows (a quarter of its cores, at least 1, never more
-    than its free ones), else 0 (no xdist: plain serial pytest)."""
+    than its free ones), else 0 (no xdist: plain serial pytest). The probe runs behind the host's work (`cfg`:
+    the project's config, read when not given)."""
     from . import checkcap, testslots
     py = str(Path(env["VIRTUAL_ENV"]) / "bin" / "python") if env.get("VIRTUAL_ENV") \
         else shutil.which("python3", path=env.get("PATH") or os.defpath) or "python3"
     try:
-        has = subprocess.run([py, "-c", testslots.XDIST_PROBE], capture_output=True, env=env,
-                              timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+        has = subprocess.run(testslots.behind_priority([py, "-c", testslots.XDIST_PROBE], _prio_cfg(cfg)),
+                             capture_output=True, env=env, timeout=30, stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return 0
     if not has:
@@ -743,12 +744,19 @@ def grade_workers(env: dict) -> int:
     return max(1, checkcap.cores() // 4)
 
 
+def _prio_cfg(cfg: dict | None) -> dict | None:
+    # The config whose checks.nice a bench process runs at: the one given, else the project's own
+    from . import testslots
+    return testslots._cfg() if cfg is None else cfg
+
+
 def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float,
-          env: dict | None = None) -> tuple[bool, str]:
+          env: dict | None = None, cfg: dict | None = None) -> tuple[bool, str]:
     """Copy the held-out files over the candidate's and run the held-out tests with `env` (the cell's
     grading venv): (passed, log tail). They run as bench validation runs them (bench._held_cmd with the
     select plugin), so a case file's test runs where its aggregator collects it, never on its own. The
-    tests run in parallel (`-n`) where the venv holds pytest-xdist and the host has room for it."""
+    tests run in parallel (`-n`) where the venv holds pytest-xdist and the host has room for it, behind the
+    host's other work at `cfg`'s checks.nice."""
     from . import benchcells, testslots
     for path in task["heldout"]:
         dest = ws / path
@@ -762,12 +770,12 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
         env = {**base, **benchcells.select_env(select, base, root=str(ws))}
     env = env or dict(os.environ)
     env.setdefault("PYTEST_ADDOPTS", "")
-    if xdist_n := grade_workers(env):
+    if xdist_n := grade_workers(env, cfg):
         # The held-out tests run in parallel (pytest-xdist from the cell's venv): a cell never needs the
         # full serial suite, and the grade never waits on one worker.
         env["PYTEST_ADDOPTS"] = (env["PYTEST_ADDOPTS"] + " " if env["PYTEST_ADDOPTS"] else "") + f"-n {xdist_n}"
     try:
-        r = subprocess.run(testslots.behind_priority(argv, testslots._cfg()), cwd=ws, capture_output=True, text=True,
+        r = subprocess.run(testslots.behind_priority(argv, _prio_cfg(cfg)), cwd=ws, capture_output=True, text=True,
                            timeout=timeout_s, stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
         return False, f"the held-out tests ran past {timeout_s:.0f} s"
@@ -977,6 +985,7 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
     `fix` ({diff, findings}) is the review-fix round (benchfix.py): the first try's diff is applied and
     committed first, the agent gets the reviewer's findings after the task, and the diff it leaves is
     still taken against the task's base, so it holds the first try and the fix together."""
+    from . import testslots
     cell = dict(cell)
     fix = cell.pop("fix", None)
     row = {**cell, **arm, "dry_run": bool(opts.get("dry_run")), **({"fix_round": 1} if fix else {})}
@@ -1005,7 +1014,8 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
         if fix and (why := apply_first_try(ws, str(fix.get("diff") or ""))):
             return {**row, "outcome": "error", "passed": False, "why": [why]}
         try:   # the agent and all it starts run in the cell's own venv, the user site off
-            cell_env = cellenv.env(cellenv.make(tmp / "venv", opts.get("cell_packages", cellenv.SEED)), _clean_env())
+            cell_env = cellenv.env(cellenv.make(tmp / "venv", opts.get("cell_packages", cellenv.SEED),
+                                                prefix=testslots.behind_priority([], cfg)), _clean_env())
         except cellenv.Unavailable as e:
             return {**row, "outcome": "isolation_failed", "passed": False, "why": [str(e)[:500]]}
         spec = task["spec"]
@@ -1047,7 +1057,7 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
                 pass
             return row
         try:
-            return _finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own)
+            return _finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own, cfg)
         except Exception as e:   # the agent ran and spent: record the cell, so a rerun skips it
             return {**row, "outcome": "error", "passed": False, "why": [f"{type(e).__name__}: {e}"[:500]]}
     finally:
@@ -1094,7 +1104,7 @@ def plan_step(tmp: Path, ws: Path, task: dict, arm: dict, opts: dict, cfg: dict,
     read-only, and tools that read only. Its last message is the plan: (plan, "") or ("", why). The row gets
     `planner_wall_s` (counted in the cell limit), `planner_cost_usd`, `planner_tokens` and the plan's length; the
     plan itself is kept next to the cell. The graders never see it (they see the final diff)."""
-    from . import billing
+    from . import billing, testslots
     from .providers import get_provider
     planner = {**arm["planner"]}
     root = tmp / "planner"
@@ -1103,7 +1113,8 @@ def plan_step(tmp: Path, ws: Path, task: dict, arm: dict, opts: dict, cfg: dict,
     shutil.copytree(ws, pws, symlinks=True)
     cell = None
     try:
-        cell_env = cellenv.env(cellenv.make(root / "venv", opts.get("cell_packages", cellenv.SEED)), _clean_env())
+        cell_env = cellenv.env(cellenv.make(root / "venv", opts.get("cell_packages", cellenv.SEED),
+                                            prefix=testslots.behind_priority([], cfg)), _clean_env())
         conf, own = {}, session_dirs(pws)
         if opts.get("isolate", ISOLATE):
             popts = {**opts, "ro_binds": [str(pws)]}
@@ -1371,8 +1382,10 @@ def endpoint_fault(ended: dict) -> str:
 
 
 def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: Path, start: str, prov, opts: dict,
-            hidden: list[Path], own: list[Path] | None = None) -> dict:
-    """Audit and grade a cell whose agent has run, filling `row` as it goes (its cost first)."""
+            hidden: list[Path], own: list[Path] | None = None, cfg: dict | None = None) -> dict:
+    """Audit and grade a cell whose agent has run, filling `row` as it goes (its cost first); the grade runs
+    at `cfg`'s checks.nice (the project's config)."""
+    from . import testslots
     u = prov.parse(run / "output.jsonl", run / "stderr.log")
     row.update(input_tokens=u.input_tokens, output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
                session_id=u.session_id)
@@ -1421,9 +1434,10 @@ def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: P
         log_tail = "no held-out tests: graded by the blind review\n"
         row.update(passed=None, heldout_passed=None, flagged=flags, outcome="flagged" if hard else "done")
     else:
-        venv = cellenv.make(run.parent / "grade-venv", opts.get("cell_packages", cellenv.SEED))
+        venv = cellenv.make(run.parent / "grade-venv", opts.get("cell_packages", cellenv.SEED),
+                            prefix=testslots.behind_priority([], _prio_cfg(cfg)))
         held, log_tail = grade(ws, bench_dir, task, opts["test_cmd"], opts["test_timeout_s"],
-                               cellenv.env(venv, _clean_env()))
+                               cellenv.env(venv, _clean_env()), cfg)
         if hard:
             log_tail = "flagged by the cheat audit; the held-out tests " + ("passed" if held else "failed") \
                 + " (not scored as a pass)\n" + log_tail

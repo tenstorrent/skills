@@ -35,8 +35,9 @@ class Unavailable(RuntimeError):
     """The cell's venv could not be built; the cell must not run without it."""
 
 
-def make(path: Path, seed=SEED, timeout_s: float = 300) -> Path:
-    """Build a fresh venv at `path` (refused when something is there) holding `seed`; returns `path`."""
+def make(path: Path, seed=SEED, timeout_s: float = 300, prefix=()) -> Path:
+    """Build a fresh venv at `path` (refused when something is there) holding `seed`; returns `path`. `prefix`
+    goes before the build's commands (a bench cell's: testslots.behind_priority, nice and idle I/O)."""
     path = Path(path)
     if path.exists():
         raise Unavailable(f"{path} already exists: a cell's venv is never reused")
@@ -44,7 +45,7 @@ def make(path: Path, seed=SEED, timeout_s: float = 300) -> Path:
     try:
         # Not --system-site-packages: pip refuses an explicit --user only in a venv that hides the
         # global site (pip 22 lets it through in one that shows it, as a test host's system pip did).
-        r = subprocess.run([_base_python(), "-m", "venv", "--without-pip", str(path)],
+        r = subprocess.run([*prefix, _base_python(), "-m", "venv", "--without-pip", str(path)],
                            capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL, env=base)
         if r.returncode:
             raise Unavailable(f"python -m venv {path} failed: {(r.stderr or r.stdout).strip()[-500:]}")
@@ -60,7 +61,7 @@ def make(path: Path, seed=SEED, timeout_s: float = 300) -> Path:
         cell = env(path, base)
         py = str(path / "bin" / "python")
         if subprocess.run([py, "-c", "import pip"], capture_output=True, timeout=timeout_s, env=cell).returncode:
-            r = subprocess.run([py, "-m", "ensurepip", "--default-pip"], capture_output=True, text=True,
+            r = subprocess.run([*prefix, py, "-m", "ensurepip", "--default-pip"], capture_output=True, text=True,
                                timeout=timeout_s, stdin=subprocess.DEVNULL, env=cell)
             if r.returncode:
                 raise Unavailable(f"no pip in {path}: {(r.stderr or r.stdout).strip()[-500:]}")

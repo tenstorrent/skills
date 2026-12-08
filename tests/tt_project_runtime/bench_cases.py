@@ -3055,17 +3055,17 @@ def test_bench_chat_cells_send_tool_results_whole_unless_the_bench_sets_a_spill_
 def test_bench_cells_and_their_grading_start_at_nice_19_with_idle_io(tmp_path, monkeypatch):
     # Like a check (testslots.behind_priority): the cell's runner and the held-out tests start behind the
     # host's other work, so no project needs a renice afterwards; checks.nice false runs them as they are.
+    # So do the grade's venv build and its xdist probe.
     import subprocess
-    from ttp import benchrun, chatbridge, testslots
+    from ttp import benchrun, cellenv, chatbridge, testslots
     seen = []
 
     def record(cmd, *a, **k):
         seen.append(list(cmd))
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(benchrun.subprocess, "run", record)
-    monkeypatch.setattr(testslots.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(testslots.shutil, "which", lambda name, **k: f"/usr/bin/{name}")
     monkeypatch.setattr(testslots, "_cfg", lambda: None)
-    monkeypatch.setattr(benchrun, "grade_workers", lambda env: 0)
     monkeypatch.setattr(chatbridge, "settings", lambda *a, **k: {})
     low = ["nice", "-n", "19", "ionice", "-c3"]
     ws = tmp_path / "ws"
@@ -3076,6 +3076,14 @@ def test_bench_cells_and_their_grading_start_at_nice_19_with_idle_io(tmp_path, m
     task = {"task": 7, "heldout": [], "tests": ["tests/test_x.py::test_new"]}
     assert benchrun.grade(ws, tmp_path / "bench", task, "python3 -m pytest -q", 120, dict(os.environ))[0]
     assert seen[-1][:5] == low and "pytest" in seen[-1], seen[-1]
+    assert seen[-2][:5] == low and testslots.XDIST_PROBE in seen[-2], "the xdist probe too"
+    assert benchrun.grade(ws, tmp_path / "bench", task, "python3 -m pytest -q", 120, dict(os.environ),
+                          {"checks": {"nice": False}})[0]
+    assert seen[-1][0] != "nice" and seen[-2][0] != "nice", "the grade reads the project config it is given"
+    with pytest.raises(cellenv.Unavailable):
+        cellenv.make(tmp_path / "grade-venv", seed=(), prefix=testslots.behind_priority([], {}))
+    built = [c for c in seen if "venv" in c[1:]]
+    assert built and built[-1][:5] == low, built
     benchrun.launch(tmp_path / "run2", ws, "Do the thing.", {"provider": "chat", "model": "org/m", "effort": "high"},
                     _bench_opts(tmp_path, dry_run=False), {"checks": {"nice": False}}, [], dict(os.environ))
     assert seen[-1][0] != "nice", "checks.nice false: normal priority"
