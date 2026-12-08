@@ -266,7 +266,10 @@ coordinator with that evidence.
   its `project.json`. `ttp new` records the zone of the machine it runs on (with `--host`, the
   workstation's, never the box's). `ttp connect` from a workstation (not from an ssh login), and a workstation's spend push
   for the projects it set last, send its current zone; a change is logged once in the feed, so the
-  zone follows a travelling user. A project without one gets the account's `budget.timezone`, else the
+  zone follows a travelling user. A zone the user sets (`ttp config`, or a coordinator's config_set
+  carrying their words) stays: `home_timezone_from` becomes `user`, and each other zone a workstation
+  reports is logged once in the feed as kept; `ttp config <project> home_timezone follow` follows the
+  workstation again. A project without one gets the account's `budget.timezone`, else the
   machine's zone, once at daemon start. Times shown to the user use it (`runtime/ttp/timefmt.py`).
 - These keys (and `budget.push_spend_to`) are account-level: `ttp config --account KEY VALUE` writes them to
   `~/.tt-project/settings.json` (mode 0600), which every project on the machine reads under its own

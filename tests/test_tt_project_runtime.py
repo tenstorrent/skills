@@ -41278,6 +41278,45 @@ def test_a_spend_push_moves_the_home_zone_only_of_projects_its_sender_set(env, m
     assert gcap._valid_push({**rec, "tz": "Mars/Base"}, now)["tz"] is None
 
 
+def test_a_home_zone_the_user_sets_stays_through_connects_and_spend_pushes(env):
+    from ttp import cli, timefmt
+    p = make(env)
+    p.set_config("home_timezone_from", "laptop", by={"by": "harness"})
+    cli.main(["config", "demo", "home_timezone", "Europe/Paris"])
+    assert p.raw_config()["home_timezone_from"] == "user"
+    for _ in range(2):
+        assert not timefmt.set_home(p, "Asia/Tokyo", "laptop", "ttp connect from laptop")
+        assert not timefmt.follow_push(p, "Asia/Tokyo", "laptop")
+    assert p.raw_config()["home_timezone"] == "Europe/Paris"
+    assert _home_feed(p) == ["Home time zone kept Europe/Paris (set by the user), workstation laptop reports Asia/Tokyo."]
+    assert not p.db.q("SELECT 1 FROM events WHERE kind='config_overwrite_refused'")
+
+
+def test_a_home_zone_a_workstation_sets_still_follows_connects_and_spend_pushes(env):
+    from ttp import configwho, timefmt
+    p = make(env)
+    p.set_config("home_timezone", "Europe/Paris", by=configwho.by("harness"))
+    assert timefmt.set_home(p, "Europe/Rome", "laptop", "ttp connect from laptop")
+    assert p.raw_config()["home_timezone_from"] == "laptop"
+    assert timefmt.set_home(p, "Asia/Tokyo", "laptop", "ttp connect from laptop")
+    assert timefmt.follow_push(p, "Europe/Berlin", "laptop")
+    assert p.raw_config()["home_timezone"] == "Europe/Berlin"
+
+
+def test_home_zone_follow_hands_a_user_set_zone_back_to_the_workstation(env):
+    from ttp import cli, configwho, timefmt
+    p = make(env)
+    cli.main(["config", "demo", "home_timezone", "Europe/Paris"])
+    with pytest.raises(ValueError):   # a coordinator never undoes the user's choice on its own
+        p.set_config("home_timezone", "follow", by=configwho.by("coordinator", via="config_set"))
+    cli.main(["config", "demo", "home_timezone", "follow"])
+    raw = p.raw_config()
+    assert raw["home_timezone"] == "Europe/Paris" and "home_timezone_from" not in raw
+    assert timefmt.set_home(p, "Asia/Tokyo", "laptop", "ttp connect from laptop")
+    assert timefmt.follow_push(p, "Europe/Berlin", "laptop")
+    assert p.raw_config()["home_timezone"] == "Europe/Berlin"
+
+
 def test_the_spend_push_carries_this_machines_zone(env, monkeypatch):
     from ttp import globalcap as gcap
     from ttp import project

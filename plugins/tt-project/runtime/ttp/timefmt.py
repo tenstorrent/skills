@@ -17,6 +17,11 @@ machine that last set it as `home_timezone_from`:
 - A project without one (made before this existed) gets, once, the account's `budget.timezone` if
   set, else this machine's zone (`migrate`, at daemon start). Its workstation's next connect corrects it.
 
+- A zone the user sets (`ttp config`, or a coordinator's config_set carrying their words) stays:
+  `home_timezone_from` becomes `user`, and connects and spend pushes leave it, logging once in the
+  feed each other zone a workstation reports. `ttp config <project> home_timezone follow` hands it
+  back to the workstation, whose next connect sets it.
+
 `budget.timezone` defaults to the home zone; an explicit setting (account or project) wins.
 """
 from __future__ import annotations
@@ -30,6 +35,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 KEY = "home_timezone"
 FROM_KEY = "home_timezone_from"
+USER = "user"          # home_timezone_from of a zone the user set: kept until they change it
+FOLLOW = "follow"      # `ttp config <project> home_timezone follow`: follow the workstation again
+KEPT_KEY = "home_timezone_kept"   # kv: the last workstation zone logged as not followed
 LOCALTIME = Path("/etc/localtime")
 ETC_TIMEZONE = Path("/etc/timezone")
 
@@ -221,6 +229,14 @@ def set_home(p, tz: str | None, source: str = "", why: str = "") -> bool:
         return False                      # never write a project.json read from a fallback copy
     old = valid(raw.get(KEY))
     changed = old != tz
+    if raw.get(FROM_KEY) == USER:
+        # A zone the user chose stays; each new zone a workstation reports is logged once.
+        if old and changed and p.db.kv(KEPT_KEY) != tz:
+            p.db.set_kv(KEPT_KEY, tz)
+            p.db.post("out", f"Home time zone kept {old} (set by the user), "
+                      f"{f'workstation {source}' if source else 'a workstation'} reports {tz}.",
+                      chat=None, kind="info", severity="low")
+        return False
     # The harness follows a machine's clock here (`ttp connect`, a spend push), never a typed choice.
     setter = {"by": "harness", "via": f"home zone ({why})"[:80] if why else "home zone"}
     from .configwho import Protected
@@ -244,6 +260,33 @@ def follow_push(p, tz: str | None, source: str) -> bool:
     if not source or raw.get(FROM_KEY) != source:
         return False
     return set_home(p, tz, source, f"from {source}")
+
+
+def pin(p, by) -> None:
+    """After `home_timezone` was set (Project.set_config): a zone the user set (`ttp config` at a terminal,
+    or a coordinator's config_set carrying their words), or a coordinator set with `ttp config`, is marked
+    `home_timezone_from` = USER, so no connect or spend push moves it."""
+    from . import configwho
+    who = configwho.role(by)
+    if (who == "user" or who == "coordinator" and (by or {}).get("via") == "cli") \
+            and p.raw_config().get(FROM_KEY) != USER:
+        p.set_config(FROM_KEY, USER, by=by)
+
+
+def follow(p, by) -> None:
+    """`ttp config <project> home_timezone follow`: the zone follows the workstation again. It keeps its
+    value, loses its USER mark and goes back to the harness, so the next connect sets both again. A
+    coordinator never does this to a zone the user set."""
+    from . import configwho
+    who = configwho.role(by)
+    if who not in configwho.OWNERS or who == "coordinator" and p.established() \
+            and configwho.role(configwho.lookup(p.db, KEY, p.raw_config())) == "user":
+        raise configwho.Protected(f"{KEY} {FOLLOW}: only the user hands a zone they set back to the workstation")
+    p.unset_config(FROM_KEY, by=by)
+    if p.established():
+        back, after = configwho.by("harness", via=f"home zone ({FOLLOW})"), p.raw_config()
+        for k in (KEY, FROM_KEY):
+            configwho.record(p.db, k, back, after=after)
 
 
 def fallback() -> tuple[str, bool]:

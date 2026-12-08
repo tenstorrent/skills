@@ -2065,6 +2065,9 @@ class Project:
             # Writing the one key would make a project.json of defaults and that key alone.
             raise RuntimeError(f"{self.config_path} is missing or not valid JSON and there is no last good copy: "
                                f"restore it before changing settings")
+        if dotted == "home_timezone" and value == "follow":
+            from . import timefmt
+            return timefmt.follow(self, by)
         if why := section_value_problem(dotted, value) or key_type_problem(dotted, value):
             raise ValueError(why)
         if why := host_wide_problem(dotted):
@@ -2097,6 +2100,9 @@ class Project:
                 configwho.changed(self, dotted, by, before, raw)
             except Exception:   # the setting is written; a busy or broken database only loses its setter
                 pass
+        if dotted == "home_timezone":
+            from . import timefmt
+            timefmt.pin(self, by)
 
     def _guarded(self, dotted: str, by: dict | None, before: dict, after: dict) -> bool:
         """configwho.guard: raises configwho.Protected when an automated setter would change a value the
