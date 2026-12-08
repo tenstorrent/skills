@@ -294,6 +294,12 @@ CHANGES_NEEDED = "changes_needed"
 # readers show it as superseded, its verdict kept, and leave it out of open changes_needed lists.
 SUPERSEDED = "superseded"
 SUPERSEDED_KEY = "review_superseded"   # tasks.result of such a review: {by_review, sha, ref, how, ts}
+# Writes to tables the daemon's skippable tick steps read (daemon._step_sig), counted like the spend
+# tables above; set up after the migrations, which create push_queue.
+STEP_WRITES = "".join(
+    f"CREATE TRIGGER IF NOT EXISTS {t}_writes_{op.lower()} AFTER {op} ON {t} BEGIN "
+    f"INSERT INTO table_writes(name, n) VALUES('{t}', 1) ON CONFLICT(name) DO UPDATE SET n=n+1; END;\n"
+    for t in ("tasks", "push_queue") for op in ("INSERT", "UPDATE", "DELETE"))
 # The push queue (pushq.py). A review whose approval waits in it has the task status 'pushing'.
 PUSH_QUEUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS push_queue(
@@ -492,6 +498,7 @@ class DB:
         if self.meta("schema_version") is None:
             self.set_meta("schema_version", str(SCHEMA_VERSION))
         self._migrate()
+        retry_busy(lambda: self.conn.executescript(STEP_WRITES))
 
     def _migrate(self) -> None:
         """Columns added after a table was first created, and one-off fixes of old rows."""

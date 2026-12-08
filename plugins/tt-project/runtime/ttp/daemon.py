@@ -367,6 +367,11 @@ from .util import as_float, read_dict, task_labels
 from .liveness import pid_alive
 
 TICK_S = 3.0
+# Tick steps that sit out a tick while nothing they read changed (Daemon._step_sig), and the longest they
+# sit out: timers (start_after, a lock's or a queued push's expiry) and the state no signature covers
+# (a dead holder's pid, config, kv holds) are seen within this.
+SKIP_UNCHANGED = ("dispatch", "tend_pushes", "reconcile_tasks", "reap_locks")
+SKIP_FLOOR_S = 15.0
 # A coordinator turn that failed while an urgent message waited is retried at once for this many failures
 # in a row (then the failure backoff holds, so a broken turn cannot loop on spend).
 URGENT_RETRY_FAILS = 2
@@ -1413,6 +1418,7 @@ class Daemon:
         self._overseer_kicked = 0.0   # when check_overseer last started the overseer
         self._step_slow_said: dict[str, float] = {}   # step -> when its last tick_step_slow was raised
         self._step_cpu: dict[str, float] = {}   # step -> thread CPU s it used since _log_spawns last took it
+        self._step_sigs: dict[str, tuple] = {}   # step -> (_step_sig, wall time) of its last whole pass
         self._step_overruns: dict[str, dict] = {}   # step -> its recent overruns and slowest call (_step_incident)
         self._step_incident_said: dict[str, float] = {}   # step -> when its last tick_step_incident was raised
         self._overruns: dict[str, list[bool]] = {}   # step -> over its budget, its last DEGRADE_WINDOW runs
@@ -2243,6 +2249,10 @@ class Daemon:
             # would only leave finished changes unreviewed longer.
             if not (name == "sweep_unreviewed" and self._unreviewed_pending()):
                 return default
+        sig, began = self._step_sig(name), time.time()
+        last = self._step_sigs.get(name)
+        if sig is not None and last and last[0] == sig and abs(began - last[1]) < SKIP_FLOOR_S:
+            return default   # nothing it reads changed since its last whole pass
         self._step_name = name
         self._step_began = self._step_mark = time.monotonic()
         self._step_holder, self._step_task, self._step_worst = "", None, (0.0, "", None)
@@ -2292,6 +2302,8 @@ class Daemon:
             if name not in self._step_cursor:   # a polite stop at the budget leaves its cursor: the step is not finished
                 self._step_stuck.pop(name, None)
                 self._step_long.pop(name, None)
+                if sig is not None:
+                    self._step_sigs[name] = (sig, began)
             if self._step_fails.pop(name, None):
                 try:
                     self._clear_step(name)
@@ -2313,6 +2325,34 @@ class Daemon:
             self._cut_step = ""
         self._urgent_first(name)
         return result
+
+    def _step_sig(self, name: str) -> tuple | None:
+        """What a SKIP_UNCHANGED step reads that a write changes, taken before it runs: the write counts of
+        the task, run and push-queue tables by any connection (billing.table_stamp; never kv, written every
+        tick), the gates' say on new work, and the mtimes of the folders it reads (lock slots, queued pushes,
+        detached jobs, host-run and job-stop requests). None for every other step: it always runs."""
+        if name not in SKIP_UNCHANGED:
+            return None
+        from . import checkcap, detach, hostrun, jobstop
+        conn = self.p.db.conn
+        if name == "tend_pushes":
+            dirs = [self.p.state / d for d in (push.DETACHED, detach.QUEUE, hostrun.QUEUE, jobstop.QUEUE)]
+        elif name == "reconcile_tasks":
+            dirs = []
+        else:
+            dirs = [*self._lock_dirs(), checkcap.slot_dir()]
+        stamps = []
+        for d in dirs:
+            try:
+                stamps.append(os.stat(d).st_mtime_ns)
+            except OSError:
+                stamps.append(None)
+        return (*(billing.table_stamp(conn, t) for t in ("tasks", "runs", "runs.account", "push_queue")),
+                tuple(sorted((k, g.allow_new_work) for k, g in self.gates.items())), *stamps)
+
+    def _lock_dirs(self) -> list[Path]:
+        """This project's lock folder and its shared resources' ones (reap_locks)."""
+        return [self.p.state / "locks", *(shared.root() / r for r in sorted(shared.names(self.cfg)))]
 
     def _urgent_first(self, name: str) -> None:
         """An urgent message came in (urgent_arrived): its ack and turn (watch_urgent_messages) run now,
@@ -15923,8 +15963,8 @@ class Daemon:
         as lock devq:<runner> (lockreap.devq_waits)."""
         from . import checkcap, lockreap
         now, db = time.time(), self.p.db
-        own = [self.p.state / "locks"]
-        shared_dirs = [shared.root() / r for r in sorted(shared.names(self.cfg))]
+        dirs = self._lock_dirs()
+        own, shared_dirs = dirs[:1], dirs[1:]
         reaper = getattr(self, "_lock_reaper", None) or lockreap.Reaper(ended=lambda h: lockreap.ended_job(self.p, h), project=self.p.base)
         self._lock_reaper = reaper
         got = reaper.sweep(lockreap.slot_files(own + shared_dirs + [checkcap.slot_dir()]), now)

@@ -2909,3 +2909,51 @@ def test_open_task_reads_use_the_open_index_and_ledger_and_precheck_reads_skip_t
         del p.db.q, p.db.one
     assert share["ordered_min"] > 0 and share["blocked_min"] >= 9.9 and f"depends on #{dead} which is cancelled" in why[0][1]
     assert not [s for s, _ in seen if s.strip().endswith("FROM tasks")]
+
+
+@pytest.mark.parametrize("name, folder", [("dispatch", "locks"), ("tend_pushes", "pushes"),
+                                          ("reconcile_tasks", None), ("reap_locks", "locks")])
+def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floor_passes(env, monkeypatch, name, folder):
+    """dispatch, tend_pushes, reconcile_tasks and reap_locks run again only once a table they read is written
+    (by any connection), a gate's say on new work or a folder they read changes, or SKIP_FLOOR_S passes."""
+    import sqlite3 as sq
+    from ttp import daemon as dmod
+    p = make(env)
+    p.db.x("UPDATE messages SET handled=1")
+    d = dmod.Daemon(p.base)
+    calls, real = [], getattr(d, name)
+
+    def step():
+        calls.append(1)
+        return real()
+    step.__name__ = name
+    for _ in range(3):
+        d._run_step(step)
+    n = len(calls)
+    assert n <= 2 and not d._step_fails, (n, d._step_fails)
+    for _ in range(3):
+        d._run_step(step)
+    assert len(calls) == n, "nothing it reads changed: it sits out"
+    other = sq.connect(str(p.db.path))
+    other.execute("INSERT INTO tasks(created,updated,title,spec,kind,status) VALUES(0,0,'t','s','work','done')")
+    other.commit()
+    other.close()
+    d._run_step(step)
+    assert len(calls) == n + 1, "a task written by another process: it runs"
+    d._run_step(step)
+    n = len(calls)
+    d.gates["fake"] = dmod.bud.Gate("fake", "red", allow_new_work=False)
+    d._run_step(step)
+    assert len(calls) == n + 1, "a gate's say on new work changed: it runs"
+    n = len(calls)
+    if folder:
+        (p.state / folder).mkdir(exist_ok=True)
+        (p.state / folder / "touched.json").write_text("{}")
+        d._run_step(step)
+        assert len(calls) == n + 1, f"a file came into {folder}: it runs"
+        n = len(calls)
+    d._run_step(step)
+    assert len(calls) == n
+    monkeypatch.setattr(dmod, "SKIP_FLOOR_S", 0.0)
+    d._run_step(step)
+    assert len(calls) == n + 1, "its floor passed: it runs on timers alone"
