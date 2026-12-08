@@ -345,16 +345,18 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
                     jev_call=call, extra={"model": model})
 
 
-def outage_hold(task: dict, prev: dict, now: float) -> str:
-    """The machine with an open known outage (machine_ledger, any project's record) that waiting `task` sits
-    on: its retry_when's ssh host or lock resource, or a resource of the task on it; '' for none."""
-    from . import effort, machine_ledger, progress
+def outage_hold(task: dict, prev: dict, now: float) -> tuple[str, float] | None:
+    """(machine, its outage's end) of a machine with an open known outage (machine_ledger, any project's record)
+    that waiting `task` sits on: one its retry_when reaches (blockledger._names_down) or a resource of the task
+    is on (machine_ledger.on_machine); None for none."""
+    from . import blockledger, effort, machine_ledger, machines
     if not (out := machine_ledger.outages(now)):
-        return ""
-    names = effort._resource_names(task)
-    hit = progress._outage_hosts(str(prev.get("retry_when") or ""), out) + sorted(
-        a for a in out if any(r == a or r.startswith((a + "-", a + ":")) for r in names))
-    return hit[0] if hit else ""
+        return None
+    probe, names, known = str(prev.get("retry_when") or ""), effort._resource_names(task), machines.load()
+    for a in sorted(out):
+        if probe and blockledger._names_down(probe, {a: out[a]}, known) or any(map(machine_ledger.on_machine(a), names)):
+            return a, float(out[a].get("until") or 0)
+    return None
 
 
 def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None = None,
@@ -413,15 +415,15 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     # outage's end (cleared or expired) wakes it once. wake_now, `urgent:` and user orders wake (escalated).
     quiet = not prev.get("escalated_wake") and (not woke or prev.get("wake_reason") == "plan_check")
     try:
-        down = outage_hold(task, prev, now) if quiet else ""
+        down = outage_hold(task, prev, now) if quiet else None
     except Exception:   # an unreadable ledger holds nothing
-        down = ""
+        down = None
     d = None
     if prev.get("escalated_wake"):
         d = Decision(True, "event", "an escalated wake")
     elif down:
-        d = Decision(False, "rule", f"{OUTAGE_SLEEP} ({down})", extra={"outage": down,
-                                                                     "delay_s": float(s["max_backoff_s"] or 3600)})
+        d = Decision(False, "rule", f"{OUTAGE_SLEEP} ({down[0]})", extra={"outage": down[0], "delay_s": min(
+            float(s["max_backoff_s"] or 3600), max(60.0, down[1] - now))})   # re-read hourly (a clear), at its end
     elif quiet and gate.get("outage"):
         d = Decision(True, "event", f"the known outage on {gate['outage']} ended")
     elif woke not in SOFT_WOKE:

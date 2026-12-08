@@ -1826,3 +1826,18 @@ def test_a_wait_on_a_machine_with_no_outage_is_gated_as_before_and_an_order_wake
         _gate_set(p, tid, plan_by=None, **fields)
         d = _gate_decide(p, tid, now=now + 1)
         assert d.wake and d.by == "event" and waitgate.OUTAGE_SLEEP not in d.reason, (fields, d)
+
+
+def test_a_wait_under_a_known_outage_sleeps_only_until_the_outage_expires_then_wakes_once(env, tmp_path):
+    from ttp import machine_ledger as ml, machines, waitgate
+    p = make(env)
+    machines.add("box-a")
+    now = time.time()
+    tid = _gate_task(p, tmp_path, "ssh box-a test -e /tmp/done || exit 1")
+    ml.set_outage("box-a", "hardware repair", "other-project", "10m", now=now)
+    _gate_set(p, tid, woke="its planned interim check (1 of 2): ...", wake_reason="plan_check", plan_by="model")
+    d = _gate_decide(p, tid, now=now + 60)
+    assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP) and 500 <= d.delay_s <= 540, d
+    _gate_skip(p, tid, d, now + 60)
+    d = _gate_decide(p, tid, now=now + 601)   # expired, no clear: the next quiet wake is one turn
+    assert d.wake and d.by == "event" and "box-a ended" in d.reason, d
