@@ -349,10 +349,7 @@ def window_share(db: DB, start: float, end: float, rs: list[dict] | None = None)
     alive = db.q(f"SELECT * FROM tasks WHERE created<? AND (updated>? OR status NOT IN ({','.join('?' * len(ended))}))",
                  (end, start, *ended))
     seen = {t["id"] for t in alive}
-    named = sorted({r["task"] for r in rs if isinstance(r["task"], int) and r["task"] not in seen})
-    for i in range(0, len(named), 500):
-        part = named[i:i + 500]
-        alive += db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)
+    alive += db.tasks_by_ids(r["task"] for r in rs if r["task"] not in seen).values()
     ordered = _ordered(db, alive)
     wall = sum(max(0.0, min(float(t["updated"] if t["status"] in unblock.ENDED else end), end)
                     - max(float(t["created"] or 0), start))

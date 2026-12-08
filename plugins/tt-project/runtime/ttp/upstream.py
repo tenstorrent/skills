@@ -1264,18 +1264,24 @@ def resolved_path() -> Path:
 _LEDGER_PARSED: dict = {}   # {"last": ((path, mtime_ns, size), records)}: the ledger as last parsed
 
 
+def _parsed(file, slot: dict) -> list[dict]:
+    """The records of the JSON-lines `file`, parsed again only when it changed; `slot` keeps the last parse
+    as {"last": ((path, mtime_ns, size), records)}. Raises FileNotFoundError."""
+    with open(file, "rb") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        st = os.fstat(f.fileno())
+        key = (str(file), st.st_mtime_ns, st.st_size)
+        parsed = slot.get("last")
+        if parsed is None or parsed[0] != key:
+            parsed = slot["last"] = (key, _lines(f.read())[0])
+        return parsed[1]
+
+
 def _ledger_records() -> list[dict]:
     """The resolution ledger's records, parsed again only when its file changed. A new list each call
     (callers append to it); the records are shared and never changed in place."""
     try:
-        with open(resolved_path(), "rb") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            st = os.fstat(f.fileno())
-            key = (str(resolved_path()), st.st_mtime_ns, st.st_size)
-            parsed = _LEDGER_PARSED.get("last")
-            if parsed is None or parsed[0] != key:
-                parsed = _LEDGER_PARSED["last"] = (key, _lines(f.read())[0])
-            return list(parsed[1])
+        return list(_parsed(resolved_path(), _LEDGER_PARSED))
     except FileNotFoundError:
         return []
 
@@ -1663,14 +1669,7 @@ def filed(name: str) -> dict[str, dict]:
     """The notes project `name` filed in this machine's inbox, by fingerprint. The inbox is parsed again
     only when its file changed (the daemon asks every minute, and the file is megabytes)."""
     try:
-        with open(path(), "rb") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            st = os.fstat(f.fileno())
-            key = (str(path()), st.st_mtime_ns, st.st_size)
-            parsed = _INBOX_PARSED.get("last")
-            if parsed is None or parsed[0] != key:
-                parsed = _INBOX_PARSED["last"] = (key, _lines(f.read())[0])
-            notes = parsed[1]
+        notes = _parsed(path(), _INBOX_PARSED)
     except FileNotFoundError:
         return {}
     return {n["fp"]: n for n in notes if n.get("project") == name and not n.get("via")}

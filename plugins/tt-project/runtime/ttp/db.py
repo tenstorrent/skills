@@ -1425,6 +1425,15 @@ END""")
                 f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
         return out
 
+    def tasks_by_ids(self, ids) -> dict[int, dict]:
+        """{id: task row} of the tasks among `ids` only (entries that are not ids, e.g. None, are skipped)."""
+        want = sorted({i for i in ids if isinstance(i, int)})
+        out: dict[int, dict] = {}
+        for i in range(0, len(want), 500):
+            part = want[i:i + 500]
+            out.update({t["id"]: t for t in self.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
+        return out
+
     def dead_dependencies(self) -> list[tuple[dict, Any, str]]:
         """Queued tasks waiting on a dependency that can no longer finish: (task, dependency, why)."""
         rows = self.q("SELECT * FROM tasks WHERE status='queued' AND depends_on NOT IN ('', '[]')")

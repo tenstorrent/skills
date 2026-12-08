@@ -58,10 +58,6 @@ DEFAULTS = {"missed_deadlines": 2, "same_wait": 2, "self_races": 2, "rule_clash"
 _RULE = re.compile(r"\b(restrictions?|charter|polic(?:y|ies)|rules?|forbid\w*|prohibit\w*|not allowed)\b", re.I)
 
 
-def _open_sql() -> tuple[str, tuple]:
-    return OPEN_TASKS, ()
-
-
 def missed(db: DB, at: float) -> list[dict]:
     if not at:
         return []
@@ -84,11 +80,10 @@ def same_wait(db: DB, at: float, now: float) -> list[dict]:
     if not at:
         return []
     from . import stalegate
-    where, args = _open_sql()
     groups: dict[tuple[int, str], list[float]] = {}
     waits: dict[str, tuple[int, str]] = {}
     for r in db.q(f"SELECT e.task, e.ts, e.data FROM events e JOIN tasks t ON t.id=e.task WHERE e.kind='wait_stale' "
-                  f"AND e.status!='coalesced' AND e.ts>? AND t.{where} ORDER BY e.ts", (now - WINDOW_S, *args)):
+                  f"AND e.status!='coalesced' AND e.ts>? AND t.{OPEN_TASKS} ORDER BY e.ts", (now - WINDOW_S,)):
         d = stalegate.event_data(r["data"]).get("wait_stale") or {}
         key = (int(r["task"]), str((d.get("snap") or {}).get("probe") or ""))
         groups.setdefault(key, []).append(float(r["ts"]))

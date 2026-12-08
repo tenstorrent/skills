@@ -237,14 +237,6 @@ def role_of(run: dict, task: dict | None, cfg: dict, cache: dict) -> str:
     return kind if kind in KINDS else "other"
 
 
-def _tasks(db, ids) -> dict[int, dict]:
-    ids, out = sorted({int(i) for i in ids if i is not None}), {}
-    for i in range(0, len(ids), CHUNK):
-        part = ids[i:i + CHUNK]
-        out.update({t["id"]: t for t in db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
-    return out
-
-
 def _worker_runs(db, ids) -> dict[int, list[dict]]:
     ids, out = sorted(ids), {}
     for i in range(0, len(ids), CHUNK):
@@ -609,7 +601,7 @@ def held(p, since: float, now: float) -> dict:
     cfg, db = p.config(), p.db
     rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
-    tasks, dev, groups = _tasks(db, (r["task"] for r in rows)), {}, {}
+    tasks, dev, groups = db.tasks_by_ids((r["task"] for r in rows)), {}, {}
     total, waits = 0.0, _expired_waits(p, since)
     for r in rows:
         h = _run_h(r, now)
@@ -652,7 +644,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
     db, cfg = p.db, p.config()
     rows = db.q("SELECT id, task, role, provider, model, started, ended, note, dir FROM runs WHERE started>=? AND started<?",
                 (since, now))
-    tasks = _tasks(db, (r["task"] for r in rows))
+    tasks = db.tasks_by_ids((r["task"] for r in rows))
     roles = {k: {"runs": 0, "glm_runs": 0, "hours": 0.0, "glm_hours": 0.0, "tt_hours": 0.0} for k in ROLES}
     dev: dict = {}
     for r in rows:
@@ -727,7 +719,7 @@ def report(p, since: float, now: float) -> dict:
     days, db, cfg = max(0.0, now - since) / DAY_S, p.db, p.config()
     tallies = _hour_shares(p, since, now)
     total, roles, rows = tallies["total"], tallies["roles"], tallies["rows"]
-    tasks = _tasks(db, (r["task"] for r in rows))
+    tasks = db.tasks_by_ids((r["task"] for r in rows))
     work_ids = {t for t, x in tasks.items() if x.get("kind") != "review"}
     runs = _worker_runs(db, work_ids)
     firsts = {t for t in work_ids if runs.get(t) and since <= float(runs[t][0]["started"] or 0) < now}
@@ -1082,7 +1074,7 @@ def corrections_split(db, spans: list, lo: float, now: float) -> dict:
                   key=lambda c: float(c["ts"]))
     named, started = _named_tasks(db, rows), _first_runs(db, lo, now)
     seen = started | set().union(*named)
-    tasks, runs = _tasks(db, seen), _worker_runs(db, seen)
+    tasks, runs = db.tasks_by_ids(seen), _worker_runs(db, seen)
     work, code = arm_records(db), arm_records(db, CODE_ARM_KV)
     arm = lambda t: arm_of(t, runs[t], work, code)   # noqa: E731
     counted = lambda t: t in runs and (tasks.get(t) or {}).get("kind") != "review"   # noqa: E731
@@ -1225,7 +1217,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     since = t0 - BASE_DAYS * 86400
     pre, post = _first_runs(db, since, t0), _first_runs(db, t0, now)
     ids = set(recs) | pre | post
-    tasks, runs = _tasks(db, ids), _worker_runs(db, ids)
+    tasks, runs = db.tasks_by_ids(ids), _worker_runs(db, ids)
     work = lambda ts: [t for t in ts if (tasks.get(t) or {}).get("kind") != "review"]   # noqa: E731
     armed = rollout.armed_at(f"{getattr(p, 'name', '')}:{alt[0]}", modelquota.FLAG) if alt else \
         rollout.armed_at(getattr(p, "name", ""), "glm_work", "glm_code")   # a re-arm starts a new window

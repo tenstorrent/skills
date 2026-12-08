@@ -878,7 +878,7 @@ def test_a_guard_that_timed_out_is_no_bounce_in_the_glm_work_judge_and_a_real_re
         (tmp_path / str(run)).mkdir()
         glmguard.hit(tmp_path / str(run), "a refusal", kind)
         p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(tmp_path / str(run)), run))
-    tasks, runs = glmshare._tasks(p.db, glm[:2]), glmshare._worker_runs(p.db, glm[:2])
+    tasks, runs = p.db.tasks_by_ids(glm[:2]), glmshare._worker_runs(p.db, glm[:2])
     q = glmshare.quality(p.db, _GS_CFG, glm[:2], tasks, runs, {}, {}, set(), 1.0, now)
     assert q["bounces"] == 1, "the guard's timeout is not a bounce; its refusal is"
 
@@ -908,7 +908,7 @@ def test_the_glm_work_judge_counts_no_bounce_that_is_our_own_fault_and_still_cou
         if i == 4:
             (d / glmassist.LOG).write_text(json.dumps({"error": "TimeoutExpired: 600 s"}) + "\n")
     assert glmguard.hit_kind(tmp_path / str(run - 4)) == glmguard.TIMED_OUT
-    tasks, runs = glmshare._tasks(p.db, glm), glmshare._worker_runs(p.db, glm)
+    tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
     q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
     assert q["bounces"] == 2, q
 
@@ -942,7 +942,7 @@ def test_the_glm_code_judge_counts_no_bounce_for_a_task_the_policy_check_keeps_o
                                f"Re-apply only {a[:10]}..{b[:10]} on top of the revert.")):
         p.db.x("UPDATE tasks SET spec=? WHERE id=?", (spec, tid))
         _gs_run(p, tid, t0 + 7200, 1, note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
-    tasks, runs = glmshare._tasks(p.db, glm), glmshare._worker_runs(p.db, glm)
+    tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
     keeps = glmshare._policy_keeps(SimpleNamespace(harness=p.harness, root=repo, db=p.db))
 
     def bounces(arm, ids):
@@ -960,7 +960,7 @@ def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce
     _, glm = _gs_waved(p, now, (1, 1))
     for tid, spec in zip(glm, ("Move the channel tag.\n3. All pass: `ttp push --move-tag rel/x-dogfood <T>`.", "Tidy the helper.")):
         p.db.x("UPDATE tasks SET spec=?, result=? WHERE id=?", (spec, json.dumps({"needs_deep": "design choice"}), tid))
-    tasks, runs = glmshare._tasks(p.db, glm), glmshare._worker_runs(p.db, glm)
+    tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
     q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
     assert q["bounces"] == 1, q
 
@@ -1131,7 +1131,7 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     assert (v["state"], v["model"]) == ("worse", "alt-a"), v
     assert v["why"].startswith("alternate alt-a: worse than the Claude baseline") and "Claude baseline 4 with" in v["why"]
     # An alternate's runs are its own by the model they ran on, not by a GLM name (alt-a has none).
-    tasks, runs = glmshare._tasks(p.db, tids), glmshare._worker_runs(p.db, tids)
+    tasks, runs = p.db.tasks_by_ids(tids), glmshare._worker_runs(p.db, tids)
     q = lambda mine=None: glmshare.quality(p.db, _GS_CFG, tids[:4], tasks, runs, {}, {}, set(), 1, now,  # noqa: E731
                                            mine=mine)["glm_runs"]
     assert (q(), q(glmshare.row_on_glm), q(lambda r: r["model"] == "alt-a")) == (4, 0, 4)

@@ -2879,10 +2879,14 @@ def test_open_task_reads_use_the_open_index_and_ledger_and_precheck_reads_skip_t
             assert "tasks_open" in plan, (sql, plan)
         seen.clear()
         now = _time.time()
+        old = p.db.add_task("ended before the window", "s", priority=1)
+        p.db.update_task(old, status="done")
+        p.db.conn.execute("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 7200, now - 7000, old))
+        blockledger.append(p.db, "lock wait", task=old, seconds=600)   # a logged loss still counts its task
         share = blockledger.window_share(p.db, now - 3600, now + 60)
         holdescalate.run(p.db, {}, now)
         why = coordprecheck.problems(p, [{"type": "task_update", "id": keep, "status": "queued"}])
     finally:
         del p.db.q, p.db.one
-    assert share["ordered_min"] > 0 and f"depends on #{dead} which is cancelled" in why[0][1]
+    assert share["ordered_min"] > 0 and share["blocked_min"] >= 9.9 and f"depends on #{dead} which is cancelled" in why[0][1]
     assert not [s for s, _ in seen if s.strip().endswith("FROM tasks")]
