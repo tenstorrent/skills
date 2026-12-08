@@ -383,6 +383,11 @@ coordinator with that evidence.
   the repository's venv python, else the daemon's; a collection or setup error (a package the interpreter lacks) is a
   broken check, noted and never a failed test. A head where no covering test passed is not marked as passed, so a fix
   at the same head runs them again. The full required suite still runs once, after landing.
+  The pre-review lines (`worker.handoff_prereview`) are asked once with a code run's self-check lines, then
+  accepted: the call sites outside the diff of each existing function whose signature or body it changes (a
+  `callers:` line names each by file:line), an added test that calls such a caller, and the code files neither
+  the spec nor the hand-off names. Unset, they run for TT-arm runs only; true or false forces them on or off for
+  every code run (a GLM run's own callers line stays either way). A git call that fails or runs out of time skips them with a note.
   A harness task's checks also get the daemon's verdict on whether its commits land:
   `TTP_HARNESS_LANDING` is `merged` (in the harness HEAD), `lands` (on the task's branch
   `ttp/harness-t<id>`, which fast-forwards the harness HEAD: the daemon merges it when the run ends),

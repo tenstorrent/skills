@@ -753,8 +753,8 @@ def test_handoff_gaps_want_a_base_failing_run_and_each_numbered_spec_step():
     assert handoffcheck.handoff_gaps(diff, "", {"commits": ["1a2b3c4d"], "summary": "no test fails"})
 
 
-def _gw9846_task(p, provider, model, branch):
-    tid = p.db.add_task("fix the helper", "spec", kind="code", tier="standard", origin="coordinator")
+def _gw9846_task(p, provider, model, branch, spec="spec"):
+    tid = p.db.add_task("fix the helper", spec, kind="code", tier="standard", origin="coordinator")
     p.db.update_task(tid, branch=branch)
     p.db.x("INSERT INTO runs(task, role, provider, model, status) VALUES(?, 'worker', ?, ?, 'done')",
            (tid, provider, model))
@@ -994,7 +994,7 @@ def test_a_glm_code_hand_off_missing_the_self_check_lines_goes_back_once_and_is_
     git("add", "-A")
     git("commit", "-qm", "a change")
     git("checkout", "-q", "-")
-    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/gw11279")
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/gw11279", "change gw11279.py")
     claude = _gw9846_task(p, "claude", "opus", "ttp/gw11279")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1315,7 +1315,7 @@ def test_an_urgent_size_split_is_advice_not_a_send_back(env, monkeypatch):
     from ttp import handoffcheck, route
     p = make(env)
     _big_branch(p, "ttp/big-urgent", 200)
-    task = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/big-urgent")
+    task = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/big-urgent", "change src/big.py")
     p.db.update_task(task["id"], priority=1)
     run_dir = _hc_session(env, p, task["id"], monkeypatch)
     done = {"status": "done", "self_check": "holds: none\ndefined: none\ntests: tests/test_x.py 3 passed"}
@@ -2135,3 +2135,241 @@ def test_a_plan_first_glm_hand_off_gets_the_criteria_line_in_the_one_send_back(e
     out = handoffcheck.verdict(p, {}, glm, done, run_dir)["failed"]["output"]
     assert "misses A2" in out and out.count("Asked once") == 1, out
     assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"
+
+
+def _pr_repo(env, spec="fix decide in src/lib.py"):
+    """A repo whose branch changes the body of `decide` (src/lib.py), called by `run` in src/app.py, with a
+    unit test that calls `decide` only, and its code task."""
+    p, git, commit = _scope_repo(env)
+    commit("src/lib.py", "def decide(x):\n    return x\n")
+    commit("src/app.py", "from lib import decide\n\ndef run():\n    return decide(1)\n")
+    main = git("rev-parse", "--abbrev-ref", "HEAD")
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/pr1")
+    commit("src/lib.py", "def decide(x):\n    return x + 1\n")
+    commit("tests/test_lib.py", "def test_decide():\n    assert decide(1) == 2\n")
+    git("checkout", "-q", main)
+    task = _scope_task(p, "ttp/pr1", fork)
+    p.db.update_task(task["id"], spec=spec)
+    return p, git, commit, p.db.task(task["id"])
+
+
+_PR_ON = {"worker": {"handoff_prereview": True}}
+_PR_RAN = "pytest tests/test_lib.py at base 1111111: 1 failed"
+
+
+def test_prereview_asks_once_for_callers_entry_test_and_scope_then_accepts(env, tmp_path):
+    """A hand-off whose diff changes a function with callers owes the callers line and a test through the
+    caller's entry point; the one ask names them, the next hand-off is accepted (never a bounce)."""
+    from ttp import handoffcheck
+    p, git, commit, task = _pr_repo(env)
+    git("checkout", "-q", "ttp/pr1")
+    commit("other/stray.py", "x = 1\n")
+    git("checkout", "-q", "-")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    done = {"status": "done", "self_check": _PR_RAN}
+    got = handoffcheck.verdict(p, _PR_ON, task, done, run_dir)["failed"]
+    assert got[handoffcheck.SELF_FAILED], got
+    out = got["output"]
+    assert "`callers:`" in out and "src/app.py:4" in out, out
+    assert "No added test named in your hand-off calls a caller" in out and "run" in out, out
+    assert "other/stray.py" in out and "src/lib.py" not in out.split("never name")[-1], out
+    assert handoffcheck.verdict(p, _PR_ON, task, done, run_dir) == {}, "asked once"
+
+
+def test_prereview_passes_a_hand_off_that_lists_callers_names_the_entry_test_and_scopes_its_files(env, tmp_path):
+    from ttp import handoffcheck
+    p, git, commit, task = _pr_repo(env)
+    git("checkout", "-q", "ttp/pr1")
+    commit("tests/test_app.py", "def test_run_through_the_entry():\n    assert run() == 2\n")
+    git("checkout", "-q", "-")
+    done = {"status": "done", "self_check": f"{_PR_RAN}\ncallers: app.py:4 run takes the new value\n"
+            "tests: test_run_through_the_entry"}
+    assert handoffcheck.verdict(p, _PR_ON, task, done, tmp_path) == {}
+
+
+def test_prereview_runs_only_for_tt_arm_runs_unless_the_setting_says_otherwise(env, tmp_path):
+    """Unset it covers TT-model runs only; true covers every code run; false covers none."""
+    from ttp import handoffcheck, route
+    p, git, commit, task = _pr_repo(env)
+    claude = _gw9846_task(p, "claude", "opus", "ttp/pr1")
+    p.db.update_task(claude["id"], spec="fix decide in src/lib.py")
+    done = {"status": "done", "self_check": _PR_RAN}
+    assert handoffcheck.verdict(p, {}, p.db.task(claude["id"]), done, tmp_path) == {}
+    assert handoffcheck.verdict(p, {"worker": {"handoff_prereview": False}}, task, done, tmp_path) == {}
+    run_dir = tmp_path / "on"
+    run_dir.mkdir()
+    assert "`callers:`" in handoffcheck.verdict(p, _PR_ON, p.db.task(claude["id"]), done, run_dir)["failed"]["output"]
+
+
+def _pr_change(env, old, new, app, test=""):
+    """A repo whose branch changes src/lib.py from `old` to `new` (and adds tests/test_lib.py holding `test`),
+    src/app.py holding `app`, and its code task."""
+    p, git, commit = _scope_repo(env)
+    commit("src/lib.py", old)
+    commit("src/app.py", app)
+    main, fork = git("rev-parse", "--abbrev-ref", "HEAD"), git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/pr2")
+    commit("src/lib.py", new)
+    if test:
+        commit("tests/test_lib.py", test)
+    git("checkout", "-q", main)
+    task = _scope_task(p, "ttp/pr2", fork)
+    p.db.update_task(task["id"], spec="fix src/lib.py")
+    return p, p.db.task(task["id"]), fork
+
+
+def test_prereview_asks_for_the_callers_of_a_changed_signature(env, tmp_path):
+    """A change to only the def line of a function the base already defines still asks for its callers."""
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x, y=0):\n    return x\n",
+                         "from lib import decide\n\ndef run():\n    return decide(1)\n")
+    out = handoffcheck.verdict(p, _PR_ON, task, {"status": "done", "self_check": _PR_RAN}, tmp_path)["failed"]["output"]
+    assert "`decide`" in out and "src/app.py:4" in out, out
+
+
+def test_prereview_asks_for_no_callers_of_a_nested_closure(env, tmp_path):
+    """A change inside a closure counts against its top-level function, never the closure's name."""
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def outer():\n    def extra():\n        return 1\n    return extra()\n",
+                         "def outer():\n    def extra():\n        return 2\n    return extra()\n",
+                         "def run(extra):\n    return extra()\n")
+    got = handoffcheck.verdict(p, _PR_ON, task, {"status": "done", "self_check": _PR_RAN}, tmp_path)
+    assert "extra" not in got.get("failed", {}).get("output", ""), got
+
+
+def test_callers_gap_asks_for_callers_when_a_hunk_only_deletes_body_lines(env):
+    import subprocess
+    from ttp import handoffcheck
+    old = "LIMIT = 1\n\ndef decide(x):\n    if x < 0:\n        raise ValueError(x)\n    return x\n"
+    p, task, fork = _pr_change(env, old, "LIMIT = 1\n\ndef decide(x):\n    return x\n", "from lib import decide\n\ndef run():\n    return decide(1)\n")
+    diff = subprocess.run(["git", "-C", str(p.root), "diff", "-U0", fork, task["branch"]], capture_output=True, text=True).stdout
+    assert "`decide`" in (handoffcheck.callers_gap(p.root, fork, task["branch"], diff, {}) or "")
+
+
+def test_callers_gap_does_not_mark_a_neighbour_of_a_replaced_line_in_a_context_free_diff(env):
+    import subprocess
+    from ttp import handoffcheck
+    old = "class A:\n    def first(self): return 1\n    def second(self): return 2\n"
+    p, task, fork = _pr_change(env, old, old.replace("return 2", "return 3"), "def run(a):\n    return a.first()\n")
+    diff = subprocess.run(["git", "-C", str(p.root), "diff", "-U0", fork, task["branch"]], capture_output=True, text=True).stdout
+    got = handoffcheck.callers_gap(p.root, fork, task["branch"], diff, {})
+    assert got is None or "`first`" not in got, got
+
+
+def test_prereview_follows_the_latest_worker_run_not_an_earlier_finished_one(env, tmp_path):
+    from ttp import handoffcheck, route
+    p, git, commit, task = _pr_repo(env)
+    done = {"status": "done", "self_check": _PR_RAN}
+    p.db.x("INSERT INTO runs(task, role, provider, model, status) VALUES(?, 'worker', ?, 'kimi-k3', 'ok')", (task["id"], route.TO))
+    p.db.x("INSERT INTO runs(task, role, provider, model, status) VALUES(?, 'worker', 'claude', 'opus', 'running')", (task["id"],))
+    assert handoffcheck.verdict(p, {}, task, done, tmp_path) == {}
+
+
+def test_the_prereview_setting_is_a_known_config_key():
+    from ttp import project
+    assert project.unknown_key_hint("worker.handoff_prereview") is None
+
+
+def test_callers_gap_counts_only_changed_lines_of_a_diff_with_context(env):
+    """A function next to a changed one (inside the diff's context lines only) is not changed."""
+    import subprocess
+    from ttp import handoffcheck
+    old = "def first(x):\n    return x\n\ndef second(x):\n    return x\n"
+    p, task, fork = _pr_change(env, old, old.replace(
+        "def second(x):\n    return x", "def second(x):\n    return x + 1"), "from lib import first\n\ndef run():\n    return first(1)\n")
+    diff = subprocess.run(["git", "-C", str(p.root), "diff", "-U3", fork, task["branch"]], capture_output=True, text=True).stdout
+    got = handoffcheck.callers_gap(p.root, fork, task["branch"], diff, {})
+    assert got is None or "`first`" not in got, got
+
+
+def test_prereview_git_timeout_leaves_the_other_hand_off_checks_running(env, tmp_path, monkeypatch):
+    """A git call of the pre-review lines that times out drops only those lines: the run's other checks stand."""
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
+                         "from lib import decide\n\ndef run():\n    return decide(1)\n",
+                         "def test_decide():\n    assert decide(1) == 2\n")
+    real = subprocess.run
+    def run(cmd, *a, **k):
+        if "grep" in cmd or "show" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", run)
+    got = handoffcheck.verdict(p, _PR_ON, task, {"status": "done", "self_check": "tests: 1 passed"}, tmp_path)
+    out = got["failed"]["output"]
+    assert "New tests (test_decide)" in out and "src/app.py" not in out, out
+    assert any("pre-review lines skipped" in n for n in got["notes"]), got["notes"]
+
+
+def test_prereview_deadline_passing_between_git_reads_skips_with_a_note(env, tmp_path, monkeypatch):
+    """Each git read of the pre-review lines is cut to builtin_check's deadline: one that passes after the first
+    read skips the lines with a note."""
+    import time
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
+                         "from lib import decide\n\ndef run():\n    return decide(1)\n")
+    deadline, real, clock = time.monotonic() + 600, subprocess.run, time.monotonic
+    late = []
+    def run(cmd, *a, **k):
+        late.extend(["show"] if "show" in cmd else [])
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(time, "monotonic", lambda: deadline + 1 if late else clock())
+    got = handoffcheck.run(p, _PR_ON, task, {"status": "done", "self_check": _PR_RAN}, tmp_path, deadline=deadline)
+    assert "src/app.py" not in (got.get("failed") or {}).get("output", ""), got
+    assert any("pre-review lines skipped: out of time" in n for n in got.get("notes", [])), got
+
+
+def test_prereview_entry_test_must_call_a_caller_in_its_own_body(env, tmp_path):
+    """A named test that does not call the caller still owes the entry test, though another added test or a
+    longer name in the same file calls it."""
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
+                         "from lib import decide\n\ndef run():\n    return decide(1)\n",
+                         "def test_decide():\n    assert decide(1) == 2\n    assert prerun() == 1\n\n\n"
+                         "def test_other():\n    assert run() == 2\n")
+    done = {"status": "done", "self_check": f"{_PR_RAN}\ncallers: app.py:4 run\ntests: test_decide"}
+    out = handoffcheck.verdict(p, _PR_ON, task, done, tmp_path)["failed"]["output"]
+    assert "No added test named in your hand-off calls a caller" in out, out
+
+
+def _pr_entry_ask(env, tmp_path, test, named):
+    """The entry-test line asked of a hand-off naming `named` whose branch adds `test`; the caller is the method
+    Worker.tick (src/app.py:5)."""
+    from ttp import handoffcheck
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
+                               "from lib import decide\n\nclass Worker:\n    def tick(self):\n        return decide(1)\n",
+                               test)
+    done = {"status": "done", "self_check": f"{_PR_RAN}\ncallers: app.py:5 tick\ntests: {named}"}
+    out = handoffcheck.verdict(p, _PR_ON, task, done, tmp_path)["failed"]["output"]
+    assert "No added test named in your hand-off calls a caller of the changed code (tick)" in out, out
+
+
+def test_prereview_entry_test_calls_the_method_not_only_its_class(env, tmp_path):
+    _pr_entry_ask(env, tmp_path, "def test_tick():\n    assert Worker() is not None\n", "test_tick")
+
+
+def test_prereview_entry_test_counts_as_named_only_by_its_whole_name(env, tmp_path):
+    _pr_entry_ask(env, tmp_path, "def test_tick():\n    assert Worker().tick() == 2\n", "test_tick_slow")
+
+
+def test_prereview_unset_asks_a_tt_run_once_and_never_a_claude_run(env, tmp_path):
+    """Unset, a run on a TT model that is not GLM (the labels-free path) is asked for its callers once; the same
+    hand-off from a Claude run is not asked."""
+    from ttp import handoffcheck, route, worktree
+    p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
+                         "from lib import decide\n\ndef run():\n    return decide(1)\n")
+    done = {"status": "done", "self_check": _PR_RAN}
+    for provider, model, asked in (("claude", "opus", False), (route.TO, "kimi-k3", True)):
+        tid = p.db.add_task("fix the helper", "fix src/lib.py", kind="code", tier="standard", origin="coordinator")
+        p.db.update_task(tid, branch="ttp/pr2")
+        worktree.record_fork_point(p.root, tid, fork)
+        p.db.x("INSERT INTO runs(task, role, provider, model, status) VALUES(?, 'worker', ?, ?, 'done')",
+               (tid, provider, model))
+        run_dir = tmp_path / str(tid)
+        run_dir.mkdir()
+        out = handoffcheck.verdict(p, {}, p.db.task(tid), done, run_dir).get("failed", {}).get("output", "")
+        assert ("src/app.py:4" in out) is asked, (model, out)
+        if asked:
+            assert handoffcheck.verdict(p, {}, p.db.task(tid), done, run_dir) == {}, "asked once"

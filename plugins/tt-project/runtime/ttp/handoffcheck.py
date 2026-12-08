@@ -59,7 +59,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import boundedchild, gitmemo
+from . import boundedchild, gitmemo, prereview
 from .project import Project, durable_write
 
 KEY = "handoff_check_sendbacks"   # in the task's result: send-backs so far
@@ -291,17 +291,18 @@ def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = Non
     return out
 
 
-def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None, extra=None) -> str | None:
+def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None, extra=None, labels: bool = True) -> str | None:
     """The line a GLM code run's done hand-off owes when its `self_check` lacks one of the labelled lines
     glmwork.SELF_LABELS names (a tests line also needs a count), followed by the lines `extra()` returns (the
     fail-first, kept-assert, defined, literals, callers and criteria checks), called only while the ask is still
     unmade. It asks once per task (SELF_KEY on the task's result after a daemon send-back, SELF_FILE for this run's
-    Stop hook) and then accepts, so it never costs a bounce or a failure."""
+    Stop hook) and then accepts, so it never costs a bounce or a failure. `labels` False asks only for the `extra()`
+    lines."""
     from .db import load_result
     from .glmwork import SELF_LABELS
     lines = {x: " ".join(_self_lines(handoff, x)) for x in SELF_LABELS}
-    missing = [x for x in SELF_LABELS if not lines.get(x, "").strip()]
-    if lines.get(SELF_LABELS[2], "").strip() and not re.search(r"\d+\s*(?:passed|failed|tests?)\b", lines[SELF_LABELS[2]], re.I):
+    missing = [x for x in SELF_LABELS if not lines.get(x, "").strip()] if labels else []
+    if labels and lines.get(SELF_LABELS[2], "").strip() and not re.search(r"\d+\s*(?:passed|failed|tests?)\b", lines[SELF_LABELS[2]], re.I):
         missing.append(f"{SELF_LABELS[2]} (with its counts)")
     if run_dir is None or (run_dir / SELF_FILE).exists() or load_result(task.get("result")).get(SELF_KEY):
         return None
@@ -521,27 +522,35 @@ def literals_gap(root: Path, fork: str, diff_text: str, deadline: float | None =
             "diff.")
 
 
-def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict,
-                deadline: float | None = None) -> str | None:
-    """The line a GLM hand-off owes for the call sites, outside its diff, of each module- or class-level function
-    whose body its diff changes and the base (at `fork`) already defines: `git grep` over the head's runtime and
-    hooks, tests and `def` lines aside. A site named on a hand-off `callers:` line (its file name and line) counts
-    as checked."""
+def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict, deadline: float | None = None,
+                shown: dict | None = None, found: list | None = None, git=None) -> str | None:
+    """The line a code hand-off owes for the call sites, outside its diff, of each module- or class-level function
+    whose signature or body its diff changes and the base (at `fork`) already defines: `git grep` over the head's
+    Python files, tests and `def` lines aside. A site named on a hand-off `callers:` line (its file name and
+    line) counts as checked. `shown` caches each file read at `head`, `found` gets each site's (path, line), `git`
+    reads (default: _head_git by `deadline`)."""
     import ast
-    changed, path = {}, ""
+    git = git or (lambda r, *a: _head_git(r, *a, deadline=deadline))
+    shown = {} if shown is None else shown
+    changed, path, at, hunk, cut = {}, "", 0, False, False   # changed: path -> head lines the diff adds, or sits after a deletion-only hunk
     for line in (diff_text or "").splitlines():
-        if line.startswith(("diff --git", "+++ ")):
-            path = line[4:].strip().removeprefix("b/") if line.startswith("+++ ") else ""
-        elif (hunk := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)) and path.endswith(".py") and not TEST_FILE.search(path):
-            start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
-            changed.setdefault(path, set()).update(range(start, start + count) if count else [max(start, 1)])
+        if line.startswith("diff --git"):
+            path, hunk = "", False
+        elif hunk and line[:1] in ("+", "-", " "):
+            at += line[0] != "-"
+            if (line[0] == "+" or cut and line[0] == "-") and path.endswith(".py") and not TEST_FILE.search(path):
+                changed.setdefault(path, set()).add(max(at, 1))
+        elif line.startswith("+++ "):
+            path = line[4:].strip().removeprefix("b/")
+        elif m := re.match(r"@@ -\S+ \+(\d+)(,0)?", line):
+            at, hunk, cut = int(m.group(1)) - (not m.group(2)), True, bool(m.group(2))
     names, defs = set(), {}   # defs: name -> [(path, is a method)]
     for path, lines in changed.items():
         try:
-            tree = ast.parse(_head_git(root, "show", f"{head}:{path}", deadline=deadline))
+            tree = ast.parse(shown_at(root, head, path, shown, git))
         except (SyntaxError, ValueError):
             continue
-        old = _head_git(root, "show", f"{fork}:{path}", deadline=deadline) if fork else ""
+        old = git(root, "show", f"{fork}:{path}") if fork else ""
         for top in tree.body:
             for node in top.body if isinstance(top, ast.ClassDef) else [top]:
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or len(node.name) <= 3 \
@@ -557,11 +566,13 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict,
     if not names:
         return None
     pat = r"(^|[^A-Za-z0-9_])(" + "|".join(sorted(names)) + r")\("
-    sites = [s for s in _head_git(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/runtime/**", ":(glob)**/hooks/**",
-                                 ":(exclude,glob)**/tests/**", ":(exclude,glob)**/test_*.py", deadline=deadline).splitlines()
+    sites = [s for s in git(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/*.py",
+                            ":(exclude,glob)**/tests/**", ":(exclude,glob)**/test_*.py").splitlines()
              if (m := re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)) and not TEST_FILE.search(m.group(1))
              and int(m.group(2)) not in changed.get(m.group(1), ()) and not re.match(r"\s*(async\s+)?def\s", m.group(3))
-             and _calls_changed(root, head, m.group(1), m.group(3), defs, deadline)]
+             and _calls_changed(root, head, m.group(1), m.group(3), defs, shown, git)]
+    if found is not None:
+        found += [(m.group(1), int(m.group(2))) for s in sites for m in [re.match(r"[^:]+:([^:]+):(\d+):", s)]]
     named = " ".join(_labelled(handoff, "callers"))
     left = [f"{m.group(1)}:{m.group(2)}: {m.group(3).strip()[:120]}" for s in sites
             for m in [re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)] if f"{Path(m.group(1)).name}:{m.group(2)}" not in named]
@@ -573,10 +584,14 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict,
             "or change it.")
 
 
-def _calls_changed(root: Path, head: str, path: str, text: str, defs: dict, deadline: float | None = None) -> bool:
+def shown_at(root: Path, head: str, path: str, shown: dict, git) -> str:
+    """`path` at `head`, read once per `shown` cache."""
+    return shown[path] if path in shown else shown.setdefault(path, git(root, "show", f"{head}:{path}"))
+
+
+def _calls_changed(root: Path, head: str, path: str, text: str, defs: dict, shown: dict, git) -> bool:
     """Whether `text` at `path` may call one of the changed functions in `defs`: any call in the file that defines
     it, an attribute call of a method, else `module.name(` or a bare call in a file importing it from its module."""
-    src = None
     for name, where in defs.items():
         if not re.search(rf"(^|[^\w]){name}\(", text):
             continue
@@ -585,8 +600,7 @@ def _calls_changed(root: Path, head: str, path: str, text: str, defs: dict, dead
             if dpath == path or (method and f".{name}(" in text) or re.search(rf"\b{stem}\.{name}\(", text):
                 return True
             if not method and re.search(rf"(^|[^\w.]){name}\(", text):
-                src = _head_git(root, "show", f"{head}:{path}", deadline=deadline) if src is None else src
-                if re.search(rf"from\s+[\w.]*\b{stem}\s+import\s+(\([^)]*|[^\n]*)\b{name}\b", src):
+                if re.search(rf"from\s+[\w.]*\b{stem}\s+import\s+(\([^)]*|[^\n]*)\b{name}\b", shown_at(root, head, path, shown, git)):
                     return True
     return False
 
@@ -922,11 +936,18 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     size, size_note = size_gap(p, task, handoff, diff, size_told(task, run_dir)) if done else (None, "")
     cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork) if done else (None, "")
     notes = [n for n in (note, size_note, cover_note) if n]
+    def pre() -> list:   # the pre-review lines; past the deadline or when git fails, none and a note
+        try:
+            return prereview.gaps(root, fork, head, diff, task.get("spec") or "", handoff, deadline)
+        except (OSError, RuntimeError, SyntaxError, ValueError, subprocess.SubprocessError) as e:
+            notes.append(f"pre-review lines skipped: {e}")
+        return []
     if not _glm_run(p, task):   # nor a run: it could not run the test
         gaps = [g for g in (new_test_gap(diff, handoff, own), size) if g] if done else []
-        gaps += [g for g in (cover, line) if g]
-        return ({"name": CODE_CHECK, "output": "\n".join(gaps), **({SIZE_FAILED: True} if size else {})},
-                notes) if gaps else (None, notes)
+        own_gap = selfcheck_gap(task, handoff, run_dir, pre, labels=False) if done and prereview.applies(p, cfg, task) else None
+        gaps += [g for g in (cover, line, own_gap) if g]
+        return ({"name": CODE_CHECK, "output": "\n".join(gaps), **({SIZE_FAILED: True} if size else {}),
+                 **({SELF_FAILED: True} if own_gap else {})}, notes) if gaps else (None, notes)
     from . import slop
     try:
         noisy = slop.new_noisy(root, fork, head)
@@ -938,8 +959,8 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         first, first_note = failfirst_gap(cfg, root, head, fork, diff, deadline)
         notes.extend([first_note] if first_note else [])
         return [first, asserts_gap(diff, task.get("spec") or "", handoff), defined_gap(root, head, handoff, deadline),
-                literals_gap(root, fork, diff, deadline), callers_gap(root, fork, head, diff, handoff, deadline),
-                criteria_gap(run_dir, handoff)]
+                literals_gap(root, fork, diff, deadline), criteria_gap(run_dir, handoff),
+                *(pre() if prereview.applies(p, cfg, task) else [callers_gap(root, fork, head, diff, handoff, deadline)])]
     own_gap = selfcheck_gap(task, handoff, run_dir, extra) if done else None
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
