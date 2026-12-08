@@ -1414,25 +1414,20 @@ END""")
         connection's (data_version). A reader memoizes a table scan against it, and rescans only after a write."""
         return self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0]
 
-    def task_states(self, ids) -> dict[int, str]:
-        """{id: status} of the tasks among `ids` only (entries that are not ids, e.g. None, are skipped): a
-        dependency check reads the few rows it needs, never the whole table."""
-        want = sorted({i for i in ids if isinstance(i, int)})
-        out: dict[int, str] = {}
-        for i in range(0, len(want), 500):
-            part = want[i:i + 500]
-            out.update({r["id"]: r["status"] for r in self.q(
-                f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
-        return out
-
-    def tasks_by_ids(self, ids) -> dict[int, dict]:
-        """{id: task row} of the tasks among `ids` only (entries that are not ids, e.g. None, are skipped)."""
+    def tasks_by_ids(self, ids, cols: str = "*") -> dict[int, dict]:
+        """{id: row of `cols`} of the tasks among `ids` only (entries that are not ids, e.g. None, are
+        skipped): a check reads the few rows it needs, never the whole table."""
         want = sorted({i for i in ids if isinstance(i, int)})
         out: dict[int, dict] = {}
         for i in range(0, len(want), 500):
             part = want[i:i + 500]
-            out.update({t["id"]: t for t in self.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
+            out.update({t["id"]: t for t in self.q(
+                f"SELECT {cols} FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
         return out
+
+    def task_states(self, ids) -> dict[int, str]:
+        """{id: status} of the tasks among `ids` only."""
+        return {i: t["status"] for i, t in self.tasks_by_ids(ids, "id, status").items()}
 
     def dead_dependencies(self) -> list[tuple[dict, Any, str]]:
         """Queued tasks waiting on a dependency that can no longer finish: (task, dependency, why)."""
