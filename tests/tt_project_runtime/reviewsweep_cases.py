@@ -577,9 +577,9 @@ def test_no_second_review_of_a_head_a_passed_review_already_accepted(env, monkey
     assert not [r for r in _daemon_reviews(p, tid) if r["id"] != rid], "the accepted review stands for the head"
 
 
-def _stacked_on(env, p, title, held_head, files, **kw):
+def _stacked_on(env, p, title, held_head, files, fork=True, **kw):
     """A task like _unreviewed whose branch starts at another task's unlanded head `held_head` (recorded as
-    its fork point, as a stacked worktree's is), with one commit of its own writing `files` ({path: text})."""
+    its fork point, as a stacked worktree's is, when `fork`), with one commit of its own writing `files`."""
     from ttp import worktree
 
     def edit(w):
@@ -588,7 +588,8 @@ def _stacked_on(env, p, title, held_head, files, **kw):
             (w / name).parent.mkdir(parents=True, exist_ok=True)
             (w / name).write_text(text)
     tid, branch, head = _unreviewed(env, p, title, edit=edit, **kw)
-    worktree.record_fork_point(p.root, tid, held_head)
+    if fork:
+        worktree.record_fork_point(p.root, tid, held_head)
     return tid, branch, head
 
 
@@ -637,3 +638,20 @@ def test_the_unreviewed_sweep_queues_no_review_for_an_urgent_task_waiting_on_its
                                              "retry_when": probe.replace(rel(rundir / "seq.rc"), "/tmp/other.rc")
                                              .replace(rel(p.base / f"t{tid}" / "p.done"), "/tmp/other.done")}))
     assert d.sweep_unreviewed(force=True) == [tid]
+
+
+def test_the_unreviewed_sweep_counts_a_live_task_s_branch_below_the_head_and_the_push_exclude_paths(env):
+    """With no fork point recorded, a live task's branch below the head bounds the task's own commits, and a
+    delivery.push_exclude_paths glob counts as a notes path."""
+    from ttp import daemon as dm
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    p.set_config("delivery.push_exclude_paths", ["logs/*.log"])
+    held_head = _unreviewed(env, p, "live head", status="queued", spec="Land it.\nno_push: held back")[2]
+    wait = {"status": "waiting", "summary": "x", "retry_when": "test -e /tmp/example-board-ready",
+            "wait_kind": "external"}
+    notes = _stacked_on(env, p, "log on top", held_head, {"logs/run.log": "x\n", "scratch/a.txt": "y\n"},
+                        fork=False, status="queued", age=7200, result=wait)[0]
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, notes)
+    assert "past #" in (p.logs / "daemon.log").read_text()
