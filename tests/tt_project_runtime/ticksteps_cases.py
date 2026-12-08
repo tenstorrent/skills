@@ -2795,3 +2795,63 @@ def test_a_degraded_unreviewed_sweep_with_work_left_still_runs(env):
     d._unreviewed_at = 7
     d._run_step(lambda: ran.append(1), "sweep_unreviewed")
     assert ran == [1, 1] and not d._degraded["sweep_unreviewed"]
+
+
+def test_dependency_checks_read_only_the_ids_they_follow_never_the_whole_task_table(env):
+    p = make(env)
+    dead = p.db.add_task("dead", "s")
+    p.db.update_task(dead, status="cancelled")
+    for i in range(5):
+        p.db.add_task(f"unrelated {i}", "s")
+    waiting = p.db.add_task("waits", "s", depends_on=[dead])
+    assert p.db.task_states({dead, "x", None}) == {dead: "cancelled"}
+    seen = []
+    real = p.db.q
+    p.db.q = lambda sql, *a, **k: (seen.append(sql), real(sql, *a, **k))[1]
+    try:
+        assert [t["id"] for t, _, _ in p.db.dead_dependencies()] == [waiting]
+        assert p.db.dead_dependency([dead])[0] == dead
+    finally:
+        del p.db.q
+    assert not any(s.strip().endswith("FROM tasks") for s in seen), seen
+
+
+def test_the_hot_lookups_have_indexes_and_the_last_own_turn_ignores_lane_and_shadow_turns(env):
+    from ttp import cacherefresh, coordroute
+    p = make(env)
+    names = {r["name"] for r in p.db.q("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert {"push_queue_branch", "runs_role_last"} <= names
+    plan = " ".join(r[3] for r in p.db.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT COALESCE(ended, started) t FROM runs WHERE role='coordinator' AND "
+        + coordroute.OWN_SQL + " ORDER BY COALESCE(ended, started) DESC LIMIT 1"))
+    assert "runs_role_last" in plan and "TEMP B-TREE" not in plan, plan
+    assert cacherefresh.last_own_turn(p.db) == 0.0
+    for t, note in ((100.0, ""), (300.0, '{"%s": "routine"}' % coordroute.LANE),
+                    (400.0, '{"%s": {"of": 1}}' % coordroute.SHADOW), (200.0, None)):
+        p.db.x("INSERT INTO runs(role, status, started, ended, note, dir) VALUES('coordinator', 'ok', ?, ?, ?, '')",
+               (t - 1, t, note))
+    assert cacherefresh.last_own_turn(p.db) == 200.0
+
+
+def test_the_carrier_scan_is_reused_until_a_write_and_then_sees_the_change(env):
+    from ttp import landed
+    p = make(env)
+    orig = p.db.add_task("orig", "s", kind="code")
+    scans = []
+    real = landed._scan_links
+    landed._scan_links = lambda rows: (scans.append(1), real(rows))[1]
+    try:
+        landed._links(p.db, 0)
+        landed._links(p.db, 0)
+        assert len(scans) == 1
+        fix = p.db.add_task("fix", "s", kind="code", labels=[f"continues:{orig}"])
+        assert fix in [lk[0] for lk in landed._links(p.db, 0)]
+        assert len(scans) == 2
+        assert [lk[0] for lk in landed._links(p.db, fix)] == []
+        assert len(scans) == 2                                   # a later `after` reuses the scan
+        assert fix in [lk[0] for lk in landed._links(p.db, 0)] and len(scans) == 2   # still the full scan
+        again = p.db.add_task("fix again", "s", kind="code", labels=[f"continues:{fix}"])
+        assert [lk[0] for lk in landed._links(p.db, fix)] == [again] and len(scans) == 3   # a miss scans past `after` only
+        assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again] and len(scans) == 4   # an earlier `after` rescans
+    finally:
+        landed._scan_links = real

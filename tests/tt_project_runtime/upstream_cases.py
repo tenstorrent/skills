@@ -1986,3 +1986,17 @@ def test_a_note_the_maintainers_reopen_reads_open_at_the_filer_until_resolved_ag
     assert upstream._take_resolved("example-host", [{"kind": "mystery", "fp": fp, "fixed_in": "0.2.12", "note": "",
                                                       "by": "m", "ts": 9}]) == 0
     assert upstream.resolution(fp)["fixed_in"] == "0.2.11"
+
+
+def test_filed_parses_the_inbox_again_only_after_the_file_changed(env, monkeypatch):
+    from ttp import upstream
+    upstream.append("demo", 3, [{"title": "upstream: one", "spec": "a"}])
+    parsed = []
+    real = upstream._lines
+    monkeypatch.setattr(upstream, "_lines", lambda data: (parsed.append(1), real(data))[1])
+    assert len(upstream.filed("demo")) == 1 and len(upstream.filed("demo")) == 1
+    assert len(parsed) == 1
+    upstream.append("demo", 3, [{"title": "upstream: two", "spec": "b"}])
+    parsed.clear()
+    assert len(upstream.filed("demo")) == 2 and len(upstream.filed("demo")) == 2 and len(parsed) == 1
+    assert upstream.filed("other") == {}

@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS runs_ended ON runs(ended);
 CREATE INDEX IF NOT EXISTS runs_task_started ON runs(task, started);
+CREATE INDEX IF NOT EXISTS runs_role_last ON runs(role, COALESCE(ended, started));
 
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, source TEXT NOT NULL,
@@ -296,6 +297,7 @@ CREATE TABLE IF NOT EXISTS push_queue(
   created REAL NOT NULL, updated REAL NOT NULL,
   pushed_sha TEXT, version TEXT, detail TEXT, landed_sha TEXT, resolution TEXT);
 CREATE INDEX IF NOT EXISTS push_queue_status ON push_queue(status, id);
+CREATE INDEX IF NOT EXISTS push_queue_branch ON push_queue(branch, status, created);
 CREATE TABLE IF NOT EXISTS push_batches(
   id TEXT PRIMARY KEY, marker TEXT NOT NULL, target TEXT NOT NULL,
   started REAL NOT NULL, ended REAL,
@@ -1407,12 +1409,28 @@ END""")
                          and str(d) in merged))]
         return out
 
+    def change_token(self) -> tuple[int, int]:
+        """Changes when any row changes: this connection's own writes (total_changes) or another
+        connection's (data_version). A reader memoizes a table scan against it, and rescans only after a write."""
+        return self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def task_states(self, ids) -> dict[int, str]:
+        """{id: status} of the tasks among `ids` only (entries that are not ids, e.g. None, are skipped): a
+        dependency check reads the few rows it needs, never the whole table."""
+        want = sorted({i for i in ids if isinstance(i, int)})
+        out: dict[int, str] = {}
+        for i in range(0, len(want), 500):
+            part = want[i:i + 500]
+            out.update({r["id"]: r["status"] for r in self.q(
+                f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)})
+        return out
+
     def dead_dependencies(self) -> list[tuple[dict, Any, str]]:
         """Queued tasks waiting on a dependency that can no longer finish: (task, dependency, why)."""
         rows = self.q("SELECT * FROM tasks WHERE status='queued' AND depends_on NOT IN ('', '[]')")
         if not rows:
             return []
-        states = {r["id"]: r["status"] for r in self.q("SELECT id, status FROM tasks")}
+        states = self.task_states({d for t in rows for d in dependency_ids(t)})
         out = []
         for t in rows:
             dead = _first_dead(dependency_ids(t), states)
@@ -1445,8 +1463,7 @@ END""")
 
     def dead_dependency(self, deps: list) -> tuple[Any, str] | None:
         """The first of `deps` that can no longer finish and why, or None."""
-        states = {r["id"]: r["status"] for r in self.q("SELECT id, status FROM tasks")}
-        return _first_dead(deps, states)
+        return _first_dead(deps, self.task_states(deps))
 
     def dependency_cycle(self, task_id: int, deps: list) -> bool:
         """True when `task_id` depending on `deps` would close a loop."""

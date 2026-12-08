@@ -1646,12 +1646,21 @@ def fixed_status(p: project.Project, fp: str) -> tuple[int, str]:
     return 1, f"{what}: {fix}; {p.name}'s daemon runs {v}: " + ("not yet" if res else "waiting for a fix")
 
 
+_INBOX_PARSED: dict = {}   # {"last": ((path, mtime_ns, size), notes)}: the inbox as last parsed
+
+
 def filed(name: str) -> dict[str, dict]:
-    """The notes project `name` filed in this machine's inbox, by fingerprint."""
+    """The notes project `name` filed in this machine's inbox, by fingerprint. The inbox is parsed again
+    only when its file changed (the daemon asks every minute, and the file is megabytes)."""
     try:
         with open(path(), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
-            notes = _lines(f.read())[0]
+            st = os.fstat(f.fileno())
+            key = (str(path()), st.st_mtime_ns, st.st_size)
+            parsed = _INBOX_PARSED.get("last")
+            if parsed is None or parsed[0] != key:
+                parsed = _INBOX_PARSED["last"] = (key, _lines(f.read())[0])
+            notes = parsed[1]
     except FileNotFoundError:
         return {}
     return {n["fp"]: n for n in notes if n.get("project") == name and not n.get("via")}
