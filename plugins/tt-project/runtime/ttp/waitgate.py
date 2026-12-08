@@ -415,7 +415,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
     # outage's end (cleared or expired, or its own probe answering other than "not yet") wakes it once.
     # wake_now, `urgent:` and user orders wake (escalated).
     quiet = not prev.get("escalated_wake") and (not woke or prev.get("wake_reason") == "plan_check") \
-        and not (probe and probe[0] not in _not_yet())
+        and not _answered(probe)
     try:
         down = outage_hold(task, prev, now) if quiet else None
     except Exception:   # an unreadable ledger holds nothing
@@ -452,7 +452,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
                                     f"not yet (exit {probe[0]}): no turn")
     elif cap and hard:
         d = Decision(True, "cap", f"{capped}: the hard ceiling (cap_hard_h)")
-    elif cap and (woke == "probe passed" or probe and probe[0] != "timeout" and probe[0] not in _not_yet()):
+    elif cap and (woke == "probe passed" or _answered(probe)):
         d = Decision(True, "cap", capped)   # its probe answered: its model-free path, never a watcher skip
     elif cap:   # the cap re-asks the watcher, which may skip with a next look; no answer wakes as before
         got = _ask_jev(db, cfg, s, jev, task, prev, probe, last_run, now)
@@ -481,7 +481,7 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
             d = Decision(False, "rule", SAME_ANSWER)
         else:
             d = Decision(True, "event", "its probe passed")
-    elif probe and probe[0] != "timeout" and probe[0] not in _not_yet():
+    elif _answered(probe):
         # The probe answered (a pass, a failed job, a broken probe): never skipped, so a skip's
         # evidence is always a "not yet" and its pass or failure still takes its model-free path.
         d = Decision(True, "event", f"its probe answered exit {probe[0]}")
@@ -548,6 +548,12 @@ def steer(prev: dict, note: dict) -> dict:
 def _not_yet() -> tuple:
     from .daemon import NOT_YET_RCS
     return NOT_YET_RCS
+
+
+def _answered(probe) -> bool:
+    """Whether a wait's probe (rc, output) answered: a pass, a failed job or a broken probe, never a
+    "not yet" or a timeout (a hung probe, as under an outage, tells nothing)."""
+    return bool(probe) and probe[0] != "timeout" and probe[0] not in _not_yet()
 
 
 def bud_retry_s(prev: dict) -> float:

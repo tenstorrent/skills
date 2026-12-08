@@ -1859,3 +1859,5 @@ def test_a_wait_whose_own_probe_passes_under_a_known_outage_wakes_at_once(env, t
         _gate_set(p, tid, woke="", wake_reason=None)   # a timer wake while its probe still says "not yet"
         d = _gate_decide(p, tid, now=now + 1, probe=(1, "not yet"))
         assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), (plan, d)
+        d = _gate_decide(p, tid, now=now + 2, probe=("timeout", ""))   # a hung probe tells nothing: it sleeps
+        assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), (plan, d)
