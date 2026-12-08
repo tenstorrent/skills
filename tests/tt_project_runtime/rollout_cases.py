@@ -1733,16 +1733,21 @@ def test_a_rearm_replay_judges_the_model_a_result_declares_not_the_run_that_drov
     assert target.name not in rollout.rolled_back("glm_device")
 
 
-def _rearm_checked_run(q, run_id, task, head, passed=True, result="done"):
+def _rearm_checked_run(q, run_id, task, head, passed=True, result="done", foreground=False):
     """Run `run_id` of project `q` for `task`: its hand-off says `result` and, unless `head` is None, its
-    `ttp checks` on `head` exited 0 (`passed`) or 1. Returns its result.json path."""
+    `ttp checks` on `head` exited 0 (`passed`) or 1, detached (checks.rc) or, with `foreground`, in the
+    foreground (an ended checks.running and no checks.rc). Returns its result.json path."""
     d = q.runs / str(run_id)
     d.mkdir(parents=True, exist_ok=True)
     at = time.time() + 1    # ended after the rollback it answers
     q.db.x("INSERT INTO runs(id,task,role,provider,model,status,started,ended,dir) VALUES(?,?,?,?,?,?,?,?,?)",
            (run_id, task, "worker", "claude", "model-a", "ok", at - 1, at, str(d)))
     if head is not None:
-        (d / "checks.rc").write_text("0" if passed else "1")
+        if foreground:
+            (d / "checks.running").write_text(json.dumps({"pid": 4242, "detached": False, "since": at - 1,
+                                                          "ended": at, "rc": 0 if passed else 1}))
+        else:
+            (d / "checks.rc").write_text("0" if passed else "1")
         (d / "checks.json").write_text(json.dumps({"head": head, "passed": passed, "purpose": "candidate",
                                                    "ts": at}))
     res = d / "result.json"
@@ -1810,6 +1815,64 @@ def test_a_flag_routing_no_model_rearms_on_passed_checks_of_a_head_holding_the_f
     _roll(capsys, "set", "glm_device", "2")
     code, out = arm("glm_device", _rearm_checked_run(p, 309, fix, tip))
     assert code == 2 and "model-a served none" in out, "a model flag keeps the model match"
+
+
+def _rearm_own_project(env, monkeypatch, capsys):
+    """A fix task landed in this project, rolled back here for a flag routing no work to a model, and the
+    fix task's checked head before the push edited it: (project, flag, fix, landed head, its parent, that
+    head, an arm(result.json) that re-arms this project)."""
+    from ttp import project, rollout
+    p, _target, fix, head, older = _rearm_setup(env, monkeypatch)
+    project.set_account_setting("rollout.run_rearm", True)
+    _rearm_daemon(p, head)
+    monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
+    flag = next(k for k, v in rollout.FLAGS.items() if not v.get("arm"))
+    branch = _git_out(p.root, "rev-parse", "--abbrev-ref", "HEAD")
+    _git_out(p.root, "checkout", "-q", "-b", "before-the-push", older)
+    (p.root / "fix.txt").write_text("the fix, before the push edited it\n")
+    _git_out(p.root, "add", "fix.txt")
+    _git_out(p.root, "commit", "-qm", "the fix as first written")   # no patch, subject or date match
+    pre = _git_out(p.root, "rev-parse", "HEAD")
+    _git_out(p.root, "checkout", "-q", branch)
+
+    def arm(res):
+        rollout.stop_project(flag, p.name, "a slower landing")
+        return _roll(capsys, "arm", flag, p.name, "--fix", str(fix), "--replay", str(res))
+    return p, flag, fix, head, older, pre, arm
+
+
+def test_a_rearm_in_the_fix_tasks_own_project_takes_its_checks_of_the_change_the_push_edited(env, monkeypatch, capsys):
+    """Re-arming the project the fix task belongs to: the fix task's own checks of a head the push rebased
+    and edited count, since its landing is on the release that runs; another task's checks of that head
+    stay refused."""
+    from ttp import rollout
+    p, flag, fix, _head, _older, pre, arm = _rearm_own_project(env, monkeypatch, capsys)
+    _rearm_checked_run(p, 400, fix, pre)
+    code, out = arm(_rearm_checked_run(p, 401, fix, None, result="waiting"))
+    assert code == 0 and "re-armed in " + p.name in out, out
+    assert rollout.ledger(flag)[-1]["checks"].startswith(f"checks passed on {pre[:12]}")
+    other = p.db.add_task("a later run", "s", status="done")
+    code, out = arm(_rearm_checked_run(p, 402, other, pre))
+    assert code == 2 and "lacks fix task" in out, "another task's head without the fix"
+
+
+def test_a_rearm_takes_foreground_checks_by_their_recorded_end(env, monkeypatch, capsys):
+    """Checks run in the foreground write no checks.rc: their ended checks.running holds the exit code. A
+    foreground pass on a head holding the fix counts; a failed one, one not ended and a pass on a head
+    without the fix stay refused."""
+    p, _flag, _fix, head, older, _pre, arm = _rearm_own_project(env, monkeypatch, capsys)
+    other = p.db.add_task("a later run", "s", status="done")
+    code, out = arm(_rearm_checked_run(p, 403, other, older, foreground=True))
+    assert code == 2 and "lacks fix task" in out, "a foreground pass on a head without the fix"
+    code, out = arm(_rearm_checked_run(p, 404, other, head, passed=False, foreground=True))
+    assert code == 2 and "its checks did not pass" in out, "a failed foreground run"
+    res = _rearm_checked_run(p, 405, other, head, foreground=True)
+    running = p.runs / "405" / "checks.running"
+    running.write_text(json.dumps({k: v for k, v in json.loads(running.read_text()).items() if k not in ("ended", "rc")}))
+    code, out = arm(res)
+    assert code == 2 and "its checks did not pass" in out, "a foreground run that has not ended"
+    code, out = arm(_rearm_checked_run(p, 406, other, head, foreground=True))
+    assert code == 0 and "re-armed in " + p.name in out, out
 
 
 def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monkeypatch, capsys, tmp_path):

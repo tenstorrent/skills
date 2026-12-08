@@ -8518,15 +8518,12 @@ def _checks_settle(run_dir: Path, head: str | None) -> int:
 
 def _checks_passed(run_dir: Path) -> int:
     """`ttp checks --result RUN_DIR --passed`: the same report, but exit 0 only when the run's checks
-    finished and passed (checks.rc 0); 1 when they failed, died or still run. A pass-only test for an
+    finished and passed (exit code 0, _checks_exit); 1 when they failed, died or still run. A pass-only test for an
     on_pass_cmd: plain --result exits 0 on a failure too, as a wait must. A release run passes only
     when its own checks.json excused nothing (gatejudge.counts_as_passed)."""
     if _checks_result(run_dir) != 0:
         return 1
-    try:
-        rc = (run_dir / CHECKS_RC).read_text().strip()
-    except OSError:
-        rc = ""
+    rc = _checks_exit(run_dir)
     if rc == "0" and (why := _checks_release_excused(run_dir)):
         print(f"ttp checks: not passed: {why}")
         return 1
@@ -8573,19 +8570,41 @@ def _checks_running_end(run_dir: Path, rc) -> None:
         pass
 
 
+def _checks_fg(run_dir: Path, info: dict) -> dict:
+    """The foreground run's checks.running that answers for `run_dir`'s checks, else {}: written by a
+    process other than the detached checks recorded in `info`, and newer than them."""
+    from .util import read_dict
+    fg = read_dict(run_dir / CHECKS_RUNNING)
+    if not isinstance(fg.get("pid"), int) or fg.get("detached"):
+        return {}
+    if info and (fg["pid"] == info.get("pid") or float(fg.get("since") or 0) < float(info.get("ts") or 0)):
+        return {}   # the detached run's own marker, or one older than it: the detached record answers
+    return fg
+
+
+def _checks_exit(run_dir: Path) -> str:
+    """The exit code of the run's latest `ttp checks`, "" while none is known. A foreground run writes no
+    checks.rc: its finished checks.running holds the code, unless a checks.rc written since it started
+    answers; else checks.rc."""
+    rc_file = run_dir / CHECKS_RC
+    try:
+        rc, at = rc_file.read_text().strip(), rc_file.stat().st_mtime
+    except OSError:
+        rc, at = "", 0.0
+    fg = _checks_fg(run_dir, _read_checks_pid(run_dir))
+    if fg and at < float(fg.get("since") or 0):
+        return str(fg["rc"]) if "ended" in fg else ""
+    return rc
+
+
 def _checks_foreground(run_dir: Path, info: dict) -> int | None:
     """`ttp checks --result` for a foreground run's checks (checks.running written by a process other
     than the detached checks recorded in `info`, and newer than them): 1 while that process still runs;
     0 once it ended, with its exit code, or as ended incomplete when it died without saying so (its pid
     gone or reused, an earlier boot), which it then records. None: no foreground run to read."""
-    try:
-        fg = json.loads((run_dir / CHECKS_RUNNING).read_text())
-    except (OSError, ValueError):
+    fg = _checks_fg(run_dir, info)
+    if not fg:
         return None
-    if not isinstance(fg, dict) or not isinstance(fg.get("pid"), int) or fg.get("detached"):
-        return None
-    if info and (fg["pid"] == info.get("pid") or float(fg.get("since") or 0) < float(info.get("ts") or 0)):
-        return None   # the detached run's own marker, or one older than it: the detached record answers
     try:
         if (run_dir / CHECKS_RC).stat().st_mtime >= float(fg.get("since") or 0):
             return None   # an exit code written since it started answers, with its details
@@ -8665,10 +8684,9 @@ def _checks_phase(run_dir: Path) -> str:
         return "not_started" if detach.lost(rc_file).exists() else "dropped" if _checks_dropped(run_dir) else "killed"
     if rc is not None:
         return "finished"
-    info, fg = _read_checks_pid(run_dir), read_dict(run_dir / CHECKS_RUNNING)
-    if isinstance(fg.get("pid"), int) and not fg.get("detached") and not (   # a newer foreground run answers,
-            info and (fg["pid"] == info.get("pid") or float(fg.get("since") or 0) < float(info.get("ts") or 0))):
-        info = fg                                                           # as in _checks_foreground
+    info = _read_checks_pid(run_dir)
+    if fg := _checks_fg(run_dir, info):   # a newer foreground run answers, as in _checks_foreground
+        info = fg
         if "ended" in fg:
             return "killed" if fg.get("rc") == "killed" else "finished"
     if not info or _checks_old_boot(info) or not (_checks_elsewhere(info) or (

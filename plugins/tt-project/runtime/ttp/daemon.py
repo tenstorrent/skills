@@ -19822,15 +19822,12 @@ class Daemon:
         """Whether the passed probe of a `then` stage means the stage is over: checks of one of this
         task's runs that passed on the head still checked out, a push that landed, any other probe."""
         if waits_on and waits_on[0] == "checks":
-            from .cli import CHECKS_RC
+            from .cli import _checks_exit
             run_dir = Path(waits_on[1])
             if not self.p.db.one("SELECT id FROM runs WHERE task=? AND dir=? AND role!='coordinator'",
                                  (task["id"], str(run_dir))):
                 return False
-            try:
-                if (run_dir / CHECKS_RC).read_text().strip() != "0":
-                    return False
-            except OSError:
+            if _checks_exit(run_dir) != "0":
                 return False
             return bool(_checked_head(run_dir, task))
         if waits_on and waits_on[0] == "push":
@@ -20555,7 +20552,7 @@ class Daemon:
         ("pass", run row, run dir, on_pass, head), ("fail", rc, tail), ("harness", rc, tail), ("unclear", why),
         or None when
         the wait is not on such checks or they left no exit code. A "fail" also carries the run dir."""
-        from .cli import CHECKS_OUT, CHECKS_RC, _checks_harness_fault
+        from .cli import CHECKS_OUT, _checks_exit, _checks_harness_fault
         prev = load_result(task["result"])
         if task["status"] != "queued" or prev.get("status") != "waiting":
             return None
@@ -20570,9 +20567,7 @@ class Daemon:
                           (task["id"], str(run_dir)))
         if not r:
             return None
-        try:
-            rc = (run_dir / CHECKS_RC).read_text().strip()
-        except OSError:
+        if not (rc := _checks_exit(run_dir)):
             return None
         if _checks_harness_fault(run_dir):
             return "harness", rc, "", run_dir

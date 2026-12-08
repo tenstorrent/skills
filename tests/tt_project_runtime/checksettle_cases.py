@@ -143,9 +143,9 @@ def test_checks_settle_writes_only_on_a_pass_of_the_named_head_of_the_waiting_ha
         (run_dir / "checks.json").write_text(json.dumps({**check, k: v}))
         refused("no passed candidate")
     (run_dir / "checks.json").write_text(json.dumps(check))
-    for rc in ("1", "killed", ""):
+    for rc, why in (("1", "did not pass"), ("killed", "did not pass"), ("", "no exit code")):
         (run_dir / "checks.rc").write_text(rc)
-        refused("did not pass")
+        refused(why)
     (run_dir / "checks.rc").write_text("0\n")
     for other in ({**hand, "status": "done"}, {**hand, "retry_when": "exit 1"},
                   {**hand, "retry_when": f"ttp checks --result {tmp_path}/elsewhere"}):
@@ -185,6 +185,26 @@ def test_checks_result_passed_exits_0_only_on_a_pass(env, tmp_path, rc, want):
     assert r.returncode == want, (r.stdout, r.stderr)
     if rc is not None:   # a finished run: the wait ends either way, only --passed tells a pass
         assert plain.returncode == 0 and ("passed" if want == 0 else "not passed") in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("fg,want", [({"rc": 0}, 0), ({"rc": 1}, 1), ({"rc": "killed"}, 1), ({}, 1)])
+def test_checks_result_passed_reads_a_foreground_run_by_its_recorded_end(env, tmp_path, fg, want):
+    import time
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "checks.rc").write_text("1\n")   # an earlier detached run's failure: the newer run answers
+    os.utime(run_dir / "checks.rc", (time.time() - 600, time.time() - 600))
+    end = {"ended": time.time(), **fg} if fg else {}
+    (run_dir / "checks.running").write_text(json.dumps({"pid": os.getpid(), "detached": False,
+                                                        "since": time.time() - 60, **end}))
+    r = subprocess.run([sys.executable, "-m", "ttp", "checks", "--result", str(run_dir), "--passed"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(RUNTIME)})
+    assert r.returncode == want, (r.stdout, r.stderr)
+    from ttp import checksettle
+    from ttp.cli import _checks_exit
+    assert _checks_exit(run_dir) == (str(fg["rc"]) if fg else "")
+    why = checksettle.settle(run_dir, "a" * 40)[1]
+    assert ("no exit code" in why) if not fg else (("did not pass" in why) != (want == 0)), why
 
 
 def test_a_worker_hand_off_on_its_own_checks_gets_settle_filled_in_and_a_pass_ends_it_model_free(env, monkeypatch,

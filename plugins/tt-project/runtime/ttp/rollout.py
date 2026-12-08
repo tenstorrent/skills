@@ -1078,12 +1078,14 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
 def rearm_replay_checks(target, p, replay_file: str, fix: Any, commits: list[str], deployed: str) -> tuple[str, str]:
     """(why, note) for a flag that routes no work to a model: the replay is a run whose `ttp checks` passed
     on a head holding the fix. Its record is the replay run's own, else the newest earlier run's of the same
-    task (a run woken by its checks' pass has none). The head holds the fix when every fix commit is on it,
-    or, for a run of the fix task itself, when it is no ancestor of the release `deployed` that holds every
-    one of its commits (its change, landed rebased)."""
+    task (a run woken by its checks' pass has none), and its exit code the one `ttp checks` recorded, detached
+    or foreground (_checks_exit). The head holds the fix when every fix commit is on it, or, for a run of the
+    fix task itself, when it is no ancestor of the release `deployed`: the caller found the task's recorded
+    landing on that release, so these are its checks of the change that landed, however the push rebased or
+    edited it (an ancestor is an older base, or a part of the fix the release built on)."""
     from pathlib import Path
     from . import landed, prguard
-    from .cli import CHECKS_RC, _checks_release_excused
+    from .cli import _checks_exit, _checks_release_excused
     owner, run_id = _rearm_replay_owner(Path(replay_file), target, p)
     if not owner:
         return f"no passing replay: {replay_file} is not a run's result, so no checks back it", ""
@@ -1093,18 +1095,17 @@ def rearm_replay_checks(target, p, replay_file: str, fix: Any, commits: list[str
     run_dir = next((owner.runs / str(i) for i in ids if (owner.runs / str(i) / prguard.CHECKS_FILE).is_file()), None)
     if run_dir is None:
         return f"no passing replay: run {run_id} and its task's earlier runs recorded no `ttp checks`", ""
+    rc = _checks_exit(run_dir)
     try:
-        rc = (run_dir / CHECKS_RC).read_text().strip()
         rec = json.loads((run_dir / prguard.CHECKS_FILE).read_text())
     except (OSError, ValueError):
-        rc, rec = "", None
+        rec = None
     head = rec.get("head") if isinstance(rec, dict) else None
     if rc != "0" or not prguard.candidate_record(rec) or rec.get("passed") is not True \
             or not isinstance(head, str) or _checks_release_excused(run_dir):
         return f"no passing replay: its checks did not pass (read {run_dir / prguard.CHECKS_FILE})", ""
-    own = owner is p and task == str(fix) \
-        and landed._git(p.root, "merge-base", "--is-ancestor", head, deployed).returncode != 0 \
-        and landed.on_branch(p.root, head, deployed)
+    own = owner.runs.resolve() == p.runs.resolve() and task == str(fix) \
+        and landed._git(p.root, "merge-base", "--is-ancestor", head, deployed).returncode != 0
     if not own and not all(landed.on_branch(p.root, c, head) for c in commits):
         return f"no passing replay: the checks' head {head[:12]} lacks fix task #{fix}'s commit", ""
     return "", f"checks passed on {head[:12]} (read {run_dir / prguard.CHECKS_FILE})"

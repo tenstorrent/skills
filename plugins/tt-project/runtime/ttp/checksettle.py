@@ -45,16 +45,14 @@ def _head_of(top: str) -> str:
 def settle(run_dir: Path, head: str) -> tuple[int, str, dict | None]:
     """(0, what, hand-off to write) on a pass for `head`, else (1, why, None)."""
     from . import prguard
-    from .cli import CHECKS_RC, _checks_release_excused
+    from .cli import CHECKS_RC, _checks_exit, _checks_release_excused
     head = (head or "").strip().lower()
     if not HEAD_RE.fullmatch(head):
         return 1, f"--head {head!r} is no commit hash (7 to 40 hex characters)", None
-    try:
-        rc = (run_dir / CHECKS_RC).read_text().strip()
-    except OSError:
-        return 1, f"no {CHECKS_RC} in {run_dir}: the checks left no exit code", None
+    if not (rc := _checks_exit(run_dir)):
+        return 1, f"no exit code in {run_dir} ({CHECKS_RC} or a finished foreground run): the checks left none", None
     if rc != "0":
-        return 1, f"the checks did not pass ({CHECKS_RC}: {rc[:40]}); `ttp checks --result {run_dir}` shows why", None
+        return 1, f"the checks did not pass (exit {rc[:40]}); `ttp checks --result {run_dir}` shows why", None
     try:
         rec = json.loads((run_dir / prguard.CHECKS_FILE).read_text())
     except (OSError, ValueError):
