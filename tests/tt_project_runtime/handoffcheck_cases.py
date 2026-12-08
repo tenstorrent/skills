@@ -1818,3 +1818,111 @@ def test_a_head_with_a_passing_covering_test_beside_a_broken_one_still_writes_it
     got = handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, run_dir)
     assert got["failed"] is None and "; 1 collection or setup errors" in got["notes"][0], got
     assert (run_dir / handoffcheck.COVER_FILE).read_text().split("\n")[0] == head
+
+
+_FF_RULES = "def decide(x):\n    return x\n"
+_FF_IMPORT = "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parents[1] / 'src'))\nfrom rules import decide\n\n"
+
+
+def _ff_repo(tmp_path, monkeypatch, new_test):
+    """A repo whose head changes src/rules.py (decide returns x + 1) and adds `new_test` to tests/test_rules.py;
+    scratch worktrees go under tmp_path/scratch, which the check must leave empty: (git, base, scratch)."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git, base = _cover_repo(repo, {"src/rules.py": _FF_RULES, "tests/test_rules.py": _FF_IMPORT},
+                            {"src/rules.py": "def decide(x):\n    return x + 1\n", "tests/test_rules.py": _FF_IMPORT + new_test})
+    return repo, git, base, scratch
+
+
+def test_failfirst_passes_a_new_test_that_fails_with_the_fix_reverted(tmp_path, monkeypatch):
+    from ttp import handoffcheck
+    repo, git, base, scratch = _ff_repo(tmp_path, monkeypatch, "def test_rules_add_one():\n    assert decide(1) == 2\n")
+    diff = git("diff", "-U0", base, "HEAD")
+    assert handoffcheck._test_ids(repo, base, "HEAD", diff) == ["tests/test_rules.py::test_rules_add_one"]
+    assert handoffcheck.failfirst_gap({}, repo, "HEAD", base, diff) == (None, "")
+    long = "test_rules_" + "a_name_longer_than_the_function_context_git_puts_in_a_hunk_header_" * 2
+    body = (repo / "tests/test_rules.py").read_text().replace("def test_rules_add_one", f"def {long}")
+    (repo / "tests/test_rules.py").write_text(body)
+    git("commit", "-qam", "rename")
+    (repo / "tests/test_rules.py").write_text(body.replace("== 2", "== 1 + 1") + "\ndef test_rules_two():\n    assert decide(2) == 3\n")
+    git("commit", "-qam", "change")
+    ids = handoffcheck._test_ids(repo, "HEAD~1", "HEAD", git("diff", "-U0", "HEAD~1", "HEAD"))
+    assert ids == [f"tests/test_rules.py::{long}", "tests/test_rules.py::test_rules_two"], ids
+    assert not list(scratch.iterdir()) and len(git("worktree", "list").splitlines()) == 1, "the scratch worktree is removed"
+
+
+def test_failfirst_sends_back_new_tests_that_pass_with_the_fix_reverted(tmp_path, monkeypatch):
+    from ttp import handoffcheck
+    repo, git, base, scratch = _ff_repo(tmp_path, monkeypatch, "def test_rules_any():\n    assert decide(1) >= 1\n")
+    line, note = handoffcheck.failfirst_gap({}, repo, "HEAD", base, git("diff", "-U0", base, "HEAD"))
+    assert line.startswith(handoffcheck.FAILFIRST_TEXT) and "tests/test_rules.py::test_rules_any" in line, line
+    assert "PASSED" in line and note == "", line
+    assert not list(scratch.iterdir()) and len(git("worktree", "list").splitlines()) == 1
+    off = {"worker": {"handoff_failfirst_cap_s": 0}}
+    assert handoffcheck.failfirst_gap(off, repo, "HEAD", base, git("diff", "-U0", base, "HEAD")) == (None, ""), "0 turns it off"
+
+
+def test_failfirst_records_and_skips_a_run_cut_short_by_its_cap(tmp_path, monkeypatch):
+    from ttp import handoffcheck
+    repo, git, base, scratch = _ff_repo(tmp_path, monkeypatch, "def test_rules_slow():\n    import time\n    time.sleep(60)\n")
+    monkeypatch.setattr(handoffcheck, "COVER_MIN_S", 0)
+    started = time.monotonic()
+    line, note = handoffcheck.failfirst_gap({"worker": {"handoff_failfirst_cap_s": 4}}, repo, "HEAD", base,
+                                            git("diff", "-U0", base, "HEAD"))
+    assert time.monotonic() - started < 40, "the slow test is killed at the cap"
+    assert line is None and note.startswith("fail-first: the 1 new or changed tests did not finish") and "skipped" in note, note
+    assert not list(scratch.iterdir()) and len(git("worktree", "list").splitlines()) == 1
+
+
+def test_asserts_gap_passes_kept_moved_and_retired_asserts_of_existing_tests(tmp_path):
+    from ttp import handoffcheck
+    old = "def test_a():\n    assert decide(1) == 1\n\ndef test_b():\n    assert decide(2) == 2\n"
+    git, base = _cover_repo(tmp_path, {"tests/test_rules.py": old},
+                            {"tests/test_rules.py": "def test_b():\n    assert decide(2) == 2\n\ndef test_a():\n    assert decide(1) == 1\n"
+                                                    "\n\ndef test_c():\n    assert decide(3) == 3\n",
+                             "tests/test_fresh.py": "def test_f():\n    assert 1\n"})
+    assert handoffcheck.asserts_gap(git("diff", "-U0", base, "HEAD"), "spec", {}) is None, "moved and new asserts owe nothing"
+    git("rm", "-q", "tests/test_fresh.py")
+    (tmp_path / "tests" / "test_rules.py").write_text("def test_b():\n    assert decide(2) == 3\n")
+    git("commit", "-qam", "change")
+    diff = git("diff", "-U0", base, "HEAD")
+    spec = "Change decide so that the rule for two now returns three."
+    told = {"self_check": "retired: `assert decide(2) == 2` because the spec says \"the rule for two now returns three\"\n"
+                          "retired: `assert decide(1) == 1` per \"the rule for two now returns three\""}
+    assert handoffcheck.asserts_gap(diff, spec, told) is None
+
+
+def test_asserts_gap_sends_back_a_changed_assert_with_no_retired_line_citing_the_spec(tmp_path):
+    from ttp import handoffcheck
+    git, base = _cover_repo(tmp_path, {"tests/test_rules.py": "def test_a():\n    assert decide(1) == 1\n"},
+                            {"tests/test_rules.py": "def test_a():\n    assert decide(1) in (1, 2)\n"})
+    diff = git("diff", "-U0", base, "HEAD")
+    for told in ({}, {"self_check": "retired: `assert decide(1) == 1` as \"it was too strict anyway\""}):
+        line = handoffcheck.asserts_gap(diff, "Make decide add one.", told)
+        assert line and "tests/test_rules.py: `assert decide(1) == 1`" in line and "`retired:`" in line, line
+
+
+def test_a_glm_hand_off_gets_the_failfirst_and_assert_lines_in_the_self_checks_one_send_back(env, tmp_path):
+    """Both checks ride on the self-check's one ask: a hand-off whose self_check lines are all there still goes
+    back once for them, the next passes; a Claude run's hand-off runs neither."""
+    from ttp import handoffcheck, route
+    p, git, commit = _scope_repo(env)
+    commit("src/ffrules.py", _FF_RULES)
+    commit("tests/test_ffold.py", "def test_old():\n    assert 1 == 1\n")
+    git("checkout", "-q", "-b", "ttp/ff1")
+    commit("src/ffrules.py", "def decide(x):\n    return x + 1\n")
+    commit("tests/test_ffold.py", "def test_old():\n    assert 2 == 2\n\ndef test_ffnew():\n    assert True\n")
+    git("checkout", "-q", "-")
+    glm = _gw9846_task(p, route.TO, "example-org/glm-x", "ttp/ff1")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    done = {"status": "done", "self_check": "holds: none\ndefined: none\ntests: tests/test_ffold.py 2 passed, at base 1 failed"}
+    got = handoffcheck.verdict(p, {}, glm, done, run_dir)["failed"]
+    assert got[handoffcheck.SELF_FAILED] and "lacks the line" not in got["output"], got
+    assert handoffcheck.FAILFIRST_TEXT in got["output"] and "tests/test_ffold.py: `assert 1 == 1`" in got["output"], got
+    assert handoffcheck.verdict(p, {}, glm, done, run_dir) == {}, "asked once"
+    claude = _gw9846_task(p, "claude", "opus", "ttp/ff1")
+    assert handoffcheck.verdict(p, {}, claude, done, tmp_path) == {}

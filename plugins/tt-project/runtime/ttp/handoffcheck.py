@@ -99,6 +99,9 @@ COVER_MAX_NODES = 300               # the tests the gate names, best ranked firs
 COVER_HEAD = 10                     # the best-ranked tests, run on their own before the rest
 COVER_SHOW = 20                     # the failing tests a send-back lists
 COVER_FILE = "handoff_covering.ok"  # in the run dir: the head whose covering tests passed
+FAILFIRST_CAP_S = 60                # the fail-first run's time box, head and reverted fix together (worker.handoff_failfirst_cap_s)
+FAILFIRST_TEXT = "your new tests pass without your fix; write one at the entry point the spec names that fails before the fix"
+ASSERT_LINE = re.compile(r"^\s*(?:assert\b|self\.assert\w*\()")
 SLOP_NOTE_CHARS = 600               # the findings a passing hand-off's note carries into the log
 # The real machine's paths in a test (a temp dir or the user's home): a string literal that opens with one, or
 # Path.home(); tmp_path or monkeypatch on the line clears it. Paths in docstrings, comments, the middle of a string
@@ -288,11 +291,12 @@ def handoff_gaps(diff_text: str, spec: str, handoff: dict, own: set | None = Non
     return out
 
 
-def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None) -> str | None:
+def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None, extra=None) -> str | None:
     """The line a GLM code run's done hand-off owes when its `self_check` lacks one of the labelled lines
-    glmwork.SELF_LABELS names (a tests line also needs a count). It asks once per task (SELF_KEY on the task's
-    result after a daemon send-back, SELF_FILE for this run's Stop hook) and then accepts, so it never costs a
-    bounce or a failure."""
+    glmwork.SELF_LABELS names (a tests line also needs a count), followed by the lines `extra()` returns (the
+    fail-first and kept-assert checks), called only while the ask is still unmade. It asks once per task
+    (SELF_KEY on the task's result after a daemon send-back, SELF_FILE for this run's Stop hook) and then
+    accepts, so it never costs a bounce or a failure."""
     from .db import load_result
     from .glmwork import SELF_LABELS
     check = handoff.get("self_check")
@@ -303,16 +307,112 @@ def selfcheck_gap(task: dict, handoff: dict, run_dir: Path | None) -> str | None
     missing = [x for x in SELF_LABELS if not lines.get(x, "").strip()]
     if lines.get(SELF_LABELS[2], "").strip() and not re.search(r"\d+\s*(?:passed|failed|tests?)\b", lines[SELF_LABELS[2]], re.I):
         missing.append(f"{SELF_LABELS[2]} (with its counts)")
-    if not missing or run_dir is None or (run_dir / SELF_FILE).exists() or load_result(task.get("result")).get(SELF_KEY):
+    if run_dir is None or (run_dir / SELF_FILE).exists() or load_result(task.get("result")).get(SELF_KEY):
+        return None
+    more = [x for x in (extra() if extra else []) if x]
+    if not missing and not more:
         return None
     try:
         durable_write(run_dir / SELF_FILE, "1")
     except OSError:   # an ask that cannot be counted is not made
         return None
-    return ("Your self_check lacks the line(s) " + ", ".join(f"`{x}:`" for x in missing) + ": one line each, `holds:` "
-            "each \"do not\" spec line with the diff hunk showing it holds, `defined:` the file:line defining every "
-            "ref, tag, key or symbol you read or write, `tests:` the whole test file of each touched module run, with "
-            "counts. Asked once; add them and hand off again.")
+    own = ["Your self_check lacks the line(s) " + ", ".join(f"`{x}:`" for x in missing) + ": one line each, `holds:` "
+           "each \"do not\" spec line with the diff hunk showing it holds, `defined:` the file:line defining every "
+           "ref, tag, key or symbol you read or write, `tests:` the whole test file of each touched module run, with "
+           "counts."] if missing else []
+    return "\n".join(own + more + ["Asked once; fix these and hand off again."])
+
+
+def _test_ids(root: Path, fork: str, head: str, diff_text: str) -> list[str]:
+    """The pytest node ids of the test functions the diff adds or changes, read from the head files
+    (testpick._touched); a case file `tests/<dir>/<name>_cases.py` runs under `tests/test_<dir>.py`, which includes it."""
+    from . import testpick
+    ids = []
+    for path in dict.fromkeys(re.findall(r"^\+\+\+ b/(\S+\.py)$", diff_text or "", re.M)):
+        if TEST_FILE.search(path):
+            case = re.match(r"(tests/[^/]+)/[^/]+_cases\.py$", path)
+            host = f"tests/test_{case.group(1).split('/')[1]}.py" if case else path
+            ids += [f"{host}::{n}" for n in sorted(testpick._touched(root, fork, head, path)) if n.startswith("test_")]
+    return ids
+
+
+def failfirst_gap(cfg: dict, root: Path, head: str, fork: str, diff_text: str,
+                  deadline: float | None = None) -> tuple[str | None, str]:
+    """The fail-first run of the tests a GLM run's diff adds or changes (_test_ids): (FAILFIRST_TEXT with the ids
+    and the output when they all pass at `head` and all pass too in a scratch worktree at `head` with the diff's
+    non-test files put back as at `fork`; else None, a note for the log). It runs for at most
+    `worker.handoff_failfirst_cap_s` seconds (FAILFIRST_CAP_S; 0 turns it off), cut to what is left before
+    `deadline`. A run cut short is noted and skipped, never a failure; a collection error on the reverted tree (a
+    test importing what the fix adds) is a failure there. The worktree is removed on every path."""
+    cap = (cfg.get("worker") or {}).get("handoff_failfirst_cap_s", FAILFIRST_CAP_S)
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap < 0:
+        cap = FAILFIRST_CAP_S
+    ids = _test_ids(root, fork, head, diff_text)[:COVER_MAX_NODES]
+    if not cap or not ids or not fork or scan_budget(cap, deadline) < COVER_MIN_S:
+        return None, ""
+    git = lambda *a, cwd=root: subprocess.run(["git", "-C", str(cwd), *a], capture_output=True,   # noqa: E731
+                                              text=True, timeout=DEFAULT_TIMEOUT_S)
+    tmp = Path(tempfile.mkdtemp(prefix="ttp-failfirst-"))
+    try:
+        if git("worktree", "add", "-q", "--detach", str(tmp), head).returncode:
+            return None, ""
+        started, python = time.monotonic(), cover_python(cfg, root)[0]
+        left = lambda: scan_budget(cap, deadline) - (time.monotonic() - started)   # noqa: E731
+        failed, done, errs, _ = _pytest(tmp, ids, left() / 2, python)
+        if failed or errs:   # a test failing at the head is the covering run's finding, not this one's
+            return None, ""
+        if done < len(ids):
+            return None, f"fail-first: the {len(ids)} new or changed tests did not finish at the head in the {cap:g} s cap; skipped"
+        for status, path in re.findall(r"^(\w)\d*\t(.+)$", git("diff", "--name-status", "--no-renames", fork, "HEAD", cwd=tmp).stdout, re.M):
+            if not TEST_FILE.search(path):
+                (tmp / path).unlink(missing_ok=True) if status == "A" else git("checkout", fork, "--", path, cwd=tmp)
+        env = {**{k: v for k, v in os.environ.items() if k not in RUN_VARS}, "PYTHONUNBUFFERED": "1"}
+        out = boundedchild.run([python, "-m", "pytest", "-v", "-p", "no:cacheprovider", "--tb=line", "--assert=plain",
+                                "--continue-on-collection-errors", *ids], max(left(), COVER_FLOOR_S),
+                               cwd=str(tmp), env=env, stderr="stdout")
+        text = out.out or ""
+        if re.search(r"^\S+::\S+ FAILED|^ERROR \S", text, re.M):
+            return None, ""
+        if out.timed_out or len(re.findall(r"^\S+::\S+ PASSED", text, re.M)) < len(ids):
+            return None, f"fail-first: the {len(ids)} new or changed tests did not finish without the fix in the {cap:g} s cap; skipped"
+        return (f"{FAILFIRST_TEXT}. They all pass with your non-test changes reverted:\n" + "\n".join(ids[:COVER_SHOW])
+                + "\n" + _tail(text)[-EVENT_OUTPUT_CHARS:], "")
+    except (OSError, ValueError, subprocess.SubprocessError):   # a run that cannot happen holds nothing
+        return None, ""
+    finally:
+        git("worktree", "remove", "--force", str(tmp))
+        shutil.rmtree(tmp, ignore_errors=True)
+        git("worktree", "prune")
+
+
+def asserts_gap(diff_text: str, spec: str, handoff: dict) -> str | None:
+    """The line a GLM run's hand-off owes for each assert line its diff removes or changes in a test file that exists
+    at the base (an assert re-added as is in a test file only moved): kept, or named on a `retired:` line that
+    quotes the assert and, in double quotes, the spec's words that retire it."""
+    from .aitag import _leaves
+    gone, kept, old, path = [], set(), "", ""
+    for line in (diff_text or "").splitlines():
+        if line.startswith("--- "):
+            old = line[4:].strip()
+        elif line.startswith("+++ "):
+            path = (line[4:].strip() if line[4:].strip() != "/dev/null" else old).removeprefix("b/").removeprefix("a/")
+        elif line.startswith("diff --git"):
+            old = path = ""
+        elif TEST_FILE.search(path) and ASSERT_LINE.match(line[1:]):
+            if line.startswith("+"):
+                kept.add(" ".join(line[1:].split()))
+            elif line.startswith("-") and old != "/dev/null":
+                gone.append((path, " ".join(line[1:].split())))
+    flat = " ".join(spec.lower().split())
+    retired = [r for text in _leaves(handoff) for r in re.findall(r"(?im)^[\s\-*`\"]*retired:(.+)$", text)
+               if any(len(q.split()) >= 3 and " ".join(q.lower().split()) in flat for q in re.findall(r'["“]([^"”]+)["”]', r))]
+    left = [f"{p}: `{a[:160]}`" for p, a in gone
+            if a not in kept and not any(a in " ".join(r.split()) for r in retired)]
+    if not left:
+        return None
+    return ("Your diff removes or changes asserts of tests that exist at the base:\n" + "\n".join(left[:COVER_SHOW]) +
+            "\nKeep each, or justify it on a `retired:` line in your hand-off that quotes the assert and, in double "
+            "quotes, the spec's words that retire it.")
 
 
 def probe_gap(p: Project, task: dict, handoff: dict, diff_text: str) -> str | None:
@@ -643,7 +743,11 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
         noisy = []
     noisy = [n for n in noisy if n["at"] not in listed]   # the slop gate's line already lists it
     bad = glm_test_hygiene(diff)
-    own_gap = selfcheck_gap(task, handoff, run_dir) if done else None
+    def extra() -> list:   # the fail-first and kept-assert lines go out in the self-check's one ask
+        first, first_note = failfirst_gap(cfg, root, head, fork, diff, deadline)
+        notes.extend([first_note] if first_note else [])
+        return [first, asserts_gap(diff, task.get("spec") or "", handoff)]
+    own_gap = selfcheck_gap(task, handoff, run_dir, extra) if done else None
     out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
         + (["Comments and docstrings state the rule, never an incident (a date, id or host):",
             *(f"{n['at']}: {n['text']}" for n in noisy[:20])] if noisy else []) \
