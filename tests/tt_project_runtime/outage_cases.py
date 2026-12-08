@@ -673,9 +673,10 @@ def _fold_setup(env, monkeypatch):
     return p, d, clock, starts, ml
 
 
-def _fold_event(p, clock, kind, fp, severity="high", source="daemon"):
-    return p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
-                  (clock[0], source, kind, fp, severity, f"{kind}: {fp}", "queued"))
+def _fold_event(p, clock, kind, fp, severity="high", source="daemon", task=None, data=None):
+    return p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) "
+                  "VALUES(?,?,?,?,?,?,?,?,?)", (clock[0], source, kind, fp, severity, f"{kind}: {fp}", "queued",
+                                                 task, json.dumps(data) if data else None))
 
 
 def _settle_all(p):
@@ -713,7 +714,7 @@ def test_a_known_outage_episode_end_wakes_once_and_other_machines_or_kinds_still
     _fold_event(p, clock, "stale_gate", "stale_gate:3:outage:outage:box-b:3")
     assert _turn_within(d, clock, starts, 120), "a high event about another machine must wake"
     _settle_all(p)
-    _fold_event(p, clock, "observation", "heal:box-a-health:down:4")
+    _fold_event(p, clock, "observation", "watch:power:4", data={"machine": "box-a"})
     assert _turn_within(d, clock, starts, 3600), "a new kind of high event about box-a must wake"
     _settle_all(p)
     _fold_event(p, clock, "stale_gate", "stale_gate:5:outage:outage:box-a:5")
@@ -730,3 +731,30 @@ def test_a_known_outage_episode_end_wakes_once_and_other_machines_or_kinds_still
     _fold_event(p, clock, "stale_gate", "stale_gate:6:outage:outage:box-a:6")
     assert _turn_within(d, clock, starts, 120), "after the end, a box-a event wakes again"
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (outagefold.END_KIND,))) == 1
+
+
+def test_a_renewed_outage_goes_on_while_named_boxes_user_sources_and_deadline_tasks_still_wake(env, monkeypatch):
+    """Renewing the outage keeps its episode (no end event, repeats still fold); a repeat about a box whose
+    name extends the outage's alias, from a user source, or of a task a deadline hangs on still wakes."""
+    from ttp import machines as mm
+    from ttp import outagefold
+    p, d, clock, starts, ml = _fold_setup(env, monkeypatch)
+    mm.add("box-a-2", tags="device")
+    for i in (1, 2):
+        _fold_event(p, clock, "stale_gate", f"stale_gate:{i}:outage:outage:box-a:{i}")
+        clock[0] += 60
+        d.maybe_coordinate()
+        _settle_all(p)
+        clock[0] += 600
+    assert p.db.kv(outagefold.KEY)["box-a"]["count"] == 1, "the repeat was not folded"
+    ml.set_outage("box-a", "tray swap, longer", "gamma", "2d", now=clock[0])
+    again = _fold_event(p, clock, "stale_gate", "stale_gate:3:outage:outage:box-a:3")
+    assert not _turn_within(d, clock, starts, 900), "a renewed outage's repeat woke a new turn"
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (outagefold.END_KIND,)), "a renewal is no end"
+    assert p.db.kv(outagefold.KEY)["box-a"]["count"] == 2 and again in p.db.kv(outagefold.KEY)["box-a"]["folded"]
+    for case in ({"fp": "stale_gate:4:outage:outage:box-a-2:4"}, {"fp": "stale_gate:5:outage:outage:box-a:5",
+                 "source": "user"}, {"fp": "stale_gate:6:outage:outage:box-a:6",
+                                     "task": p.db.add_task("deadline", "urgent: the user waits\ns")}):
+        _settle_all(p)
+        _fold_event(p, clock, "stale_gate", case.pop("fp"), **case)
+        assert _turn_within(d, clock, starts, 120), f"{case} must still wake"
