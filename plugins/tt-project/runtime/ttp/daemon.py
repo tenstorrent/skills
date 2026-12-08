@@ -3792,7 +3792,13 @@ class Daemon:
         self._settle_until = mono + settle
         db = self.p.db
         sleeps = [s for s in db.kv("host_sleeps", []) or [] if s[1] >= wall - SLEEPS_KEPT_S]
-        db.set_kv("host_sleeps", (sleeps + [[since, wall]])[-100:])
+        if sleeps and since - sleeps[-1][1] < SLEPT_MIN_S:
+            # Back asleep after a short dark wake: one sleep, so a laptop that wakes every few minutes
+            # for days keeps it whole and the clocks that skip sleep (heal, grace, quiet close) stay paused.
+            sleeps[-1] = [sleeps[-1][0], wall]
+        else:
+            sleeps.append([since, wall])
+        db.set_kv("host_sleeps", sleeps[-100:])
         db.set_kv("settle_until", wall + settle)   # for status: when new work starts, if it stays awake
         log(self.p, f"host slept for {jump:.0f} s (tick gap {gap:.0f} s); "
                     f"nothing new starts for {settle:.0f} s of awake time")

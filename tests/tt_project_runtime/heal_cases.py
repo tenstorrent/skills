@@ -5011,3 +5011,28 @@ def test_heal_unknown_clock_counts_only_awake_time_across_a_detected_host_sleep(
     else:
         assert "user told" in status
         assert any("could not tell for 10 min" in m["text"] for m in _heal_told(p)[0])
+
+
+def test_heal_unknown_clock_stays_paused_through_many_short_dark_wakes(env, monkeypatch):
+    # A laptop host asleep for a day and a half wakes in the dark for 2 s every 15 min; its check
+    # answers 75 each time. The detector keeps back-to-back sleeps as one, so none fall off its record
+    # and the 1 h unknown cap never pages for the sleep.
+    from ttp import daemon as dm
+    from ttp import heal
+    p, d, up = _heal_setup(env, unknown_cap_s=3600, escalate="user")
+    spec, dark = _heal_spec(p), None
+    clock = {"wall": time.time(), "mono": time.monotonic()}
+    monkeypatch.setattr(dm.time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(dm.time, "monotonic", lambda: clock["mono"])
+    monkeypatch.setattr(d, "hold_offline", lambda *a, **k: None)
+    d._tick_wall, d._tick_mono = clock["wall"], clock["mono"]
+    dark = dict(spec, check="exit 75")
+    heal.run(d, "svc", dark, clock["wall"])
+    for _ in range(150):
+        clock["wall"] += 900              # asleep: the monotonic clock stands still
+        d._check_sleep()
+        assert heal.run(d, "svc", dark, clock["wall"])[0] == "ok (unknown, rc 75)"
+        clock["wall"] += 2
+        clock["mono"] += 2
+    assert len(p.db.kv("host_sleeps")) == 1
+    assert "could not tell" not in str(_heal_told(p))
