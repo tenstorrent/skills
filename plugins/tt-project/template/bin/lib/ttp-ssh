@@ -295,8 +295,7 @@ if [ -n "$dest" ]; then
             "$real" $mux -O stop "$@" 8>&-
             h=$("$real" $mux -G "$@" 8>&- | sed -n 's/^controlpath //p' | head -n 1)
             h=${h##*/}
-            [ -n "$h" ] || h=$(printf '%s\n' "$@" | cksum | tr ' ' _)
-            mkdir -p "$thome" && printf '%s %s %s %s\n' "$(date +%s)" "$dest" "$h" "$s" >> "$thome/ssh-mux-stops.log"
+            mkdir -p "$thome" && printf '%s %s %s %s\n' "$(date +%s)" "$dest" "${h:--}" "$s" >> "$thome/ssh-mux-stops.log"
         ) </dev/null >/dev/null 2>&1 9>&- &
     }
     if [ -n "$post" ]; then
