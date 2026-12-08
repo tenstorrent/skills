@@ -21980,7 +21980,7 @@ class Daemon:
         # A continuer of this task carries its work (the "continues it" skip above), never another task's.
         for x in live:
             if x["id"] != tid and continues_id(x) != tid:
-                for b in {x["branch"], worktree.carried_branch(x)} - {"", None, t["branch"]}:
+                for b in {x["branch"], worktree.carried_branch(self.p.db.task(x["id"]) or x)} - {"", None, t["branch"]}:
                     names.setdefault(b, f"#{x['id']}'s head")
         try:
             base = [b for b in (worktree.resolve_base(self.p), ref) if b]
