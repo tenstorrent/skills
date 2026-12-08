@@ -34,7 +34,9 @@
 # project on the host. While now < until, calls to that destination fail at once with 255 and one stderr
 # line naming it and the retry time; after it, one call probes again. Steps double 60 120 240 480 900
 # (the cap) s; the first successful start clears the record. A destination on loopback (127.*, localhost,
-# ::1: a forward through a bridge or tunnel) never backs off: a refused connection or kex reset there means the route is
+# ::1: a forward through a bridge or tunnel), by its own name or by the HostName an alias resolves to (`ssh -G`
+# with the caller's options before the destination, read once before a start), never backs off and keys its
+# lock and records by destination and port, so one forward never throttles another: a refused connection or kex reset there means the route is
 # down, so the call fails with 255 and a stderr line saying so, and queued callers fail the same way as after any start that fails. A start that fails with no refusal line
 # (host down, auth, host key) writes <dir>/<destination>.fail ("<epoch> <rc> <pid> <hash of the words up
 # to the destination>" then ssh's stderr, ssh's own message kept): callers with the same words queued
@@ -161,6 +163,21 @@ if [ -n "$dest" ]; then
     # A loopback destination is a forward (a bridge or tunnel): its refusals mean the route is down, not that a host limits starts.
     loop=
     case ${dest#*@} in 127.*|localhost|::1|'[::1]') loop=1 ;; esac
+    # An alias whose HostName is loopback is such a forward too, to a box of its own: the caller's words through
+    # the destination resolved (ssh -G reads config only); its key gains the port.
+    resolve() {
+        k=$((n - 1)); j=$k
+        while [ $j -gt 0 ]; do set -- "$@" "$1"; shift; j=$((j - 1)); done
+        shift $(($# - k))
+        cfg=$("$real" "$@" -G "$dest" 2>/dev/null </dev/null) || return 0
+        case $(printf '%s\n' "$cfg" | sed -n 's/^hostname //p' | head -n 1) in
+        127.*|localhost|::1) loop=1 ;;
+        esac
+        [ -n "$loop" ] || return 0
+        key=$key.port$(printf '%s\n' "$cfg" | sed -n 's/^port //p' | head -n 1 | tr -cd 0-9)
+        rec=$thome/ssh-backoff/$key
+        failf=$dir/$key.fail
+    }
     # 0 and the one-line refusal while the destination is in backoff.
     backing() {
         read -r until step 2>/dev/null < "$rec" || return 1
@@ -245,6 +262,7 @@ if [ -n "$dest" ]; then
     elif up "$@"; then
         [ ! -e "$rec" ] || rm -f "$rec"
     else
+        resolve "$@"
         ! backing || exit 255
         sig=$(printf '%s\n' "$@" | head -n $n | cksum | tr ' ' _)
         seen=$(head -n 1 "$failf" 2>/dev/null)

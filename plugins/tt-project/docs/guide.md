@@ -2729,7 +2729,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   closed by remote host, banner exchange timeout) puts that host in backoff for every project on the
   machine: calls to it fail at once with exit 255 and one line naming the retry time, then one call
   tries again after 1, 2, 4, 8, then 15 minutes, and the first success clears it. The record is
-  `~/.tt-project/ssh-backoff/<host>` (`<until epoch> <step seconds>`). Turn sharing off with
+  `~/.tt-project/ssh-backoff/<host>` (`<until epoch> <step seconds>`). A host on loopback, by its
+  own name or by the HostName its alias resolves to (`ssh -G`), is a forward to another box: a refusal
+  there means that route is down, it never backs off, and its lock is kept per alias and port, so one
+  forward never holds up another. Turn sharing off with
   `ttp config <name> ssh.reuse false`.
 - Each machine in `ttp machines` gets a harmless `ssh <alias> true` at most every 20 minutes
   (`ssh.reach_probe_s`). The answer and its time are kept for every project on the host and shown in

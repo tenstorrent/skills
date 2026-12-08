@@ -332,6 +332,12 @@ _FAKE_SSH = """#!/bin/sh
 # The wrapper's control check talks to the local socket only: it is not logged, and answers by FAKE_MASTER (a file
 # that exists while a master is up; unset: always up). `-fN` is the wrapper's command-less master open.
 case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [ -e "$FAKE_MASTER" ]; exit $? ;; esac
+# `-G` prints the resolved config (not logged): FAKE_HOSTS holds "alias=hostname=port" words; other names resolve to themselves.
+if case " $* " in *" -G "*) true ;; *) false ;; esac; then
+  for d; do :; done; h=$d; p=22
+  for m in $FAKE_HOSTS; do case $m in "$d="*) m=${m#*=}; h=${m%%=*}; p=${m#*=} ;; esac; done
+  printf 'hostname %s\\nport %s\\n' "$h" "$p"; exit 0
+fi
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case " $* " in *" -O stop "*) exit 0 ;; esac
 case " $* " in *" -fN "*)
@@ -840,6 +846,27 @@ def test_a_refused_start_on_a_loopback_forward_reads_route_down_and_starts_no_ba
             f.unlink()
     out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)   # a real host still backs off
     assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60"
+
+
+def test_aliases_resolving_to_loopback_forwards_are_keyed_apart_and_never_back_off(tmp_path, short_cm):
+    # Two made-up aliases whose HostName is 127.0.0.1 on different ports are forwards to two different boxes:
+    # a refusal on one reads as that route down, starts no host-limit backoff, and never holds the other.
+    hosts = {"FAKE_HOSTS": "fwd-one=127.0.0.1=2201 fwd-two=127.0.0.1=2202"}
+    home = tmp_path / "home" / ".tt-project" / "ssh-backoff"
+    home.mkdir(parents=True)
+    (home / "fwd-two").write_text(f"{int(__import__('time').time()) + 600} 60\n")   # a host-limit record kept by alias
+    out, log = _spawn_wrappers(tmp_path, short_cm, 3, args=("fwd-one", "true"), FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED,
+                               FAKE_OPEN_DELAY=0.3, **hosts)
+    assert [rc for rc, _ in out] == [255] * 3 and len(_opens(log)) == 1
+    assert all("route (bridge or tunnel) down" in e and "backing off" not in e for _, e in out)
+    assert sorted(f.name for f in home.iterdir()) == ["fwd-two"], "no backoff record for the forward"
+    assert (short_cm / "fwd-one.port2201.fail").exists() and (short_cm / "fwd-one.port2201.lock").exists()
+    out, log = _spawn_wrappers(tmp_path, short_cm, 1, args=("fwd-two", "true"), **hosts)
+    assert out[0][0] == 0 and len(_opens(log)) == 2, "the other forward starts: neither its alias record nor fwd-one's failure holds it"
+    assert (short_cm / "fwd-two.port2202.lock").exists() and not (short_cm / "fwd-two.port2202.fail").exists()
+    (tmp_path / "master").unlink()   # fwd-two's master is up: the next host has none
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED, **hosts)
+    assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60", "a plain remote alias still backs off"
 
 
 def test_a_start_that_fails_without_a_refusal_line_starts_no_backoff(tmp_path, short_cm):
