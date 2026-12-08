@@ -21977,11 +21977,13 @@ class Daemon:
         names = {f"{worktree.FORK_POINT_REF}{tid}": "the head it started from"}
         if early := worktree.early_head(self.p, t):
             names[early] = "the approved head it started early on"
-        # A continuer of this task carries its work (the "continues it" skip above), never another task's.
+        # The chain this task continues and its continuers carry its work (the "continues it" skips above), never
+        # another task's.
+        mine = {x["id"] for x in chaincap.chain(self.p.db, tid)}
         others = {x["id"]: x for x in (*self.p.db.q(
             "SELECT id, kind, branch, labels FROM tasks WHERE kind='code' AND branch!=''"), *live)}
         for x in others.values():
-            if x["id"] != tid and continues_id(x) != tid:
+            if x["id"] not in mine and continues_id(x) != tid:
                 for b in {x["branch"], worktree.carried_branch(self.p.db.task(x["id"]) or x)} - {"", None, t["branch"]}:
                     names.setdefault(b, f"#{x['id']}'s head")
         try:

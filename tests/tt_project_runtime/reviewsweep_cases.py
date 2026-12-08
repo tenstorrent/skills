@@ -717,3 +717,18 @@ def test_the_unreviewed_sweep_counts_a_finished_task_s_unlanded_branch_and_a_car
                         status="queued", age=7200, result=wait)[0]
     assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, later)
     assert f"task {later}: queued, no review queued by the unreviewed sweep: " in (p.logs / "daemon.log").read_text()
+
+
+def test_the_unreviewed_sweep_reviews_a_notes_commit_over_the_branch_of_the_task_it_continues(env):
+    """The branch of a finished task this one continues is its own chain's work, never another task's: a hop
+    with only a notes commit past it still gets the chain's head its review."""
+    from ttp import daemon as dm
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    first, _, first_head = _unreviewed(env, p, "first part", status="done")
+    hop = _stacked_on(env, p, "second part", first_head, {"NOTES.md": "n\n"}, fork=False,
+                      status="queued", age=7200, labels=[f"continues:{first}"],
+                      result={"status": "waiting", "summary": "x", "retry_when": "test -e /tmp/example-board-ready",
+                              "wait_kind": "external"})[0]
+    assert hop in dm.Daemon(p.base).sweep_unreviewed(force=True)
