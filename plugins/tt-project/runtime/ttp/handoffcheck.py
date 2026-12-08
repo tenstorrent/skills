@@ -59,7 +59,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import boundedchild
+from . import boundedchild, gitmemo
 from .project import Project, durable_write
 
 KEY = "handoff_check_sendbacks"   # in the task's result: send-backs so far
@@ -423,10 +423,10 @@ def _self_lines(handoff: dict, label: str) -> list[str]:
     return re.findall(rf"(?im)^[\s\-*`\"]*{label}[`\"]*\s*:\s*(.+)$", check if isinstance(check, str) else "")
 
 
-def _git_out(root: Path, *args: str) -> str:
+def _head_git(root: Path, *args: str) -> str:
     """A git command's stdout in `root`, "" when it fails."""
     try:
-        got = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S)
+        got = gitmemo.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return ""
     return got.stdout if got.returncode == 0 else ""
@@ -438,7 +438,7 @@ def defined_gap(root: Path, head: str, handoff: dict) -> str | None:
     a line without the name the entry cites (its backticked or quoted names, else its identifier-like words; a
     dotted name or a ref also matches by its last part or the part before a placeholder)."""
     from .glmwork import SELF_LABELS
-    files = _git_out(root, "ls-tree", "-r", "--name-only", head).splitlines()
+    files = _head_git(root, "ls-tree", "-r", "--name-only", head).splitlines()
     bad = []
     for item in (i for text in _self_lines(handoff, SELF_LABELS[1]) for i in re.split(r"[;,]\s+|\s+and\s+", text)):
         cite = re.search(r"([\w./-]+\.\w+):(\d+)", item)
@@ -450,7 +450,7 @@ def defined_gap(root: Path, head: str, handoff: dict) -> str | None:
             bad.append(f"{cite.group(0)}: " + (f"{len(found)} files at your head end so; give more of its path"
                                                 if found else "no such file at your head"))
             continue
-        lines = _git_out(root, "show", f"{head}:{found[0]}").splitlines()
+        lines = _head_git(root, "show", f"{head}:{found[0]}").splitlines()
         rest = re.sub(rf"[`'\"]?{re.escape(cite.group(0))}[`'\"]?", " ", item)
         names = [n for n in re.findall(r"[`'\"]([^`'\"]+)[`'\"]", rest) if n.strip()] or [
             w for w in re.findall(r"[A-Za-z_][\w./-]*", rest) if re.search(r"[_./A-Z]", w) and len(w) > 2]
@@ -497,7 +497,7 @@ def literals_gap(root: Path, fork: str, diff_text: str) -> str | None:
                         found.setdefault(flag, f"{path}: the `ttp` flag `{flag}`")
     if not found or not fork:
         return None
-    known = GIT_REFS | set(_git_out(root, "grep", "-h", "-o", "-F", *(a for n in found for a in ("-e", n)), fork, "--").split("\n"))
+    known = GIT_REFS | set(_head_git(root, "grep", "-h", "-o", "-F", *(a for n in found for a in ("-e", n)), fork, "--").split("\n"))
     left = [why for name, why in found.items() if name not in known]
     if not left:
         return None
@@ -523,10 +523,10 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict)
     names, defs = set(), {}   # defs: name -> [(path, is a method)]
     for path, lines in changed.items():
         try:
-            tree = ast.parse(_git_out(root, "show", f"{head}:{path}"))
+            tree = ast.parse(_head_git(root, "show", f"{head}:{path}"))
         except (SyntaxError, ValueError):
             continue
-        old = _git_out(root, "show", f"{fork}:{path}") if fork else ""
+        old = _head_git(root, "show", f"{fork}:{path}") if fork else ""
         for top in tree.body:
             for node in top.body if isinstance(top, ast.ClassDef) else [top]:
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or len(node.name) <= 3 \
@@ -542,7 +542,7 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict)
     if not names:
         return None
     pat = r"(^|[^A-Za-z0-9_])(" + "|".join(sorted(names)) + r")\("
-    sites = [s for s in _git_out(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/runtime/**", ":(glob)**/hooks/**",
+    sites = [s for s in _head_git(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/runtime/**", ":(glob)**/hooks/**",
                                  ":(exclude,glob)**/tests/**", ":(exclude,glob)**/test_*.py").splitlines()
              if (m := re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)) and not TEST_FILE.search(m.group(1))
              and int(m.group(2)) not in changed.get(m.group(1), ()) and not re.match(r"\s*(async\s+)?def\s", m.group(3))
@@ -571,7 +571,7 @@ def _calls_changed(root: Path, head: str, path: str, text: str, defs: dict) -> b
             if dpath == path or (method and f".{name}(" in text) or re.search(rf"\b{stem}\.{name}\(", text):
                 return True
             if not method and re.search(rf"(^|[^\w.]){name}\(", text):
-                src = _git_out(root, "show", f"{head}:{path}") if src is None else src
+                src = _head_git(root, "show", f"{head}:{path}") if src is None else src
                 if re.search(rf"from\s+[\w.]*\b{stem}\s+import\s+(\([^)]*|[^\n]*)\b{name}\b", src):
                     return True
     return False
@@ -581,7 +581,7 @@ def criteria_gap(run_dir: Path | None, handoff: dict) -> str | None:
     """The line a plan-first GLM code run's hand-off owes for each acceptance item of its plan on record
     (glmassist.acceptance) that its self-check's `criteria:` line does not name."""
     from . import glmassist
-    items = glmassist.acceptance(run_dir) if run_dir else []
+    items = glmassist.plan_items(run_dir) if run_dir else []
     named = re.sub(r"\bA(\d+)\s*[-–]\s*A?(\d+)\b", lambda m: " ".join(f"A{i}" for i in range(int(m[1]), int(m[2]) + 1)),
                    " ".join(_self_lines(handoff, glmassist.CRITERIA)))   # a range "A1-A3" names each item
     left = [i for i in items if not re.search(rf"\b{i}\b", named)]

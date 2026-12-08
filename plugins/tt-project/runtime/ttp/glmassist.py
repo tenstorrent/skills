@@ -168,7 +168,7 @@ def planned(run_dir) -> bool:
     return any(r.get("kind") == "plan" and r.get("ok") for r in calls(run_dir))
 
 
-def acceptance(run_dir) -> list[str]:
+def plan_items(run_dir) -> list[str]:
     """The acceptance item ids (A1, A2, ...) of the run's last plan on record (CODE_PLAN), [] without one."""
     plans = [r for r in calls(run_dir) if r.get("kind") == "plan" and r.get("ok")]
     text = str(plans[-1].get("answer") or "") if plans else ""

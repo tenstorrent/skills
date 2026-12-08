@@ -922,6 +922,8 @@ def _gw_dispatch_blocks(cfg, task, routed, run_prov, note):
     is_device = deviceplan.device(task, cfg)
     if on_glm and is_device and deviceplan.on(cfg):
         assist, note[deviceplan.KEY] = deviceplan.assist(assist, cfg, task), True
+    if assist and assist.get("plan_first") and task.get("kind") == "code" and not assist.get("device"):
+        assist = {**assist, "code": True}
     if assist:
         note[glmassist.KEY] = assist
         prompt += glmassist.prompt_lines(assist)

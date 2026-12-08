@@ -716,12 +716,12 @@ def test_a_plan_first_code_run_gets_the_acceptance_checklist_plan_and_a_criteria
 
 def test_acceptance_reads_the_item_ids_of_the_last_plan_on_record(tmp_path):
     from ttp import glmassist
-    assert glmassist.acceptance(tmp_path) == []
+    assert glmassist.plan_items(tmp_path) == []
     answer = ("Acceptance:\n- **A1**: keep the flag off by default\nA2. add the key [not checkable]\n"
               "  * A3) test it\nBoundaries: see A1 and A2\nA2: repeated\n")
     (tmp_path / glmassist.LOG).write_text(json.dumps({"kind": "plan", "ok": True, "answer": answer}) + "\n"
                                           + json.dumps({"kind": "plan", "ok": False, "answer": "A9. x"}) + "\n")
-    assert glmassist.acceptance(tmp_path) == ["A1", "A2", "A3"]
+    assert glmassist.plan_items(tmp_path) == ["A1", "A2", "A3"]
 
 
 def test_glmassist_cli_advise_refuses_outside_an_armed_run_and_answers_inside_one(env, tmp_path, monkeypatch, capsys):
