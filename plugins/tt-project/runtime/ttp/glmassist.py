@@ -38,7 +38,8 @@ PLAN = ("Write a short numbered plan for the task below: the files and functions
 CODE_PLAN = ("\n\nThis is a code task. Begin your answer with these four headed parts, then the plan:\n"
              "Acceptance: a checklist with one item per requirement of the task (each \"do not\" line, each Update "
              "line, each Acceptance line), numbered A1, A2, ..., each one no test can check marked [not checkable].\n"
-             "Boundaries: the boundary cases the change must handle (empty, missing, one, many, error paths).\n"
+             "Boundaries: the boundary cases the change must handle (empty, missing, one, many, a held or failed "
+             "state, the live case the task cites, error and failure paths).\n"
              "Callers: the real entry points and the callers of each function to change, hooks included, as file:line "
              "from a grep of the repository.\n"
              "Fail-first: the test to write first, which fails before the change, and the entry point it calls.")

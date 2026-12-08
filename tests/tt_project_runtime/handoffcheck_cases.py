@@ -1940,6 +1940,14 @@ def test_defined_gap_sends_back_a_cited_line_that_lacks_its_name_and_passes_a_tr
     assert "branchcap.py:1: the line does not hold `refs/tags/archive/t<N>-*`" in line, line
     assert "branchcap.py:9: the file has 2 lines" in line and "ttp/nowhere.py:3: no such file" in line, line
     assert handoffcheck.defined_gap(tmp_path, "HEAD", {"self_check": "defined: none"}) is None
+    quoted = {"self_check": "defined: `refs/tags/archive/` `branchcap.py:1`"}   # a backticked cite still names it
+    assert "branchcap.py:1: the line does not hold `refs/tags/archive/`" in handoffcheck.defined_gap(tmp_path, "HEAD", quoted)
+    git("checkout", "-q", "-b", "two")
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "use.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "two")
+    assert "use.py:1: 2 files at your head" in handoffcheck.defined_gap(tmp_path, "HEAD", {"self_check": "defined: `x` use.py:1"})
 
 
 _ARCHIVE_BASE = {"runtime/ttp/branchcap.py": "ARCHIVE = \"refs/ttp-archive/\"\n\ndef keep(git, n):\n"
@@ -1981,15 +1989,22 @@ def test_callers_gap_lists_untouched_call_sites_until_a_callers_line_names_them(
         "runtime/ttp/share.py": "def judge(x):\n    return x\n\ndef other(x):\n    return x\n",
         "runtime/ttp/daemon.py": "from .share import judge\n\ndef tick(x):\n    return judge(x)\n",
         "hooks/pre.py": "from ttp import share\nok = share.judge(1)\n",
+        "runtime/ttp/plan.py": "def judge(y):\n    return y\n\nz = judge(2)\nw = other(3)\n",
+        "runtime/ttp/edit.py": "def edit(x):\n    return x\n",
+        "runtime/ttp/use.py": "from .edit import edit\nedit(1)\n",
         "tests/test_share.py": "from ttp.share import judge\nassert judge(1)\n"}, {
         "runtime/ttp/share.py": "def judge(x):\n    return (x, 'why')\n\ndef other(x):\n    return x\n\ndef added(x):\n"
-                                "    return judge(x)\n"})
+                                "    return judge(x)\n",
+        "runtime/ttp/edit.py": "def edit(x):\n    \"\"\"Return x.\"\"\"\n    return x\n"})
     diff = git("diff", "-U0", base, "HEAD")
     line = handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, {})
     assert "Your diff changes `judge`;" in line and "runtime/ttp/daemon.py:4: return judge(x)" in line, line
     assert "hooks/pre.py:2: ok = share.judge(1)" in line and "test_share" not in line and "share.py:8" not in line, line
+    assert "plan.py" not in line and "use.py" not in line, "another module's same name, a docstring-only change"
     told = {"self_check": "callers: daemon.py:4 unpacks the pair; pre.py:2 only tests truth"}
     assert handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, told) is None
+    for form in ({"self_check": {"callers": "daemon.py:4, pre.py:2"}}, {"callers": ["daemon.py:4", "pre.py:2"]}):
+        assert handoffcheck.callers_gap(tmp_path, base, "HEAD", diff, form) is None, form
 
 
 def test_a_glm_hand_off_gets_the_defined_literals_and_callers_lines_in_the_one_send_back(env, tmp_path):
@@ -2020,6 +2035,7 @@ def test_criteria_gap_names_the_acceptance_items_the_criteria_line_leaves_out(tm
                                                       "answer": "Acceptance:\nA1. a\nA2. b\nA3. c [not checkable]\n"}))
     out = handoffcheck.criteria_gap(tmp_path, {"self_check": "criteria: A1 -> f.py hunk 1, test_a; A11 none"})
     assert "maps 1 of the 3" in out and "misses A2, A3" in out, out
+    assert handoffcheck.criteria_gap(tmp_path, {"self_check": "criteria: A1-A3 in f.py, test_a"}) is None
     full = {"self_check": {"criteria": "A1 f.py test_a; A2 g.py test_b; A3 not checkable: wording"}}
     assert handoffcheck.criteria_gap(tmp_path, full) is None
 

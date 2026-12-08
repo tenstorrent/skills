@@ -447,11 +447,12 @@ def defined_gap(root: Path, head: str, handoff: dict) -> str | None:
         path, num = cite.group(1).lstrip("./"), int(cite.group(2))
         found = [f for f in files if f == path or f.endswith("/" + path)]
         if len(found) != 1:
-            bad += [f"{cite.group(0)}: no such file at your head"] if not found else []
+            bad.append(f"{cite.group(0)}: " + (f"{len(found)} files at your head end so; give more of its path"
+                                                if found else "no such file at your head"))
             continue
         lines = _git_out(root, "show", f"{head}:{found[0]}").splitlines()
-        rest = item.replace(cite.group(0), " ")
-        names = re.findall(r"[`'\"]([^`'\"]+)[`'\"]", rest) or [
+        rest = re.sub(rf"[`'\"]?{re.escape(cite.group(0))}[`'\"]?", " ", item)
+        names = [n for n in re.findall(r"[`'\"]([^`'\"]+)[`'\"]", rest) if n.strip()] or [
             w for w in re.findall(r"[A-Za-z_][\w./-]*", rest) if re.search(r"[_./A-Z]", w) and len(w) > 2]
         if num < 1 or num > len(lines):
             bad.append(f"{cite.group(0)}: the file has {len(lines)} lines")
@@ -519,26 +520,35 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict)
         elif (hunk := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)) and path.endswith(".py") and not TEST_FILE.search(path):
             start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
             changed.setdefault(path, set()).update(range(start, start + count) if count else [max(start, 1)])
-    names = set()
+    names, defs = set(), {}   # defs: name -> [(path, is a method)]
     for path, lines in changed.items():
         try:
             tree = ast.parse(_git_out(root, "show", f"{head}:{path}"))
         except (SyntaxError, ValueError):
             continue
         old = _git_out(root, "show", f"{fork}:{path}") if fork else ""
-        for node in (n for top in tree.body for n in (top.body if isinstance(top, ast.ClassDef) else [top])):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and len(node.name) > 3 \
-                    and not node.name.startswith("__") and re.search(rf"def {node.name}\(", old) \
-                    and lines & set(range(node.body[0].lineno, node.end_lineno + 1)):
-                names.add(node.name)
+        for top in tree.body:
+            for node in top.body if isinstance(top, ast.ClassDef) else [top]:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or len(node.name) <= 3 \
+                        or node.name.startswith("__") or not re.search(rf"def {node.name}\(", old):
+                    continue
+                doc = node.body[0] if isinstance(node.body[0], ast.Expr) and isinstance(
+                    getattr(node.body[0], "value", None), ast.Constant) and isinstance(node.body[0].value.value, str) else None
+                span = set(range(node.lineno, node.end_lineno + 1)) - (
+                    set(range(doc.lineno, doc.end_lineno + 1)) if doc else set())
+                if lines & span:   # its signature or body, its docstring aside
+                    names.add(node.name)
+                    defs.setdefault(node.name, []).append((path, top is not node))
     if not names:
         return None
     pat = r"(^|[^A-Za-z0-9_])(" + "|".join(sorted(names)) + r")\("
     sites = [s for s in _git_out(root, "grep", "-n", "-E", pat, head, "--", ":(glob)**/runtime/**", ":(glob)**/hooks/**",
                                  ":(exclude,glob)**/tests/**", ":(exclude,glob)**/test_*.py").splitlines()
              if (m := re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)) and not TEST_FILE.search(m.group(1))
-             and int(m.group(2)) not in changed.get(m.group(1), ()) and not re.match(r"\s*(async\s+)?def\s", m.group(3))]
-    named = " ".join(r for text in _leaves(handoff) for r in re.findall(r"(?im)^[\s\-*`\"]*callers[`\"]*\s*:(.+)$", text))
+             and int(m.group(2)) not in changed.get(m.group(1), ()) and not re.match(r"\s*(async\s+)?def\s", m.group(3))
+             and _calls_changed(root, head, m.group(1), m.group(3), defs)]
+    named = " ".join([*_self_lines(handoff, "callers"), str(handoff.get("callers") or ""),
+                      *(r for text in _leaves(handoff) for r in re.findall(r"(?im)^[\s\-*`\"]*callers[`\"]*\s*:(.+)$", text))])
     left = [f"{m.group(1)}:{m.group(2)}: {m.group(3).strip()[:120]}" for s in sites
             for m in [re.match(r"[^:]+:([^:]+):(\d+):(.*)$", s)] if f"{Path(m.group(1)).name}:{m.group(2)}" not in named]
     if not left:
@@ -549,12 +559,31 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict)
             "or change it.")
 
 
+def _calls_changed(root: Path, head: str, path: str, text: str, defs: dict) -> bool:
+    """Whether `text` at `path` may call one of the changed functions in `defs`: any call in the file that defines
+    it, an attribute call of a method, else `module.name(` or a bare call in a file importing it from its module."""
+    src = None
+    for name, where in defs.items():
+        if not re.search(rf"(^|[^\w]){name}\(", text):
+            continue
+        for dpath, method in where:
+            stem = Path(dpath).stem
+            if dpath == path or (method and f".{name}(" in text) or re.search(rf"\b{stem}\.{name}\(", text):
+                return True
+            if not method and re.search(rf"(^|[^\w.]){name}\(", text):
+                src = _git_out(root, "show", f"{head}:{path}") if src is None else src
+                if re.search(rf"from\s+[\w.]*\b{stem}\s+import\s+(\([^)]*|[^\n]*)\b{name}\b", src):
+                    return True
+    return False
+
+
 def criteria_gap(run_dir: Path | None, handoff: dict) -> str | None:
     """The line a plan-first GLM code run's hand-off owes for each acceptance item of its plan on record
     (glmassist.acceptance) that its self-check's `criteria:` line does not name."""
     from . import glmassist
     items = glmassist.acceptance(run_dir) if run_dir else []
-    named = " ".join(_self_lines(handoff, glmassist.CRITERIA))
+    named = re.sub(r"\bA(\d+)\s*[-–]\s*A?(\d+)\b", lambda m: " ".join(f"A{i}" for i in range(int(m[1]), int(m[2]) + 1)),
+                   " ".join(_self_lines(handoff, glmassist.CRITERIA)))   # a range "A1-A3" names each item
     left = [i for i in items if not re.search(rf"\b{i}\b", named)]
     if not left:
         return None

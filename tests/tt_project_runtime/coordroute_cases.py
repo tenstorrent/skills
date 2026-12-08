@@ -711,6 +711,7 @@ def test_a_plan_first_code_run_gets_the_acceptance_checklist_plan_and_a_criteria
         seen = []
         glmassist.ask(run_dir, "add a flag", cwd=str(tmp_path), plan=True, run=_ga_reply("1. x", seen=seen), binary="claude")
         assert seen[0][1].startswith(glmassist.PLAN) and (glmassist.CODE_PLAN in seen[0][1]) == has
+    assert "the live case the task cites" in glmassist.CODE_PLAN and "held or failed" in glmassist.CODE_PLAN
 
 
 def test_acceptance_reads_the_item_ids_of_the_last_plan_on_record(tmp_path):
