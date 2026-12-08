@@ -3,7 +3,8 @@
 """A CPU ceiling and a low CPU weight for the commands a worker run starts, so one run cannot starve the
 daemons and coordinators of the projects on a shared host (nice does not help across cgroups).
 
-Every worker or reviewer run (runner.supervise) and every job `ttp detach` starts for the daemon runs in a transient `systemd-run --user --scope` of its own with
+Every worker or reviewer run (runner.supervise) and every job `ttp detach` starts for the daemon runs in a
+transient `systemd-run --user --scope` of its own with
 CPUQuota (runner.cpu_ceiling_pct of the CPUs the daemon may use, its affinity, per run) and CPUWeight
 WEIGHT. The scope sits in SLICE (below) or else app.slice, a sibling of the daemon's service group, and
 SLICE too has CPUWeight WEIGHT against the default 100: under contention the daemons and coordinators
