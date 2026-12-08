@@ -2514,9 +2514,10 @@ class _Sweeper:
                 found.append((w["path"], p.db.task(tid) if tid else None, w))
         return found
 
-    def admit(self, path: Path, w: dict | None) -> tuple[dict | None, str | None, bool] | None:
+    def admit(self, path: Path, w: dict | None) -> tuple[dict | None, str | None, bool] | str | None:
         """(git's record, the lock reason, whether it is half-made) for a worktree this sweep may touch;
-        None when it is not a worktree."""
+        None when it is not a worktree; the enclosing checkout's top folder when it is a plain folder inside one
+        (git reads there would give that checkout's status)."""
         if w is not None:
             rec = w["rec"]
         else:
@@ -2530,8 +2531,15 @@ class _Sweeper:
         half = lock is not None and lock.startswith(HARNESS_LOCKS) and not _has_git_entry(path, file=True)
         # git's own record (one `git worktree list` for all) and a .git entry say it is a worktree without
         # a git call per worktree; only one git does not list (another repository's, a prunable one) runs is_git
-        if not half and not (rec and not rec["prunable"] and _has_git_entry(path)) and not is_git(path):
-            return None
+        if not half and not (rec and not rec["prunable"] and _has_git_entry(path)):
+            try:
+                top = _git(path, "rev-parse", "--show-toplevel", check=False)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if not top:
+                return None
+            if Path(top).resolve() != path.resolve():
+                return top
         if w is None and lock is None and not self.dry_run:
             keep(path)   # one made before keep() existed: from now on no partial-view prune orphans it
         elif w is not None and (lock or "").startswith(KEEP_LOCK) and not self.dry_run:
@@ -2570,6 +2578,10 @@ class _Sweeper:
         """Sweep one worktree: one result appended to `out`."""
         admitted = self.admit(path, w)
         if admitted is None:
+            return
+        if isinstance(admitted, str):
+            self.out.append({**self.result(path, task, w, None), "plain": True,
+                             "why": f"no git worktree: a plain folder inside the checkout at {admitted}"})
             return
         rec, lock, half = admitted
         res = self.result(path, task, w, rec)

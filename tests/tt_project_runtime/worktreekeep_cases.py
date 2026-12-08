@@ -528,3 +528,28 @@ def test_a_stray_worktree_an_open_tasks_job_script_names_is_kept_until_that_task
     p.db.update_task(user, status="cancelled")
     gone = swept()[wt.resolve()]
     assert gone["why"] is None and not wt.exists(), gone
+
+
+def test_a_plain_folder_in_a_task_worktree_place_raises_no_uncommitted_event_and_is_said_once(env, monkeypatch):
+    """A folder at a task's worktree place that is no git worktree of its own reads as the checkout around
+    it: its edits are not the task's. It is dropped from the kept list with one log line, never raised."""
+    p = make(env)
+    _no_grace(monkeypatch)
+    from ttp import worktree
+    from ttp.daemon import Daemon
+    tid, path, _ = _code_task(p, "left a plain folder", status="failed")
+    _git_out(p.root, "worktree", "remove", "--force", str(path))
+    path.mkdir(parents=True)
+    (path / "notes.md").write_text("scratch")
+    _commit_file(p.root, "tracked")
+    (p.root / "tracked.txt").write_text("edited in the checkout around it\n")
+    d = Daemon(p.base)
+    d.prune_worktrees()
+    Daemon(p.base).prune_worktrees(every_s=0)   # a restart forgets the in-memory memo
+    d.prune_worktrees(force=True)
+    assert path.exists() and (path / "notes.md").read_text() == "scratch"
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (worktree.DIRTY_EVENT,))
+    assert str(tid) not in (p.db.kv("worktrees_kept") or {}) and str(tid) not in (p.db.kv("worktrees_dirty") or {})
+    log = (p.logs / "daemon.log").read_text()
+    assert log.count(f"task {tid} dropped from the kept list: no git worktree") == 1, log
+    assert f"task {tid} kept:" not in log, log

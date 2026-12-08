@@ -5669,12 +5669,13 @@ def test_chatbridge_cuts_a_silent_stream_after_the_idle_limit_and_counts_it_hung
 
 
 @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
-def test_chatbridge_cuts_a_stream_that_goes_silent_mid_answer_and_counts_it_hung(path):
+@pytest.mark.parametrize("call_s", [None, 30])   # None: the default call limit
+def test_chatbridge_cuts_a_stream_that_goes_silent_mid_answer_and_counts_it_hung(path, call_s):
     import http.client
     from ttp.chatbridge import Bridge
     up = _SlowChat(6, [_IDLE_CHUNK], first_s=0)   # one chunk at once, then silent past the client's own 5 s
     try:
-        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5) as b:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0.5, call_timeout_s=call_s) as b:
             c = http.client.HTTPConnection(*b.server.server_address, timeout=5)   # keep-alive, unlike urllib
             t0 = time.time()
             c.request("POST", path, json.dumps(_STREAM_BODY), {"Content-Type": "application/json", "x-api-key": b.token})
@@ -5737,6 +5738,38 @@ def test_chatbridge_whole_answer_that_trickles_past_the_call_timeout_is_cut_and_
     finally:
         up.close()
     assert spent < 4 and code == 500 and st["faults"] == {"down": 1, "hung": 1}, (spent, code, st["faults"])
+
+
+@pytest.mark.parametrize("delay, n, idle", [
+    (0.2, 40, 1),   # a chunk every 0.2 s: never idle for 1 s, 8 s in all
+    (1.6, 3, 0),    # a chunk at once, then a gap longer than the call limit, no idle limit
+])
+def test_chatbridge_stream_that_runs_past_the_call_timeout_is_cut_and_counted_hung(delay, n, idle):
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(delay, [_IDLE_CHUNK] * n, first_s=0)
+    try:
+        with Bridge(up.url, _CB_KEY, "m", timeout=60, idle_timeout_s=idle, call_timeout_s=1.5) as b:
+            t0 = time.time()
+            code, text = _post(b, _STREAM_BODY)
+            spent, st = time.time() - t0, b.stats()
+    finally:
+        up.close()
+    assert spent < 4 and st["faults"] == {"down": 1, "hung": 1}, (spent, st["faults"])
+    err = _cb_events(text)[-1]["error"]
+    assert err["type"] == "api_error" and "call timeout" in err["message"] and text.count("part") < n, err
+
+
+@pytest.mark.parametrize("idle", [1.0, 0])   # 0: no idle limit
+def test_chatbridge_stream_that_ends_within_the_call_timeout_is_not_cut(idle):
+    from ttp.chatbridge import Bridge
+    up = _SlowChat(0.4, [_IDLE_CHUNK] * 4)   # about 2 s in all
+    try:
+        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=idle, call_timeout_s=5) as b:
+            code, text = _post(b, _STREAM_BODY)
+            st = b.stats()
+    finally:
+        up.close()
+    assert code == 200 and text.count("part") == 4 and st["faults"] == {}, (code, st["faults"])
 
 
 @pytest.mark.parametrize("body", [_STREAM_BODY, {**_STREAM_BODY, "stream": False}])
@@ -5866,18 +5899,6 @@ def test_chatbridge_does_not_cut_a_slow_answer_under_the_call_limit_and_zero_tur
         finally:
             up.close()
         assert code == 200 and text.count("part") == 5 and st["faults"] == {}, (limit, code, st["faults"])
-
-
-def test_chatbridge_call_limit_does_not_become_the_idle_limit_of_a_stream_that_has_begun():
-    from ttp.chatbridge import Bridge
-    up = _SlowChat(1.6, [_IDLE_CHUNK] * 3, first_s=0)   # headers at once, then a gap longer than the whole call limit
-    try:
-        with Bridge(up.url, _CB_KEY, "m", idle_timeout_s=0, call_timeout_s=1) as b:
-            code, text = _post(b, _STREAM_BODY)
-            st = b.stats()
-    finally:
-        up.close()
-    assert code == 200 and text.count("part") == 3 and st["faults"] == {}, (code, st["faults"])
 
 
 def test_chatbridge_call_limit_defaults_and_settings(env):

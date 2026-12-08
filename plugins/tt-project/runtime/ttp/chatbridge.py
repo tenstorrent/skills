@@ -115,6 +115,7 @@ IDLE_TIMEOUT_S = 120
 # (30 s at least), sets another.
 CALL_TIMEOUT_S = 420
 CALL_TIMEOUT_MIN_S = 30
+LATE_ANSWER = "the endpoint did not answer in time: the upstream answer took longer than the call timeout"
 OPEN_MIN_S = 1.0   # the least a connection may be given to answer, however little is left of the call's time
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)   # the client hung up mid-answer
 CHARS_PER_TOKEN = 4   # the rough size of a token in characters, for estimates when the upstream reports none
@@ -1667,6 +1668,13 @@ class Bridge:
         end = getattr(h, "ttp_end", None)
         return None if end is None else end - time.monotonic()
 
+    def _answer_end(self, h, cap: float | None) -> float | None:
+        """When reading the answer must stop: the call's own time (call_timeout_s), within `cap` when given;
+        None when neither binds. A trickle under the idle limit still ends there."""
+        left = self._call_left(h)
+        limits = [x for x in (cap, None if left is None else max(left, 0.0)) if x is not None]
+        return time.monotonic() + min(limits) if limits else None
+
     def _cut(self, h, used: str) -> bool:
         """The call ran out of its time with no answer: a failed call row holding only the wait not yet recorded, a
         hung fault (the client retries, a few times), and the reply. False when a mid-run swap took over: the call
@@ -1814,14 +1822,13 @@ class Bridge:
         """The whole answer of a call the client wanted whole: the upstream's stream read under the idle limit
         and added up (assemble_chat), or its plain JSON body. None once a failure was answered to `h`: a
         stream that went quiet or broke (a hung call, counted and retryable as _stream's), or one cut short."""
-        left = self._call_left(h)   # a trickle is bound by the call's own time (call_timeout_s), else the overall timeout
-        chunks, done, end = [], False, time.monotonic() + (self.timeout if left is None else min(self.timeout, max(left, 0.0)))
+        chunks, done, end = [], False, self._answer_end(h, self.timeout)
         try:
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
                 return json.loads(resp.read())
             for raw in resp:
-                if time.monotonic() > end:
-                    raise TimeoutError("the endpoint did not answer in time: the upstream answer took longer than the call timeout")
+                if end is not None and time.monotonic() > end:
+                    raise TimeoutError(LATE_ANSWER)
                 if getattr(h, "ttp_call", None) is not None:
                     h.ttp_call.byte()
                 line = raw.decode("utf-8", "replace").strip()
@@ -2064,8 +2071,11 @@ class Bridge:
                 h._write(b"%x\r\n%s\r\n" % (len(data), data))
 
         errored, seen, parts = "", 0, []   # the failed call's kind (serverhealth.FAILED_KINDS) once the stream fails
+        end = self._answer_end(h, None)   # no overall timeout: a long stream that keeps coming is fine within call_timeout_s
         try:
             for raw in resp:
+                if end is not None and time.monotonic() > end:
+                    raise TimeoutError(LATE_ANSWER)
                 if getattr(h, "ttp_call", None) is not None:
                     h.ttp_call.byte()
                 line = raw.decode("utf-8", "replace").strip()

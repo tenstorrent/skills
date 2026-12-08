@@ -16872,6 +16872,13 @@ class Daemon:
                 (self._gone_failed.add if r["why"] else self._gone_failed.discard)(r["path"])
                 continue
             key = str(r["task"])
+            if r.get("plain"):   # no worktree of its own: dropped from the kept list, said once
+                self._kept.pop(r["task"], None)
+                dirty.pop(key, None)
+                if logged.get(key) != r["why"]:
+                    logged[key] = r["why"]
+                    log(self.p, f"worktree {r['path']} of task {r['task']} dropped from the kept list: {r['why']}")
+                continue
             if r.get("unlocked") is not None:
                 log(self.p, f"worktree {r['path']} of task {r['task']}: cleared its stale lock "
                             f"({r['unlocked'] or 'no reason'})" + (", half-made, removed" if r.get("half") else ""))
@@ -16930,6 +16937,11 @@ class Daemon:
             log(self.p, f"{what}: moved {r['moved']['files']} untracked file(s) to {r['moved']['to']}")
         if r.get("deferred"):
             self._run_kept[key] = (0, r["why"])
+        elif r.get("plain"):   # no worktree of its own: dropped from the kept list, said once
+            self._run_kept.pop(key, None)
+            if logged.get(key) != r["why"]:
+                logged[key] = r["why"]
+                log(self.p, f"{what} dropped from the kept list: {r['why']}")
         elif r["why"] is None:
             self._run_kept.pop(key, None)
             logged.pop(key, None)
