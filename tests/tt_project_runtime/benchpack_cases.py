@@ -307,6 +307,26 @@ def test_pack_strips_the_glm_blocks_an_older_release_gave_the_run_and_a_code_arm
     assert benchpack.read({**t, "source_root": str(src)}, {"provider": "claude", "model": "opus"}, cfg) == claude
 
 
+def test_pack_strip_leaves_nothing_of_any_live_glm_block_set_and_a_device_only_project_arm_gets_its_blocks():
+    from ttp import benchpack, codearm, deviceplan, glmwork
+    base, tail = "fix the parser\n", "\nAcceptance: the parser\n"
+    for spec in ("s", "run the device tests and soak it"):
+        for advisor in (True, False):
+            for kind in ("code", "work"):
+                task = {"task": "P-74", "title": "t", "spec": spec, "kind": kind}
+                cfg = {"route": {"glm_work": {"on": True, "model": "m", "advisor": {"on": advisor}}}}
+                routed = {"to": "chat", glmwork.KEY: "glm", **({codearm.KEY: "glm"} if kind == "code" else {})}
+                live = glmwork.run_lines(cfg, task, routed, "chat", {})[0]
+                got = benchpack.strip_glm(base + live + tail)   # only blank lines, and a device run's own lines, stay
+                own = deviceplan.prompt_lines(True) if spec != "s" else ""
+                assert live and got.split() == (base + own + tail).split(), got
+    task = {"task": "P-75", "title": "t", "spec": "run the device tests", "kind": "work"}
+    cfg = {"route": {"glm_work": {"on": False, "device_only": True, "model": "m"}}}
+    arm = {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}
+    assert "## Needs Opus" in benchpack.arm_blocks(task, arm, cfg)
+    assert benchpack.arm_blocks({**task, "spec": "fix the parser"}, arm, cfg) == ""
+
+
 def test_pack_a_glm_arm_on_a_device_task_gets_the_device_lines_once(tmp_path):
     from ttp import benchpack, deviceplan
     task = {"task": "P-72", "title": "t", "spec": "run the device tests and soak it"}

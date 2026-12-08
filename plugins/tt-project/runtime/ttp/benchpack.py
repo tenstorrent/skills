@@ -104,7 +104,7 @@ ASSIST_LINE = re.compile(r"^(?:Before your first edit, run `ttp advise --plan |W
 # A GLM run's headed sections (the bounce contracts, the code runs' reviews and self-check lines): cut by heading so
 # the text an older release gave a run goes too, not only today's (the guard's two sections included).
 GLM_SECTION = re.compile(r"\n\n## (?:Needs Opus|Before you hand off:|What the guard refuses|The allowed ways)[^\n]*"
-                         r"(?:\n[^\n]+)*\n?")
+                         r"(?:\n[^\n]+)*")
 
 
 def strip_glm(text: str) -> str:
@@ -124,13 +124,13 @@ def arm_blocks(task: dict, arm: dict, cfg: dict) -> str:
     work, as the daemon's dispatch builds them: a code task on the code arm's provider, model and harness
     (codearm.settings), any task on the GLM work route's (glmwork.settings); "" for every other arm. The router is
     the one of the project the task came from (`source_root`), else `cfg`'s."""
-    from . import codearm, glmwork
+    from . import codearm, deviceplan, glmwork
     if task.get("source_root") and (src := Path(task["source_root"])).is_dir():
         from .project import Project
         cfg = Project(src).config()
     task = {"kind": "code", **task}
     code = codearm.settings(cfg) if task["kind"] == "code" else None
-    s = code or glmwork.settings(cfg)
+    s = code or glmwork.settings(cfg, device=deviceplan.device(task, cfg))
     if not s or (arm.get("provider"), arm.get("model"), arm.get("harness") or "claude-code") != \
             (s["provider"], s["model"], s["harness"]):
         return ""
