@@ -10715,7 +10715,8 @@ class Daemon:
         periods = {src: r["every_s"] for r in rows
                    for src in (f"watcher:{r['name']}", scr.error_source(f"watcher:{r['name']}"))}
         return scr.close_quiet_watcher_issues(
-            self.p.db, periods, receipts=[f"watcher:{r['name']}" for r in rows if _explicit_clear(r["payload"])])
+            self.p.db, periods, receipts=[f"watcher:{r['name']}" for r in rows if _explicit_clear(r["payload"])],
+            sleeps=self.p.db.kv("host_sleeps", []) or [])
 
     def _run_command_watcher(self, s: dict, payload: dict) -> str:
         try:
@@ -10791,6 +10792,7 @@ class Daemon:
         # A key unreported for PAGED_TTL_S is over: its recurrence pages again.
         paged = _paged_live(self.p.db.kv(PAGED_KEY + s["name"]) or {}, now)
         graced = dict(self.p.db.kv(watchgrace.KV + s["name"]) or {}) if grace else {}
+        sleeps = self.p.db.kv("host_sleeps", []) or []   # a detected host sleep pauses every grace clock
         seen, held, held_errs, lines, main_errs = set(), 0, 0, 0, 0
         for obs in _observations(text):
             body = obs.get("text", "")
@@ -10809,7 +10811,7 @@ class Daemon:
                     and watchgrace.holds(obs.get("severity")) else "")
             if gkey == watchgrace.ERROR_KEY:   # the check could not run: a retry inside its grace
                 seen.add(gkey)
-                if watchgrace.step(graced, gkey, now, grace, "normal")[0] == watchgrace.HOLD:
+                if watchgrace.step(graced, gkey, now, grace, "normal", sleeps)[0] == watchgrace.HOLD:
                     held_errs += 1
                     continue
             elif gkey and (obs.get("cleared") is True
@@ -10817,7 +10819,7 @@ class Daemon:
                 graced.pop(gkey, None)   # a clear always goes through, and ends the key's clock
             elif gkey:
                 seen.add(gkey)
-                act, sev = watchgrace.step(graced, gkey, now, grace, obs.get("severity"))
+                act, sev = watchgrace.step(graced, gkey, now, grace, obs.get("severity"), sleeps)
                 if act == watchgrace.HOLD:   # a retry inside its grace: no wake, page, issue or count
                     held += 1
                     continue

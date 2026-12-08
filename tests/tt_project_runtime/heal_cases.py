@@ -4988,3 +4988,26 @@ def test_machine_change_edit_expires_alone_keeps_its_until_probe_and_task(env, m
         cli.main(["machines", "change", "edit", "--help"])
     out = " ".join(capsys.readouterr().out.split())
     assert "keeps its until-probe or until-task" in out and "--expires-only" in out
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_heal_unknown_clock_counts_only_awake_time_across_a_detected_host_sleep(env, outage):
+    # A laptop host sleeps with the check answering 'not yet' (exit 75): the sleep's minutes never page,
+    # and the same page fires once the stretch has lasted its window in awake time.
+    from ttp import heal
+    p, d, up = _heal_setup(env, grace_s=600, unknown_cap_s=600, escalate="user", outage=outage)
+    spec, now = _heal_spec(p), time.time()
+    dark = dict(spec, check="exit 75")
+    heal.run(d, "svc", dark, now)
+    p.db.set_kv("host_sleeps", [[now + 60, now + 90 * 60]])   # the daemon saw an 89 min sleep
+    status, again = heal.run(d, "svc", dark, now + 95 * 60)   # 6 min awake
+    assert status == "ok (unknown, rc 75)" and _heal_told(p) == ([], [])
+    assert again == (now + 99 * 60 if outage else None)
+    assert not p.db.q("SELECT id FROM tasks WHERE origin='daemon'")
+    status = heal.run(d, "svc", dark, now + 99 * 60)[0]   # 10 min awake: its window
+    if outage:
+        assert "could not tell for 10 min" in status
+        assert p.db.one("SELECT COUNT(*) n FROM tasks WHERE origin='daemon'")["n"] == 1
+    else:
+        assert "user told" in status
+        assert any("could not tell for 10 min" in m["text"] for m in _heal_told(p)[0])

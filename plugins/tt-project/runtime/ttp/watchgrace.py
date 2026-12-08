@@ -18,11 +18,14 @@ runs and daemon restarts. A run that ends normally without the key, or that repo
 forgets it: the next sighting counts afresh (a run with no error line ends the error clock). A run
 that could not run (only error lines, or a failed command) keeps the keyed clocks: it says nothing
 about the route. Unkeyed lines are never held: their text may change every run, so no clock could
-span them.
+span them. Only awake time counts: a host sleep the daemon detected (`sleeps`, its kv `host_sleeps`)
+pauses every clock, so a laptop's night never runs a grace out.
 """
 from __future__ import annotations
 
 import time
+
+from . import schedule
 
 KV = "watch_grace:"   # + schedule name: {"<key>": {"first": ts, "last": ts}}
 HOLD, PASS = "hold", "pass"
@@ -44,7 +47,14 @@ def grace_s(payload: dict | None) -> float:
     return v * 60 if v == v and v > 0 else 0.0
 
 
-def step(state: dict, key: str, now: float, grace: float, severity: str | None) -> tuple[str, str | None]:
+def _age(e: dict, now: float, sleeps: list | None) -> float:
+    """Awake seconds since `e` was first seen."""
+    first = float(e["first"])
+    return max(0.0, now - first - schedule.idle_s(sleeps, first, now))
+
+
+def step(state: dict, key: str, now: float, grace: float, severity: str | None,
+         sleeps: list | None = None) -> tuple[str, str | None]:
     """One sighting of `key`: (HOLD, None) while inside the grace, (PASS, its rating but at least
     normal) past it. Updates `state` in place."""
     if grace <= 0:
@@ -53,7 +63,7 @@ def step(state: dict, key: str, now: float, grace: float, severity: str | None) 
     if not isinstance(e, dict) or not isinstance(e.get("first"), (int, float)):
         e = state[key] = {"first": now}
     e["last"] = now
-    if now - float(e["first"]) < grace:
+    if _age(e, now, sleeps) < grace:
         return HOLD, None
     return PASS, severity if _RANK.get(severity or "", -1) > _RANK["normal"] else "normal"
 
@@ -63,7 +73,8 @@ def forget(state: dict, seen: set[str]) -> dict:
     return {k: v for k, v in state.items() if k in seen}
 
 
-def status(state: dict, grace: float, key: str | None = None, now: float | None = None) -> list[str]:
+def status(state: dict, grace: float, key: str | None = None, now: float | None = None,
+           sleeps: list | None = None) -> list[str]:
     """One line per key: `ok`, `retrying` (inside its grace) or `down` (past it)."""
     now = time.time() if now is None else now
     keys = [key] if key else sorted(state)
@@ -73,7 +84,7 @@ def status(state: dict, grace: float, key: str | None = None, now: float | None 
         if not isinstance(e, dict) or not isinstance(e.get("first"), (int, float)):
             out.append(f"{k}: ok")
             continue
-        age = max(0.0, now - float(e["first"]))
+        age = _age(e, now, sleeps)
         if grace > 0 and age < grace:
             out.append(f"{k}: retrying for {age / 60:.0f} min ({(grace - age) / 60:.0f} min of grace left)")
         else:

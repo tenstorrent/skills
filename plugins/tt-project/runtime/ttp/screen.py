@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import jevuse, throughmute, timefmt, watchdup
+from . import jevuse, schedule, throughmute, timefmt, watchdup
 from .db import DB, SEVERITY_RANK
 from .providers.jev import JevOutOfFunds
 
@@ -497,12 +497,13 @@ def close_issue(db: DB, ref: str, why: str, who: str, now: float | None = None) 
 
 def close_watcher_issues(db: DB, source: str | None = None, quiet_s: float | None = None,
                          why: str = QUIET_WHY, now: float | None = None, skip: Any = (),
-                         keep_receipts: Any = ()) -> int:
-    """Close open command-watcher issues: all of `source`'s, or those not seen for `quiet_s`, except
-    those of the sources in `skip` and the receipts of the sources in `keep_receipts`. Returns how
-    many closed. Closing never wakes anyone; a later sighting reopens the issue."""
+                         keep_receipts: Any = (), sleeps: list | None = None) -> int:
+    """Close open command-watcher issues: all of `source`'s, or those not seen for `quiet_s` of awake
+    time (a host sleep in `sleeps` is no quiet: the watcher did not run), except those of the sources
+    in `skip` and the receipts of the sources in `keep_receipts`. Returns how many closed. Closing never
+    wakes anyone; a later sighting reopens the issue."""
     now = time.time() if now is None else now
-    sql, args = "UPDATE issues SET status='fixed', closed=?, cleared_why=? WHERE status='open'", [now, why]
+    sql, args = " WHERE status='open'", []
     if source is not None:
         sql, args = sql + " AND source=?", args + [source]
     else:
@@ -516,23 +517,32 @@ def close_watcher_issues(db: DB, source: str | None = None, quiet_s: float | Non
                      args + [RECEIPT] + keep)
     if quiet_s is not None:
         sql, args = sql + " AND last_seen<?", args + [now - quiet_s]
-    return db.conn.execute(sql, args).rowcount
+        if sleeps:
+            ids = [r["id"] for r in db.q("SELECT id, last_seen FROM issues" + sql, args)
+                   if now - r["last_seen"] - schedule.idle_s(sleeps, r["last_seen"], now) >= quiet_s]
+            if not ids:
+                return 0
+            sql, args = sql + f" AND id IN ({','.join('?' * len(ids))})", args + ids
+    return db.conn.execute("UPDATE issues SET status='fixed', closed=?, cleared_why=?" + sql,
+                           [now, why] + args).rowcount
 
 
 def close_quiet_watcher_issues(db: DB, periods: dict[str, float], now: float | None = None,
-                               receipts: Any = ()) -> int:
+                               receipts: Any = (), sleeps: list | None = None) -> int:
     """Close command-watcher issues not seen for 24 h, or for QUIET_RUNS periods of a watcher that runs
     less often (`periods`: source -> seconds between runs). A daily watcher that prints a pending item
     every run (or misses a run) keeps it open, so it never closes and reopens with a wake each day.
     The receipts of the sources in `receipts` (explicit_clear) never close by time, however long the
-    daemon was down; their errors and everything else of theirs do."""
+    daemon was down; their errors and everything else of theirs do. Time the host slept (`sleeps`) is no
+    quiet: an issue its watcher could not report then stays open."""
     slow = {src: QUIET_RUNS * float(every) for src, every in periods.items()
             if QUIET_RUNS * float(every) > WATCHER_QUIET_CLOSE_S}
     keep = list(receipts)
-    n = close_watcher_issues(db, quiet_s=WATCHER_QUIET_CLOSE_S, now=now, skip=slow, keep_receipts=keep)
+    n = close_watcher_issues(db, quiet_s=WATCHER_QUIET_CLOSE_S, now=now, skip=slow, keep_receipts=keep,
+                             sleeps=sleeps)
     for src, quiet in slow.items():
         n += close_watcher_issues(db, src, quiet_s=quiet, why=f"not seen for {quiet / 3600:g} h", now=now,
-                                  keep_receipts=keep)
+                                  keep_receipts=keep, sleeps=sleeps)
     return n
 
 

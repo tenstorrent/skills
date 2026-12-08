@@ -204,7 +204,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from . import outagemsg, pageto, schedrun, screen, sshagent, sshfail, timefmt
+from . import outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
 from .db import DB
 from .project import command_env, durable_write
 
@@ -978,7 +978,7 @@ def _report_machine(host: Any, name: str, spec: dict, now: float) -> None:
     want, grace = None, min(spec["grace_s"], OUTAGE_S) if spec.get("outage") else spec["grace_s"]
     if "unknown_since" in st:
         # Unknown tells nothing until a whole-box check escalates on it, once its window has passed.
-        if not spec.get("outage") or now - float(st["unknown_since"]) < min(spec["grace_s"] or OUTAGE_S, OUTAGE_S):
+        if not spec.get("outage") or _dark_s(db, st, now) < min(spec["grace_s"] or OUTAGE_S, OUTAGE_S):
             return
         # Only the route failed: this project's own problem, so nothing is reported (an earlier report clears).
         want, grace = [alias, spec.get("condition") or "down"] if alias and not st.get("route_only") else None, 0
@@ -1065,7 +1065,7 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return _healthy(host, name, spec, st, pending, out, now)
     if rc != 1:
         return _unknown(host, name, spec, st, rc, out, now, cwd, env, known, paused)
-    dark = now - float(st.get("unknown_since") or now)
+    dark = _dark_s(db, st, now)
     _end_unknown(st)
     if dark > max(_grace(spec), FRESH_UNKNOWN_S) and was_rc in UNKNOWN_RCS:   # not a broken check
         t = db.task(int(st["task"])) if st.get("task") else None
@@ -1206,7 +1206,7 @@ def _unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now:
         # A whole box whose check cannot even tell (ssh fails: it looks like this when it is down)
         # serves nothing either: escalated as unhealthy past its down window, never fixed blind.
         window = _dark_window(spec, st["route_only"])
-        dark = now - float(st["unknown_since"])
+        dark = _dark_s(db, st, now)
         if st["route_only"] and dark < window and not known and not paused:   # only our route fails: one low line, no task, until the window ends
             _heal_observe(db, f"{STATE_KEY}{name}:route:{float(st['unknown_since']):.0f}",
                           f"Heal check {name}: its route to the box or resource fails; a self-fix task follows if it "
@@ -1216,17 +1216,24 @@ def _unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now:
             return "ok (unknown, suppressed: deliberately down)", None
         if dark >= window:
             return _dark_box(host, name, spec, st, rc, now, dark, silent, known, paused)
-        again = float(st["unknown_since"]) + window
+        again = now + window - dark
     told = ""
     cap = float(spec.get("unknown_cap_s", DEFAULTS["unknown_cap_s"]) or 0)
     if (not spec.get("outage") and not known and cap and not st.get("unknown_told")
-            and now - float(st["unknown_since"]) >= cap and not _unknown_suppressed(host, name, spec, st, cwd, env)):
+            and _dark_s(db, st, now) >= cap and not _unknown_suppressed(host, name, spec, st, cwd, env)):
         st["unknown_told"] = now   # once per stretch: the next healthy or unhealthy result ends it
         told = "; " + _tell_unknown(host, name, spec, st, rc, out, now)
     _save(db, name, st)
     if rc in UNKNOWN_RCS:
         return f"ok (unknown, rc {rc}{told})", again
     return f"error: heal check exited {rc}{told}: {out[-150:]}", again
+
+
+def _dark_s(db: Any, st: dict, now: float) -> float:
+    """Awake seconds since the check last could tell: a host sleep the daemon detected (kv host_sleeps)
+    pauses the clock, so a check answering 'not yet' through a laptop's sleep never pages for its minutes."""
+    since = float(st.get("unknown_since") or now)
+    return now - since - schedule.idle_s(db.kv("host_sleeps", []) or [], since, now)
 
 
 def _dark_box(host: Any, name: str, spec: dict, st: dict, rc: int, now: float, dark: float, silent: str,
@@ -1554,7 +1561,7 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
     last = next((ln.strip() for ln in reversed((out or "").splitlines()) if ln.strip()), "")
     blocker = (f"exit {rc}" + (", only its route failing" if st.get("route_only") else "")
                + (f": {last[:200]}" if last else ""))
-    text = (f"Heal check {name} could not tell for {(now - float(st['unknown_since'])) / MINUTE_S:.0f} min ({blocker}); "
+    text = (f"Heal check {name} could not tell for {_dark_s(host.p.db, st, now) / MINUTE_S:.0f} min ({blocker}); "
             f"nothing is fixed or escalated on it until it can. Last check: {(out or '(no output)')[-300:]}")
     paged = _heal_page(host, name, spec, st, "paged_unknown", text.replace(
         f"Heal check {name} ", f"Heal check {name} of project {host.p.name}, unknown since "
@@ -1572,7 +1579,7 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
 def _tell_recovered(host: Any, name: str, spec: dict, st: dict, now: float) -> None:
     """The first healthy result after _tell_unknown told someone: one low line to the same target."""
     since = float(st.get("unknown_since") or st["unknown_told"])
-    text = f"Heal check {name} is healthy again after {(now - since) / MINUTE_S:.0f} min unknown."
+    text = f"Heal check {name} is healthy again after {_dark_s(host.p.db, {'unknown_since': since}, now) / MINUTE_S:.0f} min unknown."
     if st.get("paged_unknown") and spec.get("to") is not None:
         from . import upstream
         target, _ = pageto.resolve(spec["to"], machine_of(spec))

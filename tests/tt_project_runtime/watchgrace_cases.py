@@ -269,3 +269,40 @@ def test_watchgrace_repeats_keep_the_keyed_issue_reminding_and_a_fixed_watcher_s
     run()
     assert p.db.one("SELECT severity, status FROM issues") == {"severity": "info", "status": "ignored"}
 
+
+
+def test_watchgrace_counts_only_awake_time_across_a_detected_host_sleep(env, monkeypatch):
+    from ttp import cli
+    p, d, clock, out, run = _grace_watcher(env, monkeypatch)
+    t0 = clock["t"]
+    out["stdout"] = _DOWN
+    assert run() == "ok (0 observations, 1 held in their grace)"
+    p.db.set_kv("host_sleeps", [[t0 + 60, t0 + 3600]])   # the daemon saw a 59 min sleep
+    clock["t"] = t0 + 3600 + 5 * 60   # 6 min awake
+    assert run() == "ok (0 observations, 1 held in their grace)" and _raised(p) == []
+    p.db.x("INSERT INTO schedules(name, kind, every_s, enabled, payload) VALUES(?,?,?,?,?)",
+           ("rt", "command", 600, 1, json.dumps({"command": "x", "grace_min": 10})))
+    assert "relay-route: retrying for 6 min (4 min of grace left)" in _cli_out(cli, p, "rt")
+    clock["t"] += 4 * 60   # 10 min awake: its grace
+    assert run() == "ok (1 observations)" and len(_raised(p)) == 1
+
+
+def test_a_watcher_issue_and_its_episode_stay_open_across_a_detected_host_sleep(env, monkeypatch):
+    # The watcher did not run while the host slept: that is no quiet run, so its keyed issue stays open
+    # and its next sighting is the same episode, never a reopen the noisy-watcher count would see.
+    from ttp import watchdup
+    p, d, clock, out, run = _grace_watcher(env, monkeypatch, grace_min=0)
+    t0 = clock["t"]
+    out["stdout"] = _DOWN
+    run()
+    [issue] = p.db.q("SELECT id, source, status FROM issues")
+    p.db.set_kv("host_sleeps", [[t0 + 60, t0 + 30 * 3600]])   # a 30 h sleep
+    clock["t"] = t0 + 30 * 3600 + 60
+    d.sweep_watcher_issues()
+    run()
+    assert [dict(r) for r in p.db.q("SELECT id, status, history FROM issues")] == \
+        [{"id": issue["id"], "status": "open", "history": None}]
+    assert watchdup.counts(p.db, issue["source"], clock["t"]) == []
+    # A day of awake quiet still closes it.
+    clock["t"] += 25 * 3600
+    assert d.sweep_watcher_issues() == 1

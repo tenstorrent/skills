@@ -13032,7 +13032,8 @@ def cmd_schedules(a) -> None:
         if not r:
             die(f"no schedule {a.schedule!r}")
         grace = watchgrace.grace_s(json.loads(r["payload"] or "{}"))
-        lines = watchgrace.status(dict(p.db.kv(watchgrace.KV + a.schedule) or {}), grace, a.obs_key)
+        lines = watchgrace.status(dict(p.db.kv(watchgrace.KV + a.schedule) or {}), grace, a.obs_key,
+                                  sleeps=p.db.kv("host_sleeps", []) or [])
         print("\n".join(lines) if lines else f"{a.schedule}: ok (no key reported"
               + (f"; grace {grace / MIN_S:g} min)" if grace else "; no grace_min set)"))
         return
