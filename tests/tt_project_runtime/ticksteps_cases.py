@@ -2911,11 +2911,12 @@ def test_open_task_reads_use_the_open_index_and_ledger_and_precheck_reads_skip_t
     assert not [s for s, _ in seen if s.strip().endswith("FROM tasks")]
 
 
-@pytest.mark.parametrize("name, folder", [("dispatch", "locks"), ("tend_pushes", "pushes"),
-                                          ("reconcile_tasks", None), ("reap_locks", "locks")])
+@pytest.mark.parametrize("name, folder", [("dispatch", None), ("tend_pushes", "pushes"),
+                                          ("reconcile_tasks", None), ("reap_locks", None)])
 def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floor_passes(env, monkeypatch, name, folder):
     """dispatch, tend_pushes, reconcile_tasks and reap_locks run again only once a table they read is written
-    (by any connection), a gate's say on new work or a folder they read changes, or SKIP_FLOOR_S passes."""
+    (by any connection), what a gate lets start or a folder they read changes, or SKIP_FLOOR_S passes; a
+    pass that stopped early on its own is not whole."""
     import sqlite3 as sq
     from ttp import daemon as dmod
     p = make(env)
@@ -2942,9 +2943,27 @@ def test_a_skippable_step_sits_out_ticks_until_what_it_reads_changes_or_its_floo
     assert len(calls) == n + 1, "a task written by another process: it runs"
     d._run_step(step)
     n = len(calls)
-    d.gates["fake"] = dmod.bud.Gate("fake", "red", allow_new_work=False)
+    d.gates["fake"] = dmod.bud.Gate("fake", "yellow", max_parallel=1)
     d._run_step(step)
-    assert len(calls) == n + 1, "a gate's say on new work changed: it runs"
+    assert len(calls) == n + 1, "a gate came in: it runs"
+    d.gates["fake"] = dmod.bud.Gate("fake", "yellow", max_parallel=2)
+    d._run_step(step)
+    assert len(calls) == n + 2, "a gate lets more start: it runs"
+    n = len(calls)
+    cut = [True]
+
+    def step():
+        calls.append(1)
+        real()
+        d._pass_cut = cut.pop() if cut else False
+    step.__name__ = name
+    other = sq.connect(str(p.db.path))
+    other.execute("UPDATE tasks SET status='done'")
+    other.commit()
+    other.close()
+    d._run_step(step)
+    d._run_step(step)
+    assert len(calls) == n + 2, "a pass that stopped early on its own: the next tick goes on"
     n = len(calls)
     if folder:
         (p.state / folder).mkdir(exist_ok=True)
