@@ -512,7 +512,8 @@ OUTPUT_OPTS = {"-o", "--output", "--output-file", "--output-document", "--out"}
 WRITER_VALUE_OPTS = {"touch": ("dtr", {"--date", "--reference"}), "truncate": ("sr", {"--size", "--reference"}),
                      "mkdir": ("m", {"--mode"}), "shred": ("ns", {"--iterations", "--size",
                                                                                "--random-source"})}
-NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp"}   # their -o: a format or an option
+NO_OUTPUT_OPTS = {"ps", "pgrep", "ss", "lsof", "ssh", "scp", "sftp", "journalctl", "grep", "ttp",
+                  "sacct", "squeue", "sinfo", "sstat"}   # their -o: a format (a field list) or an option
 CODE_WRITE_RE = re.compile(r"""open\([^)]*['"][wax]|\.write(?:_text|_bytes)?\(|unlink|remove\(|rmtree|rename\(|"""
                            r"""replace\(|mkdir|chmod|writeFile|appendFile|copyfile|shutil\.(?:copy|move)""")
 

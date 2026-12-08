@@ -4672,3 +4672,19 @@ def test_code_arm_judging_again_counts_only_the_window_the_trip_was_judged_over(
     row = codearm.guard_run(p.db, cfg, now + 120)
     assert row["table"]["arms"]["glm"]["decided"] == 16
     assert row["released"] and not codearm.held(p.db, cfg)
+
+
+# A Slurm read's -o is its field list, never a file it writes; a redirect, tee or copy beside it still writes there.
+@_pytest.mark.parametrize("cmd,want", [
+    ("ssh box-a 'cd /srv/work && sacct -j 1 -o jobname,partition,nodelist,reqmem%12'", None),
+    ("ssh box-a \"squeue -o '%i %j' -u me; sinfo -o '%P %a'; sstat -j 1 -o MaxRSS\"", None),
+    ("ssh box-a 'sacct -j 1 -o jobname > /srv/out.txt'", "/srv/out.txt"),
+    ("ssh box-a 'sacct -j 1 -o jobname | tee /srv/out.txt'", "/srv/out.txt"),
+    ("ssh box-a 'sacct -j 1 -o jobname; cp a /srv/out.txt'", "/srv/out.txt")])
+def test_glm_guard_reads_a_slurm_field_list_as_no_remote_write(cmd, want, tmp_path):
+    from ttp import glmguard
+    got = [p for p, _ in glmguard.remote_writes(cmd.split(" ", 2)[2].strip("'\""))]
+    assert (want in got) if want else got == [], (cmd, got)
+    wt, rd = _gg_run(tmp_path)
+    why = glmguard.shell_refusal(cmd, str(wt), str(rd), {**_GG_RUN_ENV, "TMPDIR": str(rd / "tmp")})
+    assert (glmguard.REMOTE_WHY in (why or "")) == bool(want), (cmd, why)

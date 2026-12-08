@@ -439,6 +439,9 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
         row["line"] = f"{name}\t{('ok', 'pending', 'cannot tell')[state]}: {reason}{tail}"
         return row
 
+    def has(c: str | None) -> bool:   # the asked commit, or (a probe) a build of the release past it, by git
+        return not commit or _same_commit(c, commit) or (allow_newer and _contains(commit, c) is True)
+
     if entry.get("host") not in (None, here):
         return done(CANNOT, f"registered on {entry.get('host')}, not this machine")
     base = Path(str(entry.get("dir") or "")) / project.FOLDER
@@ -448,7 +451,7 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
     where = project.settings_at(base)
     files = runtime_version(base / "harness" / "runtime")
     files_c = runtime_commit(base / "harness" / "runtime")
-    at_target = files == target and (not commit or _same_commit(files_c, commit))
+    at_target = files == target and has(files_c)
     try:
         conn = gcap.connect_ro(db_path, timeout=2)
     except sqlite3.Error as e:
@@ -510,7 +513,7 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
         if newer and _contains(commit, rc) is False:
             return done(PENDING, f"daemon runs {rv} ({(rc or '?')[:12]}), which does not contain {commit[:12]}",
                         "the next release that contains it", "when it is deployed")
-        if not newer and (rv != target or (commit and not _same_commit(rc, commit))):
+        if not newer and (rv != target or not has(rc)):
             running = f"{rv} ({(rc or '?')[:12]})"
             if not at_target:
                 reason, owner, resumes = _behind(name, db, state, files, now, where, target, commit)
@@ -546,7 +549,8 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
             loop = "; " + overseer.line(None, now)
         if newer:
             return done(OK, f"runs {rv} ({(rc or '?')[:12]}), which contains {target}, last tick {ago} ago{loop}")
-        return done(OK, f"running {target} ({(rc or '?')[:12]}), last tick {ago} ago{loop}")
+        past = f", which contains {commit[:12]}" if commit and not _same_commit(rc, commit) else ""
+        return done(OK, f"running {target} ({(rc or '?')[:12]}){past}, last tick {ago} ago{loop}")
     except sqlite3.Error as e:
         return done(CANNOT, f"database unreadable: {e}")
     finally:

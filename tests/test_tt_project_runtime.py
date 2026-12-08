@@ -44091,6 +44091,47 @@ def test_deployed_read_only_accepts_a_newer_release_that_contains_the_target(env
     a.close()
 
 
+def test_deployed_commit_passes_when_the_running_build_of_the_release_contains_it(env, tmp_path, capsys, monkeypatch):
+    """`ttp deployed --commit <fix>` on a host whose installed release is a later build of the same version
+    (its commit past the fix): every project running that build runs the fix, by git ancestry, and reads
+    so; a commit outside its history stays pending."""
+    import subprocess
+    from ttp.cli import main
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+    repo = tmp_path / "src"
+    repo.mkdir()
+    git("init", "-q")
+    for m in ("fix", "later"):
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", m)
+    fix, later = git("rev-parse", "HEAD~1"), git("rev-parse", "HEAD")
+    git("checkout", "-q", "--orphan", "side")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    other = git("rev-parse", "HEAD")
+    _deploy_lib("0.6.0", later)
+    _, a = _deploy_project(tmp_path, "alpha", "0.6.0", commit=later)
+    _, b = _deploy_project(tmp_path, "beta", "0.6.0", commit=later)
+    monkeypatch.chdir(repo)
+
+    def run(*args):
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            main(["deployed", *args])
+        return e.value.code, capsys.readouterr().out
+
+    code, out = run("--commit", fix[:9])
+    assert code == 0 and "deployed to all 2 projects" in out, out
+    assert f"alpha\tok: running 0.6.0 ({later[:12]}), which contains {fix[:9]}" in out, out
+    code, out = run("0.6.0", "--commit", fix[:9])
+    assert code == 0, out
+    code, out = run("--commit", other)
+    assert code == 1 and "alpha\tpending:" in out and "beta\tpending:" in out, out
+    a.close()
+    b.close()
+
+
 def test_deployed_counts_a_deferred_merge_as_pending_with_owner_and_resume_time(env, tmp_path):
     from ttp import overview, project, release, timefmt
     _deploy_lib("0.5.0")
