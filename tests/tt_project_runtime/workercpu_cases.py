@@ -114,7 +114,7 @@ def test_a_runs_cpu_line_shows_in_the_run_view_and_in_status(env, tmp_path):
     assert "  cpu: 50% of 8 cores (CPUQuota=400%, CPUWeight=20)" in text
 
 
-def test_checks_and_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_run_holds_it(env, tmp_path, monkeypatch):
+def test_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_run_holds_it(env, tmp_path, monkeypatch):
     from ttp import project, workercpu
     _fake_scope(tmp_path, monkeypatch)
     monkeypatch.setattr(workercpu, "_cpus", lambda: 8)
@@ -127,15 +127,36 @@ def test_checks_and_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_ru
             return {"runner": {"cpu_ceiling_pct": 25}}
     monkeypatch.setattr(project, "Project", Fake)
     argv = ["make", "test"]
-    assert workercpu.for_command(argv, {}, "check") == argv, "no project in the environment: untouched"
-    assert workercpu.for_command(argv, {"TTP_PROJECT": "x", workercpu.ENV: "25"}, "check") == argv
+    assert workercpu.for_command(argv, {}) == argv, "no project in the environment: untouched"
+    assert workercpu.for_command(argv, {"TTP_PROJECT": "x", workercpu.ENV: "25"}) == argv
     env = {"TTP_PROJECT": "x"}
-    got = workercpu.for_command(argv, env, "job")
+    got = workercpu.for_command(argv, env)
     assert workercpu.scoped(got)[:2] == ["--user", "--scope"] and "CPUQuota=200%" in workercpu.scoped(got) and got[-2:] == argv
     assert env[workercpu.ENV] == "25", "the job's own checks and jobs stay in its scope"
     assert any(a.startswith("--unit=ttp-job-") for a in workercpu.scoped(got))
     monkeypatch.setattr(Fake, "raw_config", lambda self: 1 / 0)
-    assert workercpu.for_command(argv, {"TTP_PROJECT": "x"}, "job") == argv, "an unreadable config leaves the command as it is"
+    assert workercpu.for_command(argv, {"TTP_PROJECT": "x"}) == argv, "an unreadable config leaves the command as it is"
+
+
+def test_check_commands_run_outside_the_worker_ceiling_while_worker_runs_stay_in_it(env, tmp_path, monkeypatch):
+    """A check the daemon starts never sits in a ceiling scope (a low weight there starves the checks that land
+    the work): it runs at checks.nice, or in its CPU-quota group once checks.cpu_quota is set."""
+    from ttp import project, testslots, workercpu
+    _fake_scope(tmp_path, monkeypatch)
+    monkeypatch.setattr(workercpu, "_cpus", lambda: 8)
+    monkeypatch.setattr(project.Project, "raw_config", lambda self: {"runner": {"cpu_ceiling_pct": 25}})
+    monkeypatch.setenv("TTP_PROJECT", str(make(env).root))
+    monkeypatch.delenv(workercpu.ENV, raising=False)
+    monkeypatch.setattr(testslots.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(testslots, "_cfg", lambda: None)
+    assert workercpu._pct(os.environ) == 25, "the project has a ceiling"
+    assert testslots.low_priority(["pytest"]) == ["nice", "-n", "19", "ionice", "-c3", "pytest"], "no scope"
+    project.set_account_setting("checks.cpu_quota", 8)
+    argv = testslots.low_priority(["pytest"])
+    assert argv[:2] == [sys.executable, "-I"] and argv[-7:] == ["--", "nice", "-n", "19", "ionice", "-c3", "pytest"]
+    assert workercpu.scoped(argv) is None, "the check quota group, not a ceiling scope"
+    worker = workercpu.scoped(workercpu.wrap(["claude"], 25, workercpu.unit_name("worker"))[0])
+    assert "CPUQuota=200%" in worker and f"CPUWeight={workercpu.WEIGHT}" in worker, "a worker run keeps its ceiling"
 
 
 def test_the_daemon_gives_workers_and_reviewers_a_ceiling_but_never_the_coordinator(env):
@@ -184,10 +205,7 @@ def test_a_scope_that_fails_at_run_time_runs_the_command_at_the_lowest_priority_
         assert r.returncode == 3 and r.stdout == f"ran at {max(os.nice(0), workercpu.LOW_NICE)}\n", "it still runs, niced"
         said = "ttp: a systemd-run scope did not start (systemd-run exited 1): the command runs without one"
         assert (said in r.stderr) == (i == 0), "the reason once, not on every run"
-    check = workercpu.wrap([sys.executable, "-c", code], 50, "ttp-x-4", nice=0)[0]
-    assert subprocess.run(check, capture_output=True, text=True, timeout=30).stdout == f"ran at {os.nice(0)}\n", \
-        "a check keeps its own checks.nice"
-    assert not list(Path(tempfile.gettempdir()).glob("ttp-x-[34]*")), "no mark left behind"
+    assert not list(Path(tempfile.gettempdir()).glob("ttp-x-3*")), "no mark left behind"
 
 
 def test_a_check_quota_scope_that_fails_at_run_time_still_runs_the_check(env, tmp_path, monkeypatch, capfd):

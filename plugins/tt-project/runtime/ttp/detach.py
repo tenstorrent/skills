@@ -524,7 +524,7 @@ def start(rc: Path, log: Path, cmd: list, cwd: str, env: dict, lock, *, check: b
     from . import chatjob
     cmd = chatjob.detached_argv(rc.parent, cmd)
     from . import workercpu
-    cmd = workercpu.for_command(cmd, env, "job")   # a job the daemon starts (a worker's jobs stay in its scope)
+    cmd = workercpu.for_command(cmd, env)   # a job the daemon starts (a worker's jobs stay in its scope)
     proc = subprocess.Popen(["/bin/sh", "-c", WRAPPER, "sh", str(log), str(rc), str(started(rc)), str(tmp),
                              str(record), sys.executable or "", _CLEAN_PY, str(lock.fileno()),
                              str(locks.job_lock(rc)), *cmd],

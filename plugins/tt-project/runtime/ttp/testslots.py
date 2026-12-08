@@ -2650,12 +2650,10 @@ def low_priority(argv: list) -> list:
     """A check command's argv under `nice` (nice_level) and `ionice` (ionice_args) where they exist, so a
     host's live services go first; either missing is skipped. checks.nice false (priority_args)
     runs it as it is. Where checks.cpu_quota or a busy probe is set, it also runs in a CPU-quota group
-    (cpuquota.wrap), since nice does not protect a service in another cgroup."""
+    (cpuquota.wrap), since nice does not protect a service in another cgroup; never in a worker CPU
+    ceiling scope (workercpu), whose weight would starve the checks that land work."""
     from . import cpuquota
     cfg = _cfg()
     group = cpuquota.settings(cfg, project.load_account_settings())
     argv = behind_priority(argv, cfg)
-    if group is None:   # no checks.cpu_quota: the run ceiling of workercpu, like a worker's own commands
-        from . import workercpu
-        return workercpu.for_command(argv, os.environ, "check")
-    return cpuquota.wrap(argv, group)
+    return argv if group is None else cpuquota.wrap(argv, group)

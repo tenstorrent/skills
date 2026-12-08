@@ -3,20 +3,20 @@
 """A CPU ceiling and a low CPU weight for the commands a worker run starts, so one run cannot starve the
 daemons and coordinators of the projects on a shared host (nice does not help across cgroups).
 
-Every worker or reviewer run (runner.supervise), every check command (testslots.low_priority) and every
-job `ttp detach` starts for the daemon runs in a transient `systemd-run --user --scope` of its own with
+Every worker or reviewer run (runner.supervise) and every job `ttp detach` starts for the daemon runs in a transient `systemd-run --user --scope` of its own with
 CPUQuota (runner.cpu_ceiling_pct of the CPUs the daemon may use, its affinity, per run) and CPUWeight
 WEIGHT. The scope sits in SLICE (below) or else app.slice, a sibling of the daemon's service group, and
 SLICE too has CPUWeight WEIGHT against the default 100: under contention the daemons and coordinators
 (never wrapped) get five times the workers' share. A small shell (SCOPE_SH) starts the scope and stays its
 parent, in the run's process group; the scope execs the command in place. The commands a run starts stay in
 its scope, detached jobs included. Where systemd-run fails at run time (the scope never starts), that shell
-runs the command with no scope at LOW_NICE instead (a check at its own checks.nice), says why once on
+runs the command with no scope at LOW_NICE instead, says why once on
 stderr (cpuquota's once-per-reason mark) and never fails the run for it.
 
 All the scopes of all projects on the host sit in one parent slice, SLICE, whose CPUQuota is the account
 setting runner.host_cpu_pct (default HOST_PCT, 0 = no shared slice) of the host's cores, so their total
-load cannot pass the core count. Check commands the daemon starts get CHECK_WEIGHT, the lowest weight;
+load cannot pass the core count. Check commands the daemon starts stay outside it, at checks.nice under
+the checks' own load guard (testslots), so a ceiling never slows the checks that land the workers' work;
 those a run or job starts stay in its scope, under its quota, at checks.nice. Device job
 scopes, daemons and coordinators are outside it.
 
@@ -48,7 +48,6 @@ FLAG = "worker_cpu_ceiling"
 ENV = "TTP_WORKER_CPU"   # set in a ceilinged run's environment: a job it starts adds no second scope
 DEFAULT_PCT = 50
 WEIGHT = 20              # CPUWeight of a scope; the daemon's group keeps systemd's default 100
-CHECK_WEIGHT = 1         # a check command's: the lowest, under the worker runs and far under the daemon
 SLICE = "ttpworkers.slice"   # parent of every scope: the host-wide quota (no dash: a dash nests a slice)
 HOST_PCT = 85            # default share of the host's cores for all scopes together
 LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
@@ -158,10 +157,10 @@ def _cpus() -> int:
         return os.cpu_count() or 1
 
 
-def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT, nice: int = LOW_NICE) -> tuple[list, str]:
+def wrap(argv: list, pct: int, name: str) -> tuple[list, str]:
     """`argv` inside a ceiling scope named `name` at `pct` percent of the host's cores (and the label for
     status), or as it is with a label saying why there is no ceiling. Should the scope not start at run
-    time, the command runs without one at nice `nice` (SCOPE_SH)."""
+    time, the command runs without one at LOW_NICE (SCOPE_SH)."""
     if not pct:
         return list(argv), "no CPU ceiling (runner.cpu_ceiling_pct is off)"
     if os.environ.get(cpuquota.GROUP_ENV):
@@ -174,10 +173,10 @@ def wrap(argv: list, pct: int, name: str, weight: int = WEIGHT, nice: int = LOW_
     if host:
         _slice_quota(cores, host)
     opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *([f"--slice={SLICE}"] if host else []),
-            "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={weight}"]
+            "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={WEIGHT}"]
     mark = os.path.join(tempfile.gettempdir(), f"{name}.starting")
-    cmd = ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(nice), " ".join(opts), *argv]
-    return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={weight}"
+    cmd = ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(LOW_NICE), " ".join(opts), *argv]
+    return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={WEIGHT}"
                  + (f"; all workers {host}% of the cores)" if host else ")"))
 
 
@@ -191,7 +190,7 @@ def unit_name(kind: str) -> str:
 
 
 def _pct(env: dict) -> int:
-    """The ceiling of the project in `env` (TTP_PROJECT) for a check or job, 0 when none applies: also when
+    """The ceiling of the project in `env` (TTP_PROJECT) for a job, 0 when none applies: also when
     `env` says a ceilinged run already holds it, or the config cannot be read."""
     if env.get(ENV) or not env.get("TTP_PROJECT"):
         return 0
@@ -203,15 +202,12 @@ def _pct(env: dict) -> int:
         return 0
 
 
-def for_command(argv: list, env: dict, kind: str) -> list:
-    """`argv` of a check or detached job in a ceiling scope when the project in `env` has one, else as it is."""
+def for_command(argv: list, env: dict) -> list:
+    """`argv` of a detached job in a ceiling scope when the project in `env` has one, else as it is."""
     pct = _pct(env)
     if not pct:
         return list(argv)
-    check = kind == "check"   # checks have checks.nice, in their argv
-    got = wrap(argv, pct, unit_name(kind), weight=CHECK_WEIGHT if check else WEIGHT, nice=0 if check else LOW_NICE)[0]
-    if check:
-        return got
+    got = wrap(argv, pct, unit_name("job"))[0]
     if scoped(got) is not None:
         env[ENV] = str(pct)   # its own checks and jobs stay in its scope
     elif shutil.which("nice"):
