@@ -157,12 +157,28 @@ def express_size(repo: Path, tip: str, head: str) -> tuple[int, int] | None:
     return lines, files
 
 
+def _express_ended(p: Project) -> set[str]:
+    """The express batches the queue has not finalized yet that have ended (their rows still `batched`)."""
+    rows = p.db.q("SELECT id, marker FROM push_batches WHERE finalized IS NULL")
+    return {b["id"] for b in rows if is_express(b["id"])
+            and (not (got := alive(Path(b["marker"])))[0] or got[1].get("outcome"))}
+
+
+def _event_alert(p: Project) -> Callable:
+    """finalize's alert outside the daemon: each alert a queued event for the coordinator, not lost."""
+    return lambda key, text, severity="high", **_: _event(p.db, None, key, text, True, severity)
+
+
 def express_eligible(p: Project, ref: str, row: dict | None = None) -> tuple[dict | None, list[str]]:
     """(the approved row `ref` names, or `row` itself, the reasons it may not go express: empty when it may)."""
     d = p.config().get("delivery") or {}
     on, max_lines, max_files = express_settings(d)
     why = [] if on else [f"delivery.{EXPRESS_KEY} is off"]
     row = row or express_find(p.db, ref)
+    if row is None and (ended := _express_ended(p)):
+        # an express batch that stopped hands its rows back now, not at the daemon's next tick
+        finalize(p, alert=_event_alert(p), only=ended)
+        row = express_find(p.db, ref)
     if row is None:
         return None, why + [f"no approved head for {ref}: an independent review must pass it first"]
     if not _express_urgent(p, row):
@@ -237,7 +253,7 @@ def express_wait(p: Project, bid: str, timeout_s: float, poll_s: float = 1.0) ->
         time.sleep(poll_s)
         live, m = alive(marker)
     if not live:
-        finalize(p)
+        finalize(p, alert=_event_alert(p))
     return m
 
 
@@ -3926,12 +3942,15 @@ def _rerun_receipt(p: Project, receipt: Path, rid: str, now: float) -> None:
 
 
 def finalize(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, **k: None,
-             now: float | None = None) -> list[str]:
-    """The tick's finalize step (also while paused), idempotent: for each batch not yet finalized,
-    read its marker and apply what it says. Returns the ids of the batches it changed."""
+             now: float | None = None, only: set[str] | None = None) -> list[str]:
+    """The tick's finalize step (also while paused), idempotent: for each batch not yet finalized
+    (of `only`, when given), read its marker and apply what it says. Returns the ids of the batches
+    it changed."""
     db = p.db
     changed = []
     for b in db.q("SELECT * FROM push_batches WHERE after_finalized IS NULL ORDER BY started"):
+        if only is not None and b["id"] not in only:
+            continue
         now_ = time.time() if now is None else now
         _reap_child(b["id"])
         marker = Path(b["marker"])

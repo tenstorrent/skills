@@ -239,3 +239,74 @@ def test_an_express_landing_whose_push_lock_stays_busy_pushes_only_a_fast_forwar
     assert flag.exists() and _git_out(origin, "merge-base", "--is-ancestor", outside, "proj") == "", m
     # moved under it, it lands on the new tip (rebased) or yields; either way the outside commit stays
     assert m["outcome"] != "pushed" or _git_out(origin, "show", "proj:plugins/p/f1.txt") == "1", m
+
+
+def _tree_batch(p, repo, bid, express=True):
+    """A Batch as run_batch builds it, enough for _prepare, _checkout and release_tree."""
+    from ttp import batch
+    b = batch.Batch.__new__(batch.Batch)
+    b.p, b.repo, b.id, b.express, b.tree_lock = p, repo, bid, express, None
+    b.wt = p.worktrees / (f"{batch.WORKTREE}-express" if express else batch.WORKTREE)
+    return b
+
+
+def _two_heads(repo):
+    """(a head with tests/test_a.py, one without it), both on the repo's current tip."""
+    base = _git_out(repo, "rev-parse", "HEAD")
+    with_a = _entry(repo, "with-a", {"tests/test_a.py": "def test_a():\n    pass\n"})
+    _git_out(repo, "checkout", "-q", "--detach", base)
+    return with_a, _entry(repo, "without-a", {"plugins/p/f1.txt": "1\n"})
+
+
+def test_an_express_batch_beside_another_checks_in_its_own_tree_and_neither_clean_touches_the_other(
+        env, monkeypatch, capsys):
+    """Two express batches at once: the second finds the shared tree held and checks out in its own
+    tree, so its checkout and clean of a head without tests/test_a.py leave the first batch's file. Its
+    own tree goes at its end; one a killed batch left is swept by the next batch, which takes the
+    shared tree again."""
+    from ttp import batch
+    monkeypatch.setattr(batch.worktree, "prepare", lambda *a, **k: None)
+    p, repo, origin, other = _bump_setup(env, monkeypatch, ["true"])
+    with_a, without_a = _two_heads(repo)
+    first, second = _tree_batch(p, repo, "express-1"), _tree_batch(p, repo, "express-2")
+    first._prepare(with_a)
+    second._prepare(without_a)
+    assert first.wt != second.wt and second.wt.name == "push-express--express-2"
+    assert "checks in its own tree" in capsys.readouterr().out
+    second._checkout(without_a)
+    assert (first.wt / "tests/test_a.py").exists() and not (second.wt / "tests/test_a.py").exists()
+    second.release_tree()
+    assert not second.wt.exists() and (first.wt / "tests/test_a.py").exists()
+    killed = _tree_batch(p, repo, "express-3")
+    killed._prepare(without_a)
+    killed.tree_lock.close()   # its process died: the lock goes, its own tree stays
+    first.release_tree()
+    assert first.wt.exists() and killed.wt.exists(), "the shared tree stays"
+    nxt = _tree_batch(p, repo, "express-4")
+    nxt._prepare(without_a)
+    assert nxt.wt == first.wt and not killed.wt.exists(), "the killed batch's tree is swept"
+    assert killed.wt.name not in _git_out(repo, "worktree", "list")
+    nxt.release_tree()
+
+
+def test_express_sees_a_row_of_a_stopped_express_batch_at_once(env, monkeypatch):
+    """An express batch that stopped before the daemon's finalize tick: its row reads `batched`, and
+    express_eligible finalizes first, so the row is found approved again instead of refused."""
+    import time
+    from ttp import push, pushq
+    from ttp.project import write_json
+    s = _pq(env, monkeypatch)
+    s.p.db.update_task(s.code, priority=1)
+    row = _express_row(s)
+    marker = s.p.state / push.DETACHED / "express-9.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    entry = {**s.p.db.one("SELECT * FROM push_queue WHERE id=?", (row,)), "status": "requeued"}
+    write_json(marker, {"id": "express-9", "kind": "batch", "phase": "finished", "outcome": "stopped",
+                        "target": "origin/proj", "entries": [entry], "express": {"why": "urgent", "row": row}})
+    now = time.time()
+    s.p.db.x("INSERT INTO push_batches(id, marker, target, started) VALUES(?,?,?,?)",
+             ("express-9", str(marker), "origin/proj", now))
+    s.p.db.x("UPDATE push_queue SET status='batched', batch='express-9' WHERE id=?", (row,))
+    got, why = pushq.express_eligible(s.p, str(s.code))
+    assert got and got["id"] == row and why == [], why
+    assert s.p.db.one("SELECT finalized FROM push_batches WHERE id='express-9'")["finalized"]

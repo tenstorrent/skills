@@ -65,6 +65,7 @@ from .liveness import pid_alive
 
 WORKTREE = "push"             # the batch's own checkout under the project's worktrees (never t<id>)
 AFTER_PUSH = "after_push-"    # + batch id: the temporary checkout after_push runs in
+OWN_TREE = "--"               # <tree>--<batch id>: a batch's own checkout while another batch holds <tree>
 DEFAULT_AFTER_PUSH_TIMEOUT_S = 1800
 STALE = "(stale plugin version)"   # the `cmd` of a check failure that is push.stale_versions
 SETTLED_WORDS = {"version": "version lines", "added": "lines both sides added",
@@ -483,6 +484,28 @@ def _rebasing(wt: Path) -> bool:
         if path and (Path(path) if os.path.isabs(path) else wt / path).exists():
             return True
     return False
+
+
+def _tree_lock(p: Project, wt: Path) -> Path:
+    """The lock a batch holds on the worktree `wt` while it checks out, cleans and checks there."""
+    return p.state / "locks" / f"worktree:{wt.name}.0.lock"
+
+
+def _sweep_own_trees(p: Project, repo: Path) -> None:
+    """Remove the own trees (OWN_TREE) that a killed batch left behind (their lock is free)."""
+    try:
+        dirs = sorted(p.worktrees.glob(f"{WORKTREE}*{OWN_TREE}*"))
+    except OSError:
+        return
+    for wt in dirs:
+        path = _tree_lock(p, wt)
+        if (f := locks.try_take([path], "push batch sweep", "ttp push --batch")) is None:
+            continue
+        try:
+            _remove_worktree(repo, wt)
+            _forget(path)
+        finally:
+            f.close()
 
 
 def _sweep_after_push(p: Project, repo: Path) -> None:
@@ -1622,6 +1645,7 @@ class Batch:
         self.rounds = 0
         self.cfg: dict | None = None
         self.target_lock = None
+        self.tree_lock = None                   # _claim_tree: this batch alone checks out in self.wt
         self.steps = push.Steps(None)           # its steps marked on target_lock: an upgrade goes between them
         self.detail_tip: dict | None = None     # the tip's own failing check, for tip_failed
         self.tip_passed = False                 # the tip passed its checks alone this round
@@ -1874,6 +1898,7 @@ class Batch:
 
     def _prepare(self, tip: str) -> None:
         """A clean checkout of `tip` in the batch's own worktree, made anew when broken or dirty."""
+        self._claim_tree()
         _sweep_after_push(self.p, self.repo)
         wt = self.wt
         ok = (wt / ".git").exists() and any(
@@ -1891,6 +1916,37 @@ class Batch:
             if r.returncode != 0:
                 raise RuntimeError(f"cannot make the push worktree {wt}: {_last(r.stderr, 3)}")
         worktree.prepare(self.p, wt, self.repo)   # the .venv a check like `.venv/bin/python ...` runs
+
+    def _claim_tree(self) -> None:
+        """Hold self.wt's lock before anything checks out or cleans there. A batch that checks beside
+        another one (an express batch) and finds the tree held takes its own tree, removed at its end
+        (release_tree), so neither one's checkout or clean touches the other's files."""
+        if self.tree_lock is not None:
+            return
+        _sweep_own_trees(self.p, self.repo)
+        who, shared = f"push batch {self.id}", _tree_lock(self.p, self.wt)
+        self.tree_lock = locks.try_take([shared], who, "ttp push --batch")
+        if self.tree_lock is not None:
+            return
+        held = ", ".join(locks.holders_now([shared], self.p)) or "another batch"
+        own = self.wt.with_name(f"{self.wt.name}{OWN_TREE}{_safe(self.id)}")
+        self.tree_lock = locks.try_take([_tree_lock(self.p, own)], who, "ttp push --batch")
+        if self.tree_lock is None:
+            raise RuntimeError(f"another process holds the worktree {own}")
+        say(f"{self.wt} is in use by {held}: this batch checks in its own tree {own}")
+        self.wt = own
+
+    def release_tree(self) -> None:
+        """Let go of the worktree; an own tree (OWN_TREE) is removed first."""
+        if self.tree_lock is None:
+            return
+        try:
+            if OWN_TREE in self.wt.name:
+                _remove_worktree(self.repo, self.wt)
+                _forget(_tree_lock(self.p, self.wt))
+        finally:
+            self.tree_lock.close()
+            self.tree_lock = None
 
     def _checkout(self, head: str) -> None:
         r = _git(self.wt, "checkout", "-q", "--detach", "--force", head)
@@ -4135,6 +4191,10 @@ def run_batch(p: Project, marker: Path) -> int:
     write_json(marker, m)
     _forget(run_lock_path)
     run_lock.close()
+    try:
+        b.release_tree()
+    except Exception as e:   # a tree left behind is swept by the next batch
+        say(f"batch {bid}: could not release its worktree: {e}")
     if b.target_lock is not None:
         b.target_lock.close()
     if ap_lock is not None and outcome == "pushed" and _deploy_held(p, marker, m, ap_path, ap_lock):
