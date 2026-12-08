@@ -2279,7 +2279,7 @@ def here_lines(project_name: str) -> list[str]:
 
 def policy_why(cfg: dict, off: str, held: bool = False) -> str:
     """Why spill policy keeps a run here before host eligibility or availability is considered. A run the
-    load guard `held` here has waited, as spill first off asks (after_s), so spill first no longer keeps it."""
+    load guard `held` here (testslots.load_spill) is not kept here by spill first being off."""
     return ("spill first is off (delivery." + FIRST_KEY + ")" if not (held or first(cfg)) else
             "kept off every spill host" if all_off(off) else "")
 

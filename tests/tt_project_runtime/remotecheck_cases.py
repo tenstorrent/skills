@@ -4178,6 +4178,19 @@ def test_a_push_batch_held_by_the_load_guard_moves_its_checks_to_a_spill_host_on
     assert checkspill.holders(s.p.name) == [] and checkcap.state()["running"] == []
 
 
+def test_a_load_held_push_batch_check_with_no_spill_host_stays_here_beside_a_check_on_its_own_host():
+    """A push batch's load-held retry moves its checks only when a spill host took them (a new claim): a later
+    check pinned to its own host, with no spill host set or all refusing, keeps the run waiting here."""
+    import types
+    from ttp import batch, push
+    cmds = push.check_list([{"run": "pytest tests"}, {"run": "make soak", "host": "check-host-b"}])
+    run, claims = [(c, f"e{i}", None) for i, c in enumerate(cmds)], []
+    stay = types.SimpleNamespace(_spill=lambda cmds, head, claims, held=False: cmds)
+    assert push.remote_host(cmds[1]) and batch.Batch._held_spill(stay, run, 0, "a" * 40, claims) is None
+    took = types.SimpleNamespace(_spill=lambda cmds, head, claims, held=False: claims.append("claim") or cmds)
+    assert batch.Batch._held_spill(took, run, 0, "a" * 40, claims) == run and claims == ["claim"]
+
+
 def _spill_push(env, tmp_path, monkeypatch, cmd):
     """A _push_setup project whose push checks (`cmd`) may spill to the one allowed host check-host-a."""
     from ttp import checkspill, machines

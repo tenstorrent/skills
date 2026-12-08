@@ -2786,8 +2786,9 @@ class Batch:
     def _held_spill(self, run: list, n: int, head: str, claims: list) -> list | None:
         """_check's checks from run[n] on, sent to a spill host while the load guard holds them here
         (testslots.load_spill), else None: they keep waiting here."""
+        k = len(claims)   # a new claim, not a check pinned to its own host, is a move
         got = self._spill([c for c, _, _ in run[n:]], head, claims, held=True)
-        return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if any(map(push.remote_host, got)) else None
+        return [(c, eid, parts) for c, (_, eid, parts) in zip(got, run[n:])] if len(claims) > k else None
 
     def _respill(self, cmd, head: str, fault: dict, claims: list):
         """Check `cmd`, whose spill host failed (`fault`: ssh or the host, never the change), on the next spill
