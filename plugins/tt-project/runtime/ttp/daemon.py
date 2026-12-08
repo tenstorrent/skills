@@ -9779,34 +9779,38 @@ class Daemon:
             tag = f" ({UNQUEUED_TAG}: " + (chaincap.deploy_proposal(f, task["id"])
                                             or f"{held}add it with continues #{task['id']} or drop it") + ")" \
                 if id(f) not in folded and (chaincap.CONT_TITLE.match(str(f["title"])) or held) else ""
-            eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
-                 (time.time(), f"task:{task['id']}", "followup_proposed", "normal",
-                  f"proposed follow-up{tag}"
-                  + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "") + ": "
-                  f"{str(f['title'])[:200]}{f' [{start}]' if start else ''} — "
-                  f"{_cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()), FOLLOWUP_SPEC_CHARS, where)}",
-                  "handled" if id(f) in folded or n >= MAX_FOLLOWUPS else "queued", task["id"],
-                  json.dumps({"title": str(f["title"]).strip()[:300]})))
-            # The event's id is the follow-up's id (drop-followup, the digest's open list): in its own text.
-            db.x("UPDATE events SET text=? WHERE id=?", (_with_id(db.one("SELECT text FROM events WHERE id=?",
-                                                                       (eid,))["text"], eid), eid))
+            self._followup_event(task, f, f"proposed follow-up{tag}"
+                                 + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "")
+                                 + f": {str(f['title'])[:200]}{f' [{start}]' if start else ''} — ",
+                                 "handled" if id(f) in folded or n >= MAX_FOLLOWUPS else "queued", where)
+
+    def _followup_event(self, task: dict, f: dict, head: str, status: str, where: str = "") -> int:
+        """Record proposed follow-up `f` of `task`'s hand-off as a followup_proposed event (`head`, then its spec);
+        the event's id is the follow-up's id (drop-followup, the digest's open list), in its own text."""
+        db = self.p.db
+        eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
+                   (time.time(), f"task:{task['id']}", "followup_proposed", "normal", head
+                    + _cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()),
+                           FOLLOWUP_SPEC_CHARS, where), status, task["id"],
+                    json.dumps({"title": str(f["title"]).strip()[:300]})))
+        db.x("UPDATE events SET text=? WHERE id=?",
+             (_with_id(db.one("SELECT text FROM events WHERE id=?", (eid,))["text"], eid), eid))
+        return eid
 
     def _waiting_continues(self, task: dict, result: dict) -> None:
-        """A waiting hand-off's `continue:` follow-ups, each recorded once (by title) with its id, quietly: a
-        later run overwrites the hand-off, and unstarted.live_continues reads the title from the event."""
+        """A waiting hand-off's `continue:` follow-ups of a task serving a live order (unstarted.live_continue), each
+        recorded once (by title) with its id, quietly: a later run overwrites the hand-off."""
+        keys = obligations.open_keys_by_task(self.p.db)
+        if not (keys.get(task["id"]) or keys.get(chaincap.prev_of(task) or 0)):
+            return
         fups = result.get("followups") if isinstance(result.get("followups"), list) else []
         conts = [(str(f["title"]).strip(), f) for f in fups
                  if isinstance(f, dict) and chaincap.CONT_TITLE.match(str(f.get("title") or "").strip())]
         for (t, f), eid in zip(conts, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in conts])):
             if eid is None:
-                eid = self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) "
-                                  "VALUES(?,?,?,?,?,?,?,?)",
-                                  (time.time(), f"task:{task['id']}", "followup_proposed", "normal",
-                                   f"proposed follow-up ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop "
-                                   f"it): {t[:200]} — {str(f.get('spec', ''))[:FOLLOWUP_SPEC_CHARS]}", "handled",
-                                   task["id"], json.dumps({"title": t[:300]})))
-                self.p.db.x("UPDATE events SET text=? WHERE id=?",
-                            (_with_id(self.p.db.one("SELECT text FROM events WHERE id=?", (eid,))["text"], eid), eid))
+                self._followup_event(task, f, f"proposed follow-up ({UNQUEUED_TAG}: add it with continues "
+                                              f"#{task['id']} or drop it): {t[:200]} — ", "handled",
+                                      f"`ttp task {self.p.name} show {task['id']}`")
 
     # money ----------------------------------------------------------------------------------------
     def _refresh_meters(self, every_s: float = METER_EVERY_S) -> None:

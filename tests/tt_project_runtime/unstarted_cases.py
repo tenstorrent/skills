@@ -1283,9 +1283,10 @@ def test_the_ready_check_records_a_glm_window_wait_as_a_hold_the_provider_window
     assert (rec["by"], rec["ready"], throughput._cap_state(rec)) == ("glm_window", True, "capacity_contention"), rec
 
 
-def _live_continue_setup(env, result, order=True):
-    """A task that hands off `result` (its run dir's result.json), owning an open obligation when `order`;
-    returns (project, task id, obligation key or None, check(age_s) -> the must-act events raised)."""
+def _live_continue_setup(env, result, order=True, hop=False):
+    """A task that hands off `result` (its run dir's result.json), owning an open obligation when `order` (or, with
+    `hop`, a `continue:` hop of the task that owns it); returns (project, task id, obligation key or None,
+    check(age_s) -> the must-act events raised)."""
     from ttp import mustact, obligations, unstarted
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage as Usage
@@ -1293,6 +1294,10 @@ def _live_continue_setup(env, result, order=True):
     p.set_config("chains.auto", False)   # no automatic hop: the follow-up waits for a turn
     tid = p.db.add_task("measure the chat lane", "s", kind="work", tier="standard", origin="coordinator")
     oid = obligations.add(p, "report the chat lane numbers (user msg #1)", owners=[tid]) if order else None
+    if hop:
+        p.db.update_task(tid, status="done")
+        tid = p.db.add_task("continue: measure the chat lane, part 2", "s", kind="work", tier="standard",
+                            origin="coordinator", parent=tid)
     p.db.update_task(tid, status="running")
     run_dir = env["tmp"] / f"run-{tid}"
     run_dir.mkdir()
@@ -1363,6 +1368,22 @@ def test_a_live_orders_continue_follow_up_a_task_took_up_is_not_raised(env):
                                                     "followups": _LIVE_FUPS})
     assert [chaincap.prev_of(t) for t in p.db.q("SELECT * FROM tasks WHERE id>?", (tid,))] == [tid]
     assert check(unstarted.LIVE_CONT_AFTER_S + 60) == [], "a follow-up a task took up was raised"
+
+
+def test_a_live_orders_continue_follow_up_past_the_cap_of_a_hop_is_raised_and_a_drop_settles_it(env):
+    """A `continue:` follow-up past the per-hand-off cap, from a hop of the order's owner, keeps its id and is
+    raised once; dropping it then settles the item with no second wake."""
+    from ttp import daemon, mustact, unstarted
+    fups = [{"title": f"note {n}", "spec": "s"} for n in range(daemon.MAX_FOLLOWUPS)] + [
+        {"title": "continue: add the third model's lane", "spec": "Run the rows on the third model."}]
+    p, tid, oid, check = _live_continue_setup(env, {"status": "done", "summary": "rows done", "followups": fups},
+                                              hop=True)
+    [ev] = check(unstarted.LIVE_CONT_AFTER_S + 60)
+    it = mustact.item(ev)
+    assert it["tasks"] == [tid] and it["obligations"] == [oid] and fups[-1]["title"] in ev["text"]
+    unstarted.drop_followup(p.db, it["followup"], "the third lane is out of scope")
+    assert mustact.settle(p, [ev["id"]], [{"type": "noop"}], [], time.time()) == []
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,)), "a dropped follow-up re-woke"
 
 
 def test_a_continue_follow_up_of_a_task_with_no_live_order_keeps_the_30_min_check_only(env):

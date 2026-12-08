@@ -237,7 +237,7 @@ def _names(text: str, title) -> bool:
 
 def event_ids(db, task_id: int, titles: list[str]) -> list[int | None]:
     """The followup_proposed event id of each of `titles` (a task's hand-off follow-ups, in order): the newest of
-    the task's events naming it; None for one with no event (past the daemon's per-hand-off cap)."""
+    the task's events naming it; None for one with no event (one filed as an upstream note)."""
     rows = db.q("SELECT id, text FROM events WHERE kind='followup_proposed' AND task=? ORDER BY id DESC", (task_id,))
     return [next((r["id"] for r in rows if _names(r["text"] or "", t)), None) for t in titles]
 
@@ -251,7 +251,7 @@ def show_lines(db, task: dict) -> list[str]:
     if not titles:
         return []
     return ["proposed follow-ups (id: title):"] + [
-        f"- {eid}: {t[:200]}" if eid else f"- (no id: it came after the cap on follow-ups proposed one by one, or was filed as an upstream note): {t[:200]}"
+        f"- {eid}: {t[:200]}" if eid else f"- (no id: it was filed as an upstream note): {t[:200]}"
         for eid, t in zip(event_ids(db, task["id"], titles), titles)]
 
 
@@ -280,34 +280,46 @@ def drop_followup(db, event_id: int, why: str) -> str:
     return f"follow-up {event_id} of #{e['task']} dropped"
 
 
-LIVE_CONT_AFTER_S = 900   # a live order's `continue:` follow-up no task took up is raised this long after its hand-off
+LIVE_CONT_AFTER_S = 600   # a live order's `continue:` follow-up no task took up is raised this long after its
+# hand-off; with the daemon's 5-minute check that is within 15 minutes
+
+
+def live_continue(db, e, keys: dict) -> tuple | None:
+    """(source task, title, open obligation keys) for followup_proposed event `e` when it is a `continue:` follow-up
+    of a task that serves a live order (it owns an open obligation, order or promise, or continues a task that does),
+    that no later task took up (continues the task or takes the title) and the coordinator did not drop or fold;
+    else None."""
+    from . import chaincap
+    d = load_result(e["data"])
+    if not e["task"] or d.get("dropped") or d.get("folded_into") or "(folded into #" in str(e["text"] or ""):
+        return None
+    title = str(d.get("title") or fup_title(db, e)).strip()
+    src = db.task(e["task"])
+    if not src or not chaincap.CONT_TITLE.match(title):
+        return None
+    owned = keys.get(src["id"]) or keys.get(chaincap.prev_of(src) or 0)
+    later = db.q("SELECT id, title, spec, labels, parent FROM tasks WHERE id>?", (src["id"],))
+    if not owned or any(chaincap.prev_of(t) == src["id"] for t in later) or _taken_by(later, title):
+        return None
+    return src, title, owned
 
 
 def live_continues(db, now: float | None = None) -> list[str]:
-    """Model-free: each `continue:` follow-up of the last MAX_AGE_S, proposed LIVE_CONT_AFTER_S ago or more by a task
-    that serves a live order (it owns an open obligation, order or promise, or continues a task that does), that
-    no later task took up (continues the task or takes the title) and the coordinator did not drop or fold, raises
+    """Model-free: each live_continue follow-up of the last MAX_AGE_S, proposed LIVE_CONT_AFTER_S ago or more, raises
     one must-act item naming the obligation keys, the task and the follow-up, once per task and title. Follow-ups
     of other tasks keep check_unqueued_continues alone. Returns the keys raised."""
-    import json
-    from . import chaincap, mustact, obligations
+    from . import mustact, obligations
     now = time.time() if now is None else now
     keys = obligations.open_keys_by_task(db)
     out: list[str] = []
     if not keys:
         return out
-    for e in db.q("SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND task IS NOT NULL "
-                  "AND ts BETWEEN ? AND ? AND text NOT LIKE '%(folded into #%' AND COALESCE(data,'') NOT LIKE "
-                  "'%\"dropped\"%' AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%' ORDER BY id",
-                  (now - MAX_AGE_S, now - LIVE_CONT_AFTER_S)):
-        title = str(load_result(e["data"]).get("title") or fup_title(db, e)).strip()
-        src = db.task(e["task"])
-        if not src or not chaincap.CONT_TITLE.match(title):
+    for e in db.q("SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND ts BETWEEN ? AND ? "
+                  "ORDER BY id", (now - MAX_AGE_S, now - LIVE_CONT_AFTER_S)):
+        hit = live_continue(db, e, keys)
+        if not hit:
             continue
-        owned = keys.get(src["id"]) or keys.get(chaincap.prev_of(src) or 0)
-        later = db.q("SELECT id, title, spec, labels, parent FROM tasks WHERE id>?", (src["id"],))
-        if not owned or any(chaincap.prev_of(t) == src["id"] for t in later) or _taken_by(later, title):
-            continue
+        src, title, owned = hit
         o = obligations.get(db, owned[0]) or {}
         key = f"live-continue-{e['id']}"
         text = (f"Task #{src['id']} serves {', '.join(owned)}; its follow-up {e['id']} {title[:200]!r} is not queued "

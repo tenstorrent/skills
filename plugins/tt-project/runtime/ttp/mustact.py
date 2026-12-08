@@ -279,6 +279,11 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
         o = obligations.get(db, it["key"])
         if o and not obligations._open(o):
             continue   # closed meanwhile (kept, dropped): nothing is owed
+        if it.get("kind") == LIVE_CONT_KIND:   # dropped or taken up meanwhile: nothing is owed
+            from . import unstarted
+            fe = db.q("SELECT id, task, text, data FROM events WHERE id=?", (as_int(it.get("followup")),))
+            if not fe or not unstarted.live_continue(db, fe[0], obligations.open_keys_by_task(db)):
+                continue
         fp = ev["fingerprint"]
         if ev["kind"] != REWAKE_KIND:
             data = {"must_act": {**it, "of": fp, "kind": ev["kind"]}}
