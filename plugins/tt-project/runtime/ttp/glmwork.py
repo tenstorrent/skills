@@ -302,6 +302,36 @@ def contract() -> str:
             "previous attempt; no attempt is spent. On that exit never run `ttp push`, `git push` or publish anything.")
 
 
+def run_lines(cfg: dict, task: dict, routed: dict | None, run_prov: str, note: dict) -> tuple[str, bool]:
+    """(the blocks a run's prompt gets for the route it took, whether it runs on a code arm): the bounce contract,
+    the ask-Opus switches, the GLM code review lines, the device lines and the guard's deny-list. The daemon's
+    dispatch and the bench's GLM arms (benchpack.arm_blocks) both build them here; `note` gets the switches."""
+    from . import codearm, deviceplan, glmassist, glmguard
+    prompt = ""
+    on_arm = bool(routed and routed.get(codearm.KEY) and run_prov == routed["to"])
+    if on_arm:   # the arm's run may hand the task back to Opus (codearm.BOUNCE)
+        prompt += codearm.contract()
+    elif routed and routed.get(KEY) == "glm" and run_prov == routed["to"] and bounce_on(cfg):
+        prompt += contract()   # so may a GLM work run (bounce_reason)
+    on_glm = on_arm or bool(routed and routed.get(KEY) and run_prov == routed.get("to")
+                            and not routed.get("fallback_model"))
+    assist = glmassist.for_run(cfg) if on_glm else None
+    is_device = deviceplan.device(task, cfg)
+    if on_glm and is_device and deviceplan.on(cfg):   # Opus plans, GLM runs only that plan
+        assist, note[deviceplan.KEY] = deviceplan.assist(assist, cfg, task), True
+    if assist:   # ask-Opus switches, logged per run
+        note[glmassist.KEY] = assist
+        prompt += glmassist.prompt_lines(assist)
+    if on_glm and task.get("kind") == "code":
+        prompt += code_lines(bool(assist and assist.get("advisor")))
+    prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
+    if glmguard.run_env(run_prov, note):   # its TMPDIR is a scratch folder of its own (daemon start_run)
+        prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
+        if task["kind"] in ("code", "harness"):
+            prompt += f"\n{glmguard.HANDOFF_LINE}\n"
+    return prompt, on_arm
+
+
 def size_check(advisor: bool = False) -> str:
     """The prompt block a GLM run on a code task gets: the correctness and size reviews its change meets before it
     can land, run by the run itself first. GLM changes fail their first review mostly on correctness (an input the

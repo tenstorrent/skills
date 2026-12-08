@@ -39,7 +39,7 @@ PREAMBLE_END = "# BINDING RESTRICTIONS"
 # next run boundary (attach), never inside a run.
 DELIVERY = re.compile(r"\bgh\s+(?:pr|api|repo)\b|\bttp\s+(?:push|express)\b|\bgit\s+(?:push|fetch|pull|clone|ls-remote)\b"
                       r"|\bgit\s+remote\s+add\b|\bgit\s+log\s+--all\b")
-PACK_VERSION = 2
+PACK_VERSION = 3
 
 # A command whose output is a read of live state: its result goes into the pack as the original run saw it.
 SNAP = re.compile(r"\bttp\s+(?:status|task|tasks|list|schedules|memory|config|runs|events|audit|paths|said|machines|"
@@ -96,6 +96,37 @@ def strip_prompt(text: str) -> str:
         if drop is None:
             out.append(line)
     return strip_delivery("\n".join(out)).strip() + "\n"
+
+
+# The ask-Opus switch lines (glmassist.prompt_lines), whatever limits the original run had.
+ASSIST_LINE = re.compile(r"^(?:Before your first edit, run `ttp advise --plan |When you are stuck or unsure, ask Opus "
+                         r"with `ttp advise ).*\n?", re.M)
+
+
+def strip_glm(text: str) -> str:
+    """`text` without the blocks a GLM run's prompt gets (glmwork.run_lines), so the pack is the same for every arm
+    whatever model first ran the task; a GLM arm gets the current blocks back from `arm_blocks`."""
+    from . import codearm, deviceplan, glmguard, glmwork
+    for block in (codearm.contract(), glmwork.contract(), glmwork.code_lines(True), glmwork.code_lines(False),
+                  deviceplan.glm_lines(True), deviceplan.glm_lines(False),
+                  f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n", f"\n{glmguard.HANDOFF_LINE}\n"):
+        text = text.replace(block, "")
+    return ASSIST_LINE.sub("", text)
+
+
+def arm_blocks(task: dict, arm: dict, cfg: dict) -> str:
+    """The blocks a live GLM run of `task` gets (glmwork.run_lines) for an arm the live router would run as GLM
+    work: the route's provider, model and harness (glmwork.settings), a code task on the code arm's route where
+    codearm.settings has one, as the daemon's dispatch builds it; "" for every other arm."""
+    from . import codearm, glmwork
+    s = glmwork.settings(cfg)
+    if not s or (arm.get("provider"), arm.get("model"), arm.get("harness") or "claude-code") != \
+            (s["provider"], s["model"], s["harness"]):
+        return ""
+    task = {"kind": "code", **task}
+    routed = {"to": s["provider"], glmwork.KEY: "glm",
+              **({codearm.KEY: "glm"} if task["kind"] == "code" and codearm.settings(cfg) else {})}
+    return glmwork.run_lines(cfg, task, routed, s["provider"], {})[0]
 
 
 def _units(text: str) -> list[list[str]]:
@@ -265,7 +296,7 @@ def build_pack(db, task: dict) -> dict:
     if run is None:
         return {"class": INVALID, "why": "no recorded worker prompt for the task", "text": "", "sha256": "", "sources": {}}
     d = Path(run["dir"])
-    prompt = strip_prompt((d / "prompt.md").read_text(errors="replace"))
+    prompt = strip_prompt(strip_glm((d / "prompt.md").read_text(errors="replace")))
     snap, remote = snapshot(d / "output.jsonl")
     snap = [x for x in snap if not DELIVERY.search(x["label"])]   # a delivery step read is no more context than its order
     if remote:
@@ -354,15 +385,20 @@ class PackError(Exception):
     pass
 
 
-def read(task: dict) -> str:
-    """The task's pack text, checked against its pinned hash; "" when the task has none."""
+def read(task: dict, arm: dict | None = None, cfg: dict | None = None) -> str:
+    """The task's pack text, checked against its pinned hash, with `arm`'s GLM blocks after it (arm_blocks); ""
+    when the task has none."""
     p = task.get("pack")
     if not p:
         return ""
     text = Path(p["path"]).read_text()
     if _sha(text) != p["sha256"]:
         raise PackError(f"the context pack of {task['task']} does not match its pinned sha256")
-    return text
+    blocks = arm_blocks(task, arm, cfg or {}) if arm else ""
+    if blocks:   # they carry the device lines a live GLM run gets, which every run's pack already has
+        from . import deviceplan
+        text = text.replace(deviceplan.prompt_lines(True), "")
+    return text + blocks
 
 
 def frame(pack: str, prompt_text: str) -> str:

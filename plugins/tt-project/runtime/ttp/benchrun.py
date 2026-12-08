@@ -999,7 +999,7 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
                 "why": ["not isolated: neither bwrap (bubblewrap) nor unshare (util-linux) can build a mount "
                         "namespace here, so the cell is not run, scored or ranked"]}
     try:   # what the original worker had at dispatch, the same text for every arm (benchpack)
-        pack = benchpack.read(task)
+        pack = benchpack.read(task, arm, cfg)   # a GLM arm's pack ends with the live GLM blocks
     except (benchpack.PackError, OSError) as e:
         return {**row, "outcome": "error", "passed": False, "why": [f"context pack: {e}"[:300]]}
     row.update(pack_fields(task) if pack else {})

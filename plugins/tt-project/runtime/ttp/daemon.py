@@ -14574,28 +14574,8 @@ class Daemon:
                     fitted = len(prompt.encode())
                 prompt += startcheck.prompt_lines(found)   # a resumed session is told too
                 prompt += probewake.prompt_lines(woke_probe, lambda ts: timefmt.long(ts, self.p))
-                on_arm = bool(routed and routed.get(codearm.KEY) and run_prov == routed["to"])
-                if on_arm:   # the arm's run may hand the task back to Opus (codearm.BOUNCE)
-                    prompt += codearm.contract()
-                elif routed and routed.get(glmwork.KEY) == "glm" and run_prov == routed["to"] \
-                        and glmwork.bounce_on(self.cfg):
-                    prompt += glmwork.contract()   # so may a GLM work run (glmwork.bounce_reason)
-                on_glm = on_arm or bool(routed and routed.get(glmwork.KEY) and run_prov == routed.get("to")
-                                        and not routed.get("fallback_model"))
-                assist = glmassist.for_run(self.cfg) if on_glm else None
-                is_device = deviceplan.device(task, self.cfg)
-                if on_glm and is_device and deviceplan.on(self.cfg):   # Opus plans, GLM runs only that plan (#3728)
-                    assist, note[deviceplan.KEY] = deviceplan.assist(assist, self.cfg, task), True
-                if assist:   # ask-Opus switches, logged per run
-                    note[glmassist.KEY] = assist
-                    prompt += glmassist.prompt_lines(assist)
-                if on_glm and task.get("kind") == "code":
-                    prompt += glmwork.code_lines(bool(assist and assist.get("advisor")))
-                prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
-                if glmguard.run_env(run_prov, note):   # its TMPDIR is a scratch folder of its own (start_run)
-                    prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
-                    if task["kind"] in ("code", "harness"):
-                        prompt += f"\n{glmguard.HANDOFF_LINE}\n"
+                glm, on_arm = glmwork.run_lines(self.cfg, task, routed, run_prov, note)   # the route's own blocks
+                prompt += glm
                 members = [] if note.get("wake") or note.get("resumes") or on_arm else \
                     self._batch_members(task, ready, batched | set(fate), live)
                 if members:

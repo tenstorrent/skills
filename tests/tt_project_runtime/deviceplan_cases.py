@@ -1621,7 +1621,8 @@ def test_a_code_task_on_the_device_route_plans_its_edits_and_delivers_them_itsel
     run_lines = deviceplan.glm_lines(True)
     assert "then deliver it yourself, outside the plan" in run_lines and "`needs_opus`" in run_lines
     assert "deliver it yourself" not in deviceplan.glm_lines()
-    assert 'deviceplan.glm_lines(task.get("kind") == "code")' in inspect.getsource(daemon)
+    from ttp import glmwork
+    assert 'deviceplan.glm_lines(task.get("kind") == "code")' in inspect.getsource(glmwork.run_lines)
     assert 'str(lim.get("task") or "")' in inspect.getsource(glmassist.ask)   # the planner reads that task text
     ws = tmp_path / "ws"
     ws.mkdir()

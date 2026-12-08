@@ -250,3 +250,43 @@ def test_pack_the_table_reports_the_original_pass_rate_the_dropped_and_the_not_c
     assert "## Original change" in md and "2/3" in md
     assert "## Dropped: the original change did not pass" in md and "A A-2" in md
     assert "## Not in the code bench" in md and "B B-9: live-only: 2 of 3" in md
+
+
+def _bp_glm(task):
+    from ttp import codearm, glmwork
+    cfg = {"route": {"glm_work": {"on": True, "model": "m", "advisor": {"on": True}}}}
+    routed = {"to": "chat", codearm.KEY: "glm", glmwork.KEY: "glm"}   # the daemon's route for a GLM code run
+    return cfg, glmwork.run_lines(cfg, {"kind": "code", **task}, routed, "chat", {})[0]
+
+
+def test_pack_a_glm_arm_gets_the_live_glm_blocks_and_a_claude_arm_none_whatever_model_first_ran_it(tmp_path):
+    from ttp import benchpack, glmguard
+    db = _BpDb()
+    task = {"task": "P-71", "source_task": 71, "title": "t", "spec": "s", "head": ""}
+    cfg, live = _bp_glm(task)
+    assert glmguard.HANDOFF_LINE in live and "## Needs Opus" in live
+    i = _BP_PROMPT.index("Acceptance:")   # a GLM run's own prompt: the blocks after the task, as dispatched
+    _bp_run(tmp_path, db, 71, _BP_PROMPT[:i] + live + "\n" + _BP_PROMPT[i:])
+    t = benchpack.attach(task, db, tmp_path / "b")
+    claude = benchpack.read(t, {"provider": "claude", "model": "opus"}, cfg)
+    assert "fix the parser" in claude and "Acceptance: the parser" in claude
+    for block in (glmguard.HANDOFF_LINE, "## Needs Opus", "## What the guard refuses", "ttp advise"):
+        assert block not in claude
+    for other in ({"provider": "chat", "model": "m"}, {"provider": "chat", "model": "other", "harness": "mini-swe-agent"}):
+        assert benchpack.read(t, other, cfg) == claude, other
+    glm = benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, cfg)
+    assert glm == claude + live and glm.count(glmguard.HANDOFF_LINE) == 1 and "## Needs Opus (your exit)" in glm
+    assert benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, {}) == claude, "no GLM route"
+
+
+def test_pack_a_glm_arm_on_a_device_task_gets_the_device_lines_once(tmp_path):
+    from ttp import benchpack, deviceplan
+    task = {"task": "P-72", "title": "t", "spec": "run the device tests and soak it"}
+    cfg, _ = _bp_glm(task)
+    assert deviceplan.device(task, cfg)
+    text = "fix it" + deviceplan.prompt_lines(True) + "\n"   # any device run's prompt has these
+    (tmp_path / "pack.md").write_text(text)
+    t = {**task, "pack": {"path": str(tmp_path / "pack.md"), "sha256": benchpack._sha(text)}}
+    glm = benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, cfg)
+    assert glm.count("Device work: ") <= 1 and glm.count(deviceplan.PLAN_RULES.strip()[:40]) <= 1, glm
+    assert benchpack.read(t, {"provider": "claude", "model": "opus"}, cfg) == text

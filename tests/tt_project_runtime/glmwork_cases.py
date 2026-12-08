@@ -413,7 +413,8 @@ def test_a_glm_hand_off_asking_for_opus_or_deep_bounces_fresh_to_opus_with_its_s
     assert 'glmwork.bounce_reason(_read_result(run_dir / RESULT_FILE), self.cfg)' in fin
     assert '"glm" in (routed.get(codearm.KEY), routed.get(glmwork.KEY))' in fin
     assert "its hand-off said: " in fin   # the bounced run's own summary reaches the fresh run's prompt
-    assert "glmwork.contract()" in inspect.getsource(daemon.Daemon)
+    assert "prompt += contract()" in inspect.getsource(glmwork.run_lines)
+    assert "glmwork.run_lines(self.cfg, task, routed, run_prov, note)" in inspect.getsource(daemon.Daemon)
     assert "ttp slop --diff" in glmwork.size_check()
 
 
@@ -423,7 +424,7 @@ def test_a_tt_arm_code_prompt_says_to_stay_in_the_given_worktree():
     got = glmwork.code_lines(True)
     assert "git worktree add" in got and "under `/tmp`" in got and "worktree you were given" in got
     assert glmwork.NO_COMMIT_LINE in got and glmwork.COMPARE_LINE in got   # the earlier lines still ride along
-    assert "glmwork.code_lines(" in inspect.getsource(daemon.Daemon)   # the daemon appends it for a TT run on code
+    assert "code_lines(" in inspect.getsource(glmwork.run_lines)   # the daemon appends it for a TT run on code
 
 
 def test_the_self_check_step_is_in_the_prompt_of_a_glm_code_run_only():
@@ -431,8 +432,8 @@ def test_the_self_check_step_is_in_the_prompt_of_a_glm_code_run_only():
     from ttp import daemon, glmwork
     got = glmwork.code_lines()
     assert glmwork.SELF_CHECK_LINE in got and all(f"`{x}:`" in got for x in glmwork.SELF_LABELS)
-    src = inspect.getsource(daemon.Daemon)
-    assert 'if on_glm and task.get("kind") == "code":\n                    prompt += glmwork.code_lines(' in src
+    assert 'if on_glm and task.get("kind") == "code":\n        prompt += code_lines(' in inspect.getsource(glmwork.run_lines)
+    assert "glmwork.run_lines(" in inspect.getsource(daemon.Daemon)
     assert glmwork.SELF_CHECK_LINE not in glmwork.contract()   # a non-code GLM run gets none
 
 
@@ -904,3 +905,52 @@ def test_the_router_keeps_a_task_naming_what_the_glm_guard_refuses_on_the_core_p
                       "read-only machines": "Goal: read `ttp machines status` and report.",
                       "plain": "Goal: tidy the helper and add a test."}.items():
         assert glmwork.spec_keeps({"kind": "code", "title": "Tidy", "spec": spec}, cfg, _OwnDb()) == "", key
+
+
+def _gw_dispatch_blocks(cfg, task, routed, run_prov, note):
+    # The daemon's dispatch block as it stood inline before glmwork.run_lines: the pin for the move.
+    from ttp import codearm, deviceplan, glmassist, glmguard, glmwork
+    prompt = ""
+    on_arm = bool(routed and routed.get(codearm.KEY) and run_prov == routed["to"])
+    if on_arm:
+        prompt += codearm.contract()
+    elif routed and routed.get(glmwork.KEY) == "glm" and run_prov == routed["to"] and glmwork.bounce_on(cfg):
+        prompt += glmwork.contract()
+    on_glm = on_arm or bool(routed and routed.get(glmwork.KEY) and run_prov == routed.get("to")
+                            and not routed.get("fallback_model"))
+    assist = glmassist.for_run(cfg) if on_glm else None
+    is_device = deviceplan.device(task, cfg)
+    if on_glm and is_device and deviceplan.on(cfg):
+        assist, note[deviceplan.KEY] = deviceplan.assist(assist, cfg, task), True
+    if assist:
+        note[glmassist.KEY] = assist
+        prompt += glmassist.prompt_lines(assist)
+    if on_glm and task.get("kind") == "code":
+        prompt += glmwork.code_lines(bool(assist and assist.get("advisor")))
+    prompt += deviceplan.glm_lines(task.get("kind") == "code") if note.get(deviceplan.KEY) else deviceplan.prompt_lines(is_device)
+    if glmguard.run_env(run_prov, note):
+        prompt += f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n"
+        if task["kind"] in ("code", "harness"):
+            prompt += f"\n{glmguard.HANDOFF_LINE}\n"
+    return prompt, on_arm
+
+
+def test_glm_run_lines_give_the_live_dispatch_blocks_byte_for_byte_on_every_route(env):
+    from ttp import codearm, glmwork
+    cfgs = [{}, _gw_cfg(), _gw_cfg(bounce=False, plan_first=True, advisor={"on": True, "max_calls": 3}),
+            _gw_cfg(device={"on": True}, plan_first=True)]
+    routes = [None, {"to": "chat", codearm.KEY: "glm"}, {"to": "chat", glmwork.KEY: "glm"},
+              {"to": "chat", glmwork.KEY: "glm", "fallback_model": "sonnet"}, {"to": "claude", glmwork.KEY: "glm"}]
+    tasks = [{"kind": k, "title": "t", "spec": "tidy the helper"} for k in ("code", "work", "harness")] + \
+        [{"kind": "work", "title": "t", "spec": "reset the box", "resources": ["box-device"], "needs_device": True}]
+    seen = set()
+    for cfg in cfgs:
+        for routed in routes:
+            for prov in ("chat", "claude"):
+                for task in tasks:
+                    want_note, got_note = {"route": routed} if routed else {}, {"route": routed} if routed else {}
+                    want = _gw_dispatch_blocks(cfg, dict(task), routed, prov, want_note)
+                    assert glmwork.run_lines(cfg, dict(task), routed, prov, got_note) == want
+                    assert got_note == want_note
+                    seen.add(want[0])
+    assert len(seen) > 6, "the matrix reaches the contract, assist, code, device and guard variants"
