@@ -4677,7 +4677,9 @@ def test_code_arm_judging_again_counts_only_the_window_the_trip_was_judged_over(
 # A Slurm read's -o is its field list, never a file it writes; a redirect, tee or copy beside it still writes there.
 @_pytest.mark.parametrize("cmd,want", [
     ("ssh box-a 'cd /srv/work && sacct -j 1 -o jobname,partition,nodelist,reqmem%12'", None),
-    ("ssh box-a \"squeue -o '%i %j' -u me; sinfo -o '%P %a'; sstat -j 1 -o MaxRSS\"", None),
+    ("ssh box-a 'cd /srv/work && squeue -o %i,%j -u me'", None),
+    ("ssh box-a 'cd /srv/work && sinfo -o %P,%a'", None),
+    ("ssh box-a 'cd /srv/work && sstat -j 1 -o MaxRSS'", None),
     ("ssh box-a 'sacct -j 1 -o jobname > /srv/out.txt'", "/srv/out.txt"),
     ("ssh box-a 'sacct -j 1 -o jobname | tee /srv/out.txt'", "/srv/out.txt"),
     ("ssh box-a 'sacct -j 1 -o jobname; cp a /srv/out.txt'", "/srv/out.txt")])

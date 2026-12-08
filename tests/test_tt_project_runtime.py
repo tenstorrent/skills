@@ -44096,6 +44096,7 @@ def test_deployed_commit_passes_when_the_running_build_of_the_release_contains_i
     (its commit past the fix): every project running that build runs the fix, by git ancestry, and reads
     so; a commit outside its history stays pending."""
     import subprocess
+    from ttp import project
     from ttp.cli import main
 
     def git(*a):
@@ -44128,6 +44129,13 @@ def test_deployed_commit_passes_when_the_running_build_of_the_release_contains_i
     assert code == 0, out
     code, out = run("--commit", other)
     assert code == 1 and "alpha\tpending:" in out and "beta\tpending:" in out, out
+    hb = tmp_path / "beta" / project.FOLDER / "state" / "heartbeat"   # its files hold the fix, its daemon not yet
+    beat = json.loads(hb.read_text())
+    beat["receipt"]["commit"] = other
+    hb.write_text(json.dumps(beat))
+    code, out = run("--commit", fix[:9])
+    assert code == 1 and "alpha\tok:" in out, out
+    assert "beta\tpending: files at 0.6.0, daemon still runs 0.6.0" in out and "restart pending" in out, out
     a.close()
     b.close()
 
