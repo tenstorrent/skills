@@ -596,7 +596,8 @@ def _stacked_on(env, p, title, held_head, files, fork=True, **kw):
 def test_the_unreviewed_sweep_queues_no_review_for_notes_only_commits_over_another_task_s_unlanded_head(env):
     """A waiting task whose branch is another task's unlanded head (held back by its own no_push) plus a
     commit touching only notes paths holds nothing of its own to land: no review, and the skip is logged.
-    The same stack with a code commit of its own after a long outside wait still gets its review."""
+    The same stack with a code commit of its own after a long outside wait still gets its review; after a
+    short one it waits, unlogged."""
     from ttp import daemon as dm
     p = make(env)
     _with_origin(env)
@@ -612,7 +613,10 @@ def test_the_unreviewed_sweep_queues_no_review_for_notes_only_commits_over_anoth
     assert f"task {notes}: queued, no review queued by the unreviewed sweep: " in log and "notes paths" in log
     code = _stacked_on(env, p, "code on top", held_head, {"NOTES.md": "n\n", "fix.py": "x = 1\n"},
                        status="queued", age=7200, result=wait)[0]
+    fresh = _stacked_on(env, p, "fresh outside wait", held_head, {"fresh.py": "x = 2\n"},
+                        status="queued", age=60, result=wait)[0]
     assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [code]
+    assert f"task {fresh}:" not in (p.logs / "daemon.log").read_text(), "a short outside wait is not logged"
 
 
 def test_the_unreviewed_sweep_queues_no_review_for_an_urgent_task_waiting_on_its_own_jobs(env):
@@ -655,3 +659,36 @@ def test_the_unreviewed_sweep_counts_a_live_task_s_branch_below_the_head_and_the
                         fork=False, status="queued", age=7200, result=wait)[0]
     assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, notes)
     assert "past #" in (p.logs / "daemon.log").read_text()
+
+
+def test_the_unreviewed_sweep_counts_the_approved_head_an_early_start_began_on(env):
+    """A task started early on another change's approved head (its start_from label, no fork point) with only
+    notes commits of its own gets no review, even once that other task is no longer live."""
+    from ttp import daemon as dm
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    held, _, held_head = _unreviewed(env, p, "approved head", status="done")
+    notes = _stacked_on(env, p, "early notes", held_head, {"NOTES.md": "n\n"}, fork=False,
+                        labels=[f"start_from:{held_head}"])[0]
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [held] and not _daemon_reviews(p, notes)
+    assert "past the approved head it started early on touch only notes paths" in (p.logs / "daemon.log").read_text()
+
+
+def test_the_unreviewed_sweep_reviews_a_head_whose_live_continuer_sits_below_it(env):
+    """A live continuer's branch below the head is this task's own work, never another task's: a code commit
+    plus a notes commit past it still gets the head its review."""
+    from ttp import daemon as dm, worktree
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    tid, branch, code_head = _unreviewed(env, p, "code then notes")
+    path, _ = worktree.ensure(p, p.db.task(tid))
+    (path / "NOTES.md").write_text("n\n")
+    _git_out(path, "add", ".")
+    _git_out(path, *_IDENT, "commit", "-qm", "notes")
+    cont = p.db.add_task("continue: run the record", "After this change is deployed, run the record command.",
+                         kind="code", origin="coordinator", labels=[f"continues:{tid}"])
+    _git_out(p.root, "branch", f"ttp/t{cont}-record", code_head)
+    p.db.update_task(cont, branch=f"ttp/t{cont}-record")
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [tid]

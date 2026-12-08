@@ -21900,11 +21900,12 @@ class Daemon:
                 return "not finished"
             # A probe testing only files its own jobs write (its run folders, its tt-project/t<N>/ folder) waits on
             # its own work too, so even an urgent task's (no wait threshold) gets no review yet.
-            if unblock.classify_wait(result)[0] == "self" or now - float(t.get("settled") or t["updated"] or 0) < waited \
-                    or not result.get("wait_kind") and blockledger._own_run_wait(
-                        str(result.get("retry_when") or ""), [*blindreview.run_dirs(db, tid), str(self.p.base / f"t{tid}")],
-                        str(self.p.root)):
+            if unblock.classify_wait(result)[0] == "self" or not result.get("wait_kind") and blockledger._own_run_wait(
+                    str(result.get("retry_when") or ""), [*blindreview.run_dirs(db, tid), str(self.p.base / f"t{tid}")],
+                    str(self.p.root)):
                 return "waits on its own work"
+            if now - float(t.get("settled") or t["updated"] or 0) < waited:
+                return "waited less than the sweep's wait threshold"
         if str(result.get("outcome") or "").lower() in ("rejected", "shelved") or result.get("superseded_by"):
             return "rejected or superseded"
         if never:

@@ -2391,7 +2391,7 @@ def test_a_waiting_code_task_re_probed_each_minute_is_swept_from_its_last_run_s_
     monkeypatch.setattr(d, "_unreviewed_skip", lambda t, *a: seen.setdefault(t["id"], real(t, *a)) or "looked")
     d.sweep_unreviewed()
     assert list(seen) == tids[:1], "the re-probed task is swept; the one whose run just ended settles first"
-    assert seen[tids[0]] != "waits on its own work", seen
+    assert seen[tids[0]] not in ("waits on its own work", "waited less than the sweep's wait threshold"), seen
 
 
 def test_a_cut_unreviewed_pass_that_queued_a_review_looks_again_sooner(env, monkeypatch):
