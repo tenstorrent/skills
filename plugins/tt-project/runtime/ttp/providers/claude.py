@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import register
+from .. import statcache
 from ..budget import Window
 from ..coordsession import LONG_SUFFIX, LONG_WINDOW
 from ..util import read_dict
@@ -1004,6 +1005,9 @@ def _config_dirs(env: dict | None) -> list[Path]:
     return list(dict.fromkeys(([Path(own).expanduser()] if own else []) + [claude_config_dir()]))
 
 
+_LONG_FOLDERS: dict[tuple[Path, str], tuple[int, list[Path]]] = {}   # (projects/, slug) -> (its mtime, matches)
+
+
 def _session_folders(cwd: str, env: dict | None) -> list[Path]:
     """Claude Code's transcript folders for a working directory: its path with every character but
     letters and digits as "-" (one over SLUG_MAX characters is cut and hashed, so the folders with that
@@ -1013,8 +1017,26 @@ def _session_folders(cwd: str, env: dict | None) -> list[Path]:
     slug = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
     out: list[Path] = []
     for base in _config_dirs(env):
-        out += [base / "projects" / slug] if len(slug) <= SLUG_MAX else (base / "projects").glob(f"{slug[:SLUG_MAX]}-*")
+        out += [base / "projects" / slug] if len(slug) <= SLUG_MAX else _long_folders(base / "projects", slug)
     return out
+
+
+def _long_folders(projects: Path, slug: str) -> list[Path]:
+    """The folders of a cut and hashed slug. The hash depends on the runtime Claude Code ran in, so the
+    folders are found by listing projects/ (thousands of entries); that answer is reused while projects/
+    is unchanged. One changed within statcache.RACY_S is listed every time: a coarse clock can hide a
+    second quick change."""
+    try:
+        st = projects.stat()
+    except OSError:
+        return []
+    seen = _LONG_FOLDERS.get((projects, slug))
+    if seen and seen[0] == st.st_mtime_ns:
+        return seen[1]
+    found = sorted(projects.glob(f"{slug[:SLUG_MAX]}-*"))
+    if time.time() - st.st_mtime > statcache.RACY_S:
+        _LONG_FOLDERS[(projects, slug)] = (st.st_mtime_ns, found)
+    return found
 
 
 def claude_config_path() -> Path:

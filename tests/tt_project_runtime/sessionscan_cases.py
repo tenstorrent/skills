@@ -61,6 +61,39 @@ def test_sessionscan_claude_looks_only_in_the_cwd_folder_of_each_config_dir(tmp_
     assert c.session_paths(_SS_SID, long_cwd, env) == [hashed] and c.session_saved(_SS_SID, long_cwd, env)
 
 
+def test_sessionscan_claude_lists_projects_once_per_long_cwd(tmp_path, monkeypatch):
+    import os
+    import pathlib
+    from ttp.providers.claude import Claude
+    home = tmp_path / "claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    projects = home / "projects"
+    _ss_crowd(projects, 50)
+    listed, real_glob = [], pathlib.Path.glob
+
+    def glob(self, pattern, *a, **k):
+        if self.name == "projects":
+            listed.append(pattern)
+        return real_glob(self, pattern, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "glob", glob)
+    c, cwd, slug = Claude(), "/" + "e" * 230, "-" + "e" * 230
+    first = projects / (slug[:200] + "-1x2y") / f"{_SS_SID}.jsonl"
+    first.parent.mkdir()
+    first.write_text("{}\n")
+    os.utime(projects, ns=(1, 1))
+    for _ in range(3):
+        assert c.session_saved(_SS_SID, cwd) and c.session_paths(_SS_SID, cwd) == [first]
+    assert len(listed) == 1
+    # a second folder for the slug (another Claude Code runtime hashes it differently): projects/ changed
+    second = projects / (slug[:200] + "-9z") / f"{_SS_SID}.jsonl"
+    second.parent.mkdir()
+    second.write_text("{}\n")
+    assert c.session_paths(_SS_SID, cwd) == [first, second] and len(listed) == 2
+    assert c.session_saved(_SS_SID, cwd) and len(listed) == 3   # changed just now: not kept
+    os.utime(projects, ns=(2, 2))
+    assert c.session_saved(_SS_SID, cwd) and c.session_saved(_SS_SID, cwd) and len(listed) == 4
+
+
 def test_sessionscan_wide_search_finds_a_moved_session_and_stops_at_its_deadline(tmp_path, monkeypatch):
     import time
     from ttp.providers.claude import Claude
