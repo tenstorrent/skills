@@ -6591,7 +6591,7 @@ def _checks_lane_status(as_json: bool) -> int:
         if push_rows:
             print("push checks host-wide (push priority slot, or an ordinary turn after it stayed held):")
             print("\n".join(f"  {line}" for line in checkcap.push_lines(rows=push_rows)))
-        for line in [*checkspill.no_spill_lines(), *checkspill.status_lines(p.name), *checkspill.exclude_lines(p.config()), *checkspill.pick_lines(p.name), *checkspill.here_lines(p.name), *checkspill.limit_lines(p.name)]:
+        for line in [*checkspill.no_spill_lines(p.config()), *checkspill.status_lines(p.name), *checkspill.exclude_lines(p.config()), *checkspill.pick_lines(p.name), *checkspill.here_lines(p.name), *checkspill.limit_lines(p.name)]:
             print(f"  {line}")
         print("check runs per host:")
         print("\n".join(f"  {line}" for line in hostload.lines(s=load)))

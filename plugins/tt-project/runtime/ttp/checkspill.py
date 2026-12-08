@@ -537,10 +537,11 @@ def banned_listed(cfg: dict | None) -> list[str]:
 
 
 def serving_listed(cfg: dict | None) -> list[str]:
-    """The hosts in the project's spill list or the account's pool tagged serving in the machines list."""
+    """The hosts in the project's spill list or the account's pool tagged serving in the machines list (those
+    checks.no_spill_hosts bans are named there instead)."""
     from . import machines
-    known = machines.load()
-    return [h for h in _raw_listed(cfg) if serving(h, known)]
+    known, ban = machines.load(), no_spill()
+    return [h for h in _raw_listed(cfg) if not (ban and banned(h, known, ban)) and serving(h, known)]
 
 
 def settable_hosts(v: Any) -> list:
@@ -552,9 +553,10 @@ def settable_hosts(v: Any) -> list:
     return got
 
 
-def no_spill_lines() -> list[str]:
-    """`ttp checks status` line: the account's ban list."""
-    return [f"spill hosts banned for every project ({NO_SPILL_KEY}): {', '.join(b)}"] if (b := no_spill()) else []
+def no_spill_lines(cfg: dict | None = None) -> list[str]:
+    """`ttp checks status` lines: the account's ban list, then the listed hosts tagged serving."""
+    return ([f"spill hosts banned for every project ({NO_SPILL_KEY}): {', '.join(b)}"] if (b := no_spill()) else []) + \
+        ([f"spill hosts skipped (tagged serving in the machines list): {', '.join(t)}"] if (t := serving_listed(cfg)) else [])
 
 
 def account_hosts() -> list[str]:

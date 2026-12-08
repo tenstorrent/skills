@@ -2285,6 +2285,9 @@ def test_a_box_tagged_serving_is_skipped_with_its_reason_and_an_untagged_one_sti
     assert rec["passed"] is True and rec["spilled_to"] == "box-b", rec
     assert "box-a (tagged serving in the machines list)" in (run / "checks.log").read_text()
     assert "  spill host box-a took no run: tagged serving in the machines list" in checkspill.pick_lines(p.name)
+    p.set_config("delivery.checks_spill_hosts", ["box-a"])   # no host left: status still names why
+    assert checkspill.hosts(p.config()) == [] and checkspill.no_spill_lines(p.config()) == [
+        "spill hosts skipped (tagged serving in the machines list): box-a"]
     machines.add("box-c", hostname="serve-c.example", tags="x86,SERVING")   # by the box's host name too
     p.set_config("delivery.checks_spill_hosts", ["box-b", "serve-c"])
     assert checkspill.hosts(p.config()) == ["box-b"] and checkspill.serving("serve-c") == "serve-c.example"

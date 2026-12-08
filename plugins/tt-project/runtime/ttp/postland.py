@@ -449,7 +449,8 @@ def drive(p: Project, job: dict, say=print) -> dict:
                                               or getattr(claim, "host", "")):
                     run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
                 if got.get("rc") == 124 and (host := push.remote_host(ran) or reprobed or getattr(claim, "host", "")):
-                    run.off = run.cut[str(cmd)] = checkspill.spill_off_add(run.off, host, False)
+                    run.cut[str(cmd)] = checkspill.spill_off_add(run.cut.get(str(cmd), ""), host, False)
+                    run.off = checkspill.spill_off_add(run.off, host, False)
                 run.hosts.append(push.remote_host(ran) or reprobed or "this host")
             finally:
                 if claim is not None:
