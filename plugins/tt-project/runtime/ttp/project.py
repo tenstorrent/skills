@@ -299,6 +299,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # raised again each such span until the coordinator acts (queuewait.py; 0: off).
                     "queue_wait_escalate_min": 30,
                     "stale_gate_min": 30,
+                    # A machine failing its tasks does not raise a task whose own detached job's log moved
+                    # this recently; a job alive but idle longer does (stalegates.py; 0: a live job never exempts).
+                    "stale_gate_progress_s": 5400,
                     # A coordinator reply or notify that is only an acknowledgement, progress, a queue wait or
                     # a forecast correction (and onhost's 'Status now' footer) waits for one digest per chat,
                     # posted at most this often; results, decisions, outages and asks go at once

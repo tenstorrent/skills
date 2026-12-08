@@ -8,6 +8,8 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
 - a resource on a machine that is held (a pause, a fleet or lent-out hold), marked out of service or in
   repeated trouble: the task moves to another machine the project's config allows when the task does
   not name the machine itself, else it is raised. A hold is never lifted or bypassed;
+  repeated trouble does not count against a task whose own detached job still shows progress (its log
+  moved within `coordinator.stale_gate_progress_s`, default 5400 s; a job alive but idle longer does);
 - a gate older than `coordinator.stale_gate_min` (default 30, 0 = off) that states no reason (a why,
   a rule id, `needs #id` or `safety:`): cleared;
 - a cancelled, failed or gone dependency, once that threshold passes: dropped and the task requeued,
@@ -30,6 +32,7 @@ from .db import _first_dead, deferral, dependency_ids, load_result, review_subje
 
 KIND = "stale_gate"
 DEFAULT_MIN = 30.0
+DEFAULT_PROGRESS_S = 5400.0
 GATE_KEYS = ("resource", "exclusive", "read")
 # What states why a gate holds: a rule or order id, a needed task's output, or a safety class.
 CITE = re.compile(r"(?<![\w-])(?:[RPMH]-[\w.-]+|o\d+)(?![\w-])|needs #\d+|safety:")
@@ -84,11 +87,28 @@ def _bad(db, now: float) -> list[dict]:
     return out
 
 
-def _live_jobs(db, tid: int) -> bool:
-    """Whether a job this task detached (or took over from a task it continues) still runs."""
+def progress_s(cfg: dict) -> float:
+    try:
+        return max(0.0, float(((cfg or {}).get("coordinator") or {}).get("stale_gate_progress_s", DEFAULT_PROGRESS_S) or 0))
+    except (TypeError, ValueError):
+        return DEFAULT_PROGRESS_S
+
+
+def _job_stall(db, cfg: dict, tid: int, now: float) -> str | None:
+    """None when no job this task detached (or took over from a task it continues) still runs; "" while one
+    shows progress (detach.rcs_progress: its log, .started or .queued moved within progress_s); else
+    what the event says about the idle job."""
+    from .detach import rcs_progress
     from .jobstop import task_live_jobs
     from .project import of_db
-    return bool(task_live_jobs(of_db(db), tid))
+    from .timefmt import short
+    rcs = task_live_jobs(of_db(db), tid, now)
+    if not rcs:
+        return None
+    last, rc = max(((rcs_progress([r]) or 0.0, r) for r in rcs), key=lambda x: x[0])
+    if not last or now - last < progress_s(cfg):   # no mark at all: it ended as we looked
+        return ""
+    return f"detached job {rc.stem} alive, no progress since {short(last, cfg, now)}"
 
 
 def _word(alias: str, text: str) -> bool:
@@ -158,9 +178,11 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
         # A machine the task is queued on or its probes name.
         res = task_resources(t)
         probes = " ".join(str(x) for x in (d.get("when"), waiting_handoff(t).get("retry_when")) if x)
-        # A machine's past failures say nothing about a task whose own detached jobs still run there.
+        # A machine's past failures say nothing about a task whose own detached jobs still make progress there.
         down = [b for b in bad if b["cause"] == "down" and (any(b["match"](r) for r in res) or _word(b["alias"], probes))]
-        tb = [b for b in bad if b not in down] if down and _live_jobs(db, tid) else bad
+        stall = _job_stall(db, cfg, tid, now) if down else None
+        tb = [b for b in bad if b not in down] if stall == "" else \
+            [{**b, "why": f"{b['why']}; {stall}"} if stall and b in down else b for b in bad]
         hit = [(r, b) for r in sorted(res) for b in tb if b["match"](r)]
         if hit:
             r, b = hit[0]

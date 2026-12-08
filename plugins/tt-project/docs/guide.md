@@ -5715,7 +5715,8 @@ the daemon walks every queued, blocked and waiting task and every open order and
 (`stalegates.py`). A task whose resource is on a machine that is held (a pause, a fleet or lent-out hold),
 in a recorded outage or failing repeatedly moves at once to another machine the project's config allows
 (`machines.allowed`, `resources`, `shared_resources`), unless the task names the machine itself; a hold or
-pause is never lifted. A gate older than `coordinator.stale_gate_min` (default 30, 0: off) that states no
+pause is never lifted. A machine's repeated failures do not count against a task whose own detached job's
+log moved within `coordinator.stale_gate_progress_s` (default 5400); a job alive but idle longer is raised. A gate older than `coordinator.stale_gate_min` (default 30, 0: off) that states no
 reason (a `why`, a rule id, `needs #id` or `safety:`) is cleared. A cancelled, failed or gone dependency
 the task neither names nor shares a file with is dropped and the task requeued once the threshold
 passes (raised when it does); until then the task stays blocked and the coordinator gets its

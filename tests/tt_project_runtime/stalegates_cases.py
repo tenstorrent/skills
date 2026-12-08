@@ -398,11 +398,12 @@ def test_stalegate_a_machine_with_only_waits_is_not_named_as_failing(env, monkey
 
 
 def _sg_job(p, tid, monkeypatch, live: dict):
-    """A run of task `tid` with one detached job, which runs while live[tid] is true."""
+    """A run of task `tid` with one detached job, which runs while live[tid] is true; its log was just written."""
     from ttp import detach, jobstop
     rd = p.runs / f"run-{tid}"
     rd.mkdir(parents=True)
     rc = rd / "job.rc"
+    rc.with_suffix(".log").write_text("step 1 done\n")
     (rd / detach.REGISTRY).write_text(json.dumps([{"rc": str(rc), "status": "open"}]))
     p.db.x("INSERT INTO runs(task, role, started, dir, status) VALUES(?,?,?,?,?)", (tid, "worker", time.time(), str(rd), "done"))
     real = jobstop.running
@@ -460,3 +461,31 @@ def test_stalegate_event_under_a_matching_mute_is_counted_and_wakes_no_turn(env,
     assert [m["count"] for m in screen.mutes(p.db, now + _SG_OLD + 60)] == [2, 2]
     stalegates.sweep(p, _SG_CFG, now + 13 * 3600)
     assert _sg_events(p, "muted") == [] and len(mustact.events(p.db)) == 3
+
+
+def test_stalegate_a_live_job_with_no_recent_progress_raises_its_task_and_promise(env, monkeypatch):
+    """A detached job that runs but whose log has not moved within coordinator.stale_gate_progress_s exempts
+    neither its task nor the promise it owns from the failing machine; the event names the idle job. A log
+    that moves again exempts them once more."""
+    import os
+    from ttp import machines, obligations, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    tid = _sg_task(p, labels=["resource:box-c"], status="waiting")
+    _sg_job(p, tid, monkeypatch, {tid: True})
+    log = p.runs / f"run-{tid}" / "job.log"
+    now = time.time()
+    oid = obligations.add(p, "ship the promised work", [tid], now=now)
+    os.utime(log, (now - 3 * 3600, now - 3 * 3600))
+    found = stalegates.findings(p.db, _SG_CFG, now + _SG_OLD)
+    assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")]
+    assert "detached job job alive, no progress since" in found[0]["gate"]
+    assert stalegates.promises(p.db, _SG_CFG, found, now + _SG_OLD)[0]["oid"] == oid
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    assert any("detached job job alive, no progress since" in e["text"] for e in _sg_events(p))
+    os.utime(log, (now + _SG_OLD - 60, now + _SG_OLD - 60))
+    assert stalegates.findings(p.db, _SG_CFG, now + _SG_OLD) == []
+    longer = {**_SG_CFG, "coordinator": {"stale_gate_min": 30, "stale_gate_progress_s": 5 * 3600}}
+    os.utime(log, (now - 3 * 3600, now - 3 * 3600))
+    assert stalegates.findings(p.db, longer, now + _SG_OLD) == []
