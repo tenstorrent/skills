@@ -916,3 +916,51 @@ def test_a_revert_of_a_rebased_commit_is_blamed_on_its_own_task(env, monkeypatch
     r = _push_from(other, repo)
     ((got, why),) = landed.drops(p)
     assert got == a and f"reverted by {r[:10]}" in why, (got, why)
+
+
+def _url_claim_setup(env, monkeypatch, landed):
+    """`_claim_replay_setup` plus a notes-only commit on top: the task head that is never on the
+    push branch. Returns (p, repo, named, head): `named` is the commit a claim's URL names."""
+    p, repo, named = _claim_replay_setup(env, monkeypatch, landed)
+    _commit(repo, "notes.md", "notes\n")
+    return p, repo, named, _git_out(repo, "rev-parse", "HEAD")
+
+
+def _url_claim(sha):
+    return (f"The fix landed a second commit on proj: https://github.com/example-org/example-repo/commit/{sha}"
+            " with the docs. Checks passed.")
+
+
+def test_a_claim_naming_a_landed_commit_by_url_is_checked_against_that_commit(env, monkeypatch):
+    """A sentence naming its commit by a commit URL is checked against that commit, not the task's
+    notes-only head: the commit is on the push branch, so the claim stays as written. With no URL
+    the same claim still falls back to the head; a URL whose commit this repository lacks is
+    another repository's claim and stays as written."""
+    from ttp import pushclaim
+    p, repo, named, head = _url_claim_setup(env, monkeypatch, landed=True)
+    assert pushclaim.correct_landed_claims(p, _url_claim(named), p.root, head) == _url_claim(named)
+    fixed = pushclaim.correct_landed_claims(p, "The fix landed a second commit on proj.", p.root, head)
+    assert "not landed" in fixed and head[:12] in fixed, fixed
+    other = _url_claim("1234567890abcdef1234567890abcdef12345678")
+    assert pushclaim.correct_landed_claims(p, other, p.root, head) == other
+
+
+def test_a_claim_naming_an_unlanded_commit_by_url_is_flagged(env, monkeypatch):
+    from ttp import pushclaim
+    p, repo, named, head = _url_claim_setup(env, monkeypatch, landed=False)
+    fixed = pushclaim.correct_landed_claims(p, _url_claim(named), p.root, head)
+    assert f"not landed: {named[:12]} is not on origin/proj" in fixed and head[:12] not in fixed, fixed
+
+
+def test_a_note_whose_landed_claim_was_changed_says_so(env, monkeypatch, capsys):
+    """`ttp note` prints one line naming the claim the check changed and why, so the sender does
+    not see only the stored size."""
+    from ttp import cli
+    p, repo, named, head = _url_claim_setup(env, monkeypatch, landed=False)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.delenv("TTP_TASK", raising=False)
+    fixed = cli._landed_claims_checked(_url_claim(named))
+    err = capsys.readouterr().err.strip().splitlines()
+    assert "not landed" in fixed and len(err) == 1, (fixed, err)
+    assert "The fix landed" in err[0] and f"not landed: {named[:12]} is not on origin/proj" in err[0], err
+    assert cli._landed_claims_checked("Checks passed.") == "Checks passed." and not capsys.readouterr().err

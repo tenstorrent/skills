@@ -218,15 +218,47 @@ def _names_push_branch(sentence: str, target) -> bool:
     return bool(re.search(rf"(?<![\w.-]){full}(?![\w/-])|(?<![\w/.-]){name}(?![\w/-])", sentence))
 
 
+# A sentence's end that a URL's dots do not cut: a stop before a space or the text's end, or a line
+# break; and a commit URL's hash.
+_STOP = re.compile(r"[.!?](?=\s|$)|\n")
+_COMMIT_URL = re.compile(r"/commit/([0-9a-f]{7,40})(?![\w-])")
+
+
+def _sentence(text: str, at: int) -> tuple[int, int]:
+    """The (start, end) of the sentence holding `at`, read past the dots inside a URL."""
+    lo = max((m.end() for m in _STOP.finditer(text, 0, at)), default=0)
+    stop = _STOP.search(text, at)
+    return lo, stop.start() if stop else len(text)
+
+
+def _named_commit(text: str, at: int, repo) -> str | None:
+    """The commit a sha-less claim's sentence names: a commit URL's hash or a bare hash that
+    resolves in `repo`; "" when it names none, None when a commit URL names one this repository
+    does not have (another repository's claim, left as written)."""
+    from . import landed
+    lo, hi = _sentence(text, at)
+    for m in _COMMIT_URL.finditer(text, lo, hi):
+        full = _commit(repo, m.group(1))
+        if not full or not full.startswith(m.group(1)):
+            return None
+    for tok in landed._LITERAL_SHA.findall(text, lo, hi):
+        full = _commit(repo, tok)
+        if full and full.startswith(tok):
+            return full
+    return ""
+
+
 def landed_claims(p, text: str, repo) -> list[tuple[int, int, str, tuple]]:
     """The (start, end, sha, target) of each phrase in `text` claiming a landing: the push phrases
     text_claims parses (same regexes, negation and overlap rules; the sha resolved in `repo`), then
-    a claim verb naming no commit ("the change landed", target None) whose sentence names the push
-    branch, or says 'landed' while naming no other destination ("pushed the fix to my branch",
+    a claim verb with no commit beside it ("the change landed", target None) whose sentence names
+    the push branch, or says 'landed' while naming no other destination ("pushed the fix to my branch",
     "merged into the work branch" name one, so they are left out). A phrase about another task
     or run (its sentence names its id) is left out: the check would read this run's head, not that
     task's. A sentence naming a sha this repository does not hold is left out too: the claim is
-    about another repository's commit, no check here can read it."""
+    about another repository's commit, no check here can read it. A claim whose sentence names a
+    commit elsewhere (a commit URL, a bare hash) is that commit's claim; the task head stands in
+    only for a sentence naming none."""
     target, foreign = _default(p, repo), []
     out = [(start, end, full,
             (_ref(repo, ref, tag=tag) if ref and ref.lower() not in _NOT_REFS else None) or target)
@@ -254,7 +286,9 @@ def landed_claims(p, text: str, repo) -> list[tuple[int, int, str, tuple]]:
         if not (_names_push_branch(text[lo:hi], target)
                 or (m.group(1).lower() == "landed" and not _other_destination(text[m.end():hi]))):
             continue
-        out.append((m.start(), m.end(), "", None))
+        named = _named_commit(text, m.start(), repo)
+        if named is not None:   # a commit URL of another repository: that repository's claim
+            out.append((m.start(), m.end(), named, None))
     return out
 
 
@@ -357,7 +391,8 @@ def reply_footer(p, text: str, repo, running: dict | None = None, extra=()) -> s
 
 
 def correct_landed_claims(p, text: str, repo, head: str = "", tid: int = 0,
-                          remote_missing: bool = False, fetches: dict | None = None) -> str:
+                          remote_missing: bool = False, fetches: dict | None = None,
+                          changed: list | None = None) -> str:
     """`text` (a hand-off summary or a note) with its landed-claims checked model-free: a phrase
     saying the run's change landed, was pushed or sits on the push branch stays only when a push
     receipt (landed.recorded) or the branch's local tracking ref holds the commit it names — the
@@ -373,7 +408,8 @@ def correct_landed_claims(p, text: str, repo, head: str = "", tid: int = 0,
     `remote_missing`: the remote check settled every
     claim of this task false, so each is rewritten to read 'not landed', whatever ref it named.
     `fetches`: a cache filled before the write transaction (prefetch), so the one fetch runs
-    outside it and this reads the refreshed ref; None makes its own."""
+    outside it and this reads the refreshed ref; None makes its own. `changed`, when given, gets a
+    (sentence, why) for each claim the check rewrote or marked, for a sender to be told."""
     from . import landed
     if not text:
         return text
@@ -389,6 +425,10 @@ def correct_landed_claims(p, text: str, repo, head: str = "", tid: int = 0,
     fixes = _landed_fixes(p, text, repo, target, fetches, head=head, receipts=receipts,
                           remote_missing=remote_missing)
     for start, end, fix in sorted(fixes, reverse=True):
+        if changed is not None:
+            lo, hi = _sentence(text, start)
+            changed.insert(0, (text[lo:hi].strip(), fix if fix.startswith(NOT_LANDED)
+                               else f"marked {UNVERIFIED_CLAIM}: this project cannot check it"))
         text = text[:start] + fix + text[end:]
     return text
 

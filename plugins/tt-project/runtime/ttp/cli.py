@@ -3305,7 +3305,8 @@ def _note_missing_entry(text: str) -> None:
 def _landed_claims_checked(text: str) -> str:
     """A note's text with its landed-claims checked against the push branch, as a hand-off's
     (pushclaim.correct_landed_claims): a note saying this run's change landed reads 'not landed'
-    when the commit is not on the branch. A fault or a missing project leaves the text as written."""
+    when the commit is not on the branch, and one line on stderr tells the sender which claim it
+    changed and why. A fault or a missing project leaves the text as written."""
     from . import pushclaim, pushq
     try:
         base = os.environ.get("TTP_PROJECT")
@@ -3315,7 +3316,12 @@ def _landed_claims_checked(text: str) -> str:
         tid = int(os.environ.get("TTP_TASK") or 0)
         t = p.db.task(tid) if tid else None
         head = pushq._commit(p, t["branch"]) if t and t["branch"] else ""
-        return pushclaim.correct_landed_claims(p, text, p.root, head, tid)
+        changed: list = []
+        out = pushclaim.correct_landed_claims(p, text, p.root, head, tid, changed=changed)
+        if changed:
+            print("ttp note: the landed-claim check changed "
+                  + "; ".join(f"{sentence!r} ({why})" for sentence, why in changed), file=sys.stderr)
+        return out
     except Exception:
         return text
 
