@@ -457,7 +457,9 @@ def restriction_tools(p: Project, loosened: list[tuple], batch: list[int],
     names (its title or spec has the file's path or name) is left out, as is one gone since it was read. Open tasks' start_when probes and
     schedule prechecks are scanned too. A purely additive item (an `excepts` exception, a `both_hold` text)
     changes no older item and is never passed in. One call is one change (the turn's): at most one
-    priority-1 harness task naming every flagged item and its files (one label TASK_LABEL + a key per item:
+    priority-1 harness task naming every flagged item and its files, or, while a task of the family is open
+    (TASK_TITLE or a TASK_LABEL, whatever its status), those added to its spec and labels, a running one told
+    through its steer.md (one label TASK_LABEL + a key per item:
     an item a task already covers is skipped, so the same change again queues none; one more label
     ITEM_LABEL + a key of the old item alone: an item whose tools a done task already checked, one that
     changed nothing included, is skipped under any new text or `over`) and one queued
@@ -563,14 +565,31 @@ def restriction_tools(p: Project, loosened: list[tuple], batch: list[int],
             listed = ", ".join(hits[:10]) + (f" and {len(hits) - 10} more" if len(hits) > 10 else "")
             items.append(f"{how}" + (f"; it now reads: \"{clip(new, 400)}\"" if new else "; it was removed")
                          + f". These project tools still name its changed words: {listed}.")
-        tid = p.db.add_task(
-            "Update project tools still enforcing a changed Restrictions item",
-            " ".join(items) + " Update each tool to allow exactly what "
-            "the new wording allows and keep enforcing the rest; never loosen past the new text. Add or adjust "
-            "the tool's tests if it has any. A tool that does not enforce the item: say so in `summary` and "
-            "change nothing. Edit only this project's own tools.",
-            kind="harness", tier="standard", priority=1, origin="daemon", labels=labels)
-        x = (" ".join(items)[:3000] + f" No task of that batch names them. Queued priority-1 task #{tid} to update "
+        from .coordinator import _append_update
+        # never one in review or pushing: it lands without acting on them, and its labels then skip them
+        mine = p.db.one("SELECT id, spec, labels FROM tasks WHERE status IN ('queued','waiting','blocked','running') "
+                        "AND (title=? OR labels LIKE ?) ORDER BY id LIMIT 1", (TASK_TITLE, f'%"{TASK_LABEL}%'))
+        if mine:   # an open task of the family takes the new hits
+            tid, extra = mine["id"], "More Restrictions changes for this task: " + " ".join(items)
+            try:
+                kept = json.loads(mine["labels"] or "[]")
+            except ValueError:
+                kept = []
+            p.db.update_task(tid, spec=f"{mine['spec'] or ''}\n{extra}",
+                             labels=[*(kept if isinstance(kept, list) else []), *labels])
+            for r in p.db.q("SELECT dir FROM runs WHERE task=? AND status='running'", (tid,)):
+                if r["dir"]:
+                    _append_update(Path(r["dir"], "steer.md"), extra, f"restriction-tools-{labels[0]}")
+            done = f"Added them to open task #{tid}, which updates"
+        else:
+            tid = p.db.add_task(
+                TASK_TITLE, " ".join(items) + " Update each tool to allow exactly what "
+                "the new wording allows and keep enforcing the rest; never loosen past the new text. Add or adjust "
+                "the tool's tests if it has any. A tool that does not enforce the item: say so in `summary` and "
+                "change nothing. Edit only this project's own tools.",
+                kind="harness", tier="standard", priority=1, origin="daemon", labels=labels)
+            done = f"Queued priority-1 task #{tid} to update"
+        x = (" ".join(items)[:3000] + f" No task of that batch names them. {done} "
              "every tool that enforces the old wording; cancel it and say in `summary` why if these do not "
              "enforce it.")
         out.append(x)
@@ -585,6 +604,7 @@ def restriction_tools(p: Project, loosened: list[tuple], batch: list[int],
 
 
 TASK_LABEL = "restriction_tools:"   # + a 12-hex key per change: the queued update task's label
+TASK_TITLE = "Update project tools still enforcing a changed Restrictions item"   # its family: one open at a time
 ITEM_LABEL = "restriction_tools_item:"   # + a 12-hex key of the old item alone: its tools were checked
 
 

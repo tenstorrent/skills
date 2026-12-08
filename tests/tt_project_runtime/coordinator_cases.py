@@ -2290,6 +2290,54 @@ def test_restriction_tools_names_an_enabled_tool_carrying_a_dropped_identifier(e
     assert "schedules.json:" in out[0] and "new-watch" not in out[0], out
 
 
+def test_restriction_tools_folds_new_hits_into_the_open_task_of_its_family(env):
+    """With no open task of the family one is added; a second audit while it is open (queued or running)
+    adds its hits to that task's spec, and a running one hears it through its steer.md, so one task
+    lists both hit lists; a hand-added task of the same title absorbs them the same way."""
+    from ttp import restriction_audit as ra
+    out = _gate_audit(env)
+    p = make(env)
+    rows = lambda: p.db.q("SELECT id, spec, labels FROM tasks WHERE title=?", (ra.TASK_TITLE,))
+    assert len(rows()) == 1 and "Queued priority-1 task" in out[0], out
+    tid = rows()[0]["id"]
+    run = p.root / "run1"
+    run.mkdir()
+    p.db.x("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+    p.db.x("INSERT INTO runs(task, status, role, dir) VALUES(?,?,?,?)", (tid, "running", "worker", str(run)))
+    (p.root / "bin" / "lever.sh").write_text("#!/bin/sh\nY=LEVER_FLAG\n")
+    out = ra.restriction_tools(p, [("Keep LEVER_FLAG exported (user msg #2).", "", "its case is gone")], [])
+    assert len(rows()) == 1 and f"open task #{tid}" in out[0], out
+    spec = rows()[0]["spec"]
+    assert "bin/gate.sh:2" in spec and "bin/lever.sh:2" in spec, spec
+    assert "bin/lever.sh:2" in (run / "steer.md").read_text()
+    # The same change again queues nothing: its label is on the absorbing task now.
+    assert ra.restriction_tools(p, [("Keep LEVER_FLAG exported (user msg #2).", "", "its case is gone")], []) == []
+    # A hand-added task of the family (no daemon label) takes the hits; nothing new is queued.
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+    hand = p.db.add_task(ra.TASK_TITLE, "check the tools", kind="harness")
+    (p.root / "bin" / "dial.sh").write_text("#!/bin/sh\nZ=DIAL_FLAG\n")
+    out = ra.restriction_tools(p, [("Keep DIAL_FLAG exported (user msg #3).", "", "its case is gone")], [])
+    assert f"open task #{hand}" in out[0] and len(rows()) == 2, out
+    assert "bin/dial.sh:2" in p.db.task(hand)["spec"]
+
+
+@pytest.mark.parametrize("status", ["waiting", "blocked", "review", "pushing"])
+def test_restriction_tools_folds_hits_only_into_a_family_task_that_will_still_act_on_them(env, status):
+    """A waiting or blocked task of the family takes new hits; one in review or pushing would land without
+    them (and its labels would then skip them), so a new task is queued."""
+    from ttp import restriction_audit as ra
+    _gate_audit(env)
+    p = make(env)
+    tid = p.db.q("SELECT id FROM tasks WHERE title=?", (ra.TASK_TITLE,))[0]["id"]
+    p.db.x("UPDATE tasks SET status=? WHERE id=?", (status, tid))
+    (p.root / "bin" / "lever.sh").write_text("#!/bin/sh\nY=LEVER_FLAG\n")
+    out = ra.restriction_tools(p, [("Keep LEVER_FLAG exported (user msg #2).", "", "its case is gone")], [])
+    folds = status in ("waiting", "blocked")
+    assert (f"open task #{tid}" in out[0]) == folds, out
+    assert len(p.db.q("SELECT id FROM tasks WHERE title=?", (ra.TASK_TITLE,))) == (1 if folds else 2)
+    assert ("bin/lever.sh:2" in p.db.task(tid)["spec"]) == folds
+
+
 def test_the_charter_guard_tells_a_users_loosening_to_go_in_as_written(env):
     """A user's loosening the guard refuses is sent back as a quoted resend on their word: no `over`, no
     end they did not give; the temporary-exception route only when their words make it temporary."""
