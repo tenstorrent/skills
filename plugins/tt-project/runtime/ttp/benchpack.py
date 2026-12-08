@@ -98,9 +98,10 @@ def strip_prompt(text: str) -> str:
     return strip_delivery("\n".join(out)).strip() + "\n"
 
 
-# The ask-Opus switch lines (glmassist.prompt_lines), whatever limits the original run had.
+# The ask-Opus switch lines (glmassist.prompt_lines), whatever limits the original run had, and the guard's older
+# headless scratch line.
 ASSIST_LINE = re.compile(r"^(?:Before your first edit, run `ttp advise --plan |When you are stuck or unsure, ask Opus "
-                         r"with `ttp advise ).*\n?", re.M)
+                         r"with `ttp advise |Keep scratch files in \$TMPDIR ).*\n?", re.M)
 # A GLM run's headed sections (the bounce contracts, the code runs' reviews and self-check lines): cut by heading so
 # the text an older release gave a run goes too, not only today's (the guard's two sections included).
 GLM_SECTION = re.compile(r"\n\n## (?:Needs Opus|Before you hand off:|What the guard refuses|The allowed ways)[^\n]*"

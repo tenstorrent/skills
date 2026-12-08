@@ -287,7 +287,8 @@ def test_pack_strips_the_glm_blocks_an_older_release_gave_the_run_and_a_code_arm
            "\n\n## Before you hand off: tests and spec steps\nOlder tests line.\n" + glmwork.NO_COMMIT_LINE
            + "\n\n## Needs Opus or deep thinking (your exit)\nOlder bounce line.\n"
            "\n\n## What the guard refuses, and the allowed way (older)\nOlder guard line.\n"
-           "\n\n## The allowed ways\n- Older scratch rule.\n")
+           "\n\n## The allowed ways\n- Older scratch rule.\n"
+           "\nKeep scratch files in $TMPDIR (a folder of your own) or your worktree: Older scratch line.\n")
     i = _BP_PROMPT.index("Acceptance:")
     _bp_run(tmp_path, db, 73, _BP_PROMPT[:i] + old + "\n" + _BP_PROMPT[i:])
     t = benchpack.attach(task, db, tmp_path / "b")
