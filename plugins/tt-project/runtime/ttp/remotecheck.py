@@ -71,9 +71,9 @@ RUN_PID = ".git/ttp-run.pid"   # the run script's pid in the run folder: checksp
 SCRATCH_BASE = "/tmp"   # a run's temp root goes here (scratch_dir): short on every host
 # Removes each folder given that is this user's and no link; a tree a check made read-only gets write and search
 # rights first. One line names a folder still left, never rm's own errors (a run's output stays readable).
-RM_FN = ('_ttp_rm() { for d; do [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue; '
-         'rm -rf "$d" 2>/dev/null || { chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d" 2>/dev/null; } '
-         '|| echo "ttp: could not remove $d" >&2; done; }\n')
+RM_FN = ('_ttp_rm() { for _d; do [ -d "$_d" ] && [ ! -L "$_d" ] && [ -O "$_d" ] || continue; '
+         'rm -rf "$_d" 2>/dev/null || { chmod -R u+rwX "$_d" 2>/dev/null; rm -rf "$_d" 2>/dev/null; } '
+         '|| echo "ttp: could not remove $_d" >&2; done; }\n')
 NO_ENV = "no-env"     # ... and when the pinned Python env cannot be made there (runnerenv.remote_lines): a host fault
 NO_WRAP = "no-wrap"   # the exit marker's form when the remote wrapper is missing there: a host fault
 WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP_REFUSED_ENV): a host fault
