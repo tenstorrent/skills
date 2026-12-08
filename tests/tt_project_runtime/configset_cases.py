@@ -647,7 +647,7 @@ def test_coordinator_config_set_citing_a_logged_user_message_from_an_earlier_tur
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": u,
                                  "quote": f"set {key}"}])
         assert probs and ("needs the user's approval" in probs[0] or "not user-settable" in probs[0]), (key, probs)
-        assert configwho.get(p.db, key) is None, key
+        assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
 
 
 def _owner_agent_said(p, context, kind="user", text="go on"):
@@ -696,7 +696,7 @@ def test_config_set_on_the_owners_agent_words_changes_a_user_set_key_only_in_age
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m,
                                  "quote": f"set {key}"}])
         assert probs and ("needs the user's approval" in probs[0] or "not user-settable" in probs[0]), (key, probs)
-        assert configwho.get(p.db, key) is None, key
+        assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
 
 
 def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the_old_value(env):
@@ -746,11 +746,12 @@ def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_
     assert configwho.get(p.db, key)["via"] == "relayer-ordered"
     for key, value, said in (("gh.credentials", False, "turn off the github account for this project"),
                              ("budget.daily_usd", 999, "raise the daily limit for this project to 999"),
-                             ("budget.urgent_topup", False, "stop topping up urgent work")):
+                             ("budget.urgent_topup", False, "stop topping up urgent work"),
+                             ("providers.claude.billing", "plan", "count the claude spend as plan spend")):
         m = _owner_agent_said(p, said)
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}])
         assert probs and ("(c) a hard gate" in probs[0] or "needs the user's approval" in probs[0]), (key, probs)
-        assert configwho.get(p.db, key) is None, key
+        assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
 
 
 def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):

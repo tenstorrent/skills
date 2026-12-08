@@ -8972,20 +8972,14 @@ def _granted_by(db, a: dict, key: str, own: list[int], needs_word: bool) -> list
     return [r["id"] for r in rows if quote in " ".join(str(r["text"] or "").split()).lower()]
 
 
-# A budget setting, or one that holds a credential (its last part names one: `gh.credentials`, not `max_tokens`):
-# relay.HELD class (c) for an owner's-agent order, read from the key. Spend caps and access keys stop earlier
-# (needs_users_word, HELD_SETTING); a quote that only mentions credentials names no such setting.
-_CREDENTIAL_KEY = re.compile(r"^budget\.|(?:^|[._])(?:token|secret|password|passwd|credentials?|api_?key|login)$")
-
-
 def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int], bool]:
     """([id], by_agent) when config_set `a` cites the user's own logged message from any turn: `user_msg` names
     an inbound user message (none the harness posted, never a relayer's findings) whose own words, not a
     relayer's context, hold `quote` (3+ chars, case and spacing aside), and that is newer than any value the
     user set for `key` since. With `agent` (relay.agent_orders) the owner's own agent's context and findings
     count too, as restriction_source.check reads them: then `by_agent` is True when only they hold `quote`, a
-    budget or credential key (_CREDENTIAL_KEY), or a quote, key or value in relay.HELD class (a) or (b), raises ValueError
-    (relay.held_refusal), and a quote of fewer than
+    spend, billing or credential key (relay.HELD class (c) read from the name), or a quote, key or value in
+    relay.HELD class (a) or (b), raises ValueError (relay.held_refusal), and a quote of fewer than
     relay.CONTENT uncommon words ("off") names no change. Else ([], False): the value is
     the coordinator's."""
     mid, quote = str(a.get("user_msg") or "").strip(), echoes._flat(a.get("quote"))
@@ -9003,10 +8997,12 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
         return [int(mid)], False
     if not (agent and quote in echoes._flat(ctx)):
         return [], False
-    if _CREDENTIAL_KEY.search(key.lower()):
-        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", key, "the setting name"))
+    name = re.sub(r"[._]", " ", key)
+    if relay.held_match(name)[0] == "gate":   # class (c) is the setting's: a spend, billing or credential key
+        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", relay.held_match(name)[1],
+                                            "the setting name"))
     value = "" if a.get("value") is None else json.dumps(a.get("value"))
-    cls, words = relay.held_match(f"{a.get('quote')} {re.sub(r'[._]', ' ', key)} {value}", skip=("gate",))
+    cls, words = relay.held_match(f"{a.get('quote')} {name} {value}", skip=("gate",))
     if cls:
         raise ValueError(relay.held_refusal(f"config_set {key}", cls, words,
                                             f"the quote, key or value of message #{mid}"))
