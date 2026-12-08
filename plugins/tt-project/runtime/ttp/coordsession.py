@@ -278,7 +278,7 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
 def prefix_record(key: str, system: str | None, context: str | None, schema: dict | None) -> dict:
     """What a session wake's changed_block() compares: the prompt texts and the schema's hash."""
     return {"key": key, "system": system or "", "context": context or "",
-            "schema": _sha(json.dumps(schema, sort_keys=True))}
+            "schema": _part_hash(json.dumps(schema, sort_keys=True))}
 
 
 def acked_prefix(p) -> dict:
@@ -422,14 +422,14 @@ def limit(cfg: dict, state, model: str = "") -> float:
     compact_margin_tokens."""
     st = state if isinstance(state, dict) else {}
     if shrink_due(st):   # the agent's own switch fires at once (wakecost.py)
-        return min(_limit(cfg, st, model), as_float(st.get("context_tokens"), 0))
-    return _limit(cfg, st, model)
+        return min(_compact_limit(cfg, st, model), as_float(st.get("context_tokens"), 0))
+    return _compact_limit(cfg, st, model)
 
 
 def compact_target(cfg: dict, state, model: str = "") -> int:
     """The size a compaction should leave: compact_target_frac of limit() (0: no target)."""
     frac = as_float(settings(cfg).get("compact_target_frac"), DEFAULTS["compact_target_frac"])
-    return int(_limit(cfg, state if isinstance(state, dict) else {}, model) * frac) if 0 < frac < 1 else 0
+    return int(_compact_limit(cfg, state if isinstance(state, dict) else {}, model) * frac) if 0 < frac < 1 else 0
 
 
 def compaction_fault(row: dict, want: int) -> str:
@@ -460,7 +460,7 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     if not (asked_window(cfg, model) or RUN_MODELS.get(model, model).endswith(LONG_SUFFIX)):
         window = min(window, DEFAULT_WINDOW)   # a window the agent reports for a known model is not asked for
     near = window - as_float(settings(cfg).get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"])
-    return int(max(near, _limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
+    return int(max(near, _compact_limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
 
 
 def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str = "") -> dict:
@@ -483,7 +483,7 @@ def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str
     return st
 
 
-def _limit(cfg: dict, st: dict, model: str) -> float:
+def _compact_limit(cfg: dict, st: dict, model: str) -> float:
     s = settings(cfg)
     fixed = as_float(s.get("compact_tokens"), 0)
     if fixed > 0:
@@ -623,7 +623,7 @@ def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
     st = dict(state) if isinstance(state, dict) else {}
     fails = [t for t in (st.get("failures") or []) if isinstance(t, (int, float)) and now - t < 3600] + [now]
     # Auto-compaction thrashing is the compact window's fault, not the session's: the same session resumes
-    # in place with a window clear of the cold cap (_limit), never counted toward the next session.
+    # in place with a window clear of the cold cap (_compact_limit), never counted toward the next session.
     thrash = bool(THRASH.search(str(error or "")))
     run = int(as_float(st.get("idle_fails"), 0)) + 1 if idle and not thrash else 0
     st.update({"failures": fails, "rerun": True, "last_why": "resume failed", "fail_error": error,
@@ -642,7 +642,7 @@ def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
     return st, False
 
 
-def _sha(text: str) -> str:
+def _part_hash(text: str) -> str:
     """A section's or row's hash, without its provenance delimiters (spans.strip): a new tag each turn is
     no change."""
     return hashlib.sha256(spans.strip(str(text)).encode("utf-8", "replace")).hexdigest()[:16]
@@ -650,7 +650,7 @@ def _sha(text: str) -> str:
 
 def fingerprint(seen) -> str:
     """The per-turn collapse baseline (coordinator.DIGEST_SEEN_KEY) as one hash."""
-    return _sha(json.dumps(seen or {}, sort_keys=True, default=str))
+    return _part_hash(json.dumps(seen or {}, sort_keys=True, default=str))
 
 
 def _keyed(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -663,7 +663,7 @@ def _keyed(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return out
 
 
-def _label(text: str) -> str:
+def _section_label(text: str) -> str:
     first = text.lstrip("\n").split("\n", 1)[0].lstrip("#").strip()
     return re.split(r"[:(]", first)[0].strip()[:60] or "?"
 
@@ -672,7 +672,7 @@ def _unticked(text: str) -> str:
     return _READ_RE.sub("(read)", TICKS.sub("", text))
 
 
-def _body(key: str, text: str) -> str:
+def _hashed_body(key: str, text: str) -> str:
     """What is hashed of a section: HEAD without its time header line, ROWS and COURSE without ages."""
     if key == HEAD:
         return text.split("\n", 1)[1] if "\n" in text else ""
@@ -681,7 +681,8 @@ def _body(key: str, text: str) -> str:
 
 def sections(parts: list[tuple[str, str]]) -> dict:
     """{key: [hash, label, hash without ages]} of a digest's (section, text) parts."""
-    return {k: [_sha(_body(k, t)), _label(_body(k, t) or t), _sha(_unticked(_body(k, t)))]
+    return {k: [_part_hash(_hashed_body(k, t)), _section_label(_hashed_body(k, t) or t),
+                _part_hash(_unticked(_hashed_body(k, t)))]
             for k, t in _keyed(parts)}
 
 
@@ -698,25 +699,25 @@ def _key_rows(text: str, section: str = ROWS) -> list[tuple[str, str]] | None:
                 return None
             out.append((CUT_KEY, ln))
             continue
-        out.append((_row_key(section, ln) or f"~{_sha(_unticked(ln))}", ln))
+        out.append((_row_key(section, ln) or f"~{_part_hash(_unticked(ln))}", ln))
     keys = [k for k, _ in out]
     return None if len(set(keys)) < len(keys) else out
 
 
-def _head(text: str) -> str:
+def _header_hash(text: str) -> str:
     """A section's header line without its counts or a note after ';' in its closing parenthesis (the Open
     tasks overlap advice comes and goes with its rows; the delta sends the header as it is now), hashed."""
-    return _sha(re.sub(r"\d+", "#", re.sub(r";[^()]*\)$", ")", text.split("\n", 1)[0])))
+    return _part_hash(re.sub(r"\d+", "#", re.sub(r";[^()]*\)$", ")", text.split("\n", 1)[0])))
 
 
 def rows(parts: list[tuple[str, str]]) -> dict:
-    """{section: {"head": _head(), "rows": {row key: hash without ages}}} of the Open tasks and Course
+    """{section: {"head": _header_hash(), "rows": {row key: hash without ages}}} of the Open tasks and Course
     check sections when their rows have stable keys, in row order."""
     out = {}
     for key, text in _keyed(parts):
         got = _key_rows(text, key.split("#")[0]) if key.split("#")[0] in (ROWS, COURSE) else None
         if got is not None:
-            out[key] = {"head": _head(text), "rows": {k: _sha(_unticked(ln)) for k, ln in got}}
+            out[key] = {"head": _header_hash(text), "rows": {k: _part_hash(_unticked(ln)) for k, ln in got}}
     return out
 
 
@@ -725,10 +726,10 @@ def _row_delta(key: str, text: str, before) -> str | None:
     then the added and changed rows, each whole; None when it goes whole (_key_rows, a header changed in
     more than its counts, more than half its rows changed, or the rows it kept in another order)."""
     now = _key_rows(text, key.split("#")[0])
-    old = before.get("rows") if isinstance(before, dict) and before.get("head") == _head(text) else None
+    old = before.get("rows") if isinstance(before, dict) and before.get("head") == _header_hash(text) else None
     if now is None or not isinstance(old, dict):
         return None
-    hashes = {k: _sha(_unticked(ln)) for k, ln in now}
+    hashes = {k: _part_hash(_unticked(ln)) for k, ln in now}
     if [k for k, _ in now if k in old] != [k for k in old if k in hashes]:
         return None
     added = [(k, ln) for k, ln in now if k not in old]
@@ -873,13 +874,13 @@ def session_prompt(p, provider: str | None = None) -> dict:
     features = coordinator_session_features(p, session_tools(p, provider))   # one set for the render and its digest
     role, paths, context = coordinator_session_role(p, features=features).rstrip(), block(p), f"# CHARTER\n{charter}\n"
     return {"system": f"{rules}{role}\n\n{paths}", "context": context,
-            "parts": {"template": _sha(role), "charter": _sha(rules + "\0" + context),
-                      "standing": _sha(json.dumps([sorted(features[0]), paths]))}}
+            "parts": {"template": _part_hash(role), "charter": _part_hash(rules + "\0" + context),
+                      "standing": _part_hash(json.dumps([sorted(features[0]), paths]))}}
 
 
 def prefix_parts(parts, schema: dict | None, provider: str) -> dict:
     """The per-part digests of prefix_key()'s inputs: session_prompt()'s parts and the rest."""
-    return {**(parts if isinstance(parts, dict) else {}), "rest": _sha(json.dumps([schema, provider], sort_keys=True))}
+    return {**(parts if isinstance(parts, dict) else {}), "rest": _part_hash(json.dumps([schema, provider], sort_keys=True))}
 
 
 def changed_parts(state, parts: dict) -> list[str] | None:
@@ -918,13 +919,13 @@ def order_claim(db, line: str, agent: bool = False, strict: bool = True) -> str:
             said += [own, ctx if agent else ""]
     if not any(said):
         return f"msg #{', #'.join(map(str, ids))} is no logged message from the user"
-    words = _plain("\n".join(said))
-    if bad := next((q for q in quotes if not _plain(q) or _plain(q) not in words), None):
+    words = _verbatim_form("\n".join(said))
+    if bad := next((q for q in quotes if not _verbatim_form(q) or _verbatim_form(q) not in words), None):
         return f"{bad[:120]!r} is not in the user's own words of msg #{', #'.join(map(str, ids))}"
     return ""
 
 
-def _plain(text: str) -> str:
+def _verbatim_form(text: str) -> str:
     """`text` compared for the verbatim check: case, whitespace, quote style and punctuation aside."""
     from .restriction_source import _loose
     return " ".join(_PUNCT_RE.sub(" ", _loose(text)).split())
@@ -946,7 +947,7 @@ def normal_form(p, a: dict, _batch: list, _home: str, now: float):
         lines = v.split("\n") if isinstance(v, str) and CLAIM_RE.search(v) else []
         for i, line in enumerate(lines):
             if order_claim(p.db, line, agent, strict=False) \
-                    and not order_claim(p.db, fixed := _cited(p.db, _unlisted(line), now), agent, strict=False):
+                    and not order_claim(p.db, fixed := _with_message_cite(p.db, _unlisted(line), now), agent, strict=False):
                 lines[i] = fixed
                 notes.append(f"{f}={fixed.strip()[:200]!r} (was: {line.strip()[:200]!r})")
         if lines:
@@ -968,16 +969,16 @@ def _unlisted(line: str) -> str:
     return _QUOTE_RE.sub(items, line)
 
 
-def _cited(db, line: str, now: float) -> str:
+def _with_message_cite(db, line: str, now: float) -> str:
     """`line` with '(msg #N)' added when it cites no message and the own words of exactly one user message
     of the last CITE_WINDOW_S hold each of its quotes."""
     from . import relay
-    quotes = [_plain(q) for q in _quotes(line)]
+    quotes = [_verbatim_form(q) for q in _quotes(line)]
     if _MSG_RE.search(line) or not quotes or not all(quotes):
         return line
     hits = [r["id"] for r in db.q("SELECT id, text, context FROM messages WHERE direction='in' AND kind='user' "
                                   "AND COALESCE(provenance,'')!='system' AND ts>=? ORDER BY id", (now - CITE_WINDOW_S,))
-            if all(q in _plain(relay.split(r["text"] or "", r["context"])[0]) for q in quotes)]
+            if all(q in _verbatim_form(relay.split(r["text"] or "", r["context"])[0]) for q in quotes)]
     return f"{line.rstrip()} (msg #{hits[0]})" if len(hits) == 1 else line
 
 
