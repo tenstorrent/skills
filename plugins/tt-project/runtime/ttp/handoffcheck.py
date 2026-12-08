@@ -439,6 +439,11 @@ def _head_git(root: Path, *args: str, deadline: float | None = None) -> str:
     return got.stdout if got.returncode == 0 else ""
 
 
+def _cut(deadline: float | None) -> bool:
+    """Whether `deadline` has passed, so a _head_git read may have been cut short: git could not tell."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def defined_gap(root: Path, head: str, handoff: dict, deadline: float | None = None) -> str | None:
     """The line a GLM hand-off owes for each file:line on its self-check's `defined:` line that the head does not
     hold: no such file (a path matches a head file exactly or as its unique suffix), a line past the file's end, or
@@ -466,7 +471,7 @@ def defined_gap(root: Path, head: str, handoff: dict, deadline: float | None = N
         elif names and not any(n in lines[num - 1] or re.split(r"[<{*]", n)[0] in lines[num - 1]
                                or n.rsplit(".", 1)[-1] in lines[num - 1] for n in names):
             bad.append(f"{cite.group(0)}: the line does not hold `{names[0]}`: {lines[num - 1].strip()[:120]}")
-    if not bad:
+    if not bad or _cut(deadline):
         return None
     return ("Your `defined:` line cites what your head does not hold:\n" + "\n".join(bad[:COVER_SHOW]) +
             "\nCite the file:line that defines each name (grep it at your head), or stop using a name nothing defines.")
@@ -505,7 +510,7 @@ def literals_gap(root: Path, fork: str, diff_text: str, deadline: float | None =
     if not found or not fork:
         return None
     held = _head_git(root, "grep", "-h", "-o", "-F", *(a for n in found for a in ("-e", n)), fork, "--", deadline=deadline)
-    if deadline is not None and time.monotonic() >= deadline:   # cut short: git could not tell
+    if _cut(deadline):
         return None
     known = GIT_REFS | set(held.split("\n"))
     left = [why for name, why in found.items() if name not in known]

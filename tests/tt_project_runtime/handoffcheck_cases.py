@@ -2071,6 +2071,7 @@ def test_the_defined_literals_and_callers_git_reads_stop_at_the_checks_deadline_
         waits.append(kw["timeout"])
         time.sleep(kw["timeout"])
         raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+    real = gitmemo.run
     monkeypatch.setattr(gitmemo, "run", slow)
     handoff = {"self_check": "defined: `judge` runtime/ttp/share.py:1"}
     checks = (lambda d: handoffcheck.defined_gap(tmp_path, "HEAD", handoff, d),
@@ -2082,6 +2083,9 @@ def test_the_defined_literals_and_callers_git_reads_stop_at_the_checks_deadline_
             t0 = time.monotonic()
             assert check(t0 + left) is None, "git cut short tells nothing"
             assert time.monotonic() - t0 < 2 and bool(waits) == calls and all(0 < w <= 0.5 for w in waits), (left, waits)
+    first = iter((real,))   # its file list in time, then the file's read cut short: no "the file has 0 lines"
+    monkeypatch.setattr(gitmemo, "run", lambda cmd, **kw: next(first, slow)(cmd, **kw))
+    assert handoffcheck.defined_gap(tmp_path, "HEAD", handoff, time.monotonic() + 0.5) is None
 
 
 def test_a_glm_hand_off_gets_the_defined_literals_and_callers_lines_in_the_one_send_back(env, tmp_path):
