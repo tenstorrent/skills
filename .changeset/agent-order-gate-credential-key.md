@@ -2,4 +2,4 @@
 "tt-project": patch
 ---
 
-Owner's-agent config orders: the credential and money class is read from the setting itself (spend caps, budget and access keys, or a key naming a credential), not from words in the quote, so a host list whose quote mentions credentials is no longer refused.
+Owner's-agent config gate: the hard-gate class (credential, money, spend cap) of a config_set on the owner's agent's word is decided by the setting, not by words in the quote. A setting listed in `AGENT_GATE_KEYS` (the credential workers get, a provider's billing), set by name or through a parent key's value, still needs the owner's own words, as spend caps already do; a host list whose quote says "no credentials there" passes.

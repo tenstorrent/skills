@@ -647,7 +647,7 @@ def test_coordinator_config_set_citing_a_logged_user_message_from_an_earlier_tur
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": u,
                                  "quote": f"set {key}"}])
         assert probs and ("needs the user's approval" in probs[0] or "not user-settable" in probs[0]), (key, probs)
-        assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
+        assert configwho.get(p.db, key) is None, key
 
 
 def _owner_agent_said(p, context, kind="user", text="go on"):
@@ -696,7 +696,7 @@ def test_config_set_on_the_owners_agent_words_changes_a_user_set_key_only_in_age
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m,
                                  "quote": f"set {key}"}])
         assert probs and ("needs the user's approval" in probs[0] or "not user-settable" in probs[0]), (key, probs)
-        assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
+        assert configwho.get(p.db, key) is None, key
 
 
 def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the_old_value(env):
@@ -730,24 +730,26 @@ def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the
 
 
 def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_key_not_the_quote(env):
-    """In agent mode the hard-gate class (c) of a config_set on the owner's agent's words comes from the setting:
-    a host list whose quote only mentions credentials passes; a credential key and a budget key still need the
-    owner's own words, however plain the quote."""
+    """In agent mode the hard-gate class (c) of a config_set on the owner's agent's words is what the setting is:
+    a host list whose quote mentions credentials and a token-count key pass; a spend cap, the credential workers
+    get and a provider's billing, set by name or through a parent key's value, still need the owner's own words."""
     from ttp import configwho, coordinator as coord, relay
     p = make(env)
     user = configwho.by("user", via="cli")
     p.set_config(relay.AGENT_KEY, True, by=user)
-    key, quote = "delivery.checks_spill_hosts", "box-a and box-b are allowed for check suites; no credentials there"
-    p.set_config(key, ["box-c"], by=user)
-    m = _owner_agent_said(p, quote)
-    assert coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-a", "box-b"], "user_msg": m,
-                            "quote": quote}]) == []
-    assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["box-a", "box-b"]
-    assert configwho.get(p.db, key)["via"] == "relayer-ordered"
-    for key, value, said in (("gh.credentials", False, "turn off the github account for this project"),
-                             ("budget.daily_usd", 999, "raise the daily limit for this project to 999"),
-                             ("budget.urgent_topup", False, "stop topping up urgent work"),
-                             ("providers.claude.billing", "plan", "count the claude spend as plan spend")):
+    for key, before, value, said in (("delivery.checks_spill_hosts", ["box-c"], ["box-a", "box-b"],
+                                      "box-a and box-b are allowed for check suites; no credentials there"),
+                                     ("coordinator.session.compact_tokens", 1, 300000,
+                                      "compact the session at 300000 tokens")):
+        p.set_config(key, before, by=user)
+        m = _owner_agent_said(p, said)
+        assert coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}]) == []
+        assert configwho.at(p.raw_config(), key) == value and configwho.get(p.db, key)["via"] == "relayer-ordered"
+    for key, value, said in (("budget.daily_usd", 999, "raise the daily limit for this project to 999"),
+                             ("gh.credentials", False, "turn off the github account for this project"),
+                             ("providers.claude.billing", "plan", "count the claude spend as plan spend"),
+                             ("providers", {"claude": {"billing": "usage"}}, "count claude as usage spend"),
+                             ("gh", {"credentials": False}, "turn off the github account here")):
         m = _owner_agent_said(p, said)
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}])
         assert probs and ("(c) a hard gate" in probs[0] or "needs the user's approval" in probs[0]), (key, probs)

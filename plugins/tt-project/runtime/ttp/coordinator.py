@@ -12,6 +12,7 @@ reading files, running commands or thinking hard becomes a task for a worker ins
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import functools
 import hashlib
 import json
@@ -2046,6 +2047,17 @@ OFF_VALUE = {"coordinator.session.tools": "read_only", "delivery.own_push": "off
 USER_ONLY_ADVICE = " (user-only setting: ask the user)"
 CONFIG_CMD = re.compile(r"\bttp config \S+ (?P<key>[\w.]+)(?P<val> \S+)?(?P<marked>" + re.escape(USER_ONLY_ADVICE) + ")?")
 
+# The relay.HELD class (c) settings outside needs_users_word: the credential workers get and how a provider's
+# spend is counted. The owner's agent's words alone never set one (_logged_grant).
+AGENT_GATE_KEYS = ("gh.credentials", "providers.*.billing")
+
+
+def _leaves(node, dotted: str) -> set[str]:
+    """The dotted keys of the settings that `node`, written at `dotted`, holds (itself when not a mapping)."""
+    if not isinstance(node, dict) or not node:
+        return {dotted}
+    return set().union(*(_leaves(v, f"{dotted}.{k}") for k, v in node.items()))
+
 
 def user_only_change(raw: dict, key: str, val) -> str | None:
     """The user-only setting (needs_users_word) that writing `val` at `key` into the project.json
@@ -2069,11 +2081,7 @@ def user_only_change(raw: dict, key: str, val) -> str | None:
             return None
     node[key.split(".")[-1]] = val
 
-    def leaves(node, dotted):
-        if not isinstance(node, dict) or not node:
-            return {dotted}
-        return set().union(*(leaves(v, f"{dotted}.{k}") for k, v in node.items()))
-    for k in sorted(leaves(at(raw, key), key) | leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
+    for k in sorted(_leaves(at(raw, key), key) | _leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
         k = next((n for n in NEEDS_USER if k.startswith(n + ".")), k)
         new = at(after, k)
         if new != at(raw, k) and needs_users_word(k) and not (k in SAFE_WHEN_OFF and new in (False, "", [])):
@@ -8978,7 +8986,7 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
     relayer's context, hold `quote` (3+ chars, case and spacing aside), and that is newer than any value the
     user set for `key` since. With `agent` (relay.agent_orders) the owner's own agent's context and findings
     count too, as restriction_source.check reads them: then `by_agent` is True when only they hold `quote`, a
-    spend, billing or credential key (relay.HELD class (c) read from the name), or a quote, key or value in
+    setting in AGENT_GATE_KEYS (relay.HELD class (c), the key or one its value writes), or a quote, key or value in
     relay.HELD class (a) or (b), raises ValueError (relay.held_refusal), and a quote of fewer than
     relay.CONTENT uncommon words ("off") names no change. Else ([], False): the value is
     the coordinator's."""
@@ -8997,12 +9005,12 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
         return [int(mid)], False
     if not (agent and quote in echoes._flat(ctx)):
         return [], False
-    name = re.sub(r"[._]", " ", key)
-    if relay.held_match(name)[0] == "gate":   # class (c) is the setting's: a spend, billing or credential key
-        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", relay.held_match(name)[1],
-                                            "the setting name"))
+    gated = sorted(k for k in _leaves(a.get("value"), key) for g in AGENT_GATE_KEYS   # a key or a parent of one
+                   if fnmatch.fnmatchcase(k, ".".join(g.split(".")[:k.count(".") + 1])))
+    if gated:   # class (c) is what the setting is, never a word in the quote
+        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", gated[0], "the setting name (AGENT_GATE_KEYS)"))
     value = "" if a.get("value") is None else json.dumps(a.get("value"))
-    cls, words = relay.held_match(f"{a.get('quote')} {name} {value}", skip=("gate",))
+    cls, words = relay.held_match(f"{a.get('quote')} {re.sub(r'[._]', ' ', key)} {value}", skip=("gate",))
     if cls:
         raise ValueError(relay.held_refusal(f"config_set {key}", cls, words,
                                             f"the quote, key or value of message #{mid}"))
