@@ -349,10 +349,13 @@ case " $* " in *" -fN "*)
   [ -z "$FAKE_OPEN_ERR" ] || echo "$FAKE_OPEN_ERR" >&2
   [ "${FAKE_RC:-0}" != 0 ] || [ -z "$FAKE_MASTER" ] || : > "$FAKE_MASTER"
   exit "${FAKE_RC:-0}" ;; esac
-# The wrapper's slow-master probe (ControlMaster=no) takes FAKE_PROBE_DELAY s, logs its end, then replaces the master
-# (FAKE_SWAP: a new pid in FAKE_MPID) and fails with FAKE_PROBE_RC when set; the caller's own command takes FAKE_CMD_DELAY s.
-case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_PROBE_DELAY" ] || { sleep "$FAKE_PROBE_DELAY"; echo probe-end >> "$FAKE_LOG"; }
-  [ -z "$FAKE_SWAP" ] || echo 777 > "$FAKE_MPID"; [ -z "$FAKE_PROBE_RC" ] || exit "$FAKE_PROBE_RC" ;;
+# The wrapper's slow-master probe (ControlMaster=no) replaces the master first (FAKE_SWAP: a new pid in FAKE_MPID),
+# takes FAKE_PROBE_DELAY s, logs its end (also when TERM ends it), and fails with FAKE_PROBE_RC when set; the caller's
+# own command takes FAKE_CMD_DELAY s.
+case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_SWAP" ] || echo 777 > "$FAKE_MPID"
+  [ -z "$FAKE_PROBE_DELAY" ] || { trap 'kill $z; echo probe-end >> "$FAKE_LOG"; exit 143' TERM
+    sleep "$FAKE_PROBE_DELAY" & z=$!; wait $z; echo probe-end >> "$FAKE_LOG"; }
+  [ -z "$FAKE_PROBE_RC" ] || exit "$FAKE_PROBE_RC" ;;
   *ControlMaster=auto*) [ -z "$FAKE_CMD_DELAY" ] || sleep "$FAKE_CMD_DELAY" ;; esac
 [ -n "$FAKE_PID" ] && { echo $$ > "$FAKE_PID"; exec sleep "${FAKE_SLEEP:-30}"; }
 case " $* " in *"ControlMaster=auto"*) [ -n "$FAKE_MUX_FAIL" ] && { echo "mux_client_hello_exchange: write packet: Broken pipe" >&2; exit 255; } ;; esac
@@ -556,9 +559,10 @@ def _slow_mux_run(tmp_path, calls=1, **extra):
                                timeout=30)
             assert r.returncode == 0
         stops, end = th / "ssh-mux-stops.log", time.time() + 15
-        while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end and not stops.exists() and "probe-end" not in (tmp_path / "log").read_text():
+        while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end and not stops.exists() \
+                and not any(w in (tmp_path / "log").read_text() for w in ("probe-end", " -O stop ")):
             time.sleep(0.1)
-        time.sleep(1)   # a stop after the probe's end
+        time.sleep(1)   # a stop after the probe's end, or the stop's record after the stop
         return (tmp_path / "log").read_text().splitlines(), cm, stops.read_text().splitlines() if stops.exists() else []
     finally:
         shutil.rmtree(cm)
@@ -576,13 +580,13 @@ def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_pat
 
 
 def test_the_ssh_wrapper_records_no_stop_that_ssh_refused(tmp_path):
-    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3, FAKE_STOP_RC=255)
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=30, FAKE_STOP_RC=255)
     assert len([x for x in log if " -O stop " in x]) == 1 and not stops
 
 
 @pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4},
-                                   {"FAKE_PROBE_DELAY": 3, "FAKE_PROBE_RC": 255}, {"FAKE_PROBE_DELAY": 3, "FAKE_SWAP": 1}],
-                         ids=["fast setup", "long remote command", "slow probe failed", "master replaced meanwhile"])
+                                   {"FAKE_PROBE_DELAY": 1, "FAKE_PROBE_RC": 255}, {"FAKE_PROBE_DELAY": 3, "FAKE_SWAP": 1}],
+                         ids=["fast setup", "long remote command", "probe failed", "master replaced meanwhile"])
 def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, extra):
     log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_MPID=tmp_path / "mpid", **extra)
     assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops

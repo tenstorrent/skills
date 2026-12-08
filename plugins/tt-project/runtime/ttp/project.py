@@ -722,8 +722,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # reach_probe_s: each listed machine gets a harmless `ssh <alias> true` at most this often (reach.py);
     # reach_fresh_min: a "can't reach <machine>" claim needs a probe this recent, else it is marked;
     # reach_cmd: {alias: shell command} run instead of that ssh (exit 0 = reachable), for hosts that limit connection starts.
-    # slow_mux_s: a shared connection whose session setup (timed by a background `true`, at most once a minute
-    # per host) takes this long or longer is stopped, so the next ssh opens a fresh one; 0 = off.
+    # slow_mux_s: a shared connection whose session setup (a background `true`, at most once a minute per host,
+    # ended at this limit) is not done in this many seconds is stopped, so the next ssh opens a fresh one; 0 = off.
     "ssh": {"reuse": True, "reach_probe_s": 1200, "reach_fresh_min": 30, "reach_cmd": {}, "slow_mux_s": 20},
     # `ttp bench run` (benchrun.py): arms {name: {provider, model, effort}} (none shipped) and the
     # limits every cell gets alike.

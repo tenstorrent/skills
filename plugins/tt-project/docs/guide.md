@@ -2734,8 +2734,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   there means that route is down, it never backs off, and its lock is kept per alias and port, so one
   forward never holds up another. A shared connection can stay up yet make every command wait
   minutes to start; at most once a minute per host, a call that reuses one also times a background
-  `ssh <host> true` through it alone, and one that succeeds but takes `ssh.slow_mux_s` seconds or longer
-  (default 20, 0 = off) while the same connection is still up stops it gracefully (`ssh -O stop`: commands already running carry on), so
+  `ssh <host> true` through it alone, and one still not done after `ssh.slow_mux_s` seconds
+  (default 20, 0 = off) is ended and, while the same connection is still up, stops it gracefully (`ssh -O stop`: commands already running carry on), so
   the next call opens a fresh one. Each stop adds a line to `~/.tt-project/ssh-mux-stops.log`
   (`<epoch> <host> <socket name> <seconds>`). Turn sharing off with
   `ttp config <name> ssh.reuse false`.
