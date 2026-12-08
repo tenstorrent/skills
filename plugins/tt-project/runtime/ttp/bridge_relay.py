@@ -89,6 +89,17 @@ CONNECT_DEADLINE_S = 15.0   # one upstream connect, name lookup and every addres
 MAX_CARRIED = 64   # carried connections per listener; more are closed at once while these last
 MAX_CARRIED_ALL = 512   # in the whole relay, lowered to fit its open-file limit (fit_carried)
 FD_RESERVE = 64   # descriptors kept free for listeners, logs and the session
+STAMP = "%Y-%m-%dT%H:%M:%S%z"   # each log line's head: local time to the second with its UTC offset
+STAMPED = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} ")   # a line that already carries one
+
+
+def stamp() -> str:
+    return time.strftime(STAMP)
+
+
+def log(msg: str) -> None:
+    """One line of the service log, headed by the local time, so an outage can be dated from the log alone."""
+    print(f"{stamp()} {msg}", file=sys.stderr, flush=True)
 
 
 def parse_spec(spec: str) -> tuple[str, str, str]:
@@ -204,7 +215,7 @@ def _handle(conn: socket.socket, host: str, iface: str) -> None:
         try:
             up = bound_connect(host, iface)
         except OSError as e:
-            print(f"ttp bridge relay: {host}{f' over {iface}' if iface else ''}: {e}", file=sys.stderr, flush=True)
+            log(f"ttp bridge relay: {host}{f' over {iface}' if iface else ''}: {e}")
             return
         ended = threading.Event()
 
@@ -308,12 +319,10 @@ class Listener:
                 if self.closing or srv is not self.srv or srv.fileno() == -1:
                     return   # closed on purpose, or replaced by a re-listen
                 if e.errno not in ACCEPT_RETRY:
-                    print(f"ttp bridge relay: {self.path}: accept failed ({e}); re-listening",
-                          file=sys.stderr, flush=True)
+                    log(f"ttp bridge relay: {self.path}: accept failed ({e}); re-listening")
                     return   # the supervisor re-listens
                 if not delay:
-                    print(f"ttp bridge relay: {self.path}: accept failed ({e}); retrying",
-                          file=sys.stderr, flush=True)
+                    log(f"ttp bridge relay: {self.path}: accept failed ({e}); retrying")
                 delay = min(ACCEPT_BACKOFF_MAX_S, delay * 2 or 0.05)
                 time.sleep(delay)
                 continue
@@ -329,7 +338,7 @@ class Listener:
             try:
                 threading.Thread(target=self._carry, args=(conn,), daemon=True).start()
             except RuntimeError as e:   # no thread to carry it: refuse this one, keep listening
-                print(f"ttp bridge relay: {self.path}: {e}", file=sys.stderr, flush=True)
+                log(f"ttp bridge relay: {self.path}: {e}")
                 _close(conn)
                 self.gate.give()
                 ALL.give()
@@ -339,8 +348,7 @@ class Listener:
         _close(conn)
         if not self.refusing:
             self.refusing = True
-            print(f"ttp bridge relay: {self.path}: {why}; closing new ones until some end",
-                  file=sys.stderr, flush=True)
+            log(f"ttp bridge relay: {self.path}: {why}; closing new ones until some end")
 
     def _carry(self, conn: socket.socket) -> None:
         try:
@@ -393,12 +401,12 @@ def supervise_once(listeners: list[Listener], fails: dict) -> bool:
             lst.start()
         except OSError as e:
             fails[lst.path] = fails.get(lst.path, 0) + 1
-            print(f"ttp bridge relay: {lst.path}: {why}; re-listening failed ({e})", file=sys.stderr, flush=True)
+            log(f"ttp bridge relay: {lst.path}: {why}; re-listening failed ({e})")
             if fails[lst.path] >= RELISTEN_TRIES:
                 return False
             continue
         fails.pop(lst.path, None)
-        print(f"ttp bridge relay: {lst.path}: {why}; listening again", file=sys.stderr, flush=True)
+        log(f"ttp bridge relay: {lst.path}: {why}; listening again")
     return True
 
 
@@ -407,8 +415,8 @@ def supervise(listeners: list[Listener], stop: threading.Event, lost) -> None:
     fails: dict = {}
     while not stop.wait(SUPERVISE_S):
         if not supervise_once(listeners, fails):
-            print(f"ttp bridge relay: a listener could not be restored {RELISTEN_TRIES} times in a row; exiting "
-                  "(the service restarts the relay)", file=sys.stderr, flush=True)
+            log(f"ttp bridge relay: a listener could not be restored {RELISTEN_TRIES} times in a row; exiting "
+                "(the service restarts the relay)")
             lost()
             return
 
@@ -601,7 +609,7 @@ def clean(ssh: list[str], prefix: str, ports: list[int], link: str = "") -> bool
     box = ssh[ssh.index("--") + 1]
 
     def say(m: str) -> None:
-        print(f"ttp bridge: {box}: {m}", file=sys.stderr, flush=True)
+        log(f"ttp bridge: {box}: {m}")
 
     try:
         r = subprocess.run(cleanup_argv(ssh, prefix, ports, link), stdin=subprocess.DEVNULL, capture_output=True,
@@ -702,6 +710,8 @@ def pass_stderr(child: subprocess.Popen, sess: dict) -> None:
         if m:
             sess["end"], sess["end_t"] = int(m.group(1)), time.monotonic()
             continue
+        if not STAMPED.match(line):   # ssh's own lines; the remote command's come stamped
+            sys.stderr.buffer.write(f"{stamp()} ".encode())
         sys.stderr.buffer.write(raw)
         sys.stderr.flush()
         sess["failed"] = sess["failed"] or FORWARD_FAILED in line
@@ -731,13 +741,12 @@ def session(ssh: list[str], state: dict) -> tuple[int, bool]:
         if state["stop"]:
             end_group(child)
         elif sess["end"] is not None and time.monotonic() - sess["end_t"] >= END_GRACE_S:
-            print(f"ttp bridge: the remote command ended (exit {sess['end']}) but ssh stayed up; ending it",
-                  file=sys.stderr, flush=True)
+            log(f"ttp bridge: the remote command ended (exit {sess['end']}) but ssh stayed up; ending it")
             end_group(child)
             rc = sess["end"]
         elif sess["agent"]:
-            print(f"ttp bridge: the local agent this session forwards stopped answering ({sess['agent']}); "
-                  "ending the session", file=sys.stderr, flush=True)
+            log(f"ttp bridge: the local agent this session forwards stopped answering ({sess['agent']}); "
+                "ending the session")
             end_group(child)
             rc = AGENT_DEAD
     done.set()
@@ -768,7 +777,7 @@ def hold_awake(platform: str | None = None, spawn=None, pid: int | None = None):
         return (spawn or subprocess.Popen)(keep_awake_argv(pid or os.getpid()), stdin=subprocess.DEVNULL,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as e:
-        print(f"bridge_relay: could not keep the computer awake: {e.strerror or e}", file=sys.stderr, flush=True)
+        log(f"bridge_relay: could not keep the computer awake: {e.strerror or e}")
         return None
 
 
@@ -799,8 +808,7 @@ def main(argv: list[str], platform: str | None = None, awake_spawn=None) -> int:
     d, specs, ssh = argv[0], argv[1:cut], argv[cut + 1:]
     os.makedirs(d, mode=0o700, exist_ok=True)
     if not private_dir(d):
-        print(f"bridge_relay: {d} is not a private directory of this account (its own, 700, not a symlink)",
-              file=sys.stderr)
+        log(f"bridge_relay: {d} is not a private directory of this account (its own, 700, not a symlink)")
         return 4
     fit_carried(raise_nofile())   # before the session starts: its ssh inherits the raised limit
     listeners: list[Listener] = []   # kept referenced for the life of the relay
@@ -852,11 +860,10 @@ def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "") -> int:
             dead = 0
         if rc == AGENT_DEAD and not state["stop"]:
             if dead >= len(AGENT_RETRY_S):
-                print("ttp bridge: the forwarded agent died again after each reconnect; exiting (the service "
-                      "restarts the session)", file=sys.stderr, flush=True)
+                log("ttp bridge: the forwarded agent died again after each reconnect; exiting (the service "
+                    "restarts the session)")
                 return rc
-            print(f"ttp bridge: the forwarded agent stopped answering; reconnecting in {AGENT_RETRY_S[dead]}s",
-                  file=sys.stderr, flush=True)
+            log(f"ttp bridge: the forwarded agent stopped answering; reconnecting in {AGENT_RETRY_S[dead]}s")
             wait(AGENT_RETRY_S[dead], state)
             dead += 1
             continue
@@ -865,21 +872,19 @@ def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "") -> int:
             # sessions the reverse-forwarded ports are free, and the service manager's restart
             # pacing would leave them that way for its throttle interval.
             if not failed and not state["stop"] and time.monotonic() - t0 >= STEADY_S:
-                print("ttp bridge: the session ended after a steady run; redialing at once", file=sys.stderr, flush=True)
+                log("ttp bridge: the session ended after a steady run; redialing at once")
                 continue
             return rc
         if cleaned:
-            print("ttp bridge: a reverse forward failed again right after the cleanup; exiting",
-                  file=sys.stderr, flush=True)
+            log("ttp bridge: a reverse forward failed again right after the cleanup; exiting")
             return rc
         tries = 0
         while not clean(ssh, prefix, ports, link):
             if state["stop"] or tries >= len(CLEAN_RETRY_S):
-                print(f"ttp bridge: the forward ports stay held after {tries + 1} cleanups; exiting (the service "
-                      "restarts the session)", file=sys.stderr, flush=True)
+                log(f"ttp bridge: the forward ports stay held after {tries + 1} cleanups; exiting (the service "
+                    "restarts the session)")
                 return rc
-            print(f"ttp bridge: cleaning up again in {CLEAN_RETRY_S[tries]}s before reconnecting",
-                  file=sys.stderr, flush=True)
+            log(f"ttp bridge: cleaning up again in {CLEAN_RETRY_S[tries]}s before reconnecting")
             wait(CLEAN_RETRY_S[tries], state)
             if state["stop"]:
                 return rc

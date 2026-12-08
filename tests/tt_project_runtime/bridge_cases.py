@@ -1272,6 +1272,44 @@ def test_bridge_box_link_is_touched_only_on_change_and_fails_closed(tmp_path):
     assert not (other / "auto.sock").exists() and stat.S_IMODE(os.stat(other).st_mode) == 0o755
 
 
+_STAMP_RE = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} ttp bridge"   # e.g. 2001-02-03T04:05:06-0800
+
+
+@pytest.mark.needs_forked_runner
+def test_bridge_box_echo_lines_are_stamped(tmp_path):
+    # The remote command's own lines carry the local time with its offset, as the relay's do.
+    import re
+    from ttp import bridge
+    home = tmp_path / "box-home"
+    home.mkdir()
+    _bind_unix(tmp_path, "a.sock")
+    link_part = bridge.remote_command(_bridge_cfg(), "auto").split("while [")[0] + "true"
+    r = _box_sh(home, link_part, SSH_AUTH_SOCK=str(tmp_path / "a.sock"))
+    assert r.returncode == 0 and re.match(_STAMP_RE + r": auto agent linked$", r.stdout.strip()), r.stdout
+    r = _box_sh(home, link_part)
+    assert r.returncode == 3 and re.match(_STAMP_RE + r": no forwarded agent", r.stderr), r.stderr
+
+
+def test_bridge_relay_log_lines_are_stamped_once(capsys):
+    # The relay heads its own lines and ssh's with the local time; a line the box already stamped keeps its one.
+    import io
+    import re
+    from ttp import bridge_relay
+    bridge_relay.log("ttp bridge: the session ended after a steady run; redialing at once")
+    assert re.match(_STAMP_RE + r": the session ended", capsys.readouterr().err)
+
+    class Child:
+        stderr = io.BytesIO(b"ttp bridge: box-1: untimed line\n"
+                            b"2001-02-03T04:05:06-0800 ttp bridge: auto agent linked\n"
+                            b"ttp-bridge-end 0\n")
+    sess = {"failed": False}
+    bridge_relay.pass_stderr(Child, sess)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2 and sess["end"] == 0
+    assert re.match(_STAMP_RE + r": box-1: untimed line$", lines[0])
+    assert lines[1] == "2001-02-03T04:05:06-0800 ttp bridge: auto agent linked"
+
+
 def test_bridge_box_config_is_written_only_when_its_content_changes(tmp_path, monkeypatch):
     from ttp import bridge
     home = tmp_path / "box-home"

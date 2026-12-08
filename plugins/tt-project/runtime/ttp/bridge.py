@@ -76,7 +76,7 @@ import time
 from pathlib import Path
 
 from . import sshcmd
-from .bridge_relay import AGENT_OK
+from .bridge_relay import AGENT_OK, STAMP
 from .project import HOME_DIR, durable_write
 
 CONFIG = Path.home() / ".config" / "tt-project" / "bridge.json"
@@ -286,15 +286,16 @@ def remote_command(cfg: dict, agent: str) -> str:
     d = _remote(cfg["socket_dir"])
     sock = _remote(link(cfg, agent))
     private = f'[ -n "$(find {d} -prune -type d -user "$(id -u)" -perm 700)" ]'
-    refuse = f'{{ echo "ttp bridge: {cfg["socket_dir"]} is not a private folder of this account" >&2; exit 4; }}'
-    return (f'[ -n "$SSH_AUTH_SOCK" ] || {{ echo "ttp bridge: no forwarded agent (the login key may not forward one)" >&2; exit 3; }}; '
+    refuse = f'{{ echo "$(ts) ttp bridge: {cfg["socket_dir"]} is not a private folder of this account" >&2; exit 4; }}'
+    return (f"ts() {{ date '+{STAMP}'; }}; "   # each line's head, as the relay stamps its own
+            f'[ -n "$SSH_AUTH_SOCK" ] || {{ echo "$(ts) ttp bridge: no forwarded agent (the login key may not forward one)" >&2; exit 3; }}; '
             f"umask 077; [ ! -L {d} ] || {refuse}; [ -d {d} ] || mkdir -p {d}; "
             f"{private} || chmod 700 {d} 2>/dev/null; {private} || {refuse}; "
             f'[ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ln -sfn "$SSH_AUTH_SOCK" {sock} || exit 4; '
-            f'echo "ttp bridge: {agent} agent linked"; {AGENT_OK}; n=0; while [ -S "$SSH_AUTH_SOCK" ]; do sleep {CHECK_S}; '
+            f'echo "$(ts) ttp bridge: {agent} agent linked"; {AGENT_OK}; n=0; while [ -S "$SSH_AUTH_SOCK" ]; do sleep {CHECK_S}; '
             f'if ok "$SSH_AUTH_SOCK"; then n=0; [ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ok {sock} || '
-            f'{{ ln -sfn "$SSH_AUTH_SOCK" {sock} && echo "ttp bridge: {agent} agent relinked (the link\'s agent did not answer)"; }}; '
-            f'else n=$((n+1)); [ $n -lt 2 ] || {{ echo "ttp bridge: {agent} forwarded agent stopped answering; reconnecting" >&2; '
+            f'{{ ln -sfn "$SSH_AUTH_SOCK" {sock} && echo "$(ts) ttp bridge: {agent} agent relinked (the link\'s agent did not answer)"; }}; '
+            f'else n=$((n+1)); [ $n -lt 2 ] || {{ echo "$(ts) ttp bridge: {agent} forwarded agent stopped answering; reconnecting" >&2; '
             f'exit {AGENT_DEAD}; }}; fi; done')
 
 
