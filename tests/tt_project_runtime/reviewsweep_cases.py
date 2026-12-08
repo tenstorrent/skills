@@ -575,3 +575,65 @@ def test_no_second_review_of_a_head_a_passed_review_already_accepted(env, monkey
     Daemon(p.base)._finish_worker({"task": tid}, Usage(cost_usd=0.1), "ok", run_dir)
     assert Daemon(p.base).sweep_unreviewed(force=True) == [], "the sweep queues no review of the head either"
     assert not [r for r in _daemon_reviews(p, tid) if r["id"] != rid], "the accepted review stands for the head"
+
+
+def _stacked_on(env, p, title, held_head, files, **kw):
+    """A task like _unreviewed whose branch starts at another task's unlanded head `held_head` (recorded as
+    its fork point, as a stacked worktree's is), with one commit of its own writing `files` ({path: text})."""
+    from ttp import worktree
+
+    def edit(w):
+        _git_out(w, "reset", "-q", "--hard", held_head)
+        for name, text in files.items():
+            (w / name).parent.mkdir(parents=True, exist_ok=True)
+            (w / name).write_text(text)
+    tid, branch, head = _unreviewed(env, p, title, edit=edit, **kw)
+    worktree.record_fork_point(p.root, tid, held_head)
+    return tid, branch, head
+
+
+def test_the_unreviewed_sweep_queues_no_review_for_notes_only_commits_over_another_task_s_unlanded_head(env):
+    """A waiting task whose branch is another task's unlanded head (held back by its own no_push) plus a
+    commit touching only notes paths holds nothing of its own to land: no review, and the skip is logged.
+    The same stack with a code commit of its own after a long outside wait still gets its review."""
+    from ttp import daemon as dm
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    held, _, held_head = _unreviewed(env, p, "held land head", spec="Land it.\nno_push: held back by its review")
+    wait = {"status": "waiting", "summary": "x", "retry_when": "test -e /tmp/example-board-ready",
+            "wait_kind": "external"}
+    notes = _stacked_on(env, p, "notes on top", held_head, {"NOTES.md": "n\n", f"tt-project/t{held}/a.log": "x\n"},
+                        status="queued", age=7200, result=wait)[0]
+    d = dm.Daemon(p.base)
+    assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, notes) and not _daemon_reviews(p, held)
+    log = (p.logs / "daemon.log").read_text()
+    assert f"task {notes}: queued, no review queued by the unreviewed sweep: " in log and "notes paths" in log
+    code = _stacked_on(env, p, "code on top", held_head, {"NOTES.md": "n\n", "fix.py": "x = 1\n"},
+                       status="queued", age=7200, result=wait)[0]
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [code]
+
+
+def test_the_unreviewed_sweep_queues_no_review_for_an_urgent_task_waiting_on_its_own_jobs(env):
+    """An urgent task's waiting hand-off is reviewed with no wait threshold, but not one whose probe tests
+    only files its own jobs write (its run folder, its tt-project/t<N>/ folder): that wait is its own work."""
+    import os
+    from ttp import daemon as dm
+    p = make(env)
+    tid = _unreviewed(env, p, "urgent bench", status="queued", age=600, spec="urgent: a bench\nRun it.")[0]
+    (run,) = p.db.q("SELECT id FROM runs WHERE task=?", (tid,))
+    rundir = Path(p.db.path).parent / "runs" / str(run["id"])
+    rundir.mkdir(parents=True)
+    rel = lambda f: os.path.relpath(f, p.root)
+    probe = (f"cd {p.root} && {{ test -e {rel(p.base / f't{tid}' / 'p.done')} || test -e {rel(rundir / 'seq.rc')}; }}"
+             f" && echo done || {{ echo not yet; exit 1; }}")
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "summary": "x", "retry_when": probe}))
+    d = dm.Daemon(p.base)
+    assert d.sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, tid)
+    assert (f"task {tid}: queued, no review queued by the unreviewed sweep: waits on its own work"
+            in (p.logs / "daemon.log").read_text())
+    # The same probe on a file outside its own folders is an outside wait: reviewed at once.
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "summary": "x",
+                                             "retry_when": probe.replace(rel(rundir / "seq.rc"), "/tmp/other.rc")
+                                             .replace(rel(p.base / f"t{tid}" / "p.done"), "/tmp/other.done")}))
+    assert d.sweep_unreviewed(force=True) == [tid]

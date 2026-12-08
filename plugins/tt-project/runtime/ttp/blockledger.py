@@ -119,20 +119,25 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
     return "outside_fact" if unstarted.OUTSIDE.search(probe) else "other"
 
 
-def _own_run_wait(probe: str, runs) -> bool:
+def _own_run_wait(probe: str, runs, root: str = "") -> bool:
     """Whether every command of `probe` waits on the task's own work: its detached jobs, checks or push
     (unblock.SELF_PROBES), or a script or `test` of a file in one of its run folders `runs` (`NAME=value;`
-    variables resolved: unblock.wait_commands). A probe that also waits on other work (unblock.OTHER_WORK_PROBE)
-    or whose quoting does not parse is not."""
+    variables resolved: unblock.wait_commands). A relative path is read from the folder of its last `cd`, else
+    `root` (where probes run); `{ }` groups and `echo` wait on nothing. A probe that also waits on other work
+    (unblock.OTHER_WORK_PROBE) or whose quoting does not parse is not."""
     if not runs or unblock.OTHER_WORK_PROBE.search(probe):
         return False
     homes = tuple(os.path.normpath(str(d)) + "/" for d in runs)
-    mine = lambda t: os.path.normpath(t).startswith(homes)
+    here = str(root or "")
+    mine = lambda t: os.path.normpath(os.path.join(here, t)).startswith(homes)
     seen = False
     for toks in unblock.wait_commands(probe) or []:
-        while toks and (toks[0] in SHELLS or toks[0].startswith("-") or toks[0].isdigit()):
+        while toks and (toks[0] in SHELLS or toks[0] in ("{", "}") or toks[0].startswith("-") or toks[0].isdigit()):
             toks = toks[1:]
-        if not toks or toks[0] == "exit":
+        if not toks or toks[0] in ("exit", "echo"):
+            continue
+        if toks[0] == "cd" and len(toks) == 2:
+            here = os.path.join(here, toks[1])
             continue
         if os.path.basename(toks[0]) == "ttp" and any(rx.search(" ".join(toks)) for _, rx in unblock.SELF_PROBES):
             seen = True
