@@ -337,9 +337,14 @@ def recent_workers(now: float | None = None) -> int:
     """The test slots taken within the load average's lag: workers already running that its reading lacks."""
     if (s := sizes()) is None:
         return 0
-    since = (now or time.time()) - LOAD_LAG_S
-    return sum(1 for f in paths(max(s[0], checkcap.cores())) if locks._slot_labels([f])
-               and float(locks.read_label(f).get("since") or 0) > since)
+    since, n = (now or time.time()) - LOAD_LAG_S, 0
+    for f in paths(max(s[0], checkcap.cores())):
+        if locks._slot_labels([f]):
+            try:
+                n += float(locks.read_label(f).get("since") or 0) > since
+            except (TypeError, ValueError):   # a label that does not parse or names no start time: skipped
+                pass
+    return n
 
 
 def start_hot(cfg: dict | None = None, workers: int | None = None) -> str:

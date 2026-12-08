@@ -14122,6 +14122,18 @@ def test_the_start_gate_counts_physical_cores_not_hardware_threads(tmp_path, mon
     assert testslots.load_cores() == 7
 
 
+def test_the_start_gate_skips_a_slot_label_that_does_not_parse_or_names_no_start_time(env, monkeypatch):
+    from ttp import locks, testslots
+    _fake_load1(monkeypatch, [7.0])
+    held = [locks.try_take([f], "recent", "x") for f in testslots.paths(8)[:3]]
+    locks.write_label(held[1], {"since": "soon"})
+    testslots.paths(8)[2].write_text("{not json")
+    assert testslots.recent_workers() == 1
+    assert "plus 1 workers just started" in testslots.start_hot(), testslots.start_hot()
+    for f in held:
+        f.close()
+
+
 def test_the_start_gate_counts_workers_just_started_and_keeps_the_urgent_first_in_line(env, monkeypatch):
     """A grant newer than the load average's lag is not in the reading yet: it counts, an older one does not.
     A run held by the load queues in the host's line, so the most urgent goes first once the load drops."""
