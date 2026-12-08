@@ -597,8 +597,10 @@ def test_the_ssh_wrapper_records_no_stop_that_ssh_refused(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4},
-                                   {"FAKE_PROBE_DELAY": 1, "FAKE_PROBE_RC": 255}, {"FAKE_PROBE_DELAY": 3, "FAKE_SWAP": 1}],
-                         ids=["fast setup", "long remote command", "probe failed", "master replaced meanwhile"])
+                                   {"FAKE_PROBE_DELAY": 1, "FAKE_PROBE_RC": 255}, {"FAKE_PROBE_DELAY": 3, "FAKE_SWAP": 1},
+                                   {"FAKE_PROBE_DELAY": 0, "FAKE_PROBE_RC": 143}],
+                         ids=["fast setup", "long remote command", "probe failed", "master replaced meanwhile",
+                              "probe ended by another TERM"])
 def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, extra):
     log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_MPID=tmp_path / "mpid", **extra)
     assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops

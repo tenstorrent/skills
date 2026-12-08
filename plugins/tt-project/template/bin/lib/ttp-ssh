@@ -277,7 +277,7 @@ if [ -n "$dest" ]; then
     # where setsid exists, and the timer ignores TERM, so a TERM to the caller's process group neither ends nor cuts it.
     cap() {
         ( trap - TERM; exec $sid "$@" ) & c=$!
-        ( trap 'kill -USR1 $y; exit 1' USR1; sleep "$thr" & y=$!; wait $y; kill $c ) >/dev/null 2>&1 & d=$!
+        ( trap 'kill -USR1 $y; exit 1' USR1; sleep "$thr" & y=$!; wait $y; trap '' USR1; kill $c ) >/dev/null 2>&1 & d=$!
         r=0; wait $c || r=$?
         kill -USR1 $d 2>/dev/null; cut=; ! wait $d || cut=1
         return $r
