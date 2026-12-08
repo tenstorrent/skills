@@ -258,6 +258,7 @@ if [ -n "$dest" ]; then
         unlock
     }
     if [ -n "$post" ]; then
+        resolve "$@"
         ! backing || exit 255
     elif up "$@"; then
         [ ! -e "$rec" ] || rm -f "$rec"

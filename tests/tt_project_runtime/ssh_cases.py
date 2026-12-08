@@ -332,11 +332,12 @@ _FAKE_SSH = """#!/bin/sh
 # The wrapper's control check talks to the local socket only: it is not logged, and answers by FAKE_MASTER (a file
 # that exists while a master is up; unset: always up). `-fN` is the wrapper's command-less master open.
 case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [ -e "$FAKE_MASTER" ]; exit $? ;; esac
-# `-G` prints the resolved config (not logged): FAKE_HOSTS holds "alias=hostname=port" words; other names resolve to themselves.
+# `-G` prints its words and the resolved config (not logged): FAKE_HOSTS holds "alias=hostname=port" words; other names
+# resolve to themselves.
 if case " $* " in *" -G "*) true ;; *) false ;; esac; then
   for d; do :; done; h=$d; p=22
   for m in $FAKE_HOSTS; do case $m in "$d="*) m=${m#*=}; h=${m%%=*}; p=${m#*=} ;; esac; done
-  printf 'hostname %s\\nport %s\\n' "$h" "$p"; exit 0
+  printf 'args %s\\nhostname %s\\nport %s\\n' "$*" "$h" "$p"; exit 0
 fi
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case " $* " in *" -O stop "*) exit 0 ;; esac
@@ -414,7 +415,8 @@ def test_the_ssh_wrapper_adds_connection_reuse_in_a_private_folder(tmp_path):
 ])
 def test_the_ssh_wrapper_leaves_calls_that_set_their_own_sharing_or_forward(tmp_path, args, extra):
     r, log = _run_wrapper(tmp_path, args, **extra)
-    assert r.returncode == 0 and log == [" ".join(args)]
+    ran = log + [x[5:] for x in r.stdout.splitlines() if x.startswith("args ")]   # -G answers unlogged
+    assert r.returncode == 0 and ran == [" ".join(args)]
 
 
 def test_the_ssh_wrapper_never_reads_the_remote_commands_words(tmp_path):
