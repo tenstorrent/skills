@@ -337,7 +337,8 @@ case " $* " in *ControlMaster=auto*" -O check "*) [ -z "${FAKE_MASTER+x}" ] || [
 if case " $* " in *" -G "*) true ;; *) false ;; esac; then
   for d; do :; done; h=$d; p=22
   for m in $FAKE_HOSTS; do case $m in "$d="*) m=${m#*=}; h=${m%%=*}; p=${m#*=} ;; esac; done
-  printf 'args %s\\nhostname %s\\nport %s\\n' "$*" "$h" "$p"; exit 0
+  printf 'args %s\\nhostname %s\\nport %s\\n' "$*" "$h" "$p"
+  [ -z "$FAKE_CP" ] || printf 'controlpath %s\\n' "$FAKE_CP"; exit 0
 fi
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case " $* " in *" -O stop "*) exit 0 ;; esac
@@ -346,6 +347,10 @@ case " $* " in *" -fN "*)
   [ -z "$FAKE_OPEN_ERR" ] || echo "$FAKE_OPEN_ERR" >&2
   [ "${FAKE_RC:-0}" != 0 ] || [ -z "$FAKE_MASTER" ] || : > "$FAKE_MASTER"
   exit "${FAKE_RC:-0}" ;; esac
+# The wrapper's slow-master probe (ControlMaster=no) takes FAKE_PROBE_DELAY s and logs its end; the caller's own
+# command takes FAKE_CMD_DELAY s.
+case " $* " in *" ControlMaster=no "*) [ -z "$FAKE_PROBE_DELAY" ] || { sleep "$FAKE_PROBE_DELAY"; echo probe-end >> "$FAKE_LOG"; } ;;
+  *ControlMaster=auto*) [ -z "$FAKE_CMD_DELAY" ] || sleep "$FAKE_CMD_DELAY" ;; esac
 [ -n "$FAKE_PID" ] && { echo $$ > "$FAKE_PID"; exec sleep "${FAKE_SLEEP:-30}"; }
 case " $* " in *"ControlMaster=auto"*) [ -n "$FAKE_MUX_FAIL" ] && { echo "mux_client_hello_exchange: write packet: Broken pipe" >&2; exit 255; } ;; esac
 exit "${FAKE_RC:-0}"
@@ -531,11 +536,63 @@ def test_the_ssh_wrapper_keeps_its_socket_path_under_the_unix_limit(tmp_path):
     os.rmdir("/tmp/" + "d" * 40)
 
 
+def _slow_mux_run(tmp_path, calls=1, **extra):
+    """Wrapper calls to a master that is up, with the slow-master probe; waits for the probe to end. The log of
+    the fake ssh and the stop records."""
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    cm = pathlib.Path(tempfile.mkdtemp(prefix="cm", dir="/tmp"))   # short, and none of another test's stamps
+    th = tmp_path / "th"
+    try:
+        (tmp_path / "log").unlink(missing_ok=True)
+        ssh, e = _wrapper_env(tmp_path, TTP_SSH_CM_DIR=cm, TTP_HOME=th, **extra)
+        for _ in range(calls):
+            r = subprocess.run([str(ssh), "-o", "BatchMode=yes", "host-a", "uptime"], env=e, capture_output=True,
+                               timeout=30)
+            assert r.returncode == 0
+        stops, end = th / "ssh-mux-stops.log", time.time() + 15
+        while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end and not stops.exists() and "probe-end" not in (tmp_path / "log").read_text():
+            time.sleep(0.1)
+        time.sleep(1)   # a stop after the probe's end
+        return (tmp_path / "log").read_text().splitlines(), cm, stops.read_text().splitlines() if stops.exists() else []
+    finally:
+        shutil.rmtree(cm)
+
+
+def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_path):
+    log, cm, stops = _slow_mux_run(tmp_path, calls=2, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3,
+                                   FAKE_CP="/x/0123abcd")
+    probes = [x for x in log if "ControlMaster=no" in x]
+    assert len(probes) == 1 and probes[0].endswith("-o BatchMode=yes host-a true")   # never the caller's command
+    assert "ControlMaster=auto" not in probes[0] and f"ControlPath={cm}/%C" in probes[0]
+    halt = [x for x in log if " -O stop " in x]
+    assert len(halt) == 1 and f"ControlPath={cm}/%C" in halt[0] and halt[0].endswith("-O stop -o BatchMode=yes host-a")
+    assert len(stops) == 1 and stops[0].split()[1:3] == ["host-a", "0123abcd"] and int(stops[0].split()[3]) >= 2
+
+
+@pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4}],
+                         ids=["fast setup", "long remote command"])
+def test_the_ssh_wrapper_keeps_a_master_whose_session_setup_is_quick(tmp_path, extra):
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, **extra)
+    assert "probe-end" in log and not [x for x in log if " -O stop " in x] and not stops
+
+
+def test_the_ssh_wrapper_probes_no_master_when_slow_mux_s_is_0(tmp_path):
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=0, FAKE_PROBE_DELAY=3)
+    assert not [x for x in log if "ControlMaster=no" in x or " -O stop " in x] and not stops
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3)   # the same call, on
+    assert len([x for x in log if " -O stop " in x]) == 1 and len(stops) == 1
+
+
 def test_sshmux_routes_bare_ssh_to_the_wrapper_unless_reuse_is_off():
     from ttp import sshmux
     assert sshmux.enabled(None) and sshmux.enabled({"ssh": {"reuse": True}})
     assert not sshmux.enabled({"ssh": {"reuse": False}}) and not sshmux.enabled({"ssh": {"reuse": "off"}})
-    assert sshmux.env({"ssh": {"reuse": False}}) == {"TTP_SSH_REUSE": "0"}
+    assert sshmux.env({"ssh": {"reuse": False}}) == {"TTP_SSH_REUSE": "0", "TTP_SSH_SLOW_MUX_S": "20"}
+    assert sshmux.env({"ssh": {"slow_mux_s": 0}})["TTP_SSH_SLOW_MUX_S"] == "0"
+    assert sshmux.env({"ssh": {"slow_mux_s": "x"}})["TTP_SSH_SLOW_MUX_S"] == "0"
     w = sshmux.wrapper()
     assert w and w.endswith("/bin/ssh")
     assert sshmux.argv(["ssh", "-o", "BatchMode=yes", "h", "true"], {}) == [w, "-o", "BatchMode=yes", "h", "true"]

@@ -7,7 +7,8 @@ project starts to one host shares one connection for ControlPersist (10 min): an
 not per probe. It is first on PATH for workers, reviewers and the daemon's shell commands (probes, heal
 checks, checks-host runs, git over ssh); the daemon's own `subprocess` ssh calls reach it through
 stepclock (argv()), by the TTP_SSH_REUSE the daemon sets in its own environment on each config load.
-The wrapper reads TTP_SSH_REUSE too (env()), so ssh.reuse off leaves every ssh as it was.
+The wrapper reads TTP_SSH_REUSE too (env()), so ssh.reuse off leaves every ssh as it was, and
+TTP_SSH_SLOW_MUX_S (ssh.slow_mux_s): a reused master whose session setup takes that long is stopped.
 Sockets live in a folder of tt-project's (~/.tt-project/cm, mode 700), never in the user's ssh folder;
 the wrapper documents its opt-outs. It execs the real ssh, so a kill of the caller stops ssh itself.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from . import project
 
 ENV = "TTP_SSH_REUSE"
+SLOW_ENV = "TTP_SSH_SLOW_MUX_S"
 MARK = "# tt-project ssh wrapper"
 
 
@@ -31,9 +33,20 @@ def enabled(cfg: dict | None) -> bool:
     return str(v).strip().lower() not in ("0", "false", "off", "no")
 
 
+def slow_mux_s(cfg: dict | None) -> int:
+    """ssh.slow_mux_s as whole seconds (default 20; 0, or a value that is no number: off)."""
+    ssh = (cfg or {}).get("ssh")
+    v = ssh.get("slow_mux_s", 20) if isinstance(ssh, dict) else 20
+    try:
+        return max(0, int(float(v)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def env(cfg: dict | None) -> dict[str, str]:
-    """The variable a run's or command's environment carries for the wrapper."""
-    return {ENV: "1" if enabled(cfg) else "0"}
+    """The variables a run's or command's environment carries for the wrapper: the reuse switch, and the
+    seconds past which a reused master's session setup counts as slow (TTP_SSH_SLOW_MUX_S)."""
+    return {ENV: "1" if enabled(cfg) else "0", SLOW_ENV: str(slow_mux_s(cfg))}
 
 
 def wrapper() -> str | None:

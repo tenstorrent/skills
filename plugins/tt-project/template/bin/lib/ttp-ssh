@@ -42,6 +42,14 @@
 # to the destination>" then ssh's stderr, ssh's own message kept): callers with the same words queued
 # behind that start fail at once with its rc and stderr instead of each retrying the start; a call during
 # backoff with options after the destination fails the same way; a start that succeeds clears the record.
+# A master can stay up (it answers -O check) yet take minutes to start each session. While
+# TTP_SSH_SLOW_MUX_S is a whole number above 0 (config ssh.slow_mux_s; unset or 0: off), a call that
+# reuses a master starts at most one background probe per destination a minute (<dir>/<destination>.probe.lock
+# holds its start epoch; flock keeps it to one at a time): a session through that master alone
+# (ControlMaster=no, remote command `true`, never the caller's), timed. One that takes the threshold or
+# longer stops that one master (-O stop: it takes no new sessions and removes its socket, sessions
+# already open or starting run on), so the next call opens a fresh one, and appends
+# "<epoch> <destination> <socket name> <seconds>" to <tt-project home>/ssh-mux-stops.log.
 # Re-entry (an "ssh" further down PATH that execs plain ssh, finding this script again in the same
 # process) ends with 125 and a message instead of looping: the pid is marked before every exec.
 set -f
@@ -257,11 +265,46 @@ if [ -n "$dest" ]; then
         rm -f "$dir/$key.$$.err" "$failf.$$"
         unlock
     }
+    # 0 when no probe of this destination started in the last minute.
+    fresh() {
+        last=; read -r last 2>/dev/null < "$pf"
+        case $last in ''|*[!0-9]*) last=0 ;; esac
+        [ $(($(date +%s) - last)) -ge 60 ]
+    }
+    # The slow-master probe (see the header), detached from the caller's output and its TERM.
+    probe() {
+        thr=${TTP_SSH_SLOW_MUX_S:-0}
+        case $thr in ''|*[!0-9]*) return 0 ;; esac
+        [ "$thr" -gt 0 ] || return 0
+        pf=$dir/$key.probe.lock
+        fresh || return 0
+        k=$n; j=$k
+        while [ $j -gt 0 ]; do set -- "$@" "$1"; shift; j=$((j - 1)); done
+        shift $(($# - k))
+        (
+            trap '' HUP INT TERM
+            if command -v flock >/dev/null 2>&1; then
+                exec 8>>"$pf"; flock -n 8 || exit 0
+                fresh || exit 0
+            fi
+            t0=$(date +%s)
+            echo "$t0" > "$pf"
+            "$real" -o ControlMaster=no ${mux#-o ControlMaster=auto } -o BatchMode=yes "$@" true 8>&-
+            s=$(($(date +%s) - t0))
+            [ $s -ge "$thr" ] || exit 0
+            "$real" $mux -O stop "$@" 8>&-
+            h=$("$real" $mux -G "$@" 8>&- | sed -n 's/^controlpath //p' | head -n 1)
+            h=${h##*/}
+            [ -n "$h" ] || h=$(printf '%s\n' "$@" | cksum | tr ' ' _)
+            mkdir -p "$thome" && printf '%s %s %s %s\n' "$(date +%s)" "$dest" "$h" "$s" >> "$thome/ssh-mux-stops.log"
+        ) </dev/null >/dev/null 2>&1 9>&- &
+    }
     if [ -n "$post" ]; then
         resolve "$@"
         ! backing || exit 255
     elif up "$@"; then
         [ ! -e "$rec" ] || rm -f "$rec"
+        probe "$@"
     else
         resolve "$@"
         ! backing || exit 255
