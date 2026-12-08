@@ -952,6 +952,16 @@ def test_a_claim_naming_an_unlanded_commit_by_url_is_flagged(env, monkeypatch):
     assert f"not landed: {named[:12]} is not on origin/proj" in fixed and head[:12] not in fixed, fixed
 
 
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_claim_naming_its_commit_by_a_bare_hash_is_checked_against_that_commit(env, monkeypatch, landed):
+    """A bare hash elsewhere in a sha-less claim's sentence is that claim's commit, as a URL's is."""
+    from ttp import pushclaim
+    p, repo, named, head = _url_claim_setup(env, monkeypatch, landed=landed)
+    text = f"The fix landed on proj ({named[:10]}). Checks passed."
+    fixed = pushclaim.correct_landed_claims(p, text, p.root, head)
+    assert fixed == text if landed else f"not landed: {named[:12]}" in fixed, fixed
+
+
 def test_a_note_whose_landed_claim_was_changed_says_so(env, monkeypatch, capsys):
     """`ttp note` prints one line naming the claim the check changed and why, so the sender does
     not see only the stored size."""
@@ -964,3 +974,6 @@ def test_a_note_whose_landed_claim_was_changed_says_so(env, monkeypatch, capsys)
     assert "not landed" in fixed and len(err) == 1, (fixed, err)
     assert "The fix landed" in err[0] and f"not landed: {named[:12]} is not on origin/proj" in err[0], err
     assert cli._landed_claims_checked("Checks passed.") == "Checks passed." and not capsys.readouterr().err
+    p.set_config("delivery.push_branch", "")   # no push branch: the claim is marked, and that is said too
+    assert "(unverified)" in cli._landed_claims_checked(_url_claim(named))
+    assert "marked (unverified): this project cannot check it" in capsys.readouterr().err

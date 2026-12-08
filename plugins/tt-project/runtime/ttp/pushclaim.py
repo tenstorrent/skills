@@ -239,8 +239,7 @@ def _named_commit(text: str, at: int, repo) -> str | None:
     lo, hi = _sentence(text, at)
     for m in _COMMIT_URL.finditer(text, lo, hi):
         full = _commit(repo, m.group(1))
-        if not full or not full.startswith(m.group(1)):
-            return None
+        return full if full and full.startswith(m.group(1)) else None
     for tok in landed._LITERAL_SHA.findall(text, lo, hi):
         full = _commit(repo, tok)
         if full and full.startswith(tok):
