@@ -2606,9 +2606,9 @@ def close_strays(p: Project) -> list[str]:
 
 
 def _died(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float, queued: bool = False,
-          rebooted: float | None = None) -> None:
+          rebooted: float | None = None, upgraded: str = "") -> None:
     was = p.db.one("SELECT finalized FROM push_batches WHERE id=?", (b["id"],))
-    _died_db(p, b, m, alert, why, now, queued, rebooted)
+    _died_db(p, b, m, alert, why, now, queued, rebooted, upgraded)
     if was and was["finalized"] is None:
         row = p.db.one("SELECT * FROM push_batches WHERE id=?", (b["id"],))
         if row and row["finalized"]:
@@ -2616,12 +2616,13 @@ def _died(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float, q
 
 
 def _died_db(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float, queued: bool = False,
-             rebooted: float | None = None) -> None:
+             rebooted: float | None = None, upgraded: str = "") -> None:
     """A batch that ended without a usable outcome: its rows go back to approved, a try counted, and
     the queue backs off. DYING_AFTER of them in a row raise push_queue_dying. `queued`: the event
     needs the coordinator (something is left that the queue cannot recover). `rebooted`: the boot
     that cut it short; then no try is counted, nothing backs off and the batch runs again at once
-    (due), as the batch itself never failed."""
+    (due), as the batch itself never failed. `upgraded`: the runtime version installed under a batch an
+    unexpected exception ended (batch.run_batch); it is let off the same way."""
     db = p.db
     outcome = "error" if m.get("outcome") == "error" else "rebooted" if rebooted else "died"
     with db.tx():
@@ -2630,14 +2631,16 @@ def _died_db(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float
                                (outcome, now, now, now, b["id"])).rowcount:
             return
         rows = db.q("SELECT id, tries FROM push_queue WHERE batch=? AND status='batched'", (b["id"],))
-        if rebooted:
+        if rebooted or upgraded:
             db.x("UPDATE push_queue SET status='approved', updated=? WHERE batch=? AND status='batched'",
                  (now, b["id"]))
             st = _state(db)
             st.pop("backoff_until", None)
             db.set_kv(KV, st)
+            cause = (f"by the {timefmt.short(rebooted, p, now)} reboot" if rebooted else
+                     f"by the runtime upgrade to {upgraded} ({str(m.get('message') or '')[:200]})")
             _event(db, None, "push_batch_died",
-                   f"push batch {b['id']} was cut short by the {timefmt.short(rebooted, p, now)} reboot; {len(rows)} approval"
+                   f"push batch {b['id']} was cut short {cause}; {len(rows)} approval"
                    f"{'s' if len(rows) != 1 else ''} back in the queue, run again at once", queued=False)
             push._forget_lock(Path(b["marker"]))
             return
@@ -3956,7 +3959,8 @@ def finalize(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, *
                 # the coordinator, reboot or not, and an error is the batch's own.
                 cut = (_reboot_in(p, float(b["started"]), now_) if m and not m.get("unverified")
                        and m.get("outcome") != "error" else None)
-                _died(p, b, m, alert, why, now_, queued=bool(m.get("unverified")), rebooted=cut)
+                _died(p, b, m, alert, why, now_, queued=bool(m.get("unverified")), rebooted=cut,
+                      upgraded=str(m.get("upgraded") or "") if m.get("outcome") == "error" else "")
                 changed.append(b["id"])
                 continue
             changed.append(b["id"])

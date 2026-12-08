@@ -1133,6 +1133,37 @@ def upgraded(init: Path | None = None, now: float | None = None, settle: float |
     return new if now - _SEEN["since"] >= (UPGRADE_SETTLE_S if settle is None else settle) else ""
 
 
+_PINNED: list = []   # pin_runtime() ran in this process: the modules that would not import
+
+
+def pin_runtime() -> list[str]:
+    """Import every module of the runtime package now, once per process, so a long-lived process (a push, a
+    push batch) runs the code it started with to its end when the runtime is upgraded in place under it: a
+    module it first imported later would come from the new runtime and call the old ones it holds. The
+    modules that would not import (left to a lazy import, as before)."""
+    import importlib
+    import pkgutil
+    from . import __name__ as pkg, __path__ as path
+    if not _PINNED:
+        _PINNED.append(None)
+        for mod in pkgutil.walk_packages(path, pkg + ".", onerror=lambda name: _PINNED.append(name)):
+            if mod.name.rsplit(".", 1)[-1] != "__main__":
+                try:
+                    importlib.import_module(mod.name)
+                except Exception:
+                    _PINNED.append(mod.name)
+    return [m for m in _PINNED if m]
+
+
+def upgrade_fault() -> str:
+    """The runtime installed now when it differs from the one this process runs (upgraded, with no settle
+    time), else "": an unexpected exception then is the upgrade's, not the work's."""
+    try:
+        return upgraded(settle=0)
+    except Exception:
+        return ""
+
+
 _IDENT: dict = locks.IDENTITY   # adopt_identity() (shared with locks: queue tickets record it): the project run a `ttp checks` with no TTP_TASK was started under
 
 

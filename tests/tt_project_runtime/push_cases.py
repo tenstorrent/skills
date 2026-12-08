@@ -25221,3 +25221,126 @@ def test_a_push_check_sees_its_worktrees_toplevel_and_never_climbs_out_of_a_remo
     (wt / ".git").unlink()
     r = run()
     assert r.returncode != 0 and str(outer.resolve()) not in r.stdout, r
+
+
+@pytest.mark.parametrize("pin", [True, False])
+def test_a_pinned_process_keeps_the_modules_it_started_with_through_an_upgrade_in_place(env, pin):
+    """checkcap.pin_runtime imports every runtime module at once: a module the process first uses after the
+    package was rewritten in place is still the one it started with, never the new one beside old callers."""
+    import ttp
+    pkg = env["tmp"] / "rt" / "ttp"
+    shutil.copytree(pathlib.Path(ttp.__file__).parent, pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    probe = pkg / "aitag.py"
+    code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); from ttp import checkcap\n"
+            + ("assert checkcap.pin_runtime() == [], checkcap.pin_runtime()\n" if pin else "")
+            + "p = pathlib.Path(sys.argv[2]); p.write_text(p.read_text() + '\\nUPGRADED_PROBE = 1\\n')\n"
+              "from ttp import aitag; print(hasattr(aitag, 'UPGRADED_PROBE'))\n")
+    out = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(pkg.parent), str(probe)],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == ("False" if pin else "True")
+
+
+@pytest.mark.parametrize("case", ["upgraded", "same", "pushed", "reexec_failed"])
+def test_a_detached_push_an_upgrade_broke_queues_itself_again_with_its_traceback_logged(env, monkeypatch, capsys, case):
+    """A detached push ended by an unexpected exception while the runtime on disk changed under it is queued
+    again for the daemon (UPGRADED), not failed; its traceback is in the log. No upgrade, or a git push that
+    began (also after a re-exec at the push lock that could not run), fails it as before."""
+    import io
+    from ttp import checkcap, checkdirs, locks, push
+    p = make(env)
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / "t5-1.json"
+    marker.write_text(json.dumps({"id": "t5-1", "status": "running", "pid": 1, "repo": str(p.root),
+                                  "head": _git_out(p.root, "rev-parse", "HEAD"), "log": str(folder / "t5-1.log"),
+                                  "check_run_dir": str(folder), "env": {}, "retry_max": 2}))
+    run_lock = locks.try_take([push._run_lock(marker)], "inherited detached push lock")
+    out, released, pinned = p.state / "out", [], []
+    monkeypatch.setattr(checkcap, "pin_runtime", lambda: pinned.append(1) or [])
+    monkeypatch.setattr(checkcap, "upgraded", lambda **k: "" if case == "same" else "9.9.9")
+    monkeypatch.setattr(push, "keep_run_lock_here", lambda: None)
+    monkeypatch.setattr(push, "_marker_here", None)
+    monkeypatch.setattr(push, "_git_pushed", case in ("pushed", "reexec_failed"))
+    monkeypatch.setattr(push, "_reexec", lambda up: None)
+    monkeypatch.setattr(push, "pool_status", None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(push.signal, "signal", lambda *a: None)
+    monkeypatch.setenv("TTP_RUN_DIR", str(out))
+    monkeypatch.setattr(checkdirs, "restore", lambda state, value: out)
+    monkeypatch.setattr(checkdirs, "reports", lambda output: output)
+    monkeypatch.setattr(checkdirs, "release", released.append)
+
+    calls = []
+
+    def broken(*a):
+        calls.append(1)
+        if case == "reexec_failed" and len(calls) == 1:
+            raise push._Upgraded("9.9.9", time.time())
+        raise TypeError("for_command() takes 2 positional arguments but 3 were given")
+
+    monkeypatch.setattr(push, "_run_retrying", broken)
+    try:
+        assert push.run_detached(p, p.root, marker) == 1
+    finally:
+        run_lock.close()
+    m, err = json.loads(marker.read_text()), capsys.readouterr().err
+    assert pinned == [1] and released == [out]
+    assert "Traceback (most recent call last)" in err and "in broken" in err
+    if case == "upgraded":
+        assert m["status"] == "queued" and [r["cause"] for r in m["retries"]] == [push.UPGRADED]
+        assert "upgraded to 9.9.9 under this push (TypeError" in err
+    else:
+        assert m["status"] == "failed" and not m.get("retries")
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_a_push_batch_an_upgrade_broke_runs_again_at_once_without_a_try_counted(env, monkeypatch, capsys, upgraded):
+    """An unexpected exception in a push batch while the runtime on disk changed under it: its traceback is
+    logged, the marker says so, and the queue puts its entries back with no try, no death and no backoff, to
+    run again at once. Without an upgrade it is the batch's own failure, counted as before."""
+    import io
+    from ttp import batch, checkcap, pushq
+    s = _pq(env, monkeypatch)
+    monkeypatch.setattr(pushq, "batch_argv", lambda marker: [sys.executable, "-c", "pass"])
+    _pq_hand_off(env, s)
+    mark = _pq_mark(s.p)
+    bid = _pq_batch(s)
+    marker = pathlib.Path(s.p.db.one("SELECT marker FROM push_batches WHERE id=?", (bid,))["marker"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setenv("TTP_RUN_DIR", read_dict(marker)["check_report_dir"])
+    monkeypatch.setattr(checkcap, "upgraded", lambda **k: "9.9.9" if upgraded else "")
+
+    def broken(self):
+        raise TypeError("for_command() takes 2 positional arguments but 3 were given")
+
+    monkeypatch.setattr(batch.Batch, "push_phase", broken)
+    batch.run_batch(s.p, marker)
+    m, log = read_dict(marker), capsys.readouterr().out
+    assert m["outcome"] == "error" and "Traceback (most recent call last)" in log and "in broken" in log
+    _pq_tend(s)
+    st = s.p.db.kv(pushq.KV) or {}
+    [ev] = [e for e in _pq_events(s.p, mark) if e["kind"] == "push_batch_died"]
+    if upgraded:
+        assert m["upgraded"] == "9.9.9"
+        assert "cut short by the runtime upgrade to 9.9.9 (TypeError" in ev["text"] and "at once" in ev["text"]
+        assert s.p.db.one("SELECT status, tries FROM push_queue") == {"status": "approved", "tries": 0}
+        assert not st.get("deaths") and not st.get("backoff_until")
+        assert pushq.due(s.p, time.time())[0]
+    else:
+        assert "upgraded" not in m
+        assert s.p.db.one("SELECT status, tries FROM push_queue") == {"status": "approved", "tries": 1}
+        assert st["deaths"] == 1 and st["backoff_until"] > time.time()
+
+
+def test_an_entry_replay_that_raises_under_a_runtime_upgrade_is_the_batchs_fault_not_the_entrys(monkeypatch):
+    """An entry replay raising while the runtime on disk changed under the batch fails the whole batch (the
+    queue retries that at once), never the entry as a conflict."""
+    from ttp import batch, checkcap
+    monkeypatch.setattr(checkcap, "upgraded", lambda **k: "9.9.9")
+    b = batch.Batch.__new__(batch.Batch)
+    b._faults = []
+    ex = TypeError("for_command() takes 2 positional arguments but 3 were given")
+    with pytest.raises(TypeError):
+        b._replay_fault(0, {"id": 1, "branch": "b"}, "h", [], ex)
+    assert b._faults == []

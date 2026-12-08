@@ -51,6 +51,7 @@ import tempfile
 import threading
 import time
 import tokenize
+import traceback
 from collections import Counter, deque
 from pathlib import Path
 
@@ -2251,8 +2252,11 @@ class Batch:
         back as a conflict that is no textual one (its fix rebases it onto `h` by hand), naming the
         error, so the entries after it still go and the error is never every batch's. The batch's
         own fault is raised instead (an error of the whole batch, every entry requeued): the same
-        error in every entry so far (two or more), or a worktree it cannot reset."""
+        error in every entry so far (two or more), a runtime upgraded under the batch, or a worktree
+        it cannot reset."""
         import traceback
+        if checkcap.upgrade_fault():
+            raise ex
         where = traceback.extract_tb(ex.__traceback__)[-1:]
         at = f" at {Path(where[0].filename).name}:{where[0].lineno}" if where else ""
         why = f"{type(ex).__name__}: {ex}{at}"
@@ -4045,6 +4049,7 @@ def run_batch(p: Project, marker: Path) -> int:
     """`ttp push --batch <marker>`: push the batch the marker names and record the outcome in it
     (steps 1-11), then run after_push (12). A marker that has an outcome runs only after_push (13)."""
     marker = Path(marker)
+    checkcap.pin_runtime()   # an upgrade in place while it waits never mixes two runtimes' modules in it
     _wait_for_go()
     m = read_dict(marker)
     if m.get("kind") != "batch":
@@ -4063,7 +4068,7 @@ def run_batch(p: Project, marker: Path) -> int:
         say(f"another process holds the run lock of batch {bid}; leaving the batch to it")
         return push.BUSY
     b = Batch(p, marker, m)
-    stop, asked = _arm_stop(marker), None
+    stop, asked, upgraded = _arm_stop(marker), None, ""
     try:
         b.check_run_dir = str(checkdirs.reports(checkdirs.restore(p.state, b.check_run_dir)))
         if os.environ.get("TTP_RUN_DIR") != b.check_run_dir:
@@ -4073,7 +4078,10 @@ def run_batch(p: Project, marker: Path) -> int:
         asked = stop_request(marker) or {"why": str(e)}
         outcome = b.stopped(str(e))
     except Exception as e:      # recorded, never left without an outcome
+        say(traceback.format_exc().rstrip())
         outcome = b.error(e)
+        if outcome == "error" and (upgraded := checkcap.upgrade_fault()):
+            say(f"the runtime was upgraded to {upgraded} under this batch: a harness fault, not its entries'")
     finally:
         _disarm_stop(marker, stop)
     ff = []
@@ -4116,6 +4124,8 @@ def run_batch(p: Project, marker: Path) -> int:
         m["tip_passed"] = True
     if outcome == "stopped":
         m["stop"] = {**(asked or {}), "honoured": time.time()}
+    if upgraded:
+        m["upgraded"] = upgraded
     write_json(marker, m)
     say(f"batch {bid}: {outcome}" + (f" ({b.message})" if b.message and outcome != "pushed" else ""))
     # Hand over: the deploy runs under its own lock, so upgrades no longer wait (release.live_pushes).

@@ -44,6 +44,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -5752,9 +5753,11 @@ QUEUE_ENV = ("PATH", "VIRTUAL_ENV", "TTP_TASK", "TTP_TASK_ID", "TTP_RUN_ID", "TT
 # checks so the push was refused as not a fast-forward (NON_FF: fetch, rebase, the checks again at the
 # rebased commit, push; never forced), and a host reboot that cut it short (REBOOT: queued again and
 # started by the daemon, which fetches, rebases and checks as any push does). The marker lists each
-# retry's cause and attempt (`retries`, `attempt`); a rebase conflict or a failed check stops it.
+# retry's cause and attempt (`retries`, `attempt`); a rebase conflict or a failed check stops it. A push
+# an unexpected exception ended while the runtime was upgraded under it, before a git push began
+# (UPGRADED), is queued again the same way.
 DEFAULT_RETRIES = 2
-NON_FF, REBOOT = "non_fast_forward", "reboot"
+NON_FF, REBOOT, UPGRADED = "non_fast_forward", "reboot", "runtime_upgraded"
 
 
 def _run_lock(marker: Path) -> Path:
@@ -6182,6 +6185,7 @@ def _reexec(up: _Upgraded) -> None:
 def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int:
     """The detached process: wait for the launcher's go, push, and write the outcome into `marker`."""
     keep_run_lock_here()
+    checkcap.pin_runtime()   # an upgrade in place while it waits never mixes two runtimes' modules in it
     print(f"--- {time.strftime('%Y-%m-%dT%H:%M:%S')} detached push process {os.getpid()} up, "
           f"waiting for the go", flush=True)
     try:
@@ -6198,6 +6202,7 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
         write_json(marker, m)
     reason = None
     output = None
+    fault = ""
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, _stop)
     try:
@@ -6218,6 +6223,10 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
         print(f"ttp push: {type(e).__name__}: {e}", file=sys.stderr)
         reason = str(e) if isinstance(e, _Stopped) else None
         rc = 1
+        if not isinstance(e, _Stopped):
+            print(traceback.format_exc(), end="", file=sys.stderr, flush=True)
+            if not _git_pushed and (fault := checkcap.upgrade_fault()):
+                fault = f"the runtime was upgraded to {fault} under this push ({type(e).__name__}: {e})"
     try:
         if rc:
             worktree_there(repo)
@@ -6229,6 +6238,12 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
             if output is not None:
                 checkdirs.release(output)
             return rc
+    if fault and _requeue_dead(marker, m, UPGRADED, fault, held=True):   # the upgrade's fault, not the change's
+        print(f"ttp push: {fault}; a harness fault, not the change's", file=sys.stderr, flush=True)
+        _forget_lock(marker)
+        if output is not None:
+            checkdirs.release(output)
+        return rc
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, signal.SIG_IGN)   # the outcome gets written
     top = Path(_git(repo, "rev-parse", "--show-toplevel").stdout.strip() or repo)
@@ -6279,8 +6294,8 @@ def _run_retrying(p: Project, repo: Path, marker: Path, own: bool, rec: dict | N
     m = read_dict(marker)
     remote, branch = str(m.get("remote") or ""), str(m.get("branch") or "")
     done = _retries(m)
-    if done and done[-1].get("cause") == REBOOT and _rebase_in_progress(repo):
-        print("ttp push: aborting the rebase the reboot cut short", file=sys.stderr, flush=True)
+    if done and done[-1].get("cause") in (REBOOT, UPGRADED) and _rebase_in_progress(repo):
+        print("ttp push: aborting the rebase the last run left unfinished", file=sys.stderr, flush=True)
         _git(repo, "rebase", "--abort")
     while True:
         start = _existing_tip(repo, remote, branch) if own and remote and remote != LOCAL else ""
