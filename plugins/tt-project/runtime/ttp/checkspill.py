@@ -219,7 +219,7 @@ _PROBE = (remotecheck.RM_FN + "command -v git >/dev/null 2>&1 && command -v tar 
           "    case \"$live\" in *\" ${d##*/ttp-check.} \"*) [ -n \"$p\" ] && { n=$((n+1)); continue; };; esac\n"
           "    if [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then n=$((n+1)); continue; fi\n"
           f"    if [ -n \"$(find \"$d\" -maxdepth 0 -mmin -{FRESH_MIN} 2>/dev/null)\" ]; then n=$((n+1))\n"
-          f"    elif [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{REAP_AFTER_MIN} 2>/dev/null)\" ]; then _ttp_rm \"$d\" \"{remotecheck.SCRATCH_BASE}/ttp-rc-${{d##*/ttp-check.}}\"; fi\n"
+          f"    elif [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{REAP_AFTER_MIN} 2>/dev/null)\" ]; then _ttp_rm \"$d\" \"@RC@/ttp-rc-${{d##*/ttp-check.}}\"; fi\n"
           "  done\n"
           "else\n"
           "  n=$(find \"$t\" -maxdepth 1 -name 'ttp-check.*' -type d "
@@ -247,11 +247,16 @@ _SCAN = ("find /proc -maxdepth 0 -lname x -printf '' >/dev/null 2>&1 || { echo '
          "echo ttp-spill-dev-end\n")
 
 
+def _slots_probe() -> str:
+    """_PROBE, its stale run's temp root (remotecheck.scratch_dir) under the current remotecheck.SCRATCH_BASE."""
+    return _PROBE.replace("@RC@", remotecheck.SCRATCH_BASE)
+
+
 def _probe_script() -> str:
-    """The host's probe: its slots line (_PROBE), then the device holder scan (_SCAN, bounded by DEVICE_SCAN_S
+    """The host's probe: its slots line (_slots_probe), then the device holder scan (_SCAN, bounded by DEVICE_SCAN_S
     with `timeout`; none there: not run) when a DEVICE_NODES node exists, and the scan's exit code."""
     glob = os.environ.get(NODES_ENV) or DEVICE_NODES
-    return (_PROBE + f"set -- {glob}\n"
+    return (_slots_probe() + f"set -- {glob}\n"
             "t=${TMPDIR:-/tmp}; t=${t%/}\n"
             "if [ ! -e \"$1\" ]; then echo 'ttp-spill-dev-end none'\n"
             "elif ! command -v timeout >/dev/null 2>&1; then echo 'ttp-spill-dev-end notimeout'\n"

@@ -5266,7 +5266,7 @@ def test_spill_strikes_read_malformed_state_as_none(env, tmp_path, monkeypatch):
 
 
 @_GNU_FIND
-def test_spill_probe_counts_only_check_folders_a_process_uses_and_removes_stale_dead_ones(tmp_path):
+def test_spill_probe_counts_only_check_folders_a_process_uses_and_removes_stale_dead_ones(tmp_path, monkeypatch):
     """A host whose origin rebooted mid-run keeps that run's ttp-check.* folder (no EXIT trap ran): the slots
     probe counts a folder some process of the ssh user works in, and one made just now (its copy is under
     way), but not a dead one, and removes a dead one older than REAP_AFTER_MIN, so dead folders never fill
@@ -5283,16 +5283,23 @@ def test_spill_probe_counts_only_check_folders_a_process_uses_and_removes_stale_
     for d, age_min in ((live, 600), (dead, checkspill.FRESH_MIN + 10), (stale, checkspill.REAP_AFTER_MIN + 10)):
         old = time.time() - age_min * 60
         os.utime(d, (old, old))
+    monkeypatch.setattr(remotecheck, "SCRATCH_BASE", str(tmp_path / "scratch"))
+    stale_temp, dead_temp = (pathlib.Path(remotecheck.scratch_dir(str(d))) for d in (stale, dead))
+    for d in (stale_temp, dead_temp):
+        (d / "ro").mkdir(parents=True)
+    (stale_temp / "ro" / "f").write_text("x")
+    (stale_temp / "ro").chmod(0o555)   # a test's read-only folder in the stale run's temp root
     user = subprocess.Popen(["sleep", "60"], cwd=live / "sub")   # a run's process, deeper in its folder
     try:
-        out = subprocess.run(["sh", "-c", checkspill._PROBE], env={**os.environ, "TMPDIR": str(t)},
+        out = subprocess.run(["sh", "-c", checkspill._slots_probe()], env={**os.environ, "TMPDIR": str(t)},
                              capture_output=True, text=True, timeout=30).stdout
         assert out.split()[:1] == ["ttp-spill"] and out.split()[3] == "2", out   # live and fresh
         assert sorted(p.name for p in t.iterdir()) == sorted(d.name for d in (live, fresh, dead)), "stale removed"
+        assert not stale_temp.exists() and dead_temp.exists(), "the stale run's temp root goes with it"
     finally:
         user.kill()
         user.wait()
-    out = subprocess.run(["sh", "-c", checkspill._PROBE], env={**os.environ, "TMPDIR": str(t)},
+    out = subprocess.run(["sh", "-c", checkspill._slots_probe()], env={**os.environ, "TMPDIR": str(t)},
                          capture_output=True, text=True, timeout=30).stdout
     assert out.split()[3] == "1", out   # its process gone, only the fresh folder counts
 
@@ -5322,7 +5329,7 @@ def test_spill_probe_keeps_a_run_whose_script_lives_though_its_processes_all_wor
     (q / remotecheck.RUN_PID).write_text(f"{run.pid}\n")
     old = time.time() - (checkspill.REAP_AFTER_MIN + 10) * 60
     os.utime(q, (old, old))
-    probe = lambda: subprocess.run(["sh", "-c", checkspill._PROBE], env={**os.environ, "TMPDIR": str(t)},
+    probe = lambda: subprocess.run(["sh", "-c", checkspill._slots_probe()], env={**os.environ, "TMPDIR": str(t)},
                                    capture_output=True, text=True, timeout=30).stdout
     try:
         out = probe()
@@ -6092,7 +6099,7 @@ def test_the_spill_probe_counts_only_started_folders_a_live_process_works_in(tmp
             if name != "ttp-check.run":   # the stalled copy and the dead run are past the grace
                 aged = time.time() - 2 * checkspill.FRESH_MIN * 60
                 os.utime(d, (aged, aged))
-        out = subprocess.run(["sh", "-c", checkspill._PROBE], env={**os.environ, "TMPDIR": str(remote)},
+        out = subprocess.run(["sh", "-c", checkspill._slots_probe()], env={**os.environ, "TMPDIR": str(remote)},
                              capture_output=True, text=True, timeout=30).stdout.split()
         assert out[0] == "ttp-spill" and out[3] == "1", out
     finally:
