@@ -1654,6 +1654,16 @@ def pre_tool_use(payload: dict, stage: str = "before") -> tuple[dict | None, Non
     return out, None
 
 
+def bash_timeout(args) -> str:
+    """A Bash `timeout` under a second: the tool reads it in milliseconds, so a value meant as seconds
+    ends the command at once (exit 143, "timed out after 0s") and every retry dies the same way."""
+    t = args.get("timeout") if isinstance(args, dict) else None
+    if not isinstance(t, (int, float)) or isinstance(t, bool) or not 0 < t < 1000:
+        return ""
+    return (f"the Bash `timeout` is in milliseconds: {t:g} ms ends the command at once; "
+            f"give {int(t * 1000)} for {t:g} s, or leave it out")
+
+
 def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
     from . import glmguard, pathguard, untrusted
     if glmguard.glm_run() is not None and (d := glmguard.outward(payload)):   # a draft for Opus, the run goes on
@@ -1696,6 +1706,8 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
     if payload.get("tool_name") != "Bash":
         why = local_guard(payload)
         return (_deny(why) if why else None), None
+    if why := bash_timeout(payload.get("tool_input")):
+        return _deny(why), None
     cmd = str((payload.get("tool_input") or {}).get("command") or "")
     commands, scan = _split(cmd)
     segments = _segments(commands)

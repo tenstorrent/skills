@@ -333,3 +333,20 @@ def test_macos_stop_paths_read_a_live_childs_argv_group_and_environment_without_
         for c in (child, plain):
             c.kill()
             c.wait()
+
+
+@pytest.mark.parametrize("timeout, refused", [(200, True), (0.5, True), (999, True), (200000, False),
+                                              (1000, False), (None, False), (True, False), ("200", False)])
+def test_a_bash_timeout_given_in_seconds_is_refused_before_it_kills_the_command(tmp_path, monkeypatch,
+                                                                               timeout, refused):
+    """The Bash tool reads `timeout` in milliseconds: 200 meant as seconds ends the command at once
+    (exit 143), so the worker hook refuses it and says the value it meant."""
+    from ttp import hook
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
+    args = {"command": "make test", **({} if timeout is None else {"timeout": timeout})}
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": args, "cwd": str(tmp_path)})
+    spec = (out or {}).get("hookSpecificOutput", {})
+    assert (spec.get("permissionDecision") == "deny") is refused
+    if refused:
+        assert "milliseconds" in spec["permissionDecisionReason"]
+        assert f"give {int(timeout * 1000)} for" in spec["permissionDecisionReason"]
