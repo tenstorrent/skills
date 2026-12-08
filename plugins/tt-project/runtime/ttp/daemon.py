@@ -283,6 +283,7 @@ from . import sweepskip
 from . import testslots
 from . import timefmt
 from . import ttr
+from . import outagefold
 from . import turngate
 from . import quietgate
 from . import turnsize
@@ -13560,6 +13561,10 @@ class Daemon:
         fire = looks.screen(db, self.p.base, looks.due(db, now), now, self.p) if looks.pending(db) else []
         msgs = db.q("SELECT id, ts, chat, provenance, text, context FROM messages WHERE direction='in' AND handled=0 "
                     "ORDER BY id")
+        try:   # an episode that folded repeat events (outagefold.py) wakes once when it ends
+            outagefold.ended(db, now)
+        except Exception:
+            log(self.p, "outage fold end failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         queued = db.q("SELECT id, ts, kind, severity, task, source, data FROM events WHERE status='queued' ORDER BY id")
         try:
             # An urgent message goes first and skips the debounce and the relay window (msgurgent.py).
@@ -13572,6 +13577,11 @@ class Daemon:
         snap = db.kv_many((coordsession.KEY, "last_coordinator_turn", looks.DONE_KEY, coordroute.KEY))
         session_state = snap.get(coordsession.KEY) or {}
         rerun = bool(session_state.get("rerun") or session_state.get("compact_note_requeued"))
+        if queued and not msgs and not rerun:
+            try:   # a repeat high event about a machine under a known outage joins its episode (outagefold.py)
+                queued = outagefold.screen(db, queued, now)
+            except Exception:   # the fold only saves turns: a failure wakes as before
+                log(self.p, "outage fold failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         # Lead mode (leadmode.py): tasks wait for the coordinator itself, so a turn starts soon after the
         # last one ends, past the routine holds and gates; a turn that moved nothing backs it off.
         lead = None

@@ -658,3 +658,75 @@ def test_a_relayed_batch_of_expired_changes_is_filed_once_per_change(env):
     assert [r["status"] for r in rows if r["status"] == "queued"] == ["queued"]
     assert {r["fingerprint"] for r in rows} >= set(fps)
     assert next(r for r in rows if "again" in r["text"])["status"] == "handled"
+
+
+def _fold_setup(env, monkeypatch):
+    """A quiet daemon with box-a under a known outage and box-b healthy; wake gap off."""
+    from ttp import machine_ledger as ml
+    from ttp import machines as mm
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    for alias in ("box-a", "box-b"):
+        mm.add(alias, tags="device")
+    ml.set_outage("box-a", "tray swap", "gamma", "1d", now=clock[0])
+    return p, d, clock, starts, ml
+
+
+def _fold_event(p, clock, kind, fp, severity="high", source="daemon"):
+    return p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
+                  (clock[0], source, kind, fp, severity, f"{kind}: {fp}", "queued"))
+
+
+def _settle_all(p):
+    p.db.x("UPDATE events SET status='handled' WHERE status='queued'")
+
+
+def test_a_repeat_high_event_about_a_machine_under_a_known_outage_joins_its_episode_and_is_counted(env, monkeypatch):
+    """The episode's first high event of a kind wakes; a second one of that kind about the same machine is
+    settled without a turn and counted in wake_decisions (gate outage)."""
+    from ttp import outagefold, wakesettle
+    p, d, clock, starts, ml = _fold_setup(env, monkeypatch)
+    _fold_event(p, clock, "stale_gate", "stale_gate:7:outage:outage:box-a:1")
+    assert _turn_within(d, clock, starts, 120), "the episode's first high event must wake"
+    _settle_all(p)
+    clock[0] += 600
+    second = _fold_event(p, clock, "stale_gate", "stale_gate:8:outage:outage:box-a:2")
+    assert not _turn_within(d, clock, starts, 1800), "a repeat high event about box-a woke a new turn"
+    assert p.db.one("SELECT status FROM events WHERE id=?", (second,))["status"] == "handled"
+    assert wakesettle.summary(p.db, 0)["gates"][outagefold.GATE]["skip"] == 1
+    assert p.db.kv(outagefold.KEY)["box-a"]["folded"] == [second]
+
+
+def test_a_known_outage_episode_end_wakes_once_and_other_machines_or_kinds_still_wake(env, monkeypatch):
+    """Another machine, a new kind on the same machine, a user message and the episode's end each still wake;
+    the end wakes once."""
+    from ttp import outagefold
+    p, d, clock, starts, ml = _fold_setup(env, monkeypatch)
+    for i in (1, 2):
+        _fold_event(p, clock, "stale_gate", f"stale_gate:{i}:outage:outage:box-a:{i}")
+        clock[0] += 60
+        d.maybe_coordinate()
+        _settle_all(p)
+        clock[0] += 600
+    assert p.db.kv(outagefold.KEY)["box-a"]["folded"], "the repeat was not folded"
+    _fold_event(p, clock, "stale_gate", "stale_gate:3:outage:outage:box-b:3")
+    assert _turn_within(d, clock, starts, 120), "a high event about another machine must wake"
+    _settle_all(p)
+    _fold_event(p, clock, "observation", "heal:box-a-health:down:4")
+    assert _turn_within(d, clock, starts, 3600), "a new kind of high event about box-a must wake"
+    _settle_all(p)
+    _fold_event(p, clock, "stale_gate", "stale_gate:5:outage:outage:box-a:5")
+    p.db.x("INSERT INTO messages(ts, direction, chat, text, handled) VALUES(?, 'in', 'web', 'status?', 0)",
+           (clock[0],))
+    assert _turn_within(d, clock, starts, 120), "a user message must still wake"
+    p.db.x("UPDATE messages SET handled=1 WHERE direction='in'")
+    _settle_all(p)
+    ml._clear_outage("box-a", "gamma", clock[0])
+    assert _turn_within(d, clock, starts, 120), "the episode's end must wake"
+    ends = p.db.q("SELECT id FROM events WHERE kind=?", (outagefold.END_KIND,))
+    assert len(ends) == 1 and "box-a" not in (p.db.kv(outagefold.KEY) or {})
+    _settle_all(p)
+    _fold_event(p, clock, "stale_gate", "stale_gate:6:outage:outage:box-a:6")
+    assert _turn_within(d, clock, starts, 120), "after the end, a box-a event wakes again"
+    assert len(p.db.q("SELECT id FROM events WHERE kind=?", (outagefold.END_KIND,))) == 1
