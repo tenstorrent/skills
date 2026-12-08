@@ -2868,6 +2868,10 @@ def test_the_carrier_scan_is_reused_until_a_write_and_then_sees_the_change(env):
         except RuntimeError:
             pass
         assert [lk[0] for lk in landed._links(p.db, 0)] == [fix, again]   # the rolled-back row is gone
+        p.db.update_task(again, branch="ttp/x")
+        assert [lk[1] for lk in landed._links(p.db, 0)] == ["", "ttp/x"] and len(scans) == 7   # branch read
+        p.db.update_task(fix, labels=[f"continues:{orig}", "pr_branch:y"])
+        assert landed._links(p.db, 0)[0][4] == {"y"} and len(scans) == 8   # labels read
     finally:
         landed._scan_links = real
 
