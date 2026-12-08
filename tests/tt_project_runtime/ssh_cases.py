@@ -561,10 +561,9 @@ def _slow_mux_run(tmp_path, calls=1, stop=None, **extra):
         stops, end = th / "ssh-mux-stops.log", time.time() + 15
         mark = {"called": " -O stop ", None: "probe-end"}.get(stop)
         while extra["TTP_SSH_SLOW_MUX_S"] and time.time() < end \
-                and not (mark in (tmp_path / "log").read_text() if mark else stops.exists()):
+                and not (mark in (tmp_path / "log").read_text() if mark else stops.exists() and stops.read_text()):
             time.sleep(0.1)
-        if mark:
-            time.sleep(1)   # a stop after the probe's end, or the stop's record after the stop
+        time.sleep(1)   # a stop after the probe's end, the stop's record after the stop, or a second stop
         return (tmp_path / "log").read_text().splitlines(), cm, stops.read_text().splitlines() if stops.exists() else []
     finally:
         shutil.rmtree(cm)
