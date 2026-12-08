@@ -262,7 +262,7 @@ def follow_push(p, tz: str | None, source: str) -> bool:
     return set_home(p, tz, source, f"from {source}")
 
 
-def pin(p, by) -> None:
+def mark_user_set(p, by) -> None:
     """After `home_timezone` was set (Project.set_config): a zone the user set (`ttp config` at a terminal,
     or a coordinator's config_set carrying their words), or a coordinator set with `ttp config`, is marked
     `home_timezone_from` = USER, so no connect or spend push moves it."""
@@ -275,7 +275,7 @@ def pin(p, by) -> None:
             p.db.set_kv(KEPT_KEY, "")
 
 
-def follow(p, by) -> None:
+def hand_back(p, by) -> None:
     """`ttp config <project> home_timezone follow`: the zone follows the workstation again. It keeps its
     value, loses its USER mark and goes back to the harness, so the next connect sets both again. A
     coordinator never does this to a zone the user set."""

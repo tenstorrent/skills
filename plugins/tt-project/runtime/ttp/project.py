@@ -2067,7 +2067,7 @@ class Project:
                                f"restore it before changing settings")
         if dotted == "home_timezone" and value == "follow":
             from . import timefmt
-            return timefmt.follow(self, by)
+            return timefmt.hand_back(self, by)
         if why := section_value_problem(dotted, value) or key_type_problem(dotted, value):
             raise ValueError(why)
         if why := host_wide_problem(dotted):
@@ -2102,7 +2102,7 @@ class Project:
                 pass
         if dotted == "home_timezone":
             from . import timefmt
-            timefmt.pin(self, by)
+            timefmt.mark_user_set(self, by)
 
     def _guarded(self, dotted: str, by: dict | None, before: dict, after: dict) -> bool:
         """configwho.guard: raises configwho.Protected when an automated setter would change a value the
