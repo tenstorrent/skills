@@ -692,3 +692,28 @@ def test_the_unreviewed_sweep_reviews_a_head_whose_live_continuer_sits_below_it(
     _git_out(p.root, "branch", f"ttp/t{cont}-record", code_head)
     p.db.update_task(cont, branch=f"ttp/t{cont}-record")
     assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [tid]
+
+
+def test_the_unreviewed_sweep_counts_a_finished_task_s_unlanded_branch_and_a_carried_branch_set_by_an_update(env):
+    """A notes-only commit over a branch no live task owns anymore (a finished task's unlanded head, no fork
+    point recorded) or one a live task carries by an appended `pr_branch:` line still gets no review."""
+    from ttp import daemon as dm
+    p = make(env)
+    _with_origin(env)
+    p.set_config("delivery.push_branch", "work")
+    wait = {"status": "waiting", "summary": "x", "retry_when": "test -e /tmp/example-board-ready",
+            "wait_kind": "external"}
+    held, _, held_head = _unreviewed(env, p, "finished head", status="done", spec="Land it.\nno_push: held back")
+    notes = _stacked_on(env, p, "notes over finished", held_head, {"NOTES.md": "n\n"}, fork=False,
+                        status="queued", age=7200, result=wait)[0]
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, notes)
+    assert f"task {notes}: queued, no review queued by the unreviewed sweep: " in (p.logs / "daemon.log").read_text()
+    p.db.update_task(held, branch="")
+    _git_out(p.root, "branch", "land-held", held_head)
+    carrier = p.db.add_task("carry it", "Land it.\n\n## Update 2026-12-08\npr_branch: land-held\n", kind="code",
+                            origin="coordinator")
+    p.db.update_task(carrier, status="queued")
+    later = _stacked_on(env, p, "notes over carried", held_head, {"NOTES.md": "m\n"}, fork=False,
+                        status="queued", age=7200, result=wait)[0]
+    assert dm.Daemon(p.base).sweep_unreviewed(force=True) == [] and not _daemon_reviews(p, later)
+    assert f"task {later}: queued, no review queued by the unreviewed sweep: " in (p.logs / "daemon.log").read_text()

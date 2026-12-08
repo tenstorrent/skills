@@ -21970,15 +21970,17 @@ class Daemon:
 
     def _notes_over_others(self, t: dict, tip: str, ref: str, live: list[dict]) -> str:
         """Why task `t`'s head `tip` holds nothing of its own to land, or "": it stands on commits another task
-        owns (its fork point, when it started on another task's unlanded head, or another live task's branch or
-        carried branch head below `tip`), and its own commits past them touch only notes paths (NOTES_PATHS,
-        delivery.push_exclude_paths). A review of it would push the other task's commits."""
+        owns (its fork point, when it started on another task's unlanded head, or another code task's branch or a
+        live task's carried branch head below `tip`), and its own commits past them touch only notes paths
+        (NOTES_PATHS, delivery.push_exclude_paths). A review of it would push the other task's commits."""
         root, tid = self.p.root, t["id"]
         names = {f"{worktree.FORK_POINT_REF}{tid}": "the head it started from"}
         if early := worktree.early_head(self.p, t):
             names[early] = "the approved head it started early on"
         # A continuer of this task carries its work (the "continues it" skip above), never another task's.
-        for x in live:
+        others = {x["id"]: x for x in (*self.p.db.q(
+            "SELECT id, kind, branch, labels FROM tasks WHERE kind='code' AND branch!=''"), *live)}
+        for x in others.values():
             if x["id"] != tid and continues_id(x) != tid:
                 for b in {x["branch"], worktree.carried_branch(self.p.db.task(x["id"]) or x)} - {"", None, t["branch"]}:
                     names.setdefault(b, f"#{x['id']}'s head")
@@ -21989,7 +21991,10 @@ class Daemon:
         found = worktree._resolve_refs(self.p, [*names, *base])
         base = [found[b] for b in base if b in found]   # a push branch not yet on the remote bounds nothing
         unlanded = set(worktree._git(root, "rev-list", tip, "--not", *base, check=False).split())
-        owned = {sha: name for name, sha in found.items() if name in names and sha != tip and sha in unlanded}
+        owned = {}
+        for name, sha in found.items():
+            if name in names and sha != tip and sha in unlanded:
+                owned.setdefault(sha, name)
         if not owned:
             return ""
         paths = worktree._git(root, "log", "--format=", "--name-only", "--no-renames", tip, "--not", *base, *owned,
