@@ -278,7 +278,7 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
 def prefix_record(key: str, system: str | None, context: str | None, schema: dict | None) -> dict:
     """What a session wake's changed_block() compares: the prompt texts and the schema's hash."""
     return {"key": key, "system": system or "", "context": context or "",
-            "schema": _part_hash(json.dumps(schema, sort_keys=True))}
+            "schema": part_hash(json.dumps(schema, sort_keys=True))}
 
 
 def acked_prefix(p) -> dict:
@@ -642,7 +642,7 @@ def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
     return st, False
 
 
-def _part_hash(text: str) -> str:
+def part_hash(text: str) -> str:
     """A section's or row's hash, without its provenance delimiters (spans.strip): a new tag each turn is
     no change."""
     return hashlib.sha256(spans.strip(str(text)).encode("utf-8", "replace")).hexdigest()[:16]
@@ -650,7 +650,7 @@ def _part_hash(text: str) -> str:
 
 def fingerprint(seen) -> str:
     """The per-turn collapse baseline (coordinator.DIGEST_SEEN_KEY) as one hash."""
-    return _part_hash(json.dumps(seen or {}, sort_keys=True, default=str))
+    return part_hash(json.dumps(seen or {}, sort_keys=True, default=str))
 
 
 def _keyed(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -681,8 +681,8 @@ def _hashed_body(key: str, text: str) -> str:
 
 def sections(parts: list[tuple[str, str]]) -> dict:
     """{key: [hash, label, hash without ages]} of a digest's (section, text) parts."""
-    return {k: [_part_hash(_hashed_body(k, t)), _section_label(_hashed_body(k, t) or t),
-                _part_hash(_unticked(_hashed_body(k, t)))]
+    return {k: [part_hash(_hashed_body(k, t)), _section_label(_hashed_body(k, t) or t),
+                part_hash(_unticked(_hashed_body(k, t)))]
             for k, t in _keyed(parts)}
 
 
@@ -699,7 +699,7 @@ def _key_rows(text: str, section: str = ROWS) -> list[tuple[str, str]] | None:
                 return None
             out.append((CUT_KEY, ln))
             continue
-        out.append((_row_key(section, ln) or f"~{_part_hash(_unticked(ln))}", ln))
+        out.append((_row_key(section, ln) or f"~{part_hash(_unticked(ln))}", ln))
     keys = [k for k, _ in out]
     return None if len(set(keys)) < len(keys) else out
 
@@ -707,7 +707,7 @@ def _key_rows(text: str, section: str = ROWS) -> list[tuple[str, str]] | None:
 def _header_hash(text: str) -> str:
     """A section's header line without its counts or a note after ';' in its closing parenthesis (the Open
     tasks overlap advice comes and goes with its rows; the delta sends the header as it is now), hashed."""
-    return _part_hash(re.sub(r"\d+", "#", re.sub(r";[^()]*\)$", ")", text.split("\n", 1)[0])))
+    return part_hash(re.sub(r"\d+", "#", re.sub(r";[^()]*\)$", ")", text.split("\n", 1)[0])))
 
 
 def rows(parts: list[tuple[str, str]]) -> dict:
@@ -717,7 +717,7 @@ def rows(parts: list[tuple[str, str]]) -> dict:
     for key, text in _keyed(parts):
         got = _key_rows(text, key.split("#")[0]) if key.split("#")[0] in (ROWS, COURSE) else None
         if got is not None:
-            out[key] = {"head": _header_hash(text), "rows": {k: _part_hash(_unticked(ln)) for k, ln in got}}
+            out[key] = {"head": _header_hash(text), "rows": {k: part_hash(_unticked(ln)) for k, ln in got}}
     return out
 
 
@@ -729,7 +729,7 @@ def _row_delta(key: str, text: str, before) -> str | None:
     old = before.get("rows") if isinstance(before, dict) and before.get("head") == _header_hash(text) else None
     if now is None or not isinstance(old, dict):
         return None
-    hashes = {k: _part_hash(_unticked(ln)) for k, ln in now}
+    hashes = {k: part_hash(_unticked(ln)) for k, ln in now}
     if [k for k, _ in now if k in old] != [k for k in old if k in hashes]:
         return None
     added = [(k, ln) for k, ln in now if k not in old]
@@ -874,13 +874,13 @@ def session_prompt(p, provider: str | None = None) -> dict:
     features = coordinator_session_features(p, session_tools(p, provider))   # one set for the render and its digest
     role, paths, context = coordinator_session_role(p, features=features).rstrip(), block(p), f"# CHARTER\n{charter}\n"
     return {"system": f"{rules}{role}\n\n{paths}", "context": context,
-            "parts": {"template": _part_hash(role), "charter": _part_hash(rules + "\0" + context),
-                      "standing": _part_hash(json.dumps([sorted(features[0]), paths]))}}
+            "parts": {"template": part_hash(role), "charter": part_hash(rules + "\0" + context),
+                      "standing": part_hash(json.dumps([sorted(features[0]), paths]))}}
 
 
 def prefix_parts(parts, schema: dict | None, provider: str) -> dict:
     """The per-part digests of prefix_key()'s inputs: session_prompt()'s parts and the rest."""
-    return {**(parts if isinstance(parts, dict) else {}), "rest": _part_hash(json.dumps([schema, provider], sort_keys=True))}
+    return {**(parts if isinstance(parts, dict) else {}), "rest": part_hash(json.dumps([schema, provider], sort_keys=True))}
 
 
 def changed_parts(state, parts: dict) -> list[str] | None:
@@ -1243,13 +1243,13 @@ def memory_view(p, now: float | None = None) -> dict:
     snap, live = coord.prompt_state(p, time.time() if now is None else now)
     out = {}
     if standing := str(snap.get("standing") or ""):
-        out[STANDING] = [coord._sha(standing), f"## STANDING now reads\n{standing}"]
+        out[STANDING] = [part_hash(standing), f"## STANDING now reads\n{standing}"]
     taken = snap.get("entries") or {}
     out.update({e["name"]: [live["shas"][e["name"]], e["line"]] for e in live["entries"] if e["name"] in taken})
     recent = snap.get("recent") or {}
     for names, lines in ((recent.get("entries") or {}, recent.get("lines") or []),
                          (snap.get("corrections") or {}, snap.get("correction_lines") or [])):
-        by_sha = {coord._sha(x): x for x in lines}
+        by_sha = {part_hash(x): x for x in lines}
         out.update({n: [sha, by_sha[sha]] for n, sha in names.items() if sha in by_sha})
     return out
 

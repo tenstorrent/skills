@@ -929,11 +929,6 @@ def _prompt_head(p: Project) -> tuple[str, str, str]:
     return rules, role, charter
 
 
-def _sha(text: str) -> str:
-    """A row's or section's hash, without its provenance delimiters: a new tag each turn is no change."""
-    return hashlib.sha256(spans.strip(text).encode()).hexdigest()[:16]
-
-
 def _standing_entry(e: dict) -> bool:
     """A pinned entry the coordinator's prompt carries (entries tagged for workers alone never)."""
     return (e["kind"] in PINNED_MEMORY_KINDS or bool(e.get("standing"))) and coordinator_memory(e)
@@ -957,7 +952,7 @@ def _refresh_why(p: Project, snap: dict, rules: str, restrictions: dict, now: fl
     c = p.config()["coordinator"]
     if not snap.get("head") or "context" not in snap:
         return "first"
-    if snap.get("rules") != _sha(rules) or snap.get("restrictions") != restrictions:
+    if snap.get("rules") != coordsession.part_hash(rules) or snap.get("restrictions") != restrictions:
         return "restrictions changed"
     if p.db.kv(PROMPT_REFRESH_KEY):
         return "charter edited on the user's word"
@@ -974,9 +969,9 @@ def prompt_state(p: Project, now: float | None = None) -> tuple[dict, dict]:
     now = time.time() if now is None else now
     rules, role, charter = _prompt_head(p)
     entries = [e for e in p._memory_entries() if _standing_entry(e)]
-    live = {"rules": _sha(rules), "role": _sha(role), "charter": charter,
+    live = {"rules": coordsession.part_hash(rules), "role": coordsession.part_hash(role), "charter": charter,
             "standing": "\n".join(standing_lines(p)), "entries": entries,
-            "shas": {e["name"]: _sha(e["line"]) for e in entries}}
+            "shas": {e["name"]: coordsession.part_hash(e["line"]) for e in entries}}
     restrictions = {e["name"]: live["shas"][e["name"]] for e in entries if e["kind"] == "restriction"}
     snap = p.db.kv(PROMPT_SNAPSHOT_KEY) or {}
     why = _refresh_why(p, snap, rules, restrictions, now)
@@ -992,8 +987,9 @@ def prompt_state(p: Project, now: float | None = None) -> tuple[dict, dict]:
                 "rules": live["rules"], "restrictions": restrictions, "role": live["role"],
                 "version": runtime_version(p.harness / "runtime"), "charter": charter,
                 "standing": live["standing"], "entries": live["shas"],
-                "recent": {"lines": [e["line"] for e in recent], "entries": {e["name"]: _sha(e["line"]) for e in recent}},
-                "corrections": {e["name"]: _sha(e["line"]) for e in p.user_corrections(now)},
+                "recent": {"lines": [e["line"] for e in recent],
+                           "entries": {e["name"]: coordsession.part_hash(e["line"]) for e in recent}},
+                "corrections": {e["name"]: coordsession.part_hash(e["line"]) for e in p.user_corrections(now)},
                 "correction_lines": [e["line"] for e in p.user_corrections(now)]}
         p.db.set_kv(PROMPT_SNAPSHOT_KEY, snap)
         p.db.x("DELETE FROM kv WHERE key IN (?, 'memory_snapshot')", (PROMPT_REFRESH_KEY,))
@@ -1023,7 +1019,7 @@ def recent_memory(p: Project, now: float | None = None) -> tuple[list[str], list
     shown = p.memory_select(COORDINATOR_MEMORY_CHARS)[0]
     fixed = {e["name"] for e in p.user_corrections(now)} | set(snap.get("corrections") or {})   # correction_lines lists them
     new = [e for e in shown if not _standing_entry(e) and e["name"] not in taken and e["name"] not in fixed]
-    changed = [live[n] for n in taken if n in live and _sha(live[n]["line"]) != taken[n]]
+    changed = [live[n] for n in taken if n in live and coordsession.part_hash(live[n]["line"]) != taken[n]]
     retired = [n for n in taken if n not in live]
     p.note_memory_shown([e["name"] for e in shown] + [n for n in taken if n in live])
     cached = [RECENT_MEMORY_HEADER, *took["lines"]] if took.get("lines") else []
@@ -1038,7 +1034,7 @@ def correction_lines(p: Project, now: float | None = None) -> tuple[list[str], l
     snap = prompt_state(p, now)[0]
     taken = snap.get("corrections") or {}
     live = {e["name"]: e for e in p._memory_entries()}
-    delta = [e["line"] for e in p.user_corrections(now) if taken.get(e["name"]) != _sha(e["line"])]
+    delta = [e["line"] for e in p.user_corrections(now) if taken.get(e["name"]) != coordsession.part_hash(e["line"])]
     delta += [f"[{n}] retired, ignore" for n in taken if n not in live]
     lines = snap.get("correction_lines") or []
     return ([f"## {CORRECTIONS_HEADER}", *lines] if lines else []), ([CORRECTIONS_ADDED_HEADER, *delta] if delta else [])
@@ -1223,7 +1219,7 @@ def ledger_section(p: Project, db, seen: dict | None, machine_event: bool,
     if whole is not None and items:
         whole.extend(ledger_whole(p, items, now))
     kept = [(k, ln) for k, ln in items if k != machine_ledger.GAP_ITEM]
-    store = {"lines": {k: _sha(ln) for k, ln in kept}}
+    store = {"lines": {k: coordsession.part_hash(ln) for k, ln in kept}}
     before = (seen or {}).get(LEDGER_SEEN_KEY)
     if machine_event or not isinstance(before, dict) or not isinstance(before.get("lines"), dict):
         if not items:
@@ -1251,12 +1247,12 @@ def fold_advisory(p: Project, lines: list[str], before, now: float) -> tuple[lis
     before = before if isinstance(before, dict) else {}
     old = before.get("lines") or {}
     day = now - float(before.get("full") or 0) >= ADVISORY_FULL_S
-    fold = [ln for ln in adv if not day and _sha(ln) in old]
-    store = {"lines": {_sha(ln): old[_sha(ln)] if ln in fold else now for ln in adv},
+    fold = [ln for ln in adv if not day and coordsession.part_hash(ln) in old]
+    store = {"lines": {coordsession.part_hash(ln): old[coordsession.part_hash(ln)] if ln in fold else now for ln in adv},
              "full": before.get("full") if not day and before else now, "text": adv}
     if not fold:
         return lines, store
-    since = timefmt.short(min(old[_sha(ln)] for ln in fold), p, now)
+    since = timefmt.short(min(old[coordsession.part_hash(ln)] for ln in fold), p, now)
     names = [ln[2:].split(" (")[0].split("; ")[0][:50] for ln in fold[:ADVISORY_NAMES]]
     more = f", {len(fold) - ADVISORY_NAMES} more" if len(fold) > ADVISORY_NAMES else ""
     note = f"- {len(fold)} advisory lines unchanged since {since}: {', '.join(names)}{more} (list them: {ADVISORY_CMD})"
@@ -1295,7 +1291,7 @@ def collapse_rows(p: Project, db, lines: list[str], rows: list[dict], seen: dict
     for i, ln in enumerate(lines):
         if (m := re.match(r"- #(\d+) \| ", ln)) and int(m[1]) in byid:
             mine[int(m[1])] = i
-    store = {"snap": snap, "rows": {str(k): _sha(_TICKS_RE.sub("", lines[i])) for k, i in mine.items()}}
+    store = {"snap": snap, "rows": {str(k): coordsession.part_hash(_TICKS_RE.sub("", lines[i])) for k, i in mine.items()}}
     before = (seen or {}).get(TASK_ROWS_SEEN_KEY)
     if not isinstance(before, dict) or before.get("snap") != snap or not isinstance(before.get("rows"), dict):
         return lines, store
@@ -1417,7 +1413,7 @@ def workers_lines(p: Project, db, seen: dict | None, fold: bool, now: float,
     whole, shown = capped(made)
     before = (seen or {}).get(WORKER_ROWS_SEEN_KEY) if fold else None
     before = before if isinstance(before, dict) else {}
-    same = [r for r in made if before.get(str(r[0]["run"])) == _sha(r[2])]
+    same = [r for r in made if before.get(str(r[0]["run"])) == coordsession.part_hash(r[2])]
     if same:
         ids = ", ".join(f"#{e.get('task')}" for e, _, _ in same)
         shown_rows = [r for r in made if r not in same]
@@ -1427,7 +1423,7 @@ def workers_lines(p: Project, db, seen: dict | None, fold: bool, now: float,
     else:
         view = whole
     # Only the runs this turn showed (a line, or the line of those as last turn) count as seen next turn.
-    return view, whole, {str(e["run"]): _sha(ident) for e, _, ident in shown}
+    return view, whole, {str(e["run"]): coordsession.part_hash(ident) for e, _, ident in shown}
 
 
 def digest(p: Project, gates: dict, event_ids: list[int], msg_ids: list[int], seen: dict | None = None) -> str:
@@ -1488,7 +1484,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
         if not body:
             return
         if key in COLLAPSIBLE and ident is not None:
-            shas[key] = _sha(ident)
+            shas[key] = coordsession.part_hash(ident)
             if seen is not None and short and seen.get(key) == shas[key] \
                     and not named_now & digestresults.named("\n".join(body)):
                 body = [short]
