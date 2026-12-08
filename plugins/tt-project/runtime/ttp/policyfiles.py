@@ -168,7 +168,7 @@ def task_diff(p, task: dict, branch: str) -> tuple[Path, dict | None, str]:
         return root, None, f"branch {branch} of task #{task['id']} does not exist in {root}"
     base = worktree.own_base(p, task, branch, root)[0]
     if not base or not _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
-        return root, None, f"no fork point of task #{task['id']} and no base {base} in {root}"
+        return root, None, f"no base of task #{task['id']} resolves in {root}"
     return root, worktree.diff_lines(p, [branch], base=base, root=root) or {}, ""
 
 

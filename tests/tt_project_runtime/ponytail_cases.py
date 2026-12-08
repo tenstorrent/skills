@@ -638,3 +638,7 @@ def test_a_task_continuing_a_parent_on_its_unlanded_head_is_measured_by_its_own_
     task = p.db.task(child)
     assert _git_out(p.root, "rev-list", "--count", f"{worktree.own_base(p, task, branch)[0]}..{head}").strip() == "1"
     assert ponytail.own_size(p, task, branch, head) == (5, True)
+    _git_out(p.root, "branch", "-f", "landed-here", head)   # a base that already holds the head (it landed there)
+    monkeypatch.setattr(worktree, "resolve_base", lambda p: "landed-here")
+    assert worktree.own_base(p, task, branch)[0] != "landed-here"
+    assert ponytail.own_size(p, task, branch, head) == (5, True)

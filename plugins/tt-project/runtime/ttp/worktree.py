@@ -3069,6 +3069,8 @@ def own_base(p: Project, task: dict, ref: str, root: Path | None = None) -> tupl
             continue
         seen.add(sha)
         n = _git(repo, "rev-list", "--count", f"{sha}..{found[ref]}", check=False)
+        if n == "0" and not cand.startswith(FORK_POINT_REF):
+            continue   # a base that already holds the head (it landed there) would hide all of it
         if n.isdigit() and (best is None or int(n) < best[0]):
             name = (f"the commit its worktree started from, {sha[:12]}" if cand.startswith(FORK_POINT_REF) else
                     f"a retired push-branch tip, {sha[:12]}" if cand == sha else cand)
