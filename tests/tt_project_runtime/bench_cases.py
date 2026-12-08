@@ -3120,3 +3120,50 @@ def test_bench_rows_record_the_spill_arm_and_count_next_to_the_usage(env, tmp_pa
     for n, spill[0] in enumerate([None, {"arm": "spill", "over": 4, "spilled": 4, "chars_in": 90000, "chars_sent": 6000}]):
         row = benchrun.run(tmp_path / "bench", tmp_path / f"out{n}", arms, 1, 7, _bench_opts(tmp_path), p.config())[0]
         assert (row["spill_arm"], row["spilled"]) == (("off", 0), ("spill", 4))[n]
+
+
+def test_bench_glm_cell_hand_off_missing_self_check_lines_is_sent_back_once_and_recorded(env, tmp_path, monkeypatch):
+    from ttp import benchrun, handoffcheck
+    p, tid, task = _bench_built(env, tmp_path)
+    monkeypatch.setenv("TTP_FAKE_SHELL", _BENCH_FIX + " && echo '{\"status\": \"done\", \"summary\": \"added new()\"}'"
+                                                      " > \"$TTP_RUN_DIR/result.json\"")
+    prompts, real = [], benchrun.launch
+    monkeypatch.setattr(benchrun, "launch", lambda run, ws, prompt, *a, **k: prompts.append(prompt) or real(
+        run, ws, prompt, *a, **k))
+    cfg = p.config()
+    cfg["worker"] = {**(cfg.get("worker") or {}), "handoff_covering_cap_s": 0}
+    arms = {"glm": {"provider": "chat", "model": "org/glm-x", "effort": "high"}}
+    rows = benchrun.run(tmp_path / "bench", tmp_path / "o", arms, 1, 7, _bench_opts(tmp_path), cfg)
+    assert len(prompts) == 2, "the gap is sent back once; the second hand-off's same gap is not sent back again"
+    assert "rejected your hand-off (send-back 1 of 1)" in prompts[1] and "self_check" in prompts[1]
+    assert prompts[1].startswith(prompts[0]) and handoffcheck.GLM_CHECK in prompts[1]
+    recorded = [json.loads(x) for x in (tmp_path / "o" / "results.jsonl").read_text().splitlines()]
+    assert rows[0]["send_backs"] == 1 and recorded[0]["send_backs"] == 1 and recorded[0]["outcome"] == "pass"
+    prompts.clear()
+    other = benchrun.run(tmp_path / "bench", tmp_path / "o2", {"opus": {"provider": "claude", "model": "m-one",
+                                                                         "effort": "high"}}, 1, 7, _bench_opts(tmp_path), cfg)
+    assert len(prompts) == 1 and "send_backs" not in other[0], "only GLM work owes the GLM hand-off check"
+
+
+def test_bench_cell_git_and_pytest_work_when_the_parent_env_carries_a_git_config_set(tmp_path, monkeypatch):
+    from ttp import benchrun
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"!{tmp_path}/host/helper")
+    cell_env = benchrun._clean_env()
+    cell_env.pop("GIT_CONFIG_VALUE_0", None)   # a cell unsets a value naming a host path
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=cell_env)
+    (repo / "test_git.py").write_text("import subprocess\n\n\ndef test_git():\n"
+                                      "    subprocess.run(['git', 'status'], check=True)\n")
+    assert subprocess.run(["git", "status"], cwd=repo, env=cell_env, capture_output=True).returncode == 0
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_git.py"], cwd=repo,
+                         env=cell_env, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+def test_bench_mini_harness_command_timeout_follows_the_run_limit(tmp_path):
+    from ttp import benchrun
+    arm = {"harness": "mini", "model": "org/m", "harness_install": {"bin": str(tmp_path / "mini")}}
+    benchrun.harness_files(tmp_path, arm, arm["harness_install"], None, 900)
+    assert "environment:\n  timeout: 900\n" in (tmp_path / "mini.yaml").read_text()

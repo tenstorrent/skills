@@ -41,7 +41,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bench, benchnotrun, benchpack, cellenv, cellnet, cellns, gitmemo, serverhealth
+from . import bench, benchnotrun, benchpack, cellenv, cellnet, cellns, gitmemo, glmshare, handoffcheck, serverhealth
 from .project import durable_write, open_append
 
 PROMPT = ("You are working in the git repository in your current directory. Do the task below there: make "
@@ -224,9 +224,10 @@ def harness_ready(kind: str, version: str = "", root: Path | None = None) -> dic
             "sha256": got.get("sha256") or {}}
 
 
-def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None) -> list[str]:
+def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None, timeout_s: float = 0) -> list[str]:
     """Write the harness arm's launch script (and config) into `run`; returns its argv. The prompt comes on
-    stdin; the agent's trajectory (mini-swe-agent) goes to run/trajectory.json."""
+    stdin; the agent's trajectory (mini-swe-agent) goes to run/trajectory.json. A command mini-swe-agent runs
+    may take the run's own limit `timeout_s` (its default is 30 s, too short for a test run)."""
     kind, model = arm["harness"], arm["model"]
     q = shlex.quote
     if kind == "opencode":
@@ -243,7 +244,8 @@ def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None) -> l
         body = codexproxy.script(inst["bin"], model, str(ws or "."), str(run / "codex-home"))
     else:
         durable_write(run / "mini.yaml", "agent:\n  mode: yolo\n  cost_limit: 0\n"
-                      "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n")
+                      "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n"
+                      + (f"environment:\n  timeout: {int(timeout_s)}\n" if timeout_s else ""))
         body = ("export MSWEA_CONFIGURED=true MSWEA_SILENT_STARTUP=1 MSWEA_COST_TRACKING=ignore_errors "
                 f"MSWEA_GLOBAL_CONFIG_DIR={q(str(run / 'mswea'))}\n"
                 f"exec {q(inst['bin'])} -y --exit-immediately -l 0 -m {q('openai/' + model)} -c mini.yaml "
@@ -785,9 +787,12 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
 def _clean_env() -> dict:
     # The runner lays the cell's env over its own: nothing of this project's or run's own TTP_ state
     # (the fake agent's scripted knobs, TTP_FAKE_*, pass for dry runs) and no PYTHONPATH, which would
-    # hand the agent this (later) runtime: the runner and the fake agent find it through _boot.
+    # hand the agent this (later) runtime: the runner and the fake agent find it through _boot. Nor a
+    # GIT_CONFIG_COUNT set (a worker's credential helper, its fsync settings): a cell unsets a value naming a host
+    # path, and a count with a value missing stops every git in the cell.
     return {k: v for k, v in os.environ.items()
-            if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_"))}
+            if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_"))
+            and not re.match(r"GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$", k)}
 
 
 def _boot(module: str, cell=None) -> list[str]:
@@ -1048,6 +1053,15 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
             copts = {**opts, "timeout_s": max(60, int(opts["timeout_s"] - row["planner_wall_s"]))}
         prov, wall, hung = launch(run, ws, text, arm, copts, cfg, hidden, cell_env, conf, own, cell)
         row["wall_s"] = wall
+        first = None
+        if not hung and glmshare.on_glm(arm.get("provider"), arm.get("model"), None):
+            # GLM work: the live path's hand-off check, its gap sent back once in the same words (handoffcheck)
+            row["send_backs"] = 0
+            if (cap := min(1, handoffcheck.max_sendbacks(cfg))) and (bad := handoff_gap(cfg, spec, ws, start, run)):
+                first, run = run_spend(prov, run, row), tmp / "run-2"
+                prov, wall, hung = launch(run, ws, f"{text}\n\n{handoffcheck.reason(bad, 1, cap)}", arm, copts, cfg,
+                                          hidden, cell_env, conf, own, cell)
+                row.update(send_backs=1, wall_s=round(row["wall_s"] + wall, 1))
         if hung:   # the supervisor itself hung: its watchdog ends the agent; what it spent so far still counts
             row.update(outcome="runner_timeout", passed=False)
             try:
@@ -1055,9 +1069,9 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
                                       run / "output.jsonl"))
             except Exception:
                 pass
-            return row
+            return add_spend(row, first)
         try:
-            return _finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own, cfg)
+            return add_spend(_finish(row, bench_dir, task, ws, run, keep, start, prov, opts, hidden, own, cfg), first)
         except Exception as e:   # the agent ran and spent: record the cell, so a rerun skips it
             return {**row, "outcome": "error", "passed": False, "why": [f"{type(e).__name__}: {e}"[:500]]}
     finally:
@@ -1065,6 +1079,44 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
         if cell is not None:
             cell.close()
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_spend(prov, run: Path, arm: dict) -> dict:
+    """One agent run's tokens and spend; a harness arm's (its own output format) are the bridge's counts, priced here."""
+    u = prov.parse(run / "output.jsonl", run / "stderr.log")
+    out = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens,
+           "session_id": u.session_id, **cell_spend(u, arm, run / "output.jsonl")}
+    if arm.get("harness"):
+        ended = _read_json(run / "exit.json")
+        out.update(harness_spend(prov, (((ended if isinstance(ended, dict) else {}).get("bridge") or {})
+                                        .get("usage") or {})))
+    return out
+
+
+def add_spend(row: dict, first: dict | None) -> dict:
+    """`row` with a sent-back cell's first run's spend added in (None: there was none)."""
+    for k in ("cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "model_calls"):
+        if isinstance((first or {}).get(k), (int, float)):
+            row[k] = round(float(row.get(k) or 0) + first[k], 6) if k == "cost_usd" else int(row.get(k) or 0) + first[k]
+    return row
+
+
+def handoff_gap(cfg: dict, spec: str, ws: Path, start: str, run: Path) -> dict | None:
+    """The live GLM hand-off check (handoffcheck.builtin_check) on a cell's hand-off and its diff from `start`, as
+    {name, output}, or None when it passes or owes none. The checks bound to a project's records (its probe,
+    size split and slop gate) do not apply to a cell."""
+    handoff = _read_json(run / "result.json")
+    if not isinstance(handoff, dict) or handoff.get("status") not in handoffcheck.STATUSES:
+        return None
+    bench._git(ws, "add", "-A")
+    diff = bench._git(ws, "diff", "--cached", "--no-color", "--no-ext-diff", "-U0", start).stdout
+    bad = handoffcheck.glm_test_hygiene(diff)
+    out = (["Tests must not touch the real machine's paths:", *bad[:20]] if bad else []) \
+        + handoffcheck.handoff_gaps(diff, spec, handoff)
+    if handoff["status"] in ("done", "needs_review"):
+        out += [g for g in (handoffcheck.selfcheck_gap({}, handoff, run),
+                            handoffcheck.covering_gap(cfg, ws, "HEAD", diff, handoff, run, fork=start)[0]) if g]
+    return {"name": handoffcheck.GLM_CHECK, "output": "\n".join(out)} if out else None
 
 
 FIX_HEADER = ("A reviewer read your first try at this task and found it does not meet the requirements. Your first "
@@ -1185,7 +1237,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
     prov = get_provider(provider).use(arm["model"], prices, billing.declared(cfg, provider))
     inst = arm.get("harness_install") if provider in ("chat", "claude") else None
     if inst:   # a harness arm: its own agent on the bridge's OpenAI-compatible relay (harness_files)
-        argv, penv = harness_files(run, arm, inst, ws), {}
+        argv, penv = harness_files(run, arm, inst, ws, opts["timeout_s"]), {}
     else:
         argv, penv = prov.build(role="worker", model=arm["model"], effort=arm["effort"], cwd=str(ws),
                                 budget_usd=opts["budget_usd"], read_only=read_only, schema=None, restrictions={},
@@ -1386,16 +1438,12 @@ def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: P
     """Audit and grade a cell whose agent has run, filling `row` as it goes (its cost first); the grade runs
     at `cfg`'s checks.nice (the project's config)."""
     from . import testslots
-    u = prov.parse(run / "output.jsonl", run / "stderr.log")
-    row.update(input_tokens=u.input_tokens, output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
-               session_id=u.session_id)
-    row.update(cell_spend(u, row, run / "output.jsonl"))
+    row.update(run_spend(prov, run, row))
     transcript = (run / "output.jsonl").read_bytes() if (run / "output.jsonl").exists() else b""
     audited, outputs = None, None
     ended, handoff = _read_json(run / "exit.json"), _read_json(run / "result.json")
     ended = ended if isinstance(ended, dict) else {}
-    if row.get("harness"):   # its own output format: the tokens are the bridge's counts, priced here
-        row.update(harness_spend(prov, (ended.get("bridge") or {}).get("usage") or {}))
+    if row.get("harness"):
         if (run / "trajectory.json").exists():   # mini-swe-agent's messages: the transcript the audit reads
             transcript += b"\n" + (run / "trajectory.json").read_bytes()
             # the audit reads the agent's own calls only: the plain-text log and the tool replies in the
