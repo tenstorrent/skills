@@ -550,12 +550,16 @@ _CARRIER_SQL = ("SELECT id, kind, branch, labels, title FROM tasks WHERE id>? AN
                 "OR title LIKE '%review%') ORDER BY id")
 
 
-def _links(db, after: int) -> list[tuple[int, str, str, set[int], set[str], set[int]]]:
+def _links(db, after: int, reuse: bool = True) -> list[tuple[int, str, str, set[int], set[str], set[int]]]:
     """(id, branch, kind, ids it carries on, branches it carries on, ids it follows) of each task after
     `after` that may carry another's change on, in id order. A `follows:` link (a follow-up of a done
-    task, e.g. a third-round fix) carries only on the predecessor's own branch: carriers judges it."""
+    task, e.g. a third-round fix) carries only on the predecessor's own branch: carriers judges it.
+    `reuse`: serve the last scan until a write; False for a one-read batch (Rows), whose own statements
+    stay fixed."""
     memo = getattr(db, "_links_memo", None)
     try:
+        if not reuse:
+            return _scan_links(db.q(_CARRIER_SQL, (after,)))
         token = db.change_token()
         if memo is None or memo[0] != token or after < memo[1]:   # a scan serves each caller until a write
             memo = db._links_memo = (token, after, _scan_links(db.q(_CARRIER_SQL, (after,))))
@@ -593,7 +597,7 @@ class Rows:
         tids = sorted({int(t) for t in tids})
         self.tasks = {t["id"]: t for t in db.q(
             f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(tids))})", tids)} if tids else {}
-        self.links = _links(db, min(tids, default=0))
+        self.links = _links(db, min(tids, default=0), reuse=False)
         self.pushed = _pushed(db)
         self.landings = db.q("SELECT task, sha FROM task_landings ORDER BY marker")
         self.superseded = db.q("SELECT task, head, sha, ts FROM task_superseded ORDER BY ts")
