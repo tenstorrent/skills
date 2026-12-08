@@ -101,13 +101,17 @@ def strip_prompt(text: str) -> str:
 # The ask-Opus switch lines (glmassist.prompt_lines), whatever limits the original run had.
 ASSIST_LINE = re.compile(r"^(?:Before your first edit, run `ttp advise --plan |When you are stuck or unsure, ask Opus "
                          r"with `ttp advise ).*\n?", re.M)
+# A GLM run's headed sections (the bounce contracts, the code runs' reviews and self-check lines): cut by heading so
+# the text an older release gave a run goes too, not only today's.
+GLM_SECTION = re.compile(r"\n\n## (?:Needs Opus|Before you hand off:)[^\n]*(?:\n[^\n]+)*")
 
 
 def strip_glm(text: str) -> str:
     """`text` without the blocks a GLM run's prompt gets (glmwork.run_lines), so the pack is the same for every arm
     whatever model first ran the task; a GLM arm gets the current blocks back from `arm_blocks`."""
-    from . import codearm, deviceplan, glmguard, glmwork
-    for block in (codearm.contract(), glmwork.contract(), glmwork.code_lines(True), glmwork.code_lines(False),
+    from . import deviceplan, glmguard, glmwork
+    text = GLM_SECTION.sub("", text)
+    for block in (glmwork.NO_COMMIT_LINE, glmwork.COMPARE_LINE, glmwork.WORKTREE_LINE,
                   deviceplan.glm_lines(True), deviceplan.glm_lines(False),
                   f"\n\n{glmguard.deny_list()}\n\n{glmguard.SCRATCH_LINE}\n", f"\n{glmguard.HANDOFF_LINE}\n"):
         text = text.replace(block, "")
@@ -116,16 +120,17 @@ def strip_glm(text: str) -> str:
 
 def arm_blocks(task: dict, arm: dict, cfg: dict) -> str:
     """The blocks a live GLM run of `task` gets (glmwork.run_lines) for an arm the live router would run as GLM
-    work: the route's provider, model and harness (glmwork.settings), a code task on the code arm's route where
-    codearm.settings has one, as the daemon's dispatch builds it; "" for every other arm."""
+    work, as the daemon's dispatch builds them: a code task on the code arm's provider, model and harness
+    (codearm.settings), any task on the GLM work route's (glmwork.settings); "" for every other arm."""
     from . import codearm, glmwork
-    s = glmwork.settings(cfg)
+    task = {"kind": "code", **task}
+    code = codearm.settings(cfg) if task["kind"] == "code" else None
+    s = code or glmwork.settings(cfg)
     if not s or (arm.get("provider"), arm.get("model"), arm.get("harness") or "claude-code") != \
             (s["provider"], s["model"], s["harness"]):
         return ""
-    task = {"kind": "code", **task}
-    routed = {"to": s["provider"], glmwork.KEY: "glm",
-              **({codearm.KEY: "glm"} if task["kind"] == "code" and codearm.settings(cfg) else {})}
+    routed = {"to": s["provider"], **({codearm.KEY: "glm"} if code else {}),
+              **({glmwork.KEY: "glm"} if not code or code["glm_work"] else {})}
     return glmwork.run_lines(cfg, task, routed, s["provider"], {})[0]
 
 

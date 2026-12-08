@@ -279,6 +279,25 @@ def test_pack_a_glm_arm_gets_the_live_glm_blocks_and_a_claude_arm_none_whatever_
     assert benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, {}) == claude, "no GLM route"
 
 
+def test_pack_strips_the_glm_blocks_an_older_release_gave_the_run_and_a_code_arm_project_gets_the_arm_blocks(tmp_path):
+    from ttp import benchpack, codearm, glmwork
+    db = _BpDb()
+    task = {"task": "P-73", "source_task": 73, "title": "t", "spec": "s", "head": ""}
+    old = ("\n\n## Before you hand off: the correctness review (older wording)\nReread your diff once.\n"
+           "\n\n## Before you hand off: tests and spec steps\nOlder tests line.\n" + glmwork.NO_COMMIT_LINE
+           + "\n\n## Needs Opus or deep thinking (your exit)\nOlder bounce line.\n")
+    i = _BP_PROMPT.index("Acceptance:")
+    _bp_run(tmp_path, db, 73, _BP_PROMPT[:i] + old + "\n" + _BP_PROMPT[i:])
+    t = benchpack.attach(task, db, tmp_path / "b")
+    cfg = {"route": {"code_sonnet": {"glm_share": 1, "glm": {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}}}}
+    assert codearm.settings(cfg) and not glmwork.settings(cfg)
+    claude = benchpack.read(t, {"provider": "claude", "model": "opus"}, cfg)
+    assert "Older" not in claude and "## Before you hand off" not in claude and "Acceptance: the parser" in claude
+    glm = benchpack.read(t, {"provider": "chat", "model": "m", "harness": "mini-swe-agent"}, cfg)
+    assert glm.startswith(claude) and "## Needs Opus (your exit)" in glm and glm.count("## Before you hand off") >= 1
+    assert "Older" not in glm and glmwork.contract() not in glm
+
+
 def test_pack_a_glm_arm_on_a_device_task_gets_the_device_lines_once(tmp_path):
     from ttp import benchpack, deviceplan
     task = {"task": "P-72", "title": "t", "spec": "run the device tests and soak it"}
