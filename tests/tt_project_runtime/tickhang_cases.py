@@ -750,6 +750,30 @@ def test_a_step_stop_python_swallowed_in_a_weakref_callback_fires_again_outside_
     assert stopped and sys.unraisablehook is hook
 
 
+def test_a_cut_landing_while_a_step_begins_still_stops_it_within_the_grace(monkeypatch):
+    """A cut from another thread between begin() setting the step and arming its timer: the timer still ends
+    at the cut's grace, never at the step's whole budget."""
+    import threading
+    from ttp import stepclock
+    timers, arm, cut, racer = [], stepclock._arm, [], []
+    monkeypatch.setattr(signal, "setitimer", lambda which, t, *a: timers.append(t))
+    monkeypatch.setattr(signal, "getitimer", lambda which: (0.0, 0.0))
+
+    def racing_arm(t):
+        th = threading.Thread(target=lambda: cut.append(stepclock.cut_step("racy", 3)))
+        racer.append(th)
+        th.start()
+        th.join(0.2)   # a cut free to run lands here, before the arm
+        arm(t)
+    monkeypatch.setattr(stepclock, "_arm", racing_arm)
+    stepclock.begin("racy", 600, 600)
+    try:
+        racer[0].join(5)
+        assert cut == [True] and timers[-1] <= 3, timers
+    finally:
+        stepclock.end()
+
+
 def test_a_step_stopped_at_its_budget_naming_no_item_never_charges_its_whole_time_to_that_line(env, monkeypatch):
     """A step stopped at its budget that named no item has no start time for the line the stop landed on:
     the slow event and the incident name that line as where the stop landed, with no time, never the

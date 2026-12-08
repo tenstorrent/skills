@@ -96,10 +96,11 @@ def spawns() -> dict[tuple[str, str], int]:
 
 
 def begin(name: str, budget_s: float, slack_s: float) -> None:
-    now = time.monotonic()
-    _s.step, _s.soft, _s.hard, _s.thread = name, now + budget_s, now + budget_s + slack_s, threading.get_ident()
-    _s.depth, _s.pending, _s.fired = 0, False, False
-    _arm(budget_s + slack_s)
+    with _cut_lock:   # a cut_step from another thread sees the step armed, or runs before it is set
+        now = time.monotonic()
+        _s.step, _s.soft, _s.hard, _s.thread = name, now + budget_s, now + budget_s + slack_s, threading.get_ident()
+        _s.depth, _s.pending, _s.fired = 0, False, False
+        _arm(budget_s + slack_s)
 
 
 def end() -> None:
