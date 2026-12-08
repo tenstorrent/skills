@@ -145,11 +145,12 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
     from .coordinator import task_resources
     from . import responsibilities as rs
     bad, known = _bad(db, now), machines.load()
-    states = {r["id"]: r["status"] for r in db.q("SELECT id, status FROM tasks")}
     allowed = set(machine_ledger.project_machines(cfg or {}, known))
     avoid = {b["alias"] for b in bad if b["alias"]}
     out = []
-    for t in db.q("SELECT * FROM tasks WHERE status IN ('queued','blocked','waiting') ORDER BY id"):
+    tasks = db.q("SELECT * FROM tasks WHERE status IN ('queued','blocked','waiting') ORDER BY id")
+    states = db.task_states({d for t in tasks for d in dependency_ids(t)})
+    for t in tasks:
         tid, d, text = t["id"], deferral(t), f"{t['title']}\n{t['spec']}"
         since = _since(db, t, now)
         old = now - since >= limit
