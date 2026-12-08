@@ -3798,7 +3798,7 @@ class Daemon:
             sleeps[-1] = [sleeps[-1][0], wall]
         else:
             sleeps.append([since, wall])
-        db.set_kv("host_sleeps", sleeps[-100:])
+        db.set_kv("host_sleeps", sleeps)
         db.set_kv("settle_until", wall + settle)   # for status: when new work starts, if it stays awake
         log(self.p, f"host slept for {jump:.0f} s (tick gap {gap:.0f} s); "
                     f"nothing new starts for {settle:.0f} s of awake time")
