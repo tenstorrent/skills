@@ -343,7 +343,7 @@ if case " $* " in *" -G "*) true ;; *) false ;; esac; then
   [ -z "$FAKE_CP" ] || printf 'controlpath %s\\n' "$FAKE_CP"; exit 0
 fi
 printf '%s\\n' "$*" >> "$FAKE_LOG"
-case " $* " in *" -O stop "*) exit 0 ;; esac
+case " $* " in *" -O stop "*) exit "${FAKE_STOP_RC:-0}" ;; esac
 case " $* " in *" -fN "*)
   sleep "${FAKE_OPEN_DELAY:-0}"
   [ -z "$FAKE_OPEN_ERR" ] || echo "$FAKE_OPEN_ERR" >&2
@@ -573,6 +573,11 @@ def test_the_ssh_wrapper_stops_a_master_whose_session_setup_is_slow_once(tmp_pat
     halt = [x for x in log if " -O stop " in x]
     assert len(halt) == 1 and f"ControlPath={cm}/%C" in halt[0] and halt[0].endswith("-O stop -o BatchMode=yes host-a")
     assert len(stops) == 1 and stops[0].split()[1:3] == ["host-a", "0123abcd"] and int(stops[0].split()[3]) >= 2
+
+
+def test_the_ssh_wrapper_records_no_stop_that_ssh_refused(tmp_path):
+    log, _, stops = _slow_mux_run(tmp_path, TTP_SSH_SLOW_MUX_S=2, FAKE_PROBE_DELAY=3, FAKE_STOP_RC=255)
+    assert len([x for x in log if " -O stop " in x]) == 1 and not stops
 
 
 @pytest.mark.parametrize("extra", [{"FAKE_PROBE_DELAY": 0}, {"FAKE_PROBE_DELAY": 0, "FAKE_CMD_DELAY": 4},
