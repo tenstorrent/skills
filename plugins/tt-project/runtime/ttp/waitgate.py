@@ -74,6 +74,7 @@ DEFAULTS = {"enabled": True,
             "checks_stall_s": 1800}  # running checks or a detached job whose log has not advanced this long are no longer held
 SAME_ANSWER = "its probe passed with the answer its last turn already saw and waited on"
 PLAN_SLEEP = "a planned check no rule or Jev judged: no event, so it sleeps"
+OUTAGE_SLEEP = "its wait is on a machine with a known outage: no turn until the outage ends"
 SOFT_WOKE = ("", "probe passed")     # wake reasons that are no event on their own
 JEV_TIMEOUT_S = 10.0
 # A wake the daemon could not start yet (slots full, a hold): (db path, task) -> (fingerprint, at,
@@ -344,6 +345,18 @@ def _ask_jev(db: DB, cfg: dict, s: dict, jev, task: dict, prev: dict, probe: tup
                     jev_call=call, extra={"model": model})
 
 
+def outage_hold(task: dict, prev: dict, now: float) -> str:
+    """The machine with an open known outage (machine_ledger, any project's record) that waiting `task` sits
+    on: its retry_when's ssh host or lock resource, or a resource of the task on it; '' for none."""
+    from . import effort, machine_ledger, progress
+    if not (out := machine_ledger.outages(now)):
+        return ""
+    names = effort._resource_names(task)
+    hit = progress._outage_hosts(str(prev.get("retry_when") or ""), out) + sorted(
+        a for a in out if any(r == a or r.startswith((a + "-", a + ":")) for r in names))
+    return hit[0] if hit else ""
+
+
 def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None = None,
            last_run: dict | None = None, jev=None, spec_sha: str | None = None,
            match_out: str | None = None) -> Decision | None:
@@ -396,9 +409,21 @@ def decide(p, cfg: dict, task: dict, prev: dict, now: float, probe: tuple | None
         held = None if prev.get("escalated_wake") or woke else checks_hold(cfg, prev.get("retry_when"), now, probe)
     except Exception:   # a rule that cannot tell holds nothing
         held = None
+    # A planned check or a timer wake is no event: under a known outage it sleeps with no turn, and the
+    # outage's end (cleared or expired) wakes it once. wake_now, `urgent:` and user orders wake (escalated).
+    quiet = not prev.get("escalated_wake") and (not woke or prev.get("wake_reason") == "plan_check")
+    try:
+        down = outage_hold(task, prev, now) if quiet else ""
+    except Exception:   # an unreadable ledger holds nothing
+        down = ""
     d = None
     if prev.get("escalated_wake"):
         d = Decision(True, "event", "an escalated wake")
+    elif down:
+        d = Decision(False, "rule", f"{OUTAGE_SLEEP} ({down})", extra={"outage": down,
+                                                                     "delay_s": float(s["max_backoff_s"] or 3600)})
+    elif quiet and gate.get("outage"):
+        d = Decision(True, "event", f"the known outage on {gate['outage']} ended")
     elif woke not in SOFT_WOKE:
         d = Decision(True, "event", f"woken because: {woke[:200]}")
     elif held and held[0] == "running" and not hard:
@@ -541,6 +566,8 @@ def skipped(prev: dict, d: Decision, now: float) -> dict:
     if d.extra.get("hold") == "checks" or gate.get("hold_skips"):   # nor does a skip while its own checks run
         out["wake_gate"]["hold_skips"] = int(gate.get("hold_skips") or 0) + (d.extra.get("hold") == "checks")
         out["wake_gate"]["end_skips"] = int(gate.get("end_skips") or 0) + bool(d.extra.get("ended"))
+    if d.extra.get("outage"):   # its end wakes the task once
+        out["wake_gate"]["outage"] = d.extra["outage"]
     if prev.get("plan_by") or gate.get("plan_skips"):   # a planned check's skip brings no cap wake closer
         out["wake_gate"]["plan_skips"] = int(gate.get("plan_skips") or 0) + bool(prev.get("plan_by"))
     return out
@@ -604,10 +631,11 @@ def stats(db: DB, cfg: dict, now: float | None = None) -> dict:
                "SUM(decision='skip' AND by='jev') jev_skips, SUM(decision='skip' AND by='babysit') babysit_skips, SUM(decision='wake') wakes, "
                "SUM(decision='skip' AND outcome='miss') skip_miss, SUM(decision='wake' AND outcome='miss') wake_miss, "
                "SUM(decision='skip' AND outcome='miss' AND by='rule') rule_miss, "
+               "SUM(decision='skip' AND by='rule' AND reason LIKE ?) outage_skips, "
                "SUM(decision='skip' AND outcome='miss' AND by='babysit') babysit_miss, "
                "SUM(decision='skip' AND outcome='miss' AND by='jev') jev_miss, "
                "SUM(CASE WHEN decision='skip' AND COALESCE(outcome,'')!='miss' THEN avoided_usd ELSE 0 END) saved "
-               "FROM wake_gate WHERE ts>=?", (since,))
+               "FROM wake_gate WHERE ts>=?", (OUTAGE_SLEEP + "%", since))
     by_rule: dict = {}
     for row in db.q("SELECT reason, outcome FROM wake_gate WHERE ts>=? AND decision='skip' AND by='rule'", (since,)):
         k = re.sub(r"\d+(\.\d+)?", "N", str(row["reason"] or ""))[:RULE_KEY_CHARS]   # numbers differ per skip: one key per rule
@@ -617,7 +645,7 @@ def stats(db: DB, cfg: dict, now: float | None = None) -> dict:
     j = jevuse.stats(db, cfg, now).get(USE) or {}   # Jev's own calls: the watcher's are counted apart
     w = jevuse.watcher_stats(db, cfg, now).get(USE) or {}
     return {k: (float(r[k] or 0) if k == "saved" else int(r[k] or 0)) for k in
-            ("n", "skips", "rule_skips", "jev_skips", "babysit_skips", "wakes", "skip_miss", "wake_miss",
+            ("n", "skips", "rule_skips", "outage_skips", "jev_skips", "babysit_skips", "wakes", "skip_miss", "wake_miss",
              "rule_miss", "babysit_miss", "jev_miss", "saved")} | {
         "jev_calls": int(j.get("calls", 0)), "jev_cost": float(j.get("cost", 0.0)),
         "watcher_calls": int(w.get("calls", 0)),
@@ -635,7 +663,7 @@ def line(db: DB, cfg: dict, now: float | None = None) -> str:
     per = f"{_usd(s['jev_cost'] / s['jev_calls'])} a Jev call" if s["jev_calls"] else "no Jev calls"
     off = USE in (db.kv(jevuse.OFF_KEY, {}) or {}) or jevuse.mode(cfg, USE) == "off"
     return (f"Wait-wake gate over the last {days:g} d: {s['n']} decisions, {s['skips']} skipped "
-            f"({s['rule_skips']} by rules, {s['babysit_skips']} by the watcher, {s['jev_skips']} by Jev), {s['wakes']} woke; misses: "
+            f"({s['rule_skips']} by rules{f' ({o} under a known outage)' if (o := s['outage_skips']) else ''}, {s['babysit_skips']} by the watcher, {s['jev_skips']} by Jev), {s['wakes']} woke; misses: "
             f"{s['skip_miss']} skips ({s['rule_miss']} by rules, {s['babysit_miss']} by the watcher, {s['jev_miss']} by Jev), "
             f"{s['wake_miss']} wakes{_worst(s['rule_misses'])}; Jev {s['jev_calls']} calls {_usd(s['jev_cost'])} "
             f"({per}){' (Jev step off)' if off else ''}; the watcher {s['watcher_calls']} calls (free); estimated saving {_usd(s['saved'])}, net {_usd(net)}"

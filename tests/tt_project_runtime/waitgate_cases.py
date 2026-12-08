@@ -1772,3 +1772,57 @@ def test_a_switched_off_watcher_use_does_not_lower_a_wake_tier(env):
     assert got and got["by"] == "babysit" and jev.asked == 1
     p.db.set_kv(jevuse.WATCHER_OFF_KEY, {waketier.USE: {"at": now, "why": "x"}})
     assert waketier.pick(p.db, cfg, task, prev, jev=jev, now=now) is None and jev.asked == 1
+
+
+def _gate_skip(p, tid, d, now):
+    from ttp import waitgate
+    p.db.update_task(tid, result=json.dumps(waitgate.skipped(json.loads(p.db.task(tid)["result"]), d, now)))
+
+
+def test_planned_checks_and_timer_wakes_on_a_machine_in_a_known_outage_sleep_until_it_ends_then_wake_once(env, tmp_path):
+    """A planned check (any plan) and a timer wake of a wait on a machine with a known outage (its probe's ssh
+    host, or a resource on it; another project's record counts) sleep with no turn and no run, counted in the
+    gate's stats; once the outage is cleared the next quiet wake is one turn."""
+    from ttp import machine_ledger as ml, machines, waitgate
+    p = make(env)
+    machines.add("box-a")
+    machines.add("box-b")
+    now = time.time()
+    tid = _gate_task(p, tmp_path, "ssh box-a test -e /tmp/done || exit 1")
+    res = _gate_task(p, tmp_path, "test -e /tmp/never || exit 1")
+    p.db.update_task(res, labels=json.dumps(["resource:box-b-device"]))
+    ml.set_outage("box-a", "hardware repair", "other-project", "2d", now=now - 60)
+    ml.set_outage("box-b", "hardware repair", "other-project", "2d", now=now - 60)
+    runs = p.db.one("SELECT COUNT(*) n FROM runs")["n"]
+    for t in (tid, res):
+        _gate_set(p, t, woke="its planned interim check (1 of 2): ...", wake_reason="plan_check", plan_by="model")
+        d = _gate_decide(p, t, now=now)
+        assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), d
+        _gate_skip(p, t, d, now)
+    d = _gate_decide(p, tid, now=now + 10, jev=(jev := _GateJev(needed=0.9)))   # a timer wake: no woke
+    assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP) and jev.calls == 0, d
+    _gate_skip(p, tid, d, now + 10)
+    assert p.db.one("SELECT COUNT(*) n FROM runs")["n"] == runs
+    assert waitgate.stats(p.db, p.config(), now + 20)["outage_skips"] == 3
+    assert "3 under a known outage" in waitgate.line(p.db, p.config(), now + 20)
+    ml.clear_outage("box-a", "other-project")
+    d = _gate_decide(p, tid, now=now + 30)
+    assert d.wake and d.by == "event" and "box-a ended" in d.reason, d
+
+
+def test_a_wait_on_a_machine_with_no_outage_is_gated_as_before_and_an_order_wakes_through_an_outage(env, tmp_path):
+    from ttp import machine_ledger as ml, machines, waitgate
+    p = make(env)
+    machines.add("box-a")
+    now = time.time()
+    tid = _gate_task(p, tmp_path, "ssh box-a test -e /tmp/done || exit 1")
+    _gate_set(p, tid, woke="its planned interim check (1 of 2): ...", wake_reason="plan_check", plan_by="model")
+    d = _gate_decide(p, tid, now=now)
+    assert d.wake and d.by == "event", d   # no outage: a model planned check is a turn as today
+    ml.set_outage("box-a", "hardware repair", "other-project", "2d", now=now - 60)
+    for fields in ({"woke": "a task_update asked to wake it now", "wake_reason": "wake_now", "escalated_wake": True},
+                   {"woke": "its spec gained an urgent: line", "wake_reason": "wake_now", "escalated_wake": True},
+                   {"woke": "a user order recorded in this batch asks it to wake", "wake_reason": "wake_now"}):
+        _gate_set(p, tid, plan_by=None, **fields)
+        d = _gate_decide(p, tid, now=now + 1)
+        assert d.wake and d.by == "event" and waitgate.OUTAGE_SLEEP not in d.reason, (fields, d)
