@@ -243,6 +243,36 @@ def with_host(checks: list, default: Any) -> list:
     return out
 
 
+def force_host(checks: list, alias: str) -> list:
+    """`checks` all run on `alias` (`ttp checks --host`), whatever host config gave each, for one run.
+    `local` keeps each one here with this machine's admission as a check with no host gets it (a
+    `"host": "local"` check stays one); never `checks` itself changed."""
+    out = []
+    for c in checks:
+        c2 = Check(str(c))
+        if isinstance(c, Check):
+            c2.__dict__.update(c.__dict__)
+        local = alias == remotecheck.LOCAL
+        c2.host = (remotecheck.LOCAL if getattr(c, "host", "") == remotecheck.LOCAL else "") if local else alias
+        c2.default_host = c2.spill_host = ""
+        out.append(c2)
+    return out
+
+
+def config_hosts(d: dict) -> list[str]:
+    """The per-check hosts delivery settings `d` name (push, task, post-land and per-repo check lists)."""
+    lists = [d.get(k) for k in ("push_checks", "task_checks", "post_land_checks")]
+    if isinstance(by := d.get(BY_REPO), dict):
+        lists += list(by.values())
+    out = []
+    for v in lists:
+        try:
+            out += [c.host for c in check_list(v) if c.host and c.host != remotecheck.LOCAL]
+        except (TypeError, ValueError):
+            continue
+    return list(dict.fromkeys(out))
+
+
 WRAP_KEY = "checks.wrap_cmd"
 
 

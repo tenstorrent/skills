@@ -18438,6 +18438,7 @@ class Daemon:
             + (["--light"] if info.get("light") else []) \
             + (["--no-device"] if info.get("no_device") else []) \
             + (["--release"] if info.get("release") else []) \
+            + (["--host", info["host"]] if isinstance(info.get("host"), str) and info.get("host") else []) \
             + (["--purpose", "harness"] if info.get("purpose") == "harness" else []) + [str(c) for c in cmd]
         arrived = info.get("arrived") or info.get("ts")   # back at their place in the host's checks queue
         arrived = float(arrived) if isinstance(arrived, (int, float)) and not isinstance(arrived, bool) else None

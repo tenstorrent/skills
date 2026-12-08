@@ -556,6 +556,72 @@ def test_ttp_checks_on_a_check_host_names_it_and_waits_when_it_cannot_reach_it(e
     assert len(log.read_text().splitlines()) == 1, "the unreachable host ran nothing"
 
 
+def _host_pick_setup(env, tmp_path, monkeypatch):
+    """A checks repo with the fake ssh on PATH reporting an idle check host, and a file each check run appends
+    its working folder to."""
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    bin_, remote = _rc_fake_ssh(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_REMOTE_TMP", str(remote))
+    (loadavg := tmp_path / "loadavg").write_text("0.50 0.40 0.30 1/100 1\n")
+    monkeypatch.setenv("FAKE_SSH_LOADAVG", str(loadavg))
+    return p, run, tmp_path / "where.log"
+
+
+def test_ttp_checks_host_local_runs_here_though_delivery_checks_host_names_another(env, tmp_path, monkeypatch):
+    """`ttp checks --host local` runs this run's checks here, the project's and those after `--`, though
+    delivery.checks_host names a check host; checks.log and checks.json name the host and where it came from,
+    and the config is unchanged."""
+    from ttp import cli
+    p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
+    cmd = f"pwd >> {log}"
+    p.set_config("delivery.push_checks", [cmd])
+    p.set_config("delivery.checks_host", "box1")
+    cli.main(["checks", "--fresh", "--host", "local", "--", f"echo extra >> {log}"])
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["host"] == "local (from --host)" and "hosts" not in rec, rec
+    assert "ttp checks: host: local (from --host)" in (run / "checks.log").read_text()
+    assert REMOTE_MARK not in log.read_text() and len(log.read_text().splitlines()) == 2
+    assert p.raw_config()["delivery"]["checks_host"] == "box1"
+
+
+def test_ttp_checks_host_runs_every_check_on_a_configured_check_host(env, tmp_path, monkeypatch):
+    """`ttp checks --host <alias>` with a host a check of the project names runs every check of this run there,
+    those that name no host too."""
+    from ttp import cli
+    p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
+    plain, pinned = f"pwd >> {log}", f"pwd >> {log} && true"
+    p.set_config("delivery.push_checks", [plain, {"run": pinned, "host": "box1"}])
+    cli.main(["checks", "--fresh", "--host", "box1"])
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["hosts"] == {plain: "box1", pinned: "box1"}, rec
+    assert rec["host"] == "box1 (from --host)", rec
+    assert [REMOTE_MARK in x for x in log.read_text().splitlines()] == [True, True]
+
+
+def test_ttp_checks_host_refuses_a_host_the_project_may_not_check_on_and_runs_nothing(env, tmp_path, monkeypatch,
+                                                                                      capsys):
+    """A --host that is not `local`, delivery.checks_host, a spill host or a check's own host is refused in one
+    line, as is a configured one whose machine machines.allowed leaves out; nothing runs."""
+    from ttp import cli, machines
+    p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
+    p.set_config("delivery.push_checks", [f"pwd >> {log}"])
+    p.set_config("delivery.checks_host", "box1")
+    machines.add("box1")
+    for host, cfg, said in (("box9", None, "not a check host of this project"),
+                            ("box1", ["other-box"], "not in this project's machines.allowed")):
+        if cfg:
+            p.set_config("machines.allowed", cfg)
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            cli.main(["checks", "--fresh", "--host", host])
+        assert e.value.code == 1, host
+        err = capsys.readouterr().err.strip()
+        assert f"ttp checks: --host {host}: {said}" in err and err.endswith("nothing ran"), err
+        assert len(err.splitlines()) == 1, err
+        assert not log.exists() and not (run / "checks.json").exists()
+
+
 def test_ttp_checks_on_a_check_host_run_while_a_power_cycle_of_this_host_is_announced(env, tmp_path, monkeypatch,
                                                                                       capsys):
     """Note 46355c6a511ad7ea: checks that all run on delivery.checks_host are not refused (75) by an announced

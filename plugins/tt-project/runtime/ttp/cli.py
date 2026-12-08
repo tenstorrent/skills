@@ -4637,6 +4637,34 @@ def _spill_off() -> str:
     return "" if off in ("", "1") else off
 
 
+def _checks_host_refusal(p: Project | None, cfg: dict, alias: str) -> str:
+    """Why `ttp checks --host <alias>` may not run there, else "": `local`, delivery.checks_host, a
+    delivery.checks_spill_hosts entry (with the spill pool's own rules, checkspill.allowed) or a per-check
+    host in config; the account's checks.no_spill_hosts and a machines.allowed list that leaves the machine
+    out refuse it too."""
+    from . import checkspill, machine_ledger, machines, push, remotecheck
+    if alias == remotecheck.LOCAL:
+        return ""
+    if why := remotecheck.host_problem(alias):
+        return why
+    d = cfg.get("delivery") or {}
+    fixed = [h.strip() for h in [d.get("checks_host")] if isinstance(h, str) and h.strip()] + push.config_hosts(d)
+    spill = checkspill._own_hosts(cfg)
+    if alias not in fixed and alias not in spill:
+        return ("not a check host of this project (`local`, delivery.checks_host, delivery.checks_spill_hosts "
+                "or a check's own host)")
+    known = machines.load()
+    if ban := checkspill.banned(alias, known):
+        return f"banned for every project by the account's {checkspill.NO_SPILL_KEY} ({ban})"
+    allowed = ((cfg.get("machines") or {}) if isinstance(cfg.get("machines"), dict) else {}).get("allowed")
+    machine = checkspill.target(alias, known)[0]
+    if isinstance(allowed, list) and machine in known and machine not in machine_ledger.configured_machines(cfg, known):
+        return "not in this project's machines.allowed"
+    if alias not in fixed and (why := checkspill.allowed(p, cfg, alias)):
+        return why
+    return ""
+
+
 def cmd_checks(a) -> None:
     """(inside a run) Run the local checks on this worktree's commit and record the result in the
     run's directory: the harness's gh opens a PR (even a draft) only after they passed on HEAD. The
@@ -4801,6 +4829,8 @@ def _cmd_checks(a) -> None:
             die(f"ttp checks: {why}")
     d = cfg.get("delivery") or {}
     checks_host = d.get("checks_host")   # where checks without a host run
+    if (pick := (getattr(a, "host", None) or "").strip()) and (why := _checks_host_refusal(p, cfg, pick)):
+        die(f"ttp checks: --host {pick}: {why}; nothing ran", 1)
     # The checks run at the top of the worktree being checked, as `ttp push` runs them, wherever in
     # it this was started: a repo-relative check started in a subdirectory would test the wrong place.
     # Which worktree that is, the line naming it and the stale-tree warning: checktree.
@@ -4917,6 +4947,9 @@ def _cmd_checks(a) -> None:
             held_at.setdefault(_same_run_key(c, vpy, top), i)
     held_s = [dropped[i] for i in held_at.values()]
     mine = push.with_host(mine + held_s, checks_host)
+    if pick:   # this run only: every check, the project's and those after `--`, on the host picked
+        own, mine = push.force_host(own, pick), push.force_host(mine, pick)
+        print(f"ttp checks: host: {pick} (from --host)", flush=True)
     # A program the commands after `--` run that is not installed: refused now, not an exit 127 later.
     from . import envfault
     for c in mine:
@@ -5048,6 +5081,8 @@ def _cmd_checks(a) -> None:
         out.write(f"ttp checks: in {top} on {head[:12]}" + (" (purpose harness)" if purpose == "harness" else "")
                   + "\n")
         out.write(f"ttp checks: {runnerenv.describe(pyenv)}\n")
+        if pick:
+            out.write(f"ttp checks: host: {pick} (from --host)\n")
         if warn:
             out.write(f"{warn}\n")
         for line in not_run:
@@ -5962,6 +5997,7 @@ def _cmd_checks(a) -> None:
                                                           "tip": e.get("tip") or "", "ts": e.get("ts")}
                                                          for c, e in queue_hits]} if queue_hits else {}),
                                                      "purpose": purpose, "checks_from": source,
+                                                     **({"host": f"{pick} (from --host)"} if pick else {}),
                                                      **({"scope": scope_lines} if scope_lines else {}),
                                                      "python_env": {k: pyenv.get(k) for k in ("key", "lock_sha256", "python", "pytest")},
                                                      **({"fast_path": True, "skipped_project_checks": fast_skipped}
@@ -8278,7 +8314,8 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
                                       *(["--no-device"] if getattr(a, "no_device", False) else []),
                                       *(["--release"] if getattr(a, "release", False) else []),
                                       *(["--purpose", a.purpose] if getattr(a, "purpose", None) else []),
-                                      *(["--target", a.target] if getattr(a, "target", None) else []), *a.cmd],
+                                      *(["--target", a.target] if getattr(a, "target", None) else []),
+                                      *(["--host", a.host] if getattr(a, "host", None) else []), *a.cmd],
                                      cwd=top or Path.cwd(), env=env, stdin=subprocess.PIPE, stdout=out,
                                      stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(guard.fileno(),))
         try:
@@ -8289,6 +8326,7 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
                                               "light": bool(getattr(a, "light", False)),
                                               "no_device": bool(getattr(a, "no_device", False)),
                                               "release": bool(getattr(a, "release", False)),
+                                              **({"host": a.host} if getattr(a, "host", None) else {}),
                                               **_harness_purpose(a), **_checks_set(a, base, top),
                                               "req": req, "pidns": pid_ns(), "arrived": arrived,
                                               "check_run_dir": str(output), "check_report_dir": str(checkdirs.reports(output))})
@@ -17722,6 +17760,10 @@ def ttp_parser():
     s.add_argument("--env-ok", nargs="*", metavar="SIG", default=None,
                    help="run nothing: exit 0 once the named environment faults (or, with none named, every "
                         "open one) no longer hit a missing check runner, 1 while one does")
+    s.add_argument("--host", metavar="ALIAS",
+                   help="run this run's checks on ALIAS (`local`: this machine) instead of delivery.checks_host or "
+                        "a check's own host; changes no config. Only `local`, delivery.checks_host, "
+                        "delivery.checks_spill_hosts or a check's own host are taken")
     s.add_argument("--spill-back", metavar="ALIAS",
                    help="run nothing: end spill host ALIAS's quarantine (checkspill.strike_settle) and its strikes")
     s.add_argument("--spill-probe", metavar="ALIAS",

@@ -3325,6 +3325,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   that did not answer for a moment fails nothing; a second failure is the fault at once, naming ssh's own
   words, and an access bridge's agent when the host signs through one. A spill host's fault, whose check
   runs on another host or here instead, is a normal observation that says nothing waits on it.
+  `ttp checks --host <alias>` picks the host for one run without changing config: `local` runs every check
+  here, another alias runs them all there. It takes only `local`, `delivery.checks_host`, a spill host or a
+  check's own `"host"`, refuses any other in one line before running anything, and the checks log and
+  checks.json say `host: <alias> (from --host)`. Push, batch and express checks keep their configured hosts.
   Checks that run on another host (a check's own `"host"`, `delivery.checks_host` or a spill host), with at most
   light checks here, use none of this host's CPU: push checks and `ttp checks` take no host-wide checks slot or
   test slots here and never wait for this host's guard. They wait instead while their host's runnable demand,
