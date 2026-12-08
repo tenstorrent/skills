@@ -732,7 +732,7 @@ def test_owners_agent_config_cite_needs_real_words_checks_the_value_and_logs_the
 def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_key_not_the_quote(env):
     """In agent mode the hard-gate class (c) of a config_set on the owner's agent's words is what the setting is:
     a host list whose quote mentions credentials and a token-count key pass; a spend cap, the credential workers
-    get and a provider's billing, set by name or through a parent key's value, still need the owner's own words."""
+    get and a provider's billing, set by name or through a parent key, still need the owner's own words."""
     from ttp import configwho, coordinator as coord, relay
     p = make(env)
     user = configwho.by("user", via="cli")
@@ -749,7 +749,9 @@ def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_
                              ("gh.credentials", False, "turn off the github account for this project"),
                              ("providers.claude.billing", "plan", "count the claude spend as plan spend"),
                              ("providers", {"claude": {"billing": "usage"}}, "count claude as usage spend"),
-                             ("gh", {"credentials": False}, "turn off the github account here")):
+                             ("gh", {"credentials": False}, "turn off the github account here"),
+                             ("providers.claude", {"tiers": {}}, "reset the claude tier models"),
+                             ("budget.urgent_topup", 50, "let urgent tasks top up by 50")):
         m = _owner_agent_said(p, said)
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}])
         assert probs and ("(c) a hard gate" in probs[0] or "needs the user's approval" in probs[0]), (key, probs)

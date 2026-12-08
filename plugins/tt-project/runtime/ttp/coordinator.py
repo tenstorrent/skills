@@ -2047,16 +2047,17 @@ OFF_VALUE = {"coordinator.session.tools": "read_only", "delivery.own_push": "off
 USER_ONLY_ADVICE = " (user-only setting: ask the user)"
 CONFIG_CMD = re.compile(r"\bttp config \S+ (?P<key>[\w.]+)(?P<val> \S+)?(?P<marked>" + re.escape(USER_ONLY_ADVICE) + ")?")
 
-# The relay.HELD class (c) settings outside needs_users_word: the credential workers get and how a provider's
-# spend is counted. The owner's agent's words alone never set one (_logged_grant).
-AGENT_GATE_KEYS = ("gh.credentials", "providers.*.billing")
+# The relay.HELD class (c) settings (a spend cap or budget, a credential, the saved key a provider calls with, how
+# its spend is counted). The owner's agent's words alone never write one, a key under one or a parent that holds
+# one (_logged_grant): a parent's write replaces what it holds.
+AGENT_GATE_KEYS = ("budget", "gh.credentials", "providers.*.billing", "providers.chat.endpoint")
 
 
-def _leaves(node, dotted: str) -> set[str]:
-    """The dotted keys of the settings that `node`, written at `dotted`, holds (itself when not a mapping)."""
-    if not isinstance(node, dict) or not node:
-        return {dotted}
-    return set().union(*(_leaves(v, f"{dotted}.{k}") for k, v in node.items()))
+def agent_gated(key: str) -> bool:
+    """True when `key` is, sits under or holds a setting in AGENT_GATE_KEYS."""
+    n = key.count(".") + 1
+    return any(fnmatch.fnmatchcase(key, ".".join(g.split(".")[:n])) or fnmatch.fnmatchcase(key, g + ".*")
+               for g in AGENT_GATE_KEYS)
 
 
 def user_only_change(raw: dict, key: str, val) -> str | None:
@@ -2081,7 +2082,11 @@ def user_only_change(raw: dict, key: str, val) -> str | None:
             return None
     node[key.split(".")[-1]] = val
 
-    for k in sorted(_leaves(at(raw, key), key) | _leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
+    def leaves(node, dotted):
+        if not isinstance(node, dict) or not node:
+            return {dotted}
+        return set().union(*(leaves(v, f"{dotted}.{k}") for k, v in node.items()))
+    for k in sorted(leaves(at(raw, key), key) | leaves(at(after, key), key), key=lambda k: (-k.count("."), k)):
         k = next((n for n in NEEDS_USER if k.startswith(n + ".")), k)
         new = at(after, k)
         if new != at(raw, k) and needs_users_word(k) and not (k in SAFE_WHEN_OFF and new in (False, "", [])):
@@ -8986,7 +8991,7 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
     relayer's context, hold `quote` (3+ chars, case and spacing aside), and that is newer than any value the
     user set for `key` since. With `agent` (relay.agent_orders) the owner's own agent's context and findings
     count too, as restriction_source.check reads them: then `by_agent` is True when only they hold `quote`, a
-    setting in AGENT_GATE_KEYS (relay.HELD class (c), the key or one its value writes), or a quote, key or value in
+    key agent_gated names (relay.HELD class (c)), or a quote, key or value in
     relay.HELD class (a) or (b), raises ValueError (relay.held_refusal), and a quote of fewer than
     relay.CONTENT uncommon words ("off") names no change. Else ([], False): the value is
     the coordinator's."""
@@ -9005,10 +9010,8 @@ def _logged_grant(db, a: dict, key: str, agent: bool = False) -> tuple[list[int]
         return [int(mid)], False
     if not (agent and quote in echoes._flat(ctx)):
         return [], False
-    gated = sorted(k for k in _leaves(a.get("value"), key) for g in AGENT_GATE_KEYS   # a key or a parent of one
-                   if fnmatch.fnmatchcase(k, ".".join(g.split(".")[:k.count(".") + 1])))
-    if gated:   # class (c) is what the setting is, never a word in the quote
-        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", gated[0], "the setting name (AGENT_GATE_KEYS)"))
+    if agent_gated(key):   # class (c) is what the setting is, never a word in the quote
+        raise ValueError(relay.held_refusal(f"config_set {key}", "gate", key, "the setting name (AGENT_GATE_KEYS)"))
     value = "" if a.get("value") is None else json.dumps(a.get("value"))
     cls, words = relay.held_match(f"{a.get('quote')} {re.sub(r'[._]', ' ', key)} {value}", skip=("gate",))
     if cls:
