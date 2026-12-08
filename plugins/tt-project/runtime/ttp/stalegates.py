@@ -84,6 +84,13 @@ def _bad(db, now: float) -> list[dict]:
     return out
 
 
+def _live_jobs(db, tid: int) -> bool:
+    """Whether a job this task detached (or took over from a task it continues) still runs."""
+    from .jobstop import task_live_jobs
+    from .project import of_db
+    return bool(task_live_jobs(of_db(db), tid))
+
+
 def _word(alias: str, text: str) -> bool:
     return bool(alias) and bool(re.search(rf"(?<![\w-]){re.escape(alias)}(?![\w-])", text))
 
@@ -149,8 +156,11 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
         base = {"task": tid, "since": since}
         # A machine the task is queued on or its probes name.
         res = task_resources(t)
-        hit = [(r, b) for r in sorted(res) for b in bad if b["match"](r)]
         probes = " ".join(str(x) for x in (d.get("when"), waiting_handoff(t).get("retry_when")) if x)
+        # A machine's past failures say nothing about a task whose own detached jobs still run there.
+        down = [b for b in bad if b["cause"] == "down" and (any(b["match"](r) for r in res) or _word(b["alias"], probes))]
+        tb = [b for b in bad if b not in down] if down and _live_jobs(db, tid) else bad
+        hit = [(r, b) for r in sorted(res) for b in tb if b["match"](r)]
         if hit:
             r, b = hit[0]
             alias = b["alias"]
@@ -166,7 +176,7 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
                 out.append({**base, "ident": f"{b['cause']}:{r}", "cause": b["cause"], "gate": b["why"], "action": "raise",
                             "fix": f"{why}: re-home it by hand, wait for the machine or cancel"})
             continue
-        if old and (b := next((b for b in bad if b["alias"] and _word(b["alias"], probes)), None)):
+        if old and (b := next((b for b in tb if b["alias"] and _word(b["alias"], probes)), None)):
             out.append({**base, "ident": f"{b['cause']}:probe", "cause": b["cause"], "action": "raise",
                         "gate": f"its probe waits on {b['alias']}: {b['why']}",
                         "fix": "re-point the probe to a usable machine or drop the gate"})
@@ -303,7 +313,17 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
     tasks = f.get("owners") or [f["task"]]
     data = {"must_act": {"key": key(ident), "chat": chat, "tasks": [int(x) for x in tasks], "kind": KIND}}
     fp = f"{KIND}:{ident}:{f['cause']}:{f['ident']}:{int(f['since'])}"
-    return obligations._raise(db, now, fp, KIND, text, int(tasks[0]), data)
+    # An active mute naming it (source daemon:stale_gate, a match such as the task id or the key) holds it,
+    # counted each pass; once no mute does, a held event is queued.
+    from .screen import count_muted
+    ev = db.one("SELECT id, status FROM events WHERE fingerprint=?", (fp,))
+    held = (not ev or ev["status"] == "muted") and count_muted(db, f"daemon:{KIND}", text, "high", now)
+    if ev and ev["status"] == "muted" and not held:
+        db.x("UPDATE events SET status='queued' WHERE id=?", (ev["id"],))
+        return True
+    if ev:
+        return False
+    return obligations._raise(db, now, fp, KIND, text, int(tasks[0]), data, status="muted" if held else "queued")
 
 
 def sweep(p, cfg: dict, now: float | None = None) -> list[str]:

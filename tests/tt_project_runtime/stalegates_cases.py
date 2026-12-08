@@ -394,3 +394,69 @@ def test_stalegate_a_machine_with_only_waits_is_not_named_as_failing(env, monkey
     stalegates.sweep(p, _SG_CFG, now)
     keys = {json.loads(e["data"])["must_act"]["key"] for e in _sg_events(p)}
     assert keys == {f"stale_gate-{on_c}"}, "box-c failed its own tasks; box-a and box-b only waited"
+
+
+
+def _sg_job(p, tid, monkeypatch, live: dict):
+    """A run of task `tid` with one detached job, which runs while live[tid] is true."""
+    from ttp import detach, jobstop
+    rd = p.runs / f"run-{tid}"
+    rd.mkdir(parents=True)
+    rc = rd / "job.rc"
+    (rd / detach.REGISTRY).write_text(json.dumps([{"rc": str(rc), "status": "open"}]))
+    p.db.x("INSERT INTO runs(task, role, started, dir, status) VALUES(?,?,?,?,?)", (tid, "worker", time.time(), str(rd), "done"))
+    real = jobstop.running
+    monkeypatch.setattr(jobstop, "running", lambda r: live.get(tid, False) if Path(r) == rc else real(r))
+
+
+def test_stalegate_a_task_with_a_live_detached_job_is_not_stale_on_a_failing_machine(env, monkeypatch):
+    """A task waiting on its own detached job is live while the job runs, however often its machine failed
+    lately; once the job has ended, the failing machine raises it."""
+    from ttp import machines, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    tid = _sg_task(p, labels=["resource:box-c"], status="waiting")
+    live = {tid: True}
+    _sg_job(p, tid, monkeypatch, live)
+    assert stalegates.findings(p.db, _SG_CFG, time.time() + _SG_OLD) == []
+    live[tid] = False
+    found = stalegates.findings(p.db, _SG_CFG, time.time() + _SG_OLD)
+    assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")]
+
+
+def test_stalegate_a_promise_owned_by_a_live_job_task_is_not_raised(env, monkeypatch):
+    """A promise whose only owner waits on its own running detached job on a failing machine is not stale."""
+    from ttp import machines, obligations, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    owner = _sg_task(p, labels=["resource:box-c"], status="waiting")
+    _sg_job(p, owner, monkeypatch, {owner: True})
+    now = time.time()
+    obligations.add(p, "ship the promised work", [owner], now=now)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    assert _sg_events(p) == []
+
+
+def test_stalegate_event_under_a_matching_mute_is_counted_and_wakes_no_turn(env, monkeypatch):
+    """Active mutes on daemon:stale_gate matching a task id or a promise key hold their stale_gate events:
+    counted on the mute each pass, stored muted, no must-act item; another task's event still wakes, and a
+    held event wakes once its mute has ended."""
+    from ttp import mustact, obligations, screen, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    _sg_hold(p, "box-c")
+    held = _sg_task(p, labels=["resource:box-c"])
+    other = _sg_task(p, labels=["resource:box-c"])
+    now = time.time()
+    oid = obligations.add(p, "ship the promised work", [other], now=now)
+    screen.mute(p.db, "daemon:stale_gate", f"task #{held} ", 12, why="known", now=now)
+    screen.mute(p.db, "daemon:stale_gate", f"promise {oid} ", 12, why="known", now=now)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)
+    assert len(_sg_events(p, "muted")) == 2
+    assert [json.loads(e["data"])["must_act"]["key"] for e in mustact.events(p.db)] == [f"stale_gate-{other}"]
+    assert [m["count"] for m in screen.mutes(p.db, now + _SG_OLD + 60)] == [2, 2]
+    stalegates.sweep(p, _SG_CFG, now + 13 * 3600)
+    assert _sg_events(p, "muted") == [] and len(mustact.events(p.db)) == 3
