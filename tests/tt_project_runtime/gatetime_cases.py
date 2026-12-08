@@ -983,6 +983,35 @@ def test_post_land_suite_cut_short_on_a_spill_host_is_rerun_on_another_never_the
     assert closed == ["box-a", "box-b"] and "box-a:fail" in offs[-1] and not local.exists(), (closed, offs)
 
 
+def test_post_land_cut_short_on_a_spill_host_keeps_it_off_only_that_command(env, tmp_path, monkeypatch):
+    """Command one exits 124 on box-a and reruns on box-b; command two still runs on box-a."""
+    from ttp import checkcap, checkspill, postland, push
+    local, closed, seen = tmp_path / "local", [], []
+
+    def fake_spill_run(p_, cfg, cmds, tell, what="", off="", why_here=""):
+        first = "first" in str(cmds[0])
+        host = "box-b" if "box-a" in checkspill.kept_off(off, cfg) else "box-a"
+        seen.append((first, host))
+        c = push.check_list(["exit 124" if first and host == "box-a" else f"sh -c \"{_PL_PASS}\""])[0]
+        c.spilled, c.was = True, cmds[0]
+        return _PlClaim(host, closed), [c]
+
+    monkeypatch.setattr(checkspill, "spill_run", fake_spill_run)
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"echo x >> {local}\"")
+    p.set_config("delivery.post_land_checks", [f"sh -c \"{_PL_PASS}; : first\"", f"sh -c \"{_PL_PASS}; : second\""])
+    p.set_config("delivery.checks_spill_hosts", ["box-a", "box-b"])
+    clock = [0.0]
+    monkeypatch.setattr(checkcap, "cores", lambda: 8)
+    monkeypatch.setattr(checkcap, "sustained_load", lambda: 80.0)
+    monkeypatch.setattr(postland, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    postland.tend(p, p.config())
+    postland.tend(p, p.config())
+    assert (True, "box-a") in seen and (True, "box-b") in seen and (False, "box-a") in seen, seen
+    assert (False, "box-b") not in seen, seen
+
+
 def test_post_land_check_its_only_spill_host_cannot_run_runs_here_in_a_checks_slot_on_the_spill_workers(
         env, tmp_path, monkeypatch):
     """With one spill host that cannot run the check, it is retried on that same host after the backoff, then
