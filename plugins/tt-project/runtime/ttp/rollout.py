@@ -995,14 +995,17 @@ def rearm_refusal(a) -> tuple[str, dict]:
     why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
     if why:
         return why, {}
-    why, model_note = rearm_replay_model(target, p, replay_file)
+    if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one
+        why, model_note = rearm_replay_model(target, p, replay_file)
+    else:
+        why, model_note = rearm_replay_checks(target, p, replay_file, fix, commits, commit)
     if why:
         return why, {}
     evidence = {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
                 "run_task": os.environ.get("TTP_TASK") or "", "fix": fix, "deployed": commit,
                 "replay": replay, "replay_file": replay_file}
     if model_note:
-        evidence["model_check"] = model_note
+        evidence["model_check" if FLAGS[a.target].get("arm") else "checks"] = model_note
     if cut := _replay_slice(_read_replay(replay_file)):
         evidence["replay_slice"] = cut
     return "", evidence
@@ -1070,6 +1073,41 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
         return (f"replay model {model or 'unrecorded'} served none of {target.name}'s {total} recent TT-model runs "
                 f"in the last 2 days; recent runs used {used}"), ""
     return "", ""
+
+
+def rearm_replay_checks(target, p, replay_file: str, fix: Any, commits: list[str], deployed: str) -> tuple[str, str]:
+    """(why, note) for a flag that routes no work to a model: the replay is a run whose `ttp checks` passed
+    on a head holding the fix. Its record is the replay run's own, else the newest earlier run's of the same
+    task (a run woken by its checks' pass has none). The head holds the fix when every fix commit is on it,
+    or, for a run of the fix task itself, when it is no ancestor of the release `deployed` that holds every
+    one of its commits (its change, landed rebased)."""
+    from pathlib import Path
+    from . import landed, prguard
+    from .cli import CHECKS_RC, _checks_release_excused
+    owner, run_id = _rearm_replay_owner(Path(replay_file), target, p)
+    if not owner:
+        return f"no passing replay: {replay_file} is not a run's result, so no checks back it", ""
+    task = _task_of_run(owner, run_id)
+    ids = [int(run_id)] + [r["id"] for r in owner.db.q(
+        "SELECT id FROM runs WHERE task=? AND id<? ORDER BY id DESC", (task, int(run_id)))] if task else [int(run_id)]
+    run_dir = next((owner.runs / str(i) for i in ids if (owner.runs / str(i) / prguard.CHECKS_FILE).is_file()), None)
+    if run_dir is None:
+        return f"no passing replay: run {run_id} and its task's earlier runs recorded no `ttp checks`", ""
+    try:
+        rc = (run_dir / CHECKS_RC).read_text().strip()
+        rec = json.loads((run_dir / prguard.CHECKS_FILE).read_text())
+    except (OSError, ValueError):
+        rc, rec = "", None
+    head = rec.get("head") if isinstance(rec, dict) else None
+    if rc != "0" or not prguard.candidate_record(rec) or rec.get("passed") is not True \
+            or not isinstance(head, str) or _checks_release_excused(run_dir):
+        return f"no passing replay: its checks did not pass (read {run_dir / prguard.CHECKS_FILE})", ""
+    own = owner is p and task == str(fix) \
+        and landed._git(p.root, "merge-base", "--is-ancestor", head, deployed).returncode != 0 \
+        and landed.on_branch(p.root, head, deployed)
+    if not own and not all(landed.on_branch(p.root, c, head) for c in commits):
+        return f"no passing replay: the checks' head {head[:12]} lacks fix task #{fix}'s commit", ""
+    return "", f"checks passed on {head[:12]} (read {run_dir / prguard.CHECKS_FILE})"
 
 
 def rearm_deployed(target) -> tuple[dict | None, str]:

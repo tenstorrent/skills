@@ -1733,6 +1733,85 @@ def test_a_rearm_replay_judges_the_model_a_result_declares_not_the_run_that_drov
     assert target.name not in rollout.rolled_back("glm_device")
 
 
+def _rearm_checked_run(q, run_id, task, head, passed=True, result="done"):
+    """Run `run_id` of project `q` for `task`: its hand-off says `result` and, unless `head` is None, its
+    `ttp checks` on `head` exited 0 (`passed`) or 1. Returns its result.json path."""
+    d = q.runs / str(run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    at = time.time() + 1    # ended after the rollback it answers
+    q.db.x("INSERT INTO runs(id,task,role,provider,model,status,started,ended,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+           (run_id, task, "worker", "claude", "model-a", "ok", at - 1, at, str(d)))
+    if head is not None:
+        (d / "checks.rc").write_text("0" if passed else "1")
+        (d / "checks.json").write_text(json.dumps({"head": head, "passed": passed, "purpose": "candidate",
+                                                   "ts": at}))
+    res = d / "result.json"
+    res.write_text(json.dumps({"status": result, "summary": "the fix"}))
+    os.utime(res, (at, at))
+    return res
+
+
+def test_a_flag_routing_no_model_rearms_on_passed_checks_of_a_head_holding_the_fix(env, monkeypatch, capsys):
+    """A flag whose registry entry routes no work to a model re-arms on a replay whose `ttp checks` passed
+    on a head holding the fix (the fix task's own checks, read from its earlier run when the replay run
+    has none, and a rebased landing counts); failed checks and a head without the fix are refused. A flag
+    that routes work to a model still needs the replay's model to have served recent runs."""
+    from ttp import project, rollout
+    p, target, fix, head, older = _rearm_setup(env, monkeypatch)
+    project.set_account_setting("rollout.run_rearm", True)
+    _rearm_daemon(target, head)
+    monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
+    for run_id, model in enumerate(("model-b", "model-b", "model-c", "model-c", "model-c"), 100):
+        _rearm_tt_run(target, run_id, model)
+    flag = next(k for k, v in rollout.FLAGS.items() if not v.get("arm"))
+
+    def arm(name, res):
+        rollout.stop_project(name, target.name, "a slower landing")
+        return _roll(capsys, "arm", name, target.name, "--fix", str(fix), "--replay", str(res))
+
+    _rearm_checked_run(p, 300, fix, head, passed=False)
+    code, out = arm(flag, _rearm_checked_run(p, 301, fix, None, result="waiting"))
+    assert code == 2 and "its checks did not pass" in out, "the newest checks of the fix task failed"
+    _rearm_checked_run(p, 302, fix, older)
+    code, out = arm(flag, _rearm_checked_run(p, 303, fix, None, result="waiting"))
+    assert code == 2 and "lacks fix task" in out, "checks on the head before the fix"
+    assert target.name in rollout.rolled_back(flag)
+
+    # The fix landed in two parts with an unrelated commit between them; the fix task checked its second
+    # part on top of its first, before the rebase: that head holds both patches but not the push branch's
+    # history.
+    branch = _git_out(p.root, "rev-parse", "--abbrev-ref", "HEAD")
+    _git_out(p.root, "checkout", "-q", "-b", "pre-rebase", head)
+    _commit(p.root, "fix2.txt", "the second part\n")
+    rebased = _git_out(p.root, "rev-parse", "HEAD")
+    _git_out(p.root, "checkout", "-q", branch)
+    _commit(p.root, "other.txt", "unrelated\n")
+    _commit(p.root, "fix2.txt", "the second part\n")
+    tip = _git_out(p.root, "rev-parse", "HEAD")
+    _git_out(p.root, "push", "-q", "origin", "HEAD:proj")
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, pushed_sha, created, updated) "
+           "VALUES(?,?,?,?,?,?,?,?,?)", (fix, "ttp/t9-fix", tip, "origin/proj", "landed", tip, tip, now, now))
+    _rearm_daemon(target, tip)
+    code, out = arm(flag, _rearm_checked_run(p, 304, fix, head))
+    assert code == 2 and "lacks fix task" in out, "checks on the first part only"
+    _rearm_checked_run(p, 305, fix, rebased)
+    code, out = arm(flag, _rearm_checked_run(p, 306, fix, None, result="waiting"))
+    assert code == 0 and "re-armed in " + target.name in out, out
+    assert target.name not in rollout.rolled_back(flag)
+    assert rollout.ledger(flag)[-1]["checks"].startswith(f"checks passed on {rebased[:12]}")
+
+    other = p.db.add_task("a later run", "s", status="done")
+    code, out = arm(flag, _rearm_checked_run(p, 307, other, rebased))
+    assert code == 2 and "lacks fix task" in out, "only the fix task's own head may hold the fix by its patches"
+    code, out = arm(flag, _rearm_checked_run(p, 308, other, tip))
+    assert code == 0, out
+
+    _roll(capsys, "set", "glm_device", "2")
+    code, out = arm("glm_device", _rearm_checked_run(p, 309, fix, tip))
+    assert code == 2 and "model-a served none" in out, "a model flag keeps the model match"
+
+
 def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monkeypatch, capsys, tmp_path):
     from ttp import rollout
     p, target, fix, res = _rearm_declared_setup(env, monkeypatch, capsys)
