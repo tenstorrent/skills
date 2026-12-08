@@ -373,6 +373,37 @@ def _here(cmd):
     return getattr(cmd, "was", cmd) if getattr(cmd, "spilled", False) else cmd
 
 
+def rerun_ids(cmd, rc: int | None, tail: str, cap: int = RERUN_IDS) -> tuple[list[str], str]:
+    """The failing pytest ids of a failed check to rerun, and when there are none, why (a batch log
+    reason): the check is not one plain local pytest run whose reruns load the select plugin
+    (pushpass.rerunnable; a spilled check: its local original, _here), it did not exit 1 (tests failed;
+    `rc` None: not known) or pytest stopped early (-x, --maxfail, an interrupt: sharedchecks.stopped_early,
+    so later tests never ran), its list of failing ids is incomplete (sharedchecks.failing_ids) or it
+    names more than `cap`."""
+    cmd = _here(cmd)
+    if cmd == STALE:
+        return [], "the plugin version is stale"
+    if push.remote_host(cmd):
+        return [], "it runs on a remote check host"
+    if not push.one_pytest_run(cmd):
+        return [], "it is not one pytest run"
+    word = pushpass.own_env(cmd, pushpass.RERUN_OWN_ENV)
+    if word:
+        return [], f"it sets {word} itself, which drops the select plugin a rerun loads"
+    if rc not in (1, None):
+        return [], f"it exited {rc}, not 1 (tests failed)"
+    if sharedchecks.stopped_early(tail, True):
+        return [], "pytest stopped early (-x, --maxfail or an interrupt), so later tests never ran"
+    ids, complete = sharedchecks.failing_ids(tail, True)
+    if not ids:
+        return [], "its output names no failing test"
+    if not complete:
+        return [], "its output does not list every failing test"
+    if len(ids) > cap:
+        return [], f"it names {len(ids)} failing tests, over the cap of {cap}"
+    return ids, ""
+
+
 def _check_argv(cmd, wt: Path, env: dict) -> list[str]:
     """How a batch check runs with `env`, the environment it is given: push.check_argv on that env at a
     low CPU and IO priority (testslots.low_priority), as `ttp push` (push._run_one) and `ttp checks` run theirs."""
@@ -2999,20 +3030,8 @@ class Batch:
         return ""
 
     def _rerun_ids(self, cmd, rc: int | None, tail: str, cap: int = RERUN_IDS) -> list[str]:
-        """The failing pytest ids of a failed check to rerun: none when the check is not one plain local
-        pytest run (pushpass.resumable; a spilled check: its local original, _here), it did not exit 1 (tests failed; `rc` None: not known) or pytest
-        stopped early (-x, --maxfail, an interrupt: sharedchecks.stopped_early, so later tests never ran),
-        its list of failing ids is incomplete (sharedchecks.failing_ids) or it names more than `cap`."""
-        cmd = _here(cmd)
-        if cmd == STALE or push.remote_host(cmd) or not pushpass.resumable(cmd):
-            return []
-        one_run = push.one_pytest_run(cmd)
-        if rc not in (1, None) or sharedchecks.stopped_early(tail, one_run):
-            return []
-        ids, complete = sharedchecks.failing_ids(tail, one_run)
-        if not complete or not ids or len(ids) > cap:
-            return []
-        return ids
+        """The failing pytest ids of a failed check to rerun (rerun_ids)."""
+        return rerun_ids(cmd, rc, tail, cap)[0]
 
     def _run_ids(self, at: str, cmd, ids: list[str], where: str, env: dict, slot_env: dict) -> tuple[int | None, str]:
         """Run only `ids` of check `cmd` once at commit `at`: the check's own command, its other tests
@@ -3044,8 +3063,12 @@ class Batch:
         batch only: no pass is recorded for the tree. Else the new ids are kept for the search
         (self.new_ids, _ids_check) and the failure stands; a rerun that cannot tell keeps it too. Tests the
         tip fails on its own (_excused) count toward no cap: more than RERUN_IDS others stand unrerun."""
-        ids = self._rerun_ids(cmd, rc, tail, TIP_IDS)
-        if not ids or len([i for i in ids if i not in self._excused()]) > RERUN_IDS:
+        ids, why = rerun_ids(cmd, rc, tail, TIP_IDS)
+        others = [i for i in ids if i not in self._excused()]
+        if len(others) > RERUN_IDS:
+            why = f"{len(others)} of its failing tests are not the tip's own, over the cap of {RERUN_IDS}"
+        if why:
+            say(f"not judging the failing tests of {cmd} on {head[:10]}: {why}")
             return False
         todo = [i for i in ids if (head, i) not in self.judged and i not in self._excused()]
         if todo:
@@ -3166,7 +3189,7 @@ class Batch:
         """A tip the queue knows fails on its own (pushq._known_bad) only in the test ids it recorded, none
         hard: those are the tip's own in this batch (_tip_excused) and the tip is searched as any other."""
         ids = [str(i) for i in known.get("ids") or [] if i]
-        if not ids or any(self._hard(i) for i in ids) or not pushpass.resumable(str(known.get("cmd") or "")):
+        if not ids or any(self._hard(i) for i in ids) or not pushpass.rerunnable(str(known.get("cmd") or "")):
             return False
         self._tip_excused(tip, ids, known.get("cmd"), "in earlier batches")
         return True

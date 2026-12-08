@@ -54,8 +54,11 @@ CAPS = "push_cap_probes.json"        # under the project's state: {"probes": [{"
 PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_resume"
 PLUGIN = "ttp_pytest_resume"
 SELECT_PLUGIN = "ttp_pytest_select"  # runs only the tests whose name matches TTP_PYTEST_SELECT (a cap probe)
-# A check that sets these itself would drop the plugin or the path it loads from.
-_OWN_ENV = ("PYTHONPATH", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "env -i")
+# A check that sets these itself would drop the select plugin a rerun of its failing tests loads
+# (select_env); its own PYTHONPATH does not, as select_opts also names the plugin's folder to pytest.
+RERUN_OWN_ENV = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "env -i")
+# The resume plugin loads only through PYTHONPATH (resume_env): a check that sets it itself drops it too.
+_OWN_ENV = ("PYTHONPATH", *RERUN_OWN_ENV)
 
 
 def tree_of(wt: Path, head: str) -> str:
@@ -499,7 +502,18 @@ def select_opts(folder: str, opts: str = "", root: str | None = None, sha: str =
 def resumable(cmd: str) -> bool:
     """`cmd` runs pytest exactly once (push.pytest_runs; a check's `"pytest"` key, when set, says so
     instead) and sets none of what loads the resume plugin."""
-    return push.one_pytest_run(cmd) and not any(w in cmd for w in _OWN_ENV)
+    return push.one_pytest_run(cmd) and not own_env(cmd)
+
+
+def own_env(cmd: str, words: tuple[str, ...] = _OWN_ENV) -> str:
+    """The first of `words` check `cmd` sets itself, "" when none."""
+    return next((w for w in words if w in cmd), "")
+
+
+def rerunnable(cmd: str) -> bool:
+    """The failing tests of check `cmd` can be rerun alone by the select plugin: it runs pytest exactly
+    once (push.one_pytest_run) and sets none of what loads that plugin (RERUN_OWN_ENV)."""
+    return push.one_pytest_run(cmd) and not own_env(cmd, RERUN_OWN_ENV)
 
 
 def resume_file(p: Project, tree: str, cmd: str, eid: str) -> Path:

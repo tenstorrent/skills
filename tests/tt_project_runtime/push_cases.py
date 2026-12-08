@@ -17903,6 +17903,80 @@ def test_a_push_batch_pushes_both_entries_when_their_failing_test_fails_on_the_t
     assert _FLAKY_ID in ev["text"] and "pre-existing" in ev["text"] and tip[:7] in ev["text"], ev["text"]
 
 
+_OWN_PATH_CHECK = "PYTHONPATH=. python3 -m pytest -q tests"
+
+
+@pytest.mark.parametrize("plan,kind", [(lambda where, sel: 1, "pre_existing"),
+                                       (lambda where, sel: 1 if sel is None else 0, "flaky_tests")],
+                         ids=["fails-on-the-tip", "flaky"])
+def test_a_push_batch_judges_a_failing_check_that_sets_its_own_pythonpath(env, monkeypatch, plan, kind):
+    """A check that sets its own PYTHONPATH still loads the select plugin on a rerun (select_opts names its
+    folder to pytest too), so its failing test is judged as any other's: one that fails on the tip too, or
+    passes on its rerun at the head, does not drop the head. Each rerun's argv is built from the env it
+    runs with (_check_argv), as the real rerun of such a check shows it loads the plugin."""
+    from ttp import batch
+    p, repo, origin, other = _push_setup(env, monkeypatch, [_OWN_PATH_CHECK])
+    tip = _git_out(origin, "rev-parse", "proj")
+    calls, built, argv = _rerun_stub(monkeypatch, tip, plan), [], batch._check_argv
+    monkeypatch.setattr(batch, "_check_argv", lambda cmd, wt, e: built.append((cmd, e.get("TTP_PYTEST_SELECT")))
+                        or argv(cmd, wt, e))
+    rc, m = _run_batch(p, _batch_marker(p, [_entry(repo, "e1", {"f1.txt": "1\n"})]), monkeypatch)
+    assert rc == 0 and m["outcome"] == "pushed" and _statuses(m) == ["pushed"], m
+    assert ("head", _SEL) in calls and m[kind][0]["ids"] == [_FLAKY_ID], (calls, m)
+    assert built.count((_OWN_PATH_CHECK, _SEL)) == calls.count(("head", _SEL)) + calls.count(("tip", _SEL)), built
+
+
+@pytest.mark.parametrize("check,rc,out,why", [
+    (_FLAKY_CHECK, 2, f"F\nFAILED {_FLAKY_ID} - AssertionError: took too long\n1 failed in 0.50s", "it exited 2, not 1"),
+    ("PYTEST_ADDOPTS=-q python3 -m pytest tests", 1, None, "it sets PYTEST_ADDOPTS itself"),
+    (_FLAKY_CHECK, 1, "".join(f"FAILED tests/test_a.py::test_{n} - x\n" for n in range(11)) + "11 failed in 0.50s",
+     "11 of its failing tests are not the tip's own, over the cap of 10"),
+    (_FLAKY_CHECK, 1, "!!!!! stopping after 1 failures !!!!!\n1 failed in 0.03s", "pytest stopped early"),
+], ids=["exit-2", "own-addopts", "over-the-cap", "stopped-early"])
+def test_a_push_batch_says_once_why_it_does_not_judge_a_failing_check(env, monkeypatch, capsys, check, rc, out, why):
+    """A failed check whose failing tests cannot be judged ends the entry check_failed as before, and the
+    batch log says why, in one line."""
+    p, repo, origin, other = _push_setup(env, monkeypatch, [check])
+    tip = _git_out(origin, "rev-parse", "proj")
+    _rerun_stub(monkeypatch, tip, lambda where, sel: 0 if where == "tip" else rc, fail_out=out)
+    capsys.readouterr()
+    rc_, m = _run_batch(p, _batch_marker(p, [_entry(repo, "e1", {"f1.txt": "1\n"})]), monkeypatch)
+    assert _statuses(m) == ["check_failed"], m
+    out_ = capsys.readouterr()
+    lines = [ln for ln in (out_.out + out_.err).splitlines() if "not judging the failing tests" in ln]
+    assert len(lines) == 1 and why in lines[0] and check in lines[0], lines
+
+
+_ONE_FAIL = f"FAILED {_FLAKY_ID} - x\n1 failed in 0.50s"
+
+
+@pytest.mark.parametrize("cmd,rc,out,why", [
+    ("(stale plugin version)", 1, _ONE_FAIL, "the plugin version is stale"),
+    (type("Remote", (str,), {"host": "box"})(_FLAKY_CHECK), 1, _ONE_FAIL, "it runs on a remote check host"),
+    ("python3 -m pytest -q a; python3 -m pytest -q b", 1, _ONE_FAIL, "it is not one pytest run"),
+    (_FLAKY_CHECK, 1, "1 failed in 0.50s", "its output names no failing test"),
+    (_FLAKY_CHECK, 1, f"FAILED {_FLAKY_ID} - x\n2 failed in 0.50s", "its output does not list every failing test"),
+    (_FLAKY_CHECK, 1, "".join(f"FAILED tests/test_a.py::test_{n} - x\n" for n in range(101)) + "101 failed in 0.50s",
+     "it names 101 failing tests, over the cap of 100"),
+], ids=["stale", "remote", "two-runs", "no-ids", "incomplete", "over-the-tip-cap"])
+def test_a_failed_check_whose_tests_cannot_be_rerun_gets_its_reason(cmd, rc, out, why):
+    """Each guard that keeps a failed check's tests from a judging rerun names itself (batch.rerun_ids)."""
+    from ttp import batch
+    assert batch.rerun_ids(cmd, rc, out, batch.TIP_IDS) == ([], why)
+
+
+def test_judging_reruns_admit_a_check_that_sets_its_own_pythonpath_but_not_its_own_pytest_options():
+    """A check's own PYTHONPATH bars only the resume plugin (it loads through PYTHONPATH alone); the select
+    plugin a judging rerun loads is barred by the check's own pytest options or a cleared environment."""
+    from ttp import batch, push, pushpass
+    own_path, own_opts = "PYTHONPATH=src python3 -m pytest -q", "PYTEST_ADDOPTS=-x python3 -m pytest -q"
+    assert pushpass.rerunnable(own_path) and push.judgeable_cmd(own_path) and not pushpass.resumable(own_path)
+    assert not pushpass.rerunnable(own_opts) and not push.judgeable_cmd(own_opts)
+    out = f"FAILED {_FLAKY_ID} - x\n1 failed in 0.50s"
+    assert batch.rerun_ids(own_path, 1, out) == ([_FLAKY_ID], "")
+    assert batch.rerun_ids("PYTEST_PLUGINS=x python3 -m pytest -q", 1, out)[1].startswith("it sets PYTEST_PLUGINS itself")
+
+
 def test_a_push_batch_still_sends_back_an_entry_whose_failing_test_passes_on_the_tip_every_rerun(env, monkeypatch):
     """The full head fails on a test that fails again at that head and passes on all TIP_RERUNS reruns on
     the tip alone: new. It fails at prefix 1 too: entry 1's own failure, so it is sent back

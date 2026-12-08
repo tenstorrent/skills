@@ -5366,12 +5366,12 @@ def _host_verdict(cmd: Any, rc: int, repo: Path, text: str, say: Callable[[str],
 
 def judgeable_cmd(cmd: Any) -> bool:
     """Whether a check command's failing pytest ids can be read from its own output and its reruns
-    can select them: it runs pytest exactly once (pushpass.resumable), or its pytest runs are not
+    can select them: it runs pytest exactly once (pushpass.rerunnable), or its pytest runs are not
     known (no `"pytest"` key, no pytest in its words): a script that says what failed itself, and
     whose reruns select by the select plugin in PYTEST_ADDOPTS."""
     said = getattr(cmd, "pytest", None)
-    return pushpass.resumable(cmd) or (said is None and pytest_runs(cmd) == 0
-                                       and not any(w in cmd for w in pushpass._OWN_ENV))
+    return pushpass.rerunnable(cmd) or (said is None and pytest_runs(cmd) == 0
+                                        and not pushpass.own_env(cmd, pushpass.RERUN_OWN_ENV))
 
 
 def _gated(cmd: Any) -> bool:
