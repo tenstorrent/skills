@@ -1105,7 +1105,8 @@ def rearm_replay_checks(target, p, replay_file: str, fix: Any, commits: list[str
             or not isinstance(head, str) or _checks_release_excused(run_dir):
         return f"no passing replay: its checks did not pass (read {run_dir / prguard.CHECKS_FILE})", ""
     own = owner.runs.resolve() == p.runs.resolve() and task == str(fix) \
-        and landed._git(p.root, "merge-base", "--is-ancestor", head, deployed).returncode != 0
+        and landed._git(p.root, "merge-base", "--is-ancestor", head, deployed).returncode != 0 \
+        and all(landed.on_branch(p.root, c, deployed) for c in commits)
     if not own and not all(landed.on_branch(p.root, c, head) for c in commits):
         return f"no passing replay: the checks' head {head[:12]} lacks fix task #{fix}'s commit", ""
     return "", f"checks passed on {head[:12]} (read {run_dir / prguard.CHECKS_FILE})"

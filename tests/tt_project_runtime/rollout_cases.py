@@ -1856,6 +1856,18 @@ def test_a_rearm_in_the_fix_tasks_own_project_takes_its_checks_of_the_change_the
     assert code == 2 and "lacks fix task" in out, "another task's head without the fix"
 
 
+def test_a_rearm_takes_no_own_checks_while_a_later_part_of_the_fix_is_not_on_the_release(env, monkeypatch, capsys):
+    """A fix task that landed in two parts: its own checks of the first part's head do not count while the
+    release that runs holds only that part."""
+    p, _flag, fix, head, _older, pre, arm = _rearm_own_project(env, monkeypatch, capsys)
+    _rearm_checked_run(p, 410, fix, pre)
+    now = time.time()
+    p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, pushed_sha, created, updated) "
+           "VALUES(?,?,?,?,?,?,?,?,?)", (fix, "ttp/t9-fix", pre, "origin/proj", "landed", pre, pre, now, now))
+    code, out = arm(_rearm_checked_run(p, 411, fix, None, result="waiting"))
+    assert code == 2, out
+
+
 def test_a_rearm_takes_foreground_checks_by_their_recorded_end(env, monkeypatch, capsys):
     """Checks run in the foreground write no checks.rc: their ended checks.running holds the exit code. A
     foreground pass on a head holding the fix counts; a failed one, one not ended and a pass on a head
