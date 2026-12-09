@@ -135,7 +135,30 @@ def test_detached_jobs_get_the_projects_ceiling_unless_a_ceilinged_run_holds_it(
     assert env[workercpu.ENV] == "25", "the job's own checks and jobs stay in its scope"
     assert any(a.startswith("--unit=ttp-job-") for a in workercpu.scoped(got))
     monkeypatch.setattr(Fake, "raw_config", lambda self: 1 / 0)
-    assert workercpu.for_command(argv, {"TTP_PROJECT": "x"}) == argv, "an unreadable config leaves the command as it is"
+    env = {"TTP_PROJECT": "x", "TTP_CGROUP": "0::/user.slice/user-1.slice/user@1.service/app.slice/run.scope"}
+    assert workercpu.for_command(argv, env) == argv, "an unreadable config leaves the command as it is"
+    assert env == {"TTP_PROJECT": "x", "TTP_CGROUP": "0::/user.slice/user-1.slice/user@1.service/app.slice/run.scope"}
+
+
+def test_a_detached_job_in_its_own_ceiling_scope_is_not_boxed_inside_it(env, tmp_path, monkeypatch):
+    """A job for_command puts in a scope of its own runs there, not in its run's cgroup: TTP_CGROUP names
+    that scope, so push._boxed() inside it is false and its own detached jobs and pushes start in place."""
+    from ttp import project, push, workercpu
+    _fake_scope(tmp_path, monkeypatch)
+    monkeypatch.setattr(project, "Project", lambda name: type("P", (), {"name": name, "raw_config": lambda self: {
+        "runner": {"cpu_ceiling_pct": 25}}})())
+    run_cg = "0::/user.slice/user-1.slice/user@1.service/app.slice/tt-project-x.service"
+    job_env = {"TTP_PROJECT": "x", "TTP_CGROUP": run_cg}
+    opts = workercpu.scoped(workercpu.for_command(["make"], job_env))
+    unit = next(a[len("--unit="):-len(".scope")] for a in opts if a.startswith("--unit="))
+    inside = workercpu.scope_cgroup(run_cg, unit, f"--slice={workercpu.SLICE}" in opts)
+    assert job_env["TTP_CGROUP"] == inside and inside.endswith(f"/{unit}.scope")
+    monkeypatch.setattr(push, "cgroup", lambda: inside)
+    monkeypatch.delenv("TTP_PIDNS", raising=False)
+    monkeypatch.setenv("TTP_CGROUP", job_env["TTP_CGROUP"])
+    assert not push._boxed(), "inside its own scope the job is not boxed"
+    monkeypatch.setenv("TTP_CGROUP", run_cg)
+    assert push._boxed(), "the run's cgroup left in TTP_CGROUP would read as boxed"
 
 
 def test_check_commands_run_outside_the_worker_ceiling_while_worker_runs_stay_in_it(env, tmp_path, monkeypatch):

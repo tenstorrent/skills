@@ -711,12 +711,10 @@ def supervise(run_dir: Path) -> int:
             from . import workercpu
             pct = int(spec["cpu_ceiling_pct"] or 0)
             argv, label = workercpu.wrap(argv, pct, name := workercpu.unit_name("worker"))
-            if (opts := workercpu.scoped(argv)) is not None:   # the run's own cgroup is the scope now (push._boxed reads it)
-                env[workercpu.ENV] = str(pct)
+            if (opts := workercpu.scoped(argv)) is not None:
+                workercpu.enter(env, pct, name, opts)
                 low_label = run_dir / workercpu.LABEL_FILE   # should the scope not start: SCOPE_SH says so there
                 env[workercpu.LABEL_ENV], cpu_low = str(low_label), workercpu.LOW_NICE
-                if cg := workercpu.scope_cgroup(env.pop("TTP_CGROUP", None), name, f"--slice={workercpu.SLICE}" in opts):
-                    env["TTP_CGROUP"] = cg
             elif pct and workercpu._why_not():   # no scope: the lowest priority instead (workercpu)
                 cpu_low = nice = max(nice, workercpu.LOW_NICE)
                 preexec, _ = _agent_preexec(nice)

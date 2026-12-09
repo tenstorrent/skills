@@ -186,6 +186,14 @@ def scoped(argv: list) -> list | None:
     return argv[7].split() if argv[:4] == ["sh", "-c", SCOPE_SH, NAME] and len(argv) > 7 else None
 
 
+def enter(env: dict, pct: int, name: str, opts: list) -> None:
+    """Set `env` for a command in ceiling scope `name` (systemd-run options `opts`): its own checks and jobs
+    stay in the scope, and its run's cgroup is the scope now (push._boxed reads it)."""
+    env[ENV] = str(pct)
+    if cg := scope_cgroup(env.pop("TTP_CGROUP", None), name, f"--slice={SLICE}" in opts):
+        env["TTP_CGROUP"] = cg
+
+
 def unit_name(kind: str) -> str:
     return f"ttp-{kind}-{os.getpid()}-{time.time_ns() % 10**9}"
 
@@ -208,9 +216,9 @@ def for_command(argv: list, env: dict) -> list:
     pct = _pct(env)
     if not pct:
         return list(argv)
-    got = wrap(argv, pct, unit_name("job"))[0]
-    if scoped(got) is not None:
-        env[ENV] = str(pct)   # its own checks and jobs stay in its scope
+    got = wrap(argv, pct, name := unit_name("job"))[0]
+    if (opts := scoped(got)) is not None:
+        enter(env, pct, name, opts)
     elif shutil.which("nice"):
         got = ["nice", "-n", str(LOW_NICE), *got]
     return got
