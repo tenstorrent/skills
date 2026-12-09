@@ -383,8 +383,15 @@ NOTICE_EVERY_S = 10.0   # how often the heartbeat reads the device broker's powe
 IDLE_TICK_MAX_S = 20.0
 IDLE_WATCH_S = 1.0   # an idle wait stats the project db this often: a write (a chat message, a new task) ends it
 SPAWN_LOG_EVERY_S = 600   # _log_spawns: how often the processes the daemon started are logged and kept
-SPAWN_KV = "spawns"   # kv: {ts, window_s, per_min, steps, programs, step_cpu, sql, sql_calls} of the last window (_log_spawns)
+SPAWN_KV = "spawns"   # kv: {ts, window_s, per_min, steps, programs, step_cpu, sql, sql_calls, cpu} of the last window (_log_spawns)
 CPU_TOP = 5   # _log_spawns: the steps and db statements it names by CPU used
+
+
+def _cpu_now() -> tuple[float, float, float]:
+    """CPU seconds of the calling thread, the whole process and its ended child processes: _log_spawns
+    takes their change per window, so the CPU no tick step accounts for shows."""
+    t = os.times()
+    return time.thread_time(), t.user + t.system, t.children_user + t.children_system
 SQL_SHOWN = 160   # _log_spawns: characters of a statement it shows
 # Free plan-window meters (and credit readings) are read this often; a red provider's on every pass.
 METER_EVERY_S = 600
@@ -1576,6 +1583,7 @@ class Daemon:
         self._busy: bool | None = None   # the last tick's _has_work, if it asked (_work_seen)
         self._idle_s = TICK_S   # the last wait between ticks (_between_ticks)
         self._spawn_logged = time.monotonic()   # when _log_spawns last took the counts
+        self._cpu_mark = _cpu_now()   # _cpu_now() then
         self._note_boot()
 
     @property
@@ -1644,7 +1652,8 @@ class Daemon:
         counts them where it is installed), per minute and by step and program, and keep it in kv
         SPAWN_KV: how much process churn the daemon causes, and which step causes it. With them, the
         CPU_TOP steps and db statements (db.query_cost) that used the most CPU in the window, and how
-        many statements ran."""
+        many statements ran. And the window's CPU in total: the main thread's, inside and outside tick steps,
+        the other threads' and the ended child processes'."""
         now = time.monotonic() if now is None else now
         window = now - self._spawn_logged
         if window < SPAWN_LOG_EVERY_S:
@@ -1662,11 +1671,16 @@ class Daemon:
         step_cpu, self._step_cpu = self._step_cpu, {}
         cost = dbmod.query_cost()
         sql = sorted(cost.items(), key=lambda kv: -kv[1][2])[:CPU_TOP]
+        was, self._cpu_mark = self._cpu_mark, _cpu_now()
+        main, proc, kids = (max(b - a, 0.0) for a, b in zip(was, self._cpu_mark))
+        in_steps = sum(step_cpu.values())
+        cpu = {"main": round(main, 1), "steps": round(in_steps, 1), "outside_steps": round(max(main - in_steps, 0), 1),
+               "threads": round(max(proc - main, 0), 1), "children": round(kids, 1)}
         rec = {"ts": time.time(), "window_s": round(window), "per_min": round(per_min, 1),
                "steps": top(steps), "programs": top(progs), "git_kept": kept,
                "step_cpu": {k: round(v, 2) for k, v in sorted(step_cpu.items(), key=lambda kv: -kv[1])[:CPU_TOP]},
                "sql": [{"sql": k[:SQL_SHOWN], "calls": c, "rows": r, "cpu": round(t, 2)} for k, (c, r, t) in sql],
-               "sql_calls": sum(c[0] for c in cost.values())}
+               "sql_calls": sum(c[0] for c in cost.values()), "cpu": cpu}
         by_step = ", ".join(f"{k} {v:.1f} s" for k, v in rec["step_cpu"].items())
         by_sql = " | ".join(f"{q['cpu']:.1f} s, {q['calls']} calls, {q['rows']} rows: {q['sql']}" for q in rec["sql"])
         self.p.db.set_kv(SPAWN_KV, rec)
@@ -1674,6 +1688,8 @@ class Daemon:
         say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"
         log(self.p, f"spawns: {per_min:.1f}/min over {window / 60:.0f} min; steps: {say(rec['steps'])}; "
                     f"programs: {say(rec['programs'])}; git reads answered from memory: {kept}; "
+                    f"CPU: main thread {cpu['main']} s ({cpu['steps']} s in tick steps, {cpu['outside_steps']} s "
+                    f"outside them), other threads {cpu['threads']} s, ended child processes {cpu['children']} s; "
                     f"CPU by step: {by_step or 'none'}; CPU by query ({rec['sql_calls']} run): {by_sql or 'none'}")
         return rec
 

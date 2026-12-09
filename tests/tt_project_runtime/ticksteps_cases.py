@@ -303,6 +303,25 @@ def test_the_spawns_line_names_the_steps_and_statements_that_used_the_most_cpu(e
     assert "step2 " not in line and "FROM t2 " not in line
 
 
+def test_the_spawns_line_names_the_windows_cpu_outside_tick_steps_threads_and_children(env, monkeypatch):
+    """The top steps alone left most of a busy daemon's CPU unexplained: the window's main-thread CPU,
+    the part no tick step measured, the other threads' and the ended children's are kept and logged."""
+    from ttp import daemon as dmod, db as dbmod, stepclock
+    p = make(env)
+    marks = iter([(10.0, 12.0, 3.0), (110.0, 125.0, 63.0)])
+    monkeypatch.setattr(dmod, "_cpu_now", lambda: next(marks))
+    d = dmod.Daemon(p.base)
+    t0 = d._spawn_logged = 1000.0
+    monkeypatch.setattr(stepclock, "spawns", lambda: {})
+    monkeypatch.setattr(dbmod, "query_cost", lambda: {})
+    d._step_cpu = {"a": 30.0, "b": 10.0}
+    rec = d._log_spawns(t0 + 600)
+    assert rec["cpu"] == {"main": 100.0, "steps": 40.0, "outside_steps": 60.0, "threads": 13.0, "children": 60.0}
+    line = (p.logs / "daemon.log").read_text()
+    assert ("CPU: main thread 100.0 s (40.0 s in tick steps, 60.0 s outside them), other threads 13.0 s, "
+            "ended child processes 60.0 s;") in line
+
+
 def test_a_slow_dispatch_step_names_the_task_it_was_on(env, monkeypatch):
     """A dispatch step that overran its budget named no item ("it names no item it works on"): each
     task it goes over now names itself, so tick_step_slow and the incident say which one held it."""
