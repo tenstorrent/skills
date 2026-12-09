@@ -17482,7 +17482,7 @@ class _Version(argparse.Action):
 
 
 def _checkplan_command(args) -> None:
-    """`ttp checkplan`: imported when run, since checkplan imports push, which every other command would pay for."""
+    """`ttp check-plan`: imported when run, since checkplan imports push, which every other command would pay for."""
     from . import checkplan
     checkplan.command(args)
 
