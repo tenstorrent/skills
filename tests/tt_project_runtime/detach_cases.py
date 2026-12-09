@@ -239,16 +239,6 @@ def test_detach_remote_check_mirrors_the_rc_and_reads_it_once_the_host_is_unreac
     assert _ttp_run(p, *ok[1:], env={**e, "SSH_STUB_FAIL": "1"}).returncode == 0
 
 
-def _pid_ended(pid):
-    """True once `pid` is gone or only a zombie."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    stat = pathlib.Path(f"/proc/{pid}/stat")
-    return stat.exists() and stat.read_text().rsplit(") ", 1)[-1][:1] == "Z"
-
-
 def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_process(env, tmp_path, monkeypatch):
     """A machine under another project's whole-machine outage refuses every ssh, so the caller's own
     `ttp detach --remote` job there had no stop route. `ttp detach --stop <name>` now ends it on its host by
