@@ -186,9 +186,9 @@ def resume_lead(src: dict, delta: str) -> str:
 def delta_block(p, cfg: dict, since: float, now: float | None = None, seen: str = "",
                 room: int | None = None) -> str:
     """The coordinator's context newer than a resumed session: the open order ledger, its session's
-    latest note and the chat exchanges since `since` (at most worker_chat_chars, the newest kept), in
-    at most worker_delta_chars bytes and `room`, the prompt cap's headroom (0: no cap). The ledger is
-    never cut; the newest message comes next, then the note, cut to its newest part (at least
+    latest note and the chat exchanges since `since` (at most worker_chat_chars, the newest kept), in at
+    most worker_delta_chars bytes (0: no cap) and `room`, the prompt cap's headroom (0: the floors only).
+    The ledger is never cut; the newest message comes next, then the note, cut to its newest part (at least
     NOTE_MIN_CHARS) only when it does not fit, then older chat. A note the resumed run's prompt (`seen`) held whole is already
     in its session: one line names its file."""
     from . import obligations, timefmt
@@ -224,10 +224,12 @@ def delta_block(p, cfg: dict, since: float, now: float | None = None, seen: str 
         note = f"(the resumed session already holds it: {where_note})"
     if note:
         head = f"### Latest note of the coordinator's session {sid[:8]}\n"
-        # the newest message keeps its room ahead of the note, as in disk_block
-        fits = cap - size("\n\n".join(out)) - size(head) - 2 - (size(chat_head) + size(lines[0]) + 3 if lines else 0)
-        if cap and size(note) > max(fits, NOTE_MIN_CHARS):
-            cut = f"\n(note cut; full text: {where_note})"
+        rest = cap - size("\n\n".join(out)) - size(head) - 2 - (size(chat_head) + 2 if chat_head else 0)
+        newest = size(lines[0]) + 1 if lines else 0
+        # the newest message keeps its room ahead of the note, as in disk_block, when it can fit at all
+        fits = rest - (newest if newest <= min(chat_cap, rest) else 0)
+        cut = f"\n(note cut; full text: {where_note})"
+        if cap and size(note) > max(fits, NOTE_MIN_CHARS + size(cut)):
             tail = note.encode()[-max(fits - size(cut), NOTE_MIN_CHARS):].decode(errors="ignore")
             i = tail.find("\n")
             note = (tail[i + 1:] if 0 <= i < 100 else tail) + cut   # from a line start, unless that loses much
@@ -240,7 +242,7 @@ def delta_block(p, cfg: dict, since: float, now: float | None = None, seen: str 
             break
         kept.insert(0, line)
         used += size(line) + 1
-    if rows:
+    if kept or (rows and chat_cap >= 0):   # the header alone only where it fits
         out.append("### Chat since then" + (f" ({len(rows) - len(kept)} older messages left out)"
                                             if len(kept) < len(rows) else "") + "\n" + "\n".join(kept))
     return "\n\n".join(out)

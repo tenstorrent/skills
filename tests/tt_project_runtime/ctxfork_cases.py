@@ -998,7 +998,7 @@ def test_a_resumed_runs_delta_fits_the_prompt_caps_headroom(env, monkeypatch, tm
     roomy, tight = ctxfork.delta_block(p, {}, since, room=50000), ctxfork.delta_block(p, {}, since, room=2000)
     assert len(tight.encode()) <= 2000 < len(roomy.encode()) <= ctxfork.DELTA_CHARS and "open order 5 " in tight
     none = ctxfork.delta_block(p, {}, since, room=0)
-    assert all(f"open order {i} " in none for i in range(6)) and "chat 9 " not in none
+    assert all(f"open order {i} " in none for i in range(6)) and "### Chat" not in none
     assert len(none.split("### Latest note")[1]) < ctxfork.NOTE_MIN_CHARS + 200
     seen = []
     p2, d, _cfg, run = _fork_daemon(env, monkeypatch, tmp_path)
