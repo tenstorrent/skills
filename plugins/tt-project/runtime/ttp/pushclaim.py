@@ -304,11 +304,11 @@ def _in_running(repo, sha: str, running: str) -> bool | str | None:
 
 def _landed_fixes(p, text: str, repo, target, fetches: dict, head: str = "",
                   receipts=frozenset(), remote_missing: bool = False) -> list:
-    """The (start, end, replacement) fixes for one text's landed claims — the hand-off path's
+    """The (start, end, replacement, checked) fixes for one text's landed claims — the hand-off path's
     loop: landed.check decides each claim, one bounded fetch of
     the push branch and a re-check when the local tracking ref cannot confirm it, a claim the
     branch disproves reads "not landed: <sha> is not on <ref>", one this project cannot check
-    "(unverified)". `receipts` and `remote_missing` are the hand-off path's (its landing
+    "(unverified)", with the commit it checked and why. `receipts` and `remote_missing` are the hand-off path's (its landing
     receipts; the remote check settled every claim false). A line naming no commit falls back to
     the task's `head`."""
     from . import landed
@@ -332,9 +332,10 @@ def _landed_fixes(p, text: str, repo, target, fetches: dict, head: str = "",
                            else (landed.CANNOT, "cannot fetch the push branch"))
         if rc == landed.NOT_YET:
             where = short_ref(*(claim_target or target)) if (claim_target or target) else "the push branch"
-            fixes.append((start, end, f"{NOT_LANDED}: {what[:12] if what else 'it'} is not on {where}"))
+            fixes.append((start, end, f"{NOT_LANDED}: {what[:12] if what else 'it'} is not on {where}", ""))
         elif rc == landed.CANNOT and not text[end:].startswith(" " + UNVERIFIED_CLAIM):
-            fixes.append((start, end, text[start:end] + " " + UNVERIFIED_CLAIM))   # never marked twice
+            fixes.append((start, end, text[start:end] + " " + UNVERIFIED_CLAIM,   # never marked twice
+                          f"{what[:12] or 'no commit'}: {why}"))
     return fixes
 
 
@@ -423,11 +424,11 @@ def correct_landed_claims(p, text: str, repo, head: str = "", tid: int = 0,
         fetches = {}
     fixes = _landed_fixes(p, text, repo, target, fetches, head=head, receipts=receipts,
                           remote_missing=remote_missing)
-    for start, end, fix in sorted(fixes, reverse=True):
+    for start, end, fix, checked in sorted(fixes, reverse=True):
         if changed is not None:
             lo, hi = _sentence(text, start)
             changed.insert(0, (text[lo:hi].strip(), fix if fix.startswith(NOT_LANDED)
-                               else f"marked {UNVERIFIED_CLAIM}: this project cannot check it"))
+                               else f"marked {UNVERIFIED_CLAIM}: this project cannot check it ({checked})"))
         text = text[:start] + fix + text[end:]
     return text
 

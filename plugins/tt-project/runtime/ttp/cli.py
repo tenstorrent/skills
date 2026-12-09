@@ -3266,6 +3266,8 @@ def cmd_note(a) -> None:
         die("ttp note only works inside a tt-project run")
     a.sent_text = a.text   # the leak scan reads what was asked to be sent, before masking (_note_to)
     a.text = redact.scrub(a.text)   # progress.md and a note's recipients keep no key or secret
+    if getattr(a, "reply", None) and a.to:
+        die("ttp note: --reply answers the note's sender by its own route; leave out --to")
     a.text = _landed_claims_checked(a.text, outward=bool(a.to or getattr(a, "reply", None)))
     if getattr(a, "urgent", False):
         if not a.to:
@@ -3273,8 +3275,6 @@ def cmd_note(a) -> None:
         from . import msgurgent
         a.text, _ = msgurgent.mark(a.text, "")
         a.sent_text, a.severity = msgurgent.mark(a.sent_text, "")[0], "high"
-    if getattr(a, "reply", None) and a.to:
-        die("ttp note: --reply answers the note's sender by its own route; leave out --to")
     if getattr(a, "confirms", None):
         if _note_confirms(a, run_dir):   # the ack is the receipt; a note goes only when --to or --reply asks
             _note_to(a, run_dir)
@@ -3324,12 +3324,14 @@ def _landed_claims_checked(text: str, outward: bool = False) -> str:
         out = pushclaim.correct_landed_claims(p, text, p.root, head, tid, changed=changed)
     except Exception:
         return text
-    why = "; ".join(f"{sentence!r} ({fix})" for sentence, fix in changed)
     if changed and outward:
+        why = "; ".join(f"{sentence!r} ({fix.removeprefix(f'marked {pushclaim.UNVERIFIED_CLAIM}: ')})"
+                        for sentence, fix in changed)
         die(f"not sent: a landed claim does not check out: {why}. Nothing was filed; name the commit "
             f"that is on the push branch, or reword the claim")
     if changed:
-        print(f"ttp note: the landed-claim check changed {why}", file=sys.stderr)
+        print("ttp note: the landed-claim check changed "
+              + "; ".join(f"{sentence!r} ({fix})" for sentence, fix in changed), file=sys.stderr)
     return out
 
 
