@@ -11933,7 +11933,6 @@ _REMOTE_CHECK = r'''p=$1
 case $p in "~"|"~/"*) p=$HOME${p#\~} ;; esac
 p=${p%/}; p=${p%.rc}
 if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
-if [ ! -e "$p.pid" ] || [ ! -e "$p.start" ]; then echo "none"; exit 0; fi
 if [ ! -s "$p.pid" ] && [ -d "$p" ] && { [ -e "$p/EXIT" ] || [ -s "$p/pid" ] || [ -e "$p/lock" ]; }; then
   e() { c=$(tr -d " \t\r\n" <"$p/EXIT" 2>/dev/null | head -c 16)
     case $c in ""|*[!0-9]*) echo "rc" ;; *) echo "rc $c" ;; esac; exit 0; }
@@ -11969,7 +11968,6 @@ if kill -0 "$pid" 2>/dev/null; then
   if [ -z "$st" ] || [ -z "$want" ] || [ "$st" = "$want" ]; then echo "running $pid"; exit 0; fi
 fi
 if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
-if [ ! -e "$p.pid" ] || [ ! -e "$p.start" ]; then echo "none"; exit 0; fi
 echo "gone $k"
 '''
 
