@@ -72,6 +72,7 @@ def run(command: str, cwd: str, env: dict, timeout: int) -> subprocess.Completed
     """The command runner of mini-swe-agent's local environment, with a timeout that kills every process this
     command started (in any session) before its output is read; ones an earlier command left running stay."""
     before = descendants(os.getpid())
+    # own session: the command's group is killed on a timeout, as mini-swe-agent's own runner does
     proc = subprocess.Popen(command, shell=True, text=True, cwd=cwd, env=env, encoding="utf-8", errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
