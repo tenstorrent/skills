@@ -1646,3 +1646,38 @@ def test_a_worker_run_ends_with_the_head_its_task_branch_points_at_recorded(env,
         ended[(task, role)] = p.db.one("SELECT head FROM runs WHERE id=?", (rid,))["head"]
     assert ended[(code, "worker")] == "9a8b7c6d5e"
     assert not ended[(rev, "worker")] and not ended[(code, "coordinator")]
+
+
+def test_a_claude_or_sonnet_arm_code_wake_raises_no_quiet_class_alarm_a_glm_arm_one_is_counted(env):
+    from ttp import runclass
+    p = make(env)
+    now = time.time()
+    t = p.db.add_task("code", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+
+    def wakes(arm: str, n: int = 6) -> None:
+        note = json.dumps({"wake": {"tier": "light"}, "code_arm": {"arm": arm, "run": "claude", "why": "x"}})
+        for i in range(n):
+            p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+                   (t, "worker", "claude", "opus", now - 60 - i, "ok", 0.5, note))
+
+    def quiet() -> set:
+        return {q["class"] for q in runclass.quiet_classes(runclass.by_class(p.db, {}, now - 3600, now))}
+    wakes("claude")
+    wakes("sonnet")
+    assert "worker_wake" not in quiet()
+    assert runclass.routable({"kind": "code"}, {"code_arm": {"arm": "claude"}}) is False
+    assert runclass.routable({"kind": "code"}, {"code_arm": {"arm": "sonnet"}}) is False
+    assert runclass.routable({"kind": "code"}, {"code_arm": {"arm": "glm", "run": "claude"}}) is True
+    wakes("glm")
+    assert "worker_wake" in quiet()
+
+
+def test_code_decision_records_the_model_a_run_took_not_opus_for_a_class_that_is_not_hard():
+    from ttp import runclass
+    cfg = {"providers": {"claude": {"tiers": {"standard": {"model": "claude-example-model"}}}}}
+    code = {"kind": "code", "tier": "standard"}
+    got = runclass.code_decision(cfg, code, "worker_wake", "standard", "claude", None, None, None)
+    assert got == {"to": "claude-example-model", "why": "run_class:worker_wake"}
+    cheap = {"model": "sonnet", "provider": "claude", "class": "worker_wake"}
+    assert runclass.code_decision(cfg, code, "worker_wake", "standard", "claude", None, None, cheap)["to"] == "sonnet"
+    assert runclass.code_decision({}, code, "worker_wake", "standard", "claude", None, None, None)["to"] == "opus"

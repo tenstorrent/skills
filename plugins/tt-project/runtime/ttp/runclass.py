@@ -472,7 +472,8 @@ def code_decision(cfg: dict, task: dict | None, cls: str, tier: str, provider: s
     if provider != CHEAP_PROVIDER:
         return {"to": provider, "why": "provider"}
     if cls != "hard":
-        return {"to": "opus" if not cheap else str(cheap.get("model") or "opus"), "why": f"run_class:{cls}"}
+        took = (cheap or {}).get("model") or ((cfg.get("providers") or {}).get(provider) or {}).get("tiers", {}).get(tier, {}).get("model")
+        return {"to": str(took or "opus"), "why": f"run_class:{cls}"}
     if tier != "standard" and str(task.get("tier") or "standard") == "standard":
         return {"to": "opus", "why": "tier"}
     why = code_route(cfg, task, picked, state)[1]
@@ -489,11 +490,13 @@ def cheap_run(note: dict | None, provider: str) -> dict | None:
 
 def routable(task: dict | None, note: dict | None = None) -> bool:
     """A run class routing could move (target's task-side exclusions): no provider or model pin, not
-    kept on core, no outside input, not a tier-up retry. A run with no task (a watcher) counts."""
+    kept on core, no outside input, not a tier-up retry, not owned by a Claude or Sonnet code arm (codearm.owns).
+    A run with no task (a watcher) counts."""
     if not task:
         return True
+    from .codearm import owns
     from .route import kept_core
-    return not (kept_core(task, urgency=(note or {}).get(KEY) not in (None, *ORDER_ONLY)) or untrusted(task) or str(task.get("provider") or "") or str(task.get("model") or "")
+    return not (owns(note) or kept_core(task, urgency=(note or {}).get(KEY) not in (None, *ORDER_ONLY)) or untrusted(task) or str(task.get("provider") or "") or str(task.get("model") or "")
                 or ((note or {}).get("pick") or {}).get("by") == "retry")
 
 
