@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote
 
-from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
+from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghqueue, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
                service, settinghold, setupfault, sharedchecks, shorttmp, statcache, syntaxfault, testslots, timefmt, verified, workercpu, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
@@ -4642,7 +4642,6 @@ def _own_publish(repo: Path, remote: str, branch: str, lease: str, say: Callable
     """Publish HEAD (the checked head) as `branch` to the bridged `remote` through the workstation, replacing
     `lease`'s tip when it is set: 0 once pushed, BUSY while the workstation has not answered (rerun for the
     answer), REJECTED otherwise."""
-    from . import ghqueue
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
     rc = ghqueue.publish(branch, str(repo), lease=lease, source="HEAD")
     if rc == 0:
