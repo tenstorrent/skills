@@ -760,6 +760,30 @@ def test_owners_agent_config_gate_reads_the_credential_and_money_class_from_the_
         assert (configwho.get(p.db, key) or {}).get("via") != "relayer-ordered", key
 
 
+
+def test_owners_agent_config_gate_reads_a_post_to_people_not_a_post_land_suite_or_request(env):
+    """Class (b) of a config_set on the owner's agent's words is a step that speaks to people: a quote naming a
+    post-land suite, a pre-merge check, a POST request or a postmortem passes; a post in Slack as the owner,
+    or a merge, is still refused."""
+    from ttp import configwho, coordinator as coord, relay
+    p = make(env)
+    user = configwho.by("user", via="cli")
+    p.set_config(relay.AGENT_KEY, True, by=user)
+    key = "delivery.checks_spill_hosts"
+    for i, said in enumerate(("spill every project push-check and post-land suite off the project host to box-a",
+                              "send the post-merge and pre-merge checks to box-a",
+                              "box-a answers a POST request from the checks; see the postmortem")):
+        p.set_config(key, ["box-c"], by=user)
+        m = _owner_agent_said(p, said)
+        value = ["box-a", f"box-{i}"]
+        assert coord.apply(p, [{"type": "config_set", "key": key, "value": value, "user_msg": m, "quote": said}]) == []
+        assert configwho.at(p.raw_config(), key) == value
+    for said in ("post this in Slack as me and use box-a", "merge it and use box-a"):
+        m = _owner_agent_said(p, said)
+        probs = coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-z"], "user_msg": m, "quote": said}])
+        assert probs and "(b)" in probs[0], (said, probs)
+    assert relay.held_match("posted the results in the channel")[0] == "speaks"
+
 def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):
     """A worker's `ttp config` of a key the user set is refused naming how the coordinator makes the change;
     that shell command, filled in with the user's own message, passes the coordinator's own gate, and with a
