@@ -94,3 +94,7 @@ code +125: the `sudo timeout N cmd` rule (timeout inside sudo)
 question +125: the `sudo timeout N cmd` rule (timeout inside sudo)
 every +125: the `sudo timeout N cmd` rule (timeout inside sudo)
 system +125: the `sudo timeout N cmd` rule (timeout inside sudo)
+code +380: the never-enumerate-the-environment rule
+question +380: the never-enumerate-the-environment rule
+every +380: the never-enumerate-the-environment rule
+system +380: the never-enumerate-the-environment rule
