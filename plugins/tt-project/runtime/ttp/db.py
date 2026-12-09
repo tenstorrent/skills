@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS runs_ended ON runs(ended);
 CREATE INDEX IF NOT EXISTS runs_task_started ON runs(task, started);
+CREATE INDEX IF NOT EXISTS runs_task_role ON runs(task, role);
 CREATE INDEX IF NOT EXISTS runs_role_last ON runs(role, COALESCE(ended, started));
 
 CREATE TABLE IF NOT EXISTS events (

@@ -442,6 +442,8 @@ def test_per_task_history_lookups_use_an_index(tmp_path):
               "ORDER BY started LIMIT 1", (1, 0))
     assert "SCAN" not in ev and "events_task_ts" in ev
     assert "SCAN" not in rn and "runs_task_started" in rn
+    last = plan("SELECT * FROM runs WHERE task=? AND role='worker' ORDER BY id DESC LIMIT 1", (1,))
+    assert "runs_task_role" in last and "TEMP B-TREE" not in last, last
 
 
 def test_unmet_dependencies_reads_only_the_tasks_depended_on(tmp_path):
