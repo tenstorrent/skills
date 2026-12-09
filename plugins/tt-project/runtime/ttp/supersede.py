@@ -51,6 +51,14 @@ def stint(task) -> str:
     return next((x for x in task_labels(task) if x.startswith(EPISODE_PREFIX)), "")
 
 
+def _stint_start(label: str) -> float:
+    """When the failure stint a stint() label names began (its `@<epoch>`); 0 when unreadable."""
+    try:
+        return float(label.rpartition("@")[2])
+    except ValueError:
+        return 0.0
+
+
 def record_steps(db, msg: int, ts: float | None, steps) -> None:
     """Remember the older spec steps user order `msg` (sent at `ts`) supersedes, for dispatch."""
     steps = [str(s).strip() for s in steps or [] if len(_norm(str(s))) >= 8]
@@ -108,6 +116,8 @@ def duplicate_of(db, task: dict) -> dict | None:
             continue   # a daemon device review: its label names the slot (first or second reviewer) and subject
         if (mine := stint(task)) and (theirs := stint(o)) and mine != theirs:
             continue   # a repair of a later failure stint of the schedule, after it recovered
+        if mine and o["status"] == "done" and float(o["updated"] or o["created"] or 0) < _stint_start(mine):
+            continue   # done before this failure stint began, labelled or not: it answered an earlier one
         if o["id"] in skip or task["id"] in dependency_ids(o) or task["id"] in _lineage(db, o):
             continue
         if finish and o["status"] == "done":   # it finished another merge; this one is still open

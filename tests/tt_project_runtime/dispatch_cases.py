@@ -3462,7 +3462,8 @@ def _repair_of(p, d, name="flaky", status="error: exit 1"):
 
 def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_first(env):
     """A schedule that fails, mends and fails again gets a second repair with the first's title: it answers a
-    new failure, so dispatch holds it only when it shares the stint or the stint is not recorded on both."""
+    new failure, so dispatch holds it only when it shares the stint or the stint is not recorded on both, and
+    never for work done before its stint began."""
     from ttp import daemon as dm, supersede
     p = make(env)
     d = dm.Daemon(p.base)
@@ -3481,3 +3482,10 @@ def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_fir
     other = p.db.add_task(two["title"], f"differs from #{second}: other cause", kind="harness", origin="daemon",
                           labels=json.loads(two["labels"]))
     assert supersede.duplicate_of(p.db, p.db.task(other))["id"] != second, "differs-from clears the task it names"
+    # A repair of a stint is no duplicate of a task done before that stint began, even one with no stint
+    # recorded (an older repair, or the coordinator's own fix); an unlabelled one still open, or done since, is.
+    p.db.x("UPDATE tasks SET status='cancelled' WHERE id IN (?,?,?)", (same, bare, other))
+    p.db.x("UPDATE tasks SET labels='[]', updated=? WHERE id=?", (float(supersede.stint(two).rpartition("@")[2]) - 60, first))
+    assert supersede.duplicate_of(p.db, two) is None
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time(), first))
+    assert supersede.duplicate_of(p.db, two)["id"] == first
