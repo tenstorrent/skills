@@ -321,6 +321,9 @@ CREATE TABLE IF NOT EXISTS push_batches(
 OPEN_ASK_MAX_AGE_S = 14 * 86400
 
 
+# Pages read through a memory map, not a read() call each: a scan of a large table (tasks, events, runs) was
+# hundreds of thousands of 4 KB reads per daemon tick, which a bigger page cache does not cut; the map does, 4-5x less CPU.
+MMAP_BYTES = 256 << 20
 # Every connection waits this long for another's write lock before SQLITE_BUSY ("database is locked").
 BUSY_TIMEOUT_S = 30
 # Then a write is tried again this many more times, after these pauses, before the error is raised.
@@ -494,6 +497,7 @@ class DB:
         self.conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_S * 1000)}")
         retry_busy(lambda: self.conn.execute("PRAGMA journal_mode=WAL"))
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute(f"PRAGMA mmap_size={MMAP_BYTES}")
         retry_busy(lambda: self.conn.executescript(SCHEMA))
         if self.meta("schema_version") is None:
             self.set_meta("schema_version", str(SCHEMA_VERSION))

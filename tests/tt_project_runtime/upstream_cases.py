@@ -2026,3 +2026,5 @@ def test_a_notes_records_come_from_an_index_that_follows_appends_and_a_new_list(
     other = [{"kind": "wontfix", "fp": "a" * 12, "ts": 4}]       # another list is indexed afresh
     assert upstream._of("a" * 12, other) == other and upstream.wontfixed("a" * 12, other) == other[0]
     assert upstream._of("a" * 12, recs) == [recs[0], recs[2]]
+    recs.pop()                                                  # a shorter list is indexed afresh
+    assert upstream._of("a" * 12, recs) == [recs[0]]

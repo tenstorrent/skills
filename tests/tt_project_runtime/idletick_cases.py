@@ -815,3 +815,14 @@ def test_an_idle_wait_ends_within_a_second_when_another_process_writes_the_db(en
         for fd in d._wake:
             os.close(fd)
         d._wake = None
+
+
+def test_a_project_db_reads_its_pages_through_a_memory_map_not_a_read_call_each(tmp_path):
+    """Large table scans each tick were hundreds of thousands of 4 KB read() calls; every connection maps the file."""
+    from ttp import db as dbm
+    d = dbm.DB(tmp_path / "project.db")
+    try:
+        assert dbm.MMAP_BYTES >= 64 << 20
+        assert d.conn.execute("PRAGMA mmap_size").fetchone()[0] == dbm.MMAP_BYTES
+    finally:
+        d.close()

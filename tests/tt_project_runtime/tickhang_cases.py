@@ -836,3 +836,7 @@ def test_a_step_the_profile_setting_names_adds_each_pass_to_its_stats_file_and_o
     assert sorted(f.name for f in out.iterdir()) == ["hot_step.prof"]
     calls = [v[0] for k, v in pstats.Stats(str(out / "hot_step.prof")).stats.items() if k[2] == "hot_step"]
     assert calls == [2]
+    d.cfg["profile"] = {"steps": "hot_step_and_more"}                   # not a list: nothing is profiled
+    assert d._run_step(hot_step, "hot_step") == 45
+    calls = [v[0] for k, v in pstats.Stats(str(out / "hot_step.prof")).stats.items() if k[2] == "hot_step"]
+    assert calls == [2]

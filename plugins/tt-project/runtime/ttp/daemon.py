@@ -2233,7 +2233,8 @@ class Daemon:
     def _profiled(self, name: str, step):
         """step(), under cProfile when the profile.steps setting names it: each pass's stats are added to
         state/profiles/<name>.prof, so a step's CPU can be read where no profiler may attach to the daemon."""
-        if name not in ((self.cfg.get("profile") or {}).get("steps") or ()):
+        steps = (self.cfg.get("profile") or {}).get("steps")
+        if not isinstance(steps, list) or name not in steps:   # a list of names: never a substring of a string
             return step()
         import cProfile
         import pstats
