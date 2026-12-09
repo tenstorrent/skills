@@ -2727,7 +2727,7 @@ def cmd_guards(a) -> None:
     from . import ruleguard
     if a.selftest:
         from . import devguard
-        res = devguard.selftest()
+        res = devguard.prove_refusals()
         print("\n".join(f"{'ok  ' if ok else 'FAIL'} {name}{': ' + why if why else ''}" for name, ok, why in res))
         sys.exit(0 if res and all(ok for _, ok, _ in res) else 1)
     p = need(a.name, sys.argv[1:]) if a.name else here()

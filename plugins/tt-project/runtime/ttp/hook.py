@@ -2371,7 +2371,7 @@ def device_command(commands: str, cmd: str = "") -> str | None:
 
 def device_reset(commands: str, cmd: str = "", target: str | None = None, depth: int = 0) -> str | None:
     """Why a command that names a device reset or power form (devguard.form) must not run: no open
-    machine-change entry allows it on the machine it targets (devguard.refusal), or that machine is held,
+    machine-change entry allows it on the machine it targets (devguard.reset_refusal), or that machine is held,
     paused or out. Reads through wrappers and sudo, `sh -c` strings and `ssh <host> <command>` (the host's
     machine; one that is not in the machines list refuses). The wrappers first on PATH refuse the same forms
     when a tool is called by name; this layer covers a command named directly, by absolute path too."""
@@ -2391,12 +2391,12 @@ def device_reset(commands: str, cmd: str = "", target: str | None = None, depth:
             return hit
         if not devguard.form(name, argv[1:]):
             continue
-        tgt = tgt or devguard.target(name, argv[1:])
+        tgt = tgt or devguard.ipmi_host(name, argv[1:])
         try:
             alias = (machines.here() or [None])[0] if tgt is None else heldwork.alias_for_host(tgt, machines.load())
         except Exception:
             alias = None
-        if text := devguard.refusal(name, argv[1:], alias):
+        if text := devguard.reset_refusal(name, argv[1:], alias):
             if os.environ.get("TTP_RUN_DIR"):
                 _log_refusal(cmd or commands, kind="device_reset")
             return text

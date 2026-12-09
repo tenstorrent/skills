@@ -239,7 +239,7 @@ def test_wrapper_files_are_launchers_the_wrapper_finder_skips():
     for name in devguard.WRAPPED:
         f = b / name
         assert f.is_file() and os.access(f, os.X_OK) and devguard._is_shim(str(f))
-    assert devguard.real_on("tt-smi", str(b)) is None
+    assert devguard.real_tool_on("tt-smi", str(b)) is None
 
 
 def test_guard_acts_only_in_a_run_and_an_allowed_reset_covers_the_power_command_it_runs(env, tmp_path, monkeypatch):
@@ -271,7 +271,7 @@ def test_attached_value_and_remote_bmc_forms_are_read(env, tmp_path, monkeypatch
     assert devguard.form("ipmitool", ["-H", "bmc1", "-U", "u", "power", "off"]) == "power"
     assert devguard.form("ipmitool", ["bmc", "reset", "cold"]) == "power"
     assert devguard.form("ipmitool", ["-H", "bmc1", "power", "status"]) is None
-    assert devguard.target("ipmitool", ["-H", "bmc1", "power", "off"]) == "bmc1" and devguard.target("tt-smi", ["-H", "x"]) is None
+    assert devguard.ipmi_host("ipmitool", ["-H", "bmc1", "power", "off"]) == "bmc1" and devguard.ipmi_host("tt-smi", ["-H", "x"]) is None
     root, run = _guard_root(tmp_path, monkeypatch)
     _guard_machine(allows=["power"])
     assert run(["ipmitool", "power", "cycle"])[0] == 0

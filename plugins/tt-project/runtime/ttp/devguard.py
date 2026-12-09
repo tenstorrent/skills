@@ -69,17 +69,17 @@ def form(prog: str, args: list[str]) -> str | None:
     return None
 
 
-def target(prog: str, args: list[str]) -> str | None:
+def ipmi_host(prog: str, args: list[str]) -> str | None:
     """The remote host an ipmitool call (-H) reaches, else None: its power forms are judged by that machine."""
     if os.path.basename(prog) == "ipmitool" and "-H" in args[:-1]:
         return args[args.index("-H") + 1]
     return None
 
 
-def why(kind: str, alias: str | None) -> str:
-    """"" when `kind` is allowed on machine `alias`, else why not. No alias, or a ledger that cannot be
-    read, refuses. Under a tt-smi reset an open change allowed (RESET_MARK, set by the wrapper), the `sudo
-    ipmitool raw` that reset runs itself is judged as a reset: the hold, pause and outage checks still apply."""
+def allow_refusal(kind: str, alias: str | None) -> str:
+    """"" when `kind` is allowed on machine `alias`, else why not. No alias, or an unreadable ledger, refuses.
+    While a tt-smi reset an open change allowed runs (RESET_MARK, set by the wrapper), the `sudo ipmitool raw`
+    it issues is judged as a reset; the hold, pause and outage checks still apply."""
     try:
         kind = "reset" if os.environ.get(RESET_MARK) else kind
         if not alias:
@@ -90,10 +90,10 @@ def why(kind: str, alias: str | None) -> str:
         return f"the machine-change ledger could not be read ({type(e).__name__})"
 
 
-def refusal(prog: str, args: list[str], alias: str | None) -> str | None:
+def reset_refusal(prog: str, args: list[str], alias: str | None) -> str | None:
     """The refusal text when `prog args` is a device reset or power form that nothing allows on `alias`."""
     kind = form(prog, args)
-    if not kind or not (reason := why(kind, alias)):
+    if not kind or not (reason := allow_refusal(kind, alias)):
         return None
     return (f"refused: `{os.path.basename(prog)} {' '.join(args)[:80]}` is a device {kind} command and {reason}. "
             f"A tt-project run issues none without an open machine-change entry that allows it; a machine held, "
@@ -108,7 +108,7 @@ def _is_shim(path: str) -> bool:
         return False
 
 
-def real_on(prog: str, path: str) -> str | None:
+def real_tool_on(prog: str, path: str) -> str | None:
     """The first executable `prog` on `path` that is not one of these wrappers."""
     for d in path.split(os.pathsep):
         c = os.path.join(d, prog) if d else ""
@@ -138,17 +138,17 @@ def main(argv: list[str]) -> int:
     if prog != "sudo" and form(prog, args):
         try:
             from . import heldwork, machines
-            host = target(prog, args)
+            host = ipmi_host(prog, args)
             here = (machines.here() or [None])[0] if host is None else heldwork.alias_for_host(host, machines.load())
         except Exception:
             pass
     if os.environ.get("TTP_RUN_DIR"):   # a tt-project run only: the daemon's own commands pass
-        if text := (sudo_refusal(args) if prog == "sudo" else refusal(prog, args, here)):
+        if text := (sudo_refusal(args) if prog == "sudo" else reset_refusal(prog, args, here)):
             print(f"{prog} (tt-project): {text}", file=sys.stderr)
             return 1
         if prog == "tt-smi" and form(prog, args):
             os.environ[RESET_MARK] = "1"
-    real = real_on(prog, os.environ.get("PATH", ""))
+    real = real_tool_on(prog, os.environ.get("PATH", ""))
     if not real:
         print(f"{prog}: not found on PATH", file=sys.stderr)
         return 127
@@ -162,7 +162,7 @@ RUNNER = ("import json, subprocess, sys\na, e = json.load(sys.stdin)\nr = subpro
 CHILD = ("import subprocess, sys\nsubprocess.run([sys.argv[1], '-glx_reset'])\n")   # a tool called by absolute path
 
 
-def selftest(runtime: str | None = None) -> list[tuple[str, bool, str]]:
+def prove_refusals(runtime: str | None = None) -> list[tuple[str, bool, str]]:
     """[(scenario, passed, detail)] proving the refusals with fake tools only, in a scratch folder with its own
     HOME, TTP_HOME and machine: the wrappers (found next to `runtime`: template/bin, else bin) by name, a Python
     child calling a tool by absolute path, then an allowing machine change, then a hold. No real tool, device

@@ -16,7 +16,7 @@ ARGV = {"subprocess.Popen": (0, 1), "os.exec": (0, 1), "os.posix_spawn": (0, 1),
 busy = threading.local()   # per thread: another thread's reset is still checked
 
 
-def _text(ev, args):
+def _command_text(ev, args):
     """The child's command as shell text: its program (the path that really runs) and the rest of its argv."""
     if ev == "os.system":
         return os.fsdecode(args[0])
@@ -25,11 +25,11 @@ def _text(ev, args):
     return shlex.join([os.fsdecode(path) if path is not None else argv[0], *argv[1:]])
 
 
-def _judge(ev, args):
+def _refuse_reset(ev, args):
     if getattr(busy, "on", False) or ev not in ARGV and ev != "os.system" or not os.environ.get("TTP_RUN_DIR"):
         return
     try:
-        text = _text(ev, args)
+        text = _command_text(ev, args)
         if not any(t in text for t in TOOLS):
             return
     except Exception:
@@ -59,5 +59,5 @@ def _chain():
 
 
 if hasattr(sys, "addaudithook"):
-    sys.addaudithook(_judge)
+    sys.addaudithook(_refuse_reset)
 _chain()
