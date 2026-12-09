@@ -419,7 +419,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         also once the backoff is spent, so a check the spill hosts could not run still runs. A spill host the
         same command timed out on (exit 124) stays off its later runs (run.cut): they go elsewhere or here. `here`:
         run it here, in a checks slot, never on a spill host (_judge's rerun of a run a spill host cut short)."""
-        run.off, run.here, run.workers = run.cut.get(str(cmd), ""), here, 0
+        run.off, run.here, run.workers, run.again = run.cut.get(str(cmd), ""), here, 0, here
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
         if got[0] == gatejudge.BUSY and run.off and not sel:
             run.here = True
@@ -437,9 +437,12 @@ def drive(p: Project, job: dict, say=print) -> dict:
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
             try:
                 if claim is None and not sel:   # no spill host took it: here, in a checks slot
+                    began = time.time()
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
-                                             run.workers, run.off, spill=not run.here)
+                                             run.workers, run.off, spill=not run.again)
                     ran = got.pop("ran", ran)
+                    if rc == 0 and not push.remote_host(ran):   # a spill host's first cap when it has no run yet
+                        checkwall.record_spill(p.state, cmd, "this host", time.time() - began)
                     reprobed = got.pop("claim_host", "")
                 else:
                     reprobed = ""
@@ -460,7 +463,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         finally:
             tree.close()
 
-    run.hosts, run.off, run.here, run.workers, run.cut = [], "", False, 0, {}   # where each run ran: _judge's report
+    run.hosts, run.off, run.here, run.again, run.workers, run.cut = [], "", False, False, 0, {}   # where each run ran: _judge's report
     try:
         return _drive(p, job, checks, run)
     except Busy as ex:

@@ -1587,12 +1587,14 @@ def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_
     def here(p_, cmd, at, path, env_, say, got, workers, off="", spill=True):
         events.append(f"here spill={spill}")
         got.update(rc=0, text=_PL_PASS)
-        return cmd, 0
+        return 0
     monkeypatch.setattr(push, "_run_or_here", spilled)
     monkeypatch.setattr(postland, "_here_run", here)
     assert postland.tend(p, p.config()).startswith("post-landing checks started")
     assert postland.tend(p, p.config()).startswith(f"post-landing checks passed on {pushed[:10]}")
     assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here spill=False"], events
+    rows = [json.loads(x) for x in (p.state / checkwall.SPILL_LOG).read_text().splitlines()]
+    assert rows[-1]["host"] == "this host", "the rerun that passed here is a sample for the spill hosts' next cap"
 
 
 def test_a_loaded_host_spill_inside_the_local_fallback_is_capped_and_a_rerun_after_a_timeout_never_spills(
