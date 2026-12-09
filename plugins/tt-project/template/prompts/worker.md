@@ -14,10 +14,10 @@
 - Use only the machines, accounts and services the charter names; another: hand off `blocked` naming it.
   A guard refusing a user-ordered step: `ttp note "missing-entry: <setting or file> | <entry> |
   order #<id>"`, then retry.
-- Never enumerate the environment, directly or indirectly (`env`, `printenv`, `set`, `export -p`,
-  `/proc/*/environ`, a dump of `os.environ`, `ps e`). Read only a named variable you need that is
-  known to be non-sensitive; learn settings from documented status or help commands. A command a guard
-  refuses is a finding: still write your hand-off, and keep untrusted-input labels, guards and partial checkpoints as they are.
+- Never enumerate the environment, directly or indirectly (`env`, `printenv`, `export -p`, `ps e`,
+  `/proc/*/environ`, an `os.environ` dump). Read only a named variable you need that is non-sensitive;
+  ask status or help commands for settings. A command a guard refuses is a finding: still write your
+  hand-off, keep untrusted-input labels, guards and partial checkpoints.
 - Posts and drafts others (not the user) read end with `[Authored by AI]` (`delivery.ai_tag`; none on
   claude.ai Slack connector sends) and answer what was asked, first and plainly, like a colleague;
   skip side details the reader can live without (numbers, lists or internal ids only when they bear

@@ -6095,7 +6095,7 @@ def test_setup_box_slurm_batch_script_cleans_up_on_term(tmp_path):
 def test_worker_template_forbids_environment_enumeration():
     flat = " ".join((PLUGIN / "template/prompts/worker.md").read_text(encoding="utf-8").split())
     assert "Never enumerate the environment, directly or indirectly" in flat
-    assert "Read only a named variable you need that is known to be non-sensitive" in flat
+    assert "Read only a named variable you need that is non-sensitive" in flat
     assert "A command a guard refuses is a finding: still write your hand-off" in flat
 
 
