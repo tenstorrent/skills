@@ -4607,6 +4607,30 @@ def _warn_broken_venvs(p: Project | None, top: str, say) -> None:
             f"make it again with: {push.venv_rebuild_cmd(venv)}")
 
 
+PRESTAGED_ENV = "TTP_CHECKS_PRESTAGED"   # set on detached checks whose launcher already ran the pre-stage
+
+
+def _checks_prestage_failed(a, p: Project | None, d: dict, own: list, top: str, head: str, cmds: list,
+                            pre_env: dict, run_dir, skip=None) -> bool:
+    """Run the project's short pre-stage (delivery.check_prestage; unset, the one derived from its
+    frequent detached checks failures, checkprestage.derived) before the full checks queue for a host
+    slot: True when it failed, so nothing more starts. A derived one's failures that the change's base
+    fails too do not count. `skip` says why this head skips it ("" runs it)."""
+    from . import checkprestage
+    say = lambda m: print(f"ttp checks: {m}", flush=True)
+    pre = d.get(checkprestage.KEY)
+    ids = checkprestage.derived(p, own, say) if pre is None else None
+    if pre is None and not ids:
+        return False
+    if skip and (why := skip()):
+        say(f"pre-stage (delivery.{checkprestage.KEY}) skipped: {why}")
+        return False
+    if pre is not None:
+        return bool(checkprestage.run(pre, top, pre_env, say))
+    base = _checks_judge_base(p, top, head, _checks_base(p, Path(top), cmds, a.target))[0]
+    return bool(checkprestage.run_derived(p, ids, own, top, pre_env, say, run_dir, base=base))
+
+
 def _prestage_skip(a, p: Project | None, top: str, head: str, tree: str, cmds: list, own: list, vpy: str,
                    purpose: str) -> str:
     """Why `ttp checks --detach` skips delivery.check_prestage on this head, or "": the detached checks
@@ -4861,6 +4885,7 @@ def _cmd_checks(a) -> None:
     # re-entry, never inherited), never what this worktree holds now: a shared worktree's newer commit or
     # another task's uncommitted edits are not the change those checks are for.
     pinned = _rerun_head(git, os.environ.pop(_RERUN_HEAD_ENV, ""))
+    prestaged = os.environ.pop(PRESTAGED_ENV, "")
     head = pinned or subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if not top or not head:
         die("ttp checks: run it in the change's git worktree (or pass --worktree <path>)")
@@ -5038,20 +5063,12 @@ def _cmd_checks(a) -> None:
             # starts nothing, so it is fixed in this run, not after the whole detached suite. Unset, it is
             # derived from the project's frequent detached checks failures (checkprestage.derived); a derived
             # one's failures that the change's base fails too start the full checks anyway.
-            say = lambda m: print(f"ttp checks: {m}", flush=True)
-            pre = d.get(checkprestage.KEY)
             if purpose == "candidate" and not harness_unset and not getattr(a, "no_prestage", False) \
                     and not _checks_owner(Path(run_dir), top, purpose):
-                ids = checkprestage.derived(p, own, say) if pre is None else None
-                if pre is not None or ids:
-                    pre_env = {**push.check_env("checks", lock=lock), "PWD": top, **venv_vars}
-                    if why := _prestage_skip(a, p, top, head, tree, cmds, own, vpy, purpose):
-                        print(f"ttp checks: pre-stage (delivery.{checkprestage.KEY}) skipped: {why}", flush=True)
-                    elif checkprestage.run(pre, top, pre_env, say) if pre is not None else \
-                            checkprestage.run_derived(p, ids, own, top, pre_env, say, run_dir,
-                                                      base=_checks_judge_base(p, top, head,
-                                                                              _checks_base(p, Path(top), cmds, a.target))[0]):
-                        sys.exit(1)
+                pre_env = {**push.check_env("checks", lock=lock), "PWD": top, **venv_vars}
+                skip = lambda: _prestage_skip(a, p, top, head, tree, cmds, own, vpy, purpose)
+                if _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir, skip):
+                    sys.exit(1)
             _checks_detach(a, Path(run_dir), p, top, head, need=shorttmp.need(top, head, cmds))
         except OSError as e:
             die(f"ttp checks: {e}")
@@ -5256,6 +5273,12 @@ def _cmd_checks(a) -> None:
             sys.exit(UPGRADE_BUSY)
         if p:
             envfault.recheck(p)   # a runner back: its open fault closes
+        # The short pre-stage runs before the wait for a host slot, so a formatter failure costs no load
+        # wait; detached checks ran it in their launcher (PRESTAGED_ENV).
+        if todo and not hit and purpose == "candidate" and not harness_unset and not prestaged \
+                and not getattr(a, "no_prestage", False) \
+                and _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir):
+            sys.exit(1)
         arrived = _checks_arrived()
         # This run's wait was already recorded by the run it reruns (set again only for that rerun),
         # taken out of the environment so no check command or later in-process run inherits it.
@@ -8179,6 +8202,7 @@ def _checks_detach(a, run_dir: Path, p: Project | None, top: str = "", head: str
         die(f"ttp checks: not started: this run's detached checks for {owner} still own {run_dir} "
             "(exit 75): hand off waiting with the retry_when above, then run these checks again", UPGRADE_BUSY)
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    env[PRESTAGED_ENV] = "1"   # cmd_checks ran or skipped the pre-stage before launching these
     if arrived is not None:
         env[checkcap.ARRIVED_ENV] = repr(arrived)
     env.update(checkcap.adopted_env())   # its parent ends: the identity it adopted goes along
@@ -17832,7 +17856,7 @@ def ttp_parser():
     s.add_argument("--detach", action="store_true",
                    help="run them in a process of their own; print a retry_when that exits 0 once they finished or died")
     s.add_argument("--no-prestage", action="store_true",
-                   help="with --detach: skip delivery.check_prestage, the short foreground run before the full checks")
+                   help="skip delivery.check_prestage, the short run before the full checks queue for a host slot")
     s.add_argument("--result", metavar="RUN_DIR",
                    help="run nothing: exit 0 once a run's detached checks finished or died, 1 while they run")
     s.add_argument("--passed", action="store_true",

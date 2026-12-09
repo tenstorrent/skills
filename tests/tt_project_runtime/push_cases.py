@@ -11384,11 +11384,31 @@ def test_without_a_check_prestage_detached_checks_start_as_before(env, tmp_path,
         cli.main(["checks", "--detach", "--", "true"])
         assert "pre-stage" not in capsys.readouterr().out
     assert count.read_text() == "x\n" and len(started) == 3
-    # The foreground checks never run it: only a detached start does.
+    # The detached checks a launcher started never run it again: their launcher did.
     p.set_config("delivery.check_prestage", f"echo x >> {count}")
+    monkeypatch.setenv(cli.PRESTAGED_ENV, "1")
     cli.main(["checks", "--", "true"])
     assert count.read_text() == "x\n"
+    assert cli.PRESTAGED_ENV not in os.environ, "taken out of the check commands' environment"
     assert not project.config_problems({"delivery": {"check_prestage": {"run": "pytest -q t.py", "timeout_s": 120}}})
+
+
+def test_foreground_checks_run_the_check_prestage_before_they_queue_for_a_host_slot(env, tmp_path, monkeypatch, capsys):
+    """A pre-stage failure (a formatter, the public scan) ends foreground checks before they wait for a
+    host slot, so it costs no load wait; a pass goes on to take the slot."""
+    from ttp import cli
+    mark = tmp_path / "prestage-ran"
+    p, run, started = _prestage_setup(env, tmp_path, monkeypatch, f"echo ran >> {mark}; exit 3")
+    slots = []
+    real = cli._checks_slot
+    monkeypatch.setattr(cli, "_checks_slot", lambda *a, **kw: slots.append(1) or real(*a, **kw))
+    with pytest.raises(SystemExit) as failed:
+        cli.main(["checks", "--", "true"])
+    assert failed.value.code == 1 and mark.read_text() == "ran\n" and not slots, "no host slot taken"
+    assert "NOT started" in capsys.readouterr().out
+    p.set_config("delivery.check_prestage", f"echo ran >> {mark}")
+    cli.main(["checks", "--", "true"])
+    assert mark.read_text() == "ran\nran\n" and slots and "pre-stage passed" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["term", "hup"])
@@ -11460,7 +11480,7 @@ def test_a_check_prestage_child_that_ignores_sigterm_dies_with_ttp_checks(tmp_pa
 def test_a_check_prestage_is_skipped_on_a_tree_whose_checks_already_passed(env, tmp_path, monkeypatch, capsys):
     from ttp import cli
     p, run, started = _prestage_setup(env, tmp_path, monkeypatch, "echo flaky; exit 3")
-    cli.main(["checks", "--", "true"])   # records a pass of these checks on this tree
+    cli.main(["checks", "--no-prestage", "--", "true"])   # records a pass of these checks on this tree
     capsys.readouterr()
     cli.main(["checks", "--detach", "--", "true"])
     out = capsys.readouterr().out
