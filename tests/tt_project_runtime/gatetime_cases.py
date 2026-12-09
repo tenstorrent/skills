@@ -1162,6 +1162,21 @@ def test_checks_to_start_counts_the_host_slot_wait_the_queue_wait_marks_count(en
     assert line == "waits (24 h): checks to start median 40 min, p90 50 min (3 runs)", line
 
 
+def test_checks_to_start_line_splits_the_wait_time_by_cause(env):
+    """The stats line says where the wait went: own lane, host test pool or host checks slots, from the
+    lane_s and pool_s each slot record books; records without them add no split."""
+    from ttp import checkcap, gatetime
+    p = make(env)
+    now = time.time()
+    recs = [{"wait": 600, "lane_s": 300, "pool_s": 100}, {"wait": 400, "lane_s": 0, "pool_s": 0}]
+    (p.state / checkcap.WAITS_LOG).write_text("".join(json.dumps(
+        {"project": p.name, "slot": "queue", "queued_at": now - 7200 - r["wait"], "granted_at": now - 7200,
+         "lane_s": r["lane_s"], "pool_s": r["pool_s"]}) + "\n" for r in recs))
+    line = gatetime.waits_line(p.db, p.state, now, landed=False)
+    assert line == ("waits (24 h): checks to start median 8 min, p90 10 min (2 runs; wait time by cause: "
+                    "own lane 20%, test pool 10%, host slots 70%)"), line
+
+
 def test_a_push_check_slow_only_from_waiting_queues_no_speed_up_task(env, tmp_path):
     """Upstream note f04d7469ee4f9032: a speed-up task was queued for a check that waited 600 s on a lock and
     tested for 206 s. The waits the harness records inside a run (`ttp lock` in its run dir, a slot taken

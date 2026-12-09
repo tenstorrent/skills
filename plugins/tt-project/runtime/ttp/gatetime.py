@@ -200,6 +200,34 @@ def _slot_waits(state: Path | None, now: float) -> list[float]:
     return [max(0.0, r["granted_at"] - checkcap.wait_start(r)) for r in recs if r.get("slot", "queue") == "queue"]
 
 
+CAUSES = (("own lane", "own"), ("test pool", "pool"), ("host slots", "host"))
+
+
+def _slot_causes(state: Path | None, now: float) -> dict[str, float]:
+    """Seconds of the last 24 h's ordinary slot waits by cause: "own" (waiting for the run's own repository
+    lanes and the project cap), "pool" (the host's test pool held a lane it could take) and "host" (the
+    host-wide checks slots, after the lane). Only records that book lane_s (checkcap.record_wait) count; {}
+    with none."""
+    from . import checkcap
+    if state is None:
+        return {}
+    try:
+        recs = checkcap.wait_records(Path(state), now, DAY_S)
+    except OSError:
+        return {}
+    out = {k: 0.0 for _, k in CAUSES}
+    for r in recs:
+        if r.get("slot", "queue") != "queue" or not isinstance(r.get("lane_s"), (int, float)):
+            continue
+        wait = max(0.0, r["granted_at"] - checkcap.wait_start(r))
+        lane = min(max(0.0, float(r["lane_s"])), wait)
+        pool = min(max(0.0, float(r.get("pool_s") or 0.0)), lane)
+        out["own"] += lane - pool
+        out["pool"] += pool
+        out["host"] += wait - lane
+    return out if sum(out.values()) else {}
+
+
 def waits_line(db, state: Path | None, now: float | None = None, landed: bool = True) -> str:
     """The last 24 h's waits: full checks runs' wait to start and (`landed`) approval to landed, median and
     p90 each; '' with neither."""
@@ -207,7 +235,10 @@ def waits_line(db, state: Path | None, now: float | None = None, landed: bool = 
     now = time.time() if now is None else now
     parts = []
     if w := _summary(_slot_waits(state, now) or [s for ts, s in _rows(state, WAIT_LOG) if now - DAY_S <= ts <= now]):
-        parts.append(f"checks to start median {_hm(w['median_s'])}, p90 {_hm(w['p90_s'])} ({w['n']} runs)")
+        by = _slot_causes(state, now)
+        split = ", ".join(f"{name} {round(100 * by[k] / sum(by.values()))}%" for name, k in CAUSES if by.get(k))
+        parts.append(f"checks to start median {_hm(w['median_s'])}, p90 {_hm(w['p90_s'])} ({w['n']} runs"
+                     + (f"; wait time by cause: {split}" if split else "") + ")")
     if landed and db is not None and (lt := pushq.landing_times(db, now - DAY_S))["n"]:
         parts.append(f"approved to landed median {_hm(lt['median_s'])}, p90 {_hm(lt['p90_s'])} ({lt['n']} changes)")
     return ("waits (24 h): " + "; ".join(parts)) if parts else ""
