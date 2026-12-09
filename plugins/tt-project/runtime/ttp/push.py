@@ -2202,6 +2202,8 @@ def _existing_tip(repo: Path, remote: str, branch: str) -> str:
     Read where a push to `remote` goes (push_side)."""
     side = push_side(repo, remote)
     ls = _git(repo, "ls-remote", "--heads", side, f"refs/heads/{branch}")
+    if ls.returncode != 0 and bridged(repo, remote):
+        return _tracked(repo, remote, branch)
     if ls.returncode != 0 or not any(ln.endswith(f"\trefs/heads/{branch}") for ln in ls.stdout.splitlines()):
         return ""
     return _fetch(repo, side, branch)
@@ -2925,7 +2927,7 @@ def own_base(p: Project, repo: Path, remote: str) -> str | None:
         return None
     if remote == LOCAL:
         return _local_tip(repo, tgt[1]) or None
-    return _fetch(repo, *tgt) or _default_base(repo, *tgt) or None
+    return _fetch(repo, *tgt) or _default_base(repo, *tgt) or (_tracked(repo, *tgt) if bridged(repo, remote) else "") or None
 
 
 def _default_base(repo: Path, remote: str, branch: str) -> str:
@@ -3050,10 +3052,29 @@ def _may_land(p: Project, task: str, owner: str, branch: str) -> bool:
     return owner in refs
 
 
+def bridged(repo: Path, remote: str) -> bool:
+    """Whether an own-branch publish to `remote` goes through the workstation (ghqueue.publish): the route is
+    delivery.gh_route workstation, this host has neither a gh login nor an https credential, and `remote` is a
+    GitHub repo. Nothing then reads or writes it with a credential held here."""
+    if remote == LOCAL or not ghroute.queued(cwd=str(repo)) or ghroute._https_login(str(repo)):
+        return False
+    url = remote if url_like(remote) else _git(repo, "remote", "get-url", "--push", remote).stdout.strip()
+    m = ghroute._GH_URL_RE.match(url)   # ghqueue.publish pushes to origin's repo, so only that repo is bridged
+    return bool(m) and m[1].removesuffix(".git").lower() == ghroute.repo_of(str(repo)).lower()
+
+
+def _tracked(repo: Path, remote: str, branch: str) -> str:
+    """The tip this checkout last fetched of remote/branch, or ""."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", tracking_ref(remote, branch)).stdout.strip()
+
+
 def _branch_on_remote(repo: Path, remote: str, branch: str) -> bool:
-    """Whether a push to `remote` finds `branch` there, so it creates none: on each of its push URLs."""
+    """Whether a push to `remote` finds `branch` there, so it creates none: on each of its push URLs. Where the
+    host cannot read a bridged remote, the branch this checkout last fetched from it."""
     def has(side: str) -> bool:
         ls = _git(repo, "ls-remote", "--heads", side, f"refs/heads/{branch}")
+        if ls.returncode != 0 and bridged(repo, remote):
+            return bool(_tracked(repo, remote, branch))
         return ls.returncode == 0 and any(ln.endswith(f"\trefs/heads/{branch}") for ln in ls.stdout.splitlines())
     return all(has(side) for side in push_sides(repo, remote))
 
@@ -3712,12 +3733,15 @@ PROTECTED_HINT = ("only the user's word lets reviewed work go there (delivery.al
                   "until then reviews are review only: never fall back to a raw `git push` to that branch")
 
 
-def refusal(repo: Path, remote: str, branch: str, allow: bool = False) -> str:
+def refusal(repo: Path, remote: str, branch: str, allow: bool = False, unread: bool = False) -> str:
     """Why `branch` on `remote` must not be pushed to, or "" when it may. Fails closed when the
     remote cannot be asked for its default branch. `allow` (allow_protected, for the push branch
-    only) lets main, master and the remote's default branch through; a detached HEAD never."""
+    only) lets main, master and the remote's default branch through; a detached HEAD never.
+    `unread` (a publish through the workstation, bridged) asks no remote: the workstation refuses the default branch itself."""
     if branch in PROTECTED and not (allow and branch != "HEAD"):
         return f"refusing to push to {remote}/{branch}" + (f": {PROTECTED_HINT}" if branch != "HEAD" else "")
+    if unread:
+        return ""
     ls = _git(repo, "ls-remote", "--symref", remote, "HEAD")
     if ls.returncode != 0:
         return f"cannot reach {remote}: {ls.stderr.strip()}"
@@ -4462,8 +4486,9 @@ def _own_refusal(repo: Path, remote: str, branch: str, checks: list[str], say: C
         say("uncommitted changes; commit first")
         return REFUSED, False, "", ""
     local = remote == LOCAL and remote_less(repo)
+    bridge = bridged(repo, remote)
     why = local_refusal(repo, branch) if local else \
-        refusal(repo, remote, branch) or (non_ff_reason(repo, remote, branch) if ff_only else "")
+        refusal(repo, remote, branch, unread=bridge) or (non_ff_reason(repo, remote, branch) if ff_only and not bridge else "")
     if why:
         say(why)
         return REFUSED, local, "", ""
@@ -4574,7 +4599,10 @@ def _own_checks(repo: Path, remote: str, branch: str, head: str, base: str | Non
 def _own_push_head(repo: Path, remote: str, branch: str, head: str, read: str, lease: bool,
                    say: Callable[[str], None], p=None) -> int:
     """Push the checked `head` to remote/branch: under a lease on `read`, the tip read before the checks,
-    when `lease`; else a plain push the remote takes only as a fast-forward."""
+    when `lease`; else a plain push the remote takes only as a fast-forward. A bridged remote (bridged) is
+    published by the user's workstation with its own login (ghqueue.publish), never with a credential here."""
+    if bridged(repo, remote):
+        return _own_publish(repo, remote, branch, read if lease else "", say)
     if lease:
         # Never a plain force push: only while the remote still has the tip read before the checks.
         if _git(repo, "push", f"--force-with-lease=refs/heads/{branch}:{read}", remote,
@@ -4592,6 +4620,26 @@ def _own_push_head(repo: Path, remote: str, branch: str, head: str, read: str, l
         return 0
     say(f"push to {remote}/{branch} was rejected (never forced: it must fast-forward what the remote has; "
         f"only a rebase under delivery.rebase_replace lease replaces a branch)")
+    return REJECTED
+
+
+def _own_publish(repo: Path, remote: str, branch: str, lease: str, say: Callable[[str], None]) -> int:
+    """Publish HEAD (the checked head) as `branch` to the bridged `remote` through the workstation, replacing
+    `lease`'s tip when it is set: 0 once pushed, BUSY while the workstation has not answered (rerun for the
+    answer), REJECTED otherwise."""
+    from . import ghqueue
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    rc = ghqueue.publish(branch, str(repo), lease=lease, source="HEAD")
+    if rc == 0:
+        say(f"pushed {head[:10]} to {remote}/{branch} through the workstation ({ghroute.SETTING} is {ghroute.WORKSTATION})")
+        return 0
+    if rc == ghroute.HELD_RC:
+        late = "" if ghroute.works(via=ghroute.WORKSTATION) else "; it has not answered a call lately, so its bridge may be down"
+        say(f"{remote}/{branch} is queued for the workstation ({ghroute.SETTING} is {ghroute.WORKSTATION}){late}: "
+            f"run this push again for the answer")
+        return BUSY
+    say(f"the workstation ({ghroute.SETTING} is {ghroute.WORKSTATION}) did not publish {head[:10]} to "
+        f"{remote}/{branch} (its answer is above); never forced")
     return REJECTED
 
 

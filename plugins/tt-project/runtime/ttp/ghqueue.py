@@ -962,25 +962,26 @@ def _branch_call(cwd: str | None, branch: str, local: bool = False) -> tuple[str
     return branch_problem(branch, grants), repo, grants, p
 
 
-def publish(branch: str, cwd: str | None = None, home=None, lease: str = "") -> int:
+def publish(branch: str, cwd: str | None = None, home=None, lease: str = "", source: str = "") -> int:
     """`ttp push --publish <branch>`: queue the branch's commits that origin's refs here do not hold, as a git
     bundle, for the workstation to push with its own login (a new branch or a fast-forward; `lease`, the
     branch's old sha: a replace, only under delivery.rebase_replace lease). The answer, once in, names the
-    pushed sha (rerun the same call); HELD_RC until then."""
+    pushed sha (rerun the same call); HELD_RC until then. `source`: the ref whose commit is published as
+    `branch` (a push that carries another task's branch); default the local `branch`."""
     from . import prsize
     why, repo, grants, p = _branch_call(cwd, branch)
     if not why and (budget := prsize.budget_gate(p, None, branch)):
         print(f"ttp push --publish: refused: {budget}.", file=sys.stderr)
         return 1
-    sha = _git(cwd, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}").stdout.strip() if not why else ""
+    src = source or f"refs/heads/{branch}"
+    sha = _git(cwd, "rev-parse", "--verify", "-q", f"{src}^{{commit}}").stdout.strip() if not why else ""
     if not why and not _SHA.fullmatch(sha):
         why = f"no local branch `{branch}` here"
     if why:
         print(f"ttp push --publish: refused: {why}.", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory(prefix="ttp-publish-") as t:
-        b = _git(cwd, "bundle", "create", "-q", f"{t}/b.bundle", f"refs/heads/{branch}", "--not", "--remotes=origin",
-                 binary=True)
+        b = _git(cwd, "bundle", "create", "-q", f"{t}/b.bundle", src, "--not", "--remotes=origin", binary=True)
         if b.returncode:
             print(f"ttp push --publish: refused: no bundle of `{branch}`'s new commits over origin's refs here "
                   f"({b.stderr.decode('utf-8', 'replace').strip()[-300:]}).", file=sys.stderr)
@@ -1101,4 +1102,5 @@ def retire(branch: str, cwd: str | None = None, home=None) -> int:
         print(f"ttp push --retire: refused: could not save `{branch}`'s tip {tip} first.", file=sys.stderr)
         return 1
     print(f"ttp push --retire: saved {tip} as {ref} and {saved}.", file=sys.stderr)
+    _git(cwd, "update-ref", "-d", f"refs/remotes/origin/{branch}")   # a host that cannot fetch must not see it as published
     return ask(delete, key)

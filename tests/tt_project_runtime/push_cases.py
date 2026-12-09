@@ -25504,3 +25504,92 @@ def test_the_daemon_sees_a_push_marker_change_at_once_through_its_cache(env, mon
     assert statcache.load_dict(marker)["status"] == "failed"
     marker.write_text("[1]")
     assert statcache.load_dict(marker) == {} and statcache.load_dict(folder / "gone.json") == {}
+
+
+def _bridged_own_setup(env, monkeypatch, tmp_path):
+    """A project whose origin is unreachable from here (a missing path), HEAD on a committed branch `own`,
+    and the workstation route standing in for it: publish and the route's answers are recorded, so a git
+    push or ls-remote that tried the origin would fail."""
+    from ttp import ghqueue, ghroute, push
+    p, repo, _origin, _other = _push_setup(env, monkeypatch, [])
+    (tmp_path / "run").mkdir()
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path / "run"))
+    _git_out(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    _git_out(repo, "checkout", "-q", "-b", "own")
+    _commit(repo, "x.txt", "x\n")
+    calls = []
+    monkeypatch.setattr(push, "bridged", lambda *a, **k: True)
+    monkeypatch.setattr(ghqueue, "publish", lambda branch, cwd=None, home=None, lease="", source="": calls.append((branch, cwd, lease, source)) or 0)
+    return p, repo, calls
+
+
+def test_own_push_on_a_workstation_route_goes_through_the_bridge_and_never_to_git(env, monkeypatch, tmp_path):
+    from ttp import push
+    _p, repo, calls = _bridged_own_setup(env, monkeypatch, tmp_path)
+    said = []
+    assert push.publish(repo, "origin", "own", push.check_list(["true"]), say=said.append) == 0
+    assert calls == [("own", str(repo), "", "HEAD")], said
+    assert any("through the workstation" in m for m in said) and not any("Username" in m for m in said)
+
+
+def test_own_push_names_the_workstation_route_when_it_has_not_answered_and_when_it_refuses(env, monkeypatch, tmp_path):
+    from ttp import ghqueue, ghroute, push
+    _p, repo, _calls = _bridged_own_setup(env, monkeypatch, tmp_path)
+    monkeypatch.setattr(ghroute, "works", lambda *a, **k: False)
+    for rc, want in ((ghroute.HELD_RC, push.BUSY), (1, push.REJECTED)):
+        monkeypatch.setattr(ghqueue, "publish", lambda *a, _rc=rc, **k: _rc)
+        said = []
+        assert push.publish(repo, "origin", "own", push.check_list(["true"]), say=said.append) == want
+        line = " ".join(said)
+        assert "delivery.gh_route" in line and "workstation" in line and "Username" not in line
+        assert ("may be down" in line) == (rc == ghroute.HELD_RC)
+
+
+def test_own_push_under_a_lease_on_a_workstation_route_replaces_the_tip_last_fetched(env, monkeypatch, tmp_path):
+    from ttp import push
+    _p, repo, calls = _bridged_own_setup(env, monkeypatch, tmp_path)
+    tip = _git_out(repo, "rev-parse", "HEAD~1").strip()
+    _git_out(repo, "update-ref", "refs/remotes/origin/own", tip)
+    said = []
+    assert push.publish(repo, "origin", "own", push.check_list(["true"]), say=said.append, lease=True) == 0, said
+    assert calls == [("own", str(repo), tip, "HEAD")]
+
+
+def test_own_push_carrying_another_branch_publishes_head_as_that_branch(env, monkeypatch, tmp_path):
+    from ttp import push
+    _p, repo, calls = _bridged_own_setup(env, monkeypatch, tmp_path)
+    assert push.publish(repo, "origin", "carried", push.check_list(["true"]), say=lambda m: None) == 0
+    assert calls == [("carried", str(repo), "", "HEAD")]
+
+
+def test_existing_only_on_a_workstation_route_sees_only_a_branch_the_checkout_still_tracks(env, monkeypatch, tmp_path):
+    from ttp import push
+    _p, repo, _calls = _bridged_own_setup(env, monkeypatch, tmp_path)
+    assert not push._branch_on_remote(repo, "origin", "own")
+    _git_out(repo, "update-ref", "refs/remotes/origin/own", "HEAD")
+    assert push._branch_on_remote(repo, "origin", "own")
+
+
+def test_bridged_is_true_only_for_a_github_remote_without_a_credential_on_the_workstation_route(env, monkeypatch, tmp_path):
+    from ttp import ghroute, push
+    p, repo, _origin, _other = _push_setup(env, monkeypatch, [])
+    monkeypatch.setattr(ghroute, "queued", lambda *a, **k: True)
+    monkeypatch.setattr(ghroute, "_https_login", lambda *a, **k: False)
+    assert not push.bridged(repo, "origin")   # a local path
+    _git_out(repo, "remote", "set-url", "origin", "https://github.com/acme/widgets.git")
+    monkeypatch.setattr(ghroute, "repo_of", lambda cwd=None: "acme/widgets")
+    assert push.bridged(repo, "origin") and push.bridged(repo, "git@github.com:acme/widgets.git")
+    assert not push.bridged(repo, "git@github.com:fork/widgets.git")   # publish goes to origin's repo only
+    assert not push.bridged(repo, push.LOCAL)
+    monkeypatch.setattr(ghroute, "_https_login", lambda *a, **k: True)
+    assert not push.bridged(repo, "origin")
+    monkeypatch.setattr(ghroute, "_https_login", lambda *a, **k: False)
+    monkeypatch.setattr(ghroute, "queued", lambda *a, **k: False)
+    assert not push.bridged(repo, "origin")
+
+
+def test_the_workstation_allowlist_still_refuses_gh_auth_git_credential(env):
+    from ttp import ghqueue
+    for op in ("get", "store", "erase"):
+        assert "allowlist" in ghqueue.allowed(["auth", "git-credential", op], b"protocol=https\nhost=github.com\n")
+    assert "allowlist" in ghqueue.allowed(["auth", "token"], b"")
