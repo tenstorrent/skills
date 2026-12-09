@@ -29208,6 +29208,7 @@ def test_checks_host_cap_gates_push_checks_and_nested_runs_do_not_wait_again(env
     log = env["tmp"] / "slot"
     p, repo, origin, other = _push_setup(env, monkeypatch, [f'echo "${{{checkcap.HELD_ENV}:-none}}" >> {log}'])
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
+    monkeypatch.setenv(checkcap.BEYOND_CAP_ENV, "1")  # the opt-in overflow; the default counts it in the cap
     # `ttp push` to the push branch holds the push lock: its checks take the priority slot at once.
     _commit(repo, "1.txt", "x\n")
     holder = _cap_holder("other")
