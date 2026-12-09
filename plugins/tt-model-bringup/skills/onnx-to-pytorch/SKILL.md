@@ -36,6 +36,17 @@ the installed plugin and do not edit them in place. Work on a copy:
    `tools/examples/static_selection_rewrite.py` and the supported-op list are worked examples of the pattern.
    Another model's data-dependent path needs its own rewrite.
 
+## Input convention
+
+ONNX exports usually leave normalisation (channel order, mean, std, value range) outside the graph,
+and nothing in the file says what it was. Verifying the PyTorch against ORT on random or synthetic
+inputs proves graph equivalence only. Establish the real convention with ORT on real samples before
+handing off, as in
+[input preprocessing provenance](../functional-vision/references/validation-gates.md#input-preprocessing-provenance):
+try the plausible candidates, keep the one that gives confident outputs that land on ground truth, and
+record the choice and the evidence in the contract. Do not copy the convention from a sibling PyTorch
+config without that check.
+
 ## Verification
 
 - Verify every generated model against ORT on the original ONNX, at least two seeds, with maximum
