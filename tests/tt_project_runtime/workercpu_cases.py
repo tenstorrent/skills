@@ -381,6 +381,21 @@ def test_a_bench_cell_runs_in_a_process_cap_scope_else_under_rlimit_nproc_and_as
     assert nproc(run) == soft and not log.exists(), "not a bench cell: as before"
 
 
+@pytest.mark.skipif(not Path("/proc/self").exists(), reason="Linux /proc only")
+def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, tmp_path, monkeypatch):
+    import re
+    import resource
+    from ttp import runner
+    _fake_scope(tmp_path, monkeypatch)
+    (tmp_path / "fakebin" / "systemd-run").write_text("#!/bin/sh\nexit 1\n")   # the scope never starts
+    soft = resource.getrlimit(resource.RLIMIT_NPROC)[0]
+    code = "import resource; print('nproc', resource.getrlimit(resource.RLIMIT_NPROC)[0])"
+    runner.supervise(run := _cell_run(tmp_path, "failed", code, tasks_max=64))
+    assert json.loads((run / "exit.json").read_text())["rc"] == 0
+    got = int(re.search(r"nproc (-?\d+)", (run / "output.jsonl").read_text()).group(1))
+    assert 64 < got and (got < soft or soft == resource.RLIM_INFINITY and got < 1 << 40), "unscoped, but capped"
+
+
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,
                     reason="RLIMIT_NPROC binds non-root Linux users")
 def test_a_fork_loop_under_the_cells_process_limit_stops_at_the_cap(tmp_path):

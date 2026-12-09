@@ -3169,7 +3169,7 @@ def test_bench_mini_harness_command_timeout_follows_the_run_limit(tmp_path):
     from ttp import benchrun
     arm = {"harness": "mini", "model": "org/m", "harness_install": {"bin": str(tmp_path / "mini")}}
     benchrun.harness_files(tmp_path, arm, arm["harness_install"], None, 900)
-    assert "environment:\n  timeout: 900\n" in (tmp_path / "mini.yaml").read_text()
+    assert "environment:\n  environment_class: cellprocs.CellEnvironment\n  timeout: 900\n" in (tmp_path / "mini.yaml").read_text()
 
 
 def test_bench_glm_cell_whose_sent_back_run_hangs_keeps_the_send_back_and_both_runs_spend(env, tmp_path, monkeypatch):

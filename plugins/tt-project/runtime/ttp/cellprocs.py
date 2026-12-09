@@ -1,0 +1,103 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""A mini-swe-agent bench cell's commands, ended whole on a timeout. mini-swe-agent kills only a timed-out
+command's process group, then waits for its output; what the command started in a session of its own keeps
+running, forking and holding that output open. Here the agent is a child subreaper, so those processes stay
+its descendants, and a timeout kills every one the command started. benchrun.harness_files copies this file
+next to the cell's mini.yaml (environment_class: cellprocs.CellEnvironment): it imports nothing from ttp."""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+
+
+def subreaper() -> bool:
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0   # PR_SET_CHILD_SUBREAPER
+    except (OSError, AttributeError):
+        return False
+
+
+def _stat(pid) -> list:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()   # [state, ppid, ...]
+    except (OSError, IndexError):
+        return ["X", "0"]
+
+
+def descendants(root: int) -> set:
+    """Every live descendant of `root`, from each task's children list (no scan of all of /proc)."""
+    out, todo = set(), [root]
+    while todo:
+        pid = todo.pop()
+        try:
+            tids = os.listdir(f"/proc/{pid}/task")
+        except OSError:
+            continue
+        for tid in tids:
+            try:
+                with open(f"/proc/{pid}/task/{tid}/children") as fh:
+                    new = [int(k) for k in fh.read().split() if int(k) not in out]
+            except OSError:
+                continue
+            out.update(new)
+            todo += new
+    return out
+
+
+def end_new(before: set, rounds: int = 20) -> None:
+    """SIGKILL every live descendant of this process not in `before`, scan after scan (a fork between scans
+    shows in the next), reaping the ended ones (orphans it adopted). rounds=0: reap only."""
+    for _ in range(rounds + 1):
+        ended = {p for p in descendants(os.getpid()) if _stat(p)[0] in "ZX"}
+        for pid in ended:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                pass
+        new = descendants(os.getpid()) - before - ended
+        for pid in new if rounds else ():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not new or not rounds:
+            return
+
+
+def run(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
+    """mini-swe-agent's command runner (minisweagent.environments.local._run), but a timeout kills every
+    process the command started before its output is read."""
+    before = descendants(os.getpid())
+    proc = subprocess.Popen(command, shell=True, text=True, cwd=cwd, env=env, encoding="utf-8", errors="replace",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        end_new(before)
+        out, _ = proc.communicate()
+        raise subprocess.TimeoutExpired(command, timeout, output=out)
+    finally:
+        end_new(descendants(os.getpid()), 0)   # adopted orphans that exited never count against the cap
+    return subprocess.CompletedProcess(command, proc.returncode, stdout=out)
+
+
+try:
+    from minisweagent.environments import local
+except ImportError:   # imported outside the agent: the helpers only
+    local = None
+
+if local is not None:
+    here = os.path.dirname(os.path.abspath(__file__))   # on PYTHONPATH for the agent, not for its commands
+    os.environ["PYTHONPATH"] = os.pathsep.join(p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                                               if p and os.path.abspath(p) != here)
+
+    class CellEnvironment(local.LocalEnvironment):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            if os.path.exists(f"/proc/{os.getpid()}/task/{os.getpid()}/children") and subreaper():   # else mini's own runner
+                local._run = run

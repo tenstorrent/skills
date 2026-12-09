@@ -746,6 +746,7 @@ def supervise(run_dir: Path) -> int:
                 pass
         if spec.get("tasks_max"):   # a bench cell's process cap, ended whole at its end
             from . import workercpu
+            env[workercpu.CAP_ENV] = str(int(spec["tasks_max"]))   # SCOPE_SH's backstop should the scope not start
             argv, cap_cg, why = workercpu.cap_tasks(argv, int(spec["tasks_max"]), workercpu.unit_name("cell"))
             if why:
                 print(f"runner: no process-cap scope ({why}): RLIMIT_NPROC instead", flush=True)

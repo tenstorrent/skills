@@ -248,8 +248,11 @@ def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None, time
     else:
         durable_write(run / "mini.yaml", "agent:\n  mode: yolo\n  cost_limit: 0\n"
                       "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n"
-                      + (f"environment:\n  timeout: {int(timeout_s)}\n" if timeout_s else ""))
-        body = ("export MSWEA_CONFIGURED=true MSWEA_SILENT_STARTUP=1 MSWEA_COST_TRACKING=ignore_errors "
+                      "environment:\n  environment_class: cellprocs.CellEnvironment\n"
+                      + (f"  timeout: {int(timeout_s)}\n" if timeout_s else ""))
+        shutil.copyfile(Path(__file__).with_name("cellprocs.py"), run / "cellprocs.py")   # a timeout ends the whole tree
+        body = (f"export PYTHONPATH={q(str(run))}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+                "export MSWEA_CONFIGURED=true MSWEA_SILENT_STARTUP=1 MSWEA_COST_TRACKING=ignore_errors "
                 f"MSWEA_GLOBAL_CONFIG_DIR={q(str(run / 'mswea'))}\n"
                 f"exec {q(inst['bin'])} -y --exit-immediately -l 0 -m {q('openai/' + model)} -c mini.yaml "
                 f"-c {q(str(run / 'mini.yaml'))} -o {q(str(run / 'trajectory.json'))} -t \"$(cat)\"\n")
