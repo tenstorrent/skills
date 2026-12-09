@@ -925,7 +925,7 @@ EXTRA_KEYS = {
                  "checks_host",   # where checks run (remotecheck)
                  "gh_route",   # the ssh alias gh calls run on when this host has no gh login (ghroute)
                  "gh_branch_prefixes",   # branch prefixes beyond ttp/ that `ttp push --publish/--retire` may name (ghqueue)
-                 "checks_spill_hosts", "checks_spill_exclude", "checks_spill_after_s", "checks_spill_first", "checks_remote_only",   # where busy checks may spill to (checkspill)
+                 "checks_spill_hosts", "checks_spill_exclude", "checks_spill_after_s", "checks_spill_first", "checks_remote_only", "checks_local_fallback",   # where busy checks may spill to (checkspill)
                  "check_prestage",   # a short foreground run before `ttp checks --detach` (checkprestage)
                  "pr_body_check",   # a project's own PR body check before gh pr create/edit (prbody)
                  "pr_body_max_words",   # words of prose a PR body may hold (prguard.PR_BODY_MAX_WORDS)

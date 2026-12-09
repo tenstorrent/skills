@@ -1243,6 +1243,11 @@ def spill_slot(cmds: list, head: str, say: Callable[[str], None], proj: Project 
     return slot, out
 
 
+class SpillWait(Exception):
+    """delivery.checks_local_fallback is false and no spill host could take a check that can spill: the
+    run waits (BUSY), a wait and never a failure; held_slot raises it and the push and landing paths return BUSY."""
+
+
 def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[[list], Any],
               proj: Project | None = None, what: str = "push checks") -> tuple[Any, list]:
     """spill_slot's (slot, `cmds` sent there), else (the slot `here(cmds)` takes, `cmds`). While the load
@@ -1252,6 +1257,12 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
     slot, out = spill_slot(cmds, head, say, proj, what)
     if slot is not None:
         return slot, out
+    if proj is None and (base := os.environ.get("TTP_PROJECT")):
+        proj = Project(base)
+    if proj is not None and not os.environ.get(checkcap.HELD_ENV) and (
+            line := next(filter(None, (checkspill.hold_here(c, proj.config()) for c in cmds)), "")):
+        say(f"{what} on {head[:10]}: {line}")
+        raise SpillWait(line)
 
     def again():
         got = spill_slot(cmds, head, say, proj, what, held=True)
@@ -1285,6 +1296,8 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
+    if proj is not None and not checkspill.local_fallback(proj.config()):
+        here = None   # delivery.checks_local_fallback is false: a spilled check waits (BUSY), never runs here
     off, busy, first = "", [], remote_host(cmd)   # first: the host whose claim (spill_slot's) stays held
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))
@@ -4571,6 +4584,8 @@ def _own_checks(repo: Path, remote: str, branch: str, head: str, base: str | Non
         # Spill first (delivery.checks_spill_first): a spill host before the own-branch lane here.
         slot, todo = held_slot(todo, head, say, lambda c: run_slot(c, head, say, priority=own_lane_key(repo, remote, cfg),
                                                                    proj=p, repo=repo), p)
+    except SpillWait:
+        return BUSY
     except checkcap.Unavailable as e:
         say(f"{e}; not pushing")
         return CHECKS_FAILED
@@ -5000,6 +5015,8 @@ def _round_checks(repo: Path, remote: str, branch: str, run: list, head: str, ti
         # Spill first (delivery.checks_spill_first): a spill host before the push priority slot here.
         slot, run = held_slot(run, head, say, lambda c: run_slot(c, head, say, priority=priority_key(repo, remote, branch),
                                                                  repo=repo))
+    except SpillWait:
+        return BUSY, 0.0, {}, set()
     except checkcap.Unavailable as e:
         say(f"{e}; not pushing")
         return CHECKS_FAILED, 0.0, {}, set()

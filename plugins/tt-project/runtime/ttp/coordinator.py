@@ -482,6 +482,8 @@ USER_SETTABLE = {
     # Whether a heavy run waits for a busy spill host instead of running here (checkspill.remote_only; auto: on a
     # workstation), stored as true, false or "auto".
     "delivery.checks_remote_only": lambda v: "auto" if (r := checkspill.remote_only_of(v)) is None else r,
+    # Whether a check that can spill may run here once no spill host can take it (checkspill.local_fallback; default true).
+    "delivery.checks_local_fallback": lambda v: checkspill.local_fallback_of(v),
     # Spill hosts (or "*") the project lets its checks run on beside a device job (checkspill.beside_device).
     "checks.spill_beside_device": lambda v: checkspill.beside_of(v),
     # Whether a spill host may build the pinned checks env from its package index (checkspill.may_install; default false).

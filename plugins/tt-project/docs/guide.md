@@ -3426,6 +3426,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   60 s, doubling to `checks.spill_backoff_max_s`, default 15 min, for every project on the machine) and is tried
   last until then; a check that runs there, or `ttp checks --spill-probe <host>` getting an answer, ends it. A
   push or batch check a spill host sent back here tries the spill hosts again while the load guard holds it.
+  `delivery.checks_local_fallback` (default `true`) set to `false` keeps a check that can spill off this host: when
+  no spill host can take it it re-queues as busy and waits, with one line naming each host and why it is unusable,
+  for post-landing checks, push checks, landing checks and `ttp checks` alike. It is a wait, not a failure, and
+  reverts nothing. Checks that cannot spill (plugin validate, agent CLI, `"host": "local"`) still run here, and
+  with no spill hosts set nothing waits.
   On a workstation or laptop, `delivery.checks_remote_only` (default `auto`: on there; `true`/`false` overrides) makes a heavy run wait
   for a busy spill host instead of taking a place here; it runs here, niced, only when every host is out of
   reach. Light checks (plugin validate, quick lints) stay here. A check that runs an agent CLI (`claude`, `codex`,

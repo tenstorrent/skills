@@ -6854,6 +6854,23 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                                start if foreground and p else None):
                 return None
             continue
+        # delivery.checks_local_fallback false: a check that can spill never takes a place here, it waits for a
+        # spill host (holding nothing here) and tries them again; one that cannot spill still runs here.
+        if spill_to and checkspill.hosts(spill_cfg) and not checkspill.local_fallback(spill_cfg) \
+                and any(checkspill.check_spills(c, spill_cfg) for c in cmds):
+            if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
+                                         what, spill_off, f"delivery.{checkspill.LOCAL_FALLBACK_KEY} is false")) is not None:
+                slot = checkcap.Slot()
+                slot.spill = claim
+                return slot
+            line = next(filter(None, (checkspill.hold_here(c, spill_cfg) for c in cmds)))
+            if line not in told:
+                told.add(line)
+                tell(line)
+            if not _spill_wait(run_dir, out, checkspill.after_s(spill_cfg), waiting, moved, yielder,
+                               start if foreground and p else None):
+                return None
+            continue
         # A live realtime stream on this host (occupancy.py) holds new runs here: a run that may spill tries the
         # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
         # here and looks again about every 15 s, until the stream's quiet window passed.

@@ -14587,3 +14587,80 @@ def test_a_light_run_that_waited_out_the_bound_starts_past_the_load_guard_on_the
         for g in (*got, *passes):
             if g is not None:
                 g.close()
+
+
+def _no_local_fallback(env, monkeypatch, setting=False):
+    """A project with spill host spill-a and delivery.checks_local_fallback `setting`, every check spillable, no
+    spill host taking a run (the last pick skipped spill-a as quarantined) and a slot here that fails the test."""
+    from ttp import checkspill
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["spill-a"])
+    p.set_config("delivery.checks_local_fallback", setting)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    checkspill.LAST_SKIPPED[:] = ["spill-a (quarantined: route down)"]
+    return p
+
+
+def test_a_post_landing_check_waits_for_a_spill_host_when_the_local_fallback_is_off(env, tmp_path, monkeypatch):
+    """delivery.checks_local_fallback false: a spillable post-landing check no spill host took is re-queued as busy
+    with one line naming each host and why, and never starts here; a check that cannot spill still runs here."""
+    from ttp import checkspill, gatejudge, postland, push
+    p = _no_local_fallback(env, monkeypatch)
+    here, said = [], []
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda p_, cmd, sha, say, off: (None, cmd))
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: here.append(1) or (_ for _ in ()).throw(
+        __import__("ttp.checkcap", fromlist=["x"]).Unavailable("no slot")))
+    assert postland._here_run(p, "true", "a" * 40, tmp_path, {}, said.append, {}, 1) == gatejudge.BUSY
+    assert not here, "it never took a slot here"
+    assert sum("checks_local_fallback is false" in x and "spill-a (quarantined: route down)" in x for x in said) == 1, said
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
+    postland._here_run(p, "true", "a" * 40, tmp_path, {}, said.append, {}, 1)
+    assert here == [1], "a check that cannot spill still runs here"
+
+
+def test_a_post_landing_check_keeps_the_local_fallback_by_default(env, tmp_path, monkeypatch):
+    """With delivery.checks_local_fallback unset or true, a spillable check no spill host took runs here as before."""
+    from ttp import checkcap, postland, push
+    for setting in (True, None):
+        p = _no_local_fallback(env, monkeypatch, True)
+        setting is None and p.set_config("delivery.checks_local_fallback", None)
+        here = []
+        monkeypatch.setattr(postland, "_spill_while_loaded", lambda p_, cmd, sha, say, off: (None, cmd))
+        monkeypatch.setattr(push, "check_slot", lambda *a, **k: here.append(1) or (_ for _ in ()).throw(
+            checkcap.Unavailable("no slot")))
+        postland._here_run(p, "true", "a" * 40, tmp_path, {}, lambda _l: None, {}, 1)
+        assert here == [1], setting
+
+
+def test_push_checks_wait_for_a_spill_host_when_the_local_fallback_is_off(env, tmp_path, monkeypatch):
+    """held_slot raises SpillWait (and takes no slot here) for a spillable check with no spill host taking it; the push
+    round and the own-branch push return BUSY; a check that cannot spill, or the default, takes its slot here."""
+    from ttp import checkspill, push
+    p = _no_local_fallback(env, monkeypatch)
+    monkeypatch.setattr(push, "spill_slot", lambda cmds, *a, **k: (None, cmds))
+    told, here = [], []
+    take = lambda c: here.append(c) or "slot"   # noqa: E731
+    with pytest.raises(push.SpillWait):
+        push.held_slot(["pytest tests"], "a" * 40, told.append, take, p)
+    assert not here and any("spill-a (quarantined: route down)" in x for x in told), (here, told)
+    monkeypatch.setenv("TTP_PROJECT", str(p.root))
+    assert push._round_checks(tmp_path, "origin", "main", ["pytest tests"], "a" * 40, "b" * 40, None, told.append,
+                              None)[0] == push.BUSY, "the push round waits, it does not fail"
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
+    assert push.held_slot(["validate"], "a" * 40, told.append, take, p) == ("slot", ["validate"])
+    p.set_config("delivery.checks_local_fallback", True)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    assert push.held_slot(["pytest tests"], "a" * 40, told.append, take, p) == ("slot", ["pytest tests"])
+
+
+def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local_fallback_is_off(
+        env, tmp_path, monkeypatch):
+    """push._run_or_here: with delivery.checks_local_fallback false a spilled check its host sent back and no other
+    host took is BUSY, never run in a slot here."""
+    from ttp import push
+    p = make(env)
+    p.set_config("delivery.checks_local_fallback", False)
+    cmd, ran, calls = _sent_back(monkeypatch, tmp_path, set())
+    got = push._run_or_here(cmd, tmp_path, {}, lambda _l: None, {},
+                            lambda: (_ for _ in ()).throw(AssertionError("took a slot here")), p)
+    assert got == (cmd, push.BUSY) and ran == [cmd]

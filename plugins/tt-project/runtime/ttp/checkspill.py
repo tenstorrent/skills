@@ -150,6 +150,7 @@ AFTER_KEY = "checks_spill_after_s"
 INSTALL_KEY = "spill_install"   # checks.spill_install: a spill host may build the pinned checks env (install)
 FIRST_KEY = "checks_spill_first"   # delivery.checks_spill_first: a spillable run tries the spill hosts before a place here (first)
 REMOTE_ONLY_KEY = "checks_remote_only"   # delivery.checks_remote_only: on a workstation a busy pool is waited for (remote_only)
+LOCAL_FALLBACK_KEY = "checks_local_fallback"   # delivery.checks_local_fallback: false = a spillable check never runs here (local_fallback)
 REMOTE_ONLY_ENV = "TTP_TEST_REMOTE_ONLY"   # tests: "1"/"0" instead of this machine's kind when the setting is unset
 SPILL_AFTER_S = 60.0
 OFF_ENV = "TTP_CHECKS_NO_SPILL"   # "1": these checks never spill; else the hosts a rerun keeps off (spill_off_add)
@@ -448,6 +449,11 @@ def problems(delivery: dict) -> list[str]:
         remote_only_of((delivery or {}).get(REMOTE_ONLY_KEY))
     except ValueError as e:
         out.append(str(e).replace("; nothing was changed", ""))
+    if (f := (delivery or {}).get(LOCAL_FALLBACK_KEY)) is not None:
+        try:
+            local_fallback_of(f)
+        except ValueError as e:
+            out.append(str(e).replace("; nothing was changed", ""))
     return out
 
 
@@ -777,6 +783,34 @@ def first_of(v: Any) -> bool:
     if t in ("0", "false", "no", "off"):
         return False
     raise ValueError(f"delivery.{FIRST_KEY}: {v!r} is not true or false; nothing was changed")
+
+
+def local_fallback_of(v: Any) -> bool:
+    """A `delivery.checks_local_fallback` value set by `ttp config`: true or false."""
+    try:
+        return first_of(v)
+    except ValueError:
+        raise ValueError(f"delivery.{LOCAL_FALLBACK_KEY}: {v!r} is not true or false; nothing was changed") from None
+
+
+def local_fallback(cfg: dict | None) -> bool:
+    """Whether a check that can spill (check_spills) may run on this host once no spill host can take it
+    (delivery.checks_local_fallback; default true). False: it waits for a spill host (re-queues as busy, a
+    wait and never a failure) and never starts here; checks that cannot spill still run here."""
+    try:
+        return local_fallback_of(((cfg or {}).get("delivery") or {}).get(LOCAL_FALLBACK_KEY, True))
+    except ValueError:
+        return True
+
+
+def hold_here(cmd: Any, cfg: dict | None) -> str:
+    """The line a spillable check `cmd` waits with instead of running here when delivery.checks_local_fallback
+    is false and spill hosts are set (each one and why the last pick skipped it), else "": it runs here."""
+    if local_fallback(cfg) or not hosts(cfg) or not check_spills(cmd, cfg):
+        return ""
+    why = "; ".join(LAST_SKIPPED) or "none could take it"
+    return (f"no spill host could run {cmd} and delivery.{LOCAL_FALLBACK_KEY} is false, so it waits and does "
+            f"not run on this host: {why}")
 
 
 def install_of(v: Any) -> bool:
@@ -1272,6 +1306,7 @@ def _failed(alias: str, why: str) -> tuple[int, str, str]:
 _OUT_OF_REACH = ("ssh ", "cannot run ssh", "it lacks", "its probe failed", "its pre-run hook error",
                  "held, not probed", "its spill re-probe window ended")   # probe and hook
 LAST_BUSY: list[str] = []   # the hosts the last pick skipped only as busy (remote_only waits for them)
+LAST_SKIPPED: list[str] = []   # each host the last pick skipped, "host (why)" (hold_here names them)
 _READ: dict[str, tuple[int, float | None]] = {}   # the last probe's (cores, load) per host: pick sizes a run's workers from it
 _CHECKS_RUNNING: dict[str, int] = {}   # the last probe's running checks per host: _claim counts in-flight claims beyond them
 PINNED_POLL_S = 15.0   # how often a run pinned to a full host probes it again (admit_pinned)
@@ -2086,6 +2121,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
     LAST_BUSY lists after it the hosts skipped only as busy (a lock, a device job, the hook's "not now", full
     slots), never one not allowed, paused, kept off or out of reach (_OUT_OF_REACH)."""
     LAST_BUSY.clear()
+    LAST_SKIPPED.clear()
     rec = {"project": p.name, "task": os.environ.get("TTP_TASK") or "", "run": os.environ.get("TTP_RUN_ID") or "",
            "pid": os.getpid(), "since": time.time(), "what": what[:300]}
     skipped, keep = [*(f"{h} (banned by the account's {NO_SPILL_KEY})" for h in banned_listed(cfg)),
@@ -2093,7 +2129,8 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                      *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
     if env := env_off(off, cfg):
         tell(f"no spill host could take the checks, waiting here: {env}")
-        _note_pick(p.name, "", [f"{alias} ({env})" for alias in hosts(cfg)])
+        LAST_SKIPPED[:] = [f"{alias} ({env})" for alias in hosts(cfg)]
+        _note_pick(p.name, "", LAST_SKIPPED)
         return None
     mine = holders()
     order, first = _rank_hosts(p, cfg, mine, _gate_hosts(p, cfg, off, keep, mine, skipped))
@@ -2141,6 +2178,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
     if skipped:
         tell("no spill host could take the checks, waiting here: " + "; ".join(skipped))
         note_here(p.name, "no spill host could take them: " + "; ".join(skipped), what)
+    LAST_SKIPPED[:] = skipped
     _note_pick(p.name, "", skipped)
     return None
 

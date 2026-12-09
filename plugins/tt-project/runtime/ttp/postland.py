@@ -597,6 +597,9 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             return rc
         finally:
             claim.close()
+    if spillable and (held := checkspill.hold_here(cmd, p.config())):
+        say(f"{held}; re-queued to wait for a spill host")
+        return gatejudge.BUSY
     say(f"no spill host could run {cmd}: running it here in a checks slot")
     try:
         slot = push.check_slot(sha, say, proj=p, repo=repo, most=_slot_most(p))
