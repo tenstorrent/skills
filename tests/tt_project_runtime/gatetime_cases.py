@@ -1584,15 +1584,46 @@ def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_
         events.append(f"spill limit {push.check_limit_s:g}")
         got.update(rc=124, text="")
         return _types.SimpleNamespace(spill_host="spill-h"), 124
-    def here(p_, cmd, at, path, env_, say, got, workers, off=""):
-        events.append("here")
+    def here(p_, cmd, at, path, env_, say, got, workers, off="", spill=True):
+        events.append(f"here spill={spill}")
         got.update(rc=0, text=_PL_PASS)
         return cmd, 0
     monkeypatch.setattr(push, "_run_or_here", spilled)
     monkeypatch.setattr(postland, "_here_run", here)
     assert postland.tend(p, p.config()).startswith("post-landing checks started")
     assert postland.tend(p, p.config()).startswith(f"post-landing checks passed on {pushed[:10]}")
-    assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here"], events
+    assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here spill=False"], events
+
+
+def test_a_loaded_host_spill_inside_the_local_fallback_is_capped_and_a_rerun_after_a_timeout_never_spills(
+        env, tmp_path, monkeypatch):
+    """postland._here_run: a spill it makes while this host is loaded (_spill_while_loaded) runs under the same
+    per-host cap and is measured; with `spill` False (the rerun of a spill timeout) it never asks a spill host."""
+    import types as _types
+    from ttp import checkcap, checkspill, checkwall, gatejudge, postland, push
+    p = make(env)
+    cmd = push.check_list([_PL_PASS])[0]
+    for _ in range(3):
+        checkwall.record_spill(p.state, cmd, "spill-h", 200)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    seen, asked = [], []
+    claim = _types.SimpleNamespace(host="spill-h", close=lambda: seen.append("close"))
+
+    def spilled(sent, path, env_, say, got, _x, p_):
+        seen.append(push.check_limit_s)
+        return "ran", 0
+
+    def loaded(p_, cmd_, sha, say, off):
+        asked.append(1)
+        return claim, cmd_
+    monkeypatch.setattr(postland, "_spill_while_loaded", loaded)
+    monkeypatch.setattr(push, "_run_or_here", spilled)
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: (_ for _ in ()).throw(checkcap.Unavailable("none")))
+    assert postland._here_run(p, cmd, "a" * 40, tmp_path, {}, lambda _l: None, {}, 1) == 0
+    assert seen == [checkwall.FACTOR * 200, "close"], "capped like any spill attempt, the host released"
+    assert push.check_limit_s != checkwall.FACTOR * 200, "the project's limit is restored"
+    assert postland._here_run(p, cmd, "a" * 40, tmp_path, {}, lambda _l: None, {}, 1, spill=False) == gatejudge.BUSY
+    assert asked == [1], "no spill host is asked again once one cut the run short"
 
 
 def _budget_env(monkeypatch, workers=8):

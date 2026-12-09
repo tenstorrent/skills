@@ -435,32 +435,25 @@ def drive(p: Project, job: dict, say=print) -> dict:
             got: dict = {}
             sel_env = gatejudge.select_env(sel, env, str(tree.path)) if sel else {}
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
-            limit = push.check_limit_s
-            if claim is not None and (spill_s := checkwall.spill_cap(p, getattr(claim, "host", ""), cmd)):
-                push.check_limit_s = min(spill_s, limit) if limit else spill_s   # this attempt's wall, not the project's
-            began = time.time()
             try:
                 if claim is None and not sel:   # no spill host took it: here, in a checks slot
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
-                                             run.workers, run.off)
+                                             run.workers, run.off, spill=not run.here)
                     ran = got.pop("ran", ran)
                     reprobed = got.pop("claim_host", "")
                 else:
                     reprobed = ""
                     run.workers = getattr(claim, "workers", 0) or run.workers
-                    ran, rc = push._run_or_here(sent, tree.path, {**env, "PWD": str(tree.path), **sel_env}, say,
-                                                got, None, p)
+                    ran, rc = _run_spilled(p, claim, sent, cmd, tree.path,
+                                           {**env, "PWD": str(tree.path), **sel_env}, say, got)
                 if rc == gatejudge.BUSY and (host := push.remote_host(ran) or reprobed
                                               or getattr(claim, "host", "")):
                     run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
-                if rc == 0 and claim is not None and (host := push.remote_host(ran)):
-                    checkwall.record_spill(p.state, cmd, host, time.time() - began)
                 if got.get("rc") == 124 and (host := push.remote_host(ran) or reprobed or getattr(claim, "host", "")):
                     run.cut[str(cmd)] = checkspill.spill_off_add(run.cut.get(str(cmd), ""), host, False)
                     run.off = checkspill.spill_off_add(run.off, host, False)
                 run.hosts.append(push.remote_host(ran) or reprobed or "this host")
             finally:
-                push.check_limit_s = limit
                 if claim is not None:   # the host's slot and machine lock free before any retry
                     claim.close()
             return (gatejudge.BUSY if rc == gatejudge.BUSY else got.get("rc")), got.get("text") or ""
@@ -572,15 +565,34 @@ def _slot_most(p: Project) -> int | None:
         return None
     need = testslots.run_min(cfg, s[1])
     return max(need, testslots.project_max(cfg, s, project_name=p.name) - need)
+
+
+def _run_spilled(p: Project, claim, sent, cmd, repo: Path, env: dict, say, got: dict):
+    """(command that ran, rc) of `sent` on `claim`'s spill host, under that attempt's own wall (checkwall.spill_cap)
+    instead of the project's, and a passing run's time kept for the next one's."""
+    from . import checkwall, push
+    host, limit, began = getattr(claim, "host", ""), push.check_limit_s, time.time()
+    if spill_s := checkwall.spill_cap(p, host, cmd):
+        push.check_limit_s = min(spill_s, limit) if limit else spill_s
+    try:
+        ran, rc = push._run_or_here(sent, repo, env, say, got, None, p)
+    finally:
+        push.check_limit_s = limit
+    if rc == 0 and (host := push.remote_host(ran) or host):
+        checkwall.record_spill(p.state, cmd, host, time.time() - began)
+    return ran, rc
+
+
 def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,
-              off: str = "") -> int:
-    """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it."""
+              off: str = "", spill: bool = True) -> int:
+    """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it.
+    `spill` False (the rerun of a run a spill host cut short): never to a spill host again, here only."""
     from . import checkcap, checkspill, gatejudge, push, testslots
     spillable = checkspill.check_spills(cmd, p.config())
-    claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable else (None, cmd)
+    claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable and spill else (None, cmd)
     if claim is not None:
         try:
-            got["ran"], rc = push._run_or_here(sent, repo, env, say, got, None, p)
+            got["ran"], rc = _run_spilled(p, claim, sent, cmd, repo, env, say, got)
             got["claim_host"] = claim.host
             return rc
         finally:
@@ -593,7 +605,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         return gatejudge.BUSY
     with slot:
         started = time.monotonic()
-        budget = _slot_budget(p, cmd) if spillable and checkspill.hosts(p.config()) else None
+        budget = _slot_budget(p, cmd) if spillable and spill and checkspill.hosts(p.config()) else None
         deadline = started + budget if budget is not None else None
         stopped = []
         def slot_stop() -> str:
