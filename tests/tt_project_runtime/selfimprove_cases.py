@@ -334,3 +334,26 @@ def test_selfimprove_a_self_change_sent_without_an_undo_gets_its_kinds_own_inver
                             {**cfg, "name": "budget.daily_usd"}])
     assert len(probs) == 3 and "needs an undo" in probs[0] and "needs an undo" in probs[1], probs
     assert "budget" in probs[2], probs
+
+
+def test_selfimprove_start_delay_is_the_median_wait_after_any_deliberate_deferral(env):
+    """order_to_start_min is the median of first run minus when the task could start: its creation, or the end
+    of a start_after (not_before) or start_when it was given on purpose; a later retry timer is not a deferral."""
+    from ttp import db as dbmod, selfimprove
+    p = make(env)
+    now = time.time()
+    p.db.set_kv(selfimprove.LAST_WAKE_KEY, now - 600)
+    first = now - 300
+    for title, created, not_before, released in (("plain", 10, None, None), ("quick", 2, None, None),
+                                                 ("start_after", 3600, 240, None), ("start_when", 5400, None, 60),
+                                                 ("retried later", 420, -60, None)):
+        tid = p.db.add_task(title, "s", reply_chat="c1")
+        p.db.x("UPDATE tasks SET created=?, not_before=? WHERE id=?",
+               (first - created * 60, None if not_before is None else first - not_before, tid))
+        if released is not None:
+            p.db.x("INSERT INTO events(ts, source, kind, fingerprint, severity, text, status, task) "
+                   "VALUES(?, 'daemon', ?, ?, 'low', '', 'handled', ?)",
+                   (first - released, dbmod.START_PASSED, f"sp:{tid}", tid))
+        p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', ?)", (tid, first))
+    rec = selfimprove.wake(p.db, None, [], [], now - 120, now)
+    assert rec["starts"] == 5 and rec["order_to_start_min"] == 4.0, rec

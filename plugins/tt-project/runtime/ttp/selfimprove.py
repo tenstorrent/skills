@@ -7,7 +7,8 @@ only general fixes go upstream to tt-project). Model-free throughout:
   rejected actions, claims failed (work a reply announced that the daemon found not started:
   unstarted.announced's events since the last wake), orders late (open
   obligations past a deadline) and the minutes from order to first start (tasks a chat asked for whose
-  first run started since the last wake, the longest). The daily review reads them (`ttp selfchange`).
+  first run started since the last wake, the median, each counted from its creation or the end of a
+  start_after or start_when deferral, whichever is later). The daily review reads them (`ttp selfchange`).
 - classify(): a fix is general when it needs a plugin file (runtime, template, skill) or the miss would
   recur in a fresh project from the template (the coordinator's `fresh_project`); all else is local.
 - guard(): a local change stays in its scope (LOCAL_KINDS) and never names Restrictions, a cap, a budget,
@@ -40,6 +41,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import statistics
 import time
 
 from .unstarted import ANNOUNCED_KIND
@@ -123,9 +125,17 @@ def _since_last(db, started: float) -> float:
     return float(db.kv(LAST_WAKE_KEY, 0) or 0) or float(started or 0)
 
 
+def _ready(r) -> float:
+    """When a task could first start: its creation, or the end of a deferral it was given on purpose (its
+    start_after, kept in not_before, or its start_when probe passing) when that ended before its first run."""
+    first = float(r["first"])
+    return max([float(r["created"])] + [float(v) for v in (r["not_before"], r["released"])
+                                         if v is not None and float(v) <= first])
+
+
 def wake(db, usage, actions, problems, started: float, now: float | None = None) -> dict:
     """The per-wake record (module doc), saved by the caller on the run's note."""
-    from . import obligations
+    from . import db as dbmod, obligations
     now = time.time() if now is None else now
     prev = _since_last(db, started)
     failed = int(db.one("SELECT COUNT(*) n FROM events WHERE kind = ? AND source = 'daemon' AND ts > ? AND ts <= ?",
@@ -137,16 +147,18 @@ def wake(db, usage, actions, problems, started: float, now: float | None = None)
                 late += bool(obligations.overdue(o, now))
             except Exception:   # a malformed record counts as not late
                 pass
-    starts = [(float(r["first"]) - float(r["created"])) / 60 for r in db.q(
-        "SELECT t.created, (SELECT MIN(started) FROM runs WHERE task = t.id) first FROM tasks t "
+    starts = [(float(r["first"]) - _ready(r)) / 60 for r in db.q(
+        "SELECT t.created, t.not_before, (SELECT MIN(started) FROM runs WHERE task = t.id) first, "
+        "(SELECT MAX(e.ts) FROM events e WHERE e.task = t.id AND e.kind = ?) released FROM tasks t "
         "WHERE COALESCE(t.reply_chat, '') != '' AND t.id IN "
-        "(SELECT task FROM runs WHERE started > ? AND started <= ? AND task IS NOT NULL)", (prev, now))
+        "(SELECT task FROM runs WHERE started > ? AND started <= ? AND task IS NOT NULL)",
+        (dbmod.START_PASSED, prev, now))
         if r["first"] is not None and float(r["first"]) > prev]
     db.set_kv(LAST_WAKE_KEY, now)
     return {"cost_usd": round(float(getattr(usage, "cost_usd", 0) or 0), 4),
             "tool_calls": int((getattr(usage, "extra", None) or {}).get("tool_calls") or 0),
             "rejected": len(problems or []), "claims_failed": failed,
-            "orders_late": late, "order_to_start_min": round(max(starts), 1) if starts else None,
+            "orders_late": late, "order_to_start_min": round(statistics.median(starts), 1) if starts else None,
             "starts": len(starts)}
 
 
