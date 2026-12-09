@@ -262,6 +262,9 @@ def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_proce
     p.db.update_task(tid, status="running")
     p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
            (tid, "worker", "fake", time.time() - 60, "ended", str(run_dir)))
+    mine = {**e, "TTP_TASK": str(tid), "TTP_RUN_ID": str(p.db.one("SELECT id FROM runs WHERE dir=?", (str(run_dir),))["id"])}
+    r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
+    assert r.returncode == 2, "a bare TTP_RUN_DIR proves no run is the caller's"
     other = p.db.add_task("other work", "spec", kind="work", origin="coordinator")
     p.db.update_task(other, status="running")
     orun = _add_run(p, other, "62")
@@ -275,12 +278,12 @@ def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_proce
     p.db.update_task(tid, status="running")
     start = (rdir / "drv.start").read_text()
     (rdir / "drv.start").unlink()   # no start recorded there (a series driver's folder): never marked ended
-    r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
+    r = _ttp_run(p, "detach", "--stop", "drv", env=mine)
     assert r.returncode == 2 and "no pid and start" in r.stderr and "end" not in json.loads(
         (run_dir / "drv.remote.json").read_text()), (r.stdout, r.stderr)
     (rdir / "drv.start").write_text(start.split()[0] + " 1\n")   # the pid now names another process
     try:
-        r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
+        r = _ttp_run(p, "detach", "--stop", "drv", env=mine)
         assert r.returncode == 0 and "not running on box-m" in r.stdout, (r.stdout, r.stderr)
         os.kill(pid, 0)   # still alive: a pid whose start differs is never signalled
         (rdir / "drv.start").write_text(start)
@@ -289,13 +292,28 @@ def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_proce
         later = _add_run(p, tid, "63")   # a later run of the same task
         r = _ttp_run(p, "detach", "--stop", "drv", "--why", "box handed back",
                      env={**e, "TTP_RUN_DIR": str(p.runs / "63"), "TTP_TASK": str(tid), "TTP_RUN_ID": str(later)})
-        assert r.returncode == 0 and f"drv: stopped on box-m (pid {pid})" in r.stdout, (r.stdout, r.stderr)
+        assert r.returncode == 0 and f"drv: stopped on box-m (pid {pid}; run folder {run_dir})" in r.stdout, (r.stdout, r.stderr)
         assert _wait_for(lambda: _pid_ended(pid)), "the recorded driver's group was stopped"
         assert "box handed back" in json.loads(meta.read_text())["end"]["gone"]
         (row,) = [json.loads(x) for x in (p.state / "job-signals.jsonl").read_text().splitlines()]
         assert row["job"] == "drv" and row["pid"] == pid and row["signal"] == "SIGKILL" and "box-m" in row["reason"]
     finally:
         _kill_driver(pid)
+    # The live coordinator stops a job one of its wakes started; an rc on the host is mirrored as the end,
+    # and a host that does not answer leaves the job's mirror open.
+    wake = p.runs / "64"
+    wake.mkdir()
+    p.db.x("INSERT INTO runs(role,provider,started,status,dir) VALUES('coordinator','fake',?, 'running', ?)",
+           (time.time(), str(wake)))
+    cmeta = wake / "job2.remote.json"
+    cmeta.write_text(json.dumps({"host": "box-m", "path": str(rdir / "job2")}))
+    (rdir / "job2.rc").write_text("7\n")
+    coord = {**e, "TTP_RUN_ID": str(p.db.one("SELECT id FROM runs WHERE dir=?", (str(wake),))["id"])}
+    r = _ttp_run(p, "detach", "--stop", "job2", env={**coord, "SSH_STUB_FAIL": "1"})
+    assert r.returncode == cli.SSH_FAILED and "end" not in json.loads(cmeta.read_text()), (r.stdout, r.stderr)
+    r = _ttp_run(p, "detach", "--stop", "job2", env=coord)
+    assert r.returncode == 0 and "nothing to stop" in r.stdout, (r.stdout, r.stderr)
+    assert json.loads(cmeta.read_text())["end"] == {"rc": "7"}
 
 
 def test_detach_remote_mirror_keeps_a_bounded_log_tail_sent_only_when_it_grew(env, tmp_path, monkeypatch):

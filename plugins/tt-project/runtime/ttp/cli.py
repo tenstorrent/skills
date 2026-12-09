@@ -11535,12 +11535,13 @@ echo "stopped $pid"
 
 def _remote_mirror(name: str) -> tuple[Path, dict] | None:
     """(run folder, onhost.remote_jobs entry) of the `ttp detach --remote` job `name` not known to have ended
-    that the caller may stop, as jobstop.may_stop allows a local one in these cases: in $TTP_RUN_DIR, else
-    the newest of the calling task's earlier runs or (for the live coordinator) its wakes' runs, else of a
-    task of the project that ended (jobstop.STOPPABLE), within SWEEP_DAYS. Not covered: may_stop's stops of another open task's
-    job (a priority-1 lock holder's, the coordinator's with --why); such a name is not found (2)."""
+    that the caller may stop, as jobstop.may_stop allows a local one in these cases: the newest of the calling
+    task's runs (TTP_TASK and a TTP_RUN_ID the db records; a bare $TTP_RUN_DIR proves nothing) or, for the live
+    coordinator, its wakes' runs, else of a task of the project that ended (jobstop.STOPPABLE), within SWEEP_DAYS.
+    Not covered: may_stop's stops of another open task's job (a priority-1 lock holder's, the coordinator's
+    with --why); such a name is not found (2)."""
     from . import jobstop, onhost
-    dirs = [Path(d)] if (d := os.environ.get("TTP_RUN_DIR")) else []
+    dirs: list[Path] = []
     me, p = _caller_task(), _caller_coord()
     p = me[0] if me else p
     since = time.time() - jobstop.SWEEP_DAYS * 86400
@@ -11558,7 +11559,7 @@ def _remote_mirror(name: str) -> tuple[Path, dict] | None:
 
 
 def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
-    """Stop the calling run's own `ttp detach --remote` job (_remote_mirror) on its host (_REMOTE_STOP) and
+    """Stop a `ttp detach --remote` job the caller may stop (_remote_mirror) on its host (_REMOTE_STOP) and
     record its end in the mirror. A ttp route the ssh guard does not read: it reaches a machine under another
     project's whole-machine outage, which refuses every raw ssh. A stop sends its group SIGTERM, then SIGKILL,
     and is logged once (detach.signalled). SSH_FAILED when the host did not answer."""
@@ -11577,8 +11578,8 @@ def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
     if got[0] == "stopped" and got[1:2] and got[1].isdigit():   # its audit row and a line in the local log
         detach.signalled(d / f"{name}.rc", signal.SIGKILL, int(got[1]), f"ttp detach --stop on {host}", why,
                          by="ttp detach --stop")
-    print(f"{name}: stopped on {host} (pid {got[1]})" if got[0] == "stopped" else
-          f"{name}: not running on {host}; nothing to stop")
+    print(f"{name}: stopped on {host} (pid {got[1]}; run folder {d})" if got[0] == "stopped" else
+          f"{name}: not running on {host}; nothing to stop (run folder {d})")
     return 0
 
 

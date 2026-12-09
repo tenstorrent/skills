@@ -21452,7 +21452,7 @@ class Daemon:
 
     def sweep_reviews(self) -> None:
         """Model-free retry of reviews left to the coordinator: a code task (or a work task whose branch
-        changes anything: _code_change) in 'review' whose last run
+        changes anything, or a branchless one naming a PR or a published change: _code_change) in 'review' whose last run
         ended review.sweep_after_s ago (0 off) and that no review has covered since it entered review
         gets its review (_auto_review), so a hand-off with notes the coordinator queued no review for
         does not sit there. It only queues reviews and never closes or changes a task, except one
