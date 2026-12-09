@@ -65,7 +65,7 @@ CAP_ENV = "TTP_TASKS_CAP"   # a cap_tasks run's RLIMIT_NPROC value, for SCOPE_SH
 # started; the command then runs with no scope, at the fallback nice (0: as it is), the reason said once,
 # no longer marked as ceilinged, and a run's label (LABEL_ENV, never passed on) says so. A systemd-run a
 # signal ended (the run stopped) runs nothing. With CAP_ENV set, that unscoped command still gets a rough
-# task cap (prlimit --nproc, where util-linux has it).
+# task cap (prlimit --nproc, soft and hard, so the command cannot lift it), or says it runs without one.
 SCOPE_SH = (f'm=$1 f=$2 n=$3 o=$4 l=${{{LABEL_ENV}-}} p=${{{CAP_ENV}-}}; shift 4; unset {LABEL_ENV} {CAP_ENV}; '
             ': >"$m" 2>/dev/null || exec systemd-run $o -- "$@"; '
             f'systemd-run $o -- sh -c \'{cpuquota.STARTED_SH}\' "$m" "$@"; c=$?; [ -e "$m" ] || exit $c; rm -f "$m"; '
@@ -73,7 +73,8 @@ SCOPE_SH = (f'm=$1 f=$2 n=$3 o=$4 l=${{{LABEL_ENV}-}} p=${{{CAP_ENV}-}}; shift 4
             f'w="{cpuquota.NOT_STARTED} (systemd-run exited $c)"; '
             '[ "$(cat "$f" 2>/dev/null)" = "$w" ] || { echo "ttp: $w: the command runs without one" >&2; '
             '{ mkdir -p "${f%/*}"; printf %s "$w" >"$f"; } 2>/dev/null; }; '
-            '[ -z "$p" ] || prlimit --nproc=$p: --pid $$ 2>/dev/null; '
+            '[ -z "$p" ] || prlimit --nproc="$p" --pid $$ 2>/dev/null || '
+            'echo "ttp: the command runs without a task cap (prlimit failed)" >&2; '
             f'unset {ENV}; [ -z "${{TTP_CGROUP+x}}" ] || TTP_CGROUP=$(cat /proc/self/cgroup 2>/dev/null); '
             '[ -z "$l" ] || { echo "no CPU ceiling ($w); lowest CPU priority (nice $n)" >"$l"; } 2>/dev/null; '
             '[ "$n" = 0 ] || { echo "$n" >"/proc/$$/autogroup"; } 2>/dev/null; '
@@ -206,8 +207,9 @@ def cap_tasks(argv: list, n: int, name: str) -> tuple[list, str | None, str | No
         return list(argv), None, why
     ceiling = _ceiling(int(pct))[0] if (pct := os.environ.get(ENV)) else []
     opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", "-p", f"TasksMax={n}", *ceiling]
-    where = SLICE if f"--slice={SLICE}" in opts else "app.slice"
-    return _in_scope(argv, name, opts, 0), f"0::{cg.rstrip('/')}/{where}/{name}.scope", None
+    if not (line := scope_cgroup(f"0::{cg}", name, f"--slice={SLICE}" in opts)):
+        return list(argv), None, f"no user@ service in the systemd --user manager's cgroup {cg}"
+    return _in_scope(argv, name, opts, 0), line, None
 
 
 def end_scope(cg: str) -> int:

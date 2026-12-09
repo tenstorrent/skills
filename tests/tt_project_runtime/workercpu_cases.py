@@ -9,8 +9,8 @@ def _fake_scope(tmp_path, monkeypatch, show_rc=0, controllers="cpu memory pids")
     from ttp import cpuquota, workercpu
     d, log = _quota_bin(tmp_path, show_rc)
     root = tmp_path / "cgroup"
-    (root / "fake.service").mkdir(parents=True, exist_ok=True)
-    (root / "fake.service" / "cgroup.controllers").write_text(controllers + "\n")
+    (root / _MANAGER).mkdir(parents=True, exist_ok=True)
+    (root / _MANAGER / "cgroup.controllers").write_text(controllers + "\n")
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
     monkeypatch.delenv(cpuquota.GROUP_ENV, raising=False)
@@ -358,43 +358,53 @@ def _cell_run(tmp_path, name, code, **spec):
     return run_dir
 
 
-def test_a_bench_cell_runs_in_a_process_cap_scope_else_under_rlimit_nproc_and_as_before_without_one(env, tmp_path, monkeypatch, capsys):
+_NPROC = "import resource; print('nproc', *resource.getrlimit(resource.RLIMIT_NPROC))"   # a _cell_run cell's code
+
+
+def _nproc(run):
+    """The (soft, hard) RLIMIT_NPROC a cell running _NPROC printed."""
     import re
+    return tuple(int(x) for x in re.search(r"nproc (-?\d+) (-?\d+)", (run / "output.jsonl").read_text()).groups())
+
+
+def test_a_bench_cell_runs_in_a_process_cap_scope_else_under_rlimit_nproc_and_as_before_without_one(env, tmp_path, monkeypatch, capsys):
     import resource
     from ttp import runner
-    soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
-    code = "import resource; print('nproc', resource.getrlimit(resource.RLIMIT_NPROC)[0])"
-    nproc = lambda run: int(re.search(r"nproc (-?\d+)", (run / "output.jsonl").read_text()).group(1))   # noqa: E731
+    limits = resource.getrlimit(resource.RLIMIT_NPROC)
     log = _fake_scope(tmp_path, monkeypatch).with_suffix(".log.run")
-    runner.supervise(run := _cell_run(tmp_path, "scope", code, tasks_max=64))
+    runner.supervise(run := _cell_run(tmp_path, "scope", _NPROC, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     assert "TasksMax=64" in log.read_text() and "--unit=ttp-cell-" in log.read_text()
-    assert nproc(run) == soft, "in a scope: the scope caps it, not the user's limit"
+    assert _nproc(run) == limits, "in a scope: the scope caps it, not the user's limit"
     log.unlink()
     _fake_scope(tmp_path, monkeypatch, controllers="cpu memory")   # no pids controller: no scope can cap it
-    runner.supervise(run := _cell_run(tmp_path, "rlimit", code, tasks_max=64))
+    runner.supervise(run := _cell_run(tmp_path, "rlimit", _NPROC, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0 and not log.exists()
     assert "RLIMIT_NPROC instead" in capsys.readouterr().out
-    assert nproc(run) != soft or soft == hard, "the user's limit, lowered to the cap"
+    soft, hard = _nproc(run)
+    assert soft == hard and ((soft, hard) != limits or limits[0] == limits[1]), "the user's limit, lowered to the cap"
     _fake_scope(tmp_path, monkeypatch)
-    runner.supervise(run := _cell_run(tmp_path, "plain", code))
-    assert nproc(run) == soft and not log.exists(), "not a bench cell: as before"
+    runner.supervise(run := _cell_run(tmp_path, "plain", _NPROC))
+    assert _nproc(run) == limits and not log.exists(), "not a bench cell: as before"
 
 
 @pytest.mark.skipif(not Path("/proc/self").exists(), reason="Linux /proc only")
 def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, tmp_path, monkeypatch):
-    import re
     import resource
     from ttp import runner
     _fake_scope(tmp_path, monkeypatch)
     (tmp_path / "fakebin" / "systemd-run").write_text("#!/bin/sh\nexit 1\n")   # the scope never starts
-    soft = resource.getrlimit(resource.RLIMIT_NPROC)[0]
-    code = "import resource; print('nproc', resource.getrlimit(resource.RLIMIT_NPROC)[0])"
-    runner.supervise(run := _cell_run(tmp_path, "failed", code, tasks_max=64))
+    limits = resource.getrlimit(resource.RLIMIT_NPROC)
+    runner.supervise(run := _cell_run(tmp_path, "failed", _NPROC, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
-    got = int(re.search(r"nproc (-?\d+)", (run / "output.jsonl").read_text()).group(1))
+    soft, hard = _nproc(run)
     live = runner._nproc_cap(64)
-    assert 64 < got <= live + 200 and (got < soft or soft == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
+    assert 64 < soft <= live + 200 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
+    assert hard == soft, "the hard limit too: the cell's commands cannot lift the cap"
+    (prlimit := tmp_path / "fakebin" / "prlimit").write_text("#!/bin/sh\nexit 1\n")   # no cap to be had: it says so
+    prlimit.chmod(0o755)
+    runner.supervise(run := _cell_run(tmp_path, "uncapped", _NPROC, tasks_max=64))
+    assert _nproc(run) == limits and "without a task cap" in (run / "stderr.log").read_text()
 
 
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,
@@ -411,10 +421,10 @@ def test_a_fork_loop_under_the_cells_process_limit_stops_at_the_cap(tmp_path):
 
 
 def test_a_cells_scope_keeps_a_ceilinged_runs_cpu_limit_and_ends_a_new_session_left_in_it(env, tmp_path, monkeypatch, capsys):
-    from ttp import runner, workercpu
+    from ttp import cpuquota, runner, workercpu
     log = _fake_scope(tmp_path, monkeypatch).with_suffix(".log.run")
     monkeypatch.setattr(workercpu, "unit_name", lambda kind: f"ttp-{kind}-1")
-    scope = tmp_path / "cgroup" / "fake.service" / "app.slice" / "ttp-cell-1.scope"   # under the manager's cgroup
+    scope = tmp_path / "cgroup" / _MANAGER / "app.slice" / "ttp-cell-1.scope"   # under the manager's cgroup
     scope.mkdir(parents=True)
     code = ("import subprocess\nleft = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
             f"open({str(scope / 'cgroup.procs')!r}, 'w').write(str(left.pid))\n")
@@ -432,9 +442,13 @@ def test_a_cells_scope_keeps_a_ceilinged_runs_cpu_limit_and_ends_a_new_session_l
     assert "left in the cell's scope" in capsys.readouterr().out and "CPUQuota" not in log.read_text()
     monkeypatch.setenv(workercpu.ENV, "50")   # started from a ceilinged run: the cell's scope keeps its ceiling
     argv, cg, why = workercpu.cap_tasks(["true"], 8, "ttp-cell-2")
-    assert why is None and cg == f"0::/fake.service/{workercpu.SLICE}/ttp-cell-2.scope"
+    assert why is None and cg == f"0::/{_MANAGER}/{workercpu.SLICE}/ttp-cell-2.scope"
     assert {f"--slice={workercpu.SLICE}", "TasksMax=8"} <= set(workercpu.scoped(argv)) and any(
         o.startswith("CPUQuota=") for o in workercpu.scoped(argv))
+    # the scope's line is scope_cgroup's: a manager outside any user@ service gives none, so no scope either
+    monkeypatch.setattr(cpuquota, "_systemd", lambda controller="cpu": None)
+    monkeypatch.setattr(cpuquota, "manager", lambda: ("/system.slice/other.service", None))
+    assert workercpu.cap_tasks(["true"], 8, "ttp-cell-3")[:2] == (["true"], None)
 
 
 def test_what_is_left_in_a_cells_scope_at_its_end_is_killed_whatever_its_session(tmp_path, monkeypatch):
