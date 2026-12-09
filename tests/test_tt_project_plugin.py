@@ -2193,7 +2193,7 @@ def test_the_stack_dump_is_armed_around_a_tt_project_test_and_cancelled_after_it
         config = _IniConfig(fd=fd)
         if limit_fd is not None:
             config._ttp_limit_fd = limit_fd
-        item = types.SimpleNamespace(config=config, path=pathlib.Path(path))
+        item = types.SimpleNamespace(config=config, path=pathlib.Path(path), nodeid=f"{path}::t")
         gen = c.pytest_runtest_protocol(item, None)
         next(gen)
         armed = list(calls)
