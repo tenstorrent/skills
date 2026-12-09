@@ -79,7 +79,7 @@ def ipmi_host(prog: str, args: list[str]) -> str | None:
 def allow_refusal(kind: str, alias: str | None) -> str:
     """"" when `kind` is allowed on machine `alias`, else why not. No alias, or an unreadable ledger, refuses.
     While a tt-smi reset an open change allowed runs (RESET_MARK, set by the wrapper), the `sudo ipmitool raw`
-    it issues is judged as a reset; the hold, pause and outage checks still apply."""
+    it issues is judged as a reset; the hold, pause and out-of-service checks still apply."""
     try:
         kind = "reset" if os.environ.get(RESET_MARK) else kind
         if not alias:
