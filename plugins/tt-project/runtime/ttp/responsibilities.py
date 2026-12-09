@@ -552,7 +552,7 @@ def machine_status(alias: str | None = None, now: float | None = None, where=Non
                                     "reason": pz.get("reason") or "", "by": pz.get("by") or "",
                                     "end": pauseends.describe(pz)})
         hold = fleethold.covering(a, holds)   # the machine-wide hold `ttp lock` enforces, wherever it was set
-        if hold and not any(x.get("fleet") == hold.get("id") for x in v["pauses"]):
+        if hold:
             he = fleethold.entry(hold)
             v["pauses"].append({"resource": a, "project": he["project"] or "", "reason": he["reason"],
                                 "by": he["by"], "end": pauseends.describe(he), "fleet": he["fleet"]})

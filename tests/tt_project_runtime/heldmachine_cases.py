@@ -479,5 +479,10 @@ def test_machines_status_shows_the_machine_wide_hold_ttp_lock_enforces(env, caps
         cli.main(["machines", "status", "hm-lent"])
         out = capsys.readouterr().out
         assert f"paused: hm-lent machine-wide hold {hold['id']} set by user (lent to another team)" in out, out
+        fleethold.lift("hm-lent", True, "test")
+        hold, _ = fleethold.set_hold("hm-lent", "soak running", "coordinator", "alpha")
+        cli.main(["machines", "status", "hm-lent"])
+        out = capsys.readouterr().out
+        assert f"paused: hm-lent machine-wide hold {hold['id']} set by coordinator of alpha (soak running)" in out, out
     finally:
         fleethold.lift("hm-lent", True, "test")
