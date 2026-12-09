@@ -1286,6 +1286,21 @@ def _ledger_records() -> list[dict]:
         return []
 
 
+_FP_INDEX: list = [None]   # (records list, how many of them are indexed, {fp: [records]})
+
+
+def _of(fp: str, recs: list[dict]) -> list[dict]:
+    """The records of note `fp` in `recs`, in order, from an index built once per list: callers check
+    many notes against one ledger list, which only ever grows by append."""
+    hit = _FP_INDEX[0]
+    if hit is None or hit[0] is not recs or hit[1] > len(recs):
+        hit = _FP_INDEX[0] = [recs, 0, {}]
+    for r in recs[hit[1]:]:
+        hit[2].setdefault(r.get("fp"), []).append(r)
+    hit[1] = len(recs)
+    return hit[2].get(fp, [])
+
+
 def _clean_record(rec: dict) -> dict:
     project.HOME_DIR.mkdir(parents=True, exist_ok=True)
     fd = os.open(resolved_path(), os.O_RDWR | os.O_CREAT | os.O_APPEND, PRIVATE)
@@ -1427,13 +1442,13 @@ def wontfix(fp: str, reason: str, by: str = "", now: float | None = None) -> dic
 def wontfixed(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The wontfix record of note `fp` when no later resolution replaced it, else None."""
     recs = _ledger_records() if recs is None else recs
-    got = [r for r in recs if r.get("fp") == fp and r.get("kind") in ("wontfix", "resolve")]
+    got = [r for r in _of(fp, recs) if r.get("kind") in ("wontfix", "resolve")]
     return got[-1] if got and got[-1].get("kind") == "wontfix" else None
 
 
 def resolution(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The latest resolution of note `fp`, or None (also after a reopen no later resolution replaced)."""
-    got = [r for r in (_ledger_records() if recs is None else recs) if r.get("kind") in ("resolve", "reopen") and r.get("fp") == fp]
+    got = [r for r in _of(fp, _ledger_records() if recs is None else recs) if r.get("kind") in ("resolve", "reopen")]
     return got[-1] if got and got[-1].get("kind") == "resolve" else None
 
 
@@ -1542,7 +1557,7 @@ def acked(fp: str, recs: list[dict] | None = None) -> dict | None:
     res = resolution(fp, recs)
     if not res:
         return None
-    got = [r for r in recs if r.get("kind") == "ack" and r.get("fp") == fp and float(r.get("ts") or 0) >= float(res["ts"])]
+    got = [r for r in _of(fp, recs) if r.get("kind") == "ack" and float(r.get("ts") or 0) >= float(res["ts"])]
     return got[-1] if got else None
 
 
@@ -1812,7 +1827,7 @@ def regression(fp: str, recs: list[dict] | None = None) -> dict | None:
     """The latest regression recorded for note `fp` since its latest resolution, or None."""
     recs = _ledger_records() if recs is None else recs
     res = resolution(fp, recs)
-    got = [r for r in recs if r.get("kind") == "regression" and r.get("fp") == fp
+    got = [r for r in _of(fp, recs) if r.get("kind") == "regression"
            and res and float(r.get("ts") or 0) >= float(res["ts"])]
     return got[-1] if got else None
 
@@ -1825,7 +1840,7 @@ def regressed(fp: str, recs: list[dict] | None = None) -> bool:
     if not res:
         return False
     t = float(res["ts"])
-    if any(r.get("kind") == "regression" and r.get("fp") == fp and float(r.get("ts") or 0) >= t for r in recs):
+    if any(r.get("kind") == "regression" and float(r.get("ts") or 0) >= t for r in _of(fp, recs)):
         return True
     return False
 
@@ -1928,8 +1943,7 @@ def orphans(now: float | None = None, min_age_s: float = ORPHAN_LIST_S) -> list[
         res = resolution(fp, recs)
         if fp in local or state(fp, now, recs) != SHIPPED or now - float(res["ts"]) < min_age_s:
             continue
-        if any(r.get("kind") == "regression" and r.get("fp") == fp and float(r.get("ts") or 0) >= float(res["ts"])
-               for r in recs):
+        if regressed(fp, recs):
             continue
         out.append(fp)
     return out
@@ -2206,8 +2220,8 @@ def _receive_regression(a: dict, recs: list[dict], via: str, now: float | None) 
             and len(note) <= SPEC_CHARS and isinstance(ts, (int, float)) and not isinstance(ts, bool)
             and resolution(fp, recs)):
         return "rejected"
-    if any(r.get("kind") == "regression" and r.get("fp") == fp and r.get("project") == name
-           and r.get("regressed_at") == ts for r in recs):
+    if any(r.get("kind") == "regression" and r.get("project") == name
+           and r.get("regressed_at") == ts for r in _of(fp, recs)):
         return "duplicates"
     # Stamped with this machine's clock, so it counts against the resolution recorded here.
     recs.append(_clean_record({"kind": "regression", "fp": fp, "project": name, "note": cut(" ".join(note.split()), "it"),
@@ -2231,8 +2245,8 @@ def _receive_acks(acks: list, via: str, now: float | None) -> dict:
                 and len(ev) <= SPEC_CHARS and isinstance(ts, (int, float)) and not isinstance(ts, bool)
                 and resolution(fp, recs)):
             out["rejected"] += 1
-        elif any(r.get("kind") == "ack" and r.get("fp") == fp and r.get("project") == name and r.get("acked_at") == ts
-                 for r in recs):
+        elif any(r.get("kind") == "ack" and r.get("project") == name and r.get("acked_at") == ts
+                 for r in _of(fp, recs)):
             out["duplicates"] += 1
         else:
             # Stamped with this machine's clock, so it counts against the resolution recorded here.
@@ -2256,7 +2270,7 @@ def _resolved_for(via: str) -> list[dict]:
         return []
     out = []
     for fp in dict.fromkeys(r["fp"] for r in recs if r.get("kind") in ("resolve", "wontfix") and r.get("fp") in fps):
-        out.append([r for r in recs if r.get("fp") == fp and r.get("kind") in ("resolve", "wontfix", "reopen")][-1])
+        out.append([r for r in _of(fp, recs) if r.get("kind") in ("resolve", "wontfix", "reopen")][-1])
     out.sort(key=lambda r: float(r.get("ts") or 0))
     return [{k: r.get(k) for k in ("kind", "fp", "fixed_in", "note", "by", "ts") if k != "kind" or r.get(k) in ("wontfix", "reopen")}
             for r in out[-RESOLVED_BACK_MAX:]]
@@ -2305,7 +2319,7 @@ def _take_resolved(target: str, got: list) -> int:
                     and isinstance(ts, (int, float)) and not isinstance(ts, bool)
                     and (kind == "wontfix" or (resolution(fp, recs) or {}).get("via") == target)):
                 continue
-            if any(x.get("kind") == kind and x.get("fp") == fp and x.get("resolved_at") == ts for x in recs):
+            if any(x.get("kind") == kind and x.get("resolved_at") == ts for x in _of(fp, recs)):
                 continue
             recs.append(_clean_record({"kind": kind, "fp": fp, "note": cut(" ".join(note.split()), "it"),
                                  "by": re.sub(r"[^A-Za-z0-9_.@+-]", "", by)[:80], "ts": time.time(), "resolved_at": ts,
@@ -2316,8 +2330,8 @@ def _take_resolved(target: str, got: list) -> int:
                 and isinstance(note, str) and isinstance(by, str) and isinstance(ts, (int, float))
                 and not isinstance(ts, bool)):
             continue
-        if any(x.get("kind") == "resolve" and x.get("fp") == fp and x.get("fixed_in") == fixed_in
-               and x.get("resolved_at") == ts for x in recs):
+        if any(x.get("kind") == "resolve" and x.get("fixed_in") == fixed_in
+               and x.get("resolved_at") == ts for x in _of(fp, recs)):
             continue
         # Stamped with this machine's clock: CONFIRM_S and this project's ack count from its arrival here.
         recs.append(_clean_record({"kind": "resolve", "fp": fp, "fixed_in": fixed_in, "note": cut(" ".join(note.split()), "it"),

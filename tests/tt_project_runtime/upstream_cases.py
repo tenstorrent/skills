@@ -2013,3 +2013,16 @@ def test_the_resolution_ledger_is_parsed_again_only_after_the_file_changed(env, 
     assert [r["kind"] for r in upstream._ledger_records()] == ["ack"] and len(parsed) == 1
     upstream._clean_record({"kind": "ack", "fp": "b" * 12, "project": "demo", "ts": 2})
     assert len(upstream._ledger_records()) == 2 and len(parsed) == 2
+
+
+def test_a_notes_records_come_from_an_index_that_follows_appends_and_a_new_list(env):
+    from ttp import upstream
+    recs = [{"kind": "resolve", "fp": "a" * 12, "fixed_in": "1.0", "ts": 1},
+            {"kind": "ack", "fp": "b" * 12, "ts": 2}]
+    assert upstream._of("a" * 12, recs) == [recs[0]] and upstream._of("c" * 12, recs) == []
+    recs.append({"kind": "reopen", "fp": "a" * 12, "ts": 3})   # an append after the index was built
+    assert upstream._of("a" * 12, recs) == [recs[0], recs[2]]
+    assert upstream.resolution("a" * 12, recs)["kind"] == "reopen"
+    other = [{"kind": "wontfix", "fp": "a" * 12, "ts": 4}]       # another list is indexed afresh
+    assert upstream._of("a" * 12, other) == other and upstream.wontfixed("a" * 12, other) == other[0]
+    assert upstream._of("a" * 12, recs) == [recs[0], recs[2]]
