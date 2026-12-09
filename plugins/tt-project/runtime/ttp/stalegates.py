@@ -294,7 +294,7 @@ def _fixed_gate_was_block(t: dict, f: dict) -> bool:
     return text.strip() == str(deferral(t).get("when") or "").strip()   # clear: the probe itself
 
 
-def _apply(db, f: dict, now: float) -> None:
+def _apply_gate(db, f: dict, now: float) -> None:
     from . import startgate
     t = db.task(f["task"])
     labels = _labels(t)
@@ -358,7 +358,7 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
     for f in found:
         if f["action"] != "raise":
             try:
-                _apply(db, f, now)
+                _apply_gate(db, f, now)
                 done.append(f"{f['task']}:{f['ident']}")
             except Exception as e:   # a task changed under us: the next pass sees it again
                 from .daemon import log

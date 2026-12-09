@@ -8272,7 +8272,7 @@ class Daemon:
             scr.close_watcher_issues(db, "daemon:push-audit", why="every claimed push of the last days is on its remote")
 
     def _prefetch_remote(self, task_id: int, result: dict | None, run_dir: Path | None = None) -> None:
-        """What finishing a code or review task's hand-off asks the push remote (pushq.prefetch), asked
+        """What finishing a code or review task's hand-off asks the push remote (pushq.prefetch_remote), asked
         now, before the transaction that records it: inside it the answer is read, never fetched, so
         the write lock never waits on the network. Best effort: an unanswered question reads as before."""
         self._rescue_detached(task_id, result, run_dir)
@@ -8283,7 +8283,7 @@ class Daemon:
         if not task or task["kind"] not in ("code", "review"):
             return
         try:
-            pushq.prefetch(self.p, task, self.cfg)
+            pushq.prefetch_remote(self.p, task, self.cfg)
         except Exception as e:
             log(self.p, f"task {task_id}: asking the push remote before finishing failed: {type(e).__name__}: {e}")
 
@@ -21529,7 +21529,7 @@ class Daemon:
         whose change already landed under other commits (_landed_elsewhere): that one is closed as
         superseded, with no review; and one whose review passed but pushed nothing as its branch already
         is on the push branch (_reviewed_on_push_branch): that one is closed as landed. Coverage here
-        is direct (pushq._covers without following continues:<id>): a continuation need not carry the
+        is direct (pushq._shipped_tasks without following continues:<id>): a continuation need not carry the
         task's commits, so a task whose continuation passed review stays in review and gets its own
         review (known gap: one review each, no work lost). A harness task in 'review' is swept too
         (_sweep_harness_review): one whose commit is merged into the harness is closed as done, else it
@@ -21594,7 +21594,7 @@ class Daemon:
         start = float(since.get(t["id"]) or 0)
         for r in reviews:
             if r["id"] not in covers:
-                covers[r["id"]] = pushq._covers(db, r, rows.get(r["id"], []), code, follow=False)
+                covers[r["id"]] = pushq._shipped_tasks(db, r, rows.get(r["id"], []), code, follow=False)
         # A review that passed but pushed nothing, as the branch already is on the push branch.
         if self._reviewed_on_push_branch(t, reviews, covers, start):
             return
@@ -21603,7 +21603,7 @@ class Daemon:
         seen = False
         for r in reviews:
             if r["id"] not in covers:
-                covers[r["id"]] = pushq._covers(db, r, rows.get(r["id"], []), code, follow=False)
+                covers[r["id"]] = pushq._shipped_tasks(db, r, rows.get(r["id"], []), code, follow=False)
             if t["id"] in covers[r["id"]] and (r["status"] not in ("done", "failed")
                                                or float(r["updated"] or 0) >= start):
                 seen = True
@@ -22121,7 +22121,7 @@ class Daemon:
         start = float(ended or t["updated"] or 0)
         for r in reviews:
             if r["id"] not in covers:
-                covers[r["id"]] = pushq._covers(db, r, rows.get(r["id"], []), code, follow=False)
+                covers[r["id"]] = pushq._shipped_tasks(db, r, rows.get(r["id"], []), code, follow=False)
             if tid in covers[r["id"]] and (r["status"] not in ("done", "failed") or float(r["updated"] or 0) >= start
                                            or f"review_head:{tip}" in (r["labels"] or "")):
                 return f"review #{r['id']} covers it"
@@ -22760,7 +22760,7 @@ class Daemon:
         """A queued push-conflict fix (conflictfix.of) whose head the target already carries
         (conflictfix.covered, e.g. another batch squashed the branch in while it waited) closes with
         no run: True. The review is done and recorded as superseded by the carrying commit, as is
-        each task it ships (pushq._covers) where landed.record_superseded accepts it. False whenever the fix runs."""
+        each task it ships (pushq._shipped_tasks) where landed.record_superseded accepts it. False whenever the fix runs."""
         cf = conflictfix.of(task)
         if not cf or not (sha := conflictfix.covered(str(self.p.root), cf)):
             return False
@@ -22783,7 +22783,7 @@ class Daemon:
                   task["id"]))
             pushq._reply(db, task, "done", result["summary"])
         words = ""
-        for sid in sorted(pushq._covers(db, task, [{"branch": cf.get("branch")}], follow=False) - {task["id"]}):
+        for sid in sorted(pushq._shipped_tasks(db, task, [{"branch": cf.get("branch")}], follow=False) - {task["id"]}):
             try:
                 words += "; " + landed.record_superseded(self.p, sid, sha)
             except (ValueError, OSError, subprocess.SubprocessError) as e:

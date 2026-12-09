@@ -186,7 +186,7 @@ def _dispatch(argv: list[str]) -> tuple[str, str, str]:
     return "", opts["--repo"][0], opts["--ref"][0]
 
 
-def _reply(argv: list[str]) -> str | None:
+def _gh_reply(argv: list[str]) -> str | None:
     """None unless `gh api` names a comment post (_REPLY_PATH); then why it is refused, or "": one `-X POST`
     to exactly repos/<o>/<r>/pulls/<n>/comments/<id>/replies or repos/<o>/<r>/issues/<n>/comments with one
     raw field, body, ending with the AI tag."""
@@ -293,7 +293,7 @@ def own_open_pr(gh: str, argv: list[str], prefixes=()) -> str:
     found = [p for p in found if isinstance(p, dict) and (not ref or p.get("headRefName") == ref)]
     if login is None or not found:
         return unread if login is None else "the ref is not the head of an open PR"
-    if ref and ref == _default_branch(gh, repo):
+    if ref and ref == _repo_default_branch(gh, repo):
         return f"`{ref}` is the repo's default branch"
     mine = [p for p in found if str((p.get("author") or {}).get("login") or "").lower() == login.lower()]
     if not mine:
@@ -318,7 +318,7 @@ def own_draft_run(gh: str, argv: list[str], prefixes=()) -> str:
         branch, sha = str(head.get("headBranch") or ""), str(head.get("headSha") or "")
         if not branch or not _SHA.fullmatch(sha):
             return unread
-        default = _default_branch(gh, repo)
+        default = _repo_default_branch(gh, repo)
         if not default:
             return "could not read the repo's default branch before a rerun"
         if branch == default:
@@ -394,7 +394,7 @@ def delete_target(argv: list[str]) -> tuple[str, str]:
     return f"{m.group(1)}/{m.group(2)}", m.group(3)
 
 
-def _default_branch(gh: str, repo: str) -> str:
+def _repo_default_branch(gh: str, repo: str) -> str:
     try:
         r = subprocess.run([gh, "api", f"repos/{repo}", "--jq", ".default_branch"], capture_output=True,
                            timeout=GH_TIMEOUT_S)
@@ -408,7 +408,7 @@ def own_branch(gh: str, argv: list[str]) -> tuple[str, str]:
     just before the delete, so the answer records the tip and the branch can be restored; never the repo's
     default branch."""
     repo, branch = delete_target(argv)
-    default = _default_branch(gh, repo)
+    default = _repo_default_branch(gh, repo)
     if not default:
         return "could not read the repo's default branch before deleting a branch", ""
     if branch == default:
@@ -494,7 +494,7 @@ def allowed(argv, stdin: bytes = b"", prefixes=()) -> str:
     if argv[0] == "api":
         if sum(a in ("-X", "--method") or a.startswith("--method=") for a in argv) > 1:
             return "`gh api` names its method once"   # gh takes the last one, our checks read the first
-        if (why := _reply(argv)) is not None:
+        if (why := _gh_reply(argv)) is not None:
             return why
         if (why := _delete(argv, prefixes)) is not None:
             return why
@@ -783,7 +783,7 @@ def publish_here(gh: str, argv: list[str], bundle: bytes) -> tuple[int, str]:
     (rc, what happened)."""
     repo, branch, sha = argv[1:4]
     lease = [f"--force-with-lease=refs/heads/{branch}:{argv[4][len(LEASE):]}"] if argv[4:] else []
-    default = _default_branch(gh, repo)
+    default = _repo_default_branch(gh, repo)
     if not default or branch == default:
         return 1, ("refused on the workstation: " + (f"`{branch}` is the repo's default branch" if default else
                    "could not read the repo's default branch before publishing"))

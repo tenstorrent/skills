@@ -56,13 +56,13 @@ def record(results: dict, now: float | None = None, details: dict | None = None)
         st = read()
         for a, ok in got.items():
             if now >= float(st.get(a, {}).get("ts") or 0):
-                st[a] = {"ok": ok, "ts": now} | _detail((details or {}).get(a))
+                st[a] = {"ok": ok, "ts": now} | _detail_of((details or {}).get(a))
         project.write_json(project.HOME_DIR / STATE, {a: v for a, v in st.items() if a in known}, 0o600)
     finally:
         os.close(fd)
 
 
-def _detail(d: dict | None) -> dict:
+def _detail_of(d: dict | None) -> dict:
     """A probe's exit code, seconds and stderr end, redacted, for its reach record."""
     if not d:
         return {}

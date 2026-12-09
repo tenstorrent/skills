@@ -131,7 +131,7 @@ def express_find(db, ref: str) -> dict | None:
                 or int(ref) in dependency_ids(task):
             return r
     # a sha prefix, all digits too (one in about 40 eight-digit prefixes is)
-    hexed = len(ref) >= 7 and all(ch in "0123456789abcdef" for ch in ref.lower())
+    hexed = len(ref) >= MIN_SHA_PREFIX and all(ch in "0123456789abcdef" for ch in ref.lower())
     return next((r for r in rows if hexed and str(r["head"]).startswith(ref.lower())), None)
 
 
@@ -366,6 +366,10 @@ DEP_SENT_BACK = ("conflict", "check_failed")
 DEP_WAIT_S = 7200
 STACK_ROWS = 12                 # the newest open rows status reads for the stack depth (stack_depth)
 STACK_GIT_S = 5                 # ... each ancestry check bounded, as `ttp status` and the web app wait for it
+PCT = 100                       # percent: the conflict shares status shows
+PATCH_ID_FIELDS = 2              # fields of a `git patch-id` line: the patch id and its commit
+MIN_SHA_PREFIX = 7              # the shortest ref read as a sha prefix
+TURN_RENEW_DIV = 4              # a reserved push turn is renewed once this fraction of TURN_TTL_S has passed
 RATE_S = 86400                  # status counts the batches that landed approvals in this long
 ROW_RESULTS = ("pushed", "landed", "conflict", "check_failed", "requeued", "refused", "scope_held")
 AFTER_STATES = ("ok", "failed", "timeout", "killed", "skipped", "superseded")
@@ -878,7 +882,7 @@ def _verdicts(db, review: dict, branches: set[str], now: float) -> tuple[dict[in
     review}, {passed tasks}, {task: branch})."""
     code = db.q("SELECT id, branch, labels FROM tasks WHERE %s AND branch IS NOT NULL AND branch!=''" % BRANCH_KINDS)
     index = BranchIndex(code)
-    own = _covers(db, review, [{"branch": b} for b in branches], index)
+    own = _shipped_tasks(db, review, [{"branch": b} for b in branches], index)
     reviews = db.q("SELECT * FROM tasks WHERE kind='review' AND status IN ('done','pushing','failed') AND id!=? "
                    "AND updated>=? ORDER BY id DESC", (review["id"], now - INHERIT_WINDOW_S))
     rows: dict[int, list[dict]] = {}
@@ -887,7 +891,7 @@ def _verdicts(db, review: dict, branches: set[str], now: float) -> tuple[dict[in
         rows.setdefault(r["task"], []).append(r)
     failed, passed, seen = {}, set(), set(own)
     for r in reviews:
-        for tid in _covers(db, r, rows.get(r["id"], []), index) - seen:
+        for tid in _shipped_tasks(db, r, rows.get(r["id"], []), index) - seen:
             seen.add(tid)
             if r["status"] == "failed":
                 failed[tid] = r["id"]
@@ -903,7 +907,7 @@ def _patch_ids(p: Project, shas: list[str]) -> dict[str, str]:
     show = _git(p, "show", "--no-color", "--format=commit %H", "-p", *shas, timeout=INHERIT_GIT_S)
     pid = gitmemo.run(["git", "-C", str(p.root), "patch-id", "--stable"], input=show.stdout, text=True,
                       capture_output=True, timeout=INHERIT_GIT_S)
-    return {f[0]: f[1] for f in (line.split() for line in pid.stdout.splitlines()) if len(f) == 2}
+    return {f[0]: f[1] for f in (line.split() for line in pid.stdout.splitlines()) if len(f) == PATCH_ID_FIELDS}
 
 
 def _change_id(p: Project, head: str, base: str) -> str:
@@ -934,7 +938,7 @@ def _same_change(p: Project, head: str, reviewed: list[str], tgt: tuple[str, str
         return False   # git hung: refuse; the review can approve again
 
 
-def _inherited(p: Project, task: dict, entries: list[dict], tip: str, now: float) -> dict[str, dict[int, list[str]]]:
+def _inherited_commits(p: Project, task: dict, entries: list[dict], tip: str, now: float) -> dict[str, dict[int, list[str]]]:
     """Commits each head adds over the target's `tip` that come from another task whose latest review
     failed: {head: {task id: ["<short sha> <subject>", ...]}}. A commit counts by its hash or by its
     patch-id, so a rebased or cherry-picked copy of a rejected commit is caught too. A rejected
@@ -1037,9 +1041,9 @@ def carried(p: Project, task: dict, head: str, cfg: dict | None = None,
               "labels": json.dumps([f"auto_review:{task['id']}"])}
     try:
         entry = {"branch": task["branch"], "head": head}
-        found = _inherited(p, review, [entry], tip, time.time()).get(head, {})
+        found = _inherited_commits(p, review, [entry], tip, time.time()).get(head, {})
         if found and since_start:   # a subset of the full answer: read only when that has any
-            found = _inherited(p, review, [{**entry, "base_of": task["id"]}], tip, time.time()).get(head, {})
+            found = _inherited_commits(p, review, [{**entry, "base_of": task["id"]}], tip, time.time()).get(head, {})
         return found
     except (subprocess.SubprocessError, OSError):
         return {}
@@ -1079,7 +1083,7 @@ def prefetch_git(p: Project, task: dict, result: dict, cfg: dict | None = None) 
         fix_branches(p, task, named_refs(p, task))
         for e in out:
             _stray_markers(p, e["head"], tip)
-        _inherited(p, task, out, tip, time.time())
+        _inherited_commits(p, task, out, tip, time.time())
     except subprocess.TimeoutExpired:
         pass   # not kept: check_approval reads it again, bounded, as before
 
@@ -1304,7 +1308,7 @@ def _inherited_verdict(p: Project, task: dict, out: list[dict], tip: str | None,
     (_inherited): ({"invalid": why}, {}) for a head carrying one its entry does not list and the review's
     lineage did not judge earlier, else (None, {head: the tasks it carries})."""
     try:
-        carried = _inherited(p, task, out, tip, time.time()) if tip else {}
+        carried = _inherited_commits(p, task, out, tip, time.time()) if tip else {}
     except subprocess.TimeoutExpired:
         carried = {}   # git hung: the push checks still run; the tick must not wait on it
     taken: dict[str, list[int]] = {}
@@ -1381,7 +1385,7 @@ def _fork_why(p: Project, remote: str, branch: str) -> str:
     return f" ({hit[2]})" if hit and len(hit) > 2 and hit[2] else ""
 
 
-def prefetch(p: Project, task: dict, cfg: dict | None = None) -> None:
+def prefetch_remote(p: Project, task: dict, cfg: dict | None = None) -> None:
     """Asks the remote, before the transaction that finishes `task`'s run opens, what deciding its
     hand-off reads there: the default branch (a review's approval: _refusal) and whether each
     pr_branch label names a branch the remote lacks (check_approval, Daemon._auto_review). Bounded
@@ -1675,7 +1679,7 @@ def _tip_idents(p: Project, tip: str, head: str) -> dict | None:
         return None
     if pid.returncode != 0:
         return None
-    pids = {f[1]: f[0] for f in (ln.split() for ln in pid.stdout.splitlines()) if len(f) == 2}
+    pids = {f[1]: f[0] for f in (ln.split() for ln in pid.stdout.splitlines()) if len(f) == PATCH_ID_FIELDS}
     out: dict = {}
     parts = r.stdout.split("\0")[1:]
     last = IDENT_FIELDS - 1   # the committer time, with the files after it
@@ -2460,7 +2464,7 @@ def reserve_turn(p: Project, now: float, off: bool = False) -> None:
             st.pop("turn", None)
             db.set_kv(KV, st)
         return
-    if t is None or now - float(t.get("at") or 0) >= TURN_TTL_S / 4:
+    if t is None or now - float(t.get("at") or 0) >= TURN_TTL_S / TURN_RENEW_DIV:
         live = t is not None and now - float(t.get("at") or 0) < TURN_TTL_S
         st["turn"] = {"since": float(t["since"]) if live else now, "at": now}
         db.set_kv(KV, st)
@@ -2737,7 +2741,7 @@ def _recover_batch(p: Project, b: dict, marker: Path, m: dict, now: float) -> di
     written (pushed, with each entry's result), so finalize applies it and resumes its after_push,
     and no entry goes back to be pushed again. If it is not, the batch died as usual. While the
     branch cannot be read: None (asked again later), until RECOVER_S from the first such look (not from
-    the push: a long outage must not use the window up; kept in the marker as pushing.first_checked,
+    the push: a long unreachable spell must not use the window up; kept in the marker as pushing.first_checked,
     so a restart keeps it), then the batch died with `unverified` set."""
     pg = m["pushing"]
     sha = str(pg.get("sha") or "")
@@ -2981,7 +2985,7 @@ def _settle_landed(p: Project, task: dict, b: dict, m: dict, prev: dict, summary
            queued=False)
     landing = landing_facts(last.get("pushed_sha"), last.get("version"), last.get("target") or target)
     _reply(db, task, "done", _done_text(prev, result["summary"], tail), facts=landing)
-    covered = _covers(db, task, rows) - {tid}   # a carry task is its own review: nothing else to close
+    covered = _shipped_tasks(db, task, rows) - {tid}   # a carry task is its own review: nothing else to close
     settle_reviewed(db, now, only=covered)
     post_held(db, covered, f"shipped by review #{tid}: {tail}", facts=landing)
 
@@ -3077,8 +3081,8 @@ def auto_rebase(p: Project, review: dict, row: dict, target: str, woke: str) -> 
 BRANCH_KINDS = "kind NOT IN ('review','harness')"
 
 
-def _covers(db, review: dict, rows: list[dict], code: list[dict] | BranchIndex | None = None,
-            follow: bool = True) -> set[int]:
+def _shipped_tasks(db, review: dict, rows: list[dict], code: list[dict] | BranchIndex | None = None,
+                    follow: bool = True) -> set[int]:
     """The tasks whose work a review's push ships: its parent and dependencies, the task its title or
     label names, the tasks (BRANCH_KINDS) whose branch it pushed or (naming no subject) its spec names, and,
     with `follow`, the tasks each of those continues (a fix carries the change it fixes)."""
@@ -3130,7 +3134,7 @@ def settle_reviewed(db, now: float | None = None, only: set[int] | None = None) 
         latest = None
         for r in reviews:
             if r["id"] not in covers:
-                covers[r["id"]] = _covers(db, r, rows.get(r["id"], []), code)
+                covers[r["id"]] = _shipped_tasks(db, r, rows.get(r["id"], []), code)
             if t["id"] in covers[r["id"]]:
                 latest = r
                 break
@@ -4242,7 +4246,7 @@ def conflict_stats(db, since: float) -> dict:
         back += r["status"] == "conflict"
     n = len(rows)
     return {"entries": n, "conflicted": back + auto, "auto_resolved": auto, "sent_back": back,
-            "conflict_pct": round(100 * (back + auto) / n) if n else 0, "sent_back_pct": round(100 * back / n) if n else 0}
+            "conflict_pct": round(PCT * (back + auto) / n) if n else 0, "sent_back_pct": round(PCT * back / n) if n else 0}
 
 
 def _ancestor(p: Project, a: str, b: str) -> bool | None:
@@ -4347,7 +4351,7 @@ def _age_text(s: float) -> str:
             else f"{s / DAY_S:.0f} days")
 
 
-def shown(p: Project, db=None) -> bool:
+def queue_shown(p: Project, db=None) -> bool:
     """The queue appears in status displays: it is on, or it has rows from before it was turned off."""
     db = db or p.db
     return enabled(p) or bool(db.one("SELECT 1 FROM push_queue LIMIT 1") or db.one("SELECT 1 FROM push_batches LIMIT 1"))
@@ -4372,7 +4376,7 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
     """`ttp status`'s one line about the queue (None when it is not shown): what waits, the live batch,
     the last push and its deploy, then how old the oldest unlanded approval is (when a batched or held
     one is older than every approved one), how deep changes stack and how many batches landed in 24 h. Plain facts; the daemon acts on all of it, so it names no command."""
-    if not shown(p, db):
+    if not queue_shown(p, db):
         return None
     now = time.time() if now is None else now
     sm = sm or summary(p, now, db=db)
@@ -4420,7 +4424,7 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
     return "push queue" + ("" if sm["on"] else " (off)") + ": " + " · ".join(parts)
 
 
-def entries(p: Project, sm: dict, now: float, limit: int = ENTRIES_LIMIT, db=None) -> list[dict]:
+def queue_entries(p: Project, sm: dict, now: float, limit: int = ENTRIES_LIMIT, db=None) -> list[dict]:
     """The rows still in the queue and those of the batches in `sm` (a summary), newest first."""
     ids = [b["id"] for b in sm["last"]] + ([sm["live"]["id"]] if sm["live"] else [])
     rows = (db or p.db).q("SELECT q.*, t.title FROM push_queue q LEFT JOIN tasks t ON t.id=q.task WHERE q.status IN "
@@ -4435,11 +4439,11 @@ def entries(p: Project, sm: dict, now: float, limit: int = ENTRIES_LIMIT, db=Non
 def web(p: Project, db=None, now: float | None = None) -> dict | None:
     """The web app's push queue card (None when it is not shown): the summary, the status line and
     the entries, read through the caller's connection `db`."""
-    if not shown(p, db):
+    if not queue_shown(p, db):
         return None
     now = time.time() if now is None else now
     sm = summary(p, now, last=QUEUE_TEXT_LAST, db=db)
-    return {**sm, "line": status_line(p, now, sm, db), "entries": entries(p, sm, now, db=db)}
+    return {**sm, "line": status_line(p, now, sm, db), "entries": queue_entries(p, sm, now, db=db)}
 
 
 def queue_text(p: Project, now: float | None = None, last: int = QUEUE_TEXT_LAST) -> str:
@@ -4447,7 +4451,7 @@ def queue_text(p: Project, now: float | None = None, last: int = QUEUE_TEXT_LAST
     now = time.time() if now is None else now
     sm = summary(p, now, last=last)
     lines = [status_line(p, now, sm) or "push queue: off, nothing queued yet"]
-    rows = entries(p, sm, now)
+    rows = queue_entries(p, sm, now)
     lines.append("entries:" if rows else "entries: none")
     for r in rows:
         lines.append(f"  #{r['task']} {r['branch'] or '?'} {r['head']} {r['status']}"
