@@ -8055,6 +8055,35 @@ def _end_check(proc: subprocess.Popen, group: bool = True) -> None:
             pass
 
 
+def _end_group(pgid: int, grace_s: float = 5.0) -> tuple[int, int]:
+    """End every process left in check group `pgid` (its leader has ended: the group exists only while a
+    member does, so its id is never another process's): SIGTERM, up to `grace_s` for them to go, then
+    SIGKILL. (members found, members still there). _end_check stops waiting once the leader is gone,
+    which leaves a member that ignores SIGTERM, or one the leader started and left, running."""
+    def alive() -> int:
+        n = 0
+        for name in os.listdir("/proc"):
+            if name.isdigit():
+                try:
+                    f = Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[1].split()
+                except (OSError, IndexError):
+                    continue
+                n += f[0] not in ("Z", "X") and int(f[2]) == pgid
+        return n
+    found = alive()
+    for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 2.0)):
+        if not alive():
+            break
+        try:
+            os.killpg(pgid, sig)
+        except OSError:
+            break
+        deadline = time.monotonic() + wait
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    return found, alive()
+
+
 _REAPED = {"procs": 0}   # leftover processes this run's checks left, ended as each check ended
 
 
@@ -8117,9 +8146,10 @@ def _reap_check(proc: subprocess.Popen, group: bool, kw: dict) -> None:
     """End what the finished check `proc` left running (checkreap) and say so in its log."""
     from . import checkreap
     tok = (kw.get("env") or {}).get(checkreap.MARKER, "")
-    if not tok:
-        return
-    found, left = checkreap.reap(tok, (proc.pid,) if group else (), str(kw.get("cwd") or ""))
+    found, left = (checkreap.reap(tok, (proc.pid,) if group else (), str(kw.get("cwd") or "")) if tok else (0, 0))
+    if group:   # the check's own group, with or without a token: a member that ignored SIGTERM or left no env mark
+        more, still = _end_group(proc.pid)
+        found, left = found + more, left + still
     _REAPED["procs"] += found
     out = kw.get("stdout")
     if found and hasattr(out, "write"):
