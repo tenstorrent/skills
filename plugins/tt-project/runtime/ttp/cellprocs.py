@@ -11,21 +11,24 @@ import os
 import signal
 import subprocess
 
+PR_SET_CHILD_SUBREAPER = 36
+SWEEP_ROUNDS = 20   # re-scans after the first: a fork between two scans shows in the next
+
 
 def subreaper() -> bool:
     try:
         import ctypes
-        return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0   # PR_SET_CHILD_SUBREAPER
+        return ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
     except (OSError, AttributeError):
         return False
 
 
-def _stat(pid) -> list:
+def _state_letter(pid) -> str:
     try:
         with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()   # [state, ppid, ...]
+            return fh.read().rsplit(")", 1)[1].split()[0]
     except (OSError, IndexError):
-        return ["X", "0"]
+        return "X"
 
 
 def descendants(root: int) -> set:
@@ -48,11 +51,11 @@ def descendants(root: int) -> set:
     return out
 
 
-def end_new(before: set, rounds: int = 20) -> None:
+def end_new(before: set, rounds: int = SWEEP_ROUNDS) -> None:
     """SIGKILL every live descendant of this process not in `before`, scan after scan (a fork between scans
     shows in the next), reaping the ended ones (orphans it adopted). rounds=0: reap only."""
     for _ in range(rounds + 1):
-        ended = {p for p in descendants(os.getpid()) if _stat(p)[0] in "ZX"}
+        ended = {p for p in descendants(os.getpid()) if _state_letter(p) in "ZX"}
         for pid in ended:
             try:
                 os.waitpid(pid, os.WNOHANG)
@@ -68,7 +71,7 @@ def end_new(before: set, rounds: int = 20) -> None:
             return
 
 
-def run(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
+def run_command(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
     """The command runner of mini-swe-agent's local environment, with a timeout that kills every process this
     command started (in any session) before its output is read; ones an earlier command left running stay."""
     before = descendants(os.getpid())
@@ -101,4 +104,4 @@ if local is not None:
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
             if os.path.exists(f"/proc/{os.getpid()}/task/{os.getpid()}/children") and subreaper():   # else mini's own runner
-                local._run = run
+                local._run = run_command
