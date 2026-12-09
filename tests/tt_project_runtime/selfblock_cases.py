@@ -521,4 +521,6 @@ def test_config_keys_project_creation_writes_read_as_default_not_unknown(env, mo
     assert configwho.role(who("notify.slack")) == "unknown"
     q.set_config(timefmt.KEY, "Asia/Tokyo", by=configwho.by("user", via="cli"))
     assert configwho.role(who(timefmt.KEY)) == "user"
-    assert configwho.role(who(timefmt.FROM_KEY)) == "default"
+    # The user's zone is marked theirs (timefmt.mark_user_set), so no workstation moves it.
+    assert q.raw_config()[timefmt.FROM_KEY] == timefmt.USER and configwho.role(who(timefmt.FROM_KEY)) == "user"
+    assert configwho.role(who("notify.slack")) == "unknown", "setting one key leaves another's setter alone"
