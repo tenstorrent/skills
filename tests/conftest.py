@@ -53,11 +53,6 @@ also goes to stderr at once, and a new worker runs the rest of what the ended on
 on and its output keeps flowing well before `ttp checks`' silence limit. That timer replaces the
 STACK_DUMP_S one in a forked worker; a faulthandler_timeout set in pytest's own config turns it off.
 
-Anywhere else (a plain or xdist worker, where nothing forks) a tt-project test still running HUNG_GRACE_S after
-the dump time is failed too: SIGALRM raises HungTest in it, so a test stuck in a Python wait (a slot or lock loop that
-never gets room) becomes one named failure, the rest of the run goes on and its output keeps flowing, instead of
-silence until `ttp checks`' silence limit ends the whole run with no list of failing tests.
-
 Every test ends with the process's signal handlers and signal mask as they were before it
 (`_signals_kept`): a handler a test's in-process command installed and never restored (`ttp lock`'s
 wait exits 128 + the signal) made a later signal test in the same worker pass or fail by test order.
@@ -92,7 +87,6 @@ _SHARDED = "test_tt_project_"
 STACK_DUMP_S = 480.0   # a tt-project test running this long dumps its stacks (faulthandler; kills nothing)
 TEST_LIMIT_S = 300.0   # in a forked worker, a tt-project test running this long is ended and FAILED
 LIMIT_GRACE_S = 30.0  # the main process kills a worker still in that test this much later
-HUNG_GRACE_S = 5.0     # in the main thread of any other worker, a test is failed this long after its stack dump
 # A suite run inside a tt-project worker (`ttp checks`, a worker's own pytest) inherits the run's
 # variables: its task, run folder, project, device and hand-off guards, and the agent CLI's session.
 # Tests set what they need, so the session starts without them; the test-slot, port, check-output
@@ -1076,29 +1070,6 @@ def test_limit_s(config, path, environ=os.environ) -> float:
         return TEST_LIMIT_S
 
 
-class HungTest(BaseException):
-    """A test still running after the stack-dump time plus HUNG_GRACE_S in a worker that cannot end it
-    from outside. A BaseException, so no `except Exception` in the code under test swallows it."""
-
-
-def _arm_hang_alarm(seconds: float, name: str):
-    """Fail the running test with HungTest after `seconds` (SIGALRM), when this is the main thread of a
-    process with SIGALRM; returns the call that cancels it, or None where nothing was armed."""
-    import threading
-    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
-        return None
-
-    def hung(signum, frame):
-        raise HungTest(f"{name} was still running {seconds:g} s after the run started it: failed so the rest of "
-                       "the run goes on (TTP_TEST_STACK_DUMP_S=0 turns this off)")
-    signal.signal(signal.SIGALRM, hung)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-
-    def disarm() -> None:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-    return disarm
-
-
 def _signals_kept():
     """The Python-level signal handlers and the signal mask now; calling the result puts back any a
     test changed (run in the main thread, where pytest runs the tests)."""
@@ -1129,12 +1100,9 @@ def pytest_runtest_protocol(item, nextitem):
     elif t > 0 and fd is not None:
         faulthandler.dump_traceback_later(t, exit=False, file=fd)
     restore = _signals_kept()
-    disarm = _arm_hang_alarm(t + HUNG_GRACE_S, item.nodeid) if t > 0 and limit_fd is None else None
     try:
         yield
     finally:
-        if disarm is not None:
-            disarm()
         restore()
         if limit > 0 or (t > 0 and fd is not None):
             faulthandler.cancel_dump_traceback_later()

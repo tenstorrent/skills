@@ -8,7 +8,6 @@ import os
 import pathlib
 import re
 import shlex
-import shutil
 import sys
 import types
 
@@ -2134,24 +2133,6 @@ class _IniConfig:
     def getini(self, name):
         assert name == "faulthandler_timeout"
         return self.timeout
-
-
-def test_a_test_hung_in_a_plain_worker_fails_by_name_and_the_run_goes_on(tmp_path):
-    # Without forked workers nothing ended a test stuck in a Python wait: the run went silent until
-    # `ttp checks`' silence limit ended it (exit 124, no failing test named). SIGALRM now fails that test.
-    import subprocess
-    c = _test_conftest()
-    silent = float(re.search(r"^SILENT_S\s*=\s*([0-9.]+)", (RUNTIME / "checkwall.py").read_text(), re.M)[1])
-    assert c.STACK_DUMP_S + c.HUNG_GRACE_S < silent, "failed before the silence limit ends the whole run"
-    shutil.copy(pathlib.Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
-    (tmp_path / "test_tt_project_hang.py").write_text(
-        "import time\n\ndef test_a(): pass\n\ndef test_hangs():\n    while True:\n        time.sleep(0.05)\n\n"
-        "def test_b(): pass\n")
-    env = {**os.environ, "TTP_TEST_STACK_DUMP_S": "1"}
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_tt_project_hang.py"],
-                       cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
-    assert "1 failed, 2 passed" in r.stdout, r.stdout[-1500:]
-    assert "FAILED test_tt_project_hang.py::test_hangs" in r.stdout and "HungTest" in r.stdout
 
 
 def test_a_hung_tt_project_test_dumps_its_stacks_after_a_generous_timeout_and_other_plugins_tests_do_not():
