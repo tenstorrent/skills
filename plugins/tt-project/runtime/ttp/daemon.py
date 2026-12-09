@@ -2230,6 +2230,27 @@ class Daemon:
         except OSError:
             pass
 
+    def _profiled(self, name: str, step):
+        """step(), under cProfile when the profile.steps setting names it: each pass's stats are added to
+        state/profiles/<name>.prof, so a step's CPU can be read where no profiler may attach to the daemon."""
+        if name not in ((self.cfg.get("profile") or {}).get("steps") or ()):
+            return step()
+        import cProfile
+        import pstats
+        prof = cProfile.Profile()
+        try:
+            return prof.runcall(step)
+        finally:
+            try:
+                out = self.p.state / "profiles" / f"{name}.prof"
+                out.parent.mkdir(exist_ok=True)
+                stats = pstats.Stats(prof)
+                if out.exists():
+                    stats.add(str(out))
+                stats.dump_stats(str(out))
+            except Exception as e:   # a profile never fails the step
+                log(self.p, f"tick step {name}: profile not saved: {type(e).__name__}: {e}")
+
     def _run_step(self, step, name: str = "", default=None):
         """Run one tick step so that its exception never skips the steps after it (dispatch, Slack,
         outbound delivery, pushes): log it and count it. A step that fails STEP_FAILS_ALERT ticks
@@ -2270,7 +2291,7 @@ class Daemon:
                 self._step_allow = self._step_allowance(name)
                 stepclock.begin(name, self._step_allow, STEP_HARD_SLACK_S)
                 with gitmemo.bounded(gitmemo.TICK_GIT_S):   # one slow git read never holds the step long
-                    result = step()
+                    result = self._profiled(name, step)
             finally:
                 stepclock.end()
                 self._step_allow = None

@@ -615,6 +615,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # daemon's own process starts stay at or above per_min for sustain_min minutes (spawnwatch.py; per_min 0: off).
     "landed": {"drops_recheck_h": 6, "drops_slice_s": 8},
     "spawnwatch": {"per_min": 600, "sustain_min": 20},
+    # profile.steps: tick steps (by name, as the daemon log's "CPU by step" names them) the daemon runs under
+    # cProfile, adding each pass to state/profiles/<step>.prof (pstats); empty: off. Read live, no restart.
+    "profile": {"steps": []},
     # Builtin watchers (prs, logfile): one run stops at deadline_s (capped at 1800), keeps what it read
     # and reports one error saying it was cut short; each gh call times out after gh_timeout_s, cut to
     # the time left. The prs watcher reads pr_workers PRs at once, each within pr_timeout_s, each PR once

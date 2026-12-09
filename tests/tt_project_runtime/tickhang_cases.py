@@ -819,3 +819,20 @@ def test_a_restart_alert_never_names_box_load_from_a_stored_stall_record(env, mo
     assert watchdog.check(p, now=now + watchdog.CONFIRM_S) == "restarted"
     [told] = p.db.q("SELECT text FROM messages WHERE ref='daemon-hang' AND kind='alert'")
     assert "reap_runs" in told["text"] and "box load" not in told["text"].lower(), told["text"]
+
+
+def test_a_step_the_profile_setting_names_adds_each_pass_to_its_stats_file_and_others_run_plain(env):
+    import pstats
+    from ttp import daemon as dm
+    p = make(env)
+    p.set_config("profile.steps", ["hot_step"])
+    d = dm.Daemon(p.base)
+
+    def hot_step():
+        return sum(range(10))
+    assert d._run_step(hot_step, "hot_step") == 45 and d._run_step(hot_step, "hot_step") == 45
+    assert d._run_step(lambda: 7, "cold_step") == 7
+    out = p.state / "profiles"
+    assert sorted(f.name for f in out.iterdir()) == ["hot_step.prof"]
+    calls = [v[0] for k, v in pstats.Stats(str(out / "hot_step.prof")).stats.items() if k[2] == "hot_step"]
+    assert calls == [2]
