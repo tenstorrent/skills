@@ -5768,9 +5768,10 @@ def test_an_overdue_start_after_is_raised_only_when_it_never_started_and_nothing
     assert f"time-only:{fresh}" not in holdloops.current(p.db, p.config(), late_t + 10)
 
 
-def test_a_dependency_left_in_review_too_long_is_raised_once_and_its_age_shown(env):
+def test_a_dependency_left_in_review_too_long_is_raised_once_and_its_age_shown(env, monkeypatch):
     p = make(env)
-    from ttp import coordinator as coord
+    from ttp import coordinator as coord, daemon as dmod
+    monkeypatch.setattr(dmod, "SKIP_FLOOR_S", 0.0)   # each tick reads the events and config this test changes
     from ttp.cli import status_text
     from ttp.daemon import Daemon
     from ttp.web import state_payload

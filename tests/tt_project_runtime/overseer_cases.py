@@ -420,7 +420,9 @@ def test_a_step_that_recovered_and_degrades_again_raises_one_more_event(env, mon
 
 
 def test_a_slow_push_step_still_runs_every_tick(env, monkeypatch):
+    from ttp import daemon as dmod
     from ttp.daemon import DEGRADE_AFTER, DEGRADE_TICKS
+    monkeypatch.setattr(dmod, "SKIP_FLOOR_S", 0.0)   # the unchanged-step skip is not under test
     p = make(env)
     _no_events(p)
     for name in ("tend_pushes", "reap_runs", "some_new_step"):
