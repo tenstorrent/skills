@@ -3696,3 +3696,16 @@ def test_setup_and_upgrade_no_refresh_restart_no_bridge_session_or_kept_tunnel(e
     else:
         assert calls == ["bridge", "tunnel"], out
         assert "bridge: restarted" in out and "tunnel: replaced" in out and "--no-refresh" not in out, out
+
+
+def test_ship_runtime_passes_no_refresh_to_the_remote_setup(monkeypatch):
+    from ttp import cli
+    cmds = []
+    monkeypatch.setattr(cli, "remote_version", lambda host: "")
+    monkeypatch.setattr(cli, "source_commit", lambda: "abc")
+    monkeypatch.setattr(cli.subprocess, "check_call", lambda c, **k: cmds.append(c))
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: types.SimpleNamespace(stdout=None, wait=lambda: 0))
+    cli.ship_runtime("box", ("--no-refresh",))
+    cli.ship_runtime("box")
+    setups = [c[-1] for c in cmds if "bin/ttp setup" in c[-1]]
+    assert setups[0].endswith("bin/ttp setup --no-refresh >/dev/null") and setups[1].endswith("bin/ttp setup >/dev/null")

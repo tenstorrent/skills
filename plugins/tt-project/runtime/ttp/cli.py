@@ -1053,7 +1053,7 @@ def remote_version(host: str) -> str:
     return m.group(1) if m else ""
 
 
-def ship_runtime(host: str) -> str:
+def ship_runtime(host: str, setup_args: tuple = ()) -> str:
     """Copy this runtime and template to ~/.tt-project/lib/<version> on another machine and make it
     that machine's installed `ttp`. Returns the remote launcher path. A machine that already has
     this version or a newer one keeps its own: an older runtime never replaces a newer install."""
@@ -1072,7 +1072,7 @@ def ship_runtime(host: str) -> str:
     subprocess.check_call(["ssh", "-o", "BatchMode=yes", host, f"tar -C ~/{stage} -xzf -"], stdin=tar.stdout)
     tar.wait()
     mark = f"printf '%s\\n' {shlex.quote(source_commit())} > ~/{stage}/runtime/ttp/{SOURCE_FILE}"
-    subprocess.check_call(["ssh", "-o", "BatchMode=yes", host, f"{mark} && ~/{stage}/bin/ttp setup >/dev/null"])
+    subprocess.check_call(["ssh", "-o", "BatchMode=yes", host, f"{mark} && ~/{stage}/bin/ttp {shlex.join(('setup', *setup_args))} >/dev/null"])
     return f"~/{stage}/bin/ttp"
 
 
@@ -15597,7 +15597,7 @@ def _upgrade_project(a) -> Project:
         entry = remote_entry(a.name)
         if entry and not local_project(a.name):
             from . import machines as mm
-            ship_runtime(entry.get("ssh") or entry["host"])      # the newer runtime becomes that machine's ttp
+            ship_runtime(entry.get("ssh") or entry["host"], ("--no-refresh",) if a.no_refresh else ())      # the newer runtime becomes that machine's ttp
             print(mm.push(entry.get("ssh") or entry["host"]))
             sys.exit(forward(entry, sys.argv[1:]))
         p = need(a.name, sys.argv[1:])
