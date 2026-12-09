@@ -23485,7 +23485,8 @@ class Daemon:
         if kind != "work" or task.get("branch"):
             return False
         res = load_result(task.get("result"))
-        return bool(prguard.task_pr(task) or extchange.parse(res.get(extchange.FIELD))[0] or extchange.top_level(res)[0])
+        ch, why = extchange.parse(res.get(extchange.FIELD))   # in _external_change's order
+        return bool(ch or prguard.task_pr(task) or not why and extchange.top_level(res)[0])
 
     def _has_changes(self, task: dict) -> bool:
         """Whether a task's branch changes anything against the base; True when that cannot be read.

@@ -328,6 +328,8 @@ def test_a_branchless_work_hand_off_gets_a_review_only_review_of_its_change_or_s
     assert d._code_change(p.db.task(bad)) is False
     p.db.update_task(bad, result=json.dumps({"repo": "acme/widgets", "branch": "docs/y", "head": "ab" * 20}))
     assert d._code_change(p.db.task(bad)) is True
+    p.db.update_task(bad, result=json.dumps({"published": {"repo": "acme/widgets"}, "branch": "docs/y", "head": "ab" * 20}))
+    assert d._code_change(p.db.task(bad)) is False, "an invalid `published` entry wins over the top level, as there"
 
 
 def test_a_finish_whose_diff_read_timed_out_gets_its_review_on_the_next_tick(env, monkeypatch):

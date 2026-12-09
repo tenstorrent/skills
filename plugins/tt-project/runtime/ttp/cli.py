@@ -11519,6 +11519,7 @@ _REMOTE_STOP = r'''p=$1
 case $p in "~"|"~/"*) p=$HOME${p#\~} ;; esac
 p=${p%/}; p=${p%.rc}
 if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
+if [ ! -e "$p.pid" ] || [ ! -e "$p.start" ]; then echo "none"; exit 0; fi
 pid=$(cat "$p.pid" 2>/dev/null)
 case $pid in ""|*[!0-9]*|0|1) echo "gone"; exit 0 ;; esac
 st=$(sed "s/.*) //" /proc/$pid/stat 2>/dev/null | cut -d" " -f20)
@@ -11534,9 +11535,10 @@ echo "stopped $pid"
 
 def _remote_mirror(name: str) -> tuple[Path, dict] | None:
     """(run folder, onhost.remote_jobs entry) of the `ttp detach --remote` job `name` not known to have ended
-    that the caller may stop, as jobstop.may_stop allows a local one: in $TTP_RUN_DIR, else the newest of the
-    calling task's earlier runs or (for the live coordinator) its wakes' runs, else of a task of the project
-    that ended (jobstop.STOPPABLE), within SWEEP_DAYS."""
+    that the caller may stop, as jobstop.may_stop allows a local one in these cases: in $TTP_RUN_DIR, else
+    the newest of the calling task's earlier runs or (for the live coordinator) its wakes' runs, else of a
+    task of the project that ended (jobstop.STOPPABLE), within SWEEP_DAYS. Not covered: may_stop's stops of another open task's
+    job (a priority-1 lock holder's, the coordinator's with --why); such a name is not found (2)."""
     from . import jobstop, onhost
     dirs = [Path(d)] if (d := os.environ.get("TTP_RUN_DIR")) else []
     me, p = _caller_task(), _caller_coord()
@@ -11567,6 +11569,9 @@ def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
     if not got:
         print(f"ttp detach --stop: {host} did not answer; {name} not stopped", file=sys.stderr)
         return SSH_FAILED
+    if got[0] == "none":   # no pid and start recorded at that path (a series driver, say): nothing it may stop
+        print(f"ttp detach --stop: {name} on {host} has no pid and start recorded at {pre}; not stopped", file=sys.stderr)
+        return REFUSED_RC
     why = "stopped by ttp detach --stop" + (f": {given}" if given else "")
     detach.mirror_save(d, name, host, pre, end={"rc": got[1]} if got[0] == "rc" and len(got) > 1 else {"gone": why})
     if got[0] == "stopped" and got[1:2] and got[1].isdigit():   # its audit row and a line in the local log
@@ -11928,6 +11933,7 @@ _REMOTE_CHECK = r'''p=$1
 case $p in "~"|"~/"*) p=$HOME${p#\~} ;; esac
 p=${p%/}; p=${p%.rc}
 if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
+if [ ! -e "$p.pid" ] || [ ! -e "$p.start" ]; then echo "none"; exit 0; fi
 if [ ! -s "$p.pid" ] && [ -d "$p" ] && { [ -e "$p/EXIT" ] || [ -s "$p/pid" ] || [ -e "$p/lock" ]; }; then
   e() { c=$(tr -d " \t\r\n" <"$p/EXIT" 2>/dev/null | head -c 16)
     case $c in ""|*[!0-9]*) echo "rc" ;; *) echo "rc $c" ;; esac; exit 0; }
@@ -11963,6 +11969,7 @@ if kill -0 "$pid" 2>/dev/null; then
   if [ -z "$st" ] || [ -z "$want" ] || [ "$st" = "$want" ]; then echo "running $pid"; exit 0; fi
 fi
 if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
+if [ ! -e "$p.pid" ] || [ ! -e "$p.start" ]; then echo "none"; exit 0; fi
 echo "gone $k"
 '''
 

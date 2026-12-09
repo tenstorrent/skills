@@ -274,6 +274,10 @@ def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_proce
     assert cli._remote_mirror("drv")[0] == run_dir, "an ended task's job is anyone's in the project to stop"
     p.db.update_task(tid, status="running")
     start = (rdir / "drv.start").read_text()
+    (rdir / "drv.start").unlink()   # no start recorded there (a series driver's folder): never marked ended
+    r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
+    assert r.returncode == 2 and "no pid and start" in r.stderr and "end" not in json.loads(
+        (run_dir / "drv.remote.json").read_text()), (r.stdout, r.stderr)
     (rdir / "drv.start").write_text(start.split()[0] + " 1\n")   # the pid now names another process
     try:
         r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
