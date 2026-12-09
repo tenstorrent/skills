@@ -6092,6 +6092,13 @@ def test_setup_box_slurm_batch_script_cleans_up_on_term(tmp_path):
     assert rc == "143" and not alive
 
 
+def test_worker_template_forbids_environment_enumeration():
+    flat = " ".join((PLUGIN / "template/prompts/worker.md").read_text(encoding="utf-8").split())
+    assert "Never enumerate the environment, directly or indirectly" in flat
+    assert "Read only a named variable you need that is known to be non-sensitive" in flat
+    assert "A command a guard refuses is a finding: still write your hand-off" in flat
+
+
 def test_setup_box_slurm_agrees_with_worker_shared_clusters():
     worker = (PLUGIN / "template/prompts/worker.md").read_text(encoding="utf-8")
     shared = worker[worker.index("## Shared clusters"):worker.index("<!-- /ttp:if clusters -->")]
