@@ -977,3 +977,46 @@ def test_a_note_whose_landed_claim_was_changed_says_so(env, monkeypatch, capsys)
     p.set_config("delivery.push_branch", "")   # no push branch: the claim is marked, and that is said too
     assert "(unverified)" in cli._landed_claims_checked(_url_claim(named))
     assert "marked (unverified): this project cannot check it" in capsys.readouterr().err
+
+
+def _note_task(env, monkeypatch, tmp_path, landed):
+    """`_url_claim_setup` plus a running task on the repo's branch (its notes-only head) whose note
+    `ttp note --to other` would send; the notes it sends land in the returned list."""
+    from ttp import cli
+    p, repo, named, head = _url_claim_setup(env, monkeypatch, landed=landed)
+    tid = p.db.add_task("send a note", "spec", kind="code")
+    p.db.update_task(tid, branch=_git_out(repo, "rev-parse", "--abbrev-ref", "HEAD"))
+    monkeypatch.setenv("TTP_TASK", str(tid))
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
+    sent: list = []
+    monkeypatch.setattr(cli, "_note_to", lambda a, run_dir: sent.append(a.text))
+    return p, tid, named, head, sent
+
+
+def test_a_note_to_another_project_reads_the_tasks_own_push_before_its_notes_only_head(env, monkeypatch, tmp_path):
+    """The task pushed `named` from another worktree; its branch head adds only notes. A note to
+    another project saying the change landed goes as written."""
+    from ttp import cli
+    p, tid, named, head, sent = _note_task(env, monkeypatch, tmp_path, landed=True)
+    folder = p.state / "pushes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"t{tid}-land.json").write_text(json.dumps({
+        "task": str(tid), "status": "pushed", "sha": named, "head": named,
+        "remote": "origin", "branch": "proj", "target": "origin/proj"}))
+    text = f"The fix landed as {named[:10]}. The change landed on proj too."
+    cli.main(["note", "--to", "other", text])
+    assert sent == [text]
+
+
+def test_a_note_to_another_project_whose_landed_claim_does_not_check_out_is_refused(env, monkeypatch, tmp_path, capsys):
+    """No push of the task's and no commit on the push branch backs the claim: the note is refused
+    with the reason and the commit checked, and nothing is rewritten, filed or logged."""
+    from ttp import cli
+    p, tid, named, head, sent = _note_task(env, monkeypatch, tmp_path, landed=False)
+    text = "The fix landed on proj."
+    with pytest.raises(SystemExit) as e:
+        cli.main(["note", "--to", "other", text])
+    err = capsys.readouterr().err
+    assert e.value.code == cli.REFUSED_RC and not sent, err
+    assert "not sent" in err and f"not landed: {head[:12]} is not on origin/proj" in err, err
+    assert not (tmp_path / "progress.md").exists()

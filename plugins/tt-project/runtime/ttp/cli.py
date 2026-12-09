@@ -3266,7 +3266,7 @@ def cmd_note(a) -> None:
         die("ttp note only works inside a tt-project run")
     a.sent_text = a.text   # the leak scan reads what was asked to be sent, before masking (_note_to)
     a.text = redact.scrub(a.text)   # progress.md and a note's recipients keep no key or secret
-    a.text = _landed_claims_checked(a.text)   # a note's landed-claim is checked like a hand-off's
+    a.text = _landed_claims_checked(a.text, outward=bool(a.to or getattr(a, "reply", None)))
     if getattr(a, "urgent", False):
         if not a.to:
             die("ttp note: --urgent goes with --to")
@@ -3302,12 +3302,16 @@ def _note_missing_entry(text: str) -> None:
         pass
 
 
-def _landed_claims_checked(text: str) -> str:
+def _landed_claims_checked(text: str, outward: bool = False) -> str:
     """A note's text with its landed-claims checked against the push branch, as a hand-off's
-    (pushclaim.correct_landed_claims): a note saying this run's change landed reads 'not landed'
-    when the commit is not on the branch, and one line on stderr tells the sender which claim it
-    changed and why. A fault or a missing project leaves the text as written."""
-    from . import pushclaim, pushq
+    (pushclaim.correct_landed_claims): a claim naming no commit is judged by this task's own pushes
+    (landed.own_pushed) before its branch head. A local note saying this run's change landed reads
+    'not landed' when the commit is not on the branch, and one line on stderr tells the sender which
+    claim it changed and why. A note to another project (`outward`) is never rewritten: one whose
+    claim does not check out is refused (REFUSED_RC) with that reason, and nothing is sent. A fault
+    or a missing project leaves the text as written."""
+    from . import landed, pushclaim, pushq
+    changed: list = []
     try:
         base = os.environ.get("TTP_PROJECT")
         p = Project(base) if base else None
@@ -3315,15 +3319,18 @@ def _landed_claims_checked(text: str) -> str:
             return text
         tid = int(os.environ.get("TTP_TASK") or 0)
         t = p.db.task(tid) if tid else None
-        head = pushq._commit(p, t["branch"]) if t and t["branch"] else ""
-        changed: list = []
+        own = landed.own_pushed(p, tid) if tid else []
+        head = own[-1] if own else (pushq._commit(p, t["branch"]) if t and t["branch"] else "")
         out = pushclaim.correct_landed_claims(p, text, p.root, head, tid, changed=changed)
-        if changed:
-            print("ttp note: the landed-claim check changed "
-                  + "; ".join(f"{sentence!r} ({why})" for sentence, why in changed), file=sys.stderr)
-        return out
     except Exception:
         return text
+    why = "; ".join(f"{sentence!r} ({fix})" for sentence, fix in changed)
+    if changed and outward:
+        die(f"not sent: a landed claim does not check out: {why}. Nothing was filed; name the commit "
+            f"that is on the push branch, or reword the claim")
+    if changed:
+        print(f"ttp note: the landed-claim check changed {why}", file=sys.stderr)
+    return out
 
 
 def print_update() -> bool:
