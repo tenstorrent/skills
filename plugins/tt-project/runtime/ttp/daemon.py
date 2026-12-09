@@ -9627,7 +9627,7 @@ class Daemon:
         # Its git reads get a short timeout of their own (gitmemo.FINISH_REVIEW_GIT_S): a slow one marks the
         # review pending for the next tick (retry_unread_reviews), never the transaction's whole budget.
         # A carry task's review is a run of the task itself: it goes back to the queue with that run due.
-        changed = reviewable and not split and not requeued and not carry_run and self._code_change(task)
+        changed = reviewable and not split and not requeued and not carry_run and self._code_change(dict(task, **upd))
         inline = changed and carry.enabled(self.cfg, task, db, self.p)
         with gitmemo.bounded(gitmemo.FINISH_REVIEW_GIT_S):
             piped = carry.inline_review(self, dict(task, **upd), summary) if inline else False
@@ -9659,6 +9659,9 @@ class Daemon:
             text += f"\nReview #{review[0]} " + ("queued by the daemon." if review[1] else
                                                  "already accepted this head: no new review." if known and
                                                  known["status"] == "done" else "was already queued.")
+        elif new == "review" and task["kind"] == "work" and not self._code_change(dict(task, **upd)):
+            text += ("\nNo review queued: this work hand-off has no branch change, PR or `published` change for the "
+                     "daemon to review. Mark it done once its work is verified, or queue a review naming what to check.")
         if reply_text is not None and not piped:   # a carry task's reply is its landing's or failure's (pushq._reply)
             self._hold_reply(task, reply_text, bool(
                 split or review and (review[1] or not known or known["status"] != "done")))
@@ -23470,12 +23473,14 @@ class Daemon:
 
     def _code_change(self, task: dict) -> bool:
         """Whether finished task `task` carries a code change to review: a code task, or a work task whose
-        branch changes anything against the base (_has_changes). Accepted gap: a question or plan task
+        branch changes anything against the base (_has_changes) or that, with no branch, hands off a PR or a
+        `published` change (_auto_review reviews it there, review only). Accepted gap: a question or plan task
         (also a `continue:` hop that kept such a kind) is never one, so its committed branch reaches the
         coordinator as a local_only event (guide.md). A review's commits are its verdict's, and a harness
         task has its own review (_auto_review_harness)."""
         kind = task.get("kind")
-        return kind == "code" or kind == "work" and self._has_changes(task)
+        return kind == "code" or kind == "work" and (self._has_changes(task) or not task.get("branch") and bool(
+            prguard.task_pr(task) or load_result(task.get("result")).get(extchange.FIELD)))
 
     def _has_changes(self, task: dict) -> bool:
         """Whether a task's branch changes anything against the base; True when that cannot be read.

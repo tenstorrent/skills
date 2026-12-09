@@ -292,6 +292,37 @@ def test_code_change_is_any_code_task_and_a_work_task_with_a_diff_only(env):
         assert d._code_change(p.db.task(tid)) is want, kind
 
 
+def test_a_branchless_work_hand_off_gets_a_review_only_review_of_its_change_or_says_none_was_queued(env):
+    """A work task with no branch never reached _auto_review (_code_change read only a branch diff), so its
+    needs_review hand-off sat in review with no review and no word. With neither a PR nor a `published`
+    change its hand-off says no review was queued; once it hands off a `published` change (or a PR) the
+    sweep reviews it there, review only."""
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    tid = p.db.add_task("write the report", "spec", kind="work", origin="coordinator")
+    p.db.update_task(tid, status="running")
+    run_dir = env["tmp"] / f"run-{tid}"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({"status": "needs_review", "summary": "report written"}))
+    d = Daemon(p.base)
+    d._finish_worker({"task": tid}, Usage(cost_usd=1.0), "ok", run_dir)
+    ev = p.db.one("SELECT * FROM events WHERE task=? AND kind='task_review'", (tid,))
+    assert p.db.task(tid)["status"] == "review" and "No review queued" in ev["text"] and ev["status"] == "queued"
+    _ran(p, tid, time.time() - 1900)
+    _sweep(d)
+    assert not p.db.q("SELECT id FROM tasks WHERE kind='review'")
+    p.db.update_task(tid, result=json.dumps({
+        "status": "needs_review", "summary": "ok",
+        "published": {"repo": "acme/widgets", "branch": "docs/x", "head": "cd" * 20}}))
+    _sweep(d)
+    (rev,) = _daemon_reviews(p, tid)
+    assert "acme/widgets" in rev["spec"] and "cd" * 6 in rev["spec"]
+    pr = p.db.add_task("open the docs PR", "spec", kind="work", origin="coordinator")
+    p.db.update_task(pr, pr_url="https://github.com/acme/widgets/pull/7")
+    assert d._code_change(p.db.task(pr)) is True
+
+
 def test_a_finish_whose_diff_read_timed_out_gets_its_review_on_the_next_tick(env, monkeypatch):
     """A hand-off whose git read is cut off (the step budget, a slow disk: TimeoutExpired) queues no review
     then, but the next tick's retry_unread_reviews does, not the unreviewed sweep hours later. A read that
