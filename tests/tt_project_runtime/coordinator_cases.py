@@ -168,7 +168,7 @@ def test_repeated_waits_raise_on_a_new_reason_an_old_stint_or_the_count_not_on_w
     assert str(t) not in trig()[1]["waits"]
 
 
-def test_repeated_waits_raise_once_on_a_changed_probe_or_owner_and_the_backstop_once_per_stint(env):
+def test_repeated_waits_raise_once_on_a_changed_probe_or_owner_and_the_backstop_once_per_count(env):
     p = make(env)
     from ttp import coordinator as coord
     from ttp import unblock
@@ -230,13 +230,80 @@ def test_repeated_waits_raise_once_on_a_changed_probe_or_owner_and_the_backstop_
     for _ in range(3):
         wait(loop, "test -e /m", "")
         assert turn() == []
-    # A new stint (another hand-off ended the last) can fire it again.
+    # A new stint (another hand-off ended the last) on the same wait is no news: the count is kept
+    # across stints, so the backstop fires again only after repeat_waits_24h more waits.
     db.x("INSERT INTO events(ts,source,kind,text,status,task) VALUES(?,?,?,?,?,?)",
          (now - ago[0] + 5, f"task:{loop}", "task_requeued", "requeued", "handled", loop))
+    wait(loop, "test -e /m", "")
+    assert turn() == []
+    for _ in range(3):
+        wait(loop, "test -e /m", "")
+        assert turn() == []
     wait(loop, "test -e /m", "")
     assert turn() == ["repeated waits"]
     wait(loop, "test -e /m", "")
     assert turn() == []
+    # Within the new stint a changed reason, probe or owner still raises at once.
+    for change in ({"what": "a free board"}, {"probe": "test -e /n"}, {"owner": "task:7"}):
+        wait(loop, **{"probe": "test -e /m", "owner": "", **change})
+        assert turn() == ["repeated waits"], change
+        wait(loop, "test -e /m", "")
+        turn()
+    # The backstop's count starts over once its last raise is 24 h old.
+    seen = db.kv(coord.EFFORT_SEEN_KEY)
+    seen["waits"][str(loop)]["counted_at"] -= 86400
+    db.set_kv(coord.EFFORT_SEEN_KEY, seen)
+    wait(loop, "test -e /m", "")
+    assert turn() == ["repeated waits"]
+
+
+def test_a_folded_repeated_wait_never_holds_back_a_message_answer_failed_review_or_must_act_item(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    from ttp import mustact, yesask
+    db, cfg = p.db, p.config()
+    db.x("UPDATE messages SET handled=1 WHERE direction='in'")
+    now = time.time()
+    db.set_kv("last_coordinator_turn", now - 6000)
+    loop = db.add_task("loops on one wait", "s", origin="user")
+    ago = [5000.0]
+
+    def ev(kind, severity="low", task=None, data=None, status="handled"):
+        ago[0] -= 10
+        return db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
+                    (now - ago[0], f"task:{task or loop}", kind, severity, f"#{task or loop} {kind}",
+                     json.dumps(data or {}), status, task or loop))
+
+    def wait():
+        ev("task_waiting", data={"wait": "external", "why": "other", "for": "the release", "probe": "test -e /m"})
+
+    for _ in range(8):
+        wait()
+    got, seen = coord.effort_triggers(db, cfg, [], None, now=now)
+    assert got == ["repeated waits"]
+    db.set_kv(coord.EFFORT_SEEN_KEY, seen)
+    ev("task_requeued")
+    wait()   # a new stint on the same wait: folded, no turn of its own
+    assert coord.effort_triggers(db, cfg, [], None, now=now)[0] == []
+    # Each of these still raises its turn at once next to the folded wait (the seen state is not saved).
+    msg = db.x("INSERT INTO messages(ts,direction,chat,kind,text) VALUES(?,'in','web','user','how is it going?')",
+               (now - 9,))
+    assert coord.effort_triggers(db, cfg, [], None, msg_ids=[msg], now=now)[0] == ["user message"]
+    # An ask's answer and an urgent message are user messages too.
+    db.x("INSERT INTO messages(ts,direction,chat,kind,text) VALUES(?,'out','web','ask','Land it now?')", (now - 8,))
+    answer = db.x("INSERT INTO messages(ts,direction,chat,kind,text) VALUES(?,'in','web','user','yes')", (now - 7,))
+    assert yesask.answered_ask(db, answer)["text"] == "Land it now?"
+    urgent = db.x("INSERT INTO messages(ts,direction,chat,kind,text) VALUES(?,'in','web','user','urgent: stop it')",
+                  (now - 6,))
+    for m in (answer, urgent):
+        assert coord.effort_triggers(db, cfg, [], None, msg_ids=[m], now=now)[0] == ["user message"]
+    review = db.add_task("Review #1: x", "s", kind="review")
+    failed = ev("task_changes_needed", task=review)
+    assert coord.effort_triggers(db, cfg, [failed], None, now=now)[0] == ["failed review"]
+    for kind in ("obligation_overdue", mustact.URGENT_MSG_KIND, *mustact.KINDS):
+        e = ev(kind, severity="high", status="queued")
+        got = coord.effort_triggers(db, cfg, [e], None, now=now)[0]
+        assert got and "repeated waits" not in got, (kind, got)
 
 
 def test_waits_on_live_detach_jobs_or_locks_stay_routine_until_capped_or_stalled(env):
