@@ -11219,7 +11219,7 @@ def cmd_detach(a) -> None:
     obligation and starts a job without it is reminded to report results (_results_reminder).
     `--progress-file <path>` (relative to the job's working dir) names a log or heartbeat file the job
     writes itself instead of stdout: kept in its detached.json entry as an absolute path, its mtime counts
-    with the job's own log as progress (detach.rcs_progress: stale_gate, waits, the Expected finish line).
+    with the job's own log as progress (detach.rcs_progress: stale_gate and waits).
     `--spend-cmd <cmd> --spend-cap <usd> [--spend-every <s>]` (together) has the daemon read a paid-API
     job's spend model-free and stop it at the cap (spendcap.py).
     `--idle-ok "<why>"` declares the job's low use by design (it waits on what the sampler cannot see):

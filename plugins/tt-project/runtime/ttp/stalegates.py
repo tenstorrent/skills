@@ -96,7 +96,7 @@ def progress_s(cfg: dict) -> float:
 
 def _job_stall(db, cfg: dict, tid: int, now: float) -> str | None:
     """None when no job this task detached (or took over from a task it continues) still runs; "" while one
-    shows progress (detach.rcs_progress: its log, .started or .queued moved within progress_s); else
+    shows progress (detach.rcs_progress: its log, .started, .queued or declared progress file moved within progress_s); else
     what the event says about the idle job."""
     from .detach import rcs_progress
     from .jobstop import task_live_jobs

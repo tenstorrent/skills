@@ -4222,5 +4222,5 @@ def test_detach_progress_file_is_recorded_absolute_and_its_mtime_counts_as_the_j
     detach.stop(Path(plain["rc"]), plain["pid"], "test cleanup")
     r = _ttp_run(p, "detach", "--remote", "box-m", "--progress-file", "x", "r", "--", "true",
                  env={"TTP_RUN_DIR": str(run_dir)})
-    assert r.returncode != 0
+    assert r.returncode != 0 and "--progress-file is for a local job" in r.stderr
     detach.stop(rc, entry["pid"], "test cleanup")
