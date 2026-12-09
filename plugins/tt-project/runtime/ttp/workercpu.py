@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -56,7 +55,6 @@ LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
 LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
 SWEEP_S = 5              # how often keep_low looks for new sessions of a run
 PROBE_CACHE_S = 60       # how long _why_not's answer holds
-END_ROUNDS, END_GAP_S = 5, 0.05   # end_scope: reads of a scope's processes, and the wait between them
 NAME = "ttp-cpu-ceiling"   # SCOPE_SH's $0
 LABEL_ENV = "TTP_CPU_LABEL"   # a run's label file, for SCOPE_SH to rewrite should its scope not start
 CAP_ENV = "TTP_TASKS_CAP"   # a cap_tasks run's RLIMIT_NPROC value, for SCOPE_SH's fallback (never passed on)
@@ -196,41 +194,12 @@ def _in_scope(argv: list, name: str, opts: list, low: int) -> list:
     return ["sh", "-c", SCOPE_SH, NAME, mark, str(cpuquota.once_file()), str(low), " ".join(opts), *argv]
 
 
-def cap_tasks(argv: list, n: int, name: str) -> tuple[list, str | None, str | None]:
-    """`argv` in a scope of at most `n` tasks (TasksMax), its cgroup line (end_scope) and None, or `argv`,
-    None and why no scope can hold one. Started in a ceilinged run (ENV), the scope keeps that run's ceiling:
-    leaving the run's scope must not lift it."""
+def cap_tasks(argv: list, n: int, name: str) -> tuple[list, str | None]:
+    """`argv` in a scope of at most `n` tasks (TasksMax) and None, or `argv` and why no scope can hold one."""
     if why := cpuquota._systemd("pids"):
-        return list(argv), None, why
-    cg, why = cpuquota.manager()
-    if why:
-        return list(argv), None, why
-    ceiling = _ceiling(int(pct))[0] if (pct := os.environ.get(ENV)) else []
-    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", "-p", f"TasksMax={n}", *ceiling]
-    if not (line := scope_cgroup(f"0::{cg}", name, f"--slice={SLICE}" in opts)):
-        return list(argv), None, f"no user@ service in the systemd --user manager's cgroup {cg}"
-    return _in_scope(argv, name, opts, 0), line, None
-
-
-def end_scope(cg: str) -> int:
-    """SIGKILL every process left in cap_tasks' scope (`cg`: its /proc/self/cgroup line), whatever its session."""
-    d = cpuquota.CGROUP_ROOT / cg.removeprefix("0::").lstrip("/")
-    n = 0
-    for _ in range(END_ROUNDS):   # a fork between the read and the kill shows in the next read
-        try:
-            pids = [int(x) for x in (d / "cgroup.procs").read_text().split()]
-        except (OSError, ValueError):
-            return n
-        if not pids:
-            break
-        n += len(pids)
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        time.sleep(END_GAP_S)
-    return n
+        return list(argv), why
+    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", "-p", f"TasksMax={n}"]
+    return _in_scope(argv, name, opts, 0), None
 
 
 def scoped(argv: list) -> list | None:

@@ -98,9 +98,14 @@ def _systemd(controller: str = "cpu") -> str | None:
     """Why no systemd --user scope can limit CPU (or `controller`'s resource) here, or None when one can."""
     if not (shutil.which("systemd-run") and shutil.which("systemctl")):
         return "systemd-run or systemctl is missing"
-    cg, why = manager()
-    if why:
-        return why
+    try:
+        r = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value"], capture_output=True,
+                           text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return "systemctl --user did not answer"
+    cg = r.stdout.strip()
+    if r.returncode or not cg:
+        return "no systemd --user manager"
     try:
         ctl = (CGROUP_ROOT / cg.lstrip("/") / "cgroup.controllers").read_text().split()
     except OSError:
@@ -109,17 +114,6 @@ def _systemd(controller: str = "cpu") -> str | None:
         return None if controller in ctl else f"the {controller} controller is not delegated to systemd --user"
     return None if "cpu" in ctl else ("the cpu controller is not delegated to systemd --user; a user@.service drop-in with"
                                      " Delegate=cpu (or checks.cpu_cgroup) gives one")
-
-
-def manager() -> tuple[str | None, str | None]:
-    """(the systemd --user manager's cgroup, the parent of its scopes; None) or (None, why there is none)."""
-    try:
-        r = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value"], capture_output=True,
-                           text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None, "systemctl --user did not answer"
-    cg = r.stdout.strip()
-    return (None, "no systemd --user manager") if r.returncode or not cg else (cg, None)
 
 
 def _cgroup(path: str) -> str | None:

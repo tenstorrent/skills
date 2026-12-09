@@ -691,7 +691,7 @@ def supervise(run_dir: Path) -> int:
     err = open(run_dir / "stderr.log", "wb")
     nice = int(spec.get("nice") or 0)
     preexec, _ = _agent_preexec(nice)
-    bridge, launch_auth, pumps, netfwd, cproc, cap_cg = None, False, [], None, None, None
+    bridge, launch_auth, pumps, netfwd, cproc = None, False, [], None, None
     try:
         if spec.get("bridge"):
             # The chat provider's loopback bridge: a thread of this process, so it ends with the run
@@ -752,10 +752,10 @@ def supervise(run_dir: Path) -> int:
                     durable_write(run_dir / workercpu.LABEL_FILE, label + "\n")
             except OSError:
                 pass
-        if spec.get("tasks_max"):   # a bench cell's process cap, ended whole at its end
+        if spec.get("tasks_max"):   # a bench cell's process cap
             from . import workercpu
-            argv, cap_cg, why = workercpu.cap_tasks(argv, int(spec["tasks_max"]), workercpu.unit_name("cell"))
-            if cap_cg and (cap := _nproc_cap(int(spec["tasks_max"]))):
+            argv, why = workercpu.cap_tasks(argv, int(spec["tasks_max"]), workercpu.unit_name("cell"))
+            if not why and (cap := _nproc_cap(int(spec["tasks_max"]))):
                 env[workercpu.CAP_ENV] = str(cap)   # SCOPE_SH's backstop should the scope not start
             if why:
                 print(f"runner: no process-cap scope ({why}): RLIMIT_NPROC instead", flush=True)
@@ -992,10 +992,6 @@ def supervise(run_dir: Path) -> int:
         except subprocess.TimeoutExpired:
             pass
     end_leftovers_within(child.pid, run_dir)
-    if cap_cg:   # what in the cell's scope left the agent's group: new sessions, orphans
-        from . import workercpu
-        if n := workercpu.end_scope(cap_cg):
-            print(f"runner: ended {n} processes left in the cell's scope", flush=True)
     remove_files(spec.get("private_files") or [])
     remove_tmp(run_dir, spec)
     if held:
