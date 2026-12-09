@@ -635,11 +635,14 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
     run or the task failed, a retry raised its tier, a needs_review or failed hand-off, or its first review
     (auto_review:<id>) asked for changes. "p": worse_p of Sonnet's bad count against Opus's share. "state": "off"
     (ALARM_MIN each, Sonnet worse by more than QUALITY_GAP and p below alarm_p(cfg)), "full" (CODE_FULL_MIN Sonnet
-    tasks, ALARM_MIN Opus ones, within QUALITY_GAP) or "canary". Opus counts only the route's own population: a
+    tasks, ALARM_MIN Opus ones, within QUALITY_GAP) or "canary". "opus" counts only the route's own population: a
     run whose CODE_ROUTE_KEY note says the route would have sent it to Sonnet but for its state (CODE_ELIGIBLE),
     or, with no note, a task code_route would send there now; pinned, untrusted, deep and other kept runs stay
-    out. Neither "off" nor "full" moves until those Opus first runs span CODE_SPREAD_S ("opus" "span_s").
-    Recomputed from the window alone, so a kind is "off" only while its window's difference stays significant."""
+    out. "off" needs those Opus first runs to span CODE_SPREAD_S ("opus" "span_s"). A kind on "full" sends that
+    whole population to Sonnet, so "full" also holds against every Opus first run ("opus_all", same span) while
+    Sonnet is not significantly worse than them; if it is, the kind drops to "canary", which brings the route's
+    own Opus side back. Recomputed from the window alone, so a kind is "off" only while its window's difference
+    stays significant."""
     from .effort import RAISED
     until = time.time() if until is None else until
     level = alarm_p(cfg)
@@ -656,8 +659,8 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
             for lb in task_labels(dict(r)):
                 if lb.startswith("auto_review:") and lb[12:].isdigit():
                     first.setdefault(int(lb[12:]), r["status"])
-    out = {k: {m: {"tasks": 0, "bad": 0, "share": 0.0} for m in ("sonnet", "opus")} for k in CODE_KINDS}
-    seen: dict = {k: [] for k in CODE_KINDS}   # Opus first-run starts per kind (CODE_SPREAD_S)
+    out = {k: {m: {"tasks": 0, "bad": 0, "share": 0.0} for m in ("sonnet", "opus", "opus_all")} for k in CODE_KINDS}
+    seen: dict = {k: {"opus": [], "opus_all": []} for k in CODE_KINDS}   # Opus first-run starts (CODE_SPREAD_S)
     every = {k: "full" for k in CODE_KINDS}
     for tid, task in tasks.items():
         r = last[tid]
@@ -670,10 +673,11 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
         kind = cheap[CODE_KEY] if side == "sonnet" else code_kind(task, cfg)
         if not side or kind not in out:
             continue
+        sides = [side]
         if side == "opus":   # the same population as Sonnet's: what the route would have sent there
             why = (_note(r).get(CODE_ROUTE_KEY) or {}).get("why")
-            if not (why in CODE_ELIGIBLE if why is not None else code_route(cfg, task, None, every)[1] == ""):
-                continue
+            same = why in CODE_ELIGIBLE if why is not None else code_route(cfg, task, None, every)[1] == ""
+            sides = ["opus", "opus_all"] if same else ["opus_all"]
         try:
             got = json.loads(task.get("result") or "{}")
         except (TypeError, ValueError):
@@ -683,21 +687,30 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
             or got.get("status") in ("failed", "needs_review") or first.get(tid) == "failed"
         if not bad and tid not in first:
             continue   # outcome not known yet: no review verdict
-        out[kind][side]["tasks"] += 1
-        out[kind][side]["bad"] += int(bad)
-        if side == "opus":
-            seen[kind].append(float(r["started"] or 0))
+        for m in sides:
+            out[kind][m]["tasks"] += 1
+            out[kind][m]["bad"] += int(bad)
+            if m != "sonnet":
+                seen[kind][m].append(float(r["started"] or 0))
+
+    def worse(v: dict, m: str) -> tuple[bool, float]:
+        """(Opus side m has ALARM_MIN tasks over CODE_SPREAD_S and Sonnet is significantly worse, p)."""
+        o = v[m]
+        p = worse_p(v["sonnet"]["bad"], v["sonnet"]["tasks"], o["bad"], o["tasks"])
+        return v["sonnet"]["share"] - o["share"] > QUALITY_GAP and p < level, p
     for k, v in out.items():
-        for m in ("sonnet", "opus"):
+        for m in ("sonnet", "opus", "opus_all"):
             v[m]["share"] = round(v[m]["bad"] / v[m]["tasks"], 3) if v[m]["tasks"] else 0.0
-        v["opus"]["span_s"] = round(max(seen[k]) - min(seen[k])) if seen[k] else 0
+            if m != "sonnet":
+                got = seen[k][m]
+                v[m]["span_s"] = round(max(got) - min(got)) if got else 0
         v["gap"] = round(v["sonnet"]["share"] - v["opus"]["share"], 3)
-        p = worse_p(v["sonnet"]["bad"], v["sonnet"]["tasks"], v["opus"]["bad"], v["opus"]["tasks"])
+        enough = {m: v[m]["tasks"] >= ALARM_MIN and v[m]["span_s"] >= CODE_SPREAD_S for m in ("opus", "opus_all")}
+        off, p = worse(v, "opus")
         v["p"] = round(p, 4)
-        enough = v["opus"]["tasks"] >= ALARM_MIN and v["opus"]["span_s"] >= CODE_SPREAD_S
-        v["state"] = "off" if enough and v["sonnet"]["tasks"] >= ALARM_MIN and v["gap"] > QUALITY_GAP \
-            and p < level else \
-            "full" if enough and v["sonnet"]["tasks"] >= CODE_FULL_MIN else "canary"
+        v["state"] = "off" if enough["opus"] and v["sonnet"]["tasks"] >= ALARM_MIN and off else \
+            "full" if v["sonnet"]["tasks"] >= CODE_FULL_MIN and (enough["opus"] or enough["opus_all"] and not worse(
+                v, "opus_all")[0]) else "canary"
     return out
 
 

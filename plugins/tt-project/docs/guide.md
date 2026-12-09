@@ -1347,7 +1347,8 @@ over the account's. Every hour the last 7 days of each kind are compared: a kind
 Sonnet fails its first review more than 10 points more often than Opus, on at least 5 tasks each, and a
 one-sided exact binomial test puts the gap below `route.code_sonnet.alarm_p` (default 0.05; 0 never moves it).
 Opus counts only tasks the route would have sent to Sonnet (pinned, outside-input and deep ones stay out), and
-its tasks must span at least a day. While a kind is back on Opus, `route.code_sonnet.probe_share` of its tasks
+its tasks must span at least a day. A kind on full sends all of those to Sonnet, so it stays full against every
+Opus task while Sonnet is not significantly worse than them, else it drops to the canary share. While a kind is back on Opus, `route.code_sonnet.probe_share` of its tasks
 (default 0.2; 0 holds them all) still run on Sonnet, so the comparison keeps getting new outcomes; the alert also
 quotes the daily guard's latest verdict, "not enough reviews to compare" included.
 It returns to Sonnet at the next hourly check once the gap stops being significant. A daily guard compares, over the last 24 h, the first-review fail rate of code tasks whose worker ran

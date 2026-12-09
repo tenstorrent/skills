@@ -1035,6 +1035,36 @@ def test_code_quality_compares_sonnet_with_opus_tasks_of_its_own_population_spre
     assert "has no row yet" in runclass.code_quality_text("new", v, 168)
 
 
+def test_a_full_code_kind_holds_against_kept_opus_runs_once_its_own_opus_side_is_gone(env):
+    """On "full" the route sends every task it may to Sonnet, so the only Opus runs left are kept ones (pinned,
+    deep, outside input): "full" holds against them while Sonnet is no worse, and drops to "canary" once it is."""
+    from ttp import runclass
+    p = make(env)
+    now = time.time()
+    sonnet = json.dumps({runclass.CHEAP_KEY: {"provider": "claude", "model": "sonnet", "effort": "high",
+                                              "class": "hard", runclass.CODE_KEY: "new"}})
+
+    def task(side, bad, ago, why=None):
+        t = p.db.add_task("t", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+        p.db.x("UPDATE tasks SET status='done', result=? WHERE id=?", (json.dumps({"status": "done"}), t))
+        note = sonnet if side == "sonnet" else json.dumps({runclass.CODE_ROUTE_KEY: {"to": "opus", "why": why}})
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+               (t, "worker", "claude", side, now - ago, "ok", 0.1, note))
+        r = p.db.add_task(f"Review #{t}", "", kind="review", tier="standard", priority=3, budget_usd=1.0)
+        p.db.x("UPDATE tasks SET status=?, labels=? WHERE id=?",
+               ("failed" if bad else "done", json.dumps([f"auto_review:{t}"]), r))
+    for i in range(30):   # Sonnet: 3 of 30 asked
+        task("sonnet", i < 3, 600.0 + i)
+    for i, why in enumerate(("user_pin", "deep", "untrusted_input", "user_pin", "deep", "deep")):
+        task("claude-opus-5-5", i == 0, 600.0 + i * 86400 / 2, why)
+    v = runclass.code_quality(p.db, {}, now - runclass.CODE_WINDOW_S, now)["new"]
+    assert v["opus"]["tasks"] == 0 and v["opus_all"]["tasks"] == 6 and v["state"] == "full"
+    for i in range(20):   # Sonnet now 23 of 50 asked: significantly worse than the kept Opus runs, never "off"
+        task("sonnet", True, 700.0 + i)
+    v = runclass.code_quality(p.db, {}, now - runclass.CODE_WINDOW_S, now)["new"]
+    assert v["state"] == "canary"
+
+
 def test_reviews_run_on_their_tiers_core_model_in_every_run_class(env):
     """A review judges work: it is neither routed to the chat provider nor put on the cheap core fallback,
     so every run of it, in every run class (a push-conflict fix's rebase run too), runs on its tier's core
