@@ -1459,6 +1459,28 @@ def change_quiet(alias: str, now: float, doc: dict | None = None) -> str:
     return _paused_why(_demand(alias, []))
 
 
+ALLOWS = ("reset", "power")   # what `--allows` on a change can permit (the `allows` field)
+
+
+def device_refusal(alias: str, kind: str, now: float | None = None) -> str:
+    """"" when an open, unexpired change on `alias` has `kind` ("reset" or "power") in its `allows` field and
+    nothing holds the machine (marked out of service, a machine-wide hold, a pause of a resource on it); else why
+    not. The entry's free text is never read (devguard.py)."""
+    from . import fleethold
+    now = time.time() if now is None else now
+    if o := outages(now).get(alias):
+        return _outage_why(o)
+    if hold := fleethold.active().get(alias):
+        return _hold_why(hold)
+    d = _demand(alias, [])
+    if paused := d["user"] + d["shared"] + d["paused"]:
+        return f"a resource on it is paused: {', '.join(paused)}"
+    if not any(kind in (c.get("allows") or ()) and float(c.get("expires") or 0) > now for c in changes({alias})):
+        return (f"no open machine change on {alias} allows {kind}; record one first: "
+                f"`ttp machines change add {alias} ... --allows {kind}`")
+    return ""
+
+
 def quiet_reason(c: dict, now: float, doc: dict | None = None) -> tuple[str, bool]:
     """(why condition `c` escalates no further, whether nobody is paged at all); ("", False) when it pages as
     usual (module doc: Quiet outages)."""

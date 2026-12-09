@@ -2725,6 +2725,11 @@ def cmd_waste(a) -> None:
 def cmd_guards(a) -> None:
     """`ttp guards [<project>]`: the project's rule checks, on or off, and the settings each reads."""
     from . import ruleguard
+    if a.selftest:
+        from . import devguard
+        res = devguard.selftest()
+        print("\n".join(f"{'ok  ' if ok else 'FAIL'} {name}{': ' + why if why else ''}" for name, ok, why in res))
+        sys.exit(0 if res and all(ok for _, ok, _ in res) else 1)
     p = need(a.name, sys.argv[1:]) if a.name else here()
     if not p:
         die("no tt-project project here; name one: `ttp guards <name>`")
@@ -13716,6 +13721,10 @@ def _machine_change(a) -> None:
         die("a power cycle cannot be backdated: --since is for a change already made")
     if a.allow_met_probe and not a.until_probe:
         die("--allow-met-probe goes with --until-probe")
+    allows = sorted({w for v in a.allows or [] for w in v.split(",") if w})
+    if bad := [w for w in allows if w not in ml.ALLOWS]:
+        die(f"--allows takes {' or '.join(ml.ALLOWS)}, not {', '.join(bad)}")
+    extra = {**({"user_msg": a.user_msg} if a.user_msg else {}), **({"allows": allows} if allows else {})}
     try:
         since = ml.parse_since(a.since, where=p) if a.since else None
         if a.until_task:
@@ -13725,7 +13734,7 @@ def _machine_change(a) -> None:
             ml.add_change(a.alias, a.what, a.undo, by, a.expires, a.until_probe, tid, expects=a.expect,
                           until_task=a.until_task, queue=queue, test=a.test, since=since, where=p,
                           auto_undo=a.auto_undo, allow_met_probe=a.allow_met_probe,
-                          extra={"user_msg": a.user_msg} if a.user_msg else None, order_end=_order_end_arg(a),
+                          extra=extra or None, order_end=_order_end_arg(a),
                           project=p if p and p.name == by else local_project(by) or p)
     except ValueError as e:
         die(str(e))
@@ -18046,6 +18055,8 @@ def ttp_parser():
     s = sub.add_parser("guards", help="read-only: the project's rule checks (protected paths, Slurm nodes, landing "
                                       "pushes, user-ordered undos), on or off, and the settings each reads")
     s.add_argument("name", nargs="?", help="the project (default: the one here)")
+    s.add_argument("--selftest", choices=["device"], help="prove the device reset and power refusals with fake tools "
+                                                          "only, in a scratch folder (exit 1 when one fails)")
     s.set_defaults(fn=cmd_guards)
     s = sub.add_parser("links", help="read-only: every ticket, PR and file reference in today's "
                                       "outgoing messages links, or the check names what does not")
@@ -19165,6 +19176,11 @@ def ttp_parser():
     c.add_argument("--allow-met-probe", dest="allow_met_probe", action="store_true",
                    help="record it even though its --until-probe passes already (the entry is overdue at once); "
                         "prints a warning")
+    c.add_argument("--allows", action="append", metavar="reset|power",
+                   help="what this change permits runs on the machine: `reset` (tt-smi reset forms, "
+                        "tt-device-mcp reset) or `power` (ipmitool power and raw, power or cycle forms); "
+                        "repeatable or comma-separated. Without it, a run's device reset and power commands "
+                        "there are refused (devguard.py); a held, paused or out machine is refused regardless")
     c.add_argument("--since", metavar="T",
                    help="backdate the change's start, for one already made: a delay back (2h) or an ISO time "
                         "(home zone unless it names one); not in the future, at most 7 days back")

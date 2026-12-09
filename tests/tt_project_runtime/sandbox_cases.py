@@ -56,8 +56,8 @@ def test_a_no_device_run_is_refused_device_commands_outside_a_device_lock(cmd, t
 
 
 @pytest.mark.parametrize("cmd", [
-    "ttp lock box-device -- tt-smi -r 0", "ttp lock box-device -- sudo tt-smi -glx_reset",
-    "ttp devq submit -- tt-smi -r", "ttp lock box-device -- cat {dev}/0",
+    "ttp lock box-device -- tt-topology -l mesh", "ttp lock box-device -- sudo tt-flash --fw-tar fw.tar",
+    "ttp devq submit -- tt-topology -l mesh", "ttp lock box-device -- cat {dev}/0",
     "ls -l {dev}/0", "stat {dev}", "pytest -q tests/x.py", "ttp clip -- ttp sandbox -- pytest -q", "tt-smi -s",
     "TTP_NO_DEVICE=0 pytest", "grep -rn {dev} src", "egrep -r {dev}/0 .", "rg {dev}", "ag {dev} src",
     "find {dev} -type c", "fd . {dev}", "git log -- {dev}", "git grep -n {dev}", "ls -la {dev}/", "tree {dev}",
@@ -72,7 +72,7 @@ def test_a_no_device_run_keeps_test_runs_listings_and_locked_device_commands(cmd
 def test_device_commands_pass_where_the_run_holds_a_device_or_the_host_has_none(device_host, no_device,
                                                                                 tmp_path, monkeypatch):
     call = _device_hook(monkeypatch, tmp_path, device_host=device_host, no_device=no_device)
-    out = call("tt-smi -r 0")
+    out = call("tt-topology -l mesh")   # a reset form is refused without a machine change that allows it (devguard.py)
     assert "permissionDecision" not in ((out or {}).get("hookSpecificOutput") or {}), out
 
 

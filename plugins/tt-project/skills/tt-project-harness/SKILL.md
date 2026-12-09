@@ -262,6 +262,17 @@ Company-wide practice; the long form is in the `tt-project:setup-box` skill's re
 - Reset a host's own chips with `tt-smi -glx_reset`, then rescan the root ports and recount the
   chips by BDF and tray. `tt-smi -r` is never used, not even as a fallback. Where glx_reset cannot
   run (no root, no NOPASSWD rule for it), no reset runs and the output says so.
+- A run cannot reset or power-cycle a machine unless an open machine change on it carries
+  `--allows reset` or `--allows power` (`ttp machines change add <alias> ... --allows reset`), and the
+  machine has no pause, hold or out-of-service mark. PATH wrappers for `tt-smi`, `ipmitool`,
+  `tt-device-mcp` and `sudo`, the shell hook and a Python audit hook (`runtime/sitecustomize.py`, which
+  reads every subprocess, exec and spawn of a tool by any path) refuse the forms (`tt-smi` with a
+  reset flag or `-glx_reset`, `ipmitool power <not status>`/`raw`/`chassis power`/`mc reset`,
+  `tt-device-mcp reset|power|cycle`), also behind `sudo`, `sh -c` and `ssh <alias>`.
+  `ttp guards --selftest device` proves them with fake tools. Not covered: Python started with `-I`/`-S` or
+  a scrubbed environment (no audit hook), a compiled program that execs a tool by absolute path, and a
+  command string handed to another program (`tt-device-mcp run '<cmd>'`). Tests put stubs first on PATH
+  and call tools by name.
 - Check sudo rights with `sudo -n -l` (or `sudo -n -l <command>`), never `sudo -n true`: a host
   may grant NOPASSWD only for specific commands.
 - Runs are unsandboxed: sudo, ssh and the host's network work as in a plain shell. A privileged

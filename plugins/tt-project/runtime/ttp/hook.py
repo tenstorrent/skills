@@ -1786,6 +1786,8 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
     if not why:
         why = device_command(commands, cmd)
     if not why:
+        why = device_reset(commands, cmd)
+    if not why:
         why = _guard("held_machine", held_machine(cmd))
     if not why:
         why = local_guard(payload)
@@ -2365,6 +2367,39 @@ def device_command(commands: str, cmd: str = "") -> str | None:
     return (f"this run holds no device (TTP_NO_DEVICE=1) on a device host, and `{hit[0]}` {hit[1]}. Device work "
             f"goes through the device broker: `ttp lock <device> -- <cmd>` (refused while the device is held "
             f"or paused) or `ttp devq`")
+
+
+def device_reset(commands: str, cmd: str = "", target: str | None = None, depth: int = 0) -> str | None:
+    """Why a command that names a device reset or power form (devguard.form) must not run: no open
+    machine-change entry allows it on the machine it targets (devguard.refusal), or that machine is held,
+    paused or out. Reads through wrappers and sudo, `sh -c` strings and `ssh <host> <command>` (the host's
+    machine; one that is not in the machines list refuses). The wrappers first on PATH refuse the same forms
+    when a tool is called by name; this layer covers a command named directly, by absolute path too."""
+    from . import devguard, heldwork, machines
+    for raw in _segments(commands, strip=False):
+        argv = _strip_prefix(raw)
+        name = os.path.basename(argv[0]) if argv else ""
+        inner, tgt = "", target
+        if name == "ssh":
+            rest, i = argv[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 1 + (len(rest[i]) == 2 and rest[i][1] in SSH_ARG_OPTS)
+            tgt, inner = (rest[i].rsplit("@", 1)[-1] if i < len(rest) else None), " ".join(rest[i + 1:])
+        elif name in SHELLS:
+            inner = next((argv[i + 1] for i, a in enumerate(argv[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), "")
+        if inner and depth < 3 and (hit := device_reset(inner, cmd, tgt, depth + 1)):
+            return hit
+        if not devguard.form(name, argv[1:]):
+            continue
+        try:
+            alias = (machines.here() or [None])[0] if tgt is None else heldwork.alias_for_host(tgt, machines.load())
+        except Exception:
+            alias = None
+        if text := devguard.refusal(name, argv[1:], alias):
+            if os.environ.get("TTP_RUN_DIR"):
+                _log_refusal(cmd or commands, kind="device_reset")
+            return text
+    return None
 
 
 def post_tool_use_failure(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:

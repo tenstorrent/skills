@@ -9,6 +9,9 @@ General device recovery is tt-buddy's (`skills/run/recovery.md`); this page adds
   `tt-smi -r` is never run on a Blackhole Galaxy, per the vendor's BH Galaxy reset documentation:
   it drops chips. Where glx_reset cannot run on a host, no reset runs and the output says so plainly.
 - Run glx_reset before and after every device run.
+  A tt-project run only gets to reset or power a machine once an open
+  `ttp machines change add <alias> ... --allows reset` (or `power`) entry covers it, and the machine
+  has no pause, hold or out-of-service mark; the harness refuses these commands otherwise.
 - After glx_reset, rescan the PCIe root ports and recount the chips by BDF and tray
   (`lspci -d 1e52:`).
 

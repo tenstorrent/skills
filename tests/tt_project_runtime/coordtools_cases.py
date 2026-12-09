@@ -1030,7 +1030,7 @@ def test_a_coordinator_run_holds_no_device_and_the_device_rule_binds_it(env, tmp
     # command is refused outside a device lock and runs inside one.
     assert _decide(tmp_path, "Bash", command="pytest tests/x.py") == "allow"
     assert _decide(tmp_path, "Bash", command="tt-smi -r 0") == "deny"
-    assert _decide(tmp_path, "Bash", command="ttp lock box-device -- tt-smi -r 0") == "allow"
+    assert _decide(tmp_path, "Bash", command="ttp lock box-device -- tt-topology -l mesh") == "allow"
     out, _ = coordtools.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": "sudo tt-smi -glx_reset"},
                                       "cwd": str(tmp_path)})
     spec = out["hookSpecificOutput"]
