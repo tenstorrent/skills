@@ -803,3 +803,31 @@ def test_a_scan_of_some_paths_does_not_shrink_the_saved_cache(tmp_path, monkeypa
     monkeypatch.setitem(slop._STATE, "loaded", 0)
     slop.scan(root, "HEAD", {"subsystems": []}, ["pkg/m000.py"], cache)
     assert len(json.loads(open(cache).read())["files"]) == 24
+
+
+def test_a_cache_save_removes_tmp_files_of_dead_writers_and_its_own_on_a_failed_write(tmp_path, monkeypatch):
+    """A writer killed mid-save leaves `<cache>.<pid>.tmp`; the next save removes it, keeps a live
+    writer's, and a save that fails removes its own half-written copy."""
+    import subprocess
+    from ttp import slop
+    cache = str(tmp_path / "cache.json")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    dead, live = f"{cache}.{gone.pid}.tmp", f"{cache}.{os.getppid()}.tmp"
+    for f in (dead, live):
+        open(f, "w").write("{")
+    slop._CACHE.clear()
+    monkeypatch.setitem(slop._STATE, "dirty", True)
+    slop._save(cache)
+    assert os.path.exists(cache) and not os.path.exists(dead) and os.path.exists(live)
+
+    monkeypatch.setitem(slop._STATE, "dirty", True)
+    real_replace = os.replace
+
+    def failing(a, b):
+        raise OSError("disk full")
+    monkeypatch.setattr(slop.os, "replace", failing)
+    slop._save(cache)
+    monkeypatch.setattr(slop.os, "replace", real_replace)
+    assert not os.path.exists(f"{cache}.{os.getpid()}.tmp")
+    assert sorted(os.listdir(tmp_path)) == sorted(["cache.json", os.path.basename(live)])

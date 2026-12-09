@@ -357,12 +357,40 @@ def _save(cache: str | None) -> None:
             _CACHE.pop(next(iter(_CACHE)))
         files = {f"{b}|{p}|{m}": {"test": i.test, **{f: getattr(i, f) for f in _Info.__slots__[2:]}}
                  for (b, p, m), i in _CACHE.items()}
+        _sweep_tmp(cache)
         tmp = f"{cache}.{os.getpid()}.tmp"
         try:
             with open(tmp, "w") as f:
                 json.dump({"version": VERSION, "files": files}, f)
             os.replace(tmp, cache)
             _STATE["dirty"] = False
+        except OSError:
+            try:   # a half-written copy of a large cache: never left on disk
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _sweep_tmp(cache: str) -> None:
+    """Remove the cache's `<cache>.<pid>.tmp` files whose writer is gone (a process killed mid-save leaves one)."""
+    d, name = os.path.split(cache)
+    try:
+        entries = os.listdir(d or ".")
+    except OSError:
+        return
+    for e in entries:
+        pid = e[len(name) + 1:-4] if e.startswith(name + ".") and e.endswith(".tmp") else ""
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            os.kill(int(pid), 0)
+            continue   # its writer still runs
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue   # alive under another user, or unknown: kept
+        try:
+            os.unlink(os.path.join(d, e))
         except OSError:
             pass
 
