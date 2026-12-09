@@ -85,19 +85,20 @@ def test_stale_stable_upgrade_rerun_only_warns_and_up_to_date_does_nothing(env, 
 
 
 def test_stale_stable_upgrade_auto_and_apply_never_refresh(env, monkeypatch):
-    """Only an upgrade by hand refreshes: the daemon's --auto and a task's --apply merge what is installed."""
+    """Only an upgrade by hand refreshes: the daemon's --auto and a task's --apply merge what is installed. An
+    upgrade's --no-refresh is passed on to the setup it runs, so that setup restarts no connection either."""
     import types
     from ttp import cli
     calls = []
-    monkeypatch.setattr(cli, "_refresh_stable_copy", lambda name: calls.append(name))
+    monkeypatch.setattr(cli, "_refresh_stable_copy", lambda name, setup_args=(): calls.append((name, setup_args)))
     monkeypatch.setattr(cli, "remote_entry", lambda name: None)
     monkeypatch.setattr(cli, "need", lambda name, argv: types.SimpleNamespace(name=name))
     monkeypatch.setattr(cli, "cyclenotice_paths", lambda p: [])
     monkeypatch.setattr(cli, "_cycle_hold", lambda *a, **k: (_ for _ in ()).throw(SystemExit(0)))
-    for extra in (["--auto"], ["--apply", "abc123"], []):
+    for extra in (["--auto"], ["--apply", "abc123"], [], ["--no-refresh"]):
         with pytest.raises(SystemExit):
             cli.main(["upgrade", "demo", *extra])
-    assert calls == ["demo"]
+    assert calls == [("demo", ()), ("demo", ("--no-refresh",))], "--no-refresh reaches the stable copy's setup"
 
 
 def test_stale_stable_setup_records_its_source_folder(env, tmp_path):

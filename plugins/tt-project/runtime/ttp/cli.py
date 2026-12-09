@@ -15073,6 +15073,22 @@ def cmd_install_check(a) -> None:
     release.install_command(a)
 
 
+NO_REFRESH_HELP = ("do not restart bridge sessions or kept tunnels (no connection drops, no other host reached); "
+                   "they pick up this release at their next restart")
+
+
+def _refresh_links(a) -> tuple[list[str], int]:
+    """Installed bridge sessions onto the current wrapper and kept tunnels onto the current command: their lines
+    and the bridge's exit code. `--no-refresh` restarts neither, so no connection drops and no other host is
+    reached; each picks up the release at its next restart."""
+    if a.no_refresh:
+        return ["bridge sessions and kept tunnels: not restarted (--no-refresh); they run this release "
+                "from their next restart"], 0
+    from . import bridge, tunnel
+    out, rc = bridge.refresh_checked()
+    return [*out, *tunnel.refresh_kept()], rc
+
+
 def _setup_refresh(a, cur: Path) -> int:
     """After `ttp setup` installs: the shortcut, marketplaces, notifier and access bridge pick up the new
     release, and the defaults for new projects are listed. The bridge's exit code (0: up)."""
@@ -15089,10 +15105,8 @@ def _setup_refresh(a, cur: Path) -> int:
     from . import notifier
     for ln in notifier.refresh(send_test=True, always=True):   # an installed notifier runs this code from now on
         print(ln)
-    from . import bridge
-    bridge_out, bridge_rc = bridge.refresh_checked()   # installed bridge sessions run the current wrapper from now on
-    from . import tunnel
-    for ln in [*bridge_out, *tunnel.refresh_kept()]:   # and kept tunnels the current command
+    bridge_out, bridge_rc = _refresh_links(a)
+    for ln in bridge_out:
         print(ln)
     print("defaults for new projects:")
     for ln in new_project_defaults_lines():
@@ -15535,11 +15549,11 @@ UPGRADE_REFRESHED = "TTP_UPGRADE_REFRESHED"    # set on the upgrade a refresh re
 REFRESH_SETUP_TIMEOUT_S = 900
 
 
-def _refresh_stable_copy(name: str) -> None:
+def _refresh_stable_copy(name: str, setup_args: tuple[str, ...] = ()) -> None:
     """`ttp upgrade` merges the stable copy's template (~/.tt-project/lib/current), so first bring that copy up
     to the newest release on this host: the checkout the last `ttp setup` used or Claude Code's plugin cache.
     It runs that release's `ttp setup` and re-runs this upgrade on the result; when it cannot, it says the
-    stable copy is older and names the command that refreshes it."""
+    stable copy is older and names the command that refreshes it. setup_args go to that `ttp setup`."""
     from . import release
     if os.environ.get("TTP_TEST_NO_REFRESH"):   # tests that never run a real setup of the checkout
         return
@@ -15552,7 +15566,7 @@ def _refresh_stable_copy(name: str) -> None:
     if not best or not release.is_newer(best[0], have) or release.forced_version() == have:
         return      # up to date, or a deliberate `ttp setup --force` downgrade stays as it is
     v, root = best
-    cmd = f"{shlex.quote(str(root / 'bin' / 'ttp'))} setup"
+    cmd = shlex.join([str(root / 'bin' / 'ttp'), "setup", *setup_args])
     why = ""
     if os.environ.get(UPGRADE_REFRESHED):
         why = "the refresh did not take"
@@ -15560,7 +15574,7 @@ def _refresh_stable_copy(name: str) -> None:
         print(f"the stable ttp at {cur} is {have}, older than {v} at {root}: installing {v} first ({cmd})",
               flush=True)
         try:
-            r = subprocess.run([sys.executable, str(root / "bin" / "ttp"), "setup"],
+            r = subprocess.run([sys.executable, str(root / "bin" / "ttp"), "setup", *setup_args],
                                timeout=REFRESH_SETUP_TIMEOUT_S)
             why = f"`{cmd}` exited {r.returncode}" if r.returncode else ""
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -15595,10 +15609,8 @@ def _refresh_local_services(a) -> int:
     from . import notifier
     for ln in notifier.refresh(send_test=not a.auto):   # this machine's notifier on the installed code too
         print(ln)
-    from . import bridge
-    bridge_out, bridge_rc = bridge.refresh_checked()   # and its bridge sessions
-    from . import tunnel
-    for ln in [*bridge_out, *tunnel.refresh_kept()]:   # and kept tunnels
+    bridge_out, bridge_rc = _refresh_links(a)
+    for ln in bridge_out:
         print(ln)
     from . import codexmarket
     for ln in codexmarket.once():   # and Codex's copy of tt-project, once per release
@@ -15639,7 +15651,7 @@ def _upgrade_holds(p: Project, a) -> None:
     """The holds an upgrade honours before it takes its lock (a held release, a cycle or deploy hold), and the stable copy's refresh."""
     _upgrade_held(p, a)
     if not a.auto and a.apply is None:
-        _refresh_stable_copy(p.name)
+        _refresh_stable_copy(p.name, ("--no-refresh",) if a.no_refresh else ())
     _cycle_hold(cyclenotice_paths(p), a, p, auto_rec=p if a.auto else None)
     _occupancy_hold(p, a, "deploy", auto_rec=p if a.auto else None)
 
@@ -19317,6 +19329,7 @@ def ttp_parser():
                    help="go ahead although a device broker announced a power cycle of this host (a warning is printed)")
     s.add_argument("--no-shortcut", action="store_true",
                    help="remove (and do not install) the plain /tt-project command for Claude Code")
+    s.add_argument("--no-refresh", action="store_true", help=NO_REFRESH_HELP)
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("uninstall", help="remove ttp for this user on this machine: stops and removes its services, "
@@ -19350,6 +19363,7 @@ def ttp_parser():
     s.add_argument("--release", action="store_true", help="lift the project's release hold")
     s.add_argument("--override-hold", action="store_true",
                    help="upgrade although a release hold stands (logged in the project's logs/upgrade.log)")
+    s.add_argument("--no-refresh", action="store_true", help=NO_REFRESH_HELP)
     s.set_defaults(fn=cmd_upgrade)
 
     s = sub.add_parser("alerts", help="list broadcast alerts or acknowledge one", allow_abbrev=False)

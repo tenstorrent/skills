@@ -21,7 +21,7 @@ description: "Start, connect to, and talk with a long-running tt-project: a loca
 
 | Step | Do |
 |---|---|
-| 1. Install | Run `<plugin-root>/bin/ttp setup` when `ttp` is missing or `ttp --version` is older than this plugin's version. Afterwards use `ttp`; projects pick up the new release by themselves. Setup also adds the plain `/tt-project` command for Claude Code (`ttp setup --no-shortcut` removes it). |
+| 1. Install | Run `<plugin-root>/bin/ttp setup` when `ttp` is missing or `ttp --version` is older than this plugin's version. Afterwards use `ttp`; projects pick up the new release by themselves. Setup also adds the plain `/tt-project` command for Claude Code (`ttp setup --no-shortcut` removes it). `--no-refresh` installs without restarting bridge sessions or kept tunnels. |
 | 2. Name | Get the project name. `ttp find <name>` says whether it exists. |
 | 3a. New | Follow `create.md`. |
 | 3b. Existing | `ttp connect <name> --label "<short chat label>"`. Keep the printed `chat:` id: it is this chat's own. Never listen or `--chat` on an id another chat printed: that relayer's replies would come here instead (the project refuses it). One relayer chat per project chat. |

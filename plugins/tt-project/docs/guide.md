@@ -4785,7 +4785,9 @@ and restarts, keeping running work. A push in flight holds it for `upgrade.push_
 minutes at most; after that it waits only for a push step (a rebase, the checks, the push itself)
 to end and starts between steps. A push whose process is gone holds nothing. While it is held,
 `ttp status` and the web app say why and since when. `ttp config <name> upgrade.auto false` turns that off;
-`ttp upgrade <name>` then merges by hand. `ttp upgrade` exits 75 when it changed nothing and the
+`ttp upgrade <name>` then merges by hand. `ttp setup` and `ttp upgrade` also restart this machine's bridge
+sessions and kept tunnels onto the new release; `--no-refresh` skips that, so no connection drops and no other
+host is reached, and each picks the release up at its next restart. `ttp upgrade` exits 75 when it changed nothing and the
 project finishes the upgrade itself (a merge conflict handed to its harness task, or retried by its
 daemon under `upgrade.auto`, which retries only a newer version), or when another upgrade or the
 daemon's landing of harness worktrees holds it, so a deploy script can count it as deferred. Exit 76

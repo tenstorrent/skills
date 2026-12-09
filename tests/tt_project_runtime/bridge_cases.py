@@ -3657,3 +3657,42 @@ def test_bridge_relay_exits_on_a_session_that_dies_quickly(tmp_path, capfd):
     rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
     assert rc == 0 and len(_calls(tmp_path / "s")) == 1
     assert "redialing at once" not in capfd.readouterr().err
+
+
+def _links_stubbed(tmp_path, monkeypatch):
+    """Bridge and tunnel refreshes recorded, and an `ssh` on PATH that records any call: nothing real runs."""
+    from ttp import bridge, tunnel
+    calls = []
+    monkeypatch.setattr(bridge, "refresh_checked", lambda: calls.append("bridge") or (["bridge: restarted"], 0))
+    monkeypatch.setattr(tunnel, "refresh_kept", lambda *a: calls.append("tunnel") or ["tunnel: replaced"])
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    log = tmp_path / "ssh.log"
+    (fake / "ssh").write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nexit 255\n")
+    (fake / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    return calls, log
+
+
+@pytest.mark.parametrize("cmd", ["setup", "upgrade"])
+@pytest.mark.parametrize("no_refresh", [False, True])
+def test_setup_and_upgrade_no_refresh_restart_no_bridge_session_or_kept_tunnel(env, tmp_path, monkeypatch, capsys,
+                                                                                cmd, no_refresh):
+    # cells: setup-no-refresh, upgrade-no-refresh
+    from ttp import cli, notifier, service
+    calls, ssh_log = _links_stubbed(tmp_path, monkeypatch)
+    monkeypatch.setattr(notifier, "refresh", lambda *a, **k: [])
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
+    monkeypatch.setattr(cli, "_upgrade", lambda *a, **k: None)   # the template merge is not under test
+    argv = ["setup", "--bin-dir", str(tmp_path / "bin"), "--force"] if cmd == "setup" else ["upgrade", make(env).name]
+    try:
+        cli.main(argv + (["--no-refresh"] if no_refresh else []))
+    except SystemExit as e:
+        assert e.code in (0, None, cli.RESTART_DEFERRED), capsys.readouterr()
+    out = capsys.readouterr().out
+    if no_refresh:
+        assert calls == [] and not ssh_log.exists(), (calls, out)
+        assert "bridge sessions and kept tunnels: not restarted (--no-refresh)" in out, out
+    else:
+        assert calls == ["bridge", "tunnel"], out
+        assert "bridge: restarted" in out and "tunnel: replaced" in out and "--no-refresh" not in out, out
