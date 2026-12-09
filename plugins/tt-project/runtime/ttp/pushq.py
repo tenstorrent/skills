@@ -367,7 +367,7 @@ DEP_WAIT_S = 7200
 STACK_ROWS = 12                 # the newest open rows status reads for the stack depth (stack_depth)
 STACK_GIT_S = 5                 # ... each ancestry check bounded, as `ttp status` and the web app wait for it
 PCT = 100                       # percent: the conflict shares status shows
-PATCH_ID_FIELDS = 2              # fields of a `git patch-id` line: the patch id and its commit
+PATCH_ID_FIELDS = 2             # fields of a `git patch-id` line: the patch id and its commit
 MIN_SHA_PREFIX = 7              # the shortest ref read as a sha prefix
 TURN_RENEW_DIV = 4              # a reserved push turn is renewed once this fraction of TURN_TTL_S has passed
 RATE_S = 86400                  # status counts the batches that landed approvals in this long
@@ -455,7 +455,7 @@ def _git(p: Project, *args: str, timeout: float = GIT_TIMEOUT_S, **kw) -> subpro
 
 def _asks(p: Project, ask: bool | None) -> bool:
     """Whether a lookup may ask the remote: never while a write transaction is open (it would hold the
-    lock as long as the network takes), so it reads the answer prefetch left before it opened."""
+    lock as long as the network takes), so it reads the answer prefetch_remote left before it opened."""
     return (not p.db.conn.in_transaction) if ask is None else ask
 
 
@@ -877,7 +877,7 @@ def _contains(p: Project, heads: list[str], commit: str) -> bool:
 
 
 def _verdicts(db, review: dict, branches: set[str], now: float) -> tuple[dict[int, int], set[int], dict[int, str]]:
-    """Per task with a branch (BRANCH_KINDS), the latest finished review covering it (see _covers)
+    """Per task with a branch (BRANCH_KINDS), the latest finished review covering it (see _shipped_tasks)
     within INHERIT_WINDOW_S, leaving out `review` itself and the tasks it covers: ({failed task: its
     review}, {passed tasks}, {task: branch})."""
     code = db.q("SELECT id, branch, labels FROM tasks WHERE %s AND branch IS NOT NULL AND branch!=''" % BRANCH_KINDS)
@@ -1029,7 +1029,7 @@ def carried(p: Project, task: dict, head: str, cfg: dict | None = None,
             since_start: bool = False) -> dict[int, list[str]]:
     """What check_approval would refuse in a head the daemon is about to queue a review of: {task id:
     ["<short sha> <subject>", ...]} of the commits `head` carries from other tasks whose latest review
-    failed (see _inherited), judged as the auto review of code task `task` will be. `since_start`: only
+    failed (see _inherited_commits), judged as the auto review of code task `task` will be. `since_start`: only
     those `task` brought in beyond the base it was told to build on (its fork point), not what that base
     already held. {} when the queue is off, the target was never fetched, or git fails or hangs: the
     approval still checks it."""
@@ -1056,7 +1056,7 @@ def _approval_entry(e: dict) -> dict:
 
 def prefetch_git(p: Project, task: dict, result: dict, cfg: dict | None = None) -> None:
     """Within the caller's gitmemo scope, before the transaction that judges `task`'s finished
-    hand-off: what _inherited reads from git for it. That is a review's approval (check_approval) or the
+    hand-off: what _inherited_commits reads from git for it. That is a review's approval (check_approval) or the
     commits a finished code task's head carries (carried, in Daemon._auto_review). Inside the
     transaction the same calls read the memo; one not read here (a moved head or tip) runs as before."""
     if result.get("status") != "done":
@@ -1075,7 +1075,7 @@ def prefetch_git(p: Project, task: dict, result: dict, cfg: dict | None = None) 
     tgt = target(p) if enabled(p, cfg) else None
     tip = _tracking_tip(p, *tgt) if tgt else ""
     if not tip or len(out) != len(entries) or not all(_HEX40.fullmatch(e["head"]) for e in out):
-        return   # check_approval refuses it before reading _inherited
+        return   # check_approval refuses it before reading _inherited_commits
     try:
         # the refs the review names, as check_approval reads them: a quoted hash is judged by one batched
         # cat-file and rev-lists of the branches it names (worktree._on_heads), history walks that must
@@ -1090,7 +1090,7 @@ def prefetch_git(p: Project, task: dict, result: dict, cfg: dict | None = None) 
 
 def _stray_markers(p: Project, head: str, tip: str) -> list[str]:
     """The conflict markers (conflictfix.stray_markers) a commit adds that `head` carries over `tip`, its
-    copies already on `tip` aside. Kept within a gitmemo scope, as _inherited."""
+    copies already on `tip` aside. Kept within a gitmemo scope, as _inherited_commits."""
     return gitmemo.cached(("pushq.markers", head, tip), lambda: conflictfix.stray_markers(
         str(p.root), "--cherry-pick", "--right-only", f"{tip}...{head}"))
 
@@ -1177,7 +1177,7 @@ def check_approval(p: Project, task: dict, entries: Any, cfg: dict | None = None
     pushed, so a head the reviewer did not name never goes out. A re-approval after a push conflict
     may name any commit, also after the review's own `ttp push` conflicted while the queue was off
     (_push_conflict); the commits it adds over the conflicting head are listed for the event. A
-    head that carries commits of another task whose latest review failed (see _inherited) is invalid
+    head that carries commits of another task whose latest review failed (see _inherited_commits) is invalid
     unless its entry lists that task under "inherited": the review judged them; "inherited" then
     names them per head for the event. A task of the review's own lineage (reviewcap.lineage) that an
     earlier valid approval of this same review accepted (JUDGED_KEY) stays accepted: its reviewer
@@ -1305,7 +1305,7 @@ def _entry_verdicts(p: Project, task: dict, entries: list[dict], conflicted: lis
 def _inherited_verdict(p: Project, task: dict, out: list[dict], tip: str | None,
                        accepted: dict[str, set[int]]) -> tuple[dict | None, dict[str, list[int]]]:
     """check_approval's check of the commits each head carries from tasks whose latest review failed
-    (_inherited): ({"invalid": why}, {}) for a head carrying one its entry does not list and the review's
+    (_inherited_commits): ({"invalid": why}, {}) for a head carrying one its entry does not list and the review's
     lineage did not judge earlier, else (None, {head: the tasks it carries})."""
     try:
         carried = _inherited_commits(p, task, out, tip, time.time()) if tip else {}
@@ -1337,7 +1337,7 @@ def _absent(p: Project, remote: str, branch: str, ask: bool | None = None) -> bo
     """Whether `remote` answers that it has no branch `branch` (one bounded `git ls-remote`), nor has
     the open PR's head repository when that is a fork (_on_fork). An unreachable remote is not an
     answer: False, so the approval is refused as before. Inside a transaction (see _asks) it reads the
-    answer prefetch got within ABSENT_TTL_S, else False."""
+    answer prefetch_remote got within ABSENT_TTL_S, else False."""
     key, now = (str(p.root), remote, branch), time.time()
     if not _asks(p, ask):
         hit = _absent_seen.get(key)
@@ -3109,7 +3109,7 @@ def _shipped_tasks(db, review: dict, rows: list[dict], code: list[dict] | Branch
 
 def settle_reviewed(db, now: float | None = None, only: set[int] | None = None) -> list[int]:
     """Close the tasks left in 'review' whose work shipped: code tasks, and those of another kind
-    (BRANCH_KINDS) with a branch on record. The latest review covering one (see _covers) is done, and
+    (BRANCH_KINDS) with a branch on record. The latest review covering one (see _shipped_tasks) is done, and
     the push queue pushed or landed its approval since the task entered review.
     A review that settles a push conflict on a branch of its own ships the task as well. `only`
     limits it to those task ids. Returns the ids closed. No git, no model."""
