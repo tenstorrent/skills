@@ -14550,6 +14550,8 @@ def test_a_light_run_that_waited_out_the_bound_starts_past_the_load_guard_on_the
     monkeypatch.setattr(checkcap, "cores", lambda: 64)
     monkeypatch.setattr(checkcap, "_load", lambda: 900.0)
     monkeypatch.setattr(checkcap, "cpu_demand", lambda: 900.0)
+    monkeypatch.setattr(checkcap, "_loadavg", lambda: 0.0)   # the start gate (start_hot) stays open
+    monkeypatch.setattr(testslots, "_relabel_lanes", lambda *_a: None)
     passes = [locks.try_take([checkcap.slot_dir() / f"{n}.lock"], "a run past the guard", "load-guard pass")
               for n in (testslots.LOAD_PASS, testslots.LOAD_URGENT, testslots.LOAD_FLOOR)]
     light, heavy = {"cls": "long", "est_s": 240.0}, {"cls": "long", "est_s": 1800.0}
@@ -14570,7 +14572,15 @@ def test_a_light_run_that_waited_out_the_bound_starts_past_the_load_guard_on_the
         assert any("light run" in m for m in told), told
         assert testslots.acquire("light 2", project_name="pb", wait_s=0.8, cost=light) is None, "one at a time"
         assert testslots.pool_gate({}, "pc", full=True, cost=light, since=old).startswith(testslots.LOAD_GATE)
+        lane = types.SimpleNamespace(gate=None)
+        assert not testslots.full_startable(lane, {}, "pc", "light 3", since=old, cost=light)
+        got.pop().close()
+        assert not testslots.full_startable(lane, {}, "pc", "heavy 2", since=old, cost=heavy)
+        assert testslots.full_startable(lane, {}, "pc", "light 3", since=old, cost=light), lane.gate
+        assert Path(testslots.reserved_pass().name).stem == testslots.LOAD_LIGHT, "ttp checks takes the light pass"
+        testslots.release_load_pass()
     finally:
+        testslots.release_load_pass()
         for g in (*got, *passes):
             if g is not None:
                 g.close()
