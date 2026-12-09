@@ -1269,14 +1269,17 @@ _LANDING_FIRST: contextvars.ContextVar[bool] = contextvars.ContextVar("ttp_landi
 
 
 def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict,
-                 here: Callable[[], Any] | None, proj: Project | None = None) -> tuple[Any, int]:
+                 here: Callable[[], Any] | None, proj: Project | None = None,
+                 release: Callable[[], None] | None = None) -> tuple[Any, int]:
     """_run_one, and a check spill_slot sent to a spill host that could not run it (BUSY: ssh, the host or
     its pool, never the change) once more here, in the slot `here()` takes: (the check that ran last, its
     exit code). A spill host's fault never holds the push. One whose spill wrapper declined the run (a busy
     host, _run_one's wrap_busy) goes to the next spill host with room first, and comes here only when none
     can take it, ahead of the project's other full checks (_LANDING_FIRST). With no `here` it never runs
     here (a suite sized for a spill host would run as one slow process on this one): (the check, BUSY).
-    `proj`: the project the checks run for (default: TTP_PROJECT's), named in the slot status record."""
+    `proj`: the project the checks run for (default: TTP_PROJECT's), named in the slot status record.
+    `release`: frees the first host's claim (its slot and machine lock) once that host declined, before the next
+    host is tried."""
     if proj is None and (base := os.environ.get("TTP_PROJECT")):
         proj = Project(base)
     rc = _run_one(cmd, repo, env, say, seen)
@@ -1286,6 +1289,9 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))
         off = checkspill.spill_off_add(off, host, False, busy=True)
+        if release is not None:
+            release()
+            release = None
         claim, nxt = _respill(was, off, say, f"spill host {host} is busy", proj)
         if claim is None:
             break

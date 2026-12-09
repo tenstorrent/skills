@@ -437,12 +437,9 @@ def drive(p: Project, job: dict, say=print) -> dict:
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
             try:
                 if claim is None and not sel:   # no spill host took it: here, in a checks slot
-                    began = time.time()
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
                                              run.workers, run.off, spill=not run.again)
                     ran = got.pop("ran", ran)
-                    if rc == 0 and not push.remote_host(ran):   # a spill host's first cap when it has no run yet
-                        checkwall.record_spill(p.state, cmd, "this host", time.time() - began)
                     reprobed = got.pop("claim_host", "")
                 else:
                     reprobed = ""
@@ -578,7 +575,7 @@ def _run_spilled(p: Project, claim, sent, cmd, repo: Path, env: dict, say, got: 
     if spill_s := checkwall.spill_cap(p, host, cmd):
         push.check_limit_s = min(spill_s, limit) if limit else spill_s
     try:
-        ran, rc = push._run_or_here(sent, repo, env, say, got, None, p)
+        ran, rc = push._run_or_here(sent, repo, env, say, got, None, p, release=claim.close if claim is not None else None)
     finally:
         push.check_limit_s = limit
     if rc == 0 and (host := push.remote_host(ran) or host):
@@ -590,7 +587,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
               off: str = "", spill: bool = True) -> int:
     """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it.
     `spill` False (the rerun of a run a spill host cut short): never to a spill host again, here only."""
-    from . import checkcap, checkspill, gatejudge, push, testslots
+    from . import checkcap, checkspill, checkwall, gatejudge, push, testslots
     spillable = checkspill.check_spills(cmd, p.config())
     claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable and spill else (None, cmd)
     if claim is not None:
@@ -629,6 +626,8 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             if (record := getattr(slot, "record", None)) is not None:
                 checkcap.record_held(p.state, record, held)
             checkspill.note_here(p.name, "", check=str(cmd))
+        if rc == 0:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
+            checkwall.record_spill(p.state, cmd, "this host", held)
         if stopped:
             say(f"local post-landing checks passed their {budget:g} s slot budget under host load; "
                 "the slot is released and the run is re-queued to spill")

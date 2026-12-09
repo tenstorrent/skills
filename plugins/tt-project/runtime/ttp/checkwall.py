@@ -37,7 +37,6 @@ before.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -145,8 +144,9 @@ def cap(p, now: float | None = None) -> tuple[float, str]:
 
 
 def spill_key(cmd) -> str:
-    """The short key of check command `cmd` in the spill run times (SPILL_LOG)."""
-    return hashlib.sha1(str(cmd).encode()).hexdigest()[:12]
+    """The key of check command `cmd` in the spill run times (SPILL_LOG): the one the run log and lane use."""
+    from . import cli
+    return cli._commands_hash([cmd])
 
 
 def record_spill(state: Path | None, cmd, host: str, seconds: float) -> None:

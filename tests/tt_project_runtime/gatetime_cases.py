@@ -1038,7 +1038,7 @@ def test_post_land_check_its_only_spill_host_cannot_run_runs_here_in_a_checks_sl
         def env(self):
             return {testslots.SLOTS_ENV: "8", testslots.XDIST_ENV: "8"}
 
-    def fake_check_slot(head, say, who="", priority="", proj=None, repo=None):
+    def fake_check_slot(head, say, who="", priority="", proj=None, repo=None, most=None):
         slots.append((priority, proj.name))
         return Slot()
 
@@ -1453,7 +1453,7 @@ def test_post_land_loaded_fallback_uses_a_claim_won_after_its_deadline(env, monk
         clock[0] = 2.0
         cmd.spilled = True
         return _PlClaim("check-host-a", closed), cmd
-    def run_or_here(sent, *args):
+    def run_or_here(sent, *args, **kwargs):
         seen.update(sent=sent, closed=list(closed))
         return sent, 0
     monkeypatch.setattr(postland, "_spill", late_claim)
@@ -1580,7 +1580,7 @@ def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_
     events = []
     claim = _types.SimpleNamespace(host="spill-h", workers=0, close=lambda: events.append("close"))
     monkeypatch.setattr(postland, "_spill", lambda p_, cmd, at, say, off="": (claim, cmd))
-    def spilled(sent, path, env_, say, got, _x, p_):
+    def spilled(sent, path, env_, say, got, _x, p_, release=None):
         events.append(f"spill limit {push.check_limit_s:g}")
         got.update(rc=124, text="")
         return _types.SimpleNamespace(spill_host="spill-h"), 124
@@ -1593,8 +1593,6 @@ def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_
     assert postland.tend(p, p.config()).startswith("post-landing checks started")
     assert postland.tend(p, p.config()).startswith(f"post-landing checks passed on {pushed[:10]}")
     assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here spill=False"], events
-    rows = [json.loads(x) for x in (p.state / checkwall.SPILL_LOG).read_text().splitlines()]
-    assert rows[-1]["host"] == "this host", "the rerun that passed here is a sample for the spill hosts' next cap"
 
 
 def test_a_loaded_host_spill_inside_the_local_fallback_is_capped_and_a_rerun_after_a_timeout_never_spills(
@@ -1611,7 +1609,7 @@ def test_a_loaded_host_spill_inside_the_local_fallback_is_capped_and_a_rerun_aft
     seen, asked = [], []
     claim = _types.SimpleNamespace(host="spill-h", close=lambda: seen.append("close"))
 
-    def spilled(sent, path, env_, say, got, _x, p_):
+    def spilled(sent, path, env_, say, got, _x, p_, release=None):
         seen.append(push.check_limit_s)
         return "ran", 0
 
@@ -1626,6 +1624,53 @@ def test_a_loaded_host_spill_inside_the_local_fallback_is_capped_and_a_rerun_aft
     assert push.check_limit_s != checkwall.FACTOR * 200, "the project's limit is restored"
     assert postland._here_run(p, cmd, "a" * 40, tmp_path, {}, lambda _l: None, {}, 1, spill=False) == gatejudge.BUSY
     assert asked == [1], "no spill host is asked again once one cut the run short"
+
+
+def test_a_run_passing_here_is_a_sample_of_its_own_time_not_its_slot_wait(env, tmp_path, monkeypatch):
+    """postland._here_run keeps the held time of a passing local run for the spill hosts' next cap, never the time
+    it waited for its checks slot."""
+    import types as _types
+    from ttp import checkwall, postland, push
+    p = make(env)
+    cmd = push.check_list([_PL_PASS])[0]
+    clock = [0.0]
+    monkeypatch.setattr(postland, "time", _types.SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    class Slot:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def env(self):
+            return {}
+    def slot(*a, **k):
+        clock[0] += 3000   # the wait for the slot
+        return Slot()
+    def run_one(*a, **k):
+        clock[0] += 20
+        return 0
+    monkeypatch.setattr(push, "check_slot", slot)
+    monkeypatch.setattr(push, "_run_one", run_one)
+    assert postland._here_run(p, cmd, "a" * 40, tmp_path, {}, lambda _l: None, {}, 1, spill=False) == 0
+    rows = [json.loads(x) for x in (p.state / checkwall.SPILL_LOG).read_text().splitlines()]
+    assert [(r["host"], r["s"]) for r in rows] == [("this host", 20.0)]
+
+
+def test_a_busy_spill_host_s_claim_is_released_before_the_next_host_is_tried(tmp_path, monkeypatch):
+    """push._run_or_here: a spill host that declined the run (busy) is released through `release` before the next
+    host is claimed, so its slot and machine lock are never held while nothing of ours runs there."""
+    import types as _types
+    from ttp import push
+    cmd = push.check_list(["exit 75"])[0]
+    cmd.spilled, cmd.was, cmd.spill_host, cmd.wrap_busy = True, push.check_list(["true"])[0], "spill-a", "busy"
+    events = []
+    monkeypatch.setattr(push, "_run_one", lambda c, *a: push.BUSY if c is cmd else events.append("next host runs") or 0)
+    def respill(was, off, say, why, proj, held=False):
+        events.append("claim next")
+        return _types.SimpleNamespace(host="spill-b", close=lambda: events.append("close next")), "moved"
+    monkeypatch.setattr(push, "_respill", respill)
+    got = push._run_or_here(cmd, tmp_path, {}, lambda _l: None, {}, None, None, release=lambda: events.append("release first"))
+    assert got == ("moved", 0)
+    assert events == ["release first", "claim next", "next host runs", "close next"], events
 
 
 def _budget_env(monkeypatch, workers=8):
