@@ -662,10 +662,12 @@ def test_code_tasks_take_sonnet_by_kind_canary_then_full_and_opus_keeps_pins_and
     assert (got["model"], got["effort"], got[runclass.CODE_KEY]) == ("sonnet", "high", "new") and "canary" in got["why"]
     other = next(i for i in ids if i not in picked)
     assert runclass.core_cheap({}, {**t, "id": other}, "hard", "standard", "claude") is None
-    # Full: every task of the kind; off: none; a kind's state never moves another kind.
+    # Full: every task of the kind; off: only its probe share; held: none; a kind's state never moves another kind.
     full = {"new": "full"}
     assert runclass.core_cheap({}, {**t, "id": other}, "hard", "standard", "claude", None, None, full)["model"] == "sonnet"
-    assert runclass.core_cheap({}, {**t, "id": tid}, "hard", "standard", "claude", None, None, {"new": "off"}) is None
+    assert runclass.core_cheap({}, {**t, "id": other}, "hard", "standard", "claude", None, None, {"new": "off"}) is None
+    assert runclass.core_cheap({}, {**t, "id": tid}, "hard", "standard", "claude", None, None,
+                               {"new": runclass.CODE_HELD}) is None
     cont = {**t, "id": tid, "labels": '["continues:5"]'}
     assert runclass.core_cheap({}, cont, "hard", "standard", "claude", None, None, {"new": "off"})[runclass.CODE_KEY] == "continue"
     # Opus keeps needs_deep, pins, tier-up retries, other tiers and device runs (by resource, not by words).
