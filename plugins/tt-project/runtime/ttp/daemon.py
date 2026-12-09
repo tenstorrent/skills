@@ -2858,9 +2858,10 @@ class Daemon:
 
     def _code_state(self) -> dict:
         """runclass.CODE_STATE_KV: {code kind: "full" | "canary" | "off"}; {} (all canary) when unset or bad. A
-        daily guard trip (runclass.guard_held) holds every kind off until `route.code_sonnet` changes."""
+        daily guard trip (runclass.guard_held) holds every kind (runclass.CODE_HELD: no probe share) until
+        `route.code_sonnet` changes."""
         if runclass.guard_held(self.p.db, self.cfg):
-            return {k: "off" for k in runclass.CODE_KINDS}
+            return {k: runclass.CODE_HELD for k in runclass.CODE_KINDS}
         try:
             got = json.loads(self.p.db.kv(runclass.CODE_STATE_KV, "") or "{}")
         except (TypeError, ValueError):
@@ -2926,10 +2927,12 @@ class Daemon:
             old = self._code_state()
             self.p.db.set_kv(runclass.CODE_STATE_KV, json.dumps({k: v["state"] for k, v in q.items()}))
             for k, v in q.items():
-                if v["state"] == "off" and old.get(k) != "off":
+                if v["state"] == "off" and old.get(k) not in ("off", runclass.CODE_HELD):
+                    probe = (runclass.code_settings(self.cfg) or {}).get("probe_share", 0.0)
+                    guard = (runclass.guard_report(self.p.db, self.cfg, 1)["rows"] or [None])[-1]
                     self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
-                                (now, "daemon", "run_class_quality", "normal",
-                                 runclass.code_quality_text(k, v, runclass.CODE_WINDOW_S / 3600)[:500], "queued"))
+                                (now, "daemon", "run_class_quality", "normal", runclass.code_quality_text(
+                                    k, v, runclass.CODE_WINDOW_S / 3600, probe, guard)[:1500], "queued"))
         # The daily code-route guard: Sonnet high against Opus high by worker model; a trip holds code on Opus, told once.
         if now - getattr(self, "_code_guard_checked", 0.0) >= 3600:
             self._code_guard_checked = now

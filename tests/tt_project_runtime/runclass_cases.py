@@ -738,6 +738,12 @@ def test_review_fixes_take_the_code_sonnet_route_with_their_own_state_and_opus_k
                                "claude", None, None, full)[runclass.CODE_KEY] == "review_fix"
 
 
+def _opus_back(t: int) -> float:
+    """How far back an Opus task's first run starts: task ids spread them over 3 days, so code_quality's Opus
+    side spans runclass.CODE_SPREAD_S."""
+    return (t % 3) * 86400.0
+
+
 def test_review_fix_quality_has_its_own_alarm_judged_by_the_first_run_and_its_first_re_review(env):
     from ttp import runclass
     p = make(env)
@@ -751,8 +757,8 @@ def test_review_fix_quality_has_its_own_alarm_judged_by_the_first_run_and_its_fi
         note = json.dumps({runclass.CHEAP_KEY: {"provider": "claude", "model": "sonnet", "effort": "high",
                                                 "class": "hard", runclass.CODE_KEY: "review_fix"}}) if sonnet else None
         p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5", now - 900,
-                "failed" if escalated else "ok", 0.1, note))
+               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5",
+                now - 900 - (0 if sonnet else _opus_back(t)), "failed" if escalated else "ok", 0.1, note))
         if escalated:   # retried a tier up on Opus, which passed: still bad, on the side it started on
             p.db.x("UPDATE tasks SET tier='deep', tier_source='retry_tier_up' WHERE id=?", (t,))
             p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd) VALUES(?,?,?,?,?,?,?)",
@@ -789,7 +795,8 @@ def test_code_quality_moves_a_kind_full_when_sonnet_matches_opus_and_back_to_opu
         note = json.dumps({runclass.CHEAP_KEY: {"provider": "claude", "model": "sonnet", "effort": "high",
                                                 "class": "hard", runclass.CODE_KEY: "new"}}) if sonnet else None
         p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5", now - 600, "ok", 0.1, note))
+               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5",
+                now - 600 - (0 if sonnet else _opus_back(t)), "ok", 0.1, note))
         if review:   # its first review: changes asked when bad
             r = p.db.add_task(f"Review #{t}", "", kind="review", tier="standard", priority=3, budget_usd=1.0)
             p.db.x("UPDATE tasks SET status=?, labels=? WHERE id=?",
@@ -846,8 +853,8 @@ def test_code_quality_needs_a_significant_difference_to_move_a_kind_off_and_reco
         t = p.db.add_task("t", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
         p.db.x("UPDATE tasks SET status='done', result=?, labels='[]' WHERE id=?", (json.dumps({"status": "done"}), t))
         p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5", now - 600, "ok", 0.1,
-                note if sonnet else None))
+               (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5",
+                now - 600 - (0 if sonnet else _opus_back(t)), "ok", 0.1, note if sonnet else None))
         r = p.db.add_task(f"Review #{t}", "", kind="review", tier="standard", priority=3, budget_usd=1.0)
         p.db.x("UPDATE tasks SET status=?, labels=? WHERE id=?",
                ("failed" if bad else "done", json.dumps([f"auto_review:{t}"]), r))
@@ -901,14 +908,14 @@ def test_code_quality_counts_a_task_retried_a_tier_up_as_bad_on_the_model_it_sta
         t = p.db.add_task("t", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
         if escalated:   # its first run failed; the retry ran a tier up on Opus and passed
             p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-                   (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5", now - 900, "failed", 0.1,
-                    sonnet_note if sonnet else None))
+                   (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5",
+                    now - 900 - (0 if sonnet else _opus_back(t)), "failed", 0.1, sonnet_note if sonnet else None))
             p.db.x("UPDATE tasks SET tier='deep', tier_source='retry_tier_up' WHERE id=?", (t,))
         p.db.x("UPDATE tasks SET status='done', result=? WHERE id=?", (json.dumps({"status": "done"}), t))
         if not escalated:
             p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
-                   (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5", now - 600, "ok", 0.1,
-                    sonnet_note if sonnet else None))
+                   (t, "worker", "claude", "sonnet" if sonnet else "claude-opus-5-5",
+                    now - 600 - (0 if sonnet else _opus_back(t)), "ok", 0.1, sonnet_note if sonnet else None))
         else:
             p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd) VALUES(?,?,?,?,?,?,?)",
                    (t, "worker", "claude", "claude-opus-5-5", now - 600, "ok", 0.5))
@@ -939,6 +946,93 @@ def test_code_quality_counts_a_task_retried_a_tier_up_as_bad_on_the_model_it_sta
     q = runclass.code_quality(p.db, {}, now - runclass.CODE_WINDOW_S, now)["new"]
     assert (q["sonnet"]["tasks"], q["sonnet"]["bad"], q["opus"]["tasks"], q["opus"]["bad"]) == (5, 4, 6, 1)
     assert q["state"] == "off"
+
+
+def test_an_off_code_kind_keeps_a_stable_probe_share_on_sonnet_but_a_guard_hold_keeps_none(env):
+    """A kind the hourly check moved off still sends a stable probe share of its tasks to Sonnet, so new
+    outcomes keep reaching its window; probe_share 0 holds them all, and a daily guard trip (CODE_HELD) keeps
+    every task on Opus, a sonnet code arm included."""
+    from ttp import codearm, runclass
+    tasks = [{"id": i, "kind": "code", "tier": "standard", "title": "x", "labels": "[]"} for i in range(1, 401)]
+    assert runclass.code_settings({})["probe_share"] == runclass.CODE_PROBE == 0.2
+
+    def on_sonnet(cfg, state):
+        out = []
+        for t in tasks:
+            note, why = runclass.code_route(cfg, t, None, state)
+            assert bool(note) != bool(why) and why in ("", "quality_hold"), (t["id"], why)
+            if note:
+                assert note[runclass.CODE_KEY] == "new" and "probe while held off" in note["why"]
+                out.append(t["id"])
+        return out
+    probed = on_sonnet({}, {"new": "off"})
+    assert probed == [t["id"] for t in tasks if runclass.canary(t["id"], runclass.CODE_PROBE)]
+    assert 0.1 * len(tasks) < len(probed) < 0.3 * len(tasks)
+    assert probed == on_sonnet({}, {"new": "off"})   # stable: the same tasks every time
+    assert on_sonnet({"route": {"code_sonnet": {"probe_share": 0}}}, {"new": "off"}) == []
+    assert len(on_sonnet({"route": {"code_sonnet": {"probe_share": 1}}}, {"new": "off"})) == len(tasks)
+    for bad in (True, "x", -1, 2):   # a bad value keeps the default
+        assert runclass.code_settings({"route": {"code_sonnet": {"probe_share": bad}}})["probe_share"] == 0.2
+    assert on_sonnet({}, {"new": runclass.CODE_HELD}) == []
+    arm = {"arm": "sonnet", "run": "sonnet", "why": ""}
+    assert codearm.code_state({"new": runclass.CODE_HELD}, arm)["new"] == runclass.CODE_HELD
+    assert on_sonnet({}, codearm.code_state({"new": runclass.CODE_HELD}, arm)) == []
+    t = tasks[probed[0] - 1]
+    assert runclass.code_decision({}, t, "hard", "standard", "claude", None, {"new": runclass.CODE_HELD}) == \
+        {"to": "opus", "why": "quality_hold"}
+
+
+def test_code_quality_compares_sonnet_with_opus_tasks_of_its_own_population_spread_over_two_days(env):
+    """Only Opus runs the route would have sent to Sonnet count (a pinned, untrusted or deep one stays out), and
+    a kind moves off only once those Opus runs span a day; the alarm quotes the probe share and the daily guard's
+    latest row, "not enough reviews to compare" included."""
+    from ttp import runclass
+    from ttp.daemon import Daemon
+    p = make(env)
+    now = time.time()
+    sonnet = json.dumps({runclass.CHEAP_KEY: {"provider": "claude", "model": "sonnet", "effort": "high",
+                                              "class": "hard", runclass.CODE_KEY: "new"}})
+
+    def task(side, bad, ago=600.0, why=None, labels="[]", **cols):
+        t = p.db.add_task("t", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+        p.db.x("UPDATE tasks SET status='done', result=?, labels=? WHERE id=?", (json.dumps({"status": "done"}),
+                                                                                  labels, t))
+        for k, v in cols.items():
+            p.db.x(f"UPDATE tasks SET {k}=? WHERE id=?", (v, t))
+        note = sonnet if side == "sonnet" else json.dumps(
+            {runclass.CODE_ROUTE_KEY: {"to": "opus", "why": why}}) if why else None
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?)",
+               (t, "worker", "claude", side, now - ago, "ok", 0.1, note))
+        r = p.db.add_task(f"Review #{t}", "", kind="review", tier="standard", priority=3, budget_usd=1.0)
+        p.db.x("UPDATE tasks SET status=?, labels=? WHERE id=?",
+               ("failed" if bad else "done", json.dumps([f"auto_review:{t}"]), r))
+    for _ in range(5):   # Sonnet: 5 of 5 changes asked
+        task("sonnet", True)
+    for i in range(5):   # Opus, same population, all clean, but within the last hour
+        task("claude-opus-5-5", False, ago=600.0 + i, why="canary_share" if i % 2 else None)
+    # Kept runs never count on the Opus side: a pin, outside input, a deep ask, or a note naming a kept reason.
+    task("claude-opus-5-5", False, ago=3 * 86400, model="claude-opus-5-5")
+    task("claude-opus-5-5", False, ago=3 * 86400, labels='["untrusted_input"]')
+    task("claude-opus-5-5", False, ago=3 * 86400, labels='["needs_deep"]')
+    task("claude-opus-5-5", False, ago=3 * 86400, why="user_pin")
+    v = runclass.code_quality(p.db, {}, now - runclass.CODE_WINDOW_S, now)["new"]
+    assert (v["sonnet"]["tasks"], v["sonnet"]["bad"], v["opus"]["tasks"]) == (5, 5, 5)
+    assert v["p"] < runclass.ALARM_P and v["opus"]["span_s"] < runclass.CODE_SPREAD_S and v["state"] == "canary"
+    task("claude-opus-5-5", False, ago=2 * 86400, why="quality_hold")   # an Opus task two days back
+    v = runclass.code_quality(p.db, {}, now - runclass.CODE_WINDOW_S, now)["new"]
+    assert v["opus"]["tasks"] == 6 and v["opus"]["span_s"] >= runclass.CODE_SPREAD_S and v["state"] == "off"
+    # The hourly alarm names the probe share and the daily guard's state, here too few reviews to compare.
+    p.db.set_kv(runclass.GUARD_DAYS_KV, [runclass.guard_check(p.db, {}, now)])
+    d = Daemon(p.base)
+    d._run_class_checked = d._code_quality_checked = d._code_guard_checked = 0.0
+    d.watch_run_classes()
+    assert d._code_state()["new"] == "off"
+    ev = p.db.q("SELECT text FROM events WHERE kind='run_class_quality'")
+    assert len(ev) == 1
+    for s in ("5/5", "0/6 Opus tasks the route would have sent", "20% probe share", "probe_share",
+              "daily guard", "does not confirm it", "not enough reviews to compare"):
+        assert s in ev[0]["text"], s
+    assert "has no row yet" in runclass.code_quality_text("new", v, 168)
 
 
 def test_reviews_run_on_their_tiers_core_model_in_every_run_class(env):
@@ -1250,7 +1344,7 @@ def test_code_route_guard_trip_holds_code_on_opus_until_the_setting_changes_and_
     p.db.set_kv(runclass.CODE_STATE_KV, json.dumps({"new": "full"}))
     d = Daemon(p.base)
     d.watch_run_classes()
-    assert d._code_state() == {k: "off" for k in runclass.CODE_KINDS}
+    assert d._code_state() == {k: runclass.CODE_HELD for k in runclass.CODE_KINDS}
     t = {"id": 1, "kind": "code", "tier": "standard", "title": "x", "labels": "[]"}
     assert runclass.core_cheap(d.cfg, t, "hard", "standard", "claude", None, None, d._code_state()) is None
     ev = p.db.q("SELECT severity, text FROM events WHERE kind='code_route_guard'")
@@ -1259,7 +1353,7 @@ def test_code_route_guard_trip_holds_code_on_opus_until_the_setting_changes_and_
     # The hourly loop never flips it back, and the daily row is not redone within the day.
     d._run_class_checked = d._code_quality_checked = d._code_guard_checked = 0.0
     d.watch_run_classes()
-    assert d._code_state()["new"] == "off"
+    assert d._code_state()["new"] == runclass.CODE_HELD
     assert runclass.guard_run(p.db, d.cfg, now + 3600) is None
     assert len(p.db.kv(runclass.GUARD_DAYS_KV)) == 1
     # A day later still tripped: held, recorded, no second alert.

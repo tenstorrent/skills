@@ -386,11 +386,11 @@ def code_state(state: dict, arm: dict | None) -> dict:
     decided it) but keeps a quality hold; a bounce keeps it on Opus (runclass "needs_opus")."""
     if not arm:
         return state
-    from .runclass import CODE_KINDS
+    from .runclass import CODE_HELD, CODE_KINDS
     if arm["run"] == "opus":
         return {**state, "arm": "opus"}
     if arm["run"] == "sonnet":
-        return {**{k: "full" for k in CODE_KINDS}, **{k: v for k, v in state.items() if v == "off"}}
+        return {**{k: "full" for k in CODE_KINDS}, **{k: v for k, v in state.items() if v in ("off", CODE_HELD)}}
     return state
 
 

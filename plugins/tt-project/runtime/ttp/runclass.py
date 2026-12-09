@@ -46,8 +46,12 @@ had CODE_FULL_MIN tasks with a known outcome over CODE_WINDOW_S and its bad shar
 first review asked for changes) is within QUALITY_GAP of Opus's; "off" once it is worse by more, with
 ALARM_MIN tasks each, and the difference is significant: worse_p (a one-sided exact binomial test of Sonnet's bad
 count against Opus's smoothed bad share) below ALARM_P (`route.code_sonnet.alarm_p`; 0 never moves a kind off), so a
-few bad tasks never move a kind (the daemon raises one run_class_quality event when a kind moves back to Opus; the
-next hourly recompute brings it back once the difference is no longer significant); else
+few bad tasks never move a kind (the daemon raises one run_class_quality event when a kind moves back to Opus, with
+the daily guard's latest verdict beside it; the next hourly recompute brings it back once the difference is no
+longer significant). The Opus side is the route's own population (CODE_ELIGIBLE: pinned, untrusted, deep and other
+kept runs stay out) and must span CODE_SPREAD_S before a kind moves off or full. An "off" kind keeps a stable
+CODE_PROBE share of its tasks on Sonnet (`route.code_sonnet.probe_share`; 0 holds them all), so its window keeps
+fresh evidence and never only ages out; a daily guard trip (CODE_HELD) keeps no probe share; else
 "canary": a stable CODE_CANARY share of its tasks (by task id; `route.code_sonnet.share`). Each kind has its
 own state and alarm. Review fixes take this route though route.kept_core keeps them off every other one, except
 a fix after REVIEW_ROUND_MAX failed reviews where the round is known (review_round). Urgent code takes it too
@@ -136,8 +140,12 @@ ROUND_LABEL = "review_round:"   # the daemon's fix task: review_round:<failed re
 CODE_MODEL = {"model": "sonnet", "effort": "high"}
 CODE_EFFORT_MIN = "high"          # a code-kind run on Sonnet never runs below it (code_effort)
 CODE_CANARY = 0.2
+CODE_PROBE = 0.2                  # `route.code_sonnet.probe_share`: the share of an "off" kind's tasks still on Sonnet
 CODE_FULL_MIN = 30
 CODE_WINDOW_S = 7 * 86400.0
+CODE_SPREAD_S = 86400.0           # Opus's first runs in the window span at least this before a kind moves off or full
+CODE_HELD = "held"                # a kind's state while the daily guard holds it: off, with no probe share
+CODE_ELIGIBLE = ("quality_hold", "canary_share")   # an Opus run the route would have sent to Sonnet but for its state
 CODE_STATE_KV = "code_sonnet_state"
 CODE_ROUTE_KEY = "code_route"    # a code run's note: {"to", "why"} (code_decision)
 # Why a code run stays on Opus (code_route): the stats and the share alarm count these.
@@ -372,7 +380,7 @@ def review_round(task: dict | None) -> int:
 
 
 def code_settings(cfg: dict) -> dict | None:
-    """{"share", "kinds"} for the code route, or None when it is off (`route.code_sonnet` or
+    """{"share", "probe_share", "kinds"} for the code route, or None when it is off (`route.code_sonnet` or
     `route.core_cheap` false)."""
     r = cfg.get("route") or {}
     got = r.get("code_sonnet")
@@ -384,7 +392,7 @@ def code_settings(cfg: dict) -> dict | None:
         else CODE_CANARY
     kinds = got.get("kinds")
     kinds = tuple(k for k in kinds if k in CODE_KINDS) if isinstance(kinds, list) else CODE_KINDS
-    return {"share": share, "kinds": kinds}
+    return {"share": share, "probe_share": num_in(got.get("probe_share"), 0, 1, CODE_PROBE), "kinds": kinds}
 
 
 def canary(task_id, share: float) -> bool:
@@ -395,7 +403,8 @@ def canary(task_id, share: float) -> bool:
 
 def code_sonnet(cfg: dict, task: dict | None, picked: dict | None = None, state: dict | None = None) -> dict | None:
     """The cheap note for a code run that takes CODE_MODEL, else None (Opus): see the module docstring.
-    `state`: {kind: "full" | "canary" | "off"} (the daemon's CODE_STATE_KV; a kind missing is canary)."""
+    `state`: {kind: "full" | "canary" | "off" | CODE_HELD} (the daemon's CODE_STATE_KV, CODE_HELD for every kind
+    while the daily guard holds; a kind missing is canary)."""
     return code_route(cfg, task, picked, state)[0]
 
 
@@ -440,12 +449,13 @@ def code_route(cfg: dict, task: dict | None, picked: dict | None = None,
     if (picked or {}).get("by") == "retry":
         return None, "retry"
     mode = (state or {}).get(kind) or "canary"
-    if mode == "off":
-        return None, "quality_hold"
-    if mode != "full" and not canary(task.get("id"), on["share"]):
+    if mode == CODE_HELD or mode == "off" and not canary(task.get("id"), on["probe_share"]):
+        return None, "quality_hold"   # an off kind keeps a probe share on Sonnet, so its evidence never freezes
+    if mode not in ("full", "off") and not canary(task.get("id"), on["share"]):
         return None, "canary_share"
+    how = {"full": "within quality of Opus", "off": "probe while held off"}.get(mode, "canary")
     return ({"provider": CHEAP_PROVIDER, **CODE_MODEL, "class": "hard", CODE_KEY: kind,
-             "why": f"code {kind} on Sonnet ({'within quality of Opus' if mode == 'full' else 'canary'})"}, "")
+             "why": f"code {kind} on Sonnet ({how})"}, "")
 
 
 def code_decision(cfg: dict, task: dict | None, cls: str, tier: str, provider: str, picked: dict | None = None,
@@ -625,13 +635,16 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
     run or the task failed, a retry raised its tier, a needs_review or failed hand-off, or its first review
     (auto_review:<id>) asked for changes. "p": worse_p of Sonnet's bad count against Opus's share. "state": "off"
     (ALARM_MIN each, Sonnet worse by more than QUALITY_GAP and p below alarm_p(cfg)), "full" (CODE_FULL_MIN Sonnet
-    tasks, ALARM_MIN Opus ones, within QUALITY_GAP) or "canary". Recomputed from the window alone, so a kind is
-    "off" only while its window's difference stays significant."""
+    tasks, ALARM_MIN Opus ones, within QUALITY_GAP) or "canary". Opus counts only the route's own population: a
+    run whose CODE_ROUTE_KEY note says the route would have sent it to Sonnet but for its state (CODE_ELIGIBLE),
+    or, with no note, a task code_route would send there now; pinned, untrusted, deep and other kept runs stay
+    out. Neither "off" nor "full" moves until those Opus first runs span CODE_SPREAD_S ("opus" "span_s").
+    Recomputed from the window alone, so a kind is "off" only while its window's difference stays significant."""
     from .effort import RAISED
     until = time.time() if until is None else until
     level = alarm_p(cfg)
     last: dict = {}
-    for r in db.q("SELECT task, provider, model, status, note FROM runs WHERE role='worker' AND task IS NOT NULL "
+    for r in db.q("SELECT task, provider, model, status, note, started FROM runs WHERE role='worker' AND task IS NOT NULL "
                   "AND started>=? AND started<? AND status!='running' ORDER BY started", (since, until)):
         last.setdefault(r["task"], dict(r))   # its first run
     tasks = {t["id"]: dict(t) for t in db.q(
@@ -644,6 +657,8 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
                 if lb.startswith("auto_review:") and lb[12:].isdigit():
                     first.setdefault(int(lb[12:]), r["status"])
     out = {k: {m: {"tasks": 0, "bad": 0, "share": 0.0} for m in ("sonnet", "opus")} for k in CODE_KINDS}
+    seen: dict = {k: [] for k in CODE_KINDS}   # Opus first-run starts per kind (CODE_SPREAD_S)
+    every = {k: "full" for k in CODE_KINDS}
     for tid, task in tasks.items():
         r = last[tid]
         raised = task.get("tier_source") == "retry_tier_up"
@@ -655,6 +670,10 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
         kind = cheap[CODE_KEY] if side == "sonnet" else code_kind(task, cfg)
         if not side or kind not in out:
             continue
+        if side == "opus":   # the same population as Sonnet's: what the route would have sent there
+            why = (_note(r).get(CODE_ROUTE_KEY) or {}).get("why")
+            if not (why in CODE_ELIGIBLE if why is not None else code_route(cfg, task, None, every)[1] == ""):
+                continue
         try:
             got = json.loads(task.get("result") or "{}")
         except (TypeError, ValueError):
@@ -666,27 +685,39 @@ def code_quality(db, cfg: dict, since: float, until: float | None = None) -> dic
             continue   # outcome not known yet: no review verdict
         out[kind][side]["tasks"] += 1
         out[kind][side]["bad"] += int(bad)
+        if side == "opus":
+            seen[kind].append(float(r["started"] or 0))
     for k, v in out.items():
         for m in ("sonnet", "opus"):
             v[m]["share"] = round(v[m]["bad"] / v[m]["tasks"], 3) if v[m]["tasks"] else 0.0
+        v["opus"]["span_s"] = round(max(seen[k]) - min(seen[k])) if seen[k] else 0
         v["gap"] = round(v["sonnet"]["share"] - v["opus"]["share"], 3)
         p = worse_p(v["sonnet"]["bad"], v["sonnet"]["tasks"], v["opus"]["bad"], v["opus"]["tasks"])
         v["p"] = round(p, 4)
-        enough = v["opus"]["tasks"] >= ALARM_MIN
+        enough = v["opus"]["tasks"] >= ALARM_MIN and v["opus"]["span_s"] >= CODE_SPREAD_S
         v["state"] = "off" if enough and v["sonnet"]["tasks"] >= ALARM_MIN and v["gap"] > QUALITY_GAP \
             and p < level else \
             "full" if enough and v["sonnet"]["tasks"] >= CODE_FULL_MIN else "canary"
     return out
 
 
-def code_quality_text(kind: str, v: dict, hours: float) -> str:
+def code_quality_text(kind: str, v: dict, hours: float, probe: float = 0.0, guard: dict | None = None) -> str:
+    """The hourly alarm for a kind moved off. `probe`: the share of its tasks still on Sonnet (code_settings
+    "probe_share"); `guard`: the daily guard's latest row (guard_report), so the alarm says whether the guard
+    compared at all or had too few reviews."""
     s, o = v["sonnet"], v["opus"]
+    held = (f", except a {probe:.0%} probe share that keeps Sonnet's evidence coming (`route.code_sonnet.probe_share`; "
+            f"0 stops it)") if probe else ""
+    daily = (f" The daily guard (last day, Sonnet high vs Opus high by reviewed commit) "
+             f"{'agrees' if guard.get('tripped') else 'does not confirm it'}: {guard_lines(guard)[0]}."
+             if guard else " The daily guard has no row yet.")
     return (f"Code tasks ({kind}) on Sonnet went wrong more often than on Opus in the last {hours:g} h: "
             f"{s['bad']}/{s['tasks']} failed, needs_review or changes asked at first review ({s['share']:.0%}) vs "
-            f"{o['bad']}/{o['tasks']} ({o['share']:.0%}); p={v.get('p', 1.0):.3g} (one-sided exact binomial, "
-            f"significant). New {kind} code tasks run on Opus again; they go back to Sonnet by themselves once the "
-            f"difference stops being significant, or at the next hourly check with \"alarm_p\": 0 added to "
-            f"`route.code_sonnet`; `route.code_sonnet` false turns the Sonnet route off.")
+            f"{o['bad']}/{o['tasks']} Opus tasks the route would have sent to Sonnet ({o['share']:.0%}); "
+            f"p={v.get('p', 1.0):.3g} (one-sided exact binomial, significant). New {kind} code tasks run on Opus "
+            f"again{held}; they go back to Sonnet by themselves once the difference stops being significant, or at "
+            f"the next hourly check with \"alarm_p\": 0 added to `route.code_sonnet`; `route.code_sonnet` false turns "
+            f"the Sonnet route off.{daily}")
 
 
 def guard_settings(cfg: dict) -> dict | None:
