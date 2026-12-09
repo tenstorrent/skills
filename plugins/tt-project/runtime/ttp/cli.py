@@ -8060,16 +8060,11 @@ def _end_group(pgid: int, grace_s: float = 5.0) -> tuple[int, int]:
     member does, so its id is never another process's): SIGTERM, up to `grace_s` for them to go, then
     SIGKILL. (members found, members still there). _end_check stops waiting once the leader is gone,
     which leaves a member that ignores SIGTERM, or one the leader started and left, running."""
+    from . import checkreap
+
     def alive() -> int:
-        n = 0
-        for name in os.listdir("/proc"):
-            if name.isdigit():
-                try:
-                    f = Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[1].split()
-                except (OSError, IndexError):
-                    continue
-                n += f[0] not in ("Z", "X") and int(f[2]) == pgid
-        return n
+        sts = (checkreap._stat(int(n)) for n in os.listdir("/proc") if n.isdigit())
+        return sum(1 for st in sts if st and st[0] not in ("Z", "X") and st[1] == pgid)
     found = alive()
     for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 2.0)):
         if not alive():
