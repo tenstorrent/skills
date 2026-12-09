@@ -1734,3 +1734,29 @@ def test_a_compacted_task_run_gets_its_role_and_task_again_on_every_provider(env
     assert codex.compactions(stream, {"CODEX_HOME": str(home)}, since=since) == 1
     assert codex.compactions(stream, {"CODEX_HOME": str(home)}) == 2
     assert get_provider("claude").compactions(run_dir / "output.jsonl") == 2
+
+
+def test_fork_session_copies_from_the_last_compaction_without_parsing_the_lines_before_it(monkeypatch, tmp_path):
+    """The copy starts at the last compaction before the last whole answer; a compaction after that
+    answer is dropped with the partial tail, and the lines before the copied compaction are never parsed."""
+    from ttp.providers import get_provider as get
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    claude, sid = get("claude"), str(uuid.uuid4())
+    folder = tmp_path / "cfg" / "projects" / "-src"
+    folder.mkdir(parents=True)
+    boundary = json.dumps({"type": "system", "subtype": "compact_boundary", "sessionId": sid})
+    answer = _fork_line("assistant", sid, [{"type": "text", "text": "ok"}])
+    old = [_fork_line("user", sid, f"old {i}") for i in range(50)]
+    (folder / f"{sid}.jsonl").write_text("\n".join(
+        [*old, boundary, _fork_line("user", sid, "wake"), answer, boundary, _fork_line("user", sid, "late")]) + "\n")
+    parsed = []
+    real = json.loads
+    monkeypatch.setattr(json, "loads", lambda s, *a, **k: parsed.append(s) or real(s, *a, **k))
+    new = str(uuid.uuid4())
+    assert claude.fork_session(sid, "/w", None, new, src_cwd="/src") == ""
+    monkeypatch.setattr(json, "loads", real)
+    rows = [json.loads(x) for x in (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()]
+    assert [(r["type"], r.get("subtype")) for r in rows] == \
+        [("system", "compact_boundary"), ("user", None), ("assistant", None)]
+    assert {r["sessionId"] for r in rows} == {new}
+    assert not set(old) & set(parsed)

@@ -473,19 +473,21 @@ class Claude(Provider):
             return "the session's transcript is not on disk"
         raw = max(src, key=lambda x: x.stat().st_mtime).read_text(errors="replace")
         lines = raw.split("\n")[:-1]   # a line not yet ended by a newline is partial
+        # Read from the end: drop lines after the last whole answer, and stop at the last compaction
+        # before it (the agent resumes from there anyway, and the copy stays small), so the lines
+        # before that compaction are never parsed.
         rows: list[dict] = []
-        for line in lines:
+        for line in reversed(lines):
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict):
-                rows.append(row)
-        while rows and not _whole_answer(rows[-1]):
-            rows.pop()
-        # From the last compaction on: the agent resumes from there anyway, and the copy stays small.
-        cut = [i for i, r in enumerate(rows) if r.get("type") == "system" and r.get("subtype") == "compact_boundary"]
-        rows = rows[cut[-1]:] if cut else rows
+            if not isinstance(row, dict) or (not rows and not _whole_answer(row)):
+                continue
+            rows.append(row)
+            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                break
+        rows.reverse()
         if tail_tokens > 0:
             rows = _tail(rows, tail_tokens)
         if not rows:
