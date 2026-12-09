@@ -73,7 +73,8 @@ def end_new(before: set, rounds: int = SWEEP_ROUNDS) -> None:
 
 def run_command(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
     """The command runner of mini-swe-agent's local environment, with a timeout that kills every process this
-    command started (in any session) before its output is read; ones an earlier command left running stay."""
+    command started (in any session) before its output is read; ones an earlier command left running stay,
+    though a child one of them forks while this command runs is killed with it (rare, and still the cell's own)."""
     before = descendants(os.getpid())
     # own session: the command's group is killed on a timeout, as mini-swe-agent's own runner does
     proc = subprocess.Popen(command, shell=True, text=True, cwd=cwd, env=env, encoding="utf-8", errors="replace",
