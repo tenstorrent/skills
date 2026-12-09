@@ -359,11 +359,14 @@ def test_selfimprove_start_delay_is_the_median_wait_after_any_deliberate_deferra
                    "VALUES(?, 'daemon', ?, ?, 'low', '', 'handled', ?)",
                    (first + 60, dbmod.START_PASSED, f"sp2:{tid}", tid))
         p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', ?)", (tid, first))
-    # The daemon's ready record on the first run wins: a task held 2 h behind a paused box that became
-    # ready 3 min before its run waited 3 min.
+    # A paused (or lent) box is a deliberate hold: a task ready 2 h before its run, whose box was paused
+    # until 3 min before it, waited 3 min. Its ready record stays at creation, as the daemon writes it.
     tid = p.db.add_task("held by a pause", "s", reply_chat="c1")
-    p.db.x("UPDATE tasks SET created=? WHERE id=?", (first - 7200, tid))
+    p.db.x("UPDATE tasks SET created=?, labels=? WHERE id=?", (first - 7200, json.dumps(["resource:box1"]), tid))
     p.db.x("INSERT INTO runs(task, role, status, started, note) VALUES(?, 'worker', 'running', ?, ?)",
-           (tid, first, json.dumps({"ready_wait": {"since": first - 180, "causes": {}}})))
+           (tid, first, json.dumps({"ready_wait": {"since": first - 7200, "causes": {}}})))
+    p.db.x("INSERT INTO events(ts, source, kind, fingerprint, severity, text, status, data) "
+           "VALUES(?, 'daemon', 'resource_resumed', 'rr:box1', 'low', '', 'handled', ?)",
+           (first - 180, json.dumps({"resource": "box1", "since": first - 7300})))
     rec = selfimprove.wake(p.db, None, [], [], now - 120, now)
     assert rec["starts"] == 6 and rec["order_to_start_min"] == 3.5, rec

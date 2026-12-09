@@ -404,6 +404,23 @@ def _cfg(cfg: dict, dotted: str, default):
     return node
 
 
+def pause_holds(db, since: float, now: float) -> dict[str, list[tuple[float, float]]]:
+    """Deliberate holds per resource (module doc): the pauses in force and those that ended after `since`."""
+    holds: dict[str, list[tuple[float, float]]] = {}
+    try:
+        for name, v in db.paused_resources().items():
+            holds.setdefault(name, []).append((float((v or {}).get("since") or now), now))
+    except Exception:   # an unreadable shared or fleet file leaves the ended pauses
+        pass
+    for e in db.q("SELECT ts, data FROM events WHERE kind='resource_resumed' AND ts>?", (since,)):
+        try:
+            v = json.loads(e["data"] or "{}")
+            holds.setdefault(str(v["resource"]), []).append((float(v.get("since") or e["ts"]), float(e["ts"])))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return holds
+
+
 def _covered(spans, w0: float, w1: float) -> float:
     """Seconds of [w0, w1] that the union of `spans` ((start, end) pairs) covers."""
     tot, edge = 0.0, w0
@@ -676,13 +693,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                       "a wait with no ready record is not split and never counted against worker slots")
         return rl
 
-    # Deliberate holds per resource: the pauses in force and the ended ones (module doc).
-    holds: dict[str, list[tuple[float, float]]] = {}
-    try:
-        for name, v in db.paused_resources().items():
-            holds.setdefault(name, []).append((float((v or {}).get("since") or now), now))
-    except Exception:   # an unreadable shared or fleet file leaves the ended pauses
-        pass
+    holds = pause_holds(db, t0 - DAY, now)
     # When a start_when gate ended (db.record_start_passed): its deferral labels are gone by then.
     passed: dict[int, list[tuple[float, dict]]] = {}
     for e in db.q("SELECT ts, task, data FROM events WHERE kind=? AND task IS NOT NULL AND ts>?",
@@ -702,12 +713,6 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
         if isinstance(v, dict) and v.get("kind") in HOLD_KINDS and v.get("resource"):
             res_held.setdefault(e["task"], []).append((float(e["ts"]), str(v["resource"])))
             res_held[e["task"]].append((float(e["ts"]), locks.canonical(cfg, str(v["resource"]))))
-    for e in db.q("SELECT ts, data FROM events WHERE kind='resource_resumed' AND ts>?", (t0 - DAY,)):
-        try:
-            v = json.loads(e["data"] or "{}")
-            holds.setdefault(str(v["resource"]), []).append((float(v.get("since") or e["ts"]), float(e["ts"])))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            continue
 
     # Re-queue waits read what the daemon writes: task_waiting events, each waiting task's last run, and
     # the checks slot's own records for its slot waits: the checks_slot_wait events Daemon.check_checks_wait

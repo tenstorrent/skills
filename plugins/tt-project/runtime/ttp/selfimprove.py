@@ -7,7 +7,7 @@ only general fixes go upstream to tt-project). Model-free throughout:
   rejected actions, claims failed (work a reply announced that the daemon found not started:
   unstarted.announced's events since the last wake), orders late (open
   obligations past a deadline) and the minutes from order to first start (tasks a chat asked for whose
-  first run started since the last wake, the median, each counted from when it could start: _ready). The daily review reads them (`ttp selfchange`).
+  first run started since the last wake, the median, each counted from when it could start, less any pause or lend of its resources: _wait). The daily review reads them (`ttp selfchange`).
 - classify(): a fix is general when it needs a plugin file (runtime, template, skill) or the miss would
   recur in a fresh project from the template (the coordinator's `fresh_project`); all else is local.
 - guard(): a local change stays in its scope (LOCAL_KINDS) and never names Restrictions, a cap, a budget,
@@ -44,6 +44,7 @@ import statistics
 import time
 
 from .unstarted import ANNOUNCED_KIND
+from .util import task_labels
 
 KEY = "self_changes"               # kv: {"next": n, "items": [record, ...]}
 LAST_WAKE_KEY = "self_wake_last"   # kv: when the last wake record was taken
@@ -124,6 +125,16 @@ def _since_last(db, started: float) -> float:
     return float(db.kv(LAST_WAKE_KEY, 0) or 0) or float(started or 0)
 
 
+def _wait(r, holds: dict) -> float:
+    """Seconds a task waited to start: from _ready to its first run, less the time a pause or lend held one of
+    its resources (throughput.pause_holds)."""
+    from . import throughput
+    first, ready = float(r["first"]), _ready(r)
+    res = {lb.split(":", 1)[1] for lb in task_labels(r["labels"]) if ":" in lb
+           and lb.split(":", 1)[0] in ("resource", "exclusive")}
+    return first - ready - throughput._covered([h for x in res for h in holds.get(x, ())], ready, first)
+
+
 def _ready(r) -> float:
     """When a task could first start: what the daemon's ready check recorded on its first run (its note's
     ready_wait "since", throughput._ready_since: after start_after, start_when, a released hold or a
@@ -152,8 +163,10 @@ def wake(db, usage, actions, problems, started: float, now: float | None = None)
                 late += bool(obligations.overdue(o, now))
             except Exception:   # a malformed record counts as not late
                 pass
-    starts = [(float(r["first"]) - _ready(r)) / 60 for r in db.q(
-        "SELECT t.created, t.not_before, (SELECT MIN(started) FROM runs WHERE task = t.id) first, "
+    from . import throughput
+    holds = throughput.pause_holds(db, 0.0, now)
+    starts = [_wait(r, holds) / 60 for r in db.q(
+        "SELECT t.created, t.not_before, t.labels, (SELECT MIN(started) FROM runs WHERE task = t.id) first, "
         "(SELECT note FROM runs WHERE task = t.id ORDER BY started LIMIT 1) first_note, "
         "(SELECT MAX(e.ts) FROM events e WHERE e.task = t.id AND e.kind = ? AND "
         "e.ts <= (SELECT MIN(started) FROM runs WHERE task = t.id)) released FROM tasks t "
