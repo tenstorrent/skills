@@ -9897,7 +9897,6 @@ def test_check_env_drops_only_the_harness_runtime_from_pythonpath(env, tmp_path,
     runtime = Path(push.__file__).resolve().parent.parent
     link = tmp_path / "rt-link"
     link.symlink_to(runtime)
-    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
     (tmp_path / "run").mkdir()
     run = str(tmp_path / "run")
     for pp in (str(runtime), f"{runtime}/", str(link), f"{runtime}{os.pathsep}{link}", f"{runtime}{os.pathsep}"):
@@ -9940,7 +9939,6 @@ def test_check_env_carries_the_leak_pattern_file_by_path_only_when_one_exists(en
     from ttp import leakfile, push
     (tmp_path / "run").mkdir()
     run = str(tmp_path / "run")
-    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
     f, marker = _leak_file(tmp_path, monkeypatch)
     got = push.check_env("checks", run_dir=run)
     assert got["TTP_LEAK_PATTERNS_FILE"] == str(f) and os.path.isabs(got["TTP_LEAK_PATTERNS_FILE"])
