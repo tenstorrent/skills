@@ -7257,7 +7257,7 @@ def _checks_slot_take(p, run_dir: Path, out, head: str, tell, waiting, limit: fl
                                            p.config() if p else {}, p.name if p else "",
                                            push_key=checkcap.urgent_key(slot), priority=prio, stop=stop,
                                            since=arrived, full=True,   # a full run waits for checks.test_run_min
-                                           waits=lambda w: testslots.lane_waits(suite, w))
+                                           waits=lambda w: testslots.lane_waits(suite, w), cost=run_cost)
             if slot.tests is None:
                 slot.close()
                 suite.close()

@@ -14536,3 +14536,41 @@ def test_a_push_run_held_by_the_start_gate_keeps_first_place_in_the_hosts_line(e
     assert results.get("routine")
     for g in results.values():
         g.close()
+
+
+def test_a_light_run_that_waited_out_the_bound_starts_past_the_load_guard_on_the_light_pass(env, monkeypatch):
+    """While the host stays over checks.load_guard and other runs hold the shared, urgent and floor passes,
+    a light run (a small suite, or a recorded median of at most LOAD_LIGHT_S) waits at most
+    checks.push_load_wait_s from its arrival, then starts on the light pass, one at a time. A heavy run, or
+    a light one still under the bound, keeps waiting; "off" restores the unbounded wait."""
+    from ttp import checkcap, locks, testslots
+    _slot_sizes(monkeypatch, 32, 4)
+    monkeypatch.delenv("TTP_CHECKS_LOAD_GUARD", raising=False)
+    monkeypatch.delenv(testslots.PUSH_LOAD_WAIT_ENV, raising=False)
+    monkeypatch.setattr(checkcap, "cores", lambda: 64)
+    monkeypatch.setattr(checkcap, "_load", lambda: 900.0)
+    monkeypatch.setattr(checkcap, "cpu_demand", lambda: 900.0)
+    passes = [locks.try_take([checkcap.slot_dir() / f"{n}.lock"], "a run past the guard", "load-guard pass")
+              for n in (testslots.LOAD_PASS, testslots.LOAD_URGENT, testslots.LOAD_FLOOR)]
+    light, heavy = {"cls": "long", "est_s": 240.0}, {"cls": "long", "est_s": 1800.0}
+    old = time.time() - 400
+    got = []
+    try:
+        assert testslots.load_guard()
+        assert testslots.light_due(light, old) and not testslots.light_due(heavy, old)
+        assert not testslots.light_due(light, time.time()), "under the bound it still waits"
+        assert not testslots.light_due(light, old, {"checks": {"push_load_wait_s": "off"}})
+        assert testslots.acquire("heavy", project_name="pa", wait_s=0.3, cost=heavy) is None
+        assert testslots.acquire("fresh", project_name="pa", wait_s=0.3, cost=light) is None
+        monkeypatch.setenv(testslots.PUSH_LOAD_WAIT_ENV, "0.3")
+        told = []
+        got.append(testslots.acquire("light", told.append, project_name="pa", wait_s=20, cost=light))
+        assert got[0] is not None and got[0].k
+        assert any(Path(f.name).stem == testslots.LOAD_LIGHT for f in got[0].files), "it holds the light pass"
+        assert any("light run" in m for m in told), told
+        assert testslots.acquire("light 2", project_name="pb", wait_s=0.8, cost=light) is None, "one at a time"
+        assert testslots.pool_gate({}, "pc", full=True, cost=light, since=old).startswith(testslots.LOAD_GATE)
+    finally:
+        for g in (*got, *passes):
+            if g is not None:
+                g.close()

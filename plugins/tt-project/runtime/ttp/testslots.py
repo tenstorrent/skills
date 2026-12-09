@@ -388,6 +388,8 @@ LOAD_PASS = "test-slots-load-pass"   # check-slots/test-slots-load-pass.lock: th
 LOAD_URGENT = "test-slots-load-urgent"   # the one urgent run (priority 1 or better) past it beside LOAD_PASS's
 LOAD_OWED = "test-slots-load-owed"   # the one priority-0 run (owed to the user) past it beside LOAD_PASS's
 LOAD_FLOOR = "test-slots-load-floor"   # the one run of any priority past it, so the queue keeps moving
+LOAD_LIGHT = "test-slots-load-light"   # the one light run past it that waited out its bound (light_due)
+LOAD_LIGHT_S = 300.0   # a suite whose recorded median run is at most this long is light (light_due)
 LOAD_GATE = "host load: "   # pool_gate's reason while the load guard holds a run (gate_lanes records it)
 STARVED_GATE = " run(s) of its project parked longer go first (checkcap.starved_ahead)"   # its reason's end there
 OWED_GATE = " owed run(s) of its project parked go first by priority (checkcap.owed_ahead)"   # its reason's end there
@@ -399,16 +401,18 @@ def load_pass_path() -> Path:
     return checkcap.slot_dir() / f"{LOAD_PASS}.lock"
 
 
-def load_pass_paths(priority: int | None = None, push: bool = False, since: float | None = None) -> list[Path]:
+def load_pass_paths(priority: int | None = None, push: bool = False, since: float | None = None,
+                    light: bool = False) -> list[Path]:
     """The passes a run may take past the load guard, in the order it tries them: a priority-0 run (an
     obligation owed to the user, checkcap.OBLIGATION_PRIORITY) its own one (LOAD_OWED), so a less urgent
     holder of the shared pass never holds it; an urgent run (locks.URGENT_PRIORITY or better) its own one
     (LOAD_URGENT), then a push-queue or urgent run the shared load pass, so two urgent runs of any projects
-    start side by side and leave none of them waiting on the other; and any run the floor pass (LOAD_FLOOR)
+    start side by side and leave none of them waiting on the other; a `light` run (light_due) its own one
+    (LOAD_LIGHT), so a light suite's wait under the guard is bounded; and any run the floor pass (LOAD_FLOOR)
     while no run parked under the load guard goes before it (floor_ahead), so past the sustained-demand limit a
     host whose load comes from other work still starts one check at a time (start_hot holds every run anyway
     while the 1-minute load is at the cores). A fixed
-    pass count, not urgent runs joining one pass, keeps the guard's bound: at most four suites start past it."""
+    pass count, not urgent runs joining one pass, keeps the guard's bound: at most five suites start past it."""
     d, out = checkcap.slot_dir(), []
     if priority is not None and priority <= checkcap.OBLIGATION_PRIORITY:
         out.append(d / f"{LOAD_OWED}.lock")
@@ -416,6 +420,8 @@ def load_pass_paths(priority: int | None = None, push: bool = False, since: floa
         out.append(d / f"{LOAD_URGENT}.lock")
     if push or (priority is not None and priority <= locks.URGENT_PRIORITY):
         out.append(load_pass_path())
+    if light:
+        out.append(d / f"{LOAD_LIGHT}.lock")
     if not floor_ahead(priority, since):
         out.append(d / f"{LOAD_FLOOR}.lock")
     return out
@@ -441,23 +447,35 @@ def floor_ahead(priority: int | None = None, since: float | None = None) -> bool
                for r in locks.holder_records(sorted(d.glob(f"{SUITE}.*.lock"))))
 
 
-def load_passes(priority: int | None = None, push: bool = False, since: float | None = None) -> bool:
+def load_passes(priority: int | None = None, push: bool = False, since: float | None = None,
+                light: bool = False) -> bool:
     """Whether a run may pass the load guard: one of its passes (load_pass_paths) is free; acquire takes
     it with its grant."""
     try:
-        return locks.any_free(load_pass_paths(priority, push, since))
+        return locks.any_free(load_pass_paths(priority, push, since, light))
     except OSError:
         return False
 
 
 def load_held(priority: int | None = None, push: bool = False, since: float | None = None,
-              cfg: dict | None = None) -> str:
+              cfg: dict | None = None, light: bool = False) -> str:
     """start_hot(cfg)'s reason, else load_guard()'s while it holds this run (load_passes: no pass of its
     free, and this thread's run holds none: reserve_load_pass), else ""."""
     if hot := start_hot(cfg):
         return hot
     why = load_guard()
-    return "" if not why or reserved_pass() is not None or load_passes(priority, push, since) else why
+    return "" if not why or reserved_pass() is not None or load_passes(priority, push, since, light) else why
+
+
+def light_due(cost: dict | None, since: float | None, cfg: dict | None = None) -> bool:
+    """Whether a light run (`cost`, checklane.cost: short, checkcap.is_small, or a recorded median of at most
+    LOAD_LIGHT_S) that arrived at `since` has waited push_load_wait_s(cfg) under the load guard, as push checks
+    may: it then takes the light pass (load_pass_paths), so light suites start one at a time past the guard
+    however long other work keeps the host's load high. Off with push_load_wait_s off."""
+    if not cost or since is None or (bound := push_load_wait_s(cfg)) is None or time.time() - since < bound:
+        return False
+    est = cost.get("est_s")
+    return checkcap.is_small(cost) or (isinstance(est, (int, float)) and est <= LOAD_LIGHT_S)
 
 
 LOAD_SPILL_S = 60.0   # at most one spill try per this many seconds while the load guard holds a run here
@@ -501,7 +519,7 @@ def reserved_pass():
 
 
 def reserve_load_pass(holder: str, priority: int | None = None, push: bool = False,
-                      since: float | None = None, cfg: dict | None = None) -> str:
+                      since: float | None = None, cfg: dict | None = None, light: bool = False) -> str:
     """Take this run's load pass (load_pass_paths) the moment its gate passes under the load guard, and
     hold it across its wait for a host-wide checks slot until acquire takes it with its grant: a parked
     run that passed the gate stops counting for floor_ahead (its lane's gate is "", its PARKED ticket
@@ -514,7 +532,7 @@ def reserve_load_pass(holder: str, priority: int | None = None, push: bool = Fal
     if reserved_pass() is not None or not (load := load_guard()):
         return ""
     try:
-        f = locks.try_take(load_pass_paths(priority, push, since), holder, "load-guard pass",
+        f = locks.try_take(load_pass_paths(priority, push, since, light), holder, "load-guard pass",
                            extra={"priority": priority} if priority is not None else None)
     except OSError:
         f = None
@@ -543,7 +561,7 @@ def full_startable(grant, cfg: dict | None, project_name: str | None, holder: st
     if gate:
         release_load_pass()
     else:
-        gate = reserve_load_pass(holder, priority, since=since, cfg=cfg)
+        gate = reserve_load_pass(holder, priority, since=since, cfg=cfg, light=light_due(cost, since, cfg))
     return gate_lanes(grant, gate)
 
 
@@ -837,7 +855,8 @@ def _take_lane(ps: list, own: list, top: int, holder: str, what: str = "test slo
 def _pass_told(what: str, passed, load: str) -> str:
     return (f"{what}: past the load guard on its "
             + {LOAD_OWED: "pass for runs owed to the user", LOAD_URGENT: "pass for urgent runs",
-               LOAD_PASS: "pass for an urgent or push-queue run"}
+               LOAD_PASS: "pass for an urgent or push-queue run",
+               LOAD_LIGHT: f"pass for a light run that waited checks.{PUSH_LOAD_WAIT_KEY}"}
             .get(Path(passed.name).stem, "floor pass, the one run it admits so the queue moves") + f"; {load}")
 
 
@@ -846,7 +865,7 @@ def acquire(holder: str, tell: Callable[[str], None] | None = None, wait_s: floa
             cfg: dict | None = None, project_name: str | None = None, push_key: str = "",
             kind: Kind = TESTS, priority: int | None = None, stop: Callable[[], str] | None = None,
             since: float | None = None, full: bool = False, waits: Callable[[str], None] | None = None,
-            most: int | None = None) -> Grant | None:
+            most: int | None = None, cost: dict | None = None) -> Grant | None:
     """Take this run's test slots (above); waits while none is free, urgent runs of any project first
     (locks.urgent_order: priority 1 or better, by priority then arrival), the rest first-come, telling why every
     TELL_S. None only once `wait_s` passed with none free (a foreground caller hands over). Nested in a
@@ -868,8 +887,8 @@ def acquire(holder: str, tell: Callable[[str], None] | None = None, wait_s: floa
     push run's, the floor's; it holds the pass with its grant): it waits, telling why and passing the reason
     to `waits` (its lanes' wait note, lane_waits), and `waits` gets "host test slots" again once the load drops. A push check's wait there is bounded
     (push_load_wait_s): past it, it starts on its branch's reserved lane alone (with checks.priority_beyond_cap
-    off: on the pool's free slots, past the guard). `most`: a run's most slots below run_max (a worker's own
-    pytest -n N, direct)."""
+    off: on the pool's free slots, past the guard); a light run's (`cost`: light_due) too, on the light pass.
+    `most`: a run's most slots below run_max (a worker's own pytest -n N, direct)."""
     opts = dict(locals(), tell=tell or (lambda _line: None))   # the keyword arguments, before any other local
     for env in (kind.held_env, HELD_ENV):   # HELD_ENV: a build in a check builds on the check's slots
         if (held := checkcap.non_negative_int(os.environ.get(env))):
@@ -932,9 +951,10 @@ class _SlotWait:
                 self.passed = self.passed.close()
             self._host_ticket()   # its place in the host's line, so the first in it starts once the load drops
             return self._load_wait(hot, bounded=False)
+        light = tests and light_due(self.cost, self.arrival, self.cfg)
         if tests and self.passed is None and (load := load_guard()) \
-                and load_passes(self.priority, push, self.arrival):
-            self.passed = locks.try_take(load_pass_paths(self.priority, push, self.arrival), self.holder,
+                and load_passes(self.priority, push, self.arrival, light):
+            self.passed = locks.try_take(load_pass_paths(self.priority, push, self.arrival, light), self.holder,
                                          "load-guard pass", extra=self._extra())
             if self.passed:
                 self.tell(_pass_told(self.what, self.passed, load))
@@ -1535,7 +1555,7 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     to whichever polls first; one its own gate holds otherwise keeps none. A routine run also leaves `need`
     to each urgent run of its own project parked for its test slots that could start, whatever its arrival
     (own_urgent_parked: OWN_RESERVE). The reason names the term that failed, for status (checklane._parked)."""
-    if full and (why := load_held(priority, since=since, cfg=cfg)):
+    if full and (why := load_held(priority, since=since, cfg=cfg, light=light_due(cost, since, cfg))):
         return f"{LOAD_GATE}{why}"
     if (ahead := checkcap.starved_ahead(project_name, since, priority=priority, cost=cost)):
         return f"{len(ahead)}{STARVED_GATE}"
