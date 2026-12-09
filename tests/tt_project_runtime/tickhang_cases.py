@@ -130,7 +130,7 @@ def test_the_tick_overrun_alert_names_the_functions_the_tick_is_in(env):
         t = time.monotonic()
         d._tick_ident, d._tick_began, d._moved = idents[0], t - dm.TICK_OVERRUN_S - 5, t
         where = d.check_overrun(t)["where"]
-        assert re.match(r"daemon\.py:\d+ in _run_step", where), where
+        assert re.match(r"daemon\.py:\d+ in (?:_profiled < daemon\.py:\d+ in )?_run_step", where), where
         d._tick_ended()
         [alert] = p.db.q("SELECT text FROM messages WHERE ref='tick-overrun' AND kind='alert'")
         assert " It was in daemon.py:" in alert["text"] and "in _run_step" in alert["text"], alert["text"]
@@ -170,7 +170,7 @@ def test_a_tick_stuck_in_a_subpackage_names_its_frame_running_and_stopped(env, m
         t = time.monotonic()
         d._tick_ident, d._tick_began, d._moved = idents[0], t - dm.TICK_OVERRUN_S - 5, t
         where = d.check_overrun(t)["where"]
-        assert re.match(r"providers/stall_case\.py:2 in wait_in_provider < daemon\.py:\d+ in _run_step", where), where
+        assert re.match(r"providers/stall_case\.py:2 in wait_in_provider < daemon\.py:\d+ in (?:_profiled < daemon\.py:\d+ in )?_run_step", where), where
     finally:
         release.set()
         th.join(10)
