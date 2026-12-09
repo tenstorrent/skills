@@ -2178,3 +2178,26 @@ def test_obligation_show_without_a_list_line_still_prints_its_head_and_progress(
     monkeypatch.setattr(ob, "lines", lambda *a, **k: [])
     out = ob.detail(p.db, oid)
     assert out[0].startswith(f"{oid}  the urgent report") and any("half done" in l for l in out)
+
+
+def test_owner_due_and_order_of_decode_the_obligations_once_per_change(env, monkeypatch):
+    """Dispatch, the coordinator step and the waiting probes asked owner_due and order_of several times a
+    tick, each decoding the whole obligations record again (seconds of a daemon's CPU per window). They
+    now decode it once per change of the stored text, and a change is seen at once."""
+    import math
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    tid = p.db.add_task("build it", "x", kind="code", tier="standard")
+    oid = ob.add(p, "the table", [tid], now=now)
+    assert ob.owner_due(p.db) == {tid: math.inf}
+    real = p.db.kv
+    monkeypatch.setattr(p.db, "kv", lambda *a, **k: pytest.fail("decoded again with nothing changed"))
+    assert ob.owner_due(p.db) == {tid: math.inf} and ob.order_of(p.db) == {}
+    assert ob.open_keys_by_task(p.db) == {tid: [oid]}
+    monkeypatch.setattr(p.db, "kv", real)
+    other = p.db.add_task("check it", "y", kind="code", tier="standard")
+    ob.attach(p, oid, [other], now=now)
+    assert ob.owner_due(p.db) == {tid: math.inf, other: math.inf}, "a changed record is read afresh"
+    p.db.set_kv(ob.KV, {})
+    assert ob.owner_due(p.db) == {} and ob.open_keys_by_task(p.db) == {}

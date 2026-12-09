@@ -180,6 +180,19 @@ def items(db) -> list[dict]:
     return sorted(_load(db)["items"].values(), key=lambda o: int(o["id"][1:]))
 
 
+def _items_view(db) -> list[dict]:
+    """items(), shared and never to be changed: decoded once per change of the stored text, for the
+    lookups dispatch, the coordinator step and the waiting probes make several times a tick."""
+    r = db.one("SELECT value FROM kv WHERE key=?", (KV,))
+    raw = r["value"] if r else None
+    kept = getattr(db, "_obligations_view", None)
+    if kept and kept[0] == raw:
+        return kept[1]
+    got = items(db)   # a value that is not JSON is quarantined there, as for every reader
+    db._obligations_view = (raw, got)
+    return got
+
+
 def get(db, oid: str) -> dict | None:
     return _load(db)["items"].get(oid)
 
@@ -1642,7 +1655,7 @@ def open_keys_by_task(db) -> dict[int, list[str]]:
     """Task id -> the open, undelivered obligation keys it owns (attached, or an order's or promise's
     task), in key order: the keys a task_update spec may name as its own (spec_check)."""
     out: dict[int, list[str]] = {}
-    for o in items(db):
+    for o in _items_view(db):
         if _open(o) and not o.get("delivered"):
             for t in _owner_ids(o):
                 out.setdefault(t, []).append(o["id"])
@@ -1657,7 +1670,7 @@ def order_tasks(db) -> set[int]:
 def order_of(db) -> dict[int, set]:
     """Task id -> the user messages of the open orders (add_order) it serves."""
     out: dict[int, set] = {}
-    for o in items(db):
+    for o in _items_view(db):
         mid = (o.get("promise") or {}).get("order")
         if _open(o) and mid is not None:
             for t in _owner_ids(o):
@@ -1670,7 +1683,7 @@ def owner_due(db) -> dict[int, float]:
     owners): an unreceipted milestone's due, else a promise's, else math.inf. Dispatch starts these
     tasks first, the earliest due first (db.ready_tasks)."""
     out: dict[int, float] = {}
-    for o in items(db):
+    for o in _items_view(db):
         if not _open(o) or not o["owners"]:
             continue
         dues = [m["due"] for m in (o.get("milestones") or {}).values() if not m["receipt"]]
