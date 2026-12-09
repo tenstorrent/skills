@@ -469,8 +469,8 @@ def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the
 
 
 def test_a_test_run_inside_a_live_project_never_queues_into_its_outbox(env, monkeypatch, tmp_path):
-    """A suite started in a live project's worktree: the outage's notes must not resolve that project
-    and append to its outbox (they did, and the daemon then delivered test notes to the shared inbox)."""
+    """Under the suite, here() keeps to the test roots: a run started in a live project's worktree
+    records an outage's notes from the test project and leaves the live project's outbox alone."""
     import argparse
     from ttp.cli import _machine_outage
     from ttp import project, upstream as up
