@@ -113,10 +113,6 @@
   scripts and test stubs you run: check each with `ttp killscan <script>` (it also flags `kill $(pgrep -f ...)`); if it
   finds one, run it with `ttp killscan --shim <dir>` stand-ins on PATH
   (`PATH=<dir>:"$PATH" <script>`) and edit out any `ps | grep` or call by absolute path.
-- A test or dry run of code that can call tt-smi, ipmitool, tt-device-mcp or other device or power
-  tools puts stubs first on PATH, asserts the stub resolves (`command -v`) before running, and calls
-  tools by name, never by absolute path. A reset or power command on a real machine is refused unless
-  an open `ttp machines change add <alias> ... --allows reset|power` entry covers it.
 <!-- ttp:if remote -->
 - A long queue for CPU-only work here (builds, tests): run it on another host your charter allows
   that has room.
