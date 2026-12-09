@@ -471,13 +471,15 @@ class Claude(Provider):
         src = [x for x in self.session_paths(session_id, src_cwd or cwd, env) if x.name == f"{session_id}.jsonl"]
         if not src:
             return "the session's transcript is not on disk"
-        raw = max(src, key=lambda x: x.stat().st_mtime).read_text(errors="replace")
-        lines = raw.split("\n")[:-1]   # a line not yet ended by a newline is partial
-        # Read from the end: drop lines after the last whole answer, and stop at the last compaction
-        # before it (the agent resumes from there anyway, and the copy stays small), so the lines
-        # before that compaction are never parsed.
+        raw = max(src, key=lambda x: x.stat().st_mtime).read_bytes()
+        # Walk the lines from the end: drop those after the last whole answer, and stop at the last
+        # compaction before it (the agent resumes from there anyway, and the copy stays small), so the
+        # lines before that compaction are never split, decoded or parsed.
         rows: list[dict] = []
-        for line in reversed(lines):
+        end = raw.rfind(b"\n")   # a line not yet ended by a newline is partial
+        while end >= 0:
+            start = raw.rfind(b"\n", 0, end) + 1
+            line, end = raw[start:end].decode(errors="replace"), start - 1
             try:
                 row = json.loads(line)
             except ValueError:
