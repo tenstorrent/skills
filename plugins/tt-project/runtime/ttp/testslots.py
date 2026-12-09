@@ -322,12 +322,12 @@ def load_guard() -> str:
 
 def load_cores() -> int:
     """The cores start_hot compares the 1-minute load with: TTP_CHECKS_LOAD_CORES, else the account's
-    checks.load_cores, else the host's physical cores (hostcpu.physical_cores: the load average counts every
-    runnable thread of the host, not only the CPUs this account's processes are pinned to)."""
+    checks.load_cores, else the host's online CPUs: the load average counts the runnable tasks of every
+    online hardware thread, so neither the CPUs this process is pinned to nor the physical cores measure it."""
     for v in (os.environ.get("TTP_CHECKS_LOAD_CORES"), (project.load_account_settings().get("checks") or {}).get("load_cores")):
         if (n := checkcap.non_negative_int(v)):
             return n
-    return hostcpu.physical_cores()
+    return os.cpu_count() or hostcpu.cores()
 
 
 LOAD_LAG_S = 60.0   # the 1-minute load average does not show a run started within it yet
@@ -361,7 +361,7 @@ def start_hot(cfg: dict | None = None, workers: int | None = None) -> str:
     """Why no local check starts now, or "": the host's 1-minute load average, plus the workers of runs
     started within its lag (recent_workers), plus the workers this run would start (`workers`, default one
     run's top for the project of `cfg`, sizes(cfg)), is at or above checks.load_guard (load_guard_factor())
-    times the host's physical cores (load_cores()). The run's own workers count only up to
+    times the host's online CPUs (load_cores()). The run's own workers count only up to
     load_guard_min_workers() and just under that limit: a run that fits fewer starts with those (_size takes
     load_fit()), and a lone run always starts on an idle host. Unlike load_guard() no load pass lifts it, urgent and
     push runs included: they wait for the load to drop, keeping their place in the host's line. 0 turns it

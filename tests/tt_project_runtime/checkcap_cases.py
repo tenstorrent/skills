@@ -14340,28 +14340,28 @@ def test_a_post_landing_run_spills_over_load_when_a_host_answers_else_waits_for_
     assert postland._start_load_why() == ""
 
 
-def test_the_start_gate_counts_physical_cores_not_hardware_threads(tmp_path, monkeypatch):
-    """Hyperthread siblings count once; a missing topology falls back to the affinity count; the env and the
-    account setting override the host's reading."""
-    from ttp import hostcpu, testslots
-    for n, (pkg, core) in enumerate([(0, 0), (0, 1), (0, 0), (0, 1)]):   # 4 threads on 2 cores
-        d = tmp_path / f"cpu{n}" / "topology"
-        d.mkdir(parents=True)
-        (d / "physical_package_id").write_text(f"{pkg}\n")
-        (d / "core_id").write_text(f"{core}\n")
-    monkeypatch.setattr(hostcpu, "CPU_SYSFS", tmp_path)
-    assert hostcpu.physical_cores() == 2
-    monkeypatch.setattr(hostcpu, "CPU_SYSFS", tmp_path / "none")
-    monkeypatch.setattr(hostcpu, "cores", lambda: 7)
-    assert hostcpu.physical_cores() == 7
+def test_the_start_gate_compares_the_load_average_with_every_online_cpu_not_the_affinity(monkeypatch):
+    """The 1-minute load average counts runnable tasks on every online hardware thread, so start_hot compares
+    it with the online CPUs, not with the CPUs this process is pinned to or the physical cores: a host with
+    half its threads idle starts a check. The env and the account setting override the host's count."""
+    from ttp import checkcap, hostcpu, testslots
+    monkeypatch.delenv("TTP_CHECKS_LOAD_GUARD", raising=False)
     monkeypatch.delenv("TTP_CHECKS_LOAD_CORES", raising=False)
+    monkeypatch.setattr(testslots.project, "load_account_settings", lambda: {})
+    monkeypatch.setattr(testslots.os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
+    monkeypatch.setattr(testslots.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(testslots, "recent_workers", lambda now=None: 0)
+    load = [48.0]
+    monkeypatch.setattr(checkcap, "_loadavg", lambda: load[0])
+    assert hostcpu.cores() == 32 and testslots.load_cores() == 64
+    assert testslots.start_hot(workers=2) == "", "a load of 48 on 64 online CPUs is not hot"
+    assert testslots.load_fit() == 15
+    load[0] = 63.0
+    assert "its 64 cores" in testslots.start_hot(workers=2)
     monkeypatch.setattr(testslots.project, "load_account_settings", lambda: {"checks": {"load_cores": 5}})
     assert testslots.load_cores() == 5
     monkeypatch.setenv("TTP_CHECKS_LOAD_CORES", "9")
     assert testslots.load_cores() == 9
-    monkeypatch.delenv("TTP_CHECKS_LOAD_CORES")
-    monkeypatch.setattr(testslots.project, "load_account_settings", lambda: {})
-    assert testslots.load_cores() == 7
 
 
 def test_the_start_gate_skips_a_slot_label_that_does_not_parse_or_names_no_start_time(env, monkeypatch):
