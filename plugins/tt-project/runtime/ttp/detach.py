@@ -160,7 +160,8 @@ def _checked_rc_paths(probe: str, cwd=None) -> list[Path]:
 
 def last_progress(probe: str, cwd=None) -> float | None:
     """When a detached job this probe's local `detach --check` names last showed progress while it still
-    runs or is queued: the newest mtime of its log, its .started and its .queued, else None (no such job,
+    runs or is queued: the newest mtime of its log, its .started, its .queued and the file it declared
+    with `--progress-file`, else None (no such job,
     or all ended). A wait on a job is stale only once this is old, never by the time since the wait
     began (daemon._hold_waiting). A job on another host (--host) reads its mirror instead (_remote_progress)."""
     if "--host" in (probe or ""):
@@ -178,7 +179,8 @@ def rcs_progress(rcs: list[Path]) -> float | None:
         if rc.exists() or lost(rc).exists():
             continue
         e = _entry(rc)
-        for path in (Path(e["log"]) if e.get("log") else rc.with_suffix(".log"), started(rc), queued(rc)):
+        for path in (Path(e["log"]) if e.get("log") else rc.with_suffix(".log"), started(rc), queued(rc),
+                     *([Path(e["progress_file"])] if e.get("progress_file") else [])):
             try:
                 t = path.stat().st_mtime
             except OSError:

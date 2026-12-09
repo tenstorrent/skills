@@ -489,3 +489,27 @@ def test_stalegate_a_live_job_with_no_recent_progress_raises_its_task_and_promis
     longer = {**_SG_CFG, "coordinator": {"stale_gate_min": 30, "stale_gate_progress_s": 5 * 3600}}
     os.utime(log, (now - 3 * 3600, now - 3 * 3600))
     assert stalegates.findings(p.db, longer, now + _SG_OLD) == []
+
+
+def test_stalegate_a_job_with_a_declared_progress_file_is_progressing_while_that_file_moves(env, monkeypatch):
+    """A detached job whose stdout log is old but whose declared --progress-file was written within
+    coordinator.stale_gate_progress_s is not idle; once that file is old too, it is named as idle."""
+    import os
+    from ttp import detach, machines, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    tid = _sg_task(p, labels=["resource:box-c"], status="waiting")
+    _sg_job(p, tid, monkeypatch, {tid: True})
+    rd = p.runs / f"run-{tid}"
+    beat = rd / "own.heartbeat"
+    beat.write_text("x")
+    reg = rd / detach.REGISTRY
+    reg.write_text(json.dumps([{**json.loads(reg.read_text())[0], "progress_file": str(beat)}]))
+    now = time.time()
+    os.utime(rd / "job.log", (now - 3 * 3600, now - 3 * 3600))
+    os.utime(beat, (now + _SG_OLD - 60, now + _SG_OLD - 60))
+    assert stalegates.findings(p.db, _SG_CFG, now + _SG_OLD) == []
+    os.utime(beat, (now - 3 * 3600, now - 3 * 3600))
+    found = stalegates.findings(p.db, _SG_CFG, now + _SG_OLD)
+    assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")]

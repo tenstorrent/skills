@@ -4193,3 +4193,34 @@ def test_a_job_with_a_live_pid_still_reads_running_and_one_with_an_rc_its_exit_c
         holder.kill()
         holder.wait()
         (tmp_path / "stop").touch()
+
+
+def test_detach_progress_file_is_recorded_absolute_and_its_mtime_counts_as_the_jobs_progress(env, tmp_path):
+    """`ttp detach --progress-file <path>` keeps the absolute path in the job's entry; detach.rcs_progress
+    then takes that file's mtime beside the log's. A job declaring nothing reads as before; remote jobs refuse it."""
+    from ttp import detach
+    p = make(env)
+    run_dir = p.runs / "62"
+    run_dir.mkdir(parents=True)
+    beat = tmp_path / "beat"
+    r = _ttp_run(p, "detach", "own", "--progress-file", "beat", "--", "sleep", "30",
+                 env={"TTP_RUN_DIR": str(run_dir)}, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    (entry,) = json.loads((run_dir / "detached.json").read_text())
+    assert entry["progress_file"] == str(beat) and f"progress file: {beat}" in r.stdout
+    rc = Path(entry["rc"])
+    now = time.time()
+    rc.with_suffix(".log").write_text("")
+    for path, ago in ((rc.with_suffix(".log"), 7200), (detach.started(rc), 7200)):
+        os.utime(path, (now - ago, now - ago))
+    assert abs(detach.rcs_progress([rc]) - (now - 7200)) < 2
+    beat.write_text("x")
+    assert abs(detach.rcs_progress([rc]) - now) < 5
+    r = _ttp_run(p, "detach", "plain", "--", "sleep", "30", env={"TTP_RUN_DIR": str(run_dir)})
+    plain = json.loads((run_dir / "detached.json").read_text())[1]
+    assert r.returncode == 0 and "progress_file" not in plain
+    detach.stop(Path(plain["rc"]), plain["pid"], "test cleanup")
+    r = _ttp_run(p, "detach", "--remote", "box-m", "--progress-file", "x", "r", "--", "true",
+                 env={"TTP_RUN_DIR": str(run_dir)})
+    assert r.returncode != 0
+    detach.stop(rc, entry["pid"], "test cleanup")

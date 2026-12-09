@@ -11217,6 +11217,9 @@ def cmd_detach(a) -> None:
     unit: kept in its detached.json entry (a relaunch keeps it), each new match counts as a result report
     from the job for its task's obligations (obligations._job_results). A task that owns an open
     obligation and starts a job without it is reminded to report results (_results_reminder).
+    `--progress-file <path>` (relative to the job's working dir) names a log or heartbeat file the job
+    writes itself instead of stdout: kept in its detached.json entry as an absolute path, its mtime counts
+    with the job's own log as progress (detach.rcs_progress: stale_gate, waits, the Expected finish line).
     `--spend-cmd <cmd> --spend-cap <usd> [--spend-every <s>]` (together) has the daemon read a paid-API
     job's spend model-free and stop it at the cap (spendcap.py).
     `--idle-ok "<why>"` declares the job's low use by design (it waits on what the sampler cannot see):
@@ -11276,6 +11279,11 @@ def cmd_detach(a) -> None:
         die("--results is for a local job: the daemon reads its result files here")
     if results is not None and (not results.strip() or Path(results).is_absolute()):
         die("--results needs a glob relative to the job's working dir, e.g. 'out/*.json'")
+    progress_file = getattr(a, "progress_file", None)
+    if progress_file is not None and (a.remote or a.check is not None):
+        die("--progress-file is for a local job: the daemon reads the file here")
+    if progress_file is not None and not progress_file.strip():
+        die("--progress-file needs the path of a log or heartbeat file the job writes")
     from . import spendcap
     spend_opts = (getattr(a, "spend_cmd", None), getattr(a, "spend_cap", None), getattr(a, "spend_every", None))
     if any(x is not None for x in spend_opts) and (a.remote or a.check is not None):
@@ -11407,6 +11415,7 @@ def cmd_detach(a) -> None:
                  **({"remote": remote} if remote else {}),
                  **({"locks": job_locks} if job_locks else {}),
                  **({"results": results, "cwd": os.getcwd()} if results else {}),
+                 **({"progress_file": os.path.abspath(progress_file)} if progress_file else {}),
                  **({"spend": spendcap.entry(*spend_opts)} if spend_opts[0] is not None else {}),
                  **({"idle_ok": jobuse.declared({"idle_ok": idle_ok})} if idle_ok is not None else {}),
                  "requested": jobuse.requested(asked, os.environ, getattr(a, "cores", None),
@@ -11424,6 +11433,8 @@ def cmd_detach(a) -> None:
              if spend_opts[0] is not None else "")
           + (f"results: each new file matching {results} under {os.getcwd()} counts as a result report\n"
              if results else _results_reminder(state))
+          + (f"progress file: {os.path.abspath(progress_file)} (a recent write to it counts as the job's progress)\n"
+             if progress_file else "")
           + (f"idle by design: {jobuse.declared({'idle_ok': idle_ok})} (no under-use alarm while it says so)\n"
              if idle_ok is not None else "")
           + f"hand off: status waiting, retry_when \"{lk.job_probe([rc], _own_ttp())}\"")
@@ -12018,7 +12029,7 @@ def _start_options(a) -> None:
              "--retry": int, "--retry-rc": str, "--retry-delay": float,
              **({"--dir": str} if a.remote else {"--remote-host": str, "--remote-pid": str, "--remote-marker": str,
                                                   "--idle-ok": str,
-                                                  "--results": str, "--spend-cmd": str, "--spend-cap": float,
+                                                  "--results": str, "--progress-file": str, "--spend-cmd": str, "--spend-cap": float,
                                                   "--spend-every": int})}
     while words and words[0].startswith("-") and words[0] != "--":
         w = words.pop(0)
@@ -18757,6 +18768,10 @@ def ttp_parser():
                    help="files the job writes per finished unit, relative to its working dir (e.g. 'out/*.json'): "
                    "each new match counts as a result report from the job, keeping an obligation its task owns on "
                    "time with no `ttp progress report result` in the driver")
+    s.add_argument("--progress-file", metavar="PATH",
+                   help="a log or heartbeat file the job writes itself (not stdout), relative to its working dir: "
+                   "a recent write to it counts as progress, so a healthy job with an empty stdout log is not "
+                   "called stalled")
     s.add_argument("--spend-cmd", metavar="CMD",
                    help="with --spend-cap, for a job that calls a paid API: a shell command printing one number, the "
                    "job's spend so far in USD; while the job runs the daemon runs it model-free from the project "
