@@ -9659,7 +9659,8 @@ class Daemon:
             text += f"\nReview #{review[0]} " + ("queued by the daemon." if review[1] else
                                                  "already accepted this head: no new review." if known and
                                                  known["status"] == "done" else "was already queued.")
-        elif new == "review" and task["kind"] == "work" and not self._code_change(dict(task, **upd)):
+        elif new == "review" and task["kind"] == "work" and not carry_run and not (
+                changed or not reviewable and self._code_change(dict(task, **upd))):   # the sweep's test (sweep_reviews)
             text += ("\nNo review queued: this work hand-off has no branch change, PR or `published` change for the "
                      "daemon to review. Mark it done once its work is verified, or queue a review naming what to check.")
         if reply_text is not None and not piped:   # a carry task's reply is its landing's or failure's (pushq._reply)
@@ -23473,14 +23474,18 @@ class Daemon:
 
     def _code_change(self, task: dict) -> bool:
         """Whether finished task `task` carries a code change to review: a code task, or a work task whose
-        branch changes anything against the base (_has_changes) or that, with no branch, hands off a PR or a
-        `published` change (_auto_review reviews it there, review only). Accepted gap: a question or plan task
+        branch changes anything against the base (_has_changes) or that, with no branch, hands off a PR, a valid
+        `published` change or a top-level branch + head (_auto_review reviews it there, review only). Accepted gap: a question or plan task
         (also a `continue:` hop that kept such a kind) is never one, so its committed branch reaches the
         coordinator as a local_only event (guide.md). A review's commits are its verdict's, and a harness
         task has its own review (_auto_review_harness)."""
         kind = task.get("kind")
-        return kind == "code" or kind == "work" and (self._has_changes(task) or not task.get("branch") and bool(
-            prguard.task_pr(task) or load_result(task.get("result")).get(extchange.FIELD)))
+        if kind == "code" or kind == "work" and self._has_changes(task):
+            return True
+        if kind != "work" or task.get("branch"):
+            return False
+        res = load_result(task.get("result"))
+        return bool(prguard.task_pr(task) or extchange.parse(res.get(extchange.FIELD))[0] or extchange.top_level(res)[0])
 
     def _has_changes(self, task: dict) -> bool:
         """Whether a task's branch changes anything against the base; True when that cannot be read.

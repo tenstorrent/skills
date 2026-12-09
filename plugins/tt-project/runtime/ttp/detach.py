@@ -43,7 +43,8 @@ before. Only a job that is safe to run again from the start opts in.
 
 Every signal tt-project sends a job (stop, jobstop) is logged by `signalled`: a line in the job's log and a
 row in state/job-signals.jsonl naming the code path and the sender. A job outlives its run while an open
-task waits on it; tt-project ends one only by SIGKILL of its group with <name>.lost, so an .rc of 143
+task waits on it; tt-project ends a local one only by SIGKILL of its group with <name>.lost (a `--remote`
+one's stop sends SIGTERM, then SIGKILL, on its host), so an .rc of 143
 means its command alone got SIGTERM from elsewhere (a waiting `ttp lock` logs who: `received`). An
 owner's stop (jobstop.end) then also writes <name>.rc holding 137 (STOP_RC, record_stop), so a reader of
 the .rc alone sees an ended job; `stopped` tells it from an exit code the job wrote itself. A kill from

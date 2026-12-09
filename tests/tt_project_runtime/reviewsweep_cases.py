@@ -321,6 +321,13 @@ def test_a_branchless_work_hand_off_gets_a_review_only_review_of_its_change_or_s
     pr = p.db.add_task("open the docs PR", "spec", kind="work", origin="coordinator")
     p.db.update_task(pr, pr_url="https://github.com/acme/widgets/pull/7")
     assert d._code_change(p.db.task(pr)) is True
+    # It reads the hand-off as _auto_review does: an invalid `published` entry is no change, a top-level
+    # branch + head is one.
+    bad = p.db.add_task("half a hand-off", "spec", kind="work", origin="coordinator")
+    p.db.update_task(bad, result=json.dumps({"published": {"repo": "acme/widgets"}}))
+    assert d._code_change(p.db.task(bad)) is False
+    p.db.update_task(bad, result=json.dumps({"repo": "acme/widgets", "branch": "docs/y", "head": "ab" * 20}))
+    assert d._code_change(p.db.task(bad)) is True
 
 
 def test_a_finish_whose_diff_read_timed_out_gets_its_review_on_the_next_tick(env, monkeypatch):

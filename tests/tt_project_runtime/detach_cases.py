@@ -249,18 +249,30 @@ def _pid_ended(pid):
     return stat.exists() and stat.read_text().rsplit(") ", 1)[-1][:1] == "Z"
 
 
-def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_process(env, tmp_path):
+def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_process(env, tmp_path, monkeypatch):
     """A machine under another project's whole-machine outage refuses every ssh, so the caller's own
     `ttp detach --remote` job there had no stop route. `ttp detach --stop <name>` now ends it on its host by
-    the pid and start its own run recorded: never a pid reused by another process, never a name of
-    another run."""
+    the pid and start its run recorded, from any run of its task, and logs the signal: never a pid reused
+    by another process, never a job of another open task; one of an ended task, as a local job's."""
+    from ttp import cli
     p, run_dir, rdir, _, e = _remote_mirror_job(env, tmp_path, "sleep 300")
     assert _wait_for_path(rdir / "drv.pid")
     pid = int((rdir / "drv.pid").read_text())
-    other = p.runs / "62"
-    other.mkdir()
-    r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(other)})
-    assert r.returncode == 2, "another run's remote job is not its to stop"
+    tid = p.db.add_task("soak", "spec", kind="work", origin="coordinator")
+    p.db.update_task(tid, status="running")
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time() - 60, "ended", str(run_dir)))
+    other = p.db.add_task("other work", "spec", kind="work", origin="coordinator")
+    p.db.update_task(other, status="running")
+    orun = _add_run(p, other, "62")
+    oenv = {**e, "TTP_RUN_DIR": str(p.runs / "62"), "TTP_TASK": str(other), "TTP_RUN_ID": str(orun)}
+    r = _ttp_run(p, "detach", "--stop", "drv", env=oenv)
+    assert r.returncode == 2, "another open task's remote job is not its to stop"
+    for k, v in {**oenv, "TTP_PROJECT": str(p.base)}.items():
+        monkeypatch.setenv(k, v)
+    p.db.update_task(tid, status="failed")
+    assert cli._remote_mirror("drv")[0] == run_dir, "an ended task's job is anyone's in the project to stop"
+    p.db.update_task(tid, status="running")
     start = (rdir / "drv.start").read_text()
     (rdir / "drv.start").write_text(start.split()[0] + " 1\n")   # the pid now names another process
     try:
@@ -270,10 +282,14 @@ def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_proce
         (rdir / "drv.start").write_text(start)
         meta = run_dir / "drv.remote.json"
         meta.write_text(json.dumps({k: v for k, v in json.loads(meta.read_text()).items() if k != "end"}))
-        r = _ttp_run(p, "detach", "--stop", "drv", "--why", "box handed back", env={**e, "TTP_RUN_DIR": str(run_dir)})
+        later = _add_run(p, tid, "63")   # a later run of the same task
+        r = _ttp_run(p, "detach", "--stop", "drv", "--why", "box handed back",
+                     env={**e, "TTP_RUN_DIR": str(p.runs / "63"), "TTP_TASK": str(tid), "TTP_RUN_ID": str(later)})
         assert r.returncode == 0 and f"drv: stopped on box-m (pid {pid})" in r.stdout, (r.stdout, r.stderr)
         assert _wait_for(lambda: _pid_ended(pid)), "the recorded driver's group was stopped"
         assert "box handed back" in json.loads(meta.read_text())["end"]["gone"]
+        (row,) = [json.loads(x) for x in (p.state / "job-signals.jsonl").read_text().splitlines()]
+        assert row["job"] == "drv" and row["pid"] == pid and row["signal"] == "SIGKILL" and "box-m" in row["reason"]
     finally:
         _kill_driver(pid)
 

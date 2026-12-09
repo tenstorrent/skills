@@ -11533,19 +11533,33 @@ echo "stopped $pid"
 
 
 def _remote_mirror(name: str) -> tuple[Path, dict] | None:
-    """(run folder, onhost.remote_jobs entry) of the calling run's `ttp detach --remote` job `name` not known
-    to have ended: in $TTP_RUN_DIR, else in the newest earlier run of the calling task holding one."""
-    from . import onhost
+    """(run folder, onhost.remote_jobs entry) of the `ttp detach --remote` job `name` not known to have ended
+    that the caller may stop, as jobstop.may_stop allows a local one: in $TTP_RUN_DIR, else the newest of the
+    calling task's earlier runs or (for the live coordinator) its wakes' runs, else of a task of the project
+    that ended (jobstop.STOPPABLE), within SWEEP_DAYS."""
+    from . import jobstop, onhost
     dirs = [Path(d)] if (d := os.environ.get("TTP_RUN_DIR")) else []
-    if me := _caller_task():
+    me, p = _caller_task(), _caller_coord()
+    p = me[0] if me else p
+    since = time.time() - jobstop.SWEEP_DAYS * 86400
+    if me:
         dirs += [d for _, d in reversed(onhost._run_dirs(*me))]
+    elif p:
+        dirs += [Path(r["dir"]) for r in p.db.q("SELECT dir FROM runs WHERE role='coordinator' AND dir IS NOT NULL "
+                                                "AND COALESCE(started, 0)>? ORDER BY id DESC", (since,))]
+    if p:
+        marks = ",".join("?" * len(jobstop.STOPPABLE))
+        dirs += [Path(r["dir"]) for r in p.db.q(
+            f"SELECT r.dir FROM runs r JOIN tasks t ON t.id=r.task WHERE t.status IN ({marks}) AND r.dir IS NOT NULL "
+            "AND COALESCE(r.started, 0)>? ORDER BY r.id DESC", (*jobstop.STOPPABLE, since))]
     return next(((d, j) for d in dirs for j in onhost.remote_jobs(d) if j["name"] == name), None)
 
 
 def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
     """Stop the calling run's own `ttp detach --remote` job (_remote_mirror) on its host (_REMOTE_STOP) and
     record its end in the mirror. A ttp route the ssh guard does not read: it reaches a machine under another
-    project's whole-machine outage, which refuses every raw ssh. SSH_FAILED when the host did not answer."""
+    project's whole-machine outage, which refuses every raw ssh. A stop sends its group SIGTERM, then SIGKILL,
+    and is logged once (detach.signalled). SSH_FAILED when the host did not answer."""
     from . import detach
     name, host, pre = job["name"], job["host"], job["path"]
     r = _ssh_sh(host, _REMOTE_STOP, [pre])
@@ -11555,6 +11569,9 @@ def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
         return SSH_FAILED
     why = "stopped by ttp detach --stop" + (f": {given}" if given else "")
     detach.mirror_save(d, name, host, pre, end={"rc": got[1]} if got[0] == "rc" and len(got) > 1 else {"gone": why})
+    if got[0] == "stopped" and got[1:2] and got[1].isdigit():   # its audit row and a line in the local log
+        detach.signalled(d / f"{name}.rc", signal.SIGKILL, int(got[1]), f"ttp detach --stop on {host}", why,
+                         by="ttp detach --stop")
     print(f"{name}: stopped on {host} (pid {got[1]})" if got[0] == "stopped" else
           f"{name}: not running on {host}; nothing to stop")
     return 0

@@ -51,6 +51,12 @@ def stint(task) -> str:
     return next((x for x in task_labels(task) if x.startswith(EPISODE_PREFIX)), "")
 
 
+def _finished(db, task: dict) -> float:
+    """When done task `task` finished: its last run's end (a later edit moves `updated`), else `updated`."""
+    row = db.one("SELECT MAX(ended) AS e FROM runs WHERE task=?", (task["id"],))
+    return float((row and row["e"]) or task["updated"] or task["created"] or 0)
+
+
 def _stint_start(label: str) -> float:
     """When the failure stint a stint() label names began (its `@<epoch>`); 0 when unreadable."""
     try:
@@ -116,7 +122,7 @@ def duplicate_of(db, task: dict) -> dict | None:
             continue   # a daemon device review: its label names the slot (first or second reviewer) and subject
         if (mine := stint(task)) and (theirs := stint(o)) and mine != theirs:
             continue   # a repair of a later failure stint of the schedule, after it recovered
-        if mine and o["status"] == "done" and float(o["updated"] or o["created"] or 0) < _stint_start(mine):
+        if mine and o["status"] == "done" and _finished(db, o) < _stint_start(mine):
             continue   # done before this failure stint began, labelled or not: it answered an earlier one
         if o["id"] in skip or task["id"] in dependency_ids(o) or task["id"] in _lineage(db, o):
             continue

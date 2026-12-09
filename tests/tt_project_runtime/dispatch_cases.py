@@ -3487,5 +3487,10 @@ def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_fir
     p.db.x("UPDATE tasks SET status='cancelled' WHERE id IN (?,?,?)", (same, bare, other))
     p.db.x("UPDATE tasks SET labels='[]', updated=? WHERE id=?", (float(supersede.stint(two).rpartition("@")[2]) - 60, first))
     assert supersede.duplicate_of(p.db, two) is None
-    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time(), first))
+    began = float(supersede.stint(two).rpartition("@")[2])
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (began + 1, first))   # its label rounds to the second
     assert supersede.duplicate_of(p.db, two)["id"] == first
+    # Its finish is its last run's end: an edit after the stint began (a note, a label) moves no finish.
+    p.db.x("INSERT INTO runs(task,role,provider,started,ended,status) VALUES(?,?,?,?,?,?)",
+           (first, "worker", "fake", began - 120, began - 90, "ok"))
+    assert supersede.duplicate_of(p.db, two) is None
