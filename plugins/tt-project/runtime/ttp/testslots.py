@@ -639,6 +639,14 @@ def project_max_from(cfg: dict | None = None, s: tuple[int, int] | None = None,
     return "pool" if s[0] < top else src
 
 
+def _budget_setting(cfg: dict | None, s: tuple[int, int], project_name: str | None) -> str:
+    """The setting that binds the project's test-worker budget now (project_max_from), for a wait's reason: the
+    host's per-project worker ceiling (checks.test_project_workers) or the pool (checks.test_pool) can hold it
+    well under checks.test_project_slots, which a raise of would then change nothing."""
+    return {"workers": "checks.test_project_workers", "pool": "checks.test_pool"}.get(
+        project_max_from(cfg, s, project_name=project_name), "checks.test_project_slots")
+
+
 def own_paths(project_name: str | None, n: int, kind: Kind = TESTS) -> list:
     """One project's budget slots; none for no project (its runs only count against the pool)."""
     return (locks.slot_paths(checkcap.slot_dir(), f"{kind.own}.{locks.group_id(project_name)}", n)
@@ -1585,7 +1593,7 @@ def pool_gate(cfg: dict | None, project_name: str | None, full: bool = False, pr
     if own and own_free < need:
         return (f"{BUDGET_GATE}{own_free} of {len(own)} free, a run needs {need}"
                 f" (held by {checkcap._some(list(dict.fromkeys(locks.held_labels(own))))};"
-                f" limits checks.test_project_slots, checks.test_run_min)")
+                f" limits {_budget_setting(cfg, (pool, s[1]), project_name)}, checks.test_run_min)")
     kept = need * urgent_parked(project_name, priority, since, budget=project_max(cfg, (pool, s[1])), need=need,
                                  run_max=s[1], room=pool - used)
     if min(s[1], pool - used - kept) < need:

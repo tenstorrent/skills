@@ -562,6 +562,16 @@ def _slot_budget(p: Project, cmd) -> float:
     from . import checklane, checkwall, cli
     median = checklane.median_s(p.state, cli._commands_hash([cmd]))
     return LOCAL_SLOT_FACTOR * median if median is not None else checkwall.DEFAULT_S / checkwall.FACTOR
+def _slot_most(p: Project) -> int | None:
+    """The most test slots a post-landing run takes here: its project's test-worker budget less one full run's
+    fewest (checks.test_run_min), at least that, so a pre-landing smoke run starts beside it instead of waiting
+    behind the full suite for its whole run. None with the pool off."""
+    from . import testslots
+    cfg = p.config()
+    if not (s := testslots.sizes(cfg)):
+        return None
+    need = testslots.run_min(cfg, s[1])
+    return max(need, testslots.project_max(cfg, s, project_name=p.name) - need)
 def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,
               off: str = "") -> int:
     """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it."""
@@ -577,7 +587,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             claim.close()
     say(f"no spill host could run {cmd}: running it here in a checks slot")
     try:
-        slot = push.check_slot(sha, say, proj=p, repo=repo)
+        slot = push.check_slot(sha, say, proj=p, repo=repo, most=_slot_most(p))
     except checkcap.Unavailable as e:
         say(f"{e}: not run here")
         return gatejudge.BUSY

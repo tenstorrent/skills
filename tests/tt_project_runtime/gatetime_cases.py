@@ -1593,3 +1593,85 @@ def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_
     assert postland.tend(p, p.config()).startswith("post-landing checks started")
     assert postland.tend(p, p.config()).startswith(f"post-landing checks passed on {pushed[:10]}")
     assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here"], events
+
+
+def _budget_env(monkeypatch, workers=8):
+    """A pool of 32 with runs of at most 8 and the project's test-worker budget bounded to `workers` by its
+    per-project worker ceiling although its slot budget reads 32 (testslots.project_max)."""
+    from ttp import testslots
+    for k in ("PROJECT_SLOTS", "PROJECT_MAX", "RUN_MIN"):
+        monkeypatch.delenv(f"TTP_TEST_{k}", raising=False)
+    monkeypatch.setenv("TTP_TEST_POOL", "32")
+    monkeypatch.setenv("TTP_TEST_RUN_MAX", "8")
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", str(workers))
+    monkeypatch.setattr(testslots, "load_fit", lambda *a, **k: None)
+    monkeypatch.setattr(testslots, "live_room", lambda *a, **k: None)
+    return {"checks": {"test_project_slots": 32}}
+
+
+def test_a_post_landing_run_leaves_its_projects_test_budget_room_for_a_smoke_run(env, monkeypatch):
+    """postland._slot_most: the project's test-worker budget less one full run's fewest (at least that), so the
+    full suite of a landing never holds every test slot while pre-landing smoke runs wait behind it."""
+    from ttp import postland, testslots
+    cfg = _budget_env(monkeypatch)
+    p = make(env)
+    monkeypatch.setattr(p, "config", lambda: cfg)
+    assert testslots.project_max(cfg, testslots.sizes(cfg), project_name=p.name) == 8
+    assert postland._slot_most(p) == 4, "8 of budget, a smoke run needs 4"
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", "32")
+    monkeypatch.setenv("TTP_TEST_POOL", "64")
+    assert postland._slot_most(p) == 28
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", "6")
+    assert postland._slot_most(p) == 4, "never below a full run's fewest"
+    monkeypatch.setenv("TTP_TEST_POOL", "0")
+    assert postland._slot_most(p) is None, "the pool off: no limit"
+
+
+def test_a_post_landing_run_takes_its_slots_with_the_budget_left_for_a_smoke_run(env, monkeypatch, tmp_path):
+    """The post-landing run's slots (check_slot most=_slot_most) hold 4 of the 8, so a full smoke run of its
+    project is granted its 4 beside it at once; without that, the first run held all 8 and the smoke waited."""
+    from ttp import postland, push, testslots
+    cfg = _budget_env(monkeypatch)
+    p = make(env)
+    monkeypatch.setattr(p, "config", lambda: cfg)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setattr(testslots, "POLL_S", 0.05)
+    held = []
+    try:
+        for most in (postland._slot_most(p), None):
+            first = testslots.acquire("post-landing", cfg=cfg, project_name=p.name, full=True, most=most, wait_s=2)
+            smoke = testslots.acquire("smoke", cfg=cfg, project_name=p.name, full=True, wait_s=1)
+            held += [first, smoke]
+            assert first.k == (4 if most else 8)
+            assert (smoke is not None and smoke.k == 4) == bool(most), (most, smoke)
+            for g in (smoke, first):
+                g is not None and g.close()
+            held.clear()
+    finally:
+        for g in held:
+            g is not None and g.close()
+    from ttp import checkcap, checkspill, gatejudge
+    seen = {}
+
+    def slot(sha, say, **kw):
+        seen.update(kw)
+        raise checkcap.Unavailable("no slot")
+    monkeypatch.setattr(push, "check_slot", slot)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
+    assert postland._here_run(p, "true", "abc", tmp_path, {}, lambda _l: None, {}, 0) == gatejudge.BUSY
+    assert seen.get("most") == 4, "the post-landing run asks for its slots with the smoke run's share left"
+
+
+def test_a_project_budget_wait_names_the_setting_that_binds_it(env, monkeypatch):
+    """testslots.pool_gate's reason names checks.test_project_workers when the per-project worker ceiling holds
+    the budget at 8 while checks.test_project_slots reads 32 (a raise of that one changes nothing)."""
+    from ttp import testslots
+    cfg = _budget_env(monkeypatch)
+    monkeypatch.setattr(testslots, "load_held", lambda *a, **k: "")
+    first = testslots.acquire("post-landing", cfg=cfg, project_name="proj", full=True, wait_s=2)
+    try:
+        assert first.k == 8
+        why = testslots.pool_gate(cfg, "proj", full=True)
+        assert "0 of 8 free" in why and "limits checks.test_project_workers, checks.test_run_min" in why, why
+    finally:
+        first.close()
