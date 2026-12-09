@@ -1300,8 +1300,9 @@ def test_a_one_pytest_check_failing_on_a_spill_host_is_read_by_its_last_summary_
         cli.main(["checks", "--fresh"])
     recs = json.loads((p.state / checkspill.FAILS_FILE).read_text())
     if imp:
-        fail = json.loads((run / "check_failure.json").read_text())
-        assert "yaml" in fail["env_problem"] and "env_note" not in fail, fail
+        # A second import failure reruns on this machine, whose pass counts: no failure receipt, the spill env's
+        # missing package kept in the host's failure record.
+        assert not (run / "check_failure.json").exists()
         assert recs and recs[0]["sig"] == "import:yaml", recs
     else:
         assert recs and recs[0]["sig"] == "ids:" + hashlib.sha1(own.encode()).hexdigest()[:12], recs

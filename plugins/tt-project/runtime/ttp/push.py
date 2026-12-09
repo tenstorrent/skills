@@ -51,7 +51,7 @@ from typing import Any, Callable
 from urllib.parse import quote, unquote
 
 from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
-               service, settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workerloss, worktree)
+               service, settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workercpu, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
 from .db import continues_id, dependency_ids, load_result
@@ -5301,7 +5301,6 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
                                         if check_limit_s is not None else {})},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=checkdirs.inherited(),
                                 start_new_session=True)
-        from . import workercpu
         workercpu.after_spawn(proc.pid, argv, env, "check")   # no scope: its session at checks.nice
     except BaseException:
         if mark:
