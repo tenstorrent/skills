@@ -317,18 +317,26 @@ def _agent_preexec(nice: int):
     return apply, True
 
 
-def _nproc_preexec(preexec, n: int):
-    """`preexec` plus RLIMIT_NPROC at this user's live tasks plus `n`: a rough cap where no scope can hold one."""
+def _nproc_cap(n: int) -> int | None:
+    """RLIMIT_NPROC at this user's live tasks plus `n` (a rough cap where no scope can hold one), or None
+    where there is no task count to start from (macOS): no cap rather than a wrong one."""
     import resource
     from . import leftoverstop
-    if not os.path.isdir("/proc"):   # no task count to start from (macOS): no cap rather than a wrong one
-        return preexec
+    if not os.path.isdir("/proc"):
+        return None
     live = 0
     for pid in leftoverstop._uid_pids():
         with contextlib.suppress(OSError):   # one that exits as it is counted
             live += len(os.listdir(f"/proc/{pid}/task"))
     _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
-    cap = live + n if hard == resource.RLIM_INFINITY else min(hard, live + n)
+    return live + n if hard == resource.RLIM_INFINITY else min(hard, live + n)
+
+
+def _nproc_preexec(preexec, n: int):
+    """`preexec` plus RLIMIT_NPROC at _nproc_cap(n)."""
+    import resource
+    if (cap := _nproc_cap(n)) is None:
+        return preexec
 
     def apply() -> None:
         if preexec:
@@ -746,8 +754,9 @@ def supervise(run_dir: Path) -> int:
                 pass
         if spec.get("tasks_max"):   # a bench cell's process cap, ended whole at its end
             from . import workercpu
-            env[workercpu.CAP_ENV] = str(int(spec["tasks_max"]))   # SCOPE_SH's backstop should the scope not start
             argv, cap_cg, why = workercpu.cap_tasks(argv, int(spec["tasks_max"]), workercpu.unit_name("cell"))
+            if cap_cg and (cap := _nproc_cap(int(spec["tasks_max"]))):
+                env[workercpu.CAP_ENV] = str(cap)   # SCOPE_SH's backstop should the scope not start
             if why:
                 print(f"runner: no process-cap scope ({why}): RLIMIT_NPROC instead", flush=True)
                 preexec = _nproc_preexec(preexec, int(spec["tasks_max"]))

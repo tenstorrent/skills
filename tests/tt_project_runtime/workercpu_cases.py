@@ -393,7 +393,8 @@ def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, 
     runner.supervise(run := _cell_run(tmp_path, "failed", code, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     got = int(re.search(r"nproc (-?\d+)", (run / "output.jsonl").read_text()).group(1))
-    assert 64 < got and (got < soft or soft == resource.RLIM_INFINITY and got < 1 << 40), "unscoped, but capped"
+    live = runner._nproc_cap(64)
+    assert 64 < got <= live + 200 and (got < soft or soft == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
 
 
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,

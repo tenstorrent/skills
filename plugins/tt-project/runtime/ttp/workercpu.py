@@ -59,22 +59,22 @@ PROBE_CACHE_S = 60       # how long _why_not's answer holds
 END_ROUNDS, END_GAP_S = 5, 0.05   # end_scope: reads of a scope's processes, and the wait between them
 NAME = "ttp-cpu-ceiling"   # SCOPE_SH's $0
 LABEL_ENV = "TTP_CPU_LABEL"   # a run's label file, for SCOPE_SH to rewrite should its scope not start
-CAP_ENV = "TTP_TASKS_CAP"   # a cap_tasks run's task cap, for SCOPE_SH's fallback: prlimit --nproc at the live tasks plus this
+CAP_ENV = "TTP_TASKS_CAP"   # a cap_tasks run's RLIMIT_NPROC value, for SCOPE_SH's fallback (never passed on)
 # `sh -c SCOPE_SH NAME <mark> <once file> <fallback nice> <systemd-run options> <command...>`: the scope's
 # command first removes the mark, so a mark still there once systemd-run failed means the scope never
 # started; the command then runs with no scope, at the fallback nice (0: as it is), the reason said once,
 # no longer marked as ceilinged, and a run's label (LABEL_ENV, never passed on) says so. A systemd-run a
 # signal ended (the run stopped) runs nothing. With CAP_ENV set, that unscoped command still gets a rough
 # task cap (prlimit --nproc, where util-linux has it).
-SCOPE_SH = (f'm=$1 f=$2 n=$3 o=$4 l=${{{LABEL_ENV}-}}; shift 4; unset {LABEL_ENV}; '
+SCOPE_SH = (f'm=$1 f=$2 n=$3 o=$4 l=${{{LABEL_ENV}-}} p=${{{CAP_ENV}-}}; shift 4; unset {LABEL_ENV} {CAP_ENV}; '
             ': >"$m" 2>/dev/null || exec systemd-run $o -- "$@"; '
             f'systemd-run $o -- sh -c \'{cpuquota.STARTED_SH}\' "$m" "$@"; c=$?; [ -e "$m" ] || exit $c; rm -f "$m"; '
             '[ $c -gt 0 ] && [ $c -lt 128 ] || exit $c; '
             f'w="{cpuquota.NOT_STARTED} (systemd-run exited $c)"; '
             '[ "$(cat "$f" 2>/dev/null)" = "$w" ] || { echo "ttp: $w: the command runs without one" >&2; '
             '{ mkdir -p "${f%/*}"; printf %s "$w" >"$f"; } 2>/dev/null; }; '
-            f'[ -z "${{{CAP_ENV}-}}" ] || prlimit --nproc=$(( $(ls -d /proc/[0-9]*/task/* 2>/dev/null | wc -l) + ${CAP_ENV} )): --pid $$ 2>/dev/null; '
-            f'unset {ENV} {CAP_ENV}; [ -z "${{TTP_CGROUP+x}}" ] || TTP_CGROUP=$(cat /proc/self/cgroup 2>/dev/null); '
+            '[ -z "$p" ] || prlimit --nproc=$p: --pid $$ 2>/dev/null; '
+            f'unset {ENV}; [ -z "${{TTP_CGROUP+x}}" ] || TTP_CGROUP=$(cat /proc/self/cgroup 2>/dev/null); '
             '[ -z "$l" ] || { echo "no CPU ceiling ($w); lowest CPU priority (nice $n)" >"$l"; } 2>/dev/null; '
             '[ "$n" = 0 ] || { echo "$n" >"/proc/$$/autogroup"; } 2>/dev/null; '
             '[ "$n" = 0 ] || ! command -v nice >/dev/null || exec nice -n "$n" "$@"; exec "$@"')
