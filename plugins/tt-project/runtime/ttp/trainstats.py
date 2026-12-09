@@ -242,6 +242,8 @@ def text(r: dict, name: str) -> str:
                + f" ({checkwait_reasons(d['checkwait_by_reason'])})" if d.get("checkwait_wakes") else ""))
     if not r["days"]:
         lines.append("  nothing in the window")
+    if r.get("unset"):
+        lines.append(f"landed commits not counted: {r['unset']} is not set")
     if r.get("per_landed"):
         lines.append("$ per landed change (booked spend over non-merge, non-bump commits on the push branch):")
         lines += [f"  {x}" for x in per_landed_lines(r["per_landed"], r.get("ref", ""))]

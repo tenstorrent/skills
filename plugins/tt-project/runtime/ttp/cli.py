@@ -2462,7 +2462,9 @@ def cmd_stats(a) -> None:
         from . import landed
         cfg = p.config()
         s = trainstats.report(p.db, p.runs, timefmt.home(p), a.days, cfg=cfg)
-        s["ref"] = landed._push_ref(p, p.root)
+        s["ref"] = landed._push_ref(p, p.root) if landed.has_push_branch(p) else ""
+        if not s["ref"]:
+            s["unset"] = "delivery.push_branch"
         s["per_landed"] = trainstats.per_landed(p.db, p.root, s["ref"], cfg=cfg)
         print(json.dumps(s, indent=1) if a.json else trainstats.text(s, p.name))
         return

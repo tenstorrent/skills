@@ -5819,3 +5819,17 @@ def test_the_hourly_total_ceiling_still_turns_the_project_red(env, monkeypatch):
     g = d.gates["fake"]
     assert g.level == "red" and any("runaway" in r for r in g.reasons) and not g.waste_holds, g.reasons
     assert not p.db.q("SELECT id FROM runs WHERE task IN (?,?)", (a, b))
+
+
+def test_stats_landing_without_a_push_branch_reports_the_unset_key_instead_of_crashing(env, capsys):
+    """`ttp stats --landing` on a project with no delivery.push_branch reports its spend per day and says the key
+    is unset, in text and JSON, instead of raising."""
+    from ttp import cli, configwho
+    p = make(env)
+    p.set_config("delivery.push_branch", "", by=configwho.by("user", via="cli"))
+    cli.main(["stats", "demo", "--landing"])
+    assert "landed commits not counted: delivery.push_branch is not set" in capsys.readouterr().out
+    cli.main(["stats", "demo", "--landing", "--json"])
+    got = json.loads(capsys.readouterr().out)
+    assert got["unset"] == "delivery.push_branch" and got["ref"] == ""
+    assert all(w["landed_commits"] is None for w in got["per_landed"])
