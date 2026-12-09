@@ -420,6 +420,24 @@ def test_pathguard_refuses_a_script_that_writes_a_protected_folder_it_reads(cred
     for cmd in ("python3 sync.py", "python3 dyn.py"):
         assert pathguard_why(_pg_bash(cmd, w), cfg), cmd
 
+def test_pathguard_a_tilde_before_a_digit_is_not_a_home_reference(cred_home):
+    """A script whose inline code reads argv is checked as a whole: a `~` before a digit (prose like
+    "~13.5 kW", a shell dir-stack entry, a bitwise not) is never the home folder, so a protected
+    folder's base name in a scratch path does not make it a home write. A real one still refuses."""
+    w = cred_home.work
+    body = ("d=$(mktemp -d)\n"
+            "python3 -c 'import sys; open(sys.argv[1], \"w\").write(\"x\")' \"$d/out\"\n"
+            "fx=\"$d/fx/data/records/a\"; mkdir -p \"$fx\"\n"
+            "note=\"about ~13.5 kW per box\"\n")
+    (w / "ok.sh").write_text(body)
+    (w / "home.sh").write_text(body + "mkdir -p ~/data/records/b\n")
+    (w / "named.sh").write_text(body.replace("about", "see '~' and \"$d/data/records\", about"))
+    cfg = {"guards": {"protected_paths": [PG_DATA]}}
+    assert pathguard_why(_pg_bash("bash ok.sh", w), cfg) is None
+    for cmd in ("bash home.sh", "bash named.sh"):
+        assert pathguard_why(_pg_bash(cmd, w), cfg), cmd
+
+
 PG_FAIL_CLOSED = [   # calls the read pass cannot prove are reads: the word check decides, and refuses
     "python3 -c \"import os; open(os.path.expanduser(b'~/data/records/a'), 'w')\"",
     f"python3 -c \"import os; fd = os.open({PG_DATA_FILE}, 1089); os.write(fd, b'x')\"",
