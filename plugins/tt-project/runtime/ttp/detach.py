@@ -969,6 +969,8 @@ REGISTRY = "detached.json"
 CLOSED = ("ended", "died")
 CLOSE_DAYS = 14   # the runs whose records the daemon's sweep looks at
 CLOSE_EVERY_S = 60
+INDEX = "detach-registries"   # in the state folder: the runs recent_registries reads between full scans
+RESCAN_S = 600
 
 
 @contextmanager
@@ -986,6 +988,53 @@ def registry(run_dir: Path):
         yield jobs
         if json.dumps(jobs) != before:
             durable_write(reg, json.dumps(jobs, indent=1))
+            if reg.parent.parent.name == "runs":
+                _indexed(reg.parent.parent.parent, lambda i: i.write(reg.parent.name + "\n"), "a")
+
+
+def _indexed(state: Path, use, mode: str):
+    """use(the open INDEX file) under its lock, so a full scan never drops a run added meanwhile; None if
+    it cannot be opened."""
+    try:
+        with open(state / (INDEX + ".flock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            with open(state / INDEX, mode) as i:
+                return use(i)
+    except OSError:
+        return None
+
+
+def recent_registries(p: Project, now: float | None = None) -> list[Path]:
+    """Each run's registry written in the last CLOSE_DAYS days, by path (the daemon's sweeps). Finding them
+    stats every run folder, so a full scan runs at most once per RESCAN_S and keeps what it found in INDEX,
+    to which registry() adds each run it writes; in between only the runs INDEX names are read."""
+    now = time.time() if now is None else now
+    try:
+        head, *names = (p.state / INDEX).read_text().splitlines()
+        fresh = 0 <= now - float(head) < RESCAN_S
+    except (OSError, ValueError):
+        fresh = False
+    if not fresh:
+        names = _indexed(p.state, lambda i: _scan(p, now, i), "w")
+        names = _scan(p, now) if names is None else names
+    return [r for r in sorted({p.runs / x / REGISTRY for x in names if x}) if _recent(r, now)]
+
+
+def _scan(p: Project, now: float, index=None) -> list[str]:
+    names = []
+    if p.runs.is_dir():
+        with os.scandir(p.runs) as it:   # glob's "*" skips dot names too
+            names = [e.name for e in it if not e.name.startswith(".") and _recent(f"{e.path}/{REGISTRY}", now)]
+    if index:
+        index.write("".join(f"{x}\n" for x in [now, *names]))
+    return names
+
+
+def _recent(reg, now: float) -> bool:
+    try:
+        return now - os.stat(reg).st_mtime <= CLOSE_DAYS * 86400
+    except OSError:
+        return False
 
 
 def owner(env=None, state: Path | None = None) -> dict:
@@ -1087,10 +1136,8 @@ def close_records(p: Project, now: float | None = None) -> int:
         pass
     mark.touch()
     n = 0
-    for d in sorted(p.runs.glob("*/" + REGISTRY)) if p.runs.is_dir() else []:
+    for d in recent_registries(p, now):
         try:
-            if now - d.stat().st_mtime > CLOSE_DAYS * 86400:
-                continue
             jobs = json.loads(d.read_text())
         except (OSError, ValueError):
             continue

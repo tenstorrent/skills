@@ -25454,3 +25454,53 @@ def test_building_the_command_line_leaves_checkplan_and_push_unimported_until_ch
                                         "--definition-at-head"])
     args.fn(args)
     assert seen == [args]
+
+
+def _marker_reads(monkeypatch, folder):
+    """The push markers under `folder` read from disk while the block runs."""
+    read, real = [], Path.read_text
+    def spy(self, *a, **k):
+        if self.parent == folder and self.suffix == ".json":
+            read.append(self.name)
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", spy)
+    return read
+
+
+def test_the_daemon_parses_an_unchanged_push_marker_once_not_on_every_tick(env, monkeypatch):
+    """push.tend and jobstop.ended_pushes read every detached push marker (a thousand or more) each tick:
+    an unchanged one is parsed once, then taken from statcache."""
+    from ttp import jobstop, push, statcache
+    monkeypatch.setattr(statcache, "RACY_S", -1.0)   # a file written just now is read every time otherwise
+    statcache.clear()
+    p = make(env)
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True)
+    for i in range(3):
+        (folder / f"t{i}-x.json").write_text(json.dumps({"id": f"t{i}-x", "status": "pushed", "ended": time.time()}))
+    push.tend(p), jobstop.ended_pushes(p)
+    with monkeypatch.context() as m:
+        read = _marker_reads(m, folder)
+        assert push.tend(p) == [] and jobstop.ended_pushes(p) == []
+    assert read == [], "an unchanged marker was read from disk again"
+
+
+def test_the_daemon_sees_a_push_marker_change_at_once_through_its_cache(env, monkeypatch):
+    from ttp import jobstop, push, statcache
+    monkeypatch.setattr(statcache, "RACY_S", -1.0)
+    statcache.clear()
+    p = make(env)
+    tid = p.db.add_task("a cancelled task with a push", "s", kind="code", status="cancelled")
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True)
+    marker = folder / f"t{tid}-x.json"
+    marker.write_text(json.dumps({"id": "x", "task": tid, "status": "pushed"}))
+    assert push.tend(p) == [] and jobstop.ended_pushes(p) == []
+    marker.write_text(json.dumps({"id": "x", "task": tid, "status": "queued", "queued": 1.0, "target": "b"}))
+    assert jobstop.ended_pushes(p) == [(marker, tid, "cancelled")]
+    lines = push.tend(p)
+    assert len(lines) == 1 and "cleared stale push marker" in lines[0], lines
+    assert json.loads(marker.read_text())["status"] == "failed"
+    assert statcache.load_dict(marker)["status"] == "failed"
+    marker.write_text("[1]")
+    assert statcache.load_dict(marker) == {} and statcache.load_dict(folder / "gone.json") == {}

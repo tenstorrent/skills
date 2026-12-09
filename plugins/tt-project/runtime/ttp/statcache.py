@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 RACY_S = 2.0
-MAX_FILES = 256
+MAX_FILES = 4096   # a daemon tick reads every detached push marker (a thousand or more, kept 30 days)
 
 _lock = threading.Lock()
 _kept: dict[str, tuple[tuple, bytes]] = {}
@@ -33,6 +33,15 @@ def _stamp(st: os.stat_result) -> tuple:
 def load_json(path: Path | str) -> Any:
     """json.loads(Path(path).read_text()), read again only once the file changed."""
     return load_json_stamped(path)[0]
+
+
+def load_dict(path: Path | str) -> dict:
+    """util.read_dict through the cache: {} when the file is missing, unreadable, not JSON or not an object."""
+    try:
+        data = load_json(path)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def load_json_stamped(path: Path | str) -> tuple[Any, tuple | None]:

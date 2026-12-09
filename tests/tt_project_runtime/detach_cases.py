@@ -655,6 +655,54 @@ def test_detach_record_whose_pid_another_process_reuses_closes_and_a_live_one_st
     assert _until_true(lambda: detach.close(live) is not None) and _record(live)["status"] == "ended"
 
 
+def test_daemon_registry_sweeps_stat_no_run_folder_between_full_scans_yet_see_new_registries(env, monkeypatch):
+    """close_records and spendcap.tend run every minute over a runs folder of many thousand runs: they
+    find the registries of the last CLOSE_DAYS days by a full scan at most once per RESCAN_S, and in
+    between read only the runs registry() wrote to, a new one included."""
+    from ttp import detach, spendcap
+    p = make(env)
+    for i in range(5):
+        (p.runs / str(i)).mkdir(parents=True)
+    with detach.registry(p.runs / "1") as jobs:
+        jobs.append({"name": "a", "rc": str(p.runs / "1" / "a.rc"), "status": "ended"})
+    t = time.time()
+    assert detach.close_records(p, t) == 0   # the full scan
+
+    def listing(*a, **k):
+        raise AssertionError("listed every run folder between full scans")
+    with monkeypatch.context() as m:
+        m.setattr(os, "scandir", listing)
+        m.setattr(Path, "glob", listing)
+        with detach.registry(p.runs / "3") as jobs:
+            jobs.append({"name": "b", "rc": str(p.runs / "3" / "b.rc"), "status": "ended"})
+        assert detach.close_records(p, t + 120) == 0 and spendcap.tend(p, t + 120) == []
+        assert detach.recent_registries(p, t + 120) == [p.runs / x / detach.REGISTRY for x in ("1", "3")]
+
+
+def test_recent_registries_follow_registry_writes_at_once_and_other_changes_by_the_next_full_scan(env):
+    from ttp import detach
+    p = make(env)
+    reg = lambda x: p.runs / x / detach.REGISTRY
+    t = time.time()
+    (p.runs / "1").mkdir(parents=True)
+    with detach.registry(p.runs / "1") as jobs:
+        jobs.append({"name": "a"})
+    os.utime(reg("1"), (t - 15 * 86400,) * 2)
+    assert detach.recent_registries(p, t) == []   # older than CLOSE_DAYS
+    (p.runs / "2").mkdir()
+    reg("2").write_text("[]")   # written around registry(): seen by the next full scan
+    assert detach.recent_registries(p, t + 1) == []
+    with detach.registry(p.runs / "1") as jobs:   # rewritten: seen at once
+        jobs.append({"name": "b"})
+    assert detach.recent_registries(p, t + 2) == [reg("1")]
+    (p.runs / ".x").mkdir()
+    reg(".x").write_text("[]")   # a dot name, which the runs glob never matched
+    assert detach.recent_registries(p, t + detach.RESCAN_S) == [reg("1"), reg("2")]
+    shutil.rmtree(p.runs / "1")
+    assert detach.recent_registries(p, t + detach.RESCAN_S + 1) == [reg("2")]
+    assert detach.recent_registries(p, t - 1) == [reg("2")]   # a clock set back rescans
+
+
 def test_detach_reap_closes_an_ended_job_refuses_a_live_one_and_is_idempotent(env, tmp_path):
     p = make(env)
     run_dir = p.runs / "7"

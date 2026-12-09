@@ -77,7 +77,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import detach, locks, procinfo, procowner, testslots
+from . import detach, locks, procinfo, procowner, statcache, testslots
 from .db import load_result
 from .project import Project, durable_append, durable_write, write_json
 from .util import read_dict
@@ -1143,7 +1143,7 @@ def ended_pushes(p: Project) -> list[tuple[Path, int, str]]:
     from . import push
     found = []
     for marker in sorted((p.state / push.DETACHED).glob("*.json")):
-        m = read_dict(marker)
+        m = statcache.load_dict(marker)
         if m.get("kind") != "batch" and m.get("status") in ("queued", "running") and str(m.get("task") or "").isdigit():
             found.append((marker, int(m["task"])))
     out = []

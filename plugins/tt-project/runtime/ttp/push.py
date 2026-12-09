@@ -51,7 +51,7 @@ from typing import Any, Callable
 from urllib.parse import quote, unquote
 
 from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
-               service, settinghold, setupfault, sharedchecks, shorttmp, syntaxfault, testslots, timefmt, verified, workercpu, workerloss, worktree)
+               service, settinghold, setupfault, sharedchecks, shorttmp, statcache, syntaxfault, testslots, timefmt, verified, workercpu, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
 from .db import continues_id, dependency_ids, load_result
@@ -5843,7 +5843,7 @@ def _prune(folder: Path, now: float) -> int:
             old = now - marker.stat().st_mtime > KEEP_S
         except OSError:
             continue
-        if old and read_dict(marker).get("status") not in ("running", "queued"):
+        if old and statcache.load_dict(marker).get("status") not in ("running", "queued"):
             n += 1
             for f in (marker, marker.with_suffix(".log"), marker.with_suffix(POOL_STATUS_SUFFIX),
                       marker.with_suffix(GIT_PUSH_SUFFIX), _run_lock(marker)):
@@ -6442,7 +6442,7 @@ def _settle(marker: Path) -> dict:
     lock free died; one queued longer than QUEUED_S was never started. Others come back as read, and
     so does a push queue batch's (batch.py): it lets go of its run lock before its after_push and
     writes its marker after, so only the push queue judges it (pushq.finalize), never this."""
-    m = read_dict(marker)
+    m = statcache.load_dict(marker)   # each tick reads every marker: parsed once per change
     if m.get("kind") == "batch":
         return m
     if m.get("status") == "running" and locks.any_free([_run_lock(marker)]):
@@ -6477,7 +6477,7 @@ def tend(p: Project) -> list[str]:
     folder = p.state / DETACHED
     cleared: list[str] = []
     for marker in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-        before = read_dict(marker)
+        before = statcache.load_dict(marker)
         try:
             m = _tend_one(p, marker)
         except Exception as e:   # a malformed marker: recorded as failed, never aborts the daemon's tick

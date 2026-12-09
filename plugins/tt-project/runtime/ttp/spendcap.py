@@ -166,10 +166,8 @@ def tend(p: Project, now: float | None = None) -> list[str]:
     check is due. The log lines of what it did."""
     now = time.time() if now is None else now
     out = []
-    for reg in sorted(p.runs.glob("*/" + detach.REGISTRY)) if p.runs.is_dir() else []:
+    for reg in detach.recent_registries(p, now):
         try:
-            if now - reg.stat().st_mtime > detach.CLOSE_DAYS * 86400:
-                continue
             jobs = json.loads(reg.read_text())
         except (OSError, ValueError):
             continue
