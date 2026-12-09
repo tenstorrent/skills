@@ -69,8 +69,8 @@ def end_new(before: set, rounds: int = 20) -> None:
 
 
 def run(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
-    """mini-swe-agent's command runner (minisweagent.environments.local._run), but a timeout kills every
-    process the command started before its output is read."""
+    """The command runner of mini-swe-agent's local environment, with a timeout that kills every process the
+    command started (in any session) before its output is read."""
     before = descendants(os.getpid())
     proc = subprocess.Popen(command, shell=True, text=True, cwd=cwd, env=env, encoding="utf-8", errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
