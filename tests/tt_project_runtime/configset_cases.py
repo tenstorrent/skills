@@ -783,6 +783,7 @@ def test_owners_agent_config_gate_reads_a_post_to_people_not_a_post_land_suite_o
         probs = coord.apply(p, [{"type": "config_set", "key": key, "value": ["box-z"], "user_msg": m, "quote": said}])
         assert probs and "(b)" in probs[0], (said, probs)
     assert relay.held_match("posted the results in the channel")[0] == "speaks"
+    assert relay.held_match("post-PR comment as me")[0] == "speaks", "only post-land and post-merge steps are no post"
 
 def test_worker_refusal_of_a_user_set_key_names_a_coordinator_route_the_gate_accepts(env, monkeypatch, capsys):
     """A worker's `ttp config` of a key the user set is refused naming how the coordinator makes the change;

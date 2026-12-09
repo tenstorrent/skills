@@ -1,6 +1,6 @@
-"""`ttp checks --detach` pre-stage: a short command a project names in delivery.check_prestage that
-runs in the foreground before the full checks are started in the background. A failure there is
-found in the same run (the worker fixes it at once) instead of after the whole detached suite, which
+"""`ttp checks` pre-stage: a short command a project names in delivery.check_prestage that runs
+before the full checks wait for a host slot (with --detach, in the foreground before they are started
+in the background). A failure there costs no load wait and is found in the same run (the worker fixes it at once) instead of after the whole detached suite, which
 costs a hand-off and a later wake. It only adds an early run: the full checks still run every
 command unchanged, and nothing it does marks a check as passed. A timeout, a pre-stage that cannot
 be started or a malformed setting never holds the full checks back. It runs on a host test slot

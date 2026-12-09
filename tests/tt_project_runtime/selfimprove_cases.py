@@ -354,6 +354,16 @@ def test_selfimprove_start_delay_is_the_median_wait_after_any_deliberate_deferra
             p.db.x("INSERT INTO events(ts, source, kind, fingerprint, severity, text, status, task) "
                    "VALUES(?, 'daemon', ?, ?, 'low', '', 'handled', ?)",
                    (first - released, dbmod.START_PASSED, f"sp:{tid}", tid))
+            # A start_when passing again after the first run is no deferral of that run.
+            p.db.x("INSERT INTO events(ts, source, kind, fingerprint, severity, text, status, task) "
+                   "VALUES(?, 'daemon', ?, ?, 'low', '', 'handled', ?)",
+                   (first + 60, dbmod.START_PASSED, f"sp2:{tid}", tid))
         p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', ?)", (tid, first))
+    # The daemon's ready record on the first run wins: a task held 2 h behind a paused box that became
+    # ready 3 min before its run waited 3 min.
+    tid = p.db.add_task("held by a pause", "s", reply_chat="c1")
+    p.db.x("UPDATE tasks SET created=? WHERE id=?", (first - 7200, tid))
+    p.db.x("INSERT INTO runs(task, role, status, started, note) VALUES(?, 'worker', 'running', ?, ?)",
+           (tid, first, json.dumps({"ready_wait": {"since": first - 180, "causes": {}}})))
     rec = selfimprove.wake(p.db, None, [], [], now - 120, now)
-    assert rec["starts"] == 5 and rec["order_to_start_min"] == 4.0, rec
+    assert rec["starts"] == 6 and rec["order_to_start_min"] == 3.5, rec

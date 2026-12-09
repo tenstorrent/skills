@@ -7,8 +7,7 @@ only general fixes go upstream to tt-project). Model-free throughout:
   rejected actions, claims failed (work a reply announced that the daemon found not started:
   unstarted.announced's events since the last wake), orders late (open
   obligations past a deadline) and the minutes from order to first start (tasks a chat asked for whose
-  first run started since the last wake, the median, each counted from its creation or the end of a
-  start_after or start_when deferral, whichever is later). The daily review reads them (`ttp selfchange`).
+  first run started since the last wake, the median, each counted from when it could start: _ready). The daily review reads them (`ttp selfchange`).
 - classify(): a fix is general when it needs a plugin file (runtime, template, skill) or the miss would
   recur in a fresh project from the template (the coordinator's `fresh_project`); all else is local.
 - guard(): a local change stays in its scope (LOCAL_KINDS) and never names Restrictions, a cap, a budget,
@@ -126,9 +125,15 @@ def _since_last(db, started: float) -> float:
 
 
 def _ready(r) -> float:
-    """When a task could first start: its creation, or the end of a deferral it was given on purpose (its
-    start_after, kept in not_before, or its start_when probe passing) when that ended before its first run."""
+    """When a task could first start: what the daemon's ready check recorded on its first run (its note's
+    ready_wait "since", throughput._ready_since: after start_after, start_when, a released hold or a
+    requeue). Runs without that record: its creation, or the end of a deferral it was given on purpose
+    (its start_after, kept in not_before, or its start_when probe passing) before that run."""
+    from . import throughput
     first = float(r["first"])
+    since = throughput._ready_since({"note": r["first_note"]})
+    if since is not None and since <= first:
+        return since
     return max([float(r["created"])] + [float(v) for v in (r["not_before"], r["released"])
                                          if v is not None and float(v) <= first])
 
@@ -149,7 +154,9 @@ def wake(db, usage, actions, problems, started: float, now: float | None = None)
                 pass
     starts = [(float(r["first"]) - _ready(r)) / 60 for r in db.q(
         "SELECT t.created, t.not_before, (SELECT MIN(started) FROM runs WHERE task = t.id) first, "
-        "(SELECT MAX(e.ts) FROM events e WHERE e.task = t.id AND e.kind = ?) released FROM tasks t "
+        "(SELECT note FROM runs WHERE task = t.id ORDER BY started LIMIT 1) first_note, "
+        "(SELECT MAX(e.ts) FROM events e WHERE e.task = t.id AND e.kind = ? AND "
+        "e.ts <= (SELECT MIN(started) FROM runs WHERE task = t.id)) released FROM tasks t "
         "WHERE COALESCE(t.reply_chat, '') != '' AND t.id IN "
         "(SELECT task FROM runs WHERE started > ? AND started <= ? AND task IS NOT NULL)",
         (dbmod.START_PASSED, prev, now))

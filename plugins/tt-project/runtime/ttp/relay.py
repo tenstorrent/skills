@@ -106,7 +106,7 @@ HELD = {"people": "(a) a step that could affect people badly (someone else's wor
         "speaks": "(b) a step that speaks to people as the owner (a post or message in their name, a PR leaving "
                   "draft, a merge, another person's request)",
         "gate": "(c) a hard gate (a credential or money only the owner holds, a spend cap)"}
-# "speaks": a post means one to people, never a compound (post-land), a POST request or a post mortem,
+# "speaks": a post means one to people, never a post-land or post-merge step, a POST request or a post mortem,
 # and a merge is never a pre- or post-merge step.
 _HELD_RE = {
     "gate": re.compile(r"\b(?:credentials?|passwords?|secrets?|tokens?(?!\s*(?:/\s*s(?:ec)?|per\s+s(?:ec(?:ond)?)?)\b)|api[ _-]?keys?|ssh keys?|sign[- ]?ins?|"
@@ -114,7 +114,7 @@ _HELD_RE = {
                        r"limits?)|budget|daily_usd|weekly_usd|usd)\b|\$\d", re.I),
     "speaks": re.compile(r"\b(?:(?<!post-)(?<!pre-)merg\w*|ready for review|(?:leav\w*|out of|remov\w*) (?:the )?draft|"
                          r"(?:pull[ -]?requests?|prs?)\b[^.;:,\n]{0,60}?\bdraft\w*|draft[\w-]*(?: of)? (?:pull[ -]?requests?|prs?)|"
-                         r"undraft\w*|reviewers?|post(?:s|ed|ing)?(?![-\w])(?!\s+(?:requests?|mortems?)\b)|messag\w*|emails?|slack|announc\w*|in (?:the owner's|"
+                         r"undraft\w*|reviewers?|post(?:s|ed|ing)?(?!\w)(?!-(?:land|merge|mortem)\w*)(?!\s+(?:requests?|mortems?)\b)|messag\w*|emails?|slack|announc\w*|in (?:the owner's|"
                          r"the user's|their|my) name|as the (?:owner|user)|on (?:the owner's|the user's|my) behalf|"
                          r"another person's|someone else's request)\b", re.I),
     "people": re.compile(r"\b(?:other (?:people|users?|teams?|tenants?|projects?)|others'?|someone else'?s?|"
