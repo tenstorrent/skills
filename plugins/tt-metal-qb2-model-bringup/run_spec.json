@@ -1,0 +1,35 @@
+{
+  "budget_hours": 48.0,
+  "batch_sizes": [
+    1,
+    32
+  ],
+  "decode_contexts": [
+    4096,
+    32768,
+    131072
+  ],
+  "prefill_lengths": [
+    4096,
+    32768,
+    131072
+  ],
+  "accuracy_long": 32768,
+  "dram_util_target": {
+    "util": 0.4,
+    "batch": 1,
+    "context": 32768
+  },
+  "short_evals": [
+    "gpqa10",
+    "swe-short"
+  ],
+  "long_evals": [
+    "gpqa198",
+    "swe100"
+  ],
+  "reference_scores": {
+    "gpqa198": "card",
+    "swe100": "card"
+  }
+}

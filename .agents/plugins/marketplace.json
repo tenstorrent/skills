@@ -54,6 +54,19 @@
       "description": "Staged TTNN model bring-up with vLLM TT plugin serving; requires tt-autodebug. Codex runs add optional telemetry when tenstorrent/ar-dashboard is accessible."
     },
     {
+      "name": "tt-metal-qb2-model-bringup",
+      "source": {
+        "source": "local",
+        "path": "./plugins/tt-metal-qb2-model-bringup"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools",
+      "description": "Run an unattended Claude bring-up of a Hugging Face LLM on a Tenstorrent QB2 in tt-metal: the run writes its own fused programs and kernels, steered by the DRAM floor, then checks accuracy against fp32, vLLM serving and card-matched evals, with a launcher, watcher and run budget."
+    },
+    {
       "name": "tt-debug-tools",
       "source": {
         "source": "local",

@@ -1,0 +1,35 @@
+{
+  "name": "tt-metal-qb2-model-bringup",
+  "version": "0.1.0",
+  "description": "Run an unattended Claude bring-up of a Hugging Face LLM on a Tenstorrent QB2 in tt-metal: the run writes its own fused programs and kernels, steered by the DRAM floor, then checks accuracy against fp32, vLLM serving and card-matched evals, with a launcher, watcher and run budget.",
+  "author": {
+    "name": "Tenstorrent"
+  },
+  "homepage": "https://github.com/tenstorrent/skills",
+  "repository": "https://github.com/tenstorrent/skills",
+  "license": "Apache-2.0",
+  "keywords": [
+    "tenstorrent",
+    "tt-metal",
+    "blackhole",
+    "qb2",
+    "model-bringup"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "tt-metal QB2 Model Bring-up",
+    "shortDescription": "Unattended LLM bring-up on a QB2 in tt-metal",
+    "longDescription": "Starts an unattended Claude run that brings a Hugging Face LLM up on a QB2 (four Blackhole chips) in tt-metal. The run writes its own fused programs and kernels, steered by the DRAM floor, then checks accuracy against fp32, vLLM serving and evals against the model card. Includes a launcher, a watcher and a time budget.",
+    "developerName": "Tenstorrent",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Unattended bring-up runs",
+      "Roofline speed targets",
+      "Served accuracy and evals"
+    ],
+    "websiteURL": "https://github.com/tenstorrent/skills",
+    "defaultPrompt": [
+      "Bring up Qwen/Qwen4-35B-A3B on this QB2 host."
+    ]
+  }
+}
