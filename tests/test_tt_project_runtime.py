@@ -491,9 +491,13 @@ def _no_bridge_watch(self) -> None:
 
 
 @pytest.fixture()
-def env(tmp_path, monkeypatch, _git_session, _short_tmp):
+def env(tmp_path, tmp_path_factory, monkeypatch, _git_session, _short_tmp):
     home = tmp_path / "home"
     monkeypatch.setenv("TTP_HOME", str(home))
+    # `here` finds only this session's projects: a test run from a live project's worktree never notes,
+    # queues or writes into that project (project.HERE_ROOTS_ENV).
+    monkeypatch.setenv("TTP_TEST_HERE_ROOTS", os.pathsep.join(
+        [str(tmp_path), str(tmp_path_factory.getbasetemp()), _short_tmp]))
     monkeypatch.setenv("TTP_TEST_SHORT_TMP", _short_tmp)   # never the real /tmp/ttp-<uid>
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("TTP_HOST", "testhost")

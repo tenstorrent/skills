@@ -286,7 +286,7 @@ def test_an_outage_only_machine_gets_the_still_on_line_too(env):
     assert f"still on {_HM_BOX}:" not in status_text(alpha)
 
 
-def test_a_second_project_s_outage_still_notes_the_owners(env):
+def test_a_second_project_s_outage_still_notes_the_owners(env, monkeypatch):
     """A record by one project must not mute the notes when another project records its own
     outage entry for the same machine (the old check treated any project's entry as 'already
     told')."""
@@ -295,11 +295,13 @@ def test_a_second_project_s_outage_still_notes_the_owners(env):
     from ttp.cli import _machine_outage
     from ttp import upstream as up
     alpha, beta = _hm_setup(env)   # beta owns the machine's one open task
+    monkeypatch.setenv("TTP_PROJECT", str(alpha.base))   # each record is made from its own project
     _machine_outage(argparse.Namespace(alias=_HM_BOX, why="board repair", by="alpha", expires="1h",
                                        owner="", covers=None, json=False, clear=False))
     ml.add_change(_HM_BOX, "edge VM service", "systemctl disable --now svc", by="alpha", expires="1h")
     inbox = pathlib.Path(up.path())
     before = inbox.read_text() if inbox.exists() else ""
+    monkeypatch.setenv("TTP_PROJECT", str(beta.base))
     _machine_outage(argparse.Namespace(alias=_HM_BOX, why="second view", by="beta",
                                        expires="1h", owner="", covers=None, json=False, clear=False))
     after = inbox.read_text() if inbox.exists() else ""
@@ -434,7 +436,7 @@ def test_the_digest_folds_a_held_machines_changes_and_collapses_an_unchanged_pau
     ml.clear_outage(_HM_BOX)
 
 
-def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the_limit(env):
+def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the_limit(env, monkeypatch):
     """Many open tasks, machine changes and schedules on the machine: the owner's note gives a count of
     each kind and the commands that list them instead of every item, so it fits the note limit."""
     import argparse
@@ -453,6 +455,7 @@ def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the
         sched.upsert(beta.db, f"watch-{n}", "command", "10m", payload={"command": f"check {_HM_BOX} part {n}"})
     inbox = pathlib.Path(up.path())
     before = inbox.read_text() if inbox.exists() else ""
+    monkeypatch.setenv("TTP_PROJECT", str(alpha.base))   # the record is made from its own project
     _machine_outage(argparse.Namespace(alias=_HM_BOX, why="board repair", by="alpha", expires="1h",
                                        owner="", covers=None, json=False, clear=False))
     after = inbox.read_text() if inbox.exists() else ""
@@ -463,6 +466,26 @@ def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the
     assert len(spec) <= up.SPEC_CHARS and f"{_HM_BOX} has a known outage" in spec, spec
     assert "40 open machine changes" in spec and "5 schedules" in spec and "41 open tasks" in spec, spec
     assert f"`ttp machines change list {_HM_BOX}`" in spec and "`ttp task <project> list`" in spec and "`ttp schedules <project>`" in spec, spec
+
+
+def test_a_test_run_inside_a_live_project_never_queues_into_its_outbox(env, monkeypatch, tmp_path):
+    """A suite started in a live project's worktree: the outage's notes must not resolve that project
+    and append to its outbox (they did, and the daemon then delivered test notes to the shared inbox)."""
+    import argparse
+    from ttp.cli import _machine_outage
+    from ttp import project, upstream as up
+    alpha, beta = _hm_setup(env)
+    live = _second_project(env, "live")   # stands for the live project the suite was started in
+    outbox = live.state / up.OUTBOX_FILE
+    outbox.write_text(json.dumps({"to": "other", "text": "queued earlier"}) + "\n")   # queued, not sent straight
+    monkeypatch.chdir(live.root)
+    assert project.here() and project.here().name == "live"
+    monkeypatch.setenv(project.HERE_ROOTS_ENV, str(tmp_path / "tests-only"))   # the live project lies outside
+    assert project.here() is None
+    _machine_outage(argparse.Namespace(alias=_HM_BOX, why="board repair", by="alpha", expires="1h",
+                                       owner="", covers=None, json=False, clear=False))
+    assert len(outbox.read_text().splitlines()) == 1, outbox.read_text()
+    assert any(n.get("to") == "beta" for n in map(json.loads, pathlib.Path(up.path()).read_text().splitlines()))
 
 
 def test_machines_status_shows_the_machine_wide_hold_ttp_lock_enforces(env, capsys):

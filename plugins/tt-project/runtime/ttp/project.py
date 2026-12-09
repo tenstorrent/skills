@@ -2964,14 +2964,27 @@ OUTPUT_TAIL = 2000   # chars of a failed daemon-run command's output kept for it
 NOTE_RUN_ENV = "TTP_NOTE_RUN_DIR"
 
 
+# The folders a test suite keeps its projects in (os.pathsep-separated): set, `here` finds no project
+# outside them, so a test run from a live project's worktree never writes that project's state.
+HERE_ROOTS_ENV = "TTP_TEST_HERE_ROOTS"
+
+
+def _here_allowed(p: Project) -> bool:
+    roots = [r for r in os.environ.get(HERE_ROOTS_ENV, "").split(os.pathsep) if r]
+    if not roots:
+        return True
+    base = Path(os.path.realpath(p.base))
+    return any(base.is_relative_to(os.path.realpath(r)) for r in roots)
+
+
 def here(start: str | Path | None = None) -> Project | None:
     """The project this process runs in: its run's project, else the one at the folder it was started
     in (`start`, else the current folder) or above it (its git top level included), else, in a git
     worktree, the one at its main checkout."""
     cwd = Path(start) if start else Path.cwd()
-    if os.environ.get("TTP_PROJECT") and Project(os.environ["TTP_PROJECT"]).exists():
-        return Project(os.environ["TTP_PROJECT"])
-    if p := next((c for d in [cwd, *cwd.parents] if (c := Project(d)).exists()), None):
+    if os.environ.get("TTP_PROJECT") and (c := Project(os.environ["TTP_PROJECT"])).exists() and _here_allowed(c):
+        return c
+    if p := next((c for d in [cwd, *cwd.parents] if (c := Project(d)).exists() and _here_allowed(c)), None):
         return p
     if not cwd.is_dir():
         return None
@@ -2981,7 +2994,7 @@ def here(start: str | Path | None = None) -> Project | None:
     except (OSError, subprocess.SubprocessError):
         return None
     common = (cwd / r.stdout.strip()).resolve() if r.returncode == 0 and r.stdout.strip() else None
-    if common and common.name == ".git" and (c := Project(common.parent)).exists():
+    if common and common.name == ".git" and (c := Project(common.parent)).exists() and _here_allowed(c):
         return c
     return None
 
