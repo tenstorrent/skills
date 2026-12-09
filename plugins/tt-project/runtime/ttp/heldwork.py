@@ -110,7 +110,8 @@ def ssh_refusal(cmd: str) -> str | None:
                       "through the machine's owner (`ttp machines status`), never ssh")
         if (o := outs.get(alias)) and not o.get("covers"):
             return (f"`{alias}` has a known outage ({o.get('why')}); a run reaches it by no "
-                    "ssh, scp or rsync while that stands")
+                    "ssh, scp or rsync while that stands, and no entry of a project lifts that. Your own "
+                    "`ttp detach --remote` job there stops with `ttp detach --stop <name>`")
     return None
 
 

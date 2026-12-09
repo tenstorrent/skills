@@ -84,7 +84,9 @@ def test_a_known_outage_refuses_ssh_only_while_it_covers_the_whole_machine(env):
     from ttp import heldwork, machines, machine_ledger as ml
     machines.add(_HM_BOX, tags="device")
     ml.set_outage(_HM_BOX, "board repair", "alpha", "1h")
-    assert heldwork.ssh_refusal("ssh hm-box true")
+    why = heldwork.ssh_refusal("ssh hm-box true")
+    assert why and "`ttp detach --stop <name>`" in why, "it names the stop route a raw ssh cannot take"
+    assert heldwork.ssh_refusal("ssh hm-box 'kill -TERM -4242'"), "a raw ssh stop stays refused"
     ml.clear_outage(_HM_BOX)
     ml.set_outage(_HM_BOX, "tray 3 is out", "alpha", "1h", covers="tray")
     assert heldwork.ssh_refusal("ssh hm-box true") is None, "a partial outage leaves ssh alone"

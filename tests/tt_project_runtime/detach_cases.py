@@ -239,6 +239,45 @@ def test_detach_remote_check_mirrors_the_rc_and_reads_it_once_the_host_is_unreac
     assert _ttp_run(p, *ok[1:], env={**e, "SSH_STUB_FAIL": "1"}).returncode == 0
 
 
+def _pid_ended(pid):
+    """True once `pid` is gone or only a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    stat = pathlib.Path(f"/proc/{pid}/stat")
+    return stat.exists() and stat.read_text().rsplit(") ", 1)[-1][:1] == "Z"
+
+
+def test_detach_stop_ends_the_callers_own_remote_job_and_only_its_recorded_process(env, tmp_path):
+    """A machine under another project's whole-machine outage refuses every ssh, so the caller's own
+    `ttp detach --remote` job there had no stop route. `ttp detach --stop <name>` now ends it on its host by
+    the pid and start its own run recorded: never a pid reused by another process, never a name of
+    another run."""
+    p, run_dir, rdir, _, e = _remote_mirror_job(env, tmp_path, "sleep 300")
+    assert _wait_for_path(rdir / "drv.pid")
+    pid = int((rdir / "drv.pid").read_text())
+    other = p.runs / "62"
+    other.mkdir()
+    r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(other)})
+    assert r.returncode == 2, "another run's remote job is not its to stop"
+    start = (rdir / "drv.start").read_text()
+    (rdir / "drv.start").write_text(start.split()[0] + " 1\n")   # the pid now names another process
+    try:
+        r = _ttp_run(p, "detach", "--stop", "drv", env={**e, "TTP_RUN_DIR": str(run_dir)})
+        assert r.returncode == 0 and "not running on box-m" in r.stdout, (r.stdout, r.stderr)
+        os.kill(pid, 0)   # still alive: a pid whose start differs is never signalled
+        (rdir / "drv.start").write_text(start)
+        meta = run_dir / "drv.remote.json"
+        meta.write_text(json.dumps({k: v for k, v in json.loads(meta.read_text()).items() if k != "end"}))
+        r = _ttp_run(p, "detach", "--stop", "drv", "--why", "box handed back", env={**e, "TTP_RUN_DIR": str(run_dir)})
+        assert r.returncode == 0 and f"drv: stopped on box-m (pid {pid})" in r.stdout, (r.stdout, r.stderr)
+        assert _wait_for(lambda: _pid_ended(pid)), "the recorded driver's group was stopped"
+        assert "box handed back" in json.loads(meta.read_text())["end"]["gone"]
+    finally:
+        _kill_driver(pid)
+
+
 def test_detach_remote_mirror_keeps_a_bounded_log_tail_sent_only_when_it_grew(env, tmp_path, monkeypatch):
     from ttp import cli, detach
     big = detach.MIRROR_TAIL_BYTES * 3

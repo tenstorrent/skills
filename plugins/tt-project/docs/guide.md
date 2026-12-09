@@ -2824,6 +2824,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   running or queued, 2 no record names it). Each signal tt-project sends a detached job (a stop: SIGSTOP
   then SIGKILL of its group, with `<name>.lost`) adds a line to the job's log and a row to
   `state/job-signals.jsonl` naming the code path and sender; a waiting `ttp lock` logs who signalled it.
+  `ttp detach --stop <name>` of the calling task's own `ttp detach --remote` job ends its driver's process group on
+  that host, only while the pid still has the start recorded for it, and records the end in its mirror; it works on a
+  machine under another project's whole-machine outage, where every raw ssh stays refused.
   `ttp detach --stop <name|rc> [--why <reason>]` stops a job of an ended task, a job of the caller's own
   task (from any of its runs: a bare name not in this run is the newest of that name an earlier run of the
   task detached; `ttp detach --list` lists them; its .lost and stop event name the caller's task and run, the run that

@@ -11513,6 +11513,53 @@ def _caller_coord():
         return None
 
 
+# `ttp detach --stop <name>` of a `ttp detach --remote` job, run on its host with the job's path ($1, <dir>/<name>):
+# the driver's process group is ended only while its pid still has the start _REMOTE_START recorded for it.
+_REMOTE_STOP = r'''p=$1
+case $p in "~"|"~/"*) p=$HOME${p#\~} ;; esac
+p=${p%/}; p=${p%.rc}
+if [ -e "$p.rc" ]; then echo "rc $(cat "$p.rc")"; exit 0; fi
+pid=$(cat "$p.pid" 2>/dev/null)
+case $pid in ""|*[!0-9]*|0|1) echo "gone"; exit 0 ;; esac
+st=$(sed "s/.*) //" /proc/$pid/stat 2>/dev/null | cut -d" " -f20)
+[ -n "$st" ] || st=$(ps -o lstart= -p "$pid" 2>/dev/null | tr -s " " _)
+want=$(cut -d" " -f2 "$p.start" 2>/dev/null)
+if [ -z "$st" ] || [ "$st" != "$want" ] || ! kill -0 "$pid" 2>/dev/null; then echo "gone"; exit 0; fi
+kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid"
+i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+kill -KILL "-$pid" 2>/dev/null
+echo "stopped $pid"
+'''
+
+
+def _remote_mirror(name: str) -> tuple[Path, dict] | None:
+    """(run folder, onhost.remote_jobs entry) of the calling run's `ttp detach --remote` job `name` not known
+    to have ended: in $TTP_RUN_DIR, else in the newest earlier run of the calling task holding one."""
+    from . import onhost
+    dirs = [Path(d)] if (d := os.environ.get("TTP_RUN_DIR")) else []
+    if me := _caller_task():
+        dirs += [d for _, d in reversed(onhost._run_dirs(*me))]
+    return next(((d, j) for d in dirs for j in onhost.remote_jobs(d) if j["name"] == name), None)
+
+
+def _detach_stop_remote(d: Path, job: dict, given: str | None) -> int:
+    """Stop the calling run's own `ttp detach --remote` job (_remote_mirror) on its host (_REMOTE_STOP) and
+    record its end in the mirror. A ttp route the ssh guard does not read: it reaches a machine under another
+    project's whole-machine outage, which refuses every raw ssh. SSH_FAILED when the host did not answer."""
+    from . import detach
+    name, host, pre = job["name"], job["host"], job["path"]
+    r = _ssh_sh(host, _REMOTE_STOP, [pre])
+    got = r.stdout.split() if r is not None and r.returncode == 0 else []
+    if not got:
+        print(f"ttp detach --stop: {host} did not answer; {name} not stopped", file=sys.stderr)
+        return SSH_FAILED
+    why = "stopped by ttp detach --stop" + (f": {given}" if given else "")
+    detach.mirror_save(d, name, host, pre, end={"rc": got[1]} if got[0] == "rc" and len(got) > 1 else {"gone": why})
+    print(f"{name}: stopped on {host} (pid {got[1]})" if got[0] == "stopped" else
+          f"{name}: not running on {host}; nothing to stop")
+    return 0
+
+
 def _task_job(name: str) -> Path | None:
     """The .rc of the calling task's job `name` from any of its runs (jobstop.task_job_named); for the
     coordinator, of any of its wakes' runs: the newest still running, else the newest. None when none."""
@@ -11572,6 +11619,8 @@ def _detach_stop(what: str, given: str | None = None) -> int:
         return _detach_stop_push(rc, given)   # a detached `ttp push` marker
     if not detach._entry(rc) and "/" not in what and (got := _schedule_stop(what.removesuffix(".rc"), given)) is not None:
         return got
+    if not detach._entry(rc) and "/" not in what and (job := _remote_mirror(what.removesuffix(".rc"))):
+        return _detach_stop_remote(*job, given)
     if not detach._entry(rc):
         return _launcher_stop(what, rc)
     base = rc.parent.parent.parent.parent if rc.parent.parent.name == "runs" else None
@@ -18597,7 +18646,9 @@ def ttp_parser():
                    "when its task has ended, for the job's own task (from any of its runs; it records who stopped "
                    "it, both runs and --why), for an open priority-1 task whose resources its locks hold, or for "
                    "the project's live coordinator with --why to stop any open task's job; refused (exit 3) "
-                   "otherwise; idempotent; never relaunched at boot afterwards. A run's checks.rc (or `checks`) "
+                   "otherwise; idempotent; never relaunched at boot afterwards. A NAME of the calling run's own "
+                   "`--remote` job ends its driver's group on that host by its recorded pid and start, under an "
+                   "outage too. A run's checks.rc (or `checks`) "
                    "with a checks.pid beside it stops that run's detached `ttp checks` by the same rule. With no job recorded, a driver a launcher of the "
                    "project's own started: NAME.pid in the path's folder, $TTP_RUN_DIR or the task's t<id> folder "
                    "gets a STOP file beside it, then SIGTERM and SIGKILL if it does not exit (exit 2: none found)")
