@@ -392,6 +392,21 @@ def _cpu_now() -> tuple[float, float, float]:
     takes their change per window, so the CPU no tick step accounts for shows."""
     t = os.times()
     return time.thread_time(), t.user + t.system, t.children_user + t.children_system
+
+
+def _thread_cpu() -> dict[tuple, tuple[str, float]]:
+    """{(ident, native id): (name, CPU seconds)} of each live thread but the calling one, a numbered
+    name ("Thread-38 (work)") without its number, so the threads of one kind add up in _log_spawns."""
+    out = {}
+    for t in threading.enumerate():
+        if t is threading.current_thread() or t.ident is None:
+            continue
+        try:
+            cpu = time.clock_gettime(time.pthread_getcpuclockid(t.ident))
+        except (OSError, AttributeError):   # it ended meanwhile, or the platform has no per-thread clock
+            continue
+        out[(t.ident, t.native_id)] = (re.sub(r"^Thread-\d+", "Thread", t.name), cpu)
+    return out
 SQL_SHOWN = 160   # _log_spawns: characters of a statement it shows
 # Free plan-window meters (and credit readings) are read this often; a red provider's on every pass.
 METER_EVERY_S = 600
@@ -1584,6 +1599,7 @@ class Daemon:
         self._idle_s = TICK_S   # the last wait between ticks (_between_ticks)
         self._spawn_logged = time.monotonic()   # when _log_spawns last took the counts
         self._cpu_mark = _cpu_now()   # _cpu_now() then
+        self._thread_mark = _thread_cpu()   # _thread_cpu() then
         self._note_boot()
 
     @property
@@ -1653,7 +1669,7 @@ class Daemon:
         SPAWN_KV: how much process churn the daemon causes, and which step causes it. With them, the
         CPU_TOP steps and db statements (db.query_cost) that used the most CPU in the window, and how
         many statements ran. And the window's CPU in total: the main thread's, inside and outside tick steps,
-        the other threads' and the ended child processes'."""
+        the other threads' (the CPU_TOP live ones by name) and the ended child processes'."""
         now = time.monotonic() if now is None else now
         window = now - self._spawn_logged
         if window < SPAWN_LOG_EVERY_S:
@@ -1676,6 +1692,11 @@ class Daemon:
         in_steps = sum(step_cpu.values())
         cpu = {"main": round(main, 1), "steps": round(in_steps, 1), "outside_steps": round(max(main - in_steps, 0), 1),
                "threads": round(max(proc - main, 0), 1), "children": round(kids, 1)}
+        was_threads, self._thread_mark = self._thread_mark, _thread_cpu()
+        by_thread: dict[str, float] = {}
+        for k, (name, t) in self._thread_mark.items():   # a thread started in the window counts in full
+            by_thread[name] = by_thread.get(name, 0.0) + max(t - was_threads.get(k, (name, 0.0))[1], 0.0)
+        cpu["by_thread"] = {k: round(v, 1) for k, v in sorted(by_thread.items(), key=lambda kv: -kv[1])[:CPU_TOP]}
         rec = {"ts": time.time(), "window_s": round(window), "per_min": round(per_min, 1),
                "steps": top(steps), "programs": top(progs), "git_kept": kept,
                "step_cpu": {k: round(v, 2) for k, v in sorted(step_cpu.items(), key=lambda kv: -kv[1])[:CPU_TOP]},
@@ -1689,7 +1710,7 @@ class Daemon:
         log(self.p, f"spawns: {per_min:.1f}/min over {window / 60:.0f} min; steps: {say(rec['steps'])}; "
                     f"programs: {say(rec['programs'])}; git reads answered from memory: {kept}; "
                     f"CPU: main thread {cpu['main']} s ({cpu['steps']} s in tick steps, {cpu['outside_steps']} s "
-                    f"outside them), other threads {cpu['threads']} s, ended child processes {cpu['children']} s; "
+                    f"outside them), other threads {cpu['threads']} s ({', '.join(f'{k} {v} s' for k, v in cpu['by_thread'].items()) or 'none live'}), ended child processes {cpu['children']} s; "
                     f"CPU by step: {by_step or 'none'}; CPU by query ({rec['sql_calls']} run): {by_sql or 'none'}")
         return rec
 

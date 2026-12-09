@@ -310,16 +310,49 @@ def test_the_spawns_line_names_the_windows_cpu_outside_tick_steps_threads_and_ch
     p = make(env)
     marks = iter([(10.0, 12.0, 3.0), (110.0, 125.0, 63.0)])
     monkeypatch.setattr(dmod, "_cpu_now", lambda: next(marks))
+    threads = iter([{(1, 1): ("Thread (work)", 5.0), (9, 9): ("gone", 7.0)},
+                    {(1, 1): ("Thread (work)", 8.0), (2, 2): ("slop-warm", 4.5), (3, 3): ("Thread (work)", 1.0)}])
+    monkeypatch.setattr(dmod, "_thread_cpu", lambda: next(threads))
     d = dmod.Daemon(p.base)
     t0 = d._spawn_logged = 1000.0
     monkeypatch.setattr(stepclock, "spawns", lambda: {})
     monkeypatch.setattr(dbmod, "query_cost", lambda: {})
     d._step_cpu = {"a": 30.0, "b": 10.0}
     rec = d._log_spawns(t0 + 600)
-    assert rec["cpu"] == {"main": 100.0, "steps": 40.0, "outside_steps": 60.0, "threads": 13.0, "children": 60.0}
+    assert rec["cpu"] == {"main": 100.0, "steps": 40.0, "outside_steps": 60.0, "threads": 13.0, "children": 60.0,
+                          "by_thread": {"slop-warm": 4.5, "Thread (work)": 4.0}}
     line = (p.logs / "daemon.log").read_text()
-    assert ("CPU: main thread 100.0 s (40.0 s in tick steps, 60.0 s outside them), other threads 13.0 s, "
-            "ended child processes 60.0 s;") in line
+    assert ("CPU: main thread 100.0 s (40.0 s in tick steps, 60.0 s outside them), other threads 13.0 s "
+            "(slop-warm 4.5 s, Thread (work) 4.0 s), ended child processes 60.0 s;") in line
+
+
+def test_the_spawns_record_names_a_busy_thread_by_its_cpu(env, monkeypatch):
+    """One lump for every thread but the main one could not tell a busy cache-warming thread from the
+    workers: each live thread's CPU over the window is read from its own clock and kept by name."""
+    import threading
+    import time
+    from ttp import daemon as dmod, db as dbmod, stepclock
+    p = make(env)
+    monkeypatch.setattr(stepclock, "spawns", lambda: {})
+    monkeypatch.setattr(dbmod, "query_cost", lambda: {})
+    d = dmod.Daemon(p.base)
+    busy, done = threading.Event(), threading.Event()
+
+    def burn():
+        while time.thread_time() < 0.3:
+            pass
+        busy.set()
+        done.wait(30)
+
+    t = threading.Thread(target=burn, name="Thread-77 (warm)", daemon=True)
+    t.start()
+    try:
+        assert busy.wait(30)
+        rec = d._log_spawns(d._spawn_logged + 600)
+    finally:
+        done.set()
+        t.join(30)
+    assert rec["cpu"]["by_thread"].get("Thread (warm)", 0) >= 0.2
 
 
 def test_a_slow_dispatch_step_names_the_task_it_was_on(env, monkeypatch):
