@@ -1150,7 +1150,7 @@ def _off_box(spec: dict, st: dict, rc: int, out: str, cwd: str) -> int:
 def _healthy(host: Any, name: str, spec: dict, st: dict, pending: bool, out: str,
              now: float) -> tuple[str, float | None]:
     """A healthy result: the state is reset (a flapping fault keeps its end), a told unknown stretch is
-    reported recovered, a queued fix task is cancelled (a running one is left to finish) and a fix that
+    reported recovered, a queued or dispatch-held fix task is cancelled (a running one is left to finish) and a fix that
     worked is counted."""
     db = host.p.db
     was = st.get("status")
@@ -1161,8 +1161,10 @@ def _healthy(host: Any, name: str, spec: dict, st: dict, pending: bool, out: str
     if st.get("unknown_told"):   # once per told stretch: the marker is not kept above
         _tell_recovered(host, name, spec, st, now)
     t = db.task(int(st["task"])) if st.get("task") else None
-    if t is not None and t["status"] == "queued":
-        db.update_task(t["id"], status="cancelled", blocked_reason="check recovered before the fix ran")
+    # a fix dispatch held as a duplicate never ran either: the check healing itself retires it before any release
+    if t is not None and (t["status"] == "queued" or t["status"] == "blocked" and
+                          (t["blocked_reason"] or "").startswith("held at dispatch")):
+        db.update_task(t["id"], status="cancelled", blocked_reason="check recovered before the fix ran: healed by itself")
     if pending and was == "unhealthy":
         n = _record_fixed(db, name, now)
         db.post("out", f"Self-healed {name}: its fix worked ({n} today). {out[:200]}".strip(), chat=None,

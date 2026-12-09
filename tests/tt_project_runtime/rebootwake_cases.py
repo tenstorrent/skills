@@ -784,6 +784,8 @@ def test_a_reboot_never_replays_a_job_whose_tasks_spec_changed_while_it_slept(en
     assert not _job_relaunches(p, tid), "the reboot replayed the job written before the spec change"
     assert _woken(p, tid) and counter.read_text().split() == ["run"]
     assert "its spec changed since it went to sleep" in (p.logs / "daemon.log").read_text()
+    declined = json.loads(p.db.task(tid)["result"])["reboot"]["declined_jobs"]   # for a project hook, no text match
+    assert [d["rc"] for d in declined] == [str(rc)] and "its spec changed" in declined[0]["why"], declined
     # The spec it slept on, unchanged: still relaunched model-free.
     tid2 = p.db.add_task("soak2", "s", kind="work", tier="light", origin="user")
     rc2, counter2 = _resumable_job_cut_by_reboot(p, tmp_path, tid2)

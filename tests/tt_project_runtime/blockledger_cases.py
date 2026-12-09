@@ -54,6 +54,25 @@ def test_block_ledger_clips_queue_waits_and_log_rows_to_the_window(env):
     assert {r["source"]: r["minutes"] for r in rs if r["source"] in ("queue", "cli")} == {"queue": 60.0, "cli": 60.0}
 
 
+def test_block_ledger_overlapping_episodes_of_one_tasks_queue_wait_count_their_span_once(env):
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    t, o = _bl_task(p, "waits", "queued", now), _bl_task(p, "other", "queued", now)
+    p.db.set_kv(queuewait.KV, {"hist": [{"task": t, "queue": "workers", "since": now - m * 60, "end": now - 60}
+                                        for m in (126, 401, 532)]
+                               + [{"task": o, "queue": "workers", "since": now - 121 * 60, "end": now - 60},
+                                  {"task": t, "queue": "checks", "since": now - 61 * 60, "end": now - 60}],
+                               "open": {"k": {"task": t, "queue": "workers", "since": now - 30 * 60}}})
+    rs = [r for r in bl.rows(p.db, now - 86400, now) if r["source"] == "queue"]
+    got = {}
+    for r in rs:
+        k = (r["task"], r["rule"])
+        got[k] = (round(got.get(k, (0, 0))[0] + r["minutes"], 1), got.get(k, (0, 0))[1] + r["n"])
+    assert got == {(t, "queue:workers"): (531.0 + 1.0, 4), (o, "queue:workers"): (120.0, 1),
+                   (t, "queue:checks"): (60.0, 1)}, got   # each episode counts once; the open one adds its last minute
+
+
 def test_block_ledger_counts_a_hold_that_began_before_the_window_and_ended_inside_it(env):
     from ttp import blockledger as bl
     p = make(env)

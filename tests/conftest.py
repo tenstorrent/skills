@@ -1083,7 +1083,9 @@ class HungTest(BaseException):
 
 def _arm_hang_alarm(seconds: float, name: str):
     """Fail the running test with HungTest after `seconds` (SIGALRM), when this is the main thread of a
-    process with SIGALRM; returns the call that cancels it, or None where nothing was armed."""
+    process with SIGALRM; returns the call that cancels it, or None where nothing was armed. Known gap: a test
+    that sets ITIMER_REAL or SIGALRM itself (setitimer(ITIMER_REAL, 0), signal.alarm) replaces this alarm for the
+    rest of its run, so it is not failed by name; the faulthandler stack dump still names where it hangs."""
     import threading
     if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
         return None

@@ -695,6 +695,30 @@ def test_queue_wait_workers_counts_dispatch_live_slots_and_names_the_precheck_ga
         {(rev, f"qwait-{rev}-checks"), (ready, f"qwait-{ready}-workers")}
 
 
+def test_a_ready_task_its_own_lock_holds_is_no_workers_wait_and_the_line_moves_on(env, monkeypatch):
+    """A ready task that full slots and a lock (its own detached job's, under a plain run label) both hold
+    would not start on a free slot: it books no workers wait, and the next ready task is the head of the line."""
+    from ttp import daemon as dm, queuewait
+    p = make(env)
+    p.set_config("budget.max_parallel_workers", 1)
+    d = dm.Daemon(p.base)
+    d.cfg = p.config()
+    core, now = d.cfg.get("core_provider", "claude"), time.time()
+    live = p.db.add_task("live", "s", kind="code")
+    p.db.update_task(live, status="running")
+    p.db.x("INSERT INTO runs(task,role,started,status,provider) VALUES(?,?,?,'running',?)",
+           (live, "worker", now - 3600, core))
+    boxed = p.db.add_task("boxed", "s", kind="code", priority=1, labels=["resource:box-a"])
+    after = p.db.add_task("after", "s", kind="code")
+    real = d._resource_hold
+    monkeypatch.setattr(d, "_resource_hold", lambda t, reserve=False: {
+        "kind": "lock", "resource": "box-a", "holders": [{"label": f"task #{boxed} (run 9)", "alive": True}]}
+        if t["id"] == boxed else real(t, reserve))
+    cfg = {**QW_CFG, "budget": {"max_parallel_workers": 1}}
+    got = [(w["task"], w["queue"]) for w in queuewait.collect(p, cfg, now, {}, hold=d._queue_hold(now))]
+    assert got == [(after, "workers")], got
+
+
 def test_queue_wait_item_shows_the_holders_when_read_not_when_raised(env):
     """#6957: an item raised before a slot changes hands is rewritten while unread, so a later read names the
     new holder and occupancy, not the one that let go; an acted item's wait ending still settles it."""

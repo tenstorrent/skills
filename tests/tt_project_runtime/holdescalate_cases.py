@@ -46,6 +46,26 @@ def test_hold_escalate_raises_a_convenience_hold_at_five_minutes_and_clears_it_a
     assert he.run(p.db, {}, now + 900) == [] and len(_he_events(p)) == 1   # one escalation per hold episode
 
 
+def test_hold_escalate_releases_a_held_self_fix_only_on_a_fresh_failing_check_and_cancels_one_that_healed(env):
+    from ttp import heal, holdescalate as he
+    p = make(env)
+    now = time.time()
+    tid = {n: _he_hold(p, now, 6, "held at dispatch: duplicates #1 (same fix)", title=f"Self-fix: heal check {n} failing")
+           for n in ("svc-a", "svc-b")}
+    for n, t in tid.items():
+        p.db.update_task(t, labels=[heal.LABEL + n])
+        heal._save(p.db, n, {"status": "unhealthy", "last_check": now - 3600, "task": t})
+    assert {d["did"] for d in he.run(p.db, {}, now)} == {"escalated"}
+    assert he.run(p.db, {}, now + 301) == []   # no check result since the hold began: no release yet
+    assert {p.db.task(t)["status"] for t in tid.values()} == {"blocked"}
+    heal._save(p.db, "svc-a", {"status": "unhealthy", "last_check": now + 302, "task": tid["svc-a"]})
+    heal._save(p.db, "svc-b", {"status": "healthy", "last_check": now + 302})
+    assert sorted(d["did"] for d in he.run(p.db, {}, now + 303)) == ["healed", "proceeded"]
+    assert p.db.task(tid["svc-a"])["status"] == "queued"
+    b = p.db.task(tid["svc-b"])
+    assert b["status"] == "cancelled" and "healed by itself" in b["blocked_reason"]
+
+
 def test_hold_escalate_clears_a_deferral_and_stops_on_a_safety_cite(env):
     from ttp import holdescalate as he
     p = make(env)

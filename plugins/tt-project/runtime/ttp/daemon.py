@@ -1557,6 +1557,7 @@ class Daemon:
         self._woke_on: dict[int, tuple[int | str, float, str]] = {}   # task -> the verdict its last wake came on (wake gate)
         self._spec_capped: set[int] = set()   # tasks whose spec-change wake the loop guard holds (logged once)
         self._spec_deferred: set[int] = set()   # tasks whose spec change sleeps until their wait ends (logged once)
+        self._declined_jobs: dict[int, list] = {}   # _relaunch_jobs' declines a reboot wake writes on the result
         self._spec_coalesced: set[int] = set()   # tasks whose wake_now waits for the coalesce window (logged once)
         self._spec_held: set[int] = set()   # tasks whose spec wakes a same-wait hand-back holds (logged once)
         self._wait_what_errs: set[str] = set()   # causes of lock-probe errors already logged (_wait_what)
@@ -12834,6 +12835,11 @@ class Daemon:
             if why is None:
                 return None
             if why == "gate" and t["id"] in ctx["full"]:
+                # a free slot would not start a task another hold keeps (a lock, its own job's included): that
+                # hold is its wait, not the workers queue, so the line moves on to the next ready task
+                if (other := self._start_hold(t, prov, dict(ctx, busy={}, holds={}, full={}, branch={},
+                                                            full_why={}, cut=set()))) is not None:
+                    return {"queue": other}
                 return {"queue": "workers", "cap": ctx["full"][t["id"]], "why": ctx["full_why"].get(t["id"], ""),
                         "provider": ctx.get("slot", {}).get(t["id"], prov)}
             if why == "held" and self._precheck_holds(t, now):
@@ -18025,6 +18031,8 @@ class Daemon:
                 self._block_after_reboot(t, prev, f"lost to a host reboot {n} times; it may be causing them")
                 continue
             reboot = {"at": self.boot_at, "woke_at": time.time()}   # its ready time (unstarted.ready_since)
+            if declined := self._declined_jobs.pop(t["id"], None):
+                reboot["declined_jobs"] = declined
             if cycle:
                 reboot["planned"] = str(cycle.get("reason") or "no reason recorded")[:300]
             woke = {"woke": "the host rebooted", waketier.KEY: "reboot"}
@@ -18381,8 +18389,11 @@ class Daemon:
             return False, False
         dirs = {r["dir"] for r in self.p.db.q("SELECT dir FROM runs WHERE task=? AND dir IS NOT NULL", (tid,))}
 
-        def skip(why: str) -> None:   # every decision on a task's jobs is in daemon.log
+        def skip(why: str, jobs=None) -> None:   # every decision on a task's jobs is in daemon.log
             log(self.p, f"task {tid}: detached jobs {', '.join(rc.stem for rc in rcs)} not relaunched: {why}")
+            # and on its result (reboot.declined_jobs), for a project hook to read: the jobs the reboot cut short
+            self._declined_jobs[tid] = [{"rc": str(rc), "why": why} for rc in (jobs or rcs) if not rc.exists()]
+        self._declined_jobs.pop(tid, None)
         if mine := [str(rc) for rc in rcs if str(rc.parent) not in dirs]:
             skip(f"{', '.join(mine)} is not in a run folder of its own")
             return False, False   # not only its own runs' jobs: not ours to start
@@ -18428,7 +18439,7 @@ class Daemon:
             if m is None or m.get("stopped") or self._lost_before_boot(rc):
                 why = (f"detached job {rc.stem} " + ("is not resumable" if m is None else "was stopped on purpose"
                        if m.get("stopped") else "was lost before this boot"))
-                skip(why)
+                skip(why, [rc])
                 wake(why)
                 return False, cut
             loss = self._abrupt_cut(m.get("boot"))
@@ -18438,12 +18449,12 @@ class Daemon:
                 why = (f"the reboot cut short detached job {rc.stem} again; it was relaunched {n} times "
                        f"already (cap {cap}), so the task wakes instead")
                 _task_note(rc.parent, why)
-                log(self.p, f"task {tid}: {why}")
+                skip(why, [rc])
                 wake(why)
                 return False, cut
             todo.append((rc, n, loss))
         if not todo and not done:
-            skip("each ended before the reboot")
+            skip("each ended before the reboot", [])
             return False, False   # all ended before the reboot: woken as before
         limit = int(self.cfg["budget"].get("max_reboot_losses", 3))
         if todo and cut and (k := self._reboot_losses(tid) + _reboot_wakes(t) + self._job_relaunch_boots(tid)) + 1 >= limit:
@@ -18451,7 +18462,7 @@ class Daemon:
             why = (f"the reboot cut short detached job {todo[0][0].stem}; not relaunched: with {k} earlier "
                    f"reboot losses this one reaches budget.max_reboot_losses ({limit})")
             _task_note(todo[0][0].parent, why)
-            log(self.p, f"task {tid}: {why}")
+            skip(why, [r for r, _, _ in todo])
             wake(why)
             return False, True
         # All or none: a job that cannot start wakes the task, so the ones started before it (also by
@@ -18470,7 +18481,7 @@ class Daemon:
                 _task_note(rc.parent, f"the reboot cut short detached job {rc.stem}; not relaunched: {why}"
                            + (f"; stopped the jobs relaunched before it ({', '.join(r.stem for r, _ in started)})"
                               if started else ""))
-                log(self.p, f"task {tid}: detached job {rc.stem} not relaunched: {why}")
+                skip(why, [rc])
                 return False, cut
             started.append((rc, pid))
         for rc, n, loss in done + todo:

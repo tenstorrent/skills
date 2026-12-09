@@ -275,6 +275,11 @@ def _refusals(db: DB, since: float, until: float) -> list[dict]:
     return out
 
 
+def _cut(gaps: list, a: float, b: float) -> list:
+    """`gaps` (start, end) pairs less the span [a, b]."""
+    return [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi)) if g[1] > g[0]]
+
+
 def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
     """The ledger's rows whose time overlaps [since, until], longest first."""
     until = time.time() if until is None else until
@@ -291,6 +296,7 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
     out += _refusals(db, since, until)
     st = db.kv(queuewait.KV) or {}
     held = [(r["task"], r["start"], r["end"]) for r in out if r["source"] == "task"]
+    seen: dict[tuple, list] = {}   # (task, queue): the spans its episodes already counted
     for e in [*(st.get("hist") or []), *(st.get("open") or {}).values()]:
         if e.get("pending"):
             continue   # an urgent episode tracked before its escalation mark is not yet a queue wait
@@ -298,9 +304,14 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
         if end >= since and float(e["since"]) <= until:
             rule, why = f"queue:{e['queue']}", e["queue"]
             gaps = [(max(float(e["since"]), since), end)]
+            if e.get("task") is not None:   # overlapping episodes of one task's wait on one queue count that time once
+                done = seen.setdefault((e["task"], e["queue"]), [])
+                for a, b in list(done):
+                    gaps = _cut(gaps, a, b)
+                done += gaps
             if e["queue"] in queuewait.URGENT_QUEUES:   # an urgent task's probe: its detached job, a landing, a clock
                 for t, a, b in sorted(h for h in held if h[0] == e.get("task")):
-                    gaps = [g for lo, hi in gaps for g in ((lo, min(hi, a)), (max(lo, b), hi)) if g[1] > g[0]]   # cut out the held part: the task's own blocked or waiting row counts that time
+                    gaps = _cut(gaps, a, b)   # cut out the held part: the task's own blocked or waiting row counts that time
                 rule, why = _episode_wait(db, e, why) or (rule, why) if gaps else (rule, why)
             ep = [_row(rule, e.get("task"), "queue", lo, hi, why, "queue", n=0) for lo, hi in gaps]
             for r in [*(r for r in ep if r["minutes"]), *ep][:1]:   # one episode counts once, however many gaps, on a gap listed() keeps

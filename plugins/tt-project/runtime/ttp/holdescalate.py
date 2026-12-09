@@ -8,7 +8,8 @@ the rule and the minutes, and, `coordinator.hold_proceed_min` (default 5; 0 esca
 cleared unless a safety cite was added meanwhile. A deferral is an outside wait when it starts
 itself: a `start_when` probe, or a start_after whose why or probe names a safety class by the same
 classifier the deferral check uses (convgate.stored_class). It is shown, never raised. A hold escalates once, though it is recorded again. A hold on an open task, an ask or a resource is left
-alone: the root blocker is the thing to name. A task a hard run cap would refuse (runcap.why) is neither
+alone: the root blocker is the thing to name. A check's self-fix task is released only on a check result newer than its hold, and cancelled once that
+passes (_healed). A task a hard run cap would refuse (runcap.why) is neither
 escalated nor proceeded: its run_cap event is the one signal. A blocked or waiting hold starts no earlier than
 the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute."""
 from __future__ import annotations
@@ -27,6 +28,7 @@ KEEP_S = 7 * 86400
 DEFAULTS = {k: DEFAULT_CONFIG["coordinator"][k] for k in ("hold_escalate_min", "hold_proceed_min")}
 OUTSIDE = "an outside wait"   # a deferral on a start_when probe: it starts itself once the outside condition holds
 QUIET = ("held resource", "a pause or hold the user set", OUTSIDE)   # shown in the ledger, no wake
+HEAL_WAIT_S = 3600   # how long a held self-fix waits for its heal check's next result before it is released
 OPEN = re.compile(r"\bask:\d+|\blanded\b", re.I)   # waits on a user answer or another task's landing
 
 
@@ -77,6 +79,21 @@ def _proceed(db: DB, t: dict, h: dict, rule: str, mins: int, now: float) -> bool
     db.set_kv(f"holdescalate:proceeded:{t['id']}", {"rule": rule, "minutes": mins, "kind": h["kind"], "ts": now})
     blockledger.append(db, "auto-proceed", t["id"], 0, f"{rule} ({h['kind']}, {mins} min)", source="holdescalate")
     return True
+
+
+def _healed(db: DB, t: dict, since: float, now: float) -> bool | str:
+    """A check's self-fix task (label heal:<name>) is released on its check's own result, model-free: True once the
+    check passed since the hold began (it healed by itself), "wait" until the check has run since then (HEAL_WAIT_S at
+    most: a check that stopped running holds nothing), False when it still fails and for any other task."""
+    from . import heal
+    name = next((x[len(heal.LABEL):] for x in json.loads(t["labels"] or "[]")
+                 if isinstance(x, str) and x.startswith(heal.LABEL)), None)
+    if name is None:
+        return False
+    st = heal.state(db, name)
+    if float(st.get("last_check") or 0) < since:
+        return "wait" if now - since < HEAL_WAIT_S else False
+    return st.get("status") == "healthy"
 
 
 def _again(db: DB, t: dict, rule: str) -> bool:
@@ -145,8 +162,13 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
                     "proceeds_at": at + proceed_s if proceed_s > 0 else None})
             out.append({"task": t["id"], "rule": rule, "minutes": mins, "safety": safety, "did": "escalated"})
         elif proceed_s > 0 and now - float(seen["at"]) >= proceed_s and not seen.get("done"):
+            if (healed := _healed(db, t, h["start"], now)) == "wait":
+                continue
             seen["done"] = True
-            if _proceed(db, t, h, rule, mins, now):
+            if healed:
+                db.update_task(t["id"], status="cancelled", blocked_reason="its heal check passed again: healed by itself")
+                out.append({"task": t["id"], "rule": rule, "minutes": mins, "safety": safety, "did": "healed"})
+            elif _proceed(db, t, h, rule, mins, now):
                 out.append({"task": t["id"], "rule": rule, "minutes": mins, "safety": safety, "did": "proceeded"})
     if state != (db.kv(KEY, {}) or {}):
         db.set_kv(KEY, state)

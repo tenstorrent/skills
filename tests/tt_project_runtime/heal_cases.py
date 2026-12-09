@@ -1824,15 +1824,16 @@ def test_heal_queued_self_fix_task_is_cancelled_when_the_check_recovers_a_runnin
     p, d, up = _heal_setup(env)
     spec, now = _heal_spec(p), time.time()
     nofix = dict(spec, fix="")
-    for status in ("queued", "running"):
+    for status in ("queued", "held", "running"):   # held: dispatch held it as a duplicate, so it never ran either
         assert "self-fix task" in heal.run(d, "svc", nofix, now)[0]
         t = heal.open_task(p.db, "svc")
-        p.db.update_task(t["id"], status=status)
+        p.db.update_task(t["id"], **({"status": "blocked", "blocked_reason": "held at dispatch: duplicates #1 (same fix)"}
+                                     if status == "held" else {"status": status}))
         up.touch()
         assert heal.run(d, "svc", nofix, now + 10)[0] == "ok (healthy)"
         t = p.db.task(t["id"])
-        if status == "queued":
-            assert t["status"] == "cancelled" and "recovered" in t["blocked_reason"]
+        if status != "running":
+            assert t["status"] == "cancelled" and "healed by itself" in t["blocked_reason"], (status, dict(t))
         else:
             assert t["status"] == "running"
             p.db.update_task(t["id"], status="done")
