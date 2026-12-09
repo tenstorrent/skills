@@ -2282,7 +2282,7 @@ def _log_refusal(cmd: str, kind: str, **extra: str) -> None:
 # Device commands a run that holds no device (TTP_NO_DEVICE=1) is refused outside a device `ttp lock` or
 # `ttp devq` (device_command): reset, flash and power tools by program name, each with the argument words
 # that make a call one (None: any call).
-DEVICE_TOOLS = {"tt-smi": re.compile(r"-r[\d,]*|--reset(?:=.*)?|-{1,2}glx_reset\w*"), "tt-flash": None,
+DEVICE_TOOLS = {"tt-smi": re.compile(r"-r=?[\d,]*|--reset(?:=.*)?|-{1,2}glx_reset\w*"), "tt-flash": None,
                 "tt-topology": None, "ipmitool": re.compile(r"power|reset")}
 # Programs that only list, stat or search for a device node path (a word naming it is a pattern or a
 # path to walk), never open the device
@@ -2391,6 +2391,7 @@ def device_reset(commands: str, cmd: str = "", target: str | None = None, depth:
             return hit
         if not devguard.form(name, argv[1:]):
             continue
+        tgt = tgt or devguard.target(name, argv[1:])
         try:
             alias = (machines.here() or [None])[0] if tgt is None else heldwork.alias_for_host(tgt, machines.load())
         except Exception:

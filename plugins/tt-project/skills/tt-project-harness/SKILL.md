@@ -270,7 +270,7 @@ Company-wide practice; the long form is in the `tt-project:setup-box` skill's re
   reset flag or `-glx_reset`, `ipmitool power <not status>`/`raw`/`chassis power`/`mc reset`,
   `tt-device-mcp reset|power|cycle`), also behind `sudo`, `sh -c` and `ssh <alias>`.
   `ttp guards --selftest device` proves them with fake tools. Not covered: Python started with `-I`/`-S` or
-  a scrubbed environment (no audit hook), a compiled program that execs a tool by absolute path, and a
+  a scrubbed environment (no audit hook), a compiled program or shell script that calls a tool by absolute path, and a
   command string handed to another program (`tt-device-mcp run '<cmd>'`). Tests put stubs first on PATH
   and call tools by name.
 - Check sudo rights with `sudo -n -l` (or `sudo -n -l <command>`), never `sudo -n true`: a host

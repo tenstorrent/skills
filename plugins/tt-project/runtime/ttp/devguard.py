@@ -4,7 +4,7 @@
 
 A run (worker or coordinator, any provider) issues none unless an open machine-change ledger entry for the
 target machine has the kind in its `allows` field (`ttp machines change add <alias> ... --allows reset|power`)
-and the machine is marked out of service, held or paused (machine_ledger.device_refusal). The
+and the machine is not marked out of service, held or paused (machine_ledger.device_refusal). The
 entry's free text is never read.
 
 Three layers use the same decision:
@@ -19,7 +19,8 @@ Three layers use the same decision:
 `ttp guards --selftest device` (selftest) proves the refusals with fake tools in a scratch folder.
 
 Not covered: Python started with -I or -S or a scrubbed environment (no audit hook), a compiled program that
-execs a tool by absolute path, and a command string handed to another program (`tt-device-mcp run '<cmd>'`).
+execs a tool by absolute path, a shell script that calls one by absolute path (nothing
+reads its commands), and a command string handed to another program (`tt-device-mcp run '<cmd>'`).
 Tests of code that can call these tools put stubs first on PATH and call them by name.
 """
 from __future__ import annotations
@@ -28,11 +29,12 @@ import os
 import re
 import sys
 
-TTSMI_RESET = re.compile(r"-[a-zA-Z]{0,3}r[\d,]*|--r(?:e(?:s(?:e(?:t)?)?)?)?(?:=.*)?|-{1,2}glx_reset\w*|"
+TTSMI_RESET = re.compile(r"-[a-zA-Z]{0,3}r=?[\d,]*|--r(?:e(?:s(?:e(?:t)?)?)?)?(?:=.*)?|-{1,2}glx_reset\w*|"
                          r"--galaxy_6u_trays_r\w*")
-IPMI_POWER_WORDS = ("power", "raw", "chassis", "mc")   # the command word (after its options) that can power a machine
+IPMI_POWER_WORDS = ("power", "raw", "chassis", "mc", "bmc")   # the command word (after its options) that can power a machine
 MCP_VALUE_OPTS = ("--port", "--log-dir")
 SHIM_TEXT = b"ttp.devguard import"
+RESET_MARK = "TTP_DEVGUARD_RESET"   # set for the real tool a wrapper let reset a device
 TOOLS = ("tt-smi", "ipmitool", "tt-device-mcp")
 WRAPPED = (*TOOLS, "sudo")   # the wrappers in template/bin
 
@@ -45,14 +47,15 @@ def form(prog: str, args: list[str]) -> str | None:
     if prog == "tt-smi":
         return "reset" if any(TTSMI_RESET.fullmatch(a) for a in args) else None
     if prog == "ipmitool":
-        words = [a for a in args if not a.startswith("-")]
+        from .coordfix import _ipmi_words
+        words = _ipmi_words(args)
         i = next((i for i, w in enumerate(words) if w in IPMI_POWER_WORDS), None)
         if i is None:
             return None
         verbs = words[i + 1:i + 3] + ["", ""]
         if words[i] == "raw" or (words[i] == "power" and verbs[0] not in ("status", "")) or \
                 (words[i] == "chassis" and verbs[0] == "power" and verbs[1] not in ("status", "")) or \
-                (words[i] == "mc" and verbs[0] == "reset"):
+                (words[i] in ("mc", "bmc") and verbs[0] == "reset"):
             return "power"
     if prog == "tt-device-mcp":
         rest, skip = [], False
@@ -66,10 +69,19 @@ def form(prog: str, args: list[str]) -> str | None:
     return None
 
 
+def target(prog: str, args: list[str]) -> str | None:
+    """The remote host an ipmitool call (-H) reaches, else None: its power forms are judged by that machine."""
+    if os.path.basename(prog) == "ipmitool" and "-H" in args[:-1]:
+        return args[args.index("-H") + 1]
+    return None
+
+
 def why(kind: str, alias: str | None) -> str:
     """"" when `kind` is allowed on machine `alias`, else why not. No alias, or a ledger that cannot be
-    read, refuses."""
+    read, refuses. Under a tt-smi reset an open change allowed (RESET_MARK, set by the wrapper), the `sudo
+    ipmitool raw` that reset runs itself is judged as a reset: the hold, pause and outage checks still apply."""
     try:
+        kind = "reset" if os.environ.get(RESET_MARK) else kind
         if not alias:
             return "its machine is not in `ttp machines list`, so no machine change can allow it"
         from . import machine_ledger
@@ -125,13 +137,17 @@ def main(argv: list[str]) -> int:
     here = None
     if prog != "sudo" and form(prog, args):
         try:
-            from . import machines
-            here = (machines.here() or [None])[0]
+            from . import heldwork, machines
+            host = target(prog, args)
+            here = (machines.here() or [None])[0] if host is None else heldwork.alias_for_host(host, machines.load())
         except Exception:
             pass
-    if text := (sudo_refusal(args) if prog == "sudo" else refusal(prog, args, here)):
-        print(f"{prog} (tt-project): {text}", file=sys.stderr)
-        return 1
+    if os.environ.get("TTP_RUN_DIR"):   # a tt-project run only: the daemon's own commands pass
+        if text := (sudo_refusal(args) if prog == "sudo" else refusal(prog, args, here)):
+            print(f"{prog} (tt-project): {text}", file=sys.stderr)
+            return 1
+        if prog == "tt-smi" and form(prog, args):
+            os.environ[RESET_MARK] = "1"
     real = real_on(prog, os.environ.get("PATH", ""))
     if not real:
         print(f"{prog}: not found on PATH", file=sys.stderr)
@@ -175,7 +191,7 @@ def selftest(runtime: str | None = None) -> list[tuple[str, bool, str]]:
         (root / "child.py").write_text(CHILD)
         path = os.pathsep.join([str(root / "bin"), str(root / "fake"), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(root / "home"), "XDG_CONFIG_HOME": str(root / "home" / ".config"),
-               "GH_CONFIG_DIR": str(root / "home" / "gh"), "TTP_HOME": str(root / "ttp"), "TTP_HOST": "selftest-box",
+               "GH_CONFIG_DIR": str(root / "home" / "gh"), "TTP_HOME": str(root / "ttp"), "TTP_HOST": "selftest-box", "TTP_RUN_DIR": str(root / "run"),
                "PYTHONPATH": str(root / "runtime"), "TTP_PYTHON": sys.executable}
 
         def run(argv):

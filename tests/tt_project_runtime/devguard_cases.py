@@ -26,13 +26,14 @@ def _guard_root(tmp_path, monkeypatch):
     home = tmp_path / "home"
     e = {"PATH": path, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "GH_CONFIG_DIR": str(home / "gh"),
          "TTP_HOME": os.environ["TTP_HOME"], "TTP_HOST": os.environ["TTP_HOST"], "TTP_PYTHON": sys.executable,
-         "PYTHONPATH": str(root / "runtime")}
+         "PYTHONPATH": str(root / "runtime"), "TTP_RUN_DIR": str(tmp_path / "run")}
     for w in devguard.WRAPPED:
         assert shutil.which(w, path=path) == str(root / "bin" / w)   # the wrapper resolves first, the fake after it
     assert shutil.which("tt-smi", path=str(root / "fake")) == str(root / "fake" / "tt-smi")
 
-    def run(argv):
-        r = subprocess.run(argv, env=e, capture_output=True, text=True, timeout=60)
+    def run(argv, **more):
+        r = subprocess.run(argv, env={k: v for k, v in {**e, **more}.items() if v is not None}, capture_output=True,
+                           text=True, timeout=60)
         return r.returncode, r.stdout, r.stderr
     return root, run
 
@@ -239,3 +240,40 @@ def test_wrapper_files_are_launchers_the_wrapper_finder_skips():
         f = b / name
         assert f.is_file() and os.access(f, os.X_OK) and devguard._is_shim(str(f))
     assert devguard.real_on("tt-smi", str(b)) is None
+
+
+def test_guard_acts_only_in_a_run_and_an_allowed_reset_covers_the_power_command_it_runs(env, tmp_path, monkeypatch):
+    """No TTP_RUN_DIR (the daemon's own commands): wrappers and audit hook pass everything. A tt-smi reset an open
+    change allows runs its own `sudo ipmitool raw`, judged as that reset; a hold still refuses it."""
+    root, run = _guard_root(tmp_path, monkeypatch)
+    _guard_machine()
+    assert run(["tt-smi", "-glx_reset"], TTP_RUN_DIR=None)[0] == 0
+    child = root / "child.py"
+    child.write_text("import subprocess, sys\nsubprocess.run([sys.argv[1], '-glx_reset'])\n")
+    assert "REAL" in run(["python3", str(child), str(root / "fake" / "tt-smi")], TTP_RUN_DIR=None)[1]
+    (root / "fake" / "tt-smi").write_text('#!/bin/sh\necho "REAL tt-smi $*"\nsudo ipmitool raw 0x30 0x8B 0xF 0xFF 0x3 0xF\n')
+    assert "ipmitool raw" not in run(["tt-smi", "-glx_reset"])[1]
+    _guard_machine(allows=["reset"])
+    rc, out, err = run(["tt-smi", "-glx_reset"])
+    assert rc == 0 and "ipmitool raw" in out, (out, err)
+    assert "REAL" not in run(["sudo", "ipmitool", "raw", "0x30"])[1]   # no reset ran: still power
+    from ttp import fleethold
+    fleethold.set_hold("testhost", "frozen", "user", "user", {"until": time.time() + 600})
+    rc, out, err = run(["tt-smi", "-glx_reset"])
+    assert "REAL" not in out and rc != 0
+
+
+def test_attached_value_and_remote_bmc_forms_are_read(env, tmp_path, monkeypatch):
+    """`tt-smi -r=0` is a reset; `ipmitool -H <bmc> power off` and `bmc reset` are power forms, judged by the
+    machine the BMC host names, not the local one."""
+    from ttp import devguard
+    assert devguard.form("tt-smi", ["-r=0"]) == "reset"
+    assert devguard.form("ipmitool", ["-H", "bmc1", "-U", "u", "power", "off"]) == "power"
+    assert devguard.form("ipmitool", ["bmc", "reset", "cold"]) == "power"
+    assert devguard.form("ipmitool", ["-H", "bmc1", "power", "status"]) is None
+    assert devguard.target("ipmitool", ["-H", "bmc1", "power", "off"]) == "bmc1" and devguard.target("tt-smi", ["-H", "x"]) is None
+    root, run = _guard_root(tmp_path, monkeypatch)
+    _guard_machine(allows=["power"])
+    assert run(["ipmitool", "power", "cycle"])[0] == 0
+    rc, out, err = run(["ipmitool", "-H", "elsewhere1", "power", "cycle"])
+    assert rc != 0 and "REAL" not in out and "not in `ttp machines list`" in err

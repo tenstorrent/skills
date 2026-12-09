@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Device reset and power commands from a run's Python (ttp/devguard.py): imported as `sitecustomize` by any
-Python that has this runtime folder on its PYTHONPATH (every worker and coordinator run), script files
+Python that has this runtime folder on its PYTHONPATH, acting only in a run (TTP_RUN_DIR set: every worker and coordinator run), script files
 included. One audit hook refuses a child process (subprocess, os.exec*, os.posix_spawn, os.spawn, os.system)
 whose command names tt-smi, ipmitool or tt-device-mcp (also behind sudo, env or `sh -c`) in a reset or power
 form that no open machine change allows, whatever the tool's path, with PermissionError. Standard library only
@@ -9,10 +9,11 @@ until a command names one of these tools. Then it runs the host's own sitecustom
 import os
 import shlex
 import sys
+import threading
 
 TOOLS = ("tt-smi", "ipmitool", "tt-device-mcp")
 ARGV = {"subprocess.Popen": (0, 1), "os.exec": (0, 1), "os.posix_spawn": (0, 1), "os.spawn": (1, 2)}   # (path, argv) indexes
-busy = []
+busy = threading.local()   # per thread: another thread's reset is still checked
 
 
 def _text(ev, args):
@@ -25,7 +26,7 @@ def _text(ev, args):
 
 
 def _judge(ev, args):
-    if busy or ev not in ARGV and ev != "os.system":
+    if getattr(busy, "on", False) or ev not in ARGV and ev != "os.system" or not os.environ.get("TTP_RUN_DIR"):
         return
     try:
         text = _text(ev, args)
@@ -33,14 +34,14 @@ def _judge(ev, args):
             return
     except Exception:
         return
-    busy.append(1)
+    busy.on = True
     try:
         from ttp import hook
         why = hook.device_reset(text)
     except Exception as e:
         why = f"the machine-change ledger could not be read ({type(e).__name__})"
     finally:
-        busy.pop()
+        busy.on = False
     if why:
         raise PermissionError(f"tt-project: {why}")
 
