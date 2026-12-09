@@ -1547,3 +1547,49 @@ def test_a_failed_forward_revert_names_only_the_last_summary_sections_tests_for_
     one, two = seen.values()
     assert one == ["tests/t.py::test_y"], one
     assert "tests/t.py::test_inner" in two, "a check that starts pytest twice is read whole"
+
+
+def test_spill_cap_is_a_multiple_of_that_commands_measured_passing_runs_within_the_floor_and_the_project_cap(env):
+    """checkwall.spill_cap: FACTOR x the longest recent run of that command on the host (its runs on the other
+    spill hosts before MIN_RUNS of its), never under SPILL_FLOOR_S nor over the project cap, None with none known.
+    Another command's runs (a smoke run) say nothing of a full suite."""
+    from ttp import checkwall
+    p = make(env)
+    assert checkwall.spill_cap(p, "h1", "suite") is None and checkwall.spill_cap(p, "", "suite") is None
+    for _ in range(3):
+        checkwall.record_spill(p.state, "suite", "h1", 400)
+    checkwall.record_spill(p.state, "smoke", "h1", 30)
+    assert checkwall.spill_cap(p, "h1", "suite") == 400 * checkwall.FACTOR
+    assert checkwall.spill_cap(p, "h2", "suite") == 400 * checkwall.FACTOR, "an unmeasured host takes the others'"
+    assert checkwall.spill_cap(p, "h1", "smoke") == checkwall.SPILL_FLOOR_S
+    assert checkwall.spill_cap(p, "h1", "other") is None, "no run of that command is known: the project cap holds"
+    checkwall.record_spill(p.state, "huge", "h1", 90000)
+    assert checkwall.spill_cap(p, "h1", "huge") == checkwall.cap(p)[0]
+
+
+def test_a_spill_attempt_runs_under_its_hosts_measured_cap_and_a_timeout_reruns_here_with_the_host_released(
+        env, tmp_path, monkeypatch):
+    """A post-landing run on a spill host is capped by that host's measured run time (not the project's cap of
+    hours); a timeout (exit 124) there is not repeated on another spill host: the claim (slot and machine lock)
+    closes first and the rerun runs here."""
+    import types as _types
+    from ttp import checkwall, postland, push
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    for _ in range(3):
+        checkwall.record_spill(p.state, push.check_list([_PL_PASS])[0], "spill-h", 200)
+    events = []
+    claim = _types.SimpleNamespace(host="spill-h", workers=0, close=lambda: events.append("close"))
+    monkeypatch.setattr(postland, "_spill", lambda p_, cmd, at, say, off="": (claim, cmd))
+    def spilled(sent, path, env_, say, got, _x, p_):
+        events.append(f"spill limit {push.check_limit_s:g}")
+        got.update(rc=124, text="")
+        return _types.SimpleNamespace(spill_host="spill-h"), 124
+    def here(p_, cmd, at, path, env_, say, got, workers, off=""):
+        events.append("here")
+        got.update(rc=0, text=_PL_PASS)
+        return cmd, 0
+    monkeypatch.setattr(push, "_run_or_here", spilled)
+    monkeypatch.setattr(postland, "_here_run", here)
+    assert postland.tend(p, p.config()).startswith("post-landing checks started")
+    assert postland.tend(p, p.config()).startswith(f"post-landing checks passed on {pushed[:10]}")
+    assert events == [f"spill limit {checkwall.FACTOR * 200:g}", "close", "here"], events

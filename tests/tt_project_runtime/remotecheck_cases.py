@@ -4526,6 +4526,7 @@ def test_every_spill_host_busy_runs_the_push_check_here_ahead_of_the_projects_fu
     from ttp import envfault, push
     p, repo, checks, log = _busy_push(env, tmp_path, monkeypatch, always=True)
     monkeypatch.setenv("TTP_TEST_PROJECT_MAX", "1")
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")   # the host-wide cap is pinned: its cores and load decide nothing
     monkeypatch.setenv("TTP_CHECKS_PUSH_LOAD_WAIT_S", "60")
     other = push.check_slot("abc", lambda s: None, priority="other-key", proj=p, repo=repo)   # another full suite
     said: list[str] = []

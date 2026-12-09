@@ -37,6 +37,7 @@ before.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -51,11 +52,13 @@ FLOOR_S = 3600.0          # never below 1 h, however fast recent runs were
 CEILING_S = 6 * 3600.0    # never above 6 h by default (a set checks.wall_cap_s may be higher)
 DEFAULT_S = 3 * 3600.0    # before MIN_RUNS completed runs are known
 FACTOR = 3.0
+SPILL_FLOOR_S = 600.0     # a spill attempt's cap is never under 10 min, however fast that host's runs were
 RECENT = 20
 MIN_RUNS = 3
 KEEP_S = 30 * 86400.0     # older run times no longer count
 ENV = "TTP_CHECKS_WALL_CAP_S"
 RUNS_LOG = "checks-run-times.jsonl"
+SPILL_LOG = "checks-spill-times.jsonl"   # post-landing run times per command and spill host (spill_cap)
 RUNS_MAX_BYTES = 64 * 1024
 TIMEOUTS = "checks-timeouts.json"
 TIMEOUTS_MAX = 50
@@ -139,6 +142,53 @@ def cap(p, now: float | None = None) -> tuple[float, str]:
         return DEFAULT_S, f"default, before {MIN_RUNS} timed runs"
     return (min(CEILING_S, max(FLOOR_S, FACTOR * max(runs))),
             f"{FACTOR:g}x the longest of the last {len(runs)} runs, within {FLOOR_S / 3600:g}-{CEILING_S / 3600:g} h")
+
+
+def spill_key(cmd) -> str:
+    """The short key of check command `cmd` in the spill run times (SPILL_LOG)."""
+    return hashlib.sha1(str(cmd).encode()).hexdigest()[:12]
+
+
+def record_spill(state: Path | None, cmd, host: str, seconds: float) -> None:
+    """Keep the wall time of a passing run of `cmd` on spill host `host` for spill_cap; a failed write only loses a
+    sample. Kept apart from RUNS_LOG: a post-landing suite is far longer than the push smoke runs cap() reads."""
+    if state is None or not host or seconds <= 0:
+        return
+    path = Path(state) / SPILL_LOG
+    try:
+        if path.exists() and path.stat().st_size > RUNS_MAX_BYTES:
+            durable_write(path, "".join(f"{x}\n" for x in path.read_text().splitlines()[-RECENT:]))
+        durable_append(path, json.dumps({"ts": time.time(), "s": round(seconds, 3), "k": spill_key(cmd),
+                                         "host": host}) + "\n")
+    except OSError:
+        pass
+
+
+def spill_cap(p, host: str, cmd, now: float | None = None) -> float | None:
+    """The wall cap in seconds of one run of `cmd` on spill host `host`: FACTOR times the longest of that host's
+    last RECENT passing runs of that command (its runs on the other spill hosts before MIN_RUNS of its), within
+    SPILL_FLOOR_S and the project's cap(); None when none is known (the project's cap holds). A spill host's shared
+    machine lock is held while its run lasts, so a run that outlives what such runs take ends, never holds the
+    host for hours."""
+    if p is None or not host:
+        return None
+    now, key, rows = time.time() if now is None else now, spill_key(cmd), []
+    try:
+        lines = (Path(p.state) / SPILL_LOG).read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            r = json.loads(line)
+            if r["k"] == key and now - float(r["ts"]) <= KEEP_S and float(r["s"]) > 0:
+                rows.append((str(r.get("host")), float(r["s"])))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    own = [s for h, s in rows if h == host][-RECENT:]
+    runs = own if len(own) >= MIN_RUNS else [s for _, s in rows][-RECENT:]
+    if not runs:
+        return None
+    return min(cap(p, now)[0] or CEILING_S, max(SPILL_FLOOR_S, FACTOR * max(runs)))
 
 
 def record_run(state: Path | None, seconds: float, passed: bool, key: str = "", scratch: str = "",

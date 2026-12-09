@@ -397,7 +397,7 @@ def apply(p: Project, job: dict, got: dict) -> str:
 
 def drive(p: Project, job: dict, say=print) -> dict:
     """Run the checks on job['sha'] and, on a new failure, find and revert its change (see the module)."""
-    from . import checkspill, cleantree, gatejudge, push, sharedchecks, worktree
+    from . import checkspill, checkwall, cleantree, gatejudge, push, sharedchecks, worktree
     repo = Path(job["repo"])
     base = str(Path(job["path"]).parent)
     checks = push.check_list(job["checks"] if "checks" in job else
@@ -412,13 +412,14 @@ def drive(p: Project, job: dict, say=print) -> dict:
     push.check_limit_s, push.check_queue_s, push.pool_wait_s = _limits(p)   # as push.run sets them: a run ends
     push.check_cfg = p.config()
 
-    def run(at: str, cmd, sel: list[str] | None = None) -> tuple[int | None, str]:
+    def run(at: str, cmd, sel: list[str] | None = None, here: bool = False) -> tuple[int | None, str]:
         """One run, again after gatejudge's bounded backoff while the test lock is busy or no spill host could
         run it (it ran nothing). A spill host that could not run it goes last on the next try, then off
         (checkspill.kept_off): another spill host, else the same one after the backoff, else here (_here_run),
         also once the backoff is spent, so a check the spill hosts could not run still runs. A spill host the
-        same command timed out on (exit 124) stays off its later runs (run.cut): they go elsewhere or here."""
-        run.off, run.here, run.workers = run.cut.get(str(cmd), ""), False, 0
+        same command timed out on (exit 124) stays off its later runs (run.cut): they go elsewhere or here. `here`:
+        run it here, in a checks slot, never on a spill host (_judge's rerun of a run a spill host cut short)."""
+        run.off, run.here, run.workers = run.cut.get(str(cmd), ""), here, 0
         got = gatejudge.rerun(lambda a, s: run_once(a, cmd, s), at, sel, busy["busy_tries"], busy["busy_wait_s"])
         if got[0] == gatejudge.BUSY and run.off and not sel:
             run.here = True
@@ -434,6 +435,10 @@ def drive(p: Project, job: dict, say=print) -> dict:
             got: dict = {}
             sel_env = gatejudge.select_env(sel, env, str(tree.path)) if sel else {}
             claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
+            limit = push.check_limit_s
+            if claim is not None and (spill_s := checkwall.spill_cap(p, getattr(claim, "host", ""), cmd)):
+                push.check_limit_s = min(spill_s, limit) if limit else spill_s   # this attempt's wall, not the project's
+            began = time.time()
             try:
                 if claim is None and not sel:   # no spill host took it: here, in a checks slot
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
@@ -448,12 +453,15 @@ def drive(p: Project, job: dict, say=print) -> dict:
                 if rc == gatejudge.BUSY and (host := push.remote_host(ran) or reprobed
                                               or getattr(claim, "host", "")):
                     run.off = checkspill.spill_off_add(run.off, host, True, cfg=p.config())
+                if rc == 0 and claim is not None and (host := push.remote_host(ran)):
+                    checkwall.record_spill(p.state, cmd, host, time.time() - began)
                 if got.get("rc") == 124 and (host := push.remote_host(ran) or reprobed or getattr(claim, "host", "")):
                     run.cut[str(cmd)] = checkspill.spill_off_add(run.cut.get(str(cmd), ""), host, False)
                     run.off = checkspill.spill_off_add(run.off, host, False)
                 run.hosts.append(push.remote_host(ran) or reprobed or "this host")
             finally:
-                if claim is not None:
+                push.check_limit_s = limit
+                if claim is not None:   # the host's slot and machine lock free before any retry
                     claim.close()
             return (gatejudge.BUSY if rc == gatejudge.BUSY else got.get("rc")), got.get("text") or ""
         finally:
@@ -643,7 +651,9 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
             continue
         if not ids or not complete:   # cut short (a host fault, a kill, a crash): it says nothing of the change
             first = on()
-            rc2, text2 = run(sha, cmd)   # so once more, before anything is read into it
+            # once more, before anything is read into it; a spill host's timeout (exit 124) is not repeated on
+            # another host under the same cap and hang: its rerun runs here, the spill hosts released
+            rc2, text2 = run(sha, cmd, here=rc == 124 and bool(hosts) and hosts[-1] != "this host")
             if rc2 == 0:
                 cut.append(f"`{cmd}` exited {rc}{first} without a complete list of failing tests, then passed on a "
                            f"rerun{on()}")
