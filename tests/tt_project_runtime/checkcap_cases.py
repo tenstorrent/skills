@@ -12863,6 +12863,9 @@ def test_the_push_priority_slot_counts_against_a_fixed_test_project_max(env, mon
     from ttp import push, testslots
     p = make(env)
     monkeypatch.setenv("TTP_TEST_PROJECT_MAX", "1")
+    # A fixed host cap: unset, the cap follows the host's free cores and load (one slot on a small or busy
+    # host), where the second push waits on the host's priority room and never reaches the project's lane.
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
     slot = push.check_slot("abc", lambda s: None, priority="branch-key", proj=p, repo=p.root)
     try:
         assert len(testslots.project_held(p.name)) == 1

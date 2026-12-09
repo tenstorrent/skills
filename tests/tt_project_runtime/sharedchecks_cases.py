@@ -74,7 +74,7 @@ def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_
     assert cli._spill_failed_ids(1, out, "make test") == [], "a command that shows no pytest run may start two"
     assert cli._spill_failed_ids(1, out, two) == []
     assert cli._spill_failed_ids(1, _pytest_out(["b.py::t2"]), "python3 -m pytest -q b.py") == ["b.py::t2"]
-    got = postland._judge(None, {"sha": "x", "points": []}, [two], lambda sha, cmd, ids=None: (1, out), {})
+    got = postland._judge(None, {"sha": "x", "points": []}, [two], lambda sha, cmd, ids=None, here=False: (1, out), {})
     assert got["outcome"] == "interrupted"
     # One pytest run whose failing test printed FAILED lines of its own: its list is complete, never interrupted.
     nested = "_" * 12 + " test_x " + "_" * 12 + "\n" + _pytest_out(["x.py::n"]) + _pytest_out(["a.py::t1"])
