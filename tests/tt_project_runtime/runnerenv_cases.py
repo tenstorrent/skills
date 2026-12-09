@@ -211,7 +211,7 @@ def test_ttp_checks_and_the_push_queue_run_nothing_without_the_pinned_env(env, t
     monkeypatch.setattr(push, "version_guard", lambda d: False)
     monkeypatch.setattr(push, "applicable", lambda *a: (["touch " + str(ran)], []))
     me = SimpleNamespace(checks_at=None, _checkout=lambda h: None, d={}, wt=repo, tip="", checks={"runs": 0},
-                         check_run_dir=str(run), branch="b", p=SimpleNamespace(config=lambda: {}))
+                         check_run_dir=str(run), branch="b", p=SimpleNamespace(config=lambda: {}, root=tmp_path))
     me._check_env = lambda head="": batch.Batch._check_env(me, head)
     with pytest.raises(envfault.Fault) as fe:
         batch.Batch._check(me, "a" * 40, ["touch " + str(ran)])
@@ -244,7 +244,7 @@ def test_a_lock_the_checked_commit_changed_fails_it_when_its_env_cannot_be_made(
     monkeypatch.setattr(push, "version_guard", lambda d: False)
     monkeypatch.setattr(push, "applicable", lambda *a: (["touch " + str(ran)], []))
     me = SimpleNamespace(checks_at=None, _checkout=lambda h: None, d={}, wt=repo, tip=base, checks={"runs": 0},
-                         check_run_dir=str(run), branch="b", p=SimpleNamespace(config=lambda: cfg))
+                         check_run_dir=str(run), branch="b", p=SimpleNamespace(config=lambda: cfg, root=tmp_path))
     me._check_env = lambda head="": batch.Batch._check_env(me, head)
     got = batch.Batch._check(me, head, ["touch " + str(ran)])
     assert got[0] == "python env" and "nosuchpkg" in got[1] and not ran.exists()

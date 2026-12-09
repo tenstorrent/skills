@@ -2155,8 +2155,12 @@ def test_a_users_loosening_of_a_restriction_names_the_tools_still_enforcing_the_
         assert coord.apply(p, [act], turn=20 + k, user_turn=True, messages=msgs) == []
         out = tools()
         assert len(out) == 1 and "bin/reset-gate.sh:2" in out[0] and "schedule gate-watch" in out[0], out
-        assert "pre.sh" not in out[0] and "priority-1 task" in out[0]
+        assert "pre.sh" not in out[0]
+        # the removal after the loosening folds into the open update task the loosening queued
+        assert ("priority-1 task #1 " if k == 0 else "Added them to open task #1,") in out[0], out
         assert gate.read_text().startswith("#!/bin/sh\n# skip the reset"), "the check never edits a tool"
+    fam = p.db.q("SELECT spec FROM tasks")
+    assert len(fam) == 1 and "More Restrictions changes for this task:" in fam[0]["spec"], fam
     assert "restriction_tools" in coord.UNBLOCK_KINDS
     # A task of the same batch that names a tool covers it; the rest are still named.
     p.db.x("DELETE FROM events")
