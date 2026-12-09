@@ -1315,3 +1315,21 @@ def test_an_upgrade_keeps_a_projects_symlinked_bin_ssh_without_a_conflict(tmp_pa
     out = capsys.readouterr().out
     assert "bin/ssh.local" in out and "bin/lib/ttp-ssh" in out
     assert g("status", "--porcelain").stdout == "" and not (h / "bin" / "ssh~upstream").exists()
+
+
+def test_machines_add_local_only_saves_here_without_ssh_or_a_copy(env, monkeypatch, capsys):
+    """`machines add --local-only` saves the alias on this host only: no `ssh -G` route check and no
+    copy of the list to the other hosts, which a plain add starts."""
+    from ttp import cli
+    from ttp import machines as mm
+    from ttp.project import register
+    register("far", {"host": "far-host", "dir": "/p1"})
+    monkeypatch.delenv("TTP_TEST_NO_SSH_CHECK", raising=False)
+    copies, routes = [], []
+    monkeypatch.setattr(mm, "push_background", lambda hosts: copies.append(hosts) or "log")
+    monkeypatch.setattr(mm, "route_problem", lambda *a: routes.append(a) or "no route")
+    cli.main(["machines", "add", "box-a", "--tags", "device", "--local-only"])
+    assert "not copied to other hosts (--local-only" in capsys.readouterr().out
+    assert mm.load()["box-a"]["tags"] == ["device"] and copies == [] and routes == []
+    cli.main(["machines", "set", "box-a", "--tags", "x", "--no-ssh-check"])
+    assert copies == [["far-host"]]

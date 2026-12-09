@@ -13462,7 +13462,8 @@ def cmd_machines(a) -> None:
                     "shared": False if a.unshared else a.shared, "until": a.until,
                     **({} if a.min_free_gb is None else {"min_free_gb": a.min_free_gb})}
             new = a.alias.strip() not in mm.load() or bool(a.hostname)
-            why = mm.route_problem(a.alias.strip(), a.hostname) if new and not a.no_ssh_check else ""
+            why = mm.route_problem(a.alias.strip(), a.hostname) if new and not (a.no_ssh_check or a.local_only) \
+                else ""
             if why:
                 die(why)
         from . import machine_ledger as ml
@@ -13486,7 +13487,9 @@ def cmd_machines(a) -> None:
         except ValueError as e:
             die(str(e))
         print(f"removed {a.alias}")
-    if a.action in ("add", "remove", "push", "set"):
+    if a.action == "add" and getattr(a, "local_only", False):
+        print("not copied to other hosts (--local-only; `ttp machines push` copies the list)")
+    elif a.action in ("add", "remove", "push", "set"):
         _machines_copy(a, mm)
     else:
         _machines_list(a, mm)
@@ -19001,6 +19004,9 @@ def ttp_parser():
     m.add_argument("--fallback", help="the project that takes over when the owner cannot act (\"\" = none)")
     m.add_argument("--no-ssh-check", dest="no_ssh_check", action="store_true",
                    help="save a new alias even when `ssh -G` finds no route to it (a machine never reached by ssh)")
+    m.add_argument("--local-only", dest="local_only", action="store_true",
+                   help="save it in this host's machines list only: no `ssh -G` route check and no copy of the "
+                        "list to other hosts (`ttp machines push` copies it later)")
     m = ms.add_parser("list", help="list your machines and the tag notes")
     m.add_argument("--json", action="store_true", help="print JSON: alias to machine, plus the tag notes under "
                                                        "\"_tag_notes\" when there are any")
@@ -19009,7 +19015,7 @@ def ttp_parser():
     m.add_argument("alias", help="a machine in the list")
     m.add_argument("tag", help="the tag (e.g. serving)")
     m.set_defaults(owner=None, fallback=None, note=None, until=None, min_free_gb=None, hostname=None, shared=None,
-                   unshared=False, no_ssh_check=True)
+                   unshared=False, no_ssh_check=True, local_only=False)
     m = ms.add_parser("tag-note", help="one note for every machine with a tag, shown to every project's coordinator "
                                        "and to workers on those machines")
     m.add_argument("tag", help="the tag (e.g. device)")

@@ -463,3 +463,21 @@ def test_an_outage_on_a_machine_with_many_items_still_notes_its_owner_within_the
     assert len(spec) <= up.SPEC_CHARS and f"{_HM_BOX} has a known outage" in spec, spec
     assert "40 open machine changes" in spec and "5 schedules" in spec and "41 open tasks" in spec, spec
     assert f"`ttp machines change list {_HM_BOX}`" in spec and "`ttp task <project> list`" in spec and "`ttp schedules <project>`" in spec, spec
+
+
+def test_machines_status_shows_the_machine_wide_hold_ttp_lock_enforces(env, capsys):
+    """A machine-wide hold pauses the alias for `ttp lock`; `ttp machines status` lists it as a pause,
+    plain and --json, with its id, who set it and why, though no project or shared pause names it."""
+    from ttp import cli, fleethold, machines
+    machines.add("hm-lent", tags="device")
+    hold, _ = fleethold.set_hold("hm-lent", "lent to another team", "user", "user", {"until": time.time() + 3600})
+    try:
+        cli.main(["machines", "status", "hm-lent", "--json"])
+        rec = json.loads(capsys.readouterr().out)[0]
+        assert rec["pauses"] == [{"resource": "hm-lent", "project": "user", "reason": "lent to another team",
+                                  "by": "user", "end": rec["pauses"][0]["end"], "fleet": hold["id"]}], rec
+        cli.main(["machines", "status", "hm-lent"])
+        out = capsys.readouterr().out
+        assert f"paused: hm-lent machine-wide hold {hold['id']} set by user (lent to another team)" in out, out
+    finally:
+        fleethold.lift("hm-lent", True, "test")

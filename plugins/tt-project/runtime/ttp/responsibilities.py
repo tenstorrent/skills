@@ -551,11 +551,16 @@ def machine_status(alias: str | None = None, now: float | None = None, where=Non
                 v["pauses"].append({"resource": res, "project": pz.get("project") or "shared",
                                     "reason": pz.get("reason") or "", "by": pz.get("by") or "",
                                     "end": pauseends.describe(pz)})
+        hold = fleethold.covering(a, holds)   # the machine-wide hold `ttp lock` enforces, wherever it was set
+        if hold and not any(x.get("fleet") == hold.get("id") for x in v["pauses"]):
+            he = fleethold.entry(hold)
+            v["pauses"].append({"resource": a, "project": he["project"] or "", "reason": he["reason"],
+                                "by": he["by"], "end": pauseends.describe(he), "fleet": he["fleet"]})
         v["changes"] = [machine_ledger.change_line(c, now) for c in machine_ledger.changes({a})]
         v["conditions"] = [machine_ledger.condition_line(c, now)
                            for k, c in machine_ledger.conditions().items() if c.get("alias") == a]
         v["outage"] = outs.get(a)
-        if v["outage"] or holds.get(a):   # held or out: what of any project's work is on it
+        if v["outage"] or hold:   # held or out: what of any project's work is on it
             from . import heldwork
             v["still_on"] = heldwork.live_items(a, now=now, where=where)
     return list(view.values())
@@ -614,7 +619,9 @@ def machine_lines(rec: dict) -> list[str]:
     out.append("  recovery owner: " + (rec["owner"] or "none set")
                + (f", fallback {rec['fallback']}" if rec.get("fallback") else ""))
     for pz in rec["pauses"]:
-        out.append(f"  paused: {pz['resource']} by {pz['project']}" + (f" ({pz['reason']})" if pz["reason"] else "")
+        who = (f"machine-wide hold {pz['fleet']} set by {pz['by']}" + (f" of {pz['project']}" if pz["project"] not in ("", pz["by"]) else "")
+               if pz.get("fleet") else f"by {pz['project']}")
+        out.append(f"  paused: {pz['resource']} {who}" + (f" ({pz['reason']})" if pz["reason"] else "")
                    + (f"; {pz['end']}" if pz["end"] else "; no end recorded"))
     for c in rec["conditions"]:
         out.append(f"  condition: {c}")
