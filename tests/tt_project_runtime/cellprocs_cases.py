@@ -45,7 +45,7 @@ print(json.dumps(seen))
 '''
 
 
-def _alive(pid: int) -> bool:
+def _cell_proc_alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, IndexError):
@@ -80,8 +80,8 @@ def test_a_mini_cell_command_that_times_out_ends_what_it_started_in_new_sessions
         assert seen["timed_out"] == {"exception_type": "TimeoutExpired"} and seen["after"] == "still works"
         assert str(run) not in seen["path"], "the agent's commands do not inherit the harness folder"
         chain = [int(x) for x in (tmp_path / "chain").read_text().split()]
-        assert len(chain) > 1 and not [p for p in chain if _alive(p)], "every link of the chain is gone"
-        assert _alive(int((tmp_path / "kept").read_text())), "a command that ended in time: its background kept"
+        assert len(chain) > 1 and not [p for p in chain if _cell_proc_alive(p)], "every link of the chain is gone"
+        assert _cell_proc_alive(int((tmp_path / "kept").read_text())), "a command that ended in time: its background kept"
     finally:
         for f in ("chain", "kept"):
             for pid in ((tmp_path / f).read_text().split() if (tmp_path / f).exists() else ()):
