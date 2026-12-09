@@ -2,4 +2,4 @@
 "tt-project": patch
 ---
 
-A resumed worker run's coordinator context (open orders, the latest note, the chat since) is capped by `coordinator.session.worker_delta_chars` (default 3500) and by the prompt cap's headroom, so it no longer pushes worker prompts past `worker.prompt_max_bytes`. The open order ledger is never cut; the oldest chat goes first, then the note keeps its newest part. A note unchanged since the resumed run started is named by its file only.
+A resumed worker run's coordinator context (open orders, the latest note, the chat since) is capped by `coordinator.session.worker_delta_chars` (default 3500 bytes) and by the prompt cap's headroom, so it fits what `worker.prompt_max_bytes` leaves. The open order ledger is never cut; the newest message comes next, then the note (its newest part when it does not fit), then older chat. A note the resumed run's prompt already carried whole is named by its file only.

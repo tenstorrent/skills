@@ -930,7 +930,6 @@ def test_a_resumed_runs_delta_shows_only_triaged_chat_and_none_when_chat_is_off(
     assert "### Order ledger" in off
 
 
-
 def _delta_setup(env, note: str, chat: int):
     from ttp import coordsession, obligations
     p = make(env)
@@ -943,52 +942,64 @@ def _delta_setup(env, note: str, chat: int):
         obligations.add(p, f"open order {i} " + "o" * 150)
     for i in range(chat):
         p.db.x("INSERT INTO messages(ts,direction,chat,kind,text,handled) VALUES(?,?,?,?,?,1)",
-               (time.time() - 300 + i, "in", "web", "user", f"chat {i} " + "c" * 300))
+               (time.time() - 300 + i, "in", "web", "user", f"chat {i} é " + "c" * 300))
     return p, path
 
 
-def test_a_resumed_runs_delta_fits_worker_delta_chars_and_keeps_the_ledger_and_newest_note(env):
-    """The resumed-session block is capped by coordinator.session.worker_delta_chars: the order ledger is never
-    cut, the oldest chat goes first and the note keeps its newest part with a line naming its file; 0 is no cap."""
+def test_a_resumed_runs_delta_fits_worker_delta_chars_and_keeps_the_ledger_and_fresh_note(env):
+    """The resumed-session block is capped by coordinator.session.worker_delta_chars, in bytes: the order ledger
+    is never cut, the newest message comes next, then a fresh note (cut to its newest part, with a line naming
+    its file, only when it does not fit), then older chat; 0 is no cap."""
     from ttp import ctxfork
     note = "old note line\n" * 200 + "the newest note line"
     p, path = _delta_setup(env, note, chat=30)
     since = time.time() - 600
     got = ctxfork.delta_block(p, {}, since)
-    assert len(got) <= ctxfork.DELTA_CHARS + 200, len(got)
+    assert len(got.encode()) <= ctxfork.DELTA_CHARS, len(got.encode())
     assert "open order 0 " in got and "the newest note line" in got and "chat 29 " in got and "chat 0 " not in got
     assert f"(note cut; full text: state/coord-session/{path.name})" in got
+    short = "a short fresh note"
+    path.write_text(short)
+    crowded = ctxfork.delta_block(p, {}, since)   # chat never crowds out a note that fits
+    assert short in crowded and "chat 29 " in crowded and len(crowded.encode()) <= ctxfork.DELTA_CHARS
+    path.write_text(note)
     whole = ctxfork.delta_block(p, {"coordinator": {"session": {"worker_delta_chars": 0}}}, since)
     assert note in whole and "chat 0 " not in whole and len(whole) > 6000   # worker_chat_chars still bounds chat
-    tiny = ctxfork.delta_block(p, {"coordinator": {"session": {"worker_delta_chars": 100}}}, since)
-    # the floors: the whole ledger and the newest part of a fresh note
-    assert all(f"open order {i} " in tiny for i in range(6)) and "the newest note line" in tiny
-    assert len(tiny.split("### Latest note")[1]) < ctxfork.NOTE_MIN_CHARS + 200
+    for n in (100, -5):
+        tiny = ctxfork.delta_block(p, {"coordinator": {"session": {"worker_delta_chars": n}}}, since)
+        if n < 0:   # negative: no cap
+            assert note in tiny
+            continue
+        # the floors: the whole ledger and the newest part of a fresh note
+        assert all(f"open order {i} " in tiny for i in range(6)) and "the newest note line" in tiny
+        assert len(tiny.split("### Latest note")[1].split("### Chat")[0]) < ctxfork.NOTE_MIN_CHARS + 200
 
 
-def test_a_resumed_runs_delta_skips_a_note_older_than_that_run_and_keeps_a_fresh_one(env):
-    """A note last written before the resumed run started is already in its session: one line names its file.
-    A note written since stays whole."""
-    import os
+def test_a_resumed_runs_delta_names_a_note_the_resumed_prompt_held_and_keeps_another(env):
+    """A note the resumed run's prompt carried whole is already in its session: one line names its file.
+    A note it did not carry whole (newer, or cut) stays."""
     from ttp import ctxfork
     p, path = _delta_setup(env, "a note the copied session already saw", chat=0)
-    old = time.time() - 3600
-    os.utime(path, (old, old))
     since = time.time() - 600
-    stale = ctxfork.delta_block(p, {}, since, started=old + 60)
-    assert "already saw" not in stale and f"state/coord-session/{path.name}" in stale and "open order 0 " in stale
-    fresh = ctxfork.delta_block(p, {}, since, started=old - 60)
-    assert "a note the copied session already saw" in fresh
+    held = ctxfork.delta_block(p, {}, since, seen="prompt ... a note the copied session already saw ...")
+    assert "already saw" not in held and f"already holds it: state/coord-session/{path.name}" in held
+    assert "open order 0 " in held
+    cut = ctxfork.delta_block(p, {}, since, seen="prompt ... the copied session already saw ...")
+    assert "a note the copied session already saw" in cut
 
 
 def test_a_resumed_runs_delta_fits_the_prompt_caps_headroom(env, monkeypatch, tmp_path):
     """The daemon passes prepare the prompt cap's headroom (worker.prompt_max_bytes less the counted prompt), so
-    the resumed-session block it adds after the fitting is cut to it; no cap: no headroom."""
+    the resumed-session block it adds after the fitting is cut to it; no cap: no headroom. No headroom left
+    keeps only the ledger and the newest part of a fresh note."""
     from ttp import ctxfork
     p, path = _delta_setup(env, "note line\n" * 300, chat=10)
     since = time.time() - 600
-    roomy, tight = ctxfork.delta_block(p, {}, since, room=50000), ctxfork.delta_block(p, {}, since, room=1500)
-    assert len(tight) < len(roomy) <= ctxfork.DELTA_CHARS + 200 and "open order 0 " in tight
+    roomy, tight = ctxfork.delta_block(p, {}, since, room=50000), ctxfork.delta_block(p, {}, since, room=2000)
+    assert len(tight.encode()) <= 2000 < len(roomy.encode()) <= ctxfork.DELTA_CHARS and "open order 5 " in tight
+    none = ctxfork.delta_block(p, {}, since, room=0)
+    assert all(f"open order {i} " in none for i in range(6)) and "chat 9 " not in none
+    assert len(none.split("### Latest note")[1]) < ctxfork.NOTE_MIN_CHARS + 200
     seen = []
     p2, d, _cfg, run = _fork_daemon(env, monkeypatch, tmp_path)
     real = ctxfork.prepare
@@ -998,6 +1009,28 @@ def test_a_resumed_runs_delta_fits_the_prompt_caps_headroom(env, monkeypatch, tm
     p2.set_config("worker", {"prompt_max_bytes": 0})
     run()
     assert seen[0] is not None and 0 < seen[0] <= 60000 and seen[1] is None, seen
+
+
+def test_a_resume_through_prepare_fits_its_lead_to_the_room_and_names_a_held_note(env, monkeypatch):
+    """prepare's resume lead (wrapper and delta) fits the room it is given, and a note the source run's
+    prompt held whole is named by its file."""
+    from ttp import ctxfork
+    p, path = _delta_setup(env, "the note the source run was sent", chat=30)
+    (p.runs / "7").mkdir(parents=True, exist_ok=True)
+    (p.runs / "7" / "prompt.md").write_text("rules\nthe note the source run was sent\nmore")
+    src = {"run": 7, "task": 3, "title": "earlier work", "session": str(uuid.uuid4()), "provider": "claude",
+           "model": "", "ended": time.time() - 600}
+    monkeypatch.setattr(ctxfork, "follow_source", lambda p, task: src)
+    for name in ("_role_missed", "_cross_model", "_fork_rejected", "_hop_capped"):
+        monkeypatch.setattr(ctxfork, name, lambda *a, **k: "")
+    monkeypatch.setattr(ctxfork, "_resume_gap", lambda *a: "")
+    prov = type("Prov", (), {"start_from_session": lambda self, *a, **k: ""})()
+    monkeypatch.setenv("TTP_TEST_WORKER_CONTEXT", "fork")
+    got = ctxfork.prepare(p, {}, prov, "claude", str(p.base), {}, task=3, room=2500)
+    assert got["how"] == "resume", got
+    assert len(got["lead"].encode()) + 2 <= 2500 and "open order 5 " in got["lead"]
+    assert "the note the source run was sent" not in got["lead"] and path.name in got["lead"]
+
 
 def test_the_disk_context_stays_under_its_cap_and_keeps_the_open_orders_and_newest_user_words(env):
     """Long chats and a long note: the block fits DISK_CHARS, keeps the open order ledger whole, then the

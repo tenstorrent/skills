@@ -5533,10 +5533,10 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   (a task labelled `continues:<id>`: a continue hop, a daemon review fix, a rebase, a re-review) first
   resumes a copy of the session of its own last ok run, or before it has one, of the last ok run of the
   task it carries on, with the coordinator's context since that run (open orders, its latest note, the
-  chat since) leading its prompt, in at most `worker_delta_chars` (3500 characters; 0: no cap) and
-  within what `worker.prompt_max_bytes` leaves: the open orders stay whole, the oldest chat goes first,
-  then the note keeps its newest part. A note unchanged since that run started is named by its file
-  only, as the copied session already holds it; that session is never written. A first review continues no task, so
+  chat since) leading its prompt, in at most `worker_delta_chars` (3500 bytes; 0: no cap) and
+  within what `worker.prompt_max_bytes` leaves: the open orders stay whole, then the newest message,
+  then the note (its newest part when it does not fit), then older chat. A note that run's prompt
+  carried whole is named by its file only, as the copied session already holds it; that session is never written. A first review continues no task, so
   it stays independent of its author's session. Where that session cannot be copied (another
   provider's format, a missing transcript, an earlier rejected copy), the run takes the coordinator
   fork, then the disk block. The run note's `coord_context` says how a run started (`fork` with the
