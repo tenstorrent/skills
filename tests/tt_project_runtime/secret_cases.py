@@ -1816,7 +1816,7 @@ def test_keys_reach_another_machine_only_on_request_and_never_a_shared_one(env, 
     # ttp new --host copies nothing unless --copy-secrets
     pushed = []
     monkeypatch.setattr(cli, "push_secrets", lambda host: pushed.append(host) or "copied")
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/stage/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/stage/bin/ttp")
     monkeypatch.setattr(machines, "push", lambda host: "machines: pushed")
     monkeypatch.setattr(timefmt, "in_ssh_login", lambda: True)
     monkeypatch.setattr(cli, "register", lambda name, entry: None)

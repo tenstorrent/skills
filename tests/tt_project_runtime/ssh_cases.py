@@ -311,7 +311,7 @@ def test_ttp_new_on_another_host_quotes_every_forwarded_word_so_empty_or_spaced_
                                 f"<{tmp_path}/>", "<plain>"], out
     # new_remote forwards --dir, --name and --provider through it
     seen = []
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/stage dir/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/stage dir/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: pushed")
     monkeypatch.setattr(timefmt, "in_ssh_login", lambda: True)

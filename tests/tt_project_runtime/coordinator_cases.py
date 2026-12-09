@@ -10481,7 +10481,7 @@ def test_new_status_and_the_web_app_show_the_coordinators_model_and_effort(env, 
     assert "c.route_line" in (web.STATIC / "app.js").read_text()
     # another machine: the remote `ttp new` gets the flag only when it is not the default
     seen = []
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/.tt-project/lib/current/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/.tt-project/lib/current/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: none")
     monkeypatch.setattr(cli.subprocess, "run", lambda argv, **k: seen.append(argv[-1]) or subprocess.CompletedProcess(

@@ -10104,7 +10104,7 @@ def test_new_with_no_service_skips_the_daemon_wait_and_says_how_to_start_it(env,
     assert (p.harness / "bin" / "ttp").exists()
     # Made on another machine: its start line is shown, and no web app is looked for there.
     from ttp import machines
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/.tt-project/lib/current/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/.tt-project/lib/current/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: none")
     monkeypatch.setattr(cli.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(
@@ -24024,7 +24024,7 @@ def test_machine_changes_are_copied_to_remote_project_machines(env, tmp_path, mo
     cli.main(["machines", "push", "--host", "only"])
     assert pushed == ["far", "other-alias"] * 2 + ["only"]
     assert "pushed only" in capsys.readouterr().out
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: pushed.append(f"ship {host}"))
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: pushed.append(f"ship {host}"))
     monkeypatch.setattr(cli, "forward", lambda entry, argv: 0)
     pushed.clear()
     with pytest.raises(SystemExit):
@@ -30740,7 +30740,7 @@ def test_remote_new_passes_on_the_far_machines_failed_check(env, monkeypatch, ca
     and the far machine's statement of what is broken is passed on instead of a tunnel to nothing."""
     from ttp import cli, machines, weblink
     from ttp.project import load_registry
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/.tt-project/lib/current/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/.tt-project/lib/current/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: none")
     said = ("tt-project://far@box:/srv/far\ncreated far\n"
@@ -41131,7 +41131,7 @@ def test_a_remote_project_made_from_a_workstation_gets_the_workstations_zone(env
     """Workstation in America/Los_Angeles, box on UTC: the project there gets the workstation's zone."""
     from ttp import cli, machines, weblink
     monkeypatch.setenv("TTP_TEST_LOCAL_TZ", "America/Los_Angeles")
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/.tt-project/lib/current/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/.tt-project/lib/current/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: none")
     sent = []
@@ -41163,7 +41163,7 @@ def test_a_remote_project_made_from_an_ssh_login_records_no_servers_zone(env, mo
     from ttp import timefmt as tf
     monkeypatch.setenv("TTP_TEST_LOCAL_TZ", "Asia/Tokyo")   # the server the user is ssh'd into
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
-    monkeypatch.setattr(cli, "ship_runtime", lambda host: "~/.tt-project/lib/current/bin/ttp")
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, *_: "~/.tt-project/lib/current/bin/ttp")
     monkeypatch.setattr(cli, "load_secrets", lambda: {})
     monkeypatch.setattr(machines, "push", lambda host: "machines: none")
     sent = []
