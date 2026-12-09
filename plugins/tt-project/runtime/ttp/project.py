@@ -1929,6 +1929,8 @@ class Project:
         self._db: DB | None = None
         self._harness_queued: dict[str, int] = {}   # harness path -> commits queued for it (commit_harness)
         self._last_good: dict | None = None   # project.json as this process last read it valid
+        self._last_good_stamp: tuple | None = None   # its statcache stamp (None: not known unchanged)
+        self._memory_parsed: dict[str, tuple] = {}   # memory file name -> (statcache stamp, its parsed fields)
         self.config_status = "ok"             # how raw_config last found it (see read_config)
         self._name_memo: tuple[tuple, str] | None = None   # (project.json's stat, the name it gave): see `name`
 
@@ -2031,7 +2033,7 @@ class Project:
         again; a project still being made has an empty config, "ok"."""
         good = self.state / "project.last-good.json"
         try:
-            data = statcache.load_json(self.config_path)
+            data, stamp = statcache.load_json_stamped(self.config_path)
             if not isinstance(data, dict):
                 raise ValueError("project.json is not a JSON object")
         except (OSError, ValueError):
@@ -2045,7 +2047,8 @@ class Project:
             return {}, "unavailable" if self.established() else "ok"
         if bad_sections(data):
             return data, "ok"   # read with those sections absent (layered), never kept as the last good copy
-        self._last_good = copy.deepcopy(data)
+        if stamp is None or stamp != self._last_good_stamp:   # unchanged content: the copy kept is equal
+            self._last_good, self._last_good_stamp = copy.deepcopy(data), stamp
         try:
             # <=: two writes within one filesystem clock tick share an mtime.
             if self.state.is_dir() and (not good.exists() or good.stat().st_mtime <= self.config_path.stat().st_mtime):
@@ -2504,31 +2507,48 @@ class Project:
         (which would change the coordinator's cached prompt)."""
         if not self.memory_dir.is_dir():
             return []
-        from .ends import describe, read_front_matter
-        out = []
+        from . import timefmt
+        from .ends import describe
+        out, seen, where = [], set(), None
         for p in self.memory_dir.glob("*.md"):
-            raw = p.read_text()
-            head, body = (raw.split("---", 2)[1:] if raw.startswith("---") and raw.count("---") >= 2
-                          else ("", raw))
-            m = re.search(r"^kind:\s*(\S+)", head, re.M)
-            kind = m.group(1) if m else p.stem.split("-", 1)[0]
-            c = re.search(r"^created:\s*(\S+)", head, re.M)
-            end = read_front_matter(head)
-            standing = bool(re.search(r"^standing:[ \t]*true[ \t]*$", head, re.M))
+            seen.add(p.name)
+            st = statcache.stamp_of(p)
+            hit = self._memory_parsed.get(p.name)
+            if st is not None and hit and hit[0] == st:
+                kind, head, body, end, standing, auto, kept, created = hit[1]
+            else:   # parsed again once the file changed (or was just written)
+                kind, head, body, end, standing, auto, kept, created = parsed = self._parse_memory(p)
+                self._memory_parsed[p.name] = (st, parsed)
             aud = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
             why = re.search(r"^reason:[ \t]*(.*)$", head, re.M)
             ctx = re.search(r"^context:[ \t]*(.*)$", head, re.M)
-            auto = bool(re.search(r"^expires_auto:[ \t]*true[ \t]*$", head, re.M))   # a default expiry stays off the prompt line
-            kept = bool(re.search(r"^no_expiry:[ \t]*true[ \t]*$", head, re.M))   # written permanent: never given a default end
-            ends = (" (standing)" if standing else "") + (f" ({describe(end, self)})" if end and not auto else "")
-            created = c.group(1) if c else _stamp(p.stat().st_mtime)
-            out.append({"name": p.stem, "kind": kind, "line": f"[{p.stem}] {body.strip()}{ends}", "end": end,
-                        "body": body.strip(),
+            if end and not auto and where is None:
+                where = timefmt.zone(self)   # read once per call: the zone of every entry's end
+            ends = (" (standing)" if standing else "") + (f" ({describe(end, where)})" if end and not auto else "")
+            out.append({"name": p.stem, "kind": kind, "line": f"[{p.stem}] {body}{ends}", "end": dict(end),
+                        "body": body,
                         "standing": standing, "auto": auto, "kept": kept, "audience": aud.group(1) if aud else "", "created": created,
                         "reason": why.group(1).strip() if why else "", "context": ctx.group(1).strip() if ctx else "",
                         "order": (created, p.stem)})
+        for gone in set(self._memory_parsed) - seen:
+            del self._memory_parsed[gone]
         out.sort(key=lambda e: e.pop("order"))
         return out
+
+    @staticmethod
+    def _parse_memory(p: Path) -> tuple:
+        """A memory file's fields that depend on its text alone (see _memory_entries)."""
+        from .ends import read_front_matter
+        raw = p.read_text()
+        head, body = (raw.split("---", 2)[1:] if raw.startswith("---") and raw.count("---") >= 2
+                      else ("", raw))
+        m = re.search(r"^kind:\s*(\S+)", head, re.M)
+        c = re.search(r"^created:\s*(\S+)", head, re.M)
+        return (m.group(1) if m else p.stem.split("-", 1)[0], head, body.strip(), read_front_matter(head),
+                bool(re.search(r"^standing:[ \t]*true[ \t]*$", head, re.M)),
+                bool(re.search(r"^expires_auto:[ \t]*true[ \t]*$", head, re.M)),   # a default expiry stays off the prompt line
+                bool(re.search(r"^no_expiry:[ \t]*true[ \t]*$", head, re.M)),   # written permanent: never given a default end
+                c.group(1) if c else _stamp(p.stat().st_mtime))
 
     def user_corrections(self, now: float | None = None) -> list[dict]:
         """The user's corrections of facts younger than CORRECTION_DAYS, oldest first: the newest

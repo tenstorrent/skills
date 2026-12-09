@@ -32,13 +32,19 @@ def _stamp(st: os.stat_result) -> tuple:
 
 def load_json(path: Path | str) -> Any:
     """json.loads(Path(path).read_text()), read again only once the file changed."""
+    return load_json_stamped(path)[0]
+
+
+def load_json_stamped(path: Path | str) -> tuple[Any, tuple | None]:
+    """load_json and the stat the value was kept under: an equal stamp later means unchanged content.
+    None for a file read every time (written within RACY_S), whose stat proves nothing."""
     key = os.fspath(path)
     st = os.stat(key)
     stamp = _stamp(st)
     with _lock:
         hit = _kept.get(key)
     if hit and hit[0] == stamp:
-        return pickle.loads(hit[1])
+        return pickle.loads(hit[1]), stamp
     data = json.loads(Path(key).read_text())
     if time.time() - max(st.st_mtime, st.st_ctime) > RACY_S and _stamp(os.stat(key)) == stamp:
         blob = pickle.dumps(data, protocol=pickle.HIGHEST_PROTOCOL)
@@ -46,7 +52,18 @@ def load_json(path: Path | str) -> Any:
             if len(_kept) >= MAX_FILES:
                 _kept.clear()
             _kept[key] = (stamp, blob)
-    return data
+        return data, stamp
+    return data, None
+
+
+def stamp_of(path: Path | str) -> tuple | None:
+    """A file's stat stamp, None when it was written within RACY_S (or cannot be read): equal stamps
+    mean unchanged content only where one is not None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return _stamp(st) if time.time() - max(st.st_mtime, st.st_ctime) > RACY_S else None
 
 
 def clear() -> None:

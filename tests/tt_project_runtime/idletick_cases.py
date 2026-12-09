@@ -828,3 +828,55 @@ def test_a_project_db_reads_its_pages_through_a_memory_map_not_a_read_call_each(
         assert d.conn.execute("PRAGMA mmap_size").fetchone()[0] == dbm.MMAP_BYTES
     finally:
         d.close()
+
+
+def test_unchanged_settings_are_copied_once_for_the_fallback_and_a_change_replaces_that_copy(env, monkeypatch):
+    """read_config keeps a private copy of project.json for when it stops parsing: made again only
+    when the file changed, never on every read of the same file."""
+    import copy as copymod
+    from ttp import project as projmod, statcache
+    monkeypatch.setattr(statcache, "RACY_S", -1.0)
+    p = make(env)
+    p.raw_config()
+    copies = []
+    real = copymod.deepcopy
+    monkeypatch.setattr(copymod, "deepcopy", lambda x, *a: copies.append(1) or real(x, *a))
+    for _ in range(5):
+        p.raw_config()
+    assert copies == [], copies
+    projmod.write_json(p.config_path, {**p.raw_config(), "x": 2})
+    got = p.raw_config()
+    assert got["x"] == 2 and copies == [1]
+    got["x"] = 99                                  # the caller's copy, not the one kept
+    (p.state / "project.last-good.json").unlink()
+    p.config_path.write_text("{broken")
+    data, status = p.read_config()
+    assert status == "fallback" and data["x"] == 2
+
+
+def test_memory_entries_parse_each_file_once_until_it_changes(env, monkeypatch):
+    from ttp import statcache
+    monkeypatch.setattr(statcache, "RACY_S", -1.0)
+    p = make(env)
+    a = p.add_memory("first fact", kind="fact", default_end=False)
+    p.add_memory("a rule to keep", kind="decision", end={"expires": time.time() + 86400}, default_end=False)
+    first = p._memory_entries()
+    reads = collections.Counter()
+    real = pathlib.Path.read_text
+
+    def read_text(self, *a, **k):
+        reads[self.name] += 1
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    again = p._memory_entries()
+    assert again == first and not [n for n in reads if n.endswith(".md")], reads
+    again[0]["end"]["x"] = 1                       # a caller's change stays in its own copy
+    assert p._memory_entries() == first
+    a.write_text(a.read_text().replace("first fact", "first fact, edited"))
+    reads.clear()
+    edited = p._memory_entries()
+    assert reads[a.name] == 1 and sum(reads[n] for n in reads if n.endswith(".md")) == 1, reads
+    assert edited == type(p)(p.base)._memory_entries()   # what an uncached read gives
+    assert any("first fact, edited" in e["line"] for e in edited)
+    a.unlink()
+    assert [e["name"] for e in p._memory_entries()] == [e["name"] for e in edited if e["name"] != a.stem]
