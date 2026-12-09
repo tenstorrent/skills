@@ -15073,14 +15073,14 @@ def cmd_install_check(a) -> None:
     release.install_command(a)
 
 
-NO_REFRESH_HELP = ("do not restart bridge sessions or kept tunnels (no connection drops, no other host reached); "
-                   "they pick up this release at their next restart")
+NO_REFRESH_HELP = ("do not restart this machine's bridge sessions or kept tunnels (no connection drops); they pick "
+                   "up this release at their next restart. A project on another machine is still upgraded over ssh")
 
 
 def _refresh_links(a) -> tuple[list[str], int]:
     """Installed bridge sessions onto the current wrapper and kept tunnels onto the current command: their lines
-    and the bridge's exit code. `--no-refresh` restarts neither, so no connection drops and no other host is
-    reached; each picks up the release at its next restart."""
+    and the bridge's exit code. `--no-refresh` restarts neither, so no connection drops and no ssh is opened
+    for them; each picks up the release at its next restart."""
     if a.no_refresh:
         return ["bridge sessions and kept tunnels: not restarted (--no-refresh); they run this release "
                 "from their next restart"], 0

@@ -26,7 +26,9 @@ def _no_checkout_candidate(monkeypatch):
     monkeypatch.setattr(cli, "PLUGIN_ROOT", cli.PLUGIN_ROOT / "no-such-plugin")   # as from a harness copy
 
 
-def test_stale_stable_upgrade_refreshes_from_the_newer_setup_checkout_and_reruns(env, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("setup_args", [(), ("--no-refresh",)])
+def test_stale_stable_upgrade_refreshes_from_the_newer_setup_checkout_and_reruns(env, tmp_path, monkeypatch, capsys,
+                                                                                 setup_args):
     from ttp import cli, release
     monkeypatch.delenv("TTP_TEST_NO_REFRESH")
     _no_checkout_candidate(monkeypatch)
@@ -42,8 +44,8 @@ def test_stale_stable_upgrade_refreshes_from_the_newer_setup_checkout_and_reruns
     monkeypatch.setattr(cli.subprocess, "run", setup)
     monkeypatch.setattr(cli.os, "execve", lambda exe, argv, e: execd.append((argv, e.get(cli.UPGRADE_REFRESHED))))
     monkeypatch.setattr(cli.sys, "argv", ["ttp", "upgrade", "demo"])
-    cli._refresh_stable_copy("demo")
-    assert ran == [[cli.sys.executable, str(src.resolve() / "bin" / "ttp"), "setup"]]
+    cli._refresh_stable_copy("demo", setup_args)       # an upgrade's --no-refresh reaches the checkout's setup
+    assert ran == [[cli.sys.executable, str(src.resolve() / "bin" / "ttp"), "setup", *setup_args]]
     assert execd == [([cli.sys.executable, str(cur / "bin" / "ttp"), "upgrade", "demo"], "1")]
     assert "older than 0.0.5" in capsys.readouterr().out
 
