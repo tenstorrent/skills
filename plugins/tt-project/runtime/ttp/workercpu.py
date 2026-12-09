@@ -172,21 +172,16 @@ def wrap(argv: list, pct: int, name: str) -> tuple[list, str]:
         return list(argv), "no extra CPU ceiling (the command already runs in a CPU-quota group)"
     if why := _why_not():
         return list(argv), f"no CPU ceiling ({why}); lowest CPU priority (nice {LOW_NICE})"
-    ceiling, cores, quota, host = _ceiling(pct)
-    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *ceiling]
-    return _in_scope(argv, name, opts, LOW_NICE), (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={WEIGHT}"
-                                                    + (f"; all workers {host}% of the cores)" if host else ")"))
-
-
-def _ceiling(pct: int) -> tuple[list, int, int, int]:
-    """The systemd-run options of a `pct` CPU ceiling (in SLICE where the host share is on), the cores, the
-    quota and the host share."""
     cores = _cpus()
     quota = max(1, round(cores * pct / 100)) * 100
     host = host_pct()
     if host:
         _slice_quota(cores, host)
-    return [*([f"--slice={SLICE}"] if host else []), "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={WEIGHT}"], cores, quota, host
+    opts = ["--user", "--scope", "--quiet", "--collect", f"--unit={name}.scope", *([f"--slice={SLICE}"] if host else []),
+            "-p", f"CPUQuota={quota}%", "-p", f"CPUWeight={WEIGHT}"]
+    cmd = _in_scope(argv, name, opts, LOW_NICE)
+    return cmd, (f"{pct}% of {cores} cores (CPUQuota={quota}%, CPUWeight={WEIGHT}"
+                 + (f"; all workers {host}% of the cores)" if host else ")"))
 
 
 def _in_scope(argv: list, name: str, opts: list, low: int) -> list:

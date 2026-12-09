@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 
-_MANAGER = "user.slice/user-1.slice/user@1.service"   # the fake systemd --user manager's cgroup, named as real ones are
-
-
 def _quota_bin(tmp_path, show_rc=0):
     """Stand-ins for systemctl and systemd-run that log their arguments; systemd-run runs the command."""
     import stat
@@ -14,7 +11,7 @@ def _quota_bin(tmp_path, show_rc=0):
     log = tmp_path / "systemd.log"
     scripts = {
         "systemctl": f'#!/bin/sh\necho "systemctl $*" >> {log}\n'
-                     f'[ "$2" = show ] && {{ echo /{_MANAGER}; exit {show_rc}; }}\nexit 0\n',
+                     f'[ "$2" = show ] && {{ echo /fake.service; exit {show_rc}; }}\nexit 0\n',
         "systemd-run": f'#!/bin/sh\necho "systemd-run $*" >> {log}.run\n'
                        'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n'}
     for name, text in scripts.items():
@@ -99,8 +96,8 @@ def test_the_quota_tightens_while_the_probe_says_busy_and_lifts_when_idle(env, t
     fake, log = _quota_bin(tmp_path)
     monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
     root = tmp_path / "cg"
-    (root / _MANAGER).mkdir(parents=True)
-    (root / _MANAGER / "cgroup.controllers").write_text("cpu memory pids\n")
+    (root / "fake.service").mkdir(parents=True)
+    (root / "fake.service" / "cgroup.controllers").write_text("cpu memory pids\n")
     monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
     flag, step = tmp_path / "busy", tmp_path / "step"
     probe = f"test -e {flag}"

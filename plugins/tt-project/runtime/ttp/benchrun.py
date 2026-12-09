@@ -42,7 +42,7 @@ import time
 from pathlib import Path
 
 from . import bench, benchnotrun, benchpack, cellenv, cellnet, cellns, gitmemo, glmshare, handoffcheck, serverhealth
-from .project import durable_write, open_append
+from .project import DEFAULT_CONFIG, durable_write, open_append
 
 PROMPT = ("You are working in the git repository in your current directory. Do the task below there: make "
           "the change, commit it, and run the tests it affects. You have {limit_min} minutes in all; that is a "
@@ -222,9 +222,6 @@ def harness_ready(kind: str, version: str = "", root: Path | None = None) -> dic
     got = json.loads(marker.read_text())
     return {"kind": kind, "version": got["version"], "dir": str(folder), "bin": str(folder / got["bin"]),
             "sha256": got.get("sha256") or {}}
-
-
-CELL_TASKS_MAX = 512   # a cell's process cap (bench.cell_tasks_max; 0: none): runner's TasksMax scope
 
 
 def harness_files(run: Path, arm: dict, inst: dict, ws: Path | None = None, timeout_s: float = 0) -> list[str]:
@@ -1276,7 +1273,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
             "model": arm["model"], "effort": arm["effort"], "timeout_s": opts["timeout_s"],
             "stall_s": opts["stall_s"], "prices": prices, "default_budget_usd": opts["budget_usd"],
             "budget_usd": None if prov.caps_budget and not (inst and provider == "claude") else opts["budget_usd"],
-            "nice": 0, "tasks_max": n if type(n := (cfg.get("bench") or {}).get("cell_tasks_max")) is int and n >= 0 else CELL_TASKS_MAX,
+            "nice": 0, "tasks_max": n if type(n := (cfg.get("bench") or {}).get("cell_tasks_max")) is int and n >= 0 else DEFAULT_CONFIG["bench"]["cell_tasks_max"],
             **({"cell_net": {"bridge_sock": str(cell.sock("bridge"))}} if cell is not None else {}),
             **({"bridge": {"kind": "claude-cli", "model": arm["model"], "effort": arm["effort"],
                            "budget_usd": opts["budget_usd"]}} if inst and provider == "claude" else

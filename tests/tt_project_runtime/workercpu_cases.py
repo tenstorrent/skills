@@ -9,8 +9,8 @@ def _fake_scope(tmp_path, monkeypatch, show_rc=0, controllers="cpu memory pids")
     from ttp import cpuquota, workercpu
     d, log = _quota_bin(tmp_path, show_rc)
     root = tmp_path / "cgroup"
-    (root / _MANAGER).mkdir(parents=True, exist_ok=True)
-    (root / _MANAGER / "cgroup.controllers").write_text(controllers + "\n")
+    (root / "fake.service").mkdir(parents=True, exist_ok=True)
+    (root / "fake.service" / "cgroup.controllers").write_text(controllers + "\n")
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
     monkeypatch.delenv(cpuquota.GROUP_ENV, raising=False)
