@@ -5502,13 +5502,17 @@ def run_checks(_):
 def test_reexec_retry_drops_lock_specs_released_during_adoption(env, tmp_path, monkeypatch):
     from ttp import checkcap, cli, locks, testslots
     lane = locks.try_take([tmp_path / "lane"], "lane")
-    retry_env = {testslots.LANE_ENV: json.dumps([[lane.fileno(), lane.name]])}
-    lane.close()   # adoption released it and popped its environment entry
     monkeypatch.delenv(testslots.LANE_ENV, raising=False)
     monkeypatch.delenv(checkcap.KEPT_ENV, raising=False)
+    # the whole environment, as the re-executed child passes it: the retry replaces this process's
+    # environment with it, so a partial one would strip every later test of this worker of its variables
+    retry_env = {**os.environ, testslots.LANE_ENV: json.dumps([[lane.fileno(), lane.name]])}
+    lane.close()   # adoption released it and popped its environment entry
     monkeypatch.setattr(cli, "_CHECK_RETRY", {"arrived": None, "held": []})
+    kept = dict(os.environ)
     retried = cli._checks_prepare_retry(retry_env)
     assert testslots.LANE_ENV not in retried and checkcap.KEPT_ENV not in retried
+    assert dict(os.environ) == kept, "the retry left this process's other variables as they were"
 
 
 def test_a_kept_checks_slot_is_freed_when_the_reexec_fails_or_its_process_dies(env, tmp_path, monkeypatch):
