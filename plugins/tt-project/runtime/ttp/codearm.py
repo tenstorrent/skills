@@ -219,7 +219,7 @@ def coin(task_id, share: float, seed: str = "") -> bool:
     return int(h[:8], 16) % 1000 < share * 1000
 
 
-def owns(note: dict | None) -> bool:
+def arm_owns(note: dict | None) -> bool:
     """A run note's code arm is Claude or Sonnet: the arm owns the model, so no class route or alarm counts the run
     as one routing could move. A GLM arm's runs stay counted."""
     arm = (note or {}).get(KEY)

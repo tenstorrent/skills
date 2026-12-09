@@ -490,13 +490,13 @@ def cheap_run(note: dict | None, provider: str) -> dict | None:
 
 def routable(task: dict | None, note: dict | None = None) -> bool:
     """A run class routing could move (target's task-side exclusions): no provider or model pin, not
-    kept on core, no outside input, not a tier-up retry, not owned by a Claude or Sonnet code arm (codearm.owns).
+    kept on core, no outside input, not a tier-up retry, not owned by a Claude or Sonnet code arm (codearm.arm_owns).
     A run with no task (a watcher) counts."""
     if not task:
         return True
-    from .codearm import owns
+    from .codearm import arm_owns
     from .route import kept_core
-    return not (owns(note) or kept_core(task, urgency=(note or {}).get(KEY) not in (None, *ORDER_ONLY)) or untrusted(task) or str(task.get("provider") or "") or str(task.get("model") or "")
+    return not (arm_owns(note) or kept_core(task, urgency=(note or {}).get(KEY) not in (None, *ORDER_ONLY)) or untrusted(task) or str(task.get("provider") or "") or str(task.get("model") or "")
                 or ((note or {}).get("pick") or {}).get("by") == "retry")
 
 
