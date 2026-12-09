@@ -930,6 +930,75 @@ def test_a_resumed_runs_delta_shows_only_triaged_chat_and_none_when_chat_is_off(
     assert "### Order ledger" in off
 
 
+
+def _delta_setup(env, note: str, chat: int):
+    from ttp import coordsession, obligations
+    p = make(env)
+    sid = str(uuid.uuid4())
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 5000})
+    path = coordsession._note_path(p, sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(note)
+    for i in range(6):
+        obligations.add(p, f"open order {i} " + "o" * 150)
+    for i in range(chat):
+        p.db.x("INSERT INTO messages(ts,direction,chat,kind,text,handled) VALUES(?,?,?,?,?,1)",
+               (time.time() - 300 + i, "in", "web", "user", f"chat {i} " + "c" * 300))
+    return p, path
+
+
+def test_a_resumed_runs_delta_fits_worker_delta_chars_and_keeps_the_ledger_and_newest_note(env):
+    """The resumed-session block is capped by coordinator.session.worker_delta_chars: the order ledger is never
+    cut, the oldest chat goes first and the note keeps its newest part with a line naming its file; 0 is no cap."""
+    from ttp import ctxfork
+    note = "old note line\n" * 200 + "the newest note line"
+    p, path = _delta_setup(env, note, chat=30)
+    since = time.time() - 600
+    got = ctxfork.delta_block(p, {}, since)
+    assert len(got) <= ctxfork.DELTA_CHARS + 200, len(got)
+    assert "open order 0 " in got and "the newest note line" in got and "chat 29 " in got and "chat 0 " not in got
+    assert f"(note cut; full text: state/coord-session/{path.name})" in got
+    whole = ctxfork.delta_block(p, {"coordinator": {"session": {"worker_delta_chars": 0}}}, since)
+    assert note in whole and "chat 0 " not in whole and len(whole) > 6000   # worker_chat_chars still bounds chat
+    tiny = ctxfork.delta_block(p, {"coordinator": {"session": {"worker_delta_chars": 100}}}, since)
+    # the floors: the whole ledger and the newest part of a fresh note
+    assert all(f"open order {i} " in tiny for i in range(6)) and "the newest note line" in tiny
+    assert len(tiny.split("### Latest note")[1]) < ctxfork.NOTE_MIN_CHARS + 200
+
+
+def test_a_resumed_runs_delta_skips_a_note_older_than_that_run_and_keeps_a_fresh_one(env):
+    """A note last written before the resumed run started is already in its session: one line names its file.
+    A note written since stays whole."""
+    import os
+    from ttp import ctxfork
+    p, path = _delta_setup(env, "a note the copied session already saw", chat=0)
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    since = time.time() - 600
+    stale = ctxfork.delta_block(p, {}, since, started=old + 60)
+    assert "already saw" not in stale and f"state/coord-session/{path.name}" in stale and "open order 0 " in stale
+    fresh = ctxfork.delta_block(p, {}, since, started=old - 60)
+    assert "a note the copied session already saw" in fresh
+
+
+def test_a_resumed_runs_delta_fits_the_prompt_caps_headroom(env, monkeypatch, tmp_path):
+    """The daemon passes prepare the prompt cap's headroom (worker.prompt_max_bytes less the counted prompt), so
+    the resumed-session block it adds after the fitting is cut to it; no cap: no headroom."""
+    from ttp import ctxfork
+    p, path = _delta_setup(env, "note line\n" * 300, chat=10)
+    since = time.time() - 600
+    roomy, tight = ctxfork.delta_block(p, {}, since, room=50000), ctxfork.delta_block(p, {}, since, room=1500)
+    assert len(tight) < len(roomy) <= ctxfork.DELTA_CHARS + 200 and "open order 0 " in tight
+    seen = []
+    p2, d, _cfg, run = _fork_daemon(env, monkeypatch, tmp_path)
+    real = ctxfork.prepare
+    monkeypatch.setattr(ctxfork, "prepare", lambda *a, **k: seen.append(k.get("room")) or real(*a, **k))
+    p2.set_config("worker", {"prompt_max_bytes": 60000})
+    run()
+    p2.set_config("worker", {"prompt_max_bytes": 0})
+    run()
+    assert seen[0] is not None and 0 < seen[0] <= 60000 and seen[1] is None, seen
+
 def test_the_disk_context_stays_under_its_cap_and_keeps_the_open_orders_and_newest_user_words(env):
     """Long chats and a long note: the block fits DISK_CHARS, keeps the open order ledger whole, then the
     newest exchange, then the note, and leaves the oldest chat out first. Its last line names a file

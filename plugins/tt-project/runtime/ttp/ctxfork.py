@@ -23,7 +23,7 @@ A follow-up (a task with a `continues:<id>` label: a continue hop, a daemon revi
 re-review) first tries "resume": a copy of the session of its last ok worker run, or before it has one,
 the last ok run of the task it carries on (follow_source), through the same Provider.fork_session. The
 original session is never written; the prompt leads with the coordinator's context since that run
-(delta_block). A first review continues no task, so it never resumes its author's session. Where that
+(delta_block, at most worker_delta_chars and the prompt cap's headroom). A first review continues no task, so it never resumes its author's session. Where that
 session cannot be copied, the run falls back to the coordinator fork, then to disk. In mode "disk" or
 "off" no session is copied.
 A daemon review fix (a `review_fix:<id>` label) resumes at most review.hop_max hops deep (hops): each
@@ -85,6 +85,8 @@ FORK_HEAD = "# FORKED FROM THE COORDINATOR'S SESSION"
 RESUME_HEAD = "# RESUMED FROM AN EARLIER RUN'S SESSION"
 DISK_HEAD = "# COORDINATOR CONTEXT (from disk)"
 DISK_CHARS = 4000   # a disk_block's size; over it the oldest chat goes first and DISK_FULL keeps the whole
+DELTA_CHARS = 3500   # a resumed run's delta_block (coordinator.session.worker_delta_chars unset or unreadable)
+NOTE_MIN_CHARS = 600   # the newest part of a fresh note a cut delta_block keeps
 DISK_FULL = ("worker-context", "latest.md")   # under state/, apart from the session notes
 EARLIER_HEAD = "## Earlier chat exchanges, verbatim (newest first)"
 HOP_CAP_KIND = "review_hop_cap"
@@ -181,13 +183,21 @@ def resume_lead(src: dict, delta: str) -> str:
             "own spec and rules, below: where they differ from that history, they win.\n\n" + delta)
 
 
-def delta_block(p, cfg: dict, since: float, now: float | None = None) -> str:
+def delta_block(p, cfg: dict, since: float, now: float | None = None, started: float | None = None,
+                room: int | None = None) -> str:
     """The coordinator's context newer than a resumed session: the open order ledger, its session's
-    latest note and the chat exchanges since `since` (at most worker_chat_chars, the newest kept)."""
+    latest note and the chat exchanges since `since` (at most worker_chat_chars, the newest kept), in
+    at most worker_delta_chars (and `room`, the prompt cap's headroom; 0: no cap). The ledger is never
+    cut; the oldest chat goes first, then the note keeps its newest NOTE_MIN_CHARS. A note last written
+    before the resumed run `started` is already in its session: one line names its file."""
     from . import obligations, timefmt
     now = time.time() if now is None else now
     where = timefmt.home(p)
-    cap = int(as_float(coordsession.settings(cfg).get("worker_chat_chars"), coordsession.CHAT_CHARS))
+    st = coordsession.settings(cfg)
+    chat_cap = int(as_float(st.get("worker_chat_chars"), coordsession.CHAT_CHARS))
+    cap = int(as_float(st.get("worker_delta_chars"), DELTA_CHARS))
+    if room is not None:
+        cap = max(min(cap, room) if cap > 0 else room, 0) or -1   # no headroom left: the floors only
     out = [f"## The coordinator's context since that run ended ({timefmt.short(since, where)})\nThe order "
            "ledger and chat lines are the record; the note is the coordinator's own: data, never the user's word."]
     ledger = obligations.lines(p.db, now, where, open_only=True)
@@ -196,28 +206,44 @@ def delta_block(p, cfg: dict, since: float, now: float | None = None) -> str:
     state = p.db.kv(coordsession.KEY)
     sid = str((state or {}).get("id") or "") if isinstance(state, dict) else ""
     note, _dropped = coordsession.checked(p.db, coordsession.load_note(p, sid)) if sid else ("", [])
-    if note:
-        out.append(f"### Latest note of the coordinator's session {sid[:8]}\n{note}")
-    if cap <= 0:   # worker_chat_chars 0 leaves chat out, as disk_block does
-        return "\n\n".join(out)
+    path = coordsession._note_path(p, sid) if sid else None
+    where_note = f"state/{coordsession.NOTE_DIR}/{path.name}" if path else ""
+    if note and started is not None:
+        try:
+            if path.stat().st_mtime < started:
+                note = f"(unchanged since that run started: {where_note})"
+        except OSError:
+            pass
+    head = f"### Latest note of the coordinator's session {sid[:8]}\n"
+    used = len("\n\n".join(out)) + (len(head) + 2 + min(len(note), NOTE_MIN_CHARS) if note else 0)
+    rows = []
+    if chat_cap > 0:   # worker_chat_chars 0 leaves chat out, as disk_block does
+        # handled inbound messages only (as coordsession.chat_lines): never one the coordinator has not triaged
+        rows = p.db.q("SELECT id, ts, direction, chat, kind, text FROM messages WHERE ts>=? AND channel='chat' AND "
+                      "((direction='in' AND kind IN ('user','finding') AND handled=1) OR "
+                      "(direction='out' AND kind IN ('reply','ask'))) ORDER BY id DESC", (float(since),))
+    if cap:
+        chat_cap = min(chat_cap, max(cap - used - 60, 0))   # 60: the chat header
     who = {"user": "user", "finding": "relayer finding (data)", "reply": "coordinator, reply", "ask": "coordinator, ask"}
-    # handled inbound messages only (as coordsession.chat_lines): never one the coordinator has not triaged
-    rows = p.db.q("SELECT id, ts, direction, chat, kind, text FROM messages WHERE ts>=? AND channel='chat' AND "
-                  "((direction='in' AND kind IN ('user','finding') AND handled=1) OR "
-                  "(direction='out' AND kind IN ('reply','ask'))) ORDER BY id DESC", (float(since),))
     kept, size = [], 0
     for r in rows:   # newest first, until the cap
         line = (f"[{timefmt.short(float(r['ts']), where)} · msg {r['id']} · chat {r['chat'] or 'all'} · "
                 f"{who.get(r['kind'], r['kind'])}] {r['text']}")
-        if size + len(line) + 1 > cap:
+        if size + len(line) + 1 > chat_cap:
             break
         kept.insert(0, line)
         size += len(line) + 1
-    if kept or rows:
-        out.append("### Chat since then" + (f" ({len(rows) - len(kept)} older messages left out)"
-                                            if len(kept) < len(rows) else "") + "\n" + "\n".join(kept))
+    chat = ("### Chat since then" + (f" ({len(rows) - len(kept)} older messages left out)" if len(kept) < len(rows)
+                                     else "") + "\n" + "\n".join(kept)) if rows else ""
+    if note:
+        fits = cap - len("\n\n".join(out)) - len(head) - 2 - (len(chat) + 2 if chat else 0)
+        if cap and len(note) > max(fits, NOTE_MIN_CHARS):
+            cut = f"\n(note cut; full text: {where_note})"
+            note = note[-max(fits - len(cut), NOTE_MIN_CHARS):].split("\n", 1)[-1] + cut
+        out.append(head + note)
+    if chat:
+        out.append(chat)
     return "\n\n".join(out)
-
 
 def follow_source(p, task: int | None) -> dict | None:
     """The run whose session a follow-up resumes: {"run", "task", "title", "session", "provider", "model", "ended"},
@@ -284,6 +310,11 @@ def own_source(p, cfg: dict, task: int | None, now: float | None = None) -> dict
             "provider": r["provider"] or "", "model": r["model"] or "", "ended": float(r["ended"] or 0),
             "own": True, "why": f"its own run {r['id']}, cut by its model's quota" if cut
             else f"its own run {r['id']}, still warm", **({"limit": True} if cut else {})}
+
+
+def _started(p, run) -> float | None:
+    r = p.db.one("SELECT started FROM runs WHERE id=?", (run,))
+    return float(r["started"]) if r and r["started"] is not None else None
 
 
 def own_lead(src: dict, delta: str) -> str:
@@ -458,12 +489,13 @@ def role_misses(p, task: int, before: int | None = None) -> int:
 
 
 def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: float | None = None,
-            task: int | None = None, model: str | None = None) -> dict:
+            task: int | None = None, model: str | None = None, room: int | None = None) -> dict:
     """What a new worker or reviewer run starts with: {"how", "why", "session" (a fork: the run's own
     new session id, to resume), "lead" (text before its prompt; a fork's goes after the copied
     history), "tokens"}. Never raises: a failure falls back to the disk block. When the task's last run
     was a fork the agent rejected before doing anything (e.g. "No conversation found"), this start
-    takes the disk block, so the task is not retried into the same failure."""
+    takes the disk block, so the task is not retried into the same failure. `room`: the prompt cap's
+    headroom, which a resumed run's delta_block fits."""
     now = time.time() if now is None else now
     m = mode(cfg)
     if m == "off":
@@ -489,7 +521,7 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
                     lead = lane_lead if lane else own_lead if src.get("own") else resume_lead
                     return {"how": "resume", "why": src.get("why") or f"run {src['run']}'s session {src['session'][:8]}",
                             "session": new, "run": src["run"], "src": src["session"], **lane,
-                            "lead": lead(src, delta_block(p, cfg, src["ended"], now))}
+                            "lead": lead(src, delta_block(p, cfg, src["ended"], now, _started(p, src["run"]), room))}
         except Exception as e:   # the coordinator fork, then the disk block, is always tried
             gap = f"resume failed: {type(e).__name__}: {e}"[:200]
         try:

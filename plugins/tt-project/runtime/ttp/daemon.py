@@ -4543,8 +4543,12 @@ class Daemon:
             resume_extra = prov.resume_args(resume) if resume else []
             argv = _before_stdin(argv, extra)
             if task and role in ctxfork.ROLES and not resume:   # the coordinator's context (ctxfork.py)
+                from . import promptdrift, prompts
+                cap = prompts.prompt_cap(self.p)   # a resumed run's delta fits the cap's headroom
+                size = promptdrift.counted_size(self.p, append_system or "", prompt) if cap > 0 else None
                 got = ctxfork.prepare(self.p, self.cfg, prov, provider, str(cwd), env, task=task["id"],
-                                      model=ctxfork._arg(argv, "--model"))
+                                      model=ctxfork._arg(argv, "--model"),
+                                      room=cap - size if size is not None else None)
                 if got.get("session") and (miss := ctxfork.own_role(prov, got, str(cwd), env, append_system)):
                     # The copy would run under the coordinator's role (no tools, its answer format): the
                     # run starts from the context on disk instead, checked model-free before it starts.
