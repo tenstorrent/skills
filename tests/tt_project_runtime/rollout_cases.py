@@ -1733,11 +1733,11 @@ def test_a_rearm_replay_judges_the_model_a_result_declares_not_the_run_that_drov
     assert target.name not in rollout.rolled_back("glm_device")
 
 
-def _rearm_member_setup(env, monkeypatch, capsys, replay_model="model-a"):
+def _rearm_member_setup(env, monkeypatch, replay_model="model-a"):
     """glm_quota_alt's alternate model-a rolled back in `target` alone (its `PROJECT:MODEL` member key), the
     fix deployed there and a replay run declaring `replay_model`: (target, fix, member key, replay run id)."""
     from ttp import project, rollout
-    p, target, fix, head, older = _rearm_setup(env, monkeypatch)
+    p, target, fix, head, _ = _rearm_setup(env, monkeypatch)
     project.set_account_setting("rollout.run_rearm", True)
     _rearm_daemon(target, head)
     monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
@@ -1753,9 +1753,10 @@ def _rearm_member_setup(env, monkeypatch, capsys, replay_model="model-a"):
 
 def test_a_run_re_arms_one_rolled_back_alternate_by_its_member_key(env, monkeypatch, capsys):
     from ttp import rollout
-    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, capsys)
+    target, fix, member, replay = _rearm_member_setup(env, monkeypatch)
     code, out = _roll(capsys, "arm", "glm_quota_alt", member, "--fix", str(fix), "--replay", replay)
     assert code == 0 and f"re-armed in {target.name}: alternate model-a is used there again" in out, out
+    assert "recent TT-model check skipped: 0 runs" in out, "the member arm prints the check it skipped"
     assert member not in rollout.rolled_back("glm_quota_alt")
     rec = rollout.ledger("glm_quota_alt")[-1]
     assert (rec["op"], rec["project"], rec["model"], rec["by"]) == ("project_arm", target.name, "model-a", "run")
@@ -1764,7 +1765,7 @@ def test_a_run_re_arms_one_rolled_back_alternate_by_its_member_key(env, monkeypa
 
 def test_a_member_rearm_is_refused_for_an_alternate_that_is_not_rolled_back(env, monkeypatch, capsys):
     from ttp import rollout
-    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, capsys)
+    target, fix, member, replay = _rearm_member_setup(env, monkeypatch)
     other = f"{target.name}:model-b"
     code, out = _roll(capsys, "arm", "glm_quota_alt", other, "--fix", str(fix), "--replay", replay)
     assert code == 2 and f"{other} is not rolled back for glm_quota_alt" in out
@@ -1775,7 +1776,7 @@ def test_a_member_rearm_is_refused_for_an_alternate_that_is_not_rolled_back(env,
 
 def test_a_member_rearm_is_refused_when_its_project_is_not_registered(env, monkeypatch, capsys):
     from ttp import rollout
-    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, capsys)
+    target, fix, member, replay = _rearm_member_setup(env, monkeypatch)
     rollout.stop_project("glm_quota_alt", "unknown:model-a", "the alternate failed its quota runs")
     code, out = _roll(capsys, "arm", "glm_quota_alt", "unknown:model-a", "--fix", str(fix), "--replay", replay)
     assert code == 2 and "unknown is not registered on this machine" in out, out
@@ -1784,7 +1785,7 @@ def test_a_member_rearm_is_refused_when_its_project_is_not_registered(env, monke
 
 def test_a_member_rearm_is_refused_when_the_replay_used_another_model(env, monkeypatch, capsys):
     from ttp import rollout
-    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, capsys, replay_model="model-b")
+    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, replay_model="model-b")
     code, out = _roll(capsys, "arm", "glm_quota_alt", member, "--fix", str(fix), "--replay", replay)
     assert code == 2 and "replay model model-b is not the alternate model-a being re-armed" in out, out
     assert member in rollout.rolled_back("glm_quota_alt")
@@ -1794,7 +1795,7 @@ def test_a_project_key_rearm_of_a_model_flag_is_unchanged_beside_a_member_rollba
     """A project key re-arms the project alone, whatever model its replay used; its rolled-back alternate
     stays rolled back until its own member key re-arms it."""
     from ttp import rollout
-    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, capsys, replay_model="model-b")
+    target, fix, member, replay = _rearm_member_setup(env, monkeypatch, replay_model="model-b")
     rollout.stop_project("glm_quota_alt", target.name, "quota runs failed")
     code, out = _roll(capsys, "arm", "glm_quota_alt", target.name, "--fix", str(fix), "--replay", replay)
     assert code == 0 and f"re-armed in {target.name}:" in out and "alternate" not in out, out

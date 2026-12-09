@@ -608,11 +608,12 @@ def arm(flag: str, reason: str = "", by: str = "user", project: str = "", eviden
                 _put("project_scope", flag, kept or None)
             _op("project_arm", flag, reason or "fix landed", by, project=name, **({"model": model} if model else {}),
                 **({"scope": scope_to} if scope_to else {}), **(evidence or {}))
+        note = (evidence or {}).get("model_check")
         if model:
-            return f"{flag} re-armed in {name}: alternate {model} is used there again"
+            result = f"{flag} re-armed in {name}: alternate {model} is used there again"
+            return f"{note}\n{result}" if note else result
         p = local_projects().get(project)
         result = f"{flag} re-armed in {project}: {'on' if on(flag, project, _raw(p) if p else None) else 'off'} for it again"
-        note = (evidence or {}).get("model_check")
         return f"{note}\n{result}" if note else result
     with _locked():
         fz = frozen(flag)
