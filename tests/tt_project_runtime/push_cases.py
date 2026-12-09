@@ -25418,3 +25418,19 @@ def test_an_entry_replay_that_raises_under_a_runtime_upgrade_is_the_batchs_fault
     with pytest.raises(TypeError):
         b._replay_fault(0, {"id": 1, "branch": "b"}, "h", [], ex)
     assert b._faults == []
+
+
+def test_building_the_command_line_leaves_checkplan_and_push_unimported_until_check_plan_runs(monkeypatch):
+    """Every ttp command builds the whole parser: `ttp task show` must not pay for importing push."""
+    code = ("import sys; from ttp import cli; cli.ttp_parser(); "
+            "print(sorted(m for m in ('ttp.checkplan', 'ttp.push', 'ttp.coordinator') if m in sys.modules))")
+    r = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(RUNTIME)},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == "[]", r.stderr
+    from ttp import checkplan, cli
+    seen = []
+    monkeypatch.setattr(checkplan, "command", seen.append)
+    args = cli.ttp_parser()[0].parse_args(["check-plan", "--definition-path", "c.json", "--purpose", "harness",
+                                        "--definition-at-head"])
+    args.fn(args)
+    assert seen == [args]

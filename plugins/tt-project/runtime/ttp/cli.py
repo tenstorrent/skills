@@ -17429,6 +17429,12 @@ class _Version(argparse.Action):
         parser.exit()
 
 
+def _checkplan_command(args) -> None:
+    """`ttp checkplan`: imported when run, since checkplan imports push, which every other command would pay for."""
+    from . import checkplan
+    checkplan.command(args)
+
+
 def ttp_parser():
     """The ttp command line's parser and its commands (`main` runs it; deviceplan checks a plan's ttp steps with it)."""
     ap = _TopParser(prog="ttp", description="tt-project: long-running, self-driving projects",
@@ -17770,7 +17776,6 @@ def ttp_parser():
     s.add_argument("--batch", metavar="MARKER", help=argparse.SUPPRESS)   # the push queue's batch process (batch.py)
     s.set_defaults(fn=cmd_push)
 
-    from . import checkplan
     s = sub.add_parser("check-plan", help="run the checks a reviewed definition file lists and verify their inputs "
                                           "against its recorded digests (no skips, no cached passes)")
     g = s.add_mutually_exclusive_group(required=True)
@@ -17782,7 +17787,7 @@ def ttp_parser():
     s.add_argument("--purpose", required=True, choices=["harness", "candidate"],
                    help="harness: checks for the project's own harness; candidate: checks for a change "
                         "to deliver (needs --definition-commit)")
-    s.set_defaults(fn=checkplan.command)
+    s.set_defaults(fn=_checkplan_command)
 
     s = sub.add_parser("install-check", help="a release candidate's fresh one-line install, run by ttp itself in a "
                                              "temporary HOME at a commit; records pass or fail (release.py)")

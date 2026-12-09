@@ -2022,7 +2022,7 @@ def test_a_notes_records_come_from_an_index_that_follows_appends_and_a_new_list(
     assert upstream._of("a" * 12, recs) == [recs[0]] and upstream._of("c" * 12, recs) == []
     recs.append({"kind": "reopen", "fp": "a" * 12, "ts": 3})   # an append after the index was built
     assert upstream._of("a" * 12, recs) == [recs[0], recs[2]]
-    assert upstream.resolution("a" * 12, recs)["kind"] == "reopen"
+    assert upstream.resolution("a" * 12, recs) is None                 # the reopen is seen
     other = [{"kind": "wontfix", "fp": "a" * 12, "ts": 4}]       # another list is indexed afresh
     assert upstream._of("a" * 12, other) == other and upstream.wontfixed("a" * 12, other) == other[0]
     assert upstream._of("a" * 12, recs) == [recs[0], recs[2]]
