@@ -969,8 +969,11 @@ def rearm_refusal(a) -> tuple[str, dict]:
     --replay RUN`: the setting `rollout.run_rearm` must be on, the fix task's change must be on the
     push branch and running in PROJECT's daemon (its verified receipt, the record `ttp deployed`
     judges a deploy by), and the replay of the rollback's cause must have passed after the rollback.
-    Unfreezing a whole flag, rings, waves and promotion stay with the user."""
+    PROJECT may be a `PROJECT:MODEL` member key (one rolled-back alternate model): the project part must be
+    registered here and a model flag's replay must have used that MODEL. Unfreezing a whole flag, rings,
+    waves and promotion stay with the user."""
     project = (a.value or "").strip()
+    name, _, model = project.partition(":")
     fix, replay = getattr(a, "fix", None), (getattr(a, "replay", "") or "").strip()
     if not project:
         return "a run re-arms one rolled-back project; unfreezing a flag stays with the user", {}
@@ -981,22 +984,22 @@ def rearm_refusal(a) -> tuple[str, dict]:
     back = rolled_back(a.target).get(project) or {}
     if not back:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
-    why, p, target, commits = _landed_fix(fix, project)
+    why, p, target, commits = _landed_fix(fix, name)
     if why:
         return why, {}
     receipt, why = rearm_deployed(target)
     if not receipt:
-        return f"cannot tell what {project} runs ({why})", {}
+        return f"cannot tell what {name} runs ({why})", {}
     if not (commit := str(receipt.get("commit") or "")):
-        return f"cannot tell what {project} runs (its running receipt names no commit)", {}
+        return f"cannot tell what {name} runs (its running receipt names no commit)", {}
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
-        return f"{project} runs {commit[:12]}, which does not contain fix task #{fix}", {}
+        return f"{name} runs {commit[:12]}, which does not contain fix task #{fix}", {}
     why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
     if why:
         return why, {}
     if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one
-        why, model_note = rearm_replay_model(target, p, replay_file)
+        why, model_note = rearm_replay_model(target, p, replay_file, model)
     else:
         why, model_note = rearm_replay_checks(target, p, replay_file, fix, commits, commit)
     if why:
@@ -1039,11 +1042,11 @@ def _rearm_replay_owner(path, target, p):
     return owner, path.parent.name if owner else ""
 
 
-def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
+def rearm_replay_model(target, p, replay_file: str, want: str = "") -> tuple[str, str]:
     """(why, skip notice): a replay must use a model that served the target's recent TT runs. The replay
     itself is excluded from those runs, so it cannot make its otherwise unused model look live. The model
     a result declares it replayed (`replay_model`, or a slice's `model`) is the replay's model; else the
-    model that served the run which drove it."""
+    model that served the run which drove it. Re-arming one alternate (`want`), the replay must have used it."""
     from pathlib import Path
     from . import glmshare
     now = time.time()
@@ -1052,22 +1055,24 @@ def rearm_replay_model(target, p, replay_file: str) -> tuple[str, str]:
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
                                  (int(run_id),))
     replay_id = row["id"] if owner is target and row else 0
+    data = _read_replay(replay_file)
+    model = str(data.get("replay_model") or _replay_slice(data).get("model") or "")
+    if not model and row:
+        model = glmshare.served_model(row["model"], row["note"], row["dir"])
+    if want and model != want:
+        return f"replay model {model or 'unrecorded'} is not the alternate {want} being re-armed", ""
     counts = {}
     rows = target.db.q("SELECT id, provider, model, note, dir FROM runs WHERE started>=? AND started<? "
                        "AND status!='running' AND model!='' AND id!=? ORDER BY id",
                        (now - REARM_LOOKBACK_S, now, replay_id))
     for r in rows:
         if glmshare.row_on_tt(r):
-            model = glmshare.served_model(r["model"], r["note"], r["dir"])
-            counts[model] = counts.get(model, 0) + 1
+            served = glmshare.served_model(r["model"], r["note"], r["dir"])
+            counts[served] = counts.get(served, 0) + 1
     total = sum(counts.values())
     if total < REARM_MIN_RUNS:
         return ("", f"recent TT-model check skipped: {total} runs in the last 2 days "
                 f"(need {REARM_MIN_RUNS})")
-    data = _read_replay(replay_file)
-    model = str(data.get("replay_model") or _replay_slice(data).get("model") or "")
-    if not model and row:
-        model = glmshare.served_model(row["model"], row["note"], row["dir"])
     if model not in counts:
         used = ", ".join(f"{m} ({n})" for m, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
         return (f"replay model {model or 'unrecorded'} served none of {target.name}'s {total} recent TT-model runs "
