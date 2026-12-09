@@ -251,3 +251,43 @@ def test_a_process_inside_a_check_run_never_reaps_that_run_so_sibling_test_worke
         assert checkreap.reap(tok, grace_s=5) == (1, 0) and not _reap_live(sibling.pid)
     finally:
         _reap_kill(sibling)
+
+
+def _group_leaver(tmp_path):
+    """A fake check: its leader starts a member that ignores SIGTERM (kept across the exec) and writes
+    its pid, then `tail` ("wait" keeps the leader up, "" lets it exit). No real tool runs."""
+    pidf = tmp_path / "member.pid"
+    member = f"trap '' TERM; echo $$ > {shlex.quote(str(pidf))}; exec sleep 120"
+    script = f"sh -c {shlex.quote(member)} & while [ ! -s {shlex.quote(str(pidf))} ]; do sleep 0.02; done; "
+    return pidf, script
+
+
+def test_a_check_ended_at_its_timeout_leaves_no_process_in_its_group_even_one_that_ignores_term(tmp_path):
+    """The leader ends on SIGTERM at once; a member of its group that ignores it must still be gone when
+    the call returns (no run token: nothing but the group to find it by)."""
+    from ttp import cli
+    pidf, script = _group_leaver(tmp_path)
+    pid = None
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            cli._run_check(["sh", "-c", script + "wait"], True, timeout=1, cwd=tmp_path,
+                           stdout=subprocess.DEVNULL, env=dict(os.environ))
+        pid = int(_reap_wait_file(pidf))
+        assert not _reap_live(pid), "a check's process outlived the call that timed it out"
+    finally:
+        if pid and _reap_live(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_a_check_that_returns_leaves_no_process_in_its_group_even_with_no_run_token(tmp_path):
+    from ttp import cli
+    pidf, script = _group_leaver(tmp_path)
+    pid = None
+    try:
+        assert cli._run_check(["sh", "-c", script + "exit 0"], True, cwd=tmp_path, stdout=subprocess.DEVNULL,
+                              env=dict(os.environ)) == 0
+        pid = int(_reap_wait_file(pidf))
+        assert not _reap_live(pid), "a check's process outlived the call that returned its exit code"
+    finally:
+        if pid and _reap_live(pid):
+            os.kill(pid, signal.SIGKILL)
