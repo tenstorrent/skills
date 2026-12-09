@@ -306,7 +306,7 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
             gaps = [(max(float(e["since"]), since), end)]
             if e.get("task") is not None:   # overlapping episodes of one task's wait on one queue count that time once
                 done = seen.setdefault((e["task"], e["queue"]), [])
-                for a, b in list(done):
+                for a, b in done:
                     gaps = _cut(gaps, a, b)
                 done += gaps
             if e["queue"] in queuewait.URGENT_QUEUES:   # an urgent task's probe: its detached job, a landing, a clock

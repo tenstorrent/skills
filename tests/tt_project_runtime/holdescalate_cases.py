@@ -51,19 +51,24 @@ def test_hold_escalate_releases_a_held_self_fix_only_on_a_fresh_failing_check_an
     p = make(env)
     now = time.time()
     tid = {n: _he_hold(p, now, 6, "held at dispatch: duplicates #1 (same fix)", title=f"Self-fix: heal check {n} failing")
-           for n in ("svc-a", "svc-b")}
+           for n in ("svc-a", "svc-b", "svc-c")}
     for n, t in tid.items():
         p.db.update_task(t, labels=[heal.LABEL + n])
         heal._save(p.db, n, {"status": "unhealthy", "last_check": now - 3600, "task": t})
     assert {d["did"] for d in he.run(p.db, {}, now)} == {"escalated"}
     assert he.run(p.db, {}, now + 301) == []   # no check result since the hold began: no release yet
     assert {p.db.task(t)["status"] for t in tid.values()} == {"blocked"}
+    other = _he_hold(p, now, 6, "waiting for the shipping window to open", title="Self-fix: heal check svc-d failing")
+    p.db.update_task(other, labels=[heal.LABEL + "svc-d"])   # not a dispatch hold: its check's result is not read
     heal._save(p.db, "svc-a", {"status": "unhealthy", "last_check": now + 302, "task": tid["svc-a"]})
     heal._save(p.db, "svc-b", {"status": "healthy", "last_check": now + 302})
-    assert sorted(d["did"] for d in he.run(p.db, {}, now + 303)) == ["healed", "proceeded"]
+    assert sorted(d["did"] for d in he.run(p.db, {}, now + 303)) == ["escalated", "healed", "proceeded"]
     assert p.db.task(tid["svc-a"])["status"] == "queued"
     b = p.db.task(tid["svc-b"])
     assert b["status"] == "cancelled" and "healed by itself" in b["blocked_reason"]
+    # a check that stopped running holds its fix an hour at most
+    assert [d["did"] for d in he.run(p.db, {}, now + he.HEAL_WAIT_S)] == ["proceeded"] * 2
+    assert p.db.task(tid["svc-c"])["status"] == "queued" and p.db.task(other)["status"] == "queued"
 
 
 def test_hold_escalate_clears_a_deferral_and_stops_on_a_safety_cite(env):
