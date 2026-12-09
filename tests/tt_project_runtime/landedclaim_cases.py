@@ -1021,7 +1021,7 @@ def test_a_note_to_another_project_whose_landed_claim_does_not_check_out_is_refu
     assert "not sent" in err and f"not landed: {head[:12]} is not on origin/proj" in err, err
     with pytest.raises(SystemExit) as e:
         cli.main(["note", "--reply", "0123456789abcdef", text])
-    assert e.value.code == cli.REFUSED_RC and not sent
+    assert e.value.code == cli.REFUSED_RC and not sent and "not sent: a landed claim" in capsys.readouterr().err
     p.set_config("delivery.push_branch", "")   # a claim this project cannot check is refused too, never marked
     with pytest.raises(SystemExit) as e:
         cli.main(["note", "--to", "other", text])
