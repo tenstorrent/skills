@@ -273,6 +273,14 @@ def direct(db: DB, cfg: dict, task: dict, prev: dict) -> dict | None:
     return {"tier": own, "kind": task.get("kind"), "reason": why, "cases": len(got), "escalated": sum(got)}
 
 
+def asks_up(wake: dict, result: dict) -> bool:
+    """Whether a wake's `waiting` hand-off found work and asked to run again now at a higher tier."""
+    up = result.get("wake_tier")
+    return (wake.get("tier") in bud.TIER_ORDER and not wake.get("escalated")
+            and str(result.get("retry_after_s")) in ("0", "0.0") and up in bud.TIER_ORDER
+            and bud.TIER_ORDER.index(up) > bud.TIER_ORDER.index(wake["tier"]))
+
+
 def stats(db: DB, tz: str, days: float = 7, now: float | None = None) -> dict:
     """Task wakes per home-zone day by reason: runs, $ and how many only handed the wait back."""
     import json as _json
@@ -296,8 +304,9 @@ def stats(db: DB, tz: str, days: float = 7, now: float | None = None) -> dict:
         row["usd"] = round(row["usd"] + float(r["cost_usd"] or 0), 4)
         by = f"{wake.get('by') or 'rule'}/{wake.get('tier') or '?'}"
         row["by"][by] = row["by"].get(by, 0) + 1
-        try:   # its hand-off, in its run dir
-            if _json.loads(Path(r["dir"], "result.json").read_text()).get("status") == "waiting":
+        try:   # its hand-off, in its run dir: a wake that asked for a higher tier found work
+            got = _json.loads(Path(r["dir"], "result.json").read_text())
+            if got.get("status") == "waiting" and not asks_up(wake, got):
                 row["rewaited"] += 1
         except (OSError, TypeError, ValueError, AttributeError):
             pass

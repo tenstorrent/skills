@@ -9072,9 +9072,7 @@ class Daemon:
             # once, and not as another wait, so the escalated run cannot escalate again.
             wake = json.loads(r["note"] or "{}").get("wake") or {}
             up = result.get("wake_tier")
-            escalate = (wake.get("tier") in bud.TIER_ORDER and not wake.get("escalated")
-                        and str(result.get("retry_after_s")) in ("0", "0.0") and up in bud.TIER_ORDER
-                        and bud.TIER_ORDER.index(up) > bud.TIER_ORDER.index(wake["tier"]))
+            escalate = waketier.asks_up(wake, result)
             try:
                 waits = int(load_result(task["result"]).get("waits") or 0) + (0 if escalate else 1)
             except (TypeError, ValueError):
@@ -14346,10 +14344,16 @@ class Daemon:
                 supersede.hold(db, task, why)
                 fate[task["id"]] = "other"
                 continue
-            if why := runcap.check(self.p, self.cfg, task):   # looping: blocked, the coordinator decides
-                log(self.p, f"task {task['id']} not dispatched: {why}")
-                fate[task["id"]] = "other"
-                continue
+            # A due wait the wake gate sleeps model-free starts no run, so it never meets the cap: a capped
+            # planned check would else block, cost a coordinator turn and wake ungated after its requeue.
+            if cap := runcap.due(self.p, self.cfg, task):
+                if self._wake_gate(task)[0]:
+                    fate[task["id"]] = "start_after"
+                    continue
+                if why := runcap.check(self.p, self.cfg, task, cap):   # looping: blocked, the coordinator decides
+                    log(self.p, f"task {task['id']} not dispatched: {why}")
+                    fate[task["id"]] = "other"
+                    continue
             if why := rollout.scratch_hold(scratch, task, scratch_owners):   # a soft cap; ordered work never waits
                 if task["blocked_reason"] != why[:500]:
                     db.update_task(task["id"], blocked_reason=why[:500])

@@ -129,11 +129,18 @@ def summary(task: dict, rows: list[dict]) -> str:
             + f". Last error: {' '.join(err.split())[:LINE_CHARS * 2]}")
 
 
-def check(p, cfg: dict, task: dict) -> str:
-    """Why `task` must not start (it is blocked and the coordinator told once), or '' when it may."""
+def due(p, cfg: dict, task: dict) -> str:
+    """Why `task` is at its run cap now, or '' when it is not; no side effect (check acts on it)."""
+    rows, _ = runs(p.db, task["id"])
+    return why(p, cfg, task, rows) if rows else ""
+
+
+def check(p, cfg: dict, task: dict, reason: str = "") -> str:
+    """Why `task` must not start (it is blocked and the coordinator told once), or '' when it may.
+    `reason`: what `due` already found, so the cap is not worked out twice."""
     db = p.db
     rows, req = runs(db, task["id"])
-    if not rows or not (reason := why(p, cfg, task, rows)):
+    if not rows or not (reason := reason or why(p, cfg, task, rows)):
         return ""
     text = summary(task, rows)
     fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}"

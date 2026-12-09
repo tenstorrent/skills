@@ -893,6 +893,27 @@ def test_each_wake_records_its_reason_and_stats_counts_wakes_and_dollars_by_reas
     assert "spec_change: 2 wakes, $1.00, 1 handed the wait back" in waketier.text(s)
 
 
+def test_wake_stats_count_a_light_wake_that_asked_for_a_higher_tier_as_work_found_not_a_wait_handed_back(env, tmp_path):
+    """A light wake whose waiting hand-off asks to run again now at a higher tier found work: `ttp stats
+    --wakes` counts it as a wake, never as one that only handed the wait back."""
+    from ttp import waketier
+    p = make(env)
+    tid = p.db.add_task("t", "s", kind="work", tier="standard", origin="user")
+    now = time.time()
+    hands = [{"status": "waiting", "wake_tier": "standard", "retry_after_s": 0},
+             {"status": "waiting", "wake_tier": "standard", "retry_after_s": 600},
+             {"status": "waiting", "retry_after_s": 0}]
+    for i, hand in enumerate(hands):
+        rd = tmp_path / f"r{i}"
+        rd.mkdir()
+        (rd / "result.json").write_text(json.dumps(hand))
+        p.db.x("INSERT INTO runs(task,role,provider,started,ended,status,dir,note,cost_usd) VALUES(?,?,?,?,?,?,?,?,?)",
+               (tid, "worker", "fake", now - 60, now, "ok", str(rd),
+                json.dumps({"wake": {"tier": "light", "reason": "plan_check", "by": "rule"}}), 0.3))
+    (day,) = waketier.stats(p.db, "America/Los_Angeles", 1, now)["per_day"].values()
+    assert day["plan_check"]["wakes"] == 3 and day["plan_check"]["rewaited"] == 2, day
+
+
 def _passed_under_a_new_spec(p, d, tid, runs, monkeypatch, settle_now):
     """The wait's run after its probe passed under a changed spec: (its prompt, its note). `settle_now` makes
     the probe pass; that run hands off done, as a worker settling the wait with the probe's answer does."""

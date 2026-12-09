@@ -1861,3 +1861,36 @@ def test_a_wait_whose_own_probe_passes_under_a_known_outage_wakes_at_once(env, t
         assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), (plan, d)
         d = _gate_decide(p, tid, now=now + 2, probe=("timeout", ""))   # a hung probe tells nothing: it sleeps
         assert not d.wake and d.reason.startswith(waitgate.OUTAGE_SLEEP), (plan, d)
+
+
+def test_a_planned_check_at_its_run_cap_sleeps_by_the_gate_and_is_never_blocked(env, tmp_path, monkeypatch):
+    """A due planned check the gate sleeps model-free starts no run, so the run cap never blocks it: a
+    block would cost a coordinator turn and its requeue would start a model run no gate judged. A wake
+    the gate lets through still meets the cap."""
+    from ttp import budget as bud, daemon as dmod, runcap, waitgate
+    p = make(env)
+    p.set_config("chains.max_task_runs", 1)
+    probe = "test -e /nonexistent/marker"
+    tid = _gate_task(p, tmp_path, probe)
+    _gate_set(p, tid, wake_gate={"log": [], "seen": waitgate.evidence(1, "not yet")},
+              woke="its planned interim check (1 of 2): ...", wake_reason="plan_check", plan_by="plain",
+              plan_tier="light")
+    p.db.update_task(tid, not_before=time.time() - 1)
+    assert runcap.due(p, p.config(), p.db.task(tid))
+    d = dmod.Daemon(p.base)
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda *a, **k: started.append(k["task"]["id"]) or 0)
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.root), None))
+    for prov in {d.cfg.get("core_provider", "claude"), "claude", "fake"}:
+        d.gates[prov] = bud.Gate(prov, regime="windows", max_parallel=6)
+    now = time.time()
+    d._probe_rc[tid], d._probe_out[tid] = (1, now, probe), ("not yet", now, probe)
+    d.dispatch()
+    task = p.db.task(tid)
+    assert not started and task["status"] == "queued" and task["not_before"] > now, task
+    assert "wake gate skipped" in task["blocked_reason"], task["blocked_reason"]
+    assert not p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
+    d._probe_rc[tid], d._probe_out[tid] = (0, now + 1, probe), ("ready", now + 1, probe)   # its wait is over
+    p.db.update_task(tid, not_before=time.time() - 1)
+    d.dispatch()
+    assert not started and p.db.task(tid)["status"] == "blocked", "a woken wake still meets the cap"
