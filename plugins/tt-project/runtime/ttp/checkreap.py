@@ -109,11 +109,13 @@ def _inside_run(tok: str) -> bool:
         return False
 
 
-def members(tok: str, pgids=(), root: str = "", tmp: str = "") -> list[int]:
-    """The live processes tied to run `tok` (never this process or its ancestors). None when this
-    process is itself inside run `tok`: the runner never carries its own token, so a check (or a test
-    worker under it) that reaps its own run would only end its siblings, e.g. the other test workers."""
-    if not tok or not PROC.is_dir() or _inside_run(tok):
+def members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> list[int]:
+    """The live processes tied to run `tok`, or in a process group of `groups` (the group of a check whose
+    leader just ended: a group exists only while a member does, so its id is no other process's), never
+    this process or its ancestors. None when this process is itself inside run `tok`: the runner never
+    carries its own token, so a check (or a test worker under it) that reaps its own run would only end
+    its siblings, e.g. the other test workers."""
+    if not (tok or groups) or not PROC.is_dir() or tok and _inside_run(tok):
         return []
     mine = _ancestors()
     out = []
@@ -122,7 +124,10 @@ def members(tok: str, pgids=(), root: str = "", tmp: str = "") -> list[int]:
     except OSError:
         return []
     for name in names:
-        if name.isdigit() and int(name) not in mine and tied(int(name), tok, pgids, root, tmp):
+        if not name.isdigit() or int(name) in mine:
+            continue
+        st = _stat(int(name))
+        if tied(int(name), tok, pgids, root, tmp) or st and st[0] not in ("Z", "X") and st[1] in groups:
             out.append(int(name))
     return out
 
@@ -148,13 +153,13 @@ def _logged(state, tok: str, pid: int, sig: int, why: str, cmd: str) -> None:
 
 
 def reap(tok: str, pgids=(), root: str = "", grace_s: float = GRACE_S, state=None, why: str = "",
-         tmp: str = "") -> tuple[int, int]:
-    """End every process tied to run `tok`: SIGTERM, up to `grace_s` for them to go, then SIGKILL
-    those still there. Returns (processes found, processes still there, e.g. stuck in D state).
+         tmp: str = "", groups=()) -> tuple[int, int]:
+    """End every process tied to run `tok` or in a process group of `groups`: SIGTERM, up to `grace_s` for
+    them to go, then SIGKILL those still there. Returns (processes found, processes still there, e.g. stuck in D state).
     A found process counts as there until it is gone or a zombie, by its pid and start time: one
     that is exiting no longer shows its environment, yet still runs. With a project `state`, each
     signal sent writes a job-signals.jsonl row naming the process (`why`: the caller's reason)."""
-    found = {pid: _start(pid) for pid in members(tok, pgids, root, tmp)}
+    found = {pid: _start(pid) for pid in members(tok, pgids, root, tmp, groups)}
     cmds = {pid: _cmdline(pid) for pid in found} if state is not None else {}
 
     def there(pid: int) -> bool:
