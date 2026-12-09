@@ -53,6 +53,7 @@ DEFAULT_S = 3 * 3600.0    # before MIN_RUNS completed runs are known
 FACTOR = 3.0
 SPILL_FLOOR_S = 600.0     # a spill attempt's cap is never under 10 min, however fast that host's runs were
 RECENT = 20
+SECONDS_DIGITS = 3        # a recorded run time is rounded to milliseconds
 MIN_RUNS = 3
 KEEP_S = 30 * 86400.0     # older run times no longer count
 ENV = "TTP_CHECKS_WALL_CAP_S"
@@ -158,7 +159,7 @@ def record_spill(state: Path | None, cmd, host: str, seconds: float) -> None:
     try:
         if path.exists() and path.stat().st_size > RUNS_MAX_BYTES:
             durable_write(path, "".join(f"{x}\n" for x in path.read_text().splitlines()[-RECENT:]))
-        durable_append(path, json.dumps({"ts": time.time(), "s": round(seconds, 3), "k": spill_key(cmd),
+        durable_append(path, json.dumps({"ts": time.time(), "s": round(seconds, SECONDS_DIGITS), "k": spill_key(cmd),
                                          "host": host}) + "\n")
     except OSError:
         pass
@@ -206,7 +207,7 @@ def record_run(state: Path | None, seconds: float, passed: bool, key: str = "", 
         if path.exists() and path.stat().st_size > RUNS_MAX_BYTES:
             durable_write(path, "".join(f"{x}\n" for x in path.read_text().splitlines()[-RECENT:]))
         ts = time.time()
-        durable_append(path, json.dumps({"ts": ts, "s": round(seconds, 3), "passed": bool(passed),
+        durable_append(path, json.dumps({"ts": ts, "s": round(seconds, SECONDS_DIGITS), "passed": bool(passed),
                                             **({"k": key} if key else {}),
                                             **({"scratch": scratch} if scratch else {}),
                                             **({"host": host} if host else {}),

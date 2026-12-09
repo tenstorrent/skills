@@ -43,7 +43,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import gitmemo, landed, leakfile
+from . import checkwall, gitmemo, landed, leakfile
 from .db import without_deferral
 from .project import Project, durable_write
 from .liveness import pid_alive
@@ -677,7 +677,7 @@ def _judge(p: Project, job: dict, checks: list, run, owned: dict) -> dict:
             first = on()
             # once more, before anything is read into it; a spill host's timeout (exit 124) is not repeated on
             # another host under the same cap and hang: its rerun runs here, the spill hosts released
-            rc2, text2 = run(sha, cmd, here=rc == 124 and bool(hosts) and hosts[-1] != "this host")
+            rc2, text2 = run(sha, cmd, here=rc == checkwall.RC and bool(hosts) and hosts[-1] != "this host")
             if rc2 == 0:
                 cut.append(f"`{cmd}` exited {rc}{first} without a complete list of failing tests, then passed on a "
                            f"rerun{on()}")
