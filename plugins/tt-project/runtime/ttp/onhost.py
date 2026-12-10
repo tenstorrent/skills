@@ -147,6 +147,11 @@ def _time_left() -> bool:
     return until is None or time.monotonic() < until
 
 
+def _check_time() -> None:
+    if not _time_left():
+        raise TimeUp()
+
+
 def _run_dirs(p, tid: int) -> list[tuple[dict, Path]]:
     rows = p.db.q("SELECT * FROM runs WHERE task=? AND role!='coordinator' ORDER BY id", (tid,))
     return [(r, Path(r["dir"]) if r["dir"] else p.runs / str(r["id"])) for r in rows]
@@ -160,8 +165,7 @@ def started(p, task: dict, cfg: dict | None = None) -> tuple[float, str] | None:
     named = set(resources(task, cfg))
     best = None
     for _, d in _run_dirs(p, task["id"]):
-        if not _time_left():
-            raise TimeUp()
+        _check_time()
         try:
             got = json.loads((d / FILE).read_text())
         except (OSError, ValueError):
@@ -202,25 +206,22 @@ def live_jobs(p, task: dict) -> tuple[int, list[str], int, list[str]]:
     from . import jobstop, locks
     n, res, u, ures = 0, [], 0, []
     cfg = None
-    for rc in jobstop.task_live_jobs(p, task["id"]):   # the local jobs every status reader counts
+    for rc in jobstop.task_live_jobs(p, task["id"], check=_check_time):   # the local jobs every status reader counts
         n += 1
         try:
             res += sorted(jobstop.job_resources(p, rc))
         except Exception:
             pass
-    for _, d in _run_dirs(p, task["id"]):
-        if not _time_left():
-            raise TimeUp()
-        for j in remote_jobs(d):
-            try:
-                cfg = p.config() if cfg is None else cfg
-                host = locks.canonical(cfg, j["host"])
-            except Exception:
-                host = j["host"]
-            if j["probe"].get("state") == "unreachable":
-                u, ures = u + 1, ures + [host]
-            else:
-                n, res = n + 1, res + [host]
+    for j in jobstop.task_remote_jobs(p, task["id"], check=_check_time):
+        try:
+            cfg = p.config() if cfg is None else cfg
+            host = locks.canonical(cfg, j["host"])
+        except Exception:
+            host = j["host"]
+        if j["probe"].get("state") == "unreachable":
+            u, ures = u + 1, ures + [host]
+        else:
+            n, res = n + 1, res + [host]
     return n, list(dict.fromkeys(res)), u, list(dict.fromkeys(ures))
 
 

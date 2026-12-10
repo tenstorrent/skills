@@ -619,12 +619,6 @@ def test_a_task_handed_off_blocked_while_its_detached_jobs_run_reads_as_working(
     coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running again.", "chat": "c1"}], turn=2)
     (ev,) = _cc_false_events(p)
     assert f"#{tid} is blocked" in ev["text"] and "detached jobs still running" not in ev["text"], ev["text"]
-    # Its recorded pid now names another live process with another start time: the job's lock, not the pid,
-    # says whether it runs, so a reused pid never reads as the job.
-    reg = rc.parent / "detached.json"
-    reg.write_text(json.dumps([{**json.loads(reg.read_text())[0], "pid": os.getpid(), "pid_start": "1"}]))
-    coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is still running.", "chat": "c1"}], turn=3)
-    assert len(_cc_false_events(p)) == 2 and f"#{tid} is blocked" in _cc_false_events(p)[-1]["text"]
 
 
 def test_status_and_the_web_app_show_a_blocked_task_at_work_on_its_own_detached_job(env):

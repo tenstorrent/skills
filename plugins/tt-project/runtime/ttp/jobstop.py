@@ -1203,32 +1203,56 @@ def _live_jobs(run_dir: Path) -> list[Path]:
     return [rc for rc in detach.open_jobs(run_dir) if running(rc)]
 
 
-def task_live_jobs(p: Project, task: int, now: float | None = None) -> list[Path]:
-    """The .rc of each live job (_live_jobs) across this task's runs of the last SWEEP_DAYS."""
+def _task_run_dirs(p: Project, task: int, now: float, check=None):
+    """(run id, folder) of this task's runs of the last SWEEP_DAYS, oldest first, one per folder, handed out
+    one at a time; `check` (a callable that may raise) runs before each, so a reading budget ends the walk
+    between folders."""
+    seen = set()
+    for row in p.db.q("SELECT id, dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? "
+                      "ORDER BY id", (task, now - SWEEP_DAYS * 86400)):
+        if row["dir"] not in seen:
+            seen.add(row["dir"])
+            if check:
+                check()
+            yield row["id"], Path(row["dir"])
+
+
+def task_live_jobs(p: Project, task: int, now: float | None = None, check=None) -> list[Path]:
+    """The .rc of each live job (_live_jobs) across this task's runs (_task_run_dirs)."""
     now = time.time() if now is None else now
     out: list[Path] = []
-    for row in p.db.q("SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? "
-                      "ORDER BY id", (task, now - SWEEP_DAYS * 86400)):
-        out += [rc for rc in _live_jobs(Path(row["dir"])) if rc not in out]
+    for _, d in _task_run_dirs(p, task, now, check):
+        out += [rc for rc in _live_jobs(d) if rc not in out]
     out += [rc for _, j in task_jobs(p, task, now) if j.get("adopted_from") and str(j.get("task")) == str(task)
             and j.get("status") not in detach.CLOSED and running(rc := Path(j["rc"])) and rc not in out]
     return out
 
 
-def _remote_live(p: Project, task: int) -> list[Path]:
-    """The remote paths of this task's `ttp detach --remote` jobs not known to have ended whose host answered
-    the last probe, over the runs onhost.live_jobs reads (onhost.remote_jobs)."""
+def task_remote_jobs(p: Project, task: int, check=None) -> list[dict]:
+    """The `ttp detach --remote` jobs of every run of this task (onhost._run_dirs, however old) not known to
+    have ended (onhost.remote_jobs); one whose host did not answer the last probe has probe state
+    `unreachable`. `check` runs before each folder."""
     from .onhost import _run_dirs, remote_jobs
-    return [Path(j["path"]) for _, d in _run_dirs(p, task) for j in remote_jobs(d)
-            if j["probe"].get("state") != "unreachable"]
+    out = []
+    for _, d in _run_dirs(p, task):
+        if check:
+            check()
+        out += remote_jobs(d)
+    return out
 
 
 def task_job_count(p: Project, task: int, now: float | None = None) -> int:
-    """How many of this task's detached jobs still run: its live local ones (task_live_jobs) plus its
-    `ttp detach --remote` ones not known to have ended whose host answered the last probe (onhost.remote_jobs).
-    What a status reader counts as the task working on its own jobs."""
+    """How many of this task's detached jobs still run: its live local ones (task_live_jobs) plus its remote
+    ones whose host answered the last probe (task_remote_jobs). What a status reader counts as the task
+    working on its own jobs."""
     now = time.time() if now is None else now
-    return len(task_live_jobs(p, task, now)) + len(_remote_live(p, task))
+    return len(task_live_jobs(p, task, now)) + sum(j["probe"].get("state") != "unreachable"
+                                                   for j in task_remote_jobs(p, task))
+
+
+def working_text(n: int) -> str:
+    """What a status reader says of a task handed off while its own n detached jobs run."""
+    return f"working: {n} detached job{'s' * (n != 1)} running"
 
 
 PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's folder (Daemon._precheck)
@@ -1246,7 +1270,8 @@ def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") 
     res = {**res, "on_pass_cmd": f"{res.get('on_pass_cmd') or ''} {probe}"}
     now = time.time() if now is None else now
     local = [rc for rc in task_live_jobs(p, t["id"], now) if not detach.step_failures(rc)]
-    return any(names_job(res, rc) for rc in [*local, *_remote_live(p, t["id"])])
+    remote = [Path(j["path"]) for j in task_remote_jobs(p, t["id"]) if j["probe"].get("state") != "unreachable"]
+    return any(names_job(res, rc) for rc in [*local, *remote])
 
 
 def precheck_task(p: Project, d: Path) -> int | None:
@@ -1487,16 +1512,15 @@ def task_jobs(p: Project, task: int, now: float | None = None) -> list[tuple[int
     out = []
     runs = Path(os.path.realpath(p.runs))
     for tid in [int(task), *ancestors(p, task)]:   # plus the jobs it took over from the tasks it continues
-        for row in p.db.q("SELECT id, dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? "
-                          "ORDER BY id", (tid, now - SWEEP_DAYS * 86400)):
-            d = Path(os.path.realpath(row["dir"]))
+        for run_id, d in _task_run_dirs(p, tid, now):
+            d = Path(os.path.realpath(d))
             if d.parent != runs:
                 continue
             try:
                 jobs = json.loads((d / detach.REGISTRY).read_text())
             except (OSError, ValueError):
                 continue
-            out += [(row["id"], j) for j in (jobs if isinstance(jobs, list) else [])
+            out += [(run_id, j) for j in (jobs if isinstance(jobs, list) else [])
                     if isinstance(j, dict) and j.get("rc") and Path(os.path.realpath(j["rc"])).parent == d
                     and (tid == int(task) or str(j.get("task")) == str(task))]
     return out

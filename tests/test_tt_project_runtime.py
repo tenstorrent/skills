@@ -39067,7 +39067,7 @@ def test_a_root_run_is_not_sent_back_for_another_live_tasks_folder_path_which_is
     _git_out(repo, "checkout", "--", str(path))
     # Its run ended, but its detached job still lives: the same.
     p.db.x("UPDATE runs SET status='ok' WHERE task=?", (owner,))
-    monkeypatch.setattr(jobstop, "task_live_jobs", lambda p_, t: [p.runs / "job.rc"] if t == owner else [])
+    monkeypatch.setattr(jobstop, "task_live_jobs", lambda p_, t, **_: [p.runs / "job.rc"] if t == owner else [])
     later = p.db.add_task("later", "s", kind="work", tier="light", origin="user")
     row = _root_run(p, d, later)
     path.write_text("written by the owner's job\n")

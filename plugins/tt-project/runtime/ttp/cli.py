@@ -2205,10 +2205,11 @@ def status_text(p: Project, verbose: bool = False) -> str:
         row(t, "held: logged out", t["fix"])
     for t in h.get("net_held", [])[:5]:
         row(t, "held: network")
-    from . import jobstop
-    for t in db.q("SELECT * FROM tasks WHERE status IN ('queued','waiting','blocked') ORDER BY priority, id"):
+    from . import jobstop, onhost
+    for t in db.q(f"SELECT * FROM tasks WHERE status IN ({','.join('?' * len(onhost.OPEN_IDLE))}) ORDER BY priority, id",
+                  onhost.OPEN_IDLE):
         if n := jobstop.task_job_count(p, t["id"], now):   # handed off while its own detached jobs run
-            row(t, f"working: {n} detached job{'s' * (n != 1)} running")
+            row(t, jobstop.working_text(n))
     # Landing: one line for the review and push stages, naming only a task stalled past its stage's bound.
     in_review = db.review_since()
     stall = {"review": pushq._num((cfg.get("coordinator") or {}).get("review_stall_s"), loadcaps.REVIEW_STALL_S, float, 0),

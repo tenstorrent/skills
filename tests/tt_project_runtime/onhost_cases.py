@@ -736,7 +736,7 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
     open_ = _oh_task(p, status="running")
     for i in range(8):
         _oh_run(p, open_, env, name=f"o{i}")
-    left = iter([True, True, True] + [False] * 100)   # time runs out after three folders
+    left = iter([True] * 11 + [False] * 100)   # the 8 local folders pass, then time runs out after three remote ones
     monkeypatch.setattr(onhost, "_time_left", lambda: next(left))
     listed = []
     real = onhost.remote_jobs
@@ -747,6 +747,23 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
     monkeypatch.undo()
     with onhost.time_limit(0):   # an open host task's line: nothing read, nothing said
         assert onhost.line(p, p.db.task(open_)) == ""
+
+
+def test_live_jobs_stops_between_local_run_folders_when_the_time_is_up(env, monkeypatch):
+    from ttp import jobstop, onhost
+    p = make(env)
+    tid = _oh_task(p, status="cancelled")
+    for i in range(4):
+        _oh_run(p, tid, env, name=f"l{i}")
+    read = []
+    monkeypatch.setattr(jobstop, "_live_jobs", lambda d: read.append(d) or [])
+    assert onhost.live_jobs(p, p.db.task(tid)) == (0, [], 0, []) and len(read) == 4
+    read.clear()
+    left = iter([True, True] + [False] * 100)   # time runs out after two folders
+    monkeypatch.setattr(onhost, "_time_left", lambda: next(left))
+    with pytest.raises(onhost.TimeUp):
+        onhost.live_jobs(p, p.db.task(tid))
+    assert len(read) == 2, read
 
 
 def test_the_digests_stop_section_never_lists_run_folders_without_a_job_record(env, monkeypatch):
