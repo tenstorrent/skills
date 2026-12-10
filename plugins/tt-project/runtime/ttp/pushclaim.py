@@ -669,11 +669,11 @@ def _ls(repo, remote: str, ref: str, cache: dict) -> tuple[list[str] | None, str
 
 def no_credential(why: str) -> bool:
     """An UNKNOWN only because this host may not read the remote (a host that pushes through the
-    workstation route keeps no git credential): no wait ends it, only a push record (_record)."""
+    workstation route keeps no git credential): no wait ends it, only a push record (_pushed_marker)."""
     return NO_CREDENTIAL in why
 
 
-def _record(p, c: dict) -> str:
+def _pushed_marker(p, c: dict) -> str:
     """The push record (a detached push marker) of the claim's task that pushed its commit, as its sha or
     its head, to the claim's target: its name, "" when there is none."""
     for marker, m in _markers(p, c["task"]):
@@ -843,7 +843,7 @@ def check(p, c: dict, cache: dict) -> tuple[str, str]:
         return _check_marker(p, c, cache)
     repo = c.get("repo") or p.root
     state, why = verify(repo, c["remote"], c["ref"], c["sha"], cache)
-    if state == UNKNOWN and no_credential(why) and c.get("task") and (rec := _record(p, c)):
+    if state == UNKNOWN and no_credential(why) and c.get("task") and (rec := _pushed_marker(p, c)):
         return CONFIRMED, f"{c['sha'][:12]} was pushed to {short_ref(c['remote'], c['ref'])} per its push record {rec} ({why})"
     if state == MISSING and (head := _on_pr_head(c, repo, c["remote"], c["ref"], c["sha"], cache)):
         return head[0], f"{head[1]} ({why})"
