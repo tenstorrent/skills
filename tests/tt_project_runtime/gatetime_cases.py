@@ -1771,8 +1771,9 @@ def test_a_project_budget_wait_names_the_setting_that_binds_it(env, monkeypatch)
 
 
 def _pl_local_run(env, monkeypatch, load, waiter):
-    """Run postland._here_run with a real checks slot (the cap is one) and a stubbed check; `waiter` True queues a
-    real checkcap.acquire waiter while it runs. Returns slot_stop's answer, the queue's state and _here_run's rc."""
+    """Run postland._here_run with a real checks slot (the cap is one) and a stubbed check. `waiter`: "queue" queues
+    a real checkcap.acquire waiter while it runs, "parked" a ticket parked outside the queue, "" none. Returns
+    slot_stop's answer and _here_run's rc."""
     import threading
     from ttp import checkcap, checkspill, locks, postland, push
     p = make(env)
@@ -1783,30 +1784,40 @@ def _pl_local_run(env, monkeypatch, load, waiter):
     monkeypatch.setattr(postland, "_spill_while_loaded", lambda p_, cmd, sha, say, off: (None, cmd))
     monkeypatch.setattr(checkspill, "hold_here", lambda cmd, cfg: "")
     out, got = {}, []
+    t = threading.Thread(target=lambda: got.append(checkcap.acquire("task check", project_name="other",
+                                                                    priority=3, max_wait_s=30)))
+
     def run_one(command, repo, env_, say, seen, slot_stop=None):
-        t = threading.Thread(target=lambda: got.append(checkcap.acquire("task check", project_name="other",
-                                                                        priority=3, max_wait_s=30)))
-        if waiter:
+        if waiter == "queue":
             t.start()
             assert _wait_for(lambda: locks.queued(checkcap.slot_dir(), checkcap.RESOURCE))
+        elif waiter == "parked":
+            out["ticket"] = locks.enqueue(checkcap.slot_dir(), checkcap.PARKED, "parked run", time.time(), group="pa")
         out["stop"] = slot_stop()
-        out["queued"] = len(locks.queued(checkcap.slot_dir(), checkcap.RESOURCE))
         return 0
     monkeypatch.setattr(push, "_run_one", run_one)
     cmd = push.check_list(["true"])[0]
-    rc = postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda m: None, {}, 1)
-    for slot in got:   # the waiter takes the slot the post-landing check gave up, or nothing
-        slot.close()
-    return out, rc
+    try:
+        rc = postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda m: None, {}, 1)
+    finally:
+        if "ticket" in out:
+            locks.dequeue(out["ticket"])
+        if waiter == "queue":
+            t.join(30)   # it takes the slot the post-landing check gave up (or gets it when the run ends)
+            for slot in got:
+                slot.close()
+    return out["stop"], rc
 
 
-def test_post_land_local_check_yields_its_slot_to_a_real_task_check_waiting_under_load(env, monkeypatch):
-    out, rc = _pl_local_run(env, monkeypatch, load=80.0, waiter=True)
-    assert out["queued"] == 1 and "a check waits for a checks slot" in out["stop"], out
+@pytest.mark.parametrize("waiter", ["queue", "parked"])
+def test_post_land_local_check_yields_its_slot_to_a_real_waiting_check_under_load(env, monkeypatch, waiter):
+    from ttp import gatejudge
+    stop, rc = _pl_local_run(env, monkeypatch, load=80.0, waiter=waiter)
+    assert "a check waits for a checks slot" in stop and rc == gatejudge.BUSY, (stop, rc)
 
 
-@pytest.mark.parametrize(("load", "waiter"), [(80.0, False), (0.0, True)])
+@pytest.mark.parametrize(("load", "waiter"), [(80.0, ""), (0.0, "queue"), (0.0, "parked")])
 def test_post_land_local_check_keeps_its_slot_when_nothing_waits_or_the_host_is_not_loaded(
         env, monkeypatch, load, waiter):
-    out, rc = _pl_local_run(env, monkeypatch, load=load, waiter=waiter)
-    assert out["stop"] == "" and rc == 0, out
+    stop, rc = _pl_local_run(env, monkeypatch, load=load, waiter=waiter)
+    assert stop == "" and rc == 0, (stop, rc)
