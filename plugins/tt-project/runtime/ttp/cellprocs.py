@@ -14,6 +14,7 @@ import time
 
 PR_SET_CHILD_SUBREAPER = 36
 SWEEP_S = 30   # how long a timeout waits for what it killed to exit (one stuck in the kernel may never)
+SCAN_GAP_S = 0.005   # between scans: a killed process exits once it next runs
 
 
 def subreaper() -> bool:
@@ -76,7 +77,7 @@ def end_new(before: set, wait_s: float = SWEEP_S) -> None:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        time.sleep(0.005)   # a killed process exits once it next runs
+        time.sleep(SCAN_GAP_S)
 
 
 def run_command(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
