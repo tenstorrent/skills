@@ -86,7 +86,7 @@ from . import untrusted
 from . import branchcap
 from . import rollout, rollout_health
 from . import localfault
-from . import sshmux
+from . import copylane, sshmux
 from . import wakecost
 from . import tailnet
 from . import sshagent
@@ -2002,10 +2002,11 @@ class Daemon:
         raw, status = self.p.read_config()
         self.cfg = coordroute.ring_gate(glmwork.ring_gate(codearm.ring_gate(layered(raw), self.p.name, raw),
                                                           self.p.name, raw), self.p.name, raw)   # release flags
+        copylane.ring_gate(self.cfg, self.p.name, raw)
         self._raw_cfg = raw   # which tiers the project sets itself (cursortiers.apply)
         # ssh.reuse for this daemon's own ssh calls too: stepclock routes a bare `ssh` with no env= by
         # this process's environment, which launchd and systemd start without the variable.
-        os.environ.update(sshmux.env(self.cfg))
+        os.environ.update(sshmux.env(self.cfg), **copylane.env(self.cfg))
         from . import sudowatch   # checks.refuse_sudo: the sudo wrapper of its runs' test suites refuses sudo
         os.environ[sudowatch.ENV_REFUSE] = "1" if sudowatch.refusing(cfg=self.cfg) else "0"
         if status != self.cfg_status:
@@ -4770,7 +4771,7 @@ class Daemon:
                    **({"TTP_CGROUP": cg} if (cg := push.cgroup()) else {}),
                    "PATH": f"{self.p.harness / 'bin'}:{venv_vars.get('PATH', path)}",
                    # pip refuses installs outside a venv on a host of several projects (usersite)
-                   **usersite.env(self.cfg), **sshmux.env(self.cfg)}
+                   **usersite.env(self.cfg), **sshmux.env(self.cfg), **copylane.env(self.cfg)}
             # A task that holds no device runs CPU tests only: hooks (the harness skill's pytest plugin)
             # skip tests that would open a device outside the broker. A device task gets "0", never an
             # inherited "1" (the runner adds its own environment under this one).
@@ -18605,7 +18606,7 @@ class Daemon:
         env = {**os.environ, **venv_vars, "TTP_RUN_DIR": str(out), "TTP_PROJECT": str(self.p.base),
                "TTP_RUN_ID": run_id, **task_env(tid), "PYTHONPATH": runtime_dir,
                "PATH": f"{self.p.harness / 'bin'}:{venv_vars.get('PATH', bin_path)}", **usersite.env(self.cfg),
-               **sshmux.env(self.cfg)}
+               **sshmux.env(self.cfg), **copylane.env(self.cfg)}
         env = machines.mask_devices(env)   # as in the worker's run: no direct device opens
         if arrived is not None:   # a relaunch keeps its place; its killed run was no wait (WAIT_FROM_ENV)
             env[checkcap.ARRIVED_ENV], env[checkcap.WAIT_FROM_ENV] = repr(arrived), repr(time.time())

@@ -9035,6 +9035,16 @@ def cmd_pool_shard(a) -> None:
     sys.exit(rc)
 
 
+def cmd_copy(a) -> None:
+    """Run rsync or scp as the bridge copy lane says (copylane.py): a copy over an ssh forward on the loopback
+    address is rate capped and resumable, and a bulk upload takes the host's one slot in turn. Exits with the tool's code."""
+    from . import copylane
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if not cmd or cmd[0] not in ("rsync", "scp"):
+        die("usage: ttp copy [--] rsync|scp <arguments>")
+    sys.exit(copylane.run(cmd[0], cmd[1:]))
+
+
 def cmd_clip(a) -> None:
     """Run one command with its whole output in a file, and print only what a model needs: a test
     run's failures, else the head and tail, plus the file's path. Exits with the command's code.
@@ -17549,7 +17559,7 @@ COMMAND_GROUPS = (
                   "memory", "obligation", "carry", "config", "guards", "links", "pause", "resume", "drain", "alerts", "rollout", "issues", "mute",
                   "quarantine", "machines", "runs", "logs", "doctor")),
     ("inside a run", ("note", "advise", "steer", "urgent-reply", "notify", "progress", "checks", "checks-shard", "checks-yield", "lock",
-                      "occupancy", "host-run", "detach", "devq", "push", "install-check", "land", "express", "clip", "sandbox", "pool-wait", "pool-admit",
+                      "occupancy", "host-run", "detach", "devq", "push", "install-check", "land", "express", "clip", "copy", "sandbox", "pool-wait", "pool-admit",
                       "pool-shard", "skill", "killscan", "svcscan", "leftover-procs", "said", "block-log", "blocked", "rule-gone", "hostcheck", "paths")),
     ("probes (retry_when, start_when)", ("landed", "alive", "eta", "ci", "ack-wait", "ssh-preflight", "broker-released",
                                          "deployed", "goal", "hours")),
@@ -18279,6 +18289,11 @@ def ttp_parser():
     s.add_argument("--lines", type=int, default=40, help="at most this many lines of an ordinary excerpt")
     s.add_argument("cmd", nargs=argparse.REMAINDER, help="the command, after --")
     s.set_defaults(fn=cmd_clip)
+
+    s = sub.add_parser("copy", help="run rsync or scp through the bridge copy lane: a copy over an ssh forward "
+                                    "is rate capped and resumable; a bulk upload waits for the host's one slot")
+    s.add_argument("cmd", nargs=argparse.REMAINDER, help="rsync or scp and its arguments, after --")
+    s.set_defaults(fn=cmd_copy)
 
     s = sub.add_parser("pool-wait", help="run the command a push check (or its shard) uses to wait for a test-pool "
                                          "slot, so the push shows that wait live and in its log; its code")

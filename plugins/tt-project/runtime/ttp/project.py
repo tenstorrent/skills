@@ -731,6 +731,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # slow_mux_s: a shared connection whose session setup (a background `true`, at most once a minute per host,
     # ended at this limit) is not done in this many seconds is stopped, so the next ssh opens a fresh one; 0 = off.
     "ssh": {"reuse": True, "reach_probe_s": 1200, "reach_fresh_min": 30, "reach_cmd": {}, "slow_mux_s": 20},
+    # The bridge copy lane (copylane.py, release flag copy_lane): lane on makes rsync and scp copies over an ssh
+    # forward on the loopback address (or a ProxyJump through one) resumable and rate capped (rate_kbps, KB/s; 0: no
+    # cap), and an upload over bulk_mb (MB) wait for one of `slots` host-wide slots, in arrival order.
+    "copy": {"lane": False, "slots": 1, "bulk_mb": 50, "rate_kbps": 250},
     # `ttp bench run` (benchrun.py): arms {name: {provider, model, effort}} (none shipped) and the
     # limits every cell gets alike.
     "bench": {"arms": {}, "reps": 1, "timeout_s": 3600, "stall_s": 900, "budget_usd": 8.0, "test_timeout_s": 900,
@@ -3065,11 +3069,11 @@ def command_env(p: Project, base: dict | None = None) -> dict[str, str]:
             env[k] = user
     # This runtime only: an inherited PYTHONPATH may name another install's.
     home = owner_home(p, env)
-    from . import sshmux
+    from . import copylane, sshmux
     try:
-        reuse = sshmux.env(p.config())
+        reuse = {**sshmux.env(p.config()), **copylane.env(p.config())}
     except Exception:   # an unreadable config keeps the default
-        reuse = sshmux.env(None)
+        reuse = {**sshmux.env(None), **copylane.env(None)}
     return {**env, **reuse, **({"HOME": home} if home else {}), "TTP_PROJECT": str(p.base),
             "PYTHONPATH": str(Path(__file__).resolve().parent.parent),
             "PATH": ":".join(dict.fromkeys(d for d in dirs if d))}
