@@ -4,9 +4,9 @@
 # are in scope.
 
 
-def _high(p, clock, text, kind="stale_gate", task=7, source="daemon", severity="high"):
+def _high(p, clock, text, kind="stale_gate", task=7, source="daemon", severity="high", fp=None):
     return p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
-                  (clock[0], source, kind, f"{kind}:{task}:{clock[0]:.0f}", severity, text, "queued", task))
+                  (clock[0], source, kind, fp or f"{kind}:{task}:{clock[0]:.0f}", severity, text, "queued", task))
 
 
 def _after_turn(p, d, ids, decided, run=1):
@@ -40,12 +40,12 @@ def test_a_new_changed_acted_on_user_or_late_high_event_still_wakes_at_once(env,
     p.set_config("coordinator.wake_gap_s", 0)
     d.cfg = p.config()
     seen = _high(p, clock, "gate cannot clear")
-    acted = _high(p, clock, "needs a decision", task=8)
+    acted = _high(p, clock, "needs a decision", kind="pr_findings", task=8)
     _after_turn(p, d, [seen], decided=False)
     _after_turn(p, d, [acted], decided=True)
     deadline = p.db.add_task("deadline", "urgent: the user waits\ns")
-    for case in ({"text": "gate cannot clear", "task": 9}, {"text": "gate is different now"},
-                 {"text": "needs a decision", "task": 8},
+    for case in ({"text": "gate cannot clear", "task": 9}, {"text": "gate is different now", "kind": "task_failed"},
+                 {"text": "needs a decision", "task": 8, "kind": "pr_findings"},
                  {"text": "gate cannot clear", "source": "user"},
                  {"text": "gate cannot clear", "severity": "critical"},
                  {"text": "gate cannot clear", "severity": "critical", "task": deadline}):
@@ -104,3 +104,68 @@ def test_a_high_blocked_hand_off_that_waits_on_its_own_probe_is_folded_the_first
     status = {r["id"]: r["status"] for r in p.db.q("SELECT id, status FROM events")}
     assert {status[e["id"]] for e in folded} == {"handled"} and {status[e["id"]] for e in wakes} == {"queued"}
     assert wakesettle.summary(p.db, 0)["gates"][highfold.ANCHORED_GATE]["skip"] == 1
+
+
+def _gate(p, clock, text, task=7, cause="down:box-a", since=None, **kw):
+    """A stale_gate event as stalegates raises it: its fingerprint ends with the time the gate began."""
+    return _high(p, clock, text, task=task, fp=f"stale_gate:{task}:{cause}:{since or clock[0]:.0f}", **kw)
+
+
+def test_a_repeat_stale_gate_with_only_its_reason_changed_is_folded_after_any_turn_that_met_it(env, monkeypatch):
+    """A stale_gate event is keyed by its gate (task, cause, machine) and the task's gate labels, not its text or
+    the time the gate began: the same gate raised again with another job named in its reason, after a turn that
+    answered it with a task_update (decided) or a noop, starts no turn."""
+    from ttp import highfold, wakesettle
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    first = _gate(p, clock, "box-a keeps failing its tasks; detached job one alive, no progress for 31 min", since=100)
+    assert _turn_within(d, clock, starts, 120), "a first stale_gate must wake"
+    _after_turn(p, d, [first], decided=True)
+    clock[0] += 900
+    second = _gate(p, clock, "box-a keeps failing its tasks. It names the machine itself: re-home it", since=900)
+    assert not _turn_within(d, clock, starts, 1800), "a stale_gate with the same gate woke a turn"
+    assert p.db.one("SELECT status FROM events WHERE id=?", (second,))["status"] == "handled"
+    assert wakesettle.summary(p.db, 0)["gates"][highfold.GATE]["skip"] == 1
+
+
+def test_a_stale_gate_whose_gate_changed_or_whose_window_passed_wakes_and_other_high_events_are_unaffected(env, monkeypatch):
+    """A new machine, a new probe on the task, a changed task status, another task or the window passing wakes
+    again; a non-stale_gate high event of a turn that decided on it still wakes, and one it left alone still folds
+    by its masked text."""
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    t = p.db.add_task("gated", "s")
+    p.db.update_task(t, labels=["start_when:test -e /a || exit 1"])
+    seen = _gate(p, clock, "box-a keeps failing", task=t)
+    acted = _high(p, clock, "needs a decision", kind="task_failed", task=t)
+    left = _high(p, clock, "box load 31", kind="task_failed", task=t, source="watcher")
+    _after_turn(p, d, [seen, left], decided=False)
+    _after_turn(p, d, [acted], decided=True)
+    p.db.x("UPDATE events SET status='handled'")
+    clock[0] += 60
+    folded = _high(p, clock, "box load 44", kind="task_failed", task=t, source="watcher")
+    assert not _turn_within(d, clock, starts, 120), "a masked-number repeat of another kind must still fold"
+    assert p.db.one("SELECT status FROM events WHERE id=?", (folded,))["status"] == "handled"
+    _high(p, clock, "needs a decision", kind="task_failed", task=t)
+    assert _turn_within(d, clock, starts, 120), "a repeat of a high event a turn acted on must wake"
+    p.db.x("UPDATE events SET status='handled' WHERE status='queued'")
+    for change in ("machine", "probe", "status", "task"):
+        clock[0] += 60
+        if change == "machine":
+            _gate(p, clock, "box-a keeps failing", task=t, cause="down:box-b")
+        elif change == "probe":
+            p.db.update_task(t, labels=["start_when:test -e /b || exit 1"])
+            _gate(p, clock, "box-a keeps failing", task=t)
+        elif change == "status":
+            p.db.update_task(t, status="blocked")
+            _gate(p, clock, "box-a keeps failing", task=t)
+        else:
+            _gate(p, clock, "box-a keeps failing", task=t + 1)
+        assert _turn_within(d, clock, starts, 120), f"a changed {change} must wake"
+        p.db.x("UPDATE events SET status='handled' WHERE status='queued'")
+    p.db.update_task(t, status="queued", labels=["start_when:test -e /a || exit 1"])
+    clock[0] += 7 * 3600
+    _gate(p, clock, "box-a keeps failing", task=t)
+    assert _turn_within(d, clock, starts, 120), "a stale_gate past the window must reach a turn again"

@@ -41,13 +41,30 @@ def event_rows(db, event_ids: list[int]) -> list[dict]:
     if not event_ids:
         return []
     return [dict(r) for r in db.q(
-        f"SELECT e.id, e.kind, e.source, e.task, e.severity, e.text, t.status FROM events e "
+        f"SELECT e.id, e.kind, e.source, e.task, e.severity, e.text, e.fingerprint, t.status, t.labels FROM events e "
         f"LEFT JOIN tasks t ON t.id=e.task WHERE e.id IN ({','.join('?' * len(event_ids))})", list(event_ids))]
+
+
+GATE_LABELS = ("start_when", "start_after", "start_why", "waits", "resource", "exclusive", "read")
+
+
+def _gate_state(r: dict) -> list:
+    """The labels that make up a task's gate (its probe, timer, wait, machines), without the time it was set."""
+    try:
+        labels = json.loads(r.get("labels") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return sorted(lb for lb in labels if isinstance(lb, str) and lb.split(":", 1)[0] in GATE_LABELS)
 
 
 def material_key(r: dict) -> str:
     """An event's material signature: what it says, numbers masked (costs, counts, times), and
-    the state of the task it names now."""
+    the state of the task it names now. A stale_gate event is the gate itself (its task, cause and machine or
+    probe, from its fingerprint without the time the gate began) plus the task's gate labels, never its
+    reason text, which names the detached jobs and the fix and changes while the gate does not."""
+    if r["kind"] == "stale_gate" and r.get("fingerprint"):
+        return _h([r["kind"], r["source"], r["task"], r["severity"], r["fingerprint"].rsplit(":", 1)[0],
+                   r["status"], _gate_state(r)])
     return _h([r["kind"], r["source"], r["task"], r["severity"],
                " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]])
 

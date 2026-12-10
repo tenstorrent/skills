@@ -3,7 +3,7 @@
 Each coordinator turn records, per high or critical event it met, the event's signature (turngate.material_key: kind,
 source, task, severity, its text with numbers masked, its task's status) and whether the turn decided anything. A later event with the same
 signature within `coordinator.high_fold_window_s` (default 6 h; 0 turns this off) after a turn that
-decided nothing on it is marked handled without a model run and counted in wake_decisions (gate `repeat`):
+decided nothing on it (a stale_gate event after any turn that met it: its signature is the gate, not its text) is marked handled without a model run and counted in wake_decisions (gate `repeat`):
 the same condition, already seen and left alone, is not a new fact. The window ends the fold, so a
 condition that persists reaches a turn again; a turn that did decide on a signature clears it, so a repeat
 after an action (the fix did not hold) wakes at once.
@@ -49,7 +49,9 @@ def record(db, cfg: dict, event_ids: list[int], decided: bool, run: int | None =
         return 0
     seen = {s: v for s, v in (db.kv(KEY) or {}).items() if isinstance(v, dict) and now - float(v.get("ts", 0)) < 86400}
     for r in rows:
-        seen[turngate.material_key(r)] = {"ts": now, "noop": not decided, "run": run}
+        # A stale_gate event a turn met is answered whatever it did: a task_update or sweep that left the gate
+        # as it was changes nothing in its key, and one that changed it makes a new key.
+        seen[turngate.material_key(r)] = {"ts": now, "noop": not decided or r["kind"] == "stale_gate", "run": run}
     keep = sorted(seen.items(), key=lambda kv: float(kv[1].get("ts", 0)))[-MAX_SEEN:]
     db.set_kv(KEY, dict(keep))
     return len(rows)
