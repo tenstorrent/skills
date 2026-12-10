@@ -1,4 +1,4 @@
-# The bridge copy lane (`ttp copy`, copylane.py, bin/rsync), of tests/test_tt_project_runtime.py, which runs this
+# The bridge copy lane (`ttp copy`, copylane.py), of tests/test_tt_project_runtime.py, which runs this
 # file in its own namespace (see _include_cases there): helpers, fixtures and imports come from that file.
 # ssh and rsync are stubs on PATH; no test reaches the network.
 from __future__ import annotations
@@ -38,7 +38,7 @@ def _lane_stubs(tmp_path, monkeypatch, crossing=("bridge-box",), rcs=(0,), **set
     return tmp_path / "rsync.log"
 
 
-def _calls(log):
+def _lane_calls(log):
     return log.read_text().splitlines() if log.exists() else []
 
 
@@ -103,7 +103,7 @@ def test_copy_lane_caps_a_download_and_a_small_upload_without_queueing(tmp_path,
         assert copylane.run("rsync", ["-a", str(tmp_path / "small"), "bridge-box:/y"]) == 0
     finally:
         held.close()
-    assert _calls(log) == [f"--bwlimit=250 --partial -a bridge-box:/big {tmp_path}/dl",
+    assert _lane_calls(log) == [f"--bwlimit=250 --partial -a bridge-box:/big {tmp_path}/dl",
                            f"--bwlimit=250 --partial -a {tmp_path}/small bridge-box:/y"]
 
 
@@ -114,7 +114,7 @@ def test_copy_lane_leaves_other_copies_as_they_were(tmp_path, monkeypatch):
         assert copylane.run("rsync", args) == 0
     monkeypatch.setenv("TTP_COPY_LANE", "0")
     assert copylane.run("rsync", ["-a", "/a", "bridge-box:/b"]) == 0
-    assert not _calls(log), "the stub ran only through the untouched exec"
+    assert not _lane_calls(log), "the stub ran only through the untouched exec"
     assert (tmp_path / "plain.log").read_text().splitlines() == [
         "rsync -a /a /b", "rsync -a /a other-box:/b", "rsync -e rsh /a bridge-box:/b", "rsync -a /a bridge-box:/b"]
 
@@ -123,10 +123,10 @@ def test_copy_lane_resumes_after_a_cut_and_returns_the_last_exit_code(tmp_path, 
     from ttp import copylane
     log = _lane_stubs(tmp_path, monkeypatch, rcs=(255, 12, 0))
     assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 0
-    assert len(_calls(log)) == 3 and all("--partial" in c for c in _calls(log))
+    assert len(_lane_calls(log)) == 3 and all("--partial" in c for c in _lane_calls(log))
     (tmp_path / "rsync.log").unlink()
     _lane_stubs(tmp_path, monkeypatch, rcs=(23,))   # a real error is not retried and its code comes back
-    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 23 and len(_calls(log)) == 1
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 23 and len(_lane_calls(log)) == 1
 
 
 def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monkeypatch):
@@ -145,9 +145,68 @@ def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monke
         if locks.queued(shared.root(), copylane.RESOURCE):
             break
         time.sleep(0.05)
-    assert locks.queued(shared.root(), copylane.RESOURCE) and not _calls(log) and not done
+    assert locks.queued(shared.root(), copylane.RESOURCE) and not _lane_calls(log) and not done
     held.close()
     t.join(30)
-    assert done == [0] and len(_calls(log)) == 1
+    assert done == [0] and len(_lane_calls(log)) == 1
     assert locks.try_take(paths, "after") is not None, "the slot is free again once the copy ends"
 
+
+
+def test_copy_lane_is_off_when_the_environment_does_not_say_so(tmp_path, monkeypatch):
+    from ttp import copylane
+    log = _lane_stubs(tmp_path, monkeypatch)
+    monkeypatch.delenv("TTP_COPY_LANE")
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 0
+    assert not _lane_calls(log) and (tmp_path / "plain.log").read_text() == "rsync -a bridge-box:/f /d\n"
+
+
+def test_copy_lane_judges_scp_and_rsync_routes_by_the_callers_own_ssh_options(tmp_path, monkeypatch):
+    from ttp import copylane
+    _lane_stubs(tmp_path, monkeypatch)
+    (tmp_path / "stubs" / "ssh").write_text(   # a route through a forward only when the caller names one
+        '#!/bin/sh\ncase "$*" in *127.0.0.1*) echo hostname far; echo proxyjump me@127.0.0.1:2;; '
+        '*) echo hostname far;; esac\n')
+    stub_scp = tmp_path / "stubs" / "scp"
+    stub_scp.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/scp.log\nexit 0\n')
+    stub_scp.chmod(0o755)
+    assert copylane.run("scp", ["-J", "me@127.0.0.1:2", "-q", "a", "other-box:/y"]) == 0
+    assert copylane.run("scp", ["-q", "a", "other-box:/y"]) == 0   # no forward named: as it was
+    assert (tmp_path / "scp.log").read_text().splitlines() == ["-l 2000 -J me@127.0.0.1:2 -q a other-box:/y"]
+    monkeypatch.setenv("RSYNC_RSH", "ssh -J me@127.0.0.1:2")
+    log = tmp_path / "rsync.log"
+    assert copylane.run("rsync", ["-a", "other-box:/f", "/d"]) == 0 and len(_lane_calls(log)) == 1
+
+
+def test_copy_lane_passes_a_killed_copy_on_as_the_shell_would_report_it(tmp_path, monkeypatch):
+    from ttp import copylane
+    _lane_stubs(tmp_path, monkeypatch)
+    (tmp_path / "stubs" / "rsync").write_text("#!/bin/sh\nkill -9 $$\n")
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 137
+
+
+def test_copy_lane_gives_up_a_failing_login_sooner_than_a_cut_transfer(tmp_path, monkeypatch):
+    from ttp import copylane
+    log = _lane_stubs(tmp_path, monkeypatch, rcs=(255,))
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 255 and len(_lane_calls(log)) == 3
+
+
+def test_copy_lane_command_runs_the_copy_and_its_exit_code(tmp_path, monkeypatch):
+    import argparse
+    import pytest
+    from ttp import cli
+    log = _lane_stubs(tmp_path, monkeypatch, rcs=(23,))
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_copy(argparse.Namespace(cmd=["--", "rsync", "-a", "bridge-box:/f", "/d"]))
+    assert e.value.code == 23 and _lane_calls(log) == ["--bwlimit=250 --partial -a bridge-box:/f /d"]
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_copy(argparse.Namespace(cmd=["cp", "a", "b"]))
+    assert e.value.code not in (0, 23)
+
+
+def test_copy_lane_reaches_schedules_and_checks_as_well_as_workers_when_a_ring_turns_it_on(env, monkeypatch):
+    from ttp import project, rollout
+    p = make(env)
+    assert project.command_env(p)["TTP_COPY_LANE"] == "0"
+    monkeypatch.setattr(rollout, "on", lambda *a, **k: True)
+    assert project.command_env(p)["TTP_COPY_LANE"] == "1" and p.config()["copy"]["lane"] is True

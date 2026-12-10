@@ -222,6 +222,8 @@ def _wait_turn(who: str):
     told = False
     try:
         while True:
+            if ticket and locks.dropped(ticket):   # the queue lost our place: line up again
+                ticket = locks.enqueue(locks_dir, RESOURCE, who)
             f = (locks.take_in_turn(locks_dir, RESOURCE, ticket, paths, who, "bridge copy") if ticket
                  else locks.try_take(paths, who, "bridge copy"))
             if f:
@@ -243,18 +245,17 @@ def run(tool: str, args: list[str]) -> int:
         print(f"{tool}: not found on PATH", file=sys.stderr)
         return 127
     plain = lambda: os.execv(real, [tool, *args])   # noqa: E731 (the call as it was; it does not return)
-    if os.environ.get(ENV_LANE, "1") == "0" or tool not in ("rsync", "scp"):
+    if os.environ.get(ENV_LANE) != "1" or tool not in ("rsync", "scp"):
         return plain()
     ops, given = parse(tool, args)
     hosts = [remote_host(args[i]) for i in ops]
     if not any(hosts):
         return plain()
-    ssh = ["ssh"]
-    if rsh := given.get("-e") or given.get("--rsh"):   # the caller's own remote shell: only ssh is asked
-        try:
-            ssh = shlex.split(rsh)
-        except ValueError:
-            return plain()
+    try:
+        ssh = shlex.split(given.get("-e") or given.get("--rsh") or os.environ.get("RSYNC_RSH", "") or "ssh") \
+            if tool == "rsync" else ["ssh", *(w for f in ("-F", "-J", "-o") if f in given for w in (f, given[f]))]
+    except ValueError:
+        return plain()
     if tool == "scp" and {"-S", "-D"} & set(given) or not ssh or os.path.basename(ssh[0]) != "ssh":
         return plain()
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
@@ -270,7 +271,8 @@ def run(tool: str, args: list[str]) -> int:
                                                      for a in args) else 1
         for n in range(1, tries + 1):
             rc = subprocess.call(argv, preexec_fn=_child_dies_with_us)
-            if rc not in RETRY_RC or n == tries:
+            rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
+            if rc not in RETRY_RC or n == tries or rc == 255 and n == 3:   # a login that fails is not worth 8 tries
                 return rc
             print(f"ttp copy: {tool} cut (exit {rc}); resuming, try {n + 1} of {tries}", file=sys.stderr, flush=True)
             time.sleep(min(BACKOFF_S * n, 6 * BACKOFF_S))
@@ -278,4 +280,3 @@ def run(tool: str, args: list[str]) -> int:
     finally:
         if held is not None:
             held.close()
-

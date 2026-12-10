@@ -2000,9 +2000,9 @@ class Daemon:
         established project starts no coordinator turn or worker run (both would route on the
         defaults) and says so in one alert, which clears once the file reads again."""
         raw, status = self.p.read_config()
-        self.cfg = coordroute.ring_gate(glmwork.ring_gate(codearm.ring_gate(layered(raw), self.p.name, raw),
-                                                          self.p.name, raw), self.p.name, raw)   # release flags
-        copylane.ring_gate(self.cfg, self.p.name, raw)
+        self.cfg = copylane.ring_gate(coordroute.ring_gate(glmwork.ring_gate(
+            codearm.ring_gate(layered(raw), self.p.name, raw), self.p.name, raw), self.p.name, raw),
+            self.p.name, raw)   # release flags
         self._raw_cfg = raw   # which tiers the project sets itself (cursortiers.apply)
         # ssh.reuse for this daemon's own ssh calls too: stepclock routes a bare `ssh` with no env= by
         # this process's environment, which launchd and systemd start without the variable.

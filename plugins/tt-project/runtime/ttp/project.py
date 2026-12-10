@@ -2066,10 +2066,11 @@ class Project:
         return (self.state / "project.db").is_file()
 
     def config(self) -> dict:
-        from . import codearm, coordroute, glmwork
+        from . import codearm, coordroute, copylane, glmwork
         raw = self.raw_config()
-        return coordroute.ring_gate(glmwork.ring_gate(codearm.ring_gate(layered(raw), self.name, raw), self.name, raw),
-                                    self.name, raw)
+        return copylane.ring_gate(coordroute.ring_gate(
+            glmwork.ring_gate(codearm.ring_gate(layered(raw), self.name, raw), self.name, raw), self.name, raw),
+            self.name, raw)
 
     def set_config(self, dotted: str, value: Any, by: dict | None = None) -> None:
         """Write one key into project.json and record who set it (`by`, configwho.by; none: unknown)."""
