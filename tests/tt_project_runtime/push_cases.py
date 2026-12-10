@@ -13247,6 +13247,7 @@ def test_an_unreadable_remote_keeps_a_claimed_push_waiting_with_backoff_and_fail
     res = json.loads(task["result"])
     assert task["status"] != "done" and res["status"] == "failed", (task["status"], res)
     assert "could not be read for 6 h" in res["summary"] and head[:12] in res["summary"]
+    assert "claimed a push that could not be verified on the remote" in res["summary"], res
 
 
 @pytest.mark.parametrize("case", ["record", "no_record", "absent"])
@@ -13294,6 +13295,12 @@ def test_a_host_with_no_git_credential_takes_the_push_record_and_never_fails_a_c
         assert task["status"] == "pushing", (task["status"], res)
         assert task["blocked_reason"].startswith("its claimed push waits for a push record: ")
         assert pushclaim.NO_CREDENTIAL in task["blocked_reason"] and "not on" not in task["blocked_reason"]
+        # A push that recorded its failure is not waited on: its record says it failed.
+        (p.state / push.DETACHED).mkdir(parents=True, exist_ok=True)
+        (p.state / push.DETACHED / f"t{tid}-x.json").write_text(json.dumps(
+            {**marker, "status": "failed", "exit": 1, "sha": None}))
+        state, why = pushclaim.check_all(p, pushclaim.marker_claims(p, tid, 7))[:2]
+        assert state == pushclaim.MISSING and "ended failed" in why, why
     else:   # the remote answered: it has no such branch, record or not
         assert task["status"] != "done" and res["status"] == "failed", (task["status"], res)
         assert "claimed a push that is not on the remote" in res["summary"], res
