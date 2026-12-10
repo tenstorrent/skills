@@ -409,12 +409,49 @@ def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, 
 
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,
                     reason="RLIMIT_NPROC binds non-root Linux users")
+def test_a_cells_agent_under_rlimit_nproc_still_forks_after_the_users_other_work_grows(env, tmp_path, monkeypatch):
+    # RLIMIT_NPROC counts all the user's tasks on the host: other work that starts once the cell's cap is
+    # set (a check suite, a device job's threads) must not make the cell's own forks fail.
+    import threading
+    from ttp import runner
+    _fake_scope(tmp_path, monkeypatch, controllers="cpu memory")   # no pids controller: RLIMIT_NPROC instead
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    code = (f"import os, subprocess, sys, time\nopen({str(ready)!r}, 'w').close()\nend = time.time() + 60\n"
+            f"while not os.path.exists({str(go)!r}) and time.time() < end:\n    time.sleep(0.05)\n"
+            "try:\n    subprocess.run([sys.executable, '-c', 'pass'], check=True)\n    print('forked')\n"
+            "except OSError as e:\n    print('fork failed', e)\n")
+    run = _cell_run(tmp_path, "grow", code, tasks_max=64)
+    cell = threading.Thread(target=runner.supervise, args=(run,))
+    cell.start()
+    hold, others = threading.Event(), []
+    try:
+        end = time.time() + 60
+        while not ready.exists() and cell.is_alive() and time.time() < end:   # the cap is set once the cell runs
+            time.sleep(0.05)
+        assert ready.exists(), (run / "stderr.log").read_text() if (run / "stderr.log").exists() else "no cell"
+        for _ in range(200):   # the user's other work grows by more than the cell's own cap of 64
+            others.append(threading.Thread(target=hold.wait, daemon=True))
+            others[-1].start()
+        go.touch()
+        cell.join(90)
+    finally:
+        go.touch()
+        hold.set()
+        for t in others:
+            t.join()
+        cell.join(90)
+    assert json.loads((run / "exit.json").read_text())["rc"] == 0
+    assert "forked" in (run / "output.jsonl").read_text(), (run / "output.jsonl").read_text()
+
+
+@pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,
+                    reason="RLIMIT_NPROC binds non-root Linux users")
 def test_a_fork_loop_under_the_cells_process_limit_stops_at_the_cap(tmp_path):
     from ttp import runner
     loop = ("import os, signal, sys, time\nkids = []\nfor _ in range(1500):\n    try:\n        pid = os.fork()\n"
             "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(60)\n        os._exit(0)\n"
             "    kids.append(pid)\nfor k in kids:\n    os.kill(k, signal.SIGKILL)\n    os.waitpid(k, 0)\nprint(len(kids))\n")
     r = subprocess.run([sys.executable, "-c", loop], capture_output=True, text=True, timeout=120,
-                       preexec_fn=runner._nproc_preexec(None, 200))
+                       preexec_fn=runner._nproc_preexec(None, 200, headroom=0))
     assert r.returncode == 0, r.stderr
     assert 0 < int(r.stdout) < 1500, "the loop met the limit long before its own end"

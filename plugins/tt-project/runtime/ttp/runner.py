@@ -317,9 +317,16 @@ def _agent_preexec(nice: int):
     return apply, True
 
 
-def _nproc_cap(n: int) -> int | None:
-    """RLIMIT_NPROC at this user's live tasks plus `n` (a rough cap where no scope can hold one), or None
-    where there is no task count to start from (macOS): no cap rather than a wrong one."""
+# RLIMIT_NPROC counts every task of the user on the host, not the cell's own: the cap leaves this much room
+# (or the user's live task count, if more) for the user's other work to grow while the cell runs, so a job
+# starting elsewhere never makes the cell's own forks fail. A runaway in the cell still stops at the cap.
+NPROC_HEADROOM = 4096
+
+
+def _nproc_cap(n: int, headroom: int | None = None) -> int | None:
+    """RLIMIT_NPROC at this user's live tasks plus `n` plus `headroom` (default: NPROC_HEADROOM or the live
+    count, whichever is more), a rough cap where no scope can hold one; or None where there is no task count
+    to start from (macOS): no cap rather than a wrong one."""
     import resource
     from . import leftoverstop
     if not os.path.isdir("/proc"):
@@ -328,14 +335,15 @@ def _nproc_cap(n: int) -> int | None:
     for pid in leftoverstop._uid_pids():
         with contextlib.suppress(OSError):   # one that exits as it is counted
             live += len(os.listdir(f"/proc/{pid}/task"))
+    cap = live + n + (max(NPROC_HEADROOM, live) if headroom is None else headroom)
     _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
-    return live + n if hard == resource.RLIM_INFINITY else min(hard, live + n)
+    return cap if hard == resource.RLIM_INFINITY else min(hard, cap)
 
 
-def _nproc_preexec(preexec, n: int):
-    """`preexec` plus RLIMIT_NPROC at _nproc_cap(n)."""
+def _nproc_preexec(preexec, n: int, headroom: int | None = None):
+    """`preexec` plus RLIMIT_NPROC at _nproc_cap(n, headroom)."""
     import resource
-    if (cap := _nproc_cap(n)) is None:
+    if (cap := _nproc_cap(n, headroom)) is None:
         return preexec
 
     def apply() -> None:
