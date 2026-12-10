@@ -5649,10 +5649,10 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
     script = remotecheck._run_script(shlex.quote(str(q)), "", f"echo $$ > {pidf}.new; mv {pidf}.new {pidf}; exec sleep 60",
                                      "ttp-remote-rc:")
     shell = shutil.which("dash") or "sh"
-    # Over ssh the script starts with every signal at its default; a test run launched in the background starts
-    # with SIGINT ignored, which the script (like any shell) cannot trap: start it as ssh would.
+    # Over ssh the script starts with every signal at its default; a test run launched in the background or under
+    # nohup inherits SIGINT or SIGHUP ignored, which the script (like any shell) cannot trap: start it as ssh would.
     proc = subprocess.Popen([shell, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                            stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(sig, signal.SIG_DFL))
     try:
         end = time.time() + 20
         while not pidf.exists() and time.time() < end:
