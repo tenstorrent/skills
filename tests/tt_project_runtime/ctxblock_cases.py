@@ -95,6 +95,17 @@ def test_ctxblock_tried_ledger_match_outside_the_lineage(env):
     assert "Tried-work ledger" not in out and "Earlier attempts" in out
 
 
+def test_ctxblock_tried_ledger_leaves_out_work_on_other_resources(env):
+    from ttp import ctxblock
+    p = make(env)
+    _ctx_done(p, "roll out the new build", "rollout failed on the first box", status="failed",
+              labels=["resource:boxa04"])
+    other = p.db.add_task("roll out the new build", "roll it out again", kind="code", labels=["resource:nodeb04"])
+    assert "Tried-work ledger" not in ctxblock.prompt_block(p, p.db.task(other))
+    same = p.db.add_task("roll out the new build", "roll it out again", kind="code", labels=["resource:boxa04"])
+    assert "Tried-work ledger entries this spec repeats (data):" in ctxblock.prompt_block(p, p.db.task(same))
+
+
 def test_ctxblock_memory_citing_the_task_or_its_order_and_skips_what_the_prompt_shows(env):
     from ttp import ctxblock, obligations
     p = make(env)
