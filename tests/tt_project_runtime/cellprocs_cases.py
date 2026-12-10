@@ -152,3 +152,25 @@ def test_a_timeout_returns_once_every_process_it_killed_has_exited_or_its_wait_i
     state[300], parent[300], killed[:] = "S", 1, []
     cellprocs.end_new(set(), 0)
     assert not killed
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc only")
+def test_a_process_tree_scan_does_not_look_below_the_processes_it_skips():
+    from ttp import cellprocs
+    import time
+    sh, kids = subprocess.Popen(["sh", "-c", "sleep 300 & wait"]), set()
+    try:
+        deadline = time.monotonic() + 30
+        while not kids and time.monotonic() < deadline:   # until sh has started its sleep
+            kids = cellprocs.descendants(sh.pid)
+            time.sleep(0.01)
+        assert kids and kids <= cellprocs.descendants(os.getpid())
+        pruned = cellprocs.descendants(os.getpid(), {sh.pid})
+        assert sh.pid in pruned and not kids & pruned
+    finally:
+        for pid in kids | {sh.pid}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        sh.wait()
