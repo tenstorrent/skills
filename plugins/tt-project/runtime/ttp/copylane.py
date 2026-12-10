@@ -33,7 +33,8 @@ from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]}: set only when copy.sites names some
-TRUST_OK_S, TRUST_FAIL_S, TRUST_TIMEOUT_S = 3600, 600, 35
+TRUST_OK_S, TRUST_FAIL_S, TRUST_TIMEOUT_S, TRUST_CONNECT_S = 3600, 600, 35, 10
+SSH_FAILED = 255
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
@@ -193,12 +194,12 @@ def trusted(ssh: list[str], src: str, dst: str) -> bool:
     seen = util.read_dict(path).get(key)
     if isinstance(seen, list) and len(seen) == 2 and now - util.as_float(seen[0], 0) < (TRUST_OK_S if seen[1] else TRUST_FAIL_S):
         return bool(seen[1])
-    hop = ["-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10"]
+    hop = ["-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", f"ConnectTimeout={TRUST_CONNECT_S}"]
     try:
         rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"])], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=TRUST_TIMEOUT_S).returncode
     except (OSError, subprocess.SubprocessError):
-        rc = 255
+        rc = SSH_FAILED
     if rc:
         print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
               file=sys.stderr, flush=True)
