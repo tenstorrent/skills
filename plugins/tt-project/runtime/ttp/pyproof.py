@@ -377,7 +377,8 @@ def _own_runtime(folder: str, inside) -> bool:
     inside the folders the command works in (the worktree, the project's harness), shadowing no standard module."""
     real = os.path.realpath(folder)
     mine = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    return os.path.isfile(os.path.join(real, "ttp", "pyproof.py")) and not _holds_module(real) and (
+    return os.path.isfile(os.path.join(real, "ttp", "pyproof.py")) \
+        and not _holds_module(real, skip=("sitecustomize",) if real == mine else ()) and (
         real == mine or any((real + "/").startswith(os.path.realpath(i).rstrip("/") + "/") for i in inside))
 
 
@@ -745,9 +746,9 @@ def _runs_at_start(folder: str) -> bool:
                or line and _holds_module(os.path.abspath(os.path.join(folder, line))) for line in lines)
 
 
-def _holds_module(folder: str) -> bool:
-    """`folder` holds a module or regular package named like a standard module, or one python runs at start;
-    True when it is not a folder it can list (a zip file on PYTHONPATH is searched too)."""
+def _holds_module(folder: str, skip=()) -> bool:
+    """`folder` holds a module or regular package named like a standard module, or one python runs at start
+    (not the names in `skip`); True when it is not a folder it can list (a zip file on PYTHONPATH is searched too)."""
     try:
         entries = os.listdir(folder)
     except FileNotFoundError:
@@ -755,7 +756,7 @@ def _holds_module(folder: str) -> bool:
     except OSError:
         return True
     names = getattr(sys, "stdlib_module_names", None)   # None (before 3.10): any module may shadow one
-    std = lambda n: names is None or n in names or n in ("sitecustomize", "usercustomize")
+    std = lambda n: n not in skip and (names is None or n in names or n in ("sitecustomize", "usercustomize"))
     suffixes = importlib.machinery.all_suffixes()
     return any(any(e.endswith(s) and std(e[:-len(s)]) for s in suffixes)
                or std(e) and any(os.path.exists(os.path.join(folder, e, "__init__" + s)) for s in suffixes)

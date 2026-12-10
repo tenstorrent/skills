@@ -327,10 +327,11 @@ REBOOTS = ("sudo reboot", "shutdown -r now", "systemctl reboot", "sudo systemctl
 
 
 def test_host_reboot_refuses_a_reboot_with_no_power_cycle_intent_on_the_ledger(rule_home, monkeypatch):
-    from ttp import machine_ledger
+    from ttp import devguard, machine_ledger
     log = _rg_power_shims(rule_home)
     monkeypatch.setenv("TTP_HOST", "testhost")
     monkeypatch.setattr(machine_ledger, "changes", lambda open_only=True: [])
+    monkeypatch.setattr(devguard, "allow_refusal", lambda kind, alias: "")   # the device guard has its own cases
     for cmd in REBOOTS + ("ssh box sudo reboot", "ssh -p 22 me@box 'echo b > /proc/sysrq-trigger'",
                           "ipmitool -I lanplus -H box-bmc -U admin chassis power cycle", "ipmitool -H box-bmc power off",
                           "curl -X POST http://box:8080/power_cycle", "ipmitool -H box-bmc raw 0x00 0x02 0x02"):
@@ -345,9 +346,10 @@ def test_host_reboot_refuses_a_reboot_with_no_power_cycle_intent_on_the_ledger(r
 
 
 def test_host_reboot_refuses_inside_the_lead_time_and_passes_an_announced_intent_for_that_host(rule_home, monkeypatch):
-    from ttp import glmenv, machine_ledger, ruleguard
+    from ttp import devguard, glmenv, machine_ledger, ruleguard
     log = _rg_power_shims(rule_home)
     monkeypatch.setenv("TTP_HOST", "testhost")
+    monkeypatch.setattr(devguard, "allow_refusal", lambda kind, alias: "")   # the device guard has its own cases
     now = time.time()
     entries = [{"id": 5, "alias": "testhost", "kind": machine_ledger.POWER_CYCLE, "at": now + 60, "added": now - 30,
                 "announced": now - 20},
