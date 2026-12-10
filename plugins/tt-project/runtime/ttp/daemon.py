@@ -8192,7 +8192,7 @@ class Daemon:
                         res = load_result(t["result"])
                         res[pushclaim.KEY] = {**pv, "tries": tries, "next": now + pushclaim.delay_s(tries), "last": why}
                         db.update_task(tid, result=dump_result(res),
-                                       blocked_reason=(f"its claimed push waits for a push record: {why}" if cred
+                                       blocked_reason=(f"{pushclaim.WAIT_PREFIX}{why}" if cred
                                                        else f"verifying its claimed push on the remote: {why}")[:500])
                 continue
             try:

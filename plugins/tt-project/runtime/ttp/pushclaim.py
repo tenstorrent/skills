@@ -507,7 +507,7 @@ def queue_claims(p, tid: int) -> list[dict]:
     """The push queue's landings of task `tid`: the commit it recorded on its target."""
     out = []
     try:
-        rows = p.db.q("SELECT branch, landed_sha, pushed_sha, target FROM push_queue WHERE task=? "
+        rows = p.db.q("SELECT branch, head, status, landed_sha, pushed_sha, target FROM push_queue WHERE task=? "
                       "AND status IN ('pushed','landed') ORDER BY id", (tid,))
     except Exception:
         return out
@@ -516,17 +516,8 @@ def queue_claims(p, tid: int) -> list[dict]:
         target = _ref(p.root, r["target"]) if r["target"] else None
         if sha and target:
             out.append({"repo": str(p.root), "remote": target[0], "ref": target[1], "sha": sha,
-                        "source": "its push queue landing", "strict": True})
+                        "source": "its push queue landing", "strict": True, "head": r["head"], "queue_status": r["status"]})
     return out
-
-
-def _queue_landing(p, task, head: str):
-    """The task's push-queue row that landed `head`, from the local table; None when there is none."""
-    try:
-        return p.db.one("SELECT status FROM push_queue WHERE task=? AND head=? AND status IN ('pushed','landed')",
-                        (int(task), head))
-    except Exception:
-        return None
 
 
 def _self_stopped(p, c: dict) -> bool:
@@ -841,8 +832,8 @@ def _check_marker(p, c: dict, cache: dict) -> tuple[str, str]:
         if state == UNKNOWN and no_credential(said):   # its failed record decides; the remote was never read
             unread = f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and " \
                      f"{short_ref(*to)} could not be read here ({said})"
-            if row := _queue_landing(p, m.get("task"), head):   # landed another way, which left no record
-                return CONFIRMED, f"{head[:12]} landed through the push queue ({row['status']}) after {c['source']} ended {status} ({said})"
+            if row := next((q for q in queue_claims(p, int(m.get("task") or 0)) if q["head"] == head), None):   # landed another way
+                return CONFIRMED, f"{head[:12]} landed through the push queue ({row['queue_status']}) after {c['source']} ended {status} ({said})"
             return _marker_local(p, c, UNVERIFIABLE, unread, int(m.get("task") or 0))
         if state == UNKNOWN:
             return state, said
