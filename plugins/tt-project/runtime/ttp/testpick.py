@@ -437,7 +437,8 @@ def _with_env(c, top: Path, env: dict[str, str]):
 # closeness of a test to a change (lower is nearer): a named function costs its name count plus HOP_COST per caller hop;
 # the other signals are fixed ranks, a file the test names outranks a quoted module stem, a folder scan and a stem in its name
 HOP_COST = 20
-NAMED_FILE = 10
+NAMED_FILE = 10   # divided by the number of changed files a unit names
+SOURCE_STEM = 6   # a unit that parses a source file and quotes a changed module's stem: any edit of the module can break it
 QUOTED_STEM = 14
 FOLDER_SCAN = 12
 NAME_STEM = 30
@@ -469,6 +470,7 @@ def _hot(top: Path, base: str, head: str, paths: list[str], us: dict[str, str]) 
     return hot
 
 
+PARSES = re.compile(r"\bast\.parse\b|\bgetsource\b")
 SCAN = re.compile(r"\b(?:r?glob|iterdir|listdir|walk)\b[^\n]*\.py\b|\bls-files\b")
 
 
@@ -477,15 +479,15 @@ def _closeness(key: str, text: str, hot: dict[str, int], stems: set[str], folder
     """How near a unit is to the change (lower is nearer), from these signals: a function the change makes
     or one of its callers named in the unit (the fewer units name it, the stronger; a caller weighs 20 more
     per step), a unit naming a changed file that is not code (a test of a prompt's wording), a unit naming
-    a changed module as a string or in its own name, and a unit scanning the folder of a changed file (a
+    a changed module as a string or in its own name (a unit that also parses source weighs most), and a unit scanning the folder of a changed file (a
     test over every module of the runtime, a new module there). FAR when none."""
     words = set(re.findall(r"[\w-]+", text))
     near = [df[w] + HOP_COST * hot[w] for w in hot.keys() & words]
     name = key.rpartition("::")[2] if "::" in key else Path(key).stem
-    if any(f in text for f in files):
-        near.append(NAMED_FILE)
+    if named := sum(f in text for f in files):
+        near.append(NAMED_FILE // named)
     if any(f'"{m}"' in text for m in stems):
-        near.append(QUOTED_STEM)
+        near.append(SOURCE_STEM if PARSES.search(text) else QUOTED_STEM)
     if any(m in name for m in stems):
         near.append(NAME_STEM)
     if folders and SCAN.search(text) and folders & {w.lower() for w in words}:
@@ -521,7 +523,8 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX)
     folders = {p.parent.name.lower() for p in code if str(p) in added and p.parent.name not in ("", "tests")}
     words = us.tokens()
     df = {w: sum(w in t for t in words.values()) for w in hot}
-    named = {Path(p).name for p in paths if not p.endswith(".py") and not p.startswith(".changeset/")}
+    named = {Path(p).name for p in paths if not p.endswith(".py") and not p.startswith(".changeset/")
+             and Path(p).name not in FULL_NAMES}
     near = lambda key, text: _closeness(key, text, hot, stems, folders, df, named)
     picked, _ = pick(top, base, head, files, (), [])
     rank: dict[str, tuple[int, int]] = {}   # entry: (closeness, tests)

@@ -981,6 +981,32 @@ def test_a_test_two_hops_from_a_changed_function_or_scanning_its_folder_ranks_af
     assert testpick.also(repo, base, head, _PICK_FILES, cap=1)[0] == ["tests/r/chain_cases.py::test_chain_leaf"]
 
 
+def test_a_test_that_parses_a_changed_modules_source_outranks_the_many_that_only_quote_its_name(tmp_path):
+    # Cycle 11485: a test that parses push.py's source ranked about 166 among the tests quoting "push", past the cap.
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    quote = "from ttp import push\n\n\n" + "".join(f"def test_quote_{i}():\n    assert push, \"push\"\n\n\n" for i in range(4))
+    base = _pick_change(repo, base, {
+        "tests/r/aaa_cases.py": quote,
+        "tests/r/zzz_cases.py": ("import ast\nfrom ttp import push\n\n\ndef test_zzz_loads_every_module():\n"
+                                 "    assert ast.parse(open(\"push.py\").read(), \"push\")\n")})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/push.py": "def run():\n    pass\n\n\ndef landed():\n    pass\n"})
+    assert testpick.also(repo, base, head, _PICK_FILES, cap=1)[0] == ["tests/r/zzz_cases.py::test_zzz_loads_every_module"]
+
+
+def test_a_test_naming_several_changed_files_outranks_those_naming_one_and_a_manifest_names_nothing(tmp_path):
+    # Cycle 11497: the host_reboot tests name two of the change's wrapper files, 420 tests named one of them (or the manifest).
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    one = "".join(f"def test_one_{i}():\n    assert \"sudo\", \"plugin.json\"\n\n\n" for i in range(4))
+    base = _pick_change(repo, base, {
+        "tests/r/aaa_cases.py": one,
+        "tests/r/zzz_cases.py": "def test_zzz_reboot():\n    assert \"sudo\", \"ipmitool\"\n"})
+    head = _pick_change(repo, base, {"plugins/x/template/bin/sudo": "#!/bin/sh\n", "plugins/x/template/bin/ipmitool": "#!/bin/sh\n",
+                                     "plugins/x/.claude-plugin/plugin.json": "{\"version\": \"2\"}\n"})
+    assert testpick.also(repo, base, head, _PICK_FILES, cap=1)[0] == ["tests/r/zzz_cases.py::test_zzz_reboot"]
+
+
 def test_the_select_plugin_runs_added_tests_beside_a_marker_selected_run(tmp_path):
     from ttp import pushpass
     proj = tmp_path / "proj"
