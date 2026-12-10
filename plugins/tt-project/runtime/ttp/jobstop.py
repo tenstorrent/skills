@@ -1215,16 +1215,21 @@ def task_live_jobs(p: Project, task: int, now: float | None = None) -> list[Path
     return out
 
 
+def _remote_live(p: Project, task: int, now: float) -> list[Path]:
+    """The remote paths of this task's `ttp detach --remote` jobs not known to have ended whose host answered
+    the last probe (onhost.remote_jobs)."""
+    from .onhost import remote_jobs
+    return [Path(j["path"]) for row in p.db.q(
+        "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>?",
+        (task, now - SWEEP_DAYS * 86400)) for j in remote_jobs(row["dir"]) if j["probe"].get("state") != "unreachable"]
+
+
 def task_job_count(p: Project, task: int, now: float | None = None) -> int:
     """How many of this task's detached jobs still run: its live local ones (task_live_jobs) plus its
     `ttp detach --remote` ones not known to have ended whose host answered the last probe (onhost.remote_jobs).
     What a status reader counts as the task working on its own jobs."""
-    from .onhost import remote_jobs
     now = time.time() if now is None else now
-    return len(task_live_jobs(p, task, now)) + sum(
-        j["probe"].get("state") != "unreachable" for row in p.db.q(
-            "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>?",
-            (task, now - SWEEP_DAYS * 86400)) for j in remote_jobs(row["dir"]))
+    return len(task_live_jobs(p, task, now)) + len(_remote_live(p, task, now))
 
 
 PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's folder (Daemon._precheck)
@@ -1232,14 +1237,16 @@ PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's fol
 
 def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") -> bool:
     """Whether task `t` waits on its own detached jobs that still run: its hand-off (names_job) or `probe`, its
-    start gate, names a job task_live_jobs finds live. A wait on anything else is not one, even while a job of
-    its own runs."""
+    start gate, names a job task_job_count counts: a live local one, or a remote one by its path on the host. A
+    wait on anything else is not one, even while a job of its own runs."""
     try:
         res = json.loads(t["result"] or "{}")
     except (KeyError, IndexError, TypeError, ValueError):
         res = {}
-    res = {**(res if isinstance(res, dict) else {}), "on_pass_cmd": probe}
-    return any(names_job(res, rc) for rc in task_live_jobs(p, t["id"], now))
+    res = res if isinstance(res, dict) else {}
+    res = {**res, "on_pass_cmd": f"{res.get('on_pass_cmd') or ''} {probe}"}
+    now = time.time() if now is None else now
+    return any(names_job(res, rc) for rc in [*task_live_jobs(p, t["id"], now), *_remote_live(p, t["id"], now)])
 
 
 def precheck_task(p: Project, d: Path) -> int | None:

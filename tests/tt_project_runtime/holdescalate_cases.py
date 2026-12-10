@@ -331,3 +331,22 @@ def test_hold_escalate_leaves_a_task_whose_hand_off_waits_on_its_own_live_detach
             c.kill()
             c.wait()
     assert [d["task"] for d in he.run(p.db, {}, now + 1) if d["did"] == "escalated"] == [own]
+
+
+def test_hold_escalate_leaves_a_task_whose_hand_off_waits_on_its_own_remote_detached_job(env):
+    """A wait on the task's own `ttp detach --remote` job, whose host answered the last probe, is work in
+    progress too: no escalation until its host stops answering."""
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    tid = _he_hold(p, now, 6, "waiting for the soak to finish", title="soak")
+    d = p.runs / f"job-{tid}"
+    d.mkdir(parents=True)
+    p.db.x("INSERT INTO runs(task, role, started, status, dir) VALUES(?,?,?,?,?)", (tid, "worker", now - 600, "done", str(d)))
+    meta = d / "soak.remote.json"
+    meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak", "probe": {"state": "running"}}))
+    p.db.update_task(tid, result=json.dumps({"status": "blocked", "retry_when":
+                                             f"ttp detach --check --host box-a --mirror {d} /x/soak"}))
+    assert he.run(p.db, {}, now) == []
+    meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak", "probe": {"state": "unreachable"}}))
+    assert [x["task"] for x in he.run(p.db, {}, now + 1) if x["did"] == "escalated"] == [tid]
