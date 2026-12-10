@@ -1203,13 +1203,19 @@ def _live_jobs(run_dir: Path) -> list[Path]:
     return [rc for rc in detach.open_jobs(run_dir) if running(rc)]
 
 
+def _task_run_dirs(p: Project, task: int, now: float) -> list[Path]:
+    """The folders of this task's runs of the last SWEEP_DAYS, oldest first."""
+    return [Path(row["dir"]) for row in p.db.q(
+        "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? ORDER BY id",
+        (task, now - SWEEP_DAYS * 86400))]
+
+
 def task_live_jobs(p: Project, task: int, now: float | None = None) -> list[Path]:
     """The .rc of each live job (_live_jobs) across this task's runs of the last SWEEP_DAYS."""
     now = time.time() if now is None else now
     out: list[Path] = []
-    for row in p.db.q("SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? "
-                      "ORDER BY id", (task, now - SWEEP_DAYS * 86400)):
-        out += [rc for rc in _live_jobs(Path(row["dir"])) if rc not in out]
+    for d in _task_run_dirs(p, task, now):
+        out += [rc for rc in _live_jobs(d) if rc not in out]
     out += [rc for _, j in task_jobs(p, task, now) if j.get("adopted_from") and str(j.get("task")) == str(task)
             and j.get("status") not in detach.CLOSED and running(rc := Path(j["rc"])) and rc not in out]
     return out
@@ -1219,9 +1225,8 @@ def _remote_live(p: Project, task: int, now: float) -> list[Path]:
     """The remote paths of this task's `ttp detach --remote` jobs not known to have ended whose host answered
     the last probe (onhost.remote_jobs)."""
     from .onhost import remote_jobs
-    return [Path(j["path"]) for row in p.db.q(
-        "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>?",
-        (task, now - SWEEP_DAYS * 86400)) for j in remote_jobs(row["dir"]) if j["probe"].get("state") != "unreachable"]
+    return [Path(j["path"]) for d in _task_run_dirs(p, task, now) for j in remote_jobs(d)
+            if j["probe"].get("state") != "unreachable"]
 
 
 def task_job_count(p: Project, task: int, now: float | None = None) -> int:
