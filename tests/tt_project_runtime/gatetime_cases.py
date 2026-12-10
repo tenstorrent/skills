@@ -1492,7 +1492,8 @@ def test_post_land_local_slot_yields_to_a_landing_waiter_that_really_queued_or_p
     landing ticket, in the checks queue or, under the load guard, parked; the post-landing slot yields to it."""
     import threading
     import time
-    from ttp import checkcap, checkspill, gatejudge, landmark, postland, push
+    from ttp import checkcap, checkspill, gatejudge, landmark, postland, project, push
+    monkeypatch.setattr(project, "HOME_DIR", env["home"])   # its own queue: a landing ticket never reaches a test running beside it
     monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
     monkeypatch.setattr(landmark, "verified", lambda env=None: landing)
     p = make(env)
