@@ -14491,8 +14491,10 @@ class Daemon:
                 continue
             if why == "caps":
                 if any(cap and cost > cap for cap in (gate.numbers.get("daily_cap"), gate.numbers.get("weekly_cap"))):
-                    db.update_task(task["id"], status="blocked",
-                                   blocked_reason=f"its ${cost:.2f} budget is above the dollar cap")
+                    why_cap = f"its ${cost:.2f} budget is above the dollar cap"
+                    db.update_task(task["id"], status="blocked", blocked_reason=why_cap)
+                    alerts.raise_blocked(db, task, why_cap, f"#{task['id']} {task['title']} → blocked: {why_cap}. "
+                                         "Lower its budget_usd or cancel it.")   # no anchor: the coordinator decides
                 continue
             if why in (None, "resource"):
                 reached.add(task["id"])
@@ -17087,6 +17089,7 @@ class Daemon:
                 over = self._hold_probe(t, value, now)
             if over:
                 self._release_hold(t, over, now)
+        self._release_deferred_holds(now)
         with db.tx():
             rows = anchors.stale(db, self.cfg, now, anchors.track(db, now))
             ids = sorted(r["task"] for r in rows)
@@ -17181,6 +17184,21 @@ class Daemon:
                 log(self.p, "charter grant applied: " + line[:300])
         if settinghold.setup_question(self.p.db, self.cfg, self.p.charter_path.read_text(), now, self.p.root):
             log(self.p, "setup question asked of the user: " + ", ".join(settinghold.SETTINGS))
+
+    def _release_deferred_holds(self, now: float) -> None:
+        """A blocked task with a start_when probe or a start_after time and no `waits:` anchor (a hold the
+        daemon or an older release made, then deferred): requeued once its probe passes or its time is
+        over, the deferral labels cleared so it cannot be held and released again. This is why
+        unblock.unanchored counts such a hold as anchored: something model-free ends it."""
+        db = self.p.db
+        for t in db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"start_%' "
+                      "AND labels NOT LIKE '%\"waits:%'"):
+            d = deferral(t)
+            over = (self._hold_probe(t, d["when"], now) if d.get("when") else
+                    "its start_after passed" if d.get("after") and float(d["after"]) <= now else "")
+            if over:
+                db.update_task(t["id"], labels=without_deferral(json.loads(t["labels"] or "[]")), not_before=None)
+                self._release_hold(db.task(t["id"]), over, now)
 
     def _hold_probe(self, task: dict, probe: str, now: float) -> str:
         """A `when:` hold's probe, run like a start_when: why it is over once it exited 0, or once a
@@ -24179,7 +24197,9 @@ class Daemon:
                 # The cut falls in the error (long paths), never in the tail saying what happens next.
                 tail = (" (not retried: it cannot recover by itself)" if getattr(e, "final", False)
                         else f" (after {n} tries)")
-                db.update_task(task["id"], status="blocked", blocked_reason=f"workspace: {e}"[:400 - len(tail)] + tail)
+                why_ws = f"workspace: {e}"[:400 - len(tail)] + tail
+                db.update_task(task["id"], status="blocked", blocked_reason=why_ws)
+                alerts.raise_blocked(db, task, why_ws, f"#{task['id']} {task['title']} → blocked: {why_ws}")
         log(self.p, f"task {task['id']} workspace failed ({n}/{limit + 1}): {e}")
 
     def retry_workspaces(self) -> None:

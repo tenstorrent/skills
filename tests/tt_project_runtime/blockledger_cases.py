@@ -369,6 +369,35 @@ def test_block_ledger_an_episode_stored_without_its_probe_is_classed_from_the_wa
     assert rs == {dep: "dependency", own: "own job", ext: "queue:own"}
 
 
+def test_block_ledger_a_self_paced_or_user_held_urgent_wait_is_not_queue_own(env):
+    """An urgent episode a live detached job parked, a poller script of the task's own run folders, and a wait whose
+    start_why cites the user's word or a safety rule are not queue faults (the 24 h blocked share's top cause was
+    these); a probe naming nothing of the task's own stays queue:own."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    names = ("parked", "poller", "user", "safety", "plain")
+    ids = {n: _bl_task(p, n, "queued", now, priority=1) for n in names}
+    run = Path(p.db.path).parent / "runs" / "9001"
+    run.mkdir(parents=True)
+    (run / "poll.sh").write_text("exit 1\n")
+    p.db.x("INSERT INTO runs(id,task,role,status,started,ended,dir) VALUES(?,?,?,?,?,?,?)",
+           (9001, ids["poller"], "worker", "ok", now - 4000, now - 3900, str(run)))
+    p.db.update_task(ids["user"], labels=json.dumps(["start_when:test -e /x/marker || exit 1",
+                                                     "start_why:user msg #12 holds it until the freeze ends"]))
+    p.db.update_task(ids["safety"], labels=json.dumps(["start_when:test -e /x/m2 || exit 1",
+                                                       "start_why:safety: a lock held by another task"]))
+    probes = {"parked": "test -e /nowhere/x || exit 1", "poller": f"sh {run}/poll.sh",
+              "user": "test -e /x/marker || exit 1", "safety": "test -e /x/m2 || exit 1", "plain": "ssh box true"}
+    p.db.set_kv(queuewait.KV, {"open": {n: {"task": ids[n], "queue": "own", "since": now - 3600, "probe": probes[n],
+                                            **({"parked": True} if n == "parked" else {})} for n in names}})
+    got = {r["task"]: r for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
+    assert {n: got[ids[n]]["rule"] for n in names} == {"parked": "own job", "poller": "own job", "user": "user hold",
+                                                      "safety": "safety hold", "plain": "queue:own"}
+    assert got[ids["user"]]["safety"] != "convenience" and got[ids["safety"]]["safety"] != "convenience"
+    assert got[ids["plain"]]["safety"] == "convenience"
+
+
 def test_block_ledger_an_urgent_episode_inside_the_tasks_own_blocked_row_is_counted_once(env):
     """A task's blocked or waiting row already holds the time: a queue-wait episode over the same minutes
     adds no second row (it showed the same minutes again under queue:own), while one over a time the task's
@@ -636,3 +665,45 @@ def test_a_wait_on_an_outside_fact_is_a_ledger_row_but_raises_no_own_queue_wait_
     rs = {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}
     assert rs == {ids[PR_PROBE]: "outside fact", ids["test -e /p/state/pr-comment-watch/o_r_1.merged"]: "outside fact",
                   ids["ssh box true"]: "queue:own"}
+
+
+def test_a_blocked_task_with_a_start_when_or_start_after_is_anchored_and_the_daemon_releases_it(env):
+    import json as _json
+    from ttp import unblock
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    now = time.time()
+    bare = _bl_task(p, "bare hold", "blocked", now)
+    probe_t = _bl_task(p, "probe hold", "blocked", now)
+    timed = _bl_task(p, "timed hold", "blocked", now)
+    p.db.update_task(probe_t, labels=["start_when:test -e /nonexistent-ttp-probe", "start_why:waits on its probe"])
+    p.db.update_task(timed, labels=[f"start_after:{now - 5}"])
+    assert [r["task"] for r in unblock.unanchored(p.db, now)] == [bare], "only the bare hold waits on nothing"
+    # The time passes: requeued with its deferral cleared; the probe (no exit 0 yet) holds its task.
+    d._release_deferred_holds(now)
+    assert p.db.task(timed)["status"] == "queued" and "start_after" not in p.db.task(timed)["labels"]
+    assert p.db.task(probe_t)["status"] == "blocked" and p.db.task(bare)["status"] == "blocked"
+    # Its probe passes: requeued, no start_when left to hold it again.
+    probe = "test -e /nonexistent-ttp-probe"
+    if probe_t in d._probes:   # the first sweep started it: let it end, then give it a passing verdict
+        d._probes[probe_t][0].wait(_load_scaled(60))
+        d._probes.pop(probe_t, None)
+    d._probe_rc[probe_t] = (0, now, probe)
+    d._release_deferred_holds(now)
+    t = p.db.task(probe_t)
+    assert t["status"] == "queued" and "start_when" not in _json.dumps(t["labels"])
+    assert p.db.q("SELECT id FROM events WHERE kind='hold_released' AND task=?", (probe_t,))
+
+
+def test_a_dollar_cap_block_and_a_final_workspace_block_each_raise_one_queued_event(env):
+    from ttp import worktree
+    from ttp.daemon import Daemon
+    p = make(env)
+    p.set_config("worktree.create_retries", 0)
+    d = Daemon(p.base)
+    tid = p.db.add_task("stuck", "s", kind="code", tier="light", origin="user")
+    d._workspace_failed(p.db.task(tid), worktree.WorkspaceStuck("gone"))
+    ev = p.db.q("SELECT * FROM events WHERE kind='task_blocked' AND task=?", (tid,))
+    assert p.db.task(tid)["status"] == "blocked" and len(ev) == 1 and ev[0]["status"] == "queued", ev
+    assert "workspace: gone" in ev[0]["text"]

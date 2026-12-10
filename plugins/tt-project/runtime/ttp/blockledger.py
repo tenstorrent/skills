@@ -25,8 +25,8 @@ import re
 import time
 from pathlib import Path
 
-from . import convgate, deadwait, glmguard, localfault, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
-from .db import DB, START_PASSED
+from . import blindreview, convgate, deadwait, glmguard, localfault, obligations, queuetrim, queuewait, rulecite, selfblock, unblock, unstarted, userpause
+from .db import DB, START_PASSED, deferral
 from .util import loads_dict
 
 LOG = "blocklog.jsonl"
@@ -46,7 +46,7 @@ MOVES_ON = frozenset({"worker_role", "provenance", "pyaudit"})
 # Safety gates beyond selfblock.GATES: a held resource, a check, a review or push, a user message, a rule id.
 SAFE = (("held resource", re.compile(r"\bresource:\S+|\block\b", re.I)), ("check", re.compile(r"\bcheck:\S+")),
         ("review or push", re.compile(r"\b(?:review|pushing)\b", re.I)), ("user message", rulecite._MSG),
-        ("rule", re.compile(r"\bR-[0-9a-f]{4}")))
+        ("rule", re.compile(r"\bR-[0-9a-f]{4}")), ("user hold", re.compile(r"\buser hold\b", re.I)))
 
 
 def _why(text: str, tid: int, title: str) -> str:
@@ -222,7 +222,25 @@ def _episode_wait(db: DB, e: dict, why: str) -> tuple[str, str] | None:
     data = unblock.wait_data(ev and ev["data"])
     if not probe:
         probe = data.get("probe")
-    return _wait_rule({**data, "probe": probe}, why, db, tid) or (("own job", why) if data.get("wait") == "self" else None)
+    return _held_rule({**data, "probe": probe}, why, db, tid, parked=bool(e.get("parked")))
+
+
+def _held_rule(data: dict, why: str, db: DB, tid: int | None, parked: bool = False) -> tuple[str, str] | None:
+    """(rule, reason) of a wait `data` (its hand-off's, with the probe in force) places beyond a queue fault:
+    _wait_rule's, else a self-wait or one a live detached job parked (own job), a wait whose start_why or
+    hand-off cites a user message or a safety rule (a user or safety hold, whatever the reason's own words), or
+    a probe script of the task's own run folders (a poller it wrote: own job). None: a real queue or hold fault."""
+    rule = _wait_rule(data, why, db, tid)
+    if rule or data.get("wait") == "self" or parked:
+        return rule or ("own job", why)   # a parked episode has a live detached job of the task's own
+    task = (db.task(tid) if tid is not None else None) or {}
+    cite = " ".join(str(x) for x in (deferral(task).get("why"), data.get("waiting_for"), data.get("why")) if x)
+    if convgate.user_word(cite) or rulecite.SAFETY.search(cite):
+        return "user hold" if convgate.user_word(cite) else "safety hold", cite[:200]
+    runs = blindreview.run_dirs(db, tid) if tid is not None else []
+    if _own_run_wait(str(data.get("probe") or ""), runs, str(Path(db.path).parent.parent.parent)):
+        return "own job", why
+    return None
 
 
 def _row(rule, task, kind, start, end, reason, source, **extra) -> dict:
@@ -291,7 +309,7 @@ def rows(db: DB, since: float, until: float | None = None) -> list[dict]:
         task = db.task(seg["task"]) or {}
         reason = _why((ev and ev["text"]) or task.get("blocked_reason") or seg["title"], seg["task"], seg["title"])
         rule, why = ("review", reason) if seg["kind"] == "review" else \
-            _wait_rule(loads_dict(ev and ev["data"]), reason, db, seg["task"]) or (rule_of(reason), reason)
+            _held_rule(loads_dict(ev and ev["data"]), reason, db, seg["task"]) or (rule_of(reason), reason)
         out.append(_row(rule, seg["task"], seg["kind"], max(start, since), end, why, "task"))
     out += _refusals(db, since, until)
     st = db.kv(queuewait.KV) or {}

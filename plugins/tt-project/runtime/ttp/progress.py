@@ -609,6 +609,15 @@ def _user_wait(db: DB, t: dict, res: dict) -> bool:
     return str(t["id"]) in _open_owners(_load(db))
 
 
+def _cites_hold(t: dict, res: dict, d: dict) -> bool:
+    """Whether the words of task `t`'s wait (its start_why `d["why"]`, its hand-off's waiting_for, its blocked
+    reason) cite a user message or a rule id (user_word, rulecite): someone's own rule or word holds it, so
+    its probe saying not yet is no stall for the harness to wake the coordinator on."""
+    from . import convgate, rulecite
+    said = " ".join(str(x or "") for x in (d.get("why"), res.get("waiting_for"), t.get("blocked_reason")))
+    return convgate.user_word(said) or bool(rulecite._MSG.search(said) or rulecite._ID.search(said))
+
+
 def _user_paused(db: DB, cfg: dict | None, probe: str) -> bool:
     """Whether `probe` waits only on `ttp lock --probe` resources and a pause the user set (a resource
     pause or a fleet hold of its machine; lockprobe.pause_in, the lookup `ttp lock` itself uses) holds
@@ -693,6 +702,8 @@ def probe_stalls(db: DB, s: dict, st: dict, now: float, current_probe: Callable[
             continue   # its own job or window: the wait checks cover a job that hangs
         if _user_wait(db, t, res):
             continue   # only the user's step ends it: no worker can speed it up (the probe keeps counting)
+        if _cites_hold(t, res, d):
+            continue   # its start_why or hand-off cites a user message or a rule id: that word or rule ends it, not a wake
         if userpause.user_gated(rec["probe"], cfg, root):
             continue   # a user pause or a missing user marker: only the user's word ends it, so not yet is no stall
         if _user_paused(db, cfg, rec["probe"]):

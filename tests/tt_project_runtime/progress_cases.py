@@ -1404,6 +1404,27 @@ def test_a_wait_on_the_users_step_raises_no_probe_stall_and_self_or_external_wai
         and not unblock.is_self_wait(json.dumps({"wait": "user"}))
 
 
+def test_a_wait_citing_a_user_message_or_a_rule_id_raises_no_probe_stall(env):
+    """A probe waiting not yet raises no stall when the task's start_why or hand-off cites a user message or a rule
+    id (the user's word or rule holds it); the same wait with no cite is judged as before."""
+    from ttp import progress
+    p = make(env)
+    now, probes = time.time(), {}
+    probe = "test -e out/some-marker"
+    cases = {"msg": {"waiting_for": "held by user msg #12 until the freeze ends"},
+             "rule": {"waiting_for": "keeps R-ab12 until the batch ends"},
+             "bare": {"waiting_for": "a board"}}
+    ids = {}
+    for name, extra in cases.items():
+        tid = ids[name] = _due_waiting_task(p, probe, since_ago=5000, **extra)
+        probes[tid] = probe
+        for i in range(21):
+            progress.note_probe(p.db, tid, probe, 1, "not yet", now - 4000 + i * 180)
+    got = progress.check(p.db, p.config(), p.state, now, where=p, current_probe=lambda t: probes.get(t["id"]))
+    assert {k for e in got for k in e["keys"]} == {f"probe:#{ids['bare']}"}
+    assert int(progress.load(p.db)["probes"][str(ids["msg"])]["n"]) == 21   # the probe still counts
+
+
 def test_a_wait_on_the_projects_own_checks_lane_is_self_even_when_the_hand_off_says_external(env, monkeypatch):
     """A wait whose probe or waiting_for names the project's own `ttp checks` result, slot or lane is
     recorded as a self-wait (why `checks`) whatever wait_kind the worker wrote; a probe that also waits on

@@ -13,7 +13,9 @@ re-reads it. Any other is kept as the task label `waits:<kind>:<value>` (an unti
 anchored hold once its anchor is over, model-free (Daemon.sweep_holds). It lives only while the task is
 blocked: a trigger in db.py drops it from any write that leaves it on a task in another status.
 
-Blocks the daemon or a worker made carry no anchor, nor do holds from before anchors. A hold with no
+Blocks the daemon or a worker made carry no anchor, nor do holds from before anchors (one that also carries
+a start_when or start_after counts as anchored: the daemon requeues it when that is over). Each daemon block
+without an anchor raises a queued task_blocked event (alerts.raise_blocked), so the coordinator decides it. A hold with no
 anchor is stale once held past coordinator.hold_max_h, or once the user wrote after it was held (that
 message may be what it waited for). A stale set with a member not in the last one raises one
 `stale_holds` event: a tricky coordinator turn (one the turn gates never skip) that lists them.
@@ -45,6 +47,16 @@ def anchor(task: dict) -> tuple[str, str] | None:
             if kind in KINDS and value:
                 return kind, value
     return None
+
+
+def deferred(task: dict) -> bool:
+    """Whether a blocked task also carries a start_when probe or a start_after time: the daemon requeues it
+    when that is over (Daemon._release_deferred_holds), so it waits on something, though it has no anchor."""
+    for lb in task_labels(task):
+        if isinstance(lb, str) and lb.partition(":")[0] in ("start_when", "start_after") and \
+                lb.partition(":")[2].strip().lower() not in ("", "now"):
+            return True
+    return False
 
 
 def without(labels: list) -> list:
@@ -104,7 +116,7 @@ def stale(db: Any, cfg: dict, now: float, since: dict[int, float]) -> list[dict]
     last_msg = (db.one("SELECT MAX(ts) ts FROM messages WHERE direction='in'") or {}).get("ts")
     out = []
     for t in db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY id"):
-        if anchor(t):
+        if anchor(t) or deferred(t):
             continue
         at = since.get(t["id"], float(t["updated"] or now))
         age = now - at

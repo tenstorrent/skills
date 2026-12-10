@@ -552,12 +552,13 @@ def inventory(db: DB, now: float | None = None) -> list[dict]:
 
 def unanchored(db: DB, now: float | None = None) -> list[dict]:
     """Blocked tasks with no anchor (anchors.py), oldest first: {task, title, age_s}, aged from when the
-    hold sweep first saw them blocked, else their last update."""
+    hold sweep first saw them blocked, else their last update. A start_when probe or a start_after time on a
+    blocked task (a deferral the daemon runs by itself) is an anchor: it ends the hold without a model."""
     now = time.time() if now is None else now
     since = db.kv(anchors.SINCE_KEY, {}) or {}
     out = []
     for t in db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY id"):
-        if anchors.anchor(t):
+        if anchors.anchor(t) or anchors.deferred(t):
             continue
         at = since.get(str(t["id"]))
         at = float(at) if isinstance(at, (int, float)) else float(t["updated"] or now)
