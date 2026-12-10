@@ -892,7 +892,12 @@ def hold_here(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
 def held_backoff_s(tries: int) -> float:
     """The wait before held try `tries` (0 first) looks for a spill host again: HELD_BACKOFF_MIN_S doubling,
     at most HELD_BACKOFF_MAX_S."""
-    return min(HELD_BACKOFF_MAX_S, HELD_BACKOFF_MIN_S * 2 ** min(max(0, tries), 16))
+    wait = HELD_BACKOFF_MIN_S
+    for _ in range(max(0, tries)):
+        wait = min(HELD_BACKOFF_MAX_S, wait + wait)
+        if wait == HELD_BACKOFF_MAX_S:
+            break
+    return wait
 
 
 def install_of(v: Any) -> bool:
