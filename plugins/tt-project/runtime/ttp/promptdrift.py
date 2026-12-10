@@ -174,8 +174,8 @@ def final_cuts(p: Project, system: str, prompt: str, fitted: int) -> dict | None
 
 def sizes(p: Project, now: float | None = None, days: float = 1) -> dict[str, dict]:
     """{role: {"median", "runs", "over", "cut", "appended"}}: counted_bytes of the runs started in the last `days`;
-    `over` is how many passed worker.prompt_max_bytes (never with the cap 0), `cut` how many had memory, context
-    or rules trimmed by it and `appended` the median bytes the daemon added after the cut, over the runs whose
+    `over` is how many passed worker.prompt_max_bytes (never with the cap 0), `cut` how many had the charter,
+    memory, context or rules trimmed by it and `appended` the median bytes the daemon added after the cut, over the runs whose
     note has prompt_cuts (final_cuts: a cut, or over the cap after the added text; 0 without any)."""
     from . import prompts
     now, cap, got, cuts, noted = time.time() if now is None else now, prompts.prompt_cap(p), {}, {}, {}

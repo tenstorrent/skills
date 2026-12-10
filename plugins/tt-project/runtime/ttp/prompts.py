@@ -1170,8 +1170,9 @@ def fitted_system(p: Project, system: str) -> str:
 def _fit(p: Project, task: dict, parts: list[str], flex: list[str], reserve: int = 0) -> list[str]:
     """The non-empty `parts` of a worker's task prompt within prompt_cap together with worker_system and the
     `reserve` bytes the daemon appends after it. Past it, in turn: the charter digest (worker_system's last
-    part) drops the goal lines the task's own charter block (flex[0]) carries whole; that block, then the
-    digest, lose their last lines; then the rest of `flex` (the memory block, never below the end of its last
+    part) drops the goal lines the task's own charter block (flex[0]) carries whole; that block's items, least
+    relevant first, shorten to their digest lines; the digest loses its last lines, never its heading; then the
+    rest of `flex` (the memory block, never below the end of its last
     pinned entry, the context block, the task rules). The binding restrictions, worker.md's blocks and the
     task itself are never cut. Forked runs are not cut: their context is added after this prompt. Each trim is
     recorded on `p` (fit_cuts), the shortened system prompt too (fitted_system)."""
@@ -1183,27 +1184,39 @@ def _fit(p: Project, task: dict, parts: list[str], flex: list[str], reserve: int
     at = system.rfind(_CHARTER_HEAD.split("{")[0])
     at = len(system) if at < 0 else at
     digest = system[at:]
-    if over > 0 and more and digest:
+    short_more = more
+    if over > 0 and more:
         from .coordinator import clip
-        whole = {clip(x, GOAL_LINE_CHARS) for x in more.split("\n", 1)[-1].split("\n\n")}
-        kept = "\n".join(x for x in digest.split("\n") if x not in whole)
-        if cut := size(digest) - size(kept):
-            digest, over = kept, over - cut
-            p._fit_cuts["cut"].append([FIT_NAMES[0], cut])
+        head, items = more.split("\n", 1)
+        items, kept = items.split("\n\n"), digest
+        if digest:
+            whole = {clip(x, GOAL_LINE_CHARS) for x in items}
+            kept = "\n".join(x for x in digest.split("\n") if x not in whole)
+        need = over - (size(digest) - size(kept))
+        for k in reversed(range(len(items))):   # least relevant last: each item down to its digest line
+            if need > 0:
+                short = clip(items[k], GOAL_LINE_CHARS)
+                need, items[k] = need - (size(items[k]) - size(short)), short
+        short_more = f"{head}\n" + "\n\n".join(items)
+        for what, x, y in (("charter_repeat", digest, kept), ("charter_more", more, short_more)):
+            if cut := size(x) - size(y):
+                over -= cut
+                p._fit_cuts["cut"].append([what, cut])
+        digest = kept
     memory = flex[1]
     ends = [memory.find(e["line"]) + len(e["line"]) for e in worker_context(p, reserve=WORKER_RANKED_MIN_CHARS)[1]
             if over > 0 and worker_memory(e) == 1 and e["line"] in memory]
     floor = size(memory[:max(ends)]) + size(_TRIM_NOTE) if ends else 0
-    pieces = [more, digest] + flex[1:]
-    for k, (x, what) in enumerate(zip(pieces, FIT_NAMES[1:])):
-        room = size(x) - (floor if x is memory else size(digest.split("\n", 1)[0]) if k == 1 else 0)
+    shorter = [digest] + flex[1:]
+    for k, (x, what) in enumerate(zip(shorter, FIT_NAMES[2:])):
+        room = size(x) - (floor if x is memory else size(x.split("\n", 1)[0]) + size(_TRIM_NOTE) if k == 0 else 0)
         if over > 0 and x.strip() and room > 0:
-            pieces[k] = _trim(x, min(over, room))
-            if cut := size(x) - size(pieces[k]):
+            shorter[k] = _trim(x, min(over, room))
+            if cut := size(x) - size(shorter[k]):
                 over -= cut
                 p._fit_cuts["cut"].append([what, cut])
-    p._fit_system = system[:at] + pieces[1] if pieces[1] != system[at:] else None
-    for x, y in zip([more] + flex[1:], pieces[:1] + pieces[2:]):
+    p._fit_system = system[:at] + shorter[0] if shorter[0] != system[at:] else None
+    for x, y in zip(flex, [short_more] + shorter[1:]):
         if x.strip() and x is not y:
             parts[next(i for i, z in enumerate(parts) if z is x)] = y
     return [x for x in parts if x.strip()]

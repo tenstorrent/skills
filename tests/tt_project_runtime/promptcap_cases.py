@@ -336,6 +336,16 @@ def test_an_over_size_prompt_gives_up_charter_before_memory_and_counts_the_text_
     assert all(x in prompt for x in pinned)
     assert all(x in system for x in rules) and "Edit src/flange.py only." in prompt
     assert [c[0] for c in prompts.fit_cuts(p)["cut"]] == ["charter_repeat", "charter_more", "charter", "rules"]
+    assert "# CHARTER (" in system and f"# {prompts.TASK_CHARTER_HEADER}" in prompt, "the headings stay"
+    from ttp.coordinator import clip
+    head = f"# {prompts.TASK_CHARTER_HEADER}\n"
+    goals = free[free.find(head) + len(head):].split("\n\n# ")[0].split("\n\n")
+    for cap in (full - 2000, full - 4000, 1):   # the task's goals stay, whole or as their digest lines
+        monkeypatch.setattr(prompts, "prompt_cap", lambda p: cap)
+        prompt = prompts.worker_task(p, task, str(p.root), None)
+        assert "charter_more" in [c[0] for c in prompts.fit_cuts(p)["cut"]], cap
+        assert all(x in prompt or clip(x, prompts.GOAL_LINE_CHARS) in prompt for x in goals), cap
+    monkeypatch.setattr(prompts, "prompt_cap", lambda p: 1)
     memory += "".join(f"\nUNPINNED-{i} " + "u" * 200 for i in range(20))   # unpinned lines go, the pinned stay
     got = "\n\n".join(prompts._fit(p, task, ["# YOUR TASK #1\nx", memory], ["", memory]))
     assert all(x in got for x in pinned) and "UNPINNED-0" not in got and prompts.fit_cuts(p)["cut"][-1][0] == "memory"
