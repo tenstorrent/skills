@@ -2645,14 +2645,18 @@ def test_a_signal_to_a_probed_ttp_lock_reaches_the_whole_command_group(env, tmp_
     p = make(env)
     _yield_probe(p, tmp_path, "exit 1")
     marks = tmp_path / "marks"
+    # The child says it is ready only once its TERM trap is set: a signal sent before then would end it unseen.
     t = subprocess.Popen([sys.executable, str(TTP), "lock", "rig", "--", "bash", "-c",
-                          f"echo start >> {shlex.quote(str(marks))}; "
-                          f"(trap 'echo child-term >> {shlex.quote(str(marks))}' TERM; sleep 30) & wait"],
+                          f"(trap 'echo child-term >> {shlex.quote(str(marks))}' TERM; "
+                          f"echo \"ready $BASHPID\" >> {shlex.quote(str(marks))}; sleep 30) & wait"],
                          env=_lock_env(env, p), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        _until_or_ended(lambda: marks.exists(), [t])
+        _until_or_ended(lambda: marks.exists() and "ready" in marks.read_text(), [t])
+        child = int(marks.read_text().split()[1])
         t.send_signal(signal.SIGTERM)
         t.wait(timeout=30)
+        # `ttp lock` may exit before the child's trap has written its mark: wait for the child to end.
+        assert _until_true(lambda: _pid_gone(child), timeout=30), "the command's child outlived the signal"
         assert "child-term" in marks.read_text(), "the command's child never got the forwarded signal"
     finally:
         if t.poll() is None:

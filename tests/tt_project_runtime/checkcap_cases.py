@@ -1183,6 +1183,7 @@ def test_push_checks_get_a_full_runs_grant_when_task_checks_hold_the_project_bud
     monkeypatch.setenv("TTP_TEST_POOL", "16")
     monkeypatch.setenv("TTP_TEST_RUN_MAX", "8")
     monkeypatch.setenv("TTP_TEST_PROJECT_SLOTS", "8")
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", "0")   # budgets and lanes only: the host's cores set no worker ceiling
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
     task = testslots.acquire("t1", project_name="pa", priority=2)
     assert task.k == 8 and testslots.acquire("t2", project_name="pa", wait_s=0.2) is None, "pa's budget is full"
@@ -8758,6 +8759,7 @@ def test_push_checks_hold_no_shared_test_slots_while_another_run_waits_for_them(
     monkeypatch.setenv("TTP_CHECKS_PRIORITY_BEYOND_CAP", "1")   # #7068: the old overflow, off by default
     monkeypatch.setenv("TTP_TEST_POOL", "8")
     monkeypatch.setenv("TTP_TEST_RUN_MAX", "4")
+    monkeypatch.setenv("TTP_TEST_PROJECT_WORKERS", "0")   # budgets and lanes only: the host's cores set no worker ceiling
     push = testslots.acquire("push", project_name="pa", push_key="remote main", wait_s=0)
     assert push.k == 4 and not locks.held_labels([testslots.reserved_path("remote main")]), "nobody waits: pool slots"
     push.close()

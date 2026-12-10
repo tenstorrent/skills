@@ -5649,8 +5649,10 @@ def test_remote_check_script_stops_its_command_and_removes_its_folder_when_a_sig
     script = remotecheck._run_script(shlex.quote(str(q)), "", f"echo $$ > {pidf}.new; mv {pidf}.new {pidf}; exec sleep 60",
                                      "ttp-remote-rc:")
     shell = shutil.which("dash") or "sh"
+    # Over ssh the script starts with every signal at its default; a test run launched in the background starts
+    # with SIGINT ignored, which the script (like any shell) cannot trap: start it as ssh would.
     proc = subprocess.Popen([shell, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     try:
         end = time.time() + 20
         while not pidf.exists() and time.time() < end:
@@ -6507,8 +6509,10 @@ def test_the_spill_health_probe_imports_without_the_user_site_even_behind_a_wrap
     drop = ["sh", "-c", 'PYTHONNOUSERSITE=; export PYTHONNOUSERSITE; exec "$@"', "wrap"]
     for wrap in ([], drop):
         line = next(ln for ln in spillhealth.script(wrap).splitlines() if ln.startswith("out=$("))
+        # Without the pinned checks env a check on a spill host runs under: its bin would go first on PATH.
+        run_env = {k: v for k, v in os.environ.items() if k != "TTP_CHECKS_ENV_BIN"}
         r = subprocess.run(["sh", "-c", line + '; echo "$out"'], capture_output=True, text=True,
-                           env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONNOUSERSITE": ""})
+                           env={**run_env, "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONNOUSERSITE": ""})
         assert r.stdout.strip() == "nousersite=1", (wrap, r.stdout, r.stderr)
 
 
