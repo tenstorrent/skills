@@ -5917,7 +5917,8 @@ def _own_ttp(p: Project | None = None) -> str:
 
 
 def result_probe(marker: Path, p: Project | None = None) -> str:
-    """A `retry_when` that exits 0 once the detached push of `marker` finished (or died), 1 before."""
+    """A `retry_when` on the detached push of `marker`: 0 once it landed, 3 once it finished without pushing
+    (failed, cancelled or died), 1 before."""
     return f"{_own_ttp(p)} push --result {shlex.quote(str(marker))}"
 
 

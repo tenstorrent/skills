@@ -2390,6 +2390,13 @@ def test_a_when_hold_on_a_push_that_finished_without_pushing_ends_instead_of_bre
     over = d._hold_probe(p.db.task(held), probe, time.time())
     assert over.startswith("the push its when probe waits on finished without pushing"), over
     assert not p.db.q("SELECT id FROM events WHERE kind='hold_probe_broken'")
+    # A queued task's start_when on such a push starts it, as exit 0 did, and raises no broken-probe event.
+    tid = p.db.x("INSERT INTO tasks(title,kind,status,labels,created) VALUES('t','code','queued',?,?)",
+                 (json.dumps([f"start_when:{probe}", f"deferred_since:{time.time()}"]), time.time()))
+    events = []
+    d._deferral_event = lambda t, since, kind, text: events.append(kind)
+    d._start_verdict(p.db.task(tid), push.NOT_PUSHED, time.time())
+    assert not events and not any(x.startswith("start_when:") for x in json.loads(p.db.task(tid)["labels"])), events
 
 
 def test_the_push_result_of_a_failed_marker_says_failed_not_what_its_log_said_earlier(env, capsys):
@@ -18625,7 +18632,7 @@ def test_a_cancelled_tasks_detached_push_is_stopped_and_its_queued_push_never_st
         assert f"from jobstop pid {os.getpid()}" in logged, logged
         rows = [json.loads(x) for x in (p.state / "job-signals.jsonl").read_text().splitlines()]
         assert any(x["reason"] == "jobstop.end_push" and x["pid"] == pid and x["task"] == tid for x in rows), rows
-        assert _probe(p, probe).returncode == 0
+        assert _probe(p, probe).returncode == 3   # push.NOT_PUSHED: finished without pushing
         assert subprocess.run(["git", "-C", str(origin), "rev-parse", "--verify", "-q", f"ttp/t{tid}-soak"],
                               capture_output=True).returncode != 0, "the stopped push went through"
         assert jobstop.sweep(p) == [] and len(_stopped_events(p)) == 1

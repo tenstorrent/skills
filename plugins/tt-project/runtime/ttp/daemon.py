@@ -17831,6 +17831,8 @@ class Daemon:
 
     def _start_verdict(self, task: dict, rc, now: float) -> None:
         d = deferral(task)
+        if _push_not_landed(d.get("when") or "", rc):   # the push it waits on finished without landing: final
+            rc = 0
         if rc == 0:
             self._probe_rc.pop(task["id"], None)
             self._start_rc.pop(task["id"], None)
