@@ -1762,6 +1762,7 @@ def test_a_project_without_a_policy_list_cannot_run_the_arm_live_and_logs_it_onc
     assert codearm.settings(cfg) is not None   # not checked: the daemon and the CLI always pass the list
     why = codearm.refusal(cfg, [])
     assert "no policy file list" in why and "policy_files.txt" in why and codearm.refusal(cfg, ["a.py"]) == ""
+    assert "first-tier" in why and "[review]" in why
     assert codearm.refusal(_ca_cfg(glm_share=0.0), []) == ""   # nothing live, nothing to refuse
     logged: list = []
     assert codearm.log_refusal(p.db, cfg, logged.append, []) == why and len(logged) == 1

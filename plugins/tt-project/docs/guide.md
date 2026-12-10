@@ -1420,7 +1420,7 @@ task whose title, spec or `Where:` line names a first-tier file, or whose title 
 the arm carries the coordinator's spec line `code_arm: user msg #<id>`: it skips the policy checks and the coin and
 runs on the arm while it is live (`ttp task show`: `glm (user msg #<id>)`); the line counts only on a task from the
 coordinator's own task_add citing a user message, never on a worker follow-up or daemon task, and its Opus review
-still reads the whole diff. A project with no list cannot run
+still reads the whole diff. A project with no first-tier entry (no list, or only `[review]` files) cannot run
 the arm live. The daily review shows one line per arm (glm, sonnet, claude): first-try review
 fails, fix rounds and median time to land, bounces, reverts within 3 days, server waits and refusals, tokens
 in (uncached and cached apart) and out, and $. A model-free guard runs daily over the last 7 days: when the

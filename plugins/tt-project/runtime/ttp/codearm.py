@@ -173,8 +173,9 @@ def refusal(cfg: dict, policy: list | None = None) -> str:
     if harness in HARNESSES:
         if policy is not None and not policy and not w:   # a covered project needs no list
             return (f"route.code_sonnet glm_share is treated as 0: this project has no policy file list "
-                    f"(harness/{policyfiles.FILE}); the arm never takes a task before the project names the "
-                    f"files that decide its audit, review, approval, budget and push rules")
+                    f"(harness/{policyfiles.FILE}) or only [review] entries; the arm never takes a task before the "
+                    f"project names at least one first-tier file that decides its audit, review, approval, "
+                    f"budget or push rules")
         return ""
     return (f"route.code_sonnet glm_share is treated as 0: glm.harness {harness!r} is not a guarded harness "
             f"({', '.join(HARNESSES) or 'none yet'}); a live arm run needs the side-effect guard in its command layer")
