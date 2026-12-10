@@ -2757,18 +2757,16 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   the next call opens a fresh one. Each stop adds a line to `~/.tt-project/ssh-mux-stops.log`
   (`<epoch> <host> <socket name> <seconds>`). Turn sharing off with
   `ttp config <name> ssh.reuse false`.
-- Bulk copies across a bridge (`runtime/ttp/copylane.py`, `bin/rsync`, `ttp copy`). A route that is a loopback
+- Bulk copies across a bridge (`runtime/ttp/copylane.py`, `ttp copy`). A route that is a loopback
   forward, or a ProxyJump through one (read from `ssh -G`), runs over one slow link every project on the host shares.
-  With the lane on (`copy.lane`, default off), each `rsync` a worker starts through the harness's `bin/rsync` that has a
-  remote operand on such a route gets `--bwlimit=<copy.rate_kbps>` (default 250 KB/s; a lower limit the caller set
-  stays) and `--partial` (unless the caller chose `--partial`, `--partial-dir` or `-P`), and a cut transport
+  With the lane on (`copy.lane`, default off), each `ttp copy rsync ARGS...` with a remote operand on such a route
+  gets `--bwlimit=<copy.rate_kbps>` (default 250 KB/s; a lower limit the caller set stays) and `--partial` (unless the caller chose `--partial`, `--partial-dir` or `-P`), and a cut transport
   (exit 10, 12, 30, 35 or 255) resumes up to 8 times. An upload over `copy.bulk_mb` (default 50, measured on the local
   files, so excludes make it an upper bound) also takes one of `copy.slots` (default 1) host-wide slots, shared by all
   projects under `~/.tt-project/locks`: waiters queue in order and never run anyway after a time; a slot is released
   when its copy ends or its process dies. Downloads and small uploads are capped and resumable but skip the queue.
-  Local copies, other routes, `-e` commands other than ssh and `TTP_COPY_LANE=0` run the real tool as given. `ttp copy
-  rsync|scp ARGS...` does the same by hand (scp gets `-l` and the queue, no resume). A `timeout N rsync` of the caller
-  also counts the wait in the queue. The release flag `copy_lane` (`ttp rollout`) turns `copy.lane` on per ring; a
+  Local copies, other routes, `-e` commands other than ssh and `TTP_COPY_LANE=0` run the real tool as given. `ttp copy scp ARGS...` does the same (`-l` and the queue, no resume).
+  A `timeout N` around the copy also counts the wait in the queue. The release flag `copy_lane` (`ttp rollout`) turns `copy.lane` on per ring; a
   project's own `copy.lane` wins. `ttp config <name> copy.lane false` turns it off for one project.
 - Each machine in `ttp machines` gets a harmless `ssh <alias> true` at most every 20 minutes
   (`ssh.reach_probe_s`). The answer and its time are kept for every project on the host and shown in

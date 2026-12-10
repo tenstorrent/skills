@@ -151,22 +151,3 @@ def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monke
     assert done == [0] and len(_calls(log)) == 1
     assert locks.try_take(paths, "after") is not None, "the slot is free again once the copy ends"
 
-
-def test_copy_lane_wrapper_runs_the_real_rsync_beyond_its_own_directory(tmp_path, monkeypatch):
-    import os
-    import shutil
-    import subprocess
-    import sys
-    from pathlib import Path
-    log = _lane_stubs(tmp_path, monkeypatch)
-    plugin = Path(__file__).resolve().parents[1] / "plugins" / "tt-project"
-    harness = tmp_path / "harness"
-    (harness / "bin").mkdir(parents=True)
-    shutil.copy(plugin / "template" / "bin" / "rsync", harness / "bin" / "rsync")
-    os.symlink(plugin / "runtime", harness / "runtime")
-    env = {**os.environ, "PATH": f"{harness / 'bin'}:{os.environ['PATH']}", "TTP_PYTHON": sys.executable}
-    got = subprocess.run(["rsync", "-a", "bridge-box:/f", "/d"], env=env, capture_output=True, text=True, timeout=60)
-    assert got.returncode == 0, got.stderr
-    assert _calls(log) == ["--bwlimit=250 --partial -a bridge-box:/f /d"]
-    got = subprocess.run(["rsync", "-a", "/a", "/b"], env=env, capture_output=True, text=True, timeout=60)
-    assert got.returncode == 0 and _calls(log)[-1] == "-a /a /b", "a local copy: the real rsync, as given"

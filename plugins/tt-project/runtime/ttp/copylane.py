@@ -3,9 +3,9 @@
 """The bridge copy lane: bulk copies across an ssh forward share one limit on the host.
 
 Every route from this host to a remote lab box that runs through an ssh forward on the loopback address
-(or a ProxyJump through one) shares one slow link. `ttp copy rsync|scp ...`, and the harness's bin/rsync
-that calls it, treat a copy to or from such a host like this (config copy.*, handed to the wrapper as
-TTP_COPY_* by env()); config copy.lane is off until the release flag copy_lane or the project turns it on:
+(or a ProxyJump through one) shares one slow link. `ttp copy rsync|scp ...` treats a copy to or from such a host
+like this (config copy.*, handed to the copy as TTP_COPY_* by env()); config copy.lane is off until the release
+flag copy_lane or the project turns it on:
 - every such copy gets a rate cap (copy.rate_kbps, default 250 KB/s: rsync --bwlimit unless the caller set
   a lower one; scp -l) so logins keep working, and rsync --partial, with a retry loop that resumes after
   a cut (rsync exit 10, 12, 30, 35, 255);
@@ -45,7 +45,7 @@ SCP_VALUE_SHORT = "PilFcJoSD"
 
 
 def env(cfg: dict | None) -> dict[str, str]:
-    """The variables a run's or command's environment carries for the wrapper (config copy.*): the lane
+    """The variables a run's or command's environment carries for a copy (config copy.*): the lane
     switch, the host-wide slots, the upload size (MB) over which a copy queues, and the rate cap (KB/s)."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
@@ -189,7 +189,7 @@ def capped(tool: str, args: list[str], given: dict[str, str], rate: int) -> list
 
 
 def real_tool(name: str) -> str | None:
-    """The first `name` on PATH that is not this harness's wrapper (it carries MARK)."""
+    """The first `name` on PATH that is not a harness rsync wrapper (it carries MARK)."""
     for d in os.environ.get("PATH", "").split(":"):
         c = os.path.join(d or ".", name)
         if os.access(c, os.X_OK) and not os.path.isdir(c):
@@ -203,7 +203,7 @@ def real_tool(name: str) -> str | None:
     return None
 
 
-def _child_dies_with_us() -> None:   # PR_SET_PDEATHSIG: a killed wrapper takes its copy, and so the slot's use, with it
+def _child_dies_with_us() -> None:   # PR_SET_PDEATHSIG: a killed ttp copy takes its rsync, and so the slot's use, with it
     try:
         ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, 15)
     except (OSError, AttributeError):
@@ -279,7 +279,3 @@ def run(tool: str, args: list[str]) -> int:
         if held is not None:
             held.close()
 
-
-def main(argv: list[str]) -> int:
-    """The harness's bin/rsync: argv[0] names the tool."""
-    return run(os.path.basename(argv[0]), argv[1:])
