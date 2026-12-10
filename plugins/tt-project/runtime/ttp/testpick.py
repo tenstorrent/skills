@@ -93,7 +93,7 @@ def _git(top: Path, *args: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def _args(cmd: str, top: Path) -> list[str]:
+def _args(cmd: str) -> list[str]:
     """The words from `pytest` on of a plain one-run local pytest check line, else []."""
     from . import push
     if push.pytest_runs(cmd) != 1 or push.remote_host(cmd) or re.search(r"[;&|<>`$(){}*?\[\]]|PYTHONPATH|ADDOPTS", cmd):
@@ -107,14 +107,14 @@ def _args(cmd: str, top: Path) -> list[str]:
 
 def test_files(cmd: str, top: Path) -> list[str]:
     """The test files a plain one-run pytest check lists (repo-relative), or [] when it is not one."""
-    args = _args(cmd, top)
+    args = _args(cmd)
     files = [w for w in args if w.endswith(".py") and "::" not in w and (top / w).is_file()]
     return files if files and not any(w.startswith("-k") or w.startswith("-m") for w in args) else []
 
 
 def marker_files(cmd: str, top: Path) -> tuple[list[str], str]:
     """(test files, marker) of a plain one-run `pytest -m <marker> <files>` check (a smoke suite), else ([], "")."""
-    args = _args(cmd, top)
+    args = _args(cmd)
     files = [w for w in args if w.endswith(".py") and "::" not in w and (top / w).is_file()]
     marks = [args[i + 1] for i, w in enumerate(args[:-1]) if w == "-m"]
     if len(marks) != 1 or not marks[0].isidentifier() or any(w.startswith("-k") for w in args):
