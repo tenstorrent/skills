@@ -131,7 +131,7 @@ def _health(v) -> dict:
     if not isinstance(v, dict) or set(v) - set(HEALTH) or not all(isinstance(x, int) and not isinstance(x, bool)
                                                                    and x >= 1 for x in v.values()):
         raise BadConfig(f"health: an object of whole numbers >= 1, from {', '.join(HEALTH)}")
-    if v.get("misses", 3) < 2:
+    if v.get("misses") == 1:
         raise BadConfig("health: misses is at least 2 (a single missed check never restarts a session)")
     out = {**HEALTH, **v}
     if out["probe_floor_s"] > out["probe_cap_s"]:
