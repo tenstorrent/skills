@@ -180,7 +180,7 @@ def test_ttp_say_urgent_marks_the_message(env, monkeypatch, capsys):
 
 
 def test_urgent_reply_is_the_coordinators_and_needs_an_open_urgent_message(env, monkeypatch, capsys):
-    from ttp import cli, coordtools, msgurgent
+    from ttp import cli, coordtools, msgurgent, timefmt
     p = _urgent_project(env)
     monkeypatch.chdir(p.root)
     monkeypatch.setenv(coordtools.ROLE_ENV, "worker")
@@ -192,8 +192,12 @@ def test_urgent_reply_is_the_coordinators_and_needs_an_open_urgent_message(env, 
     now = time.time()
     _urg_inbound(p, "urgent: down", ts=now)
     msgurgent.tick(p, p.config(), now=now + 1)
-    cli.main(["urgent-reply", "c1", "Found it: the encoder died; restarting it now, next check 14:40 PST."])
-    assert [r["kind"] for r in _urg_outs(p)][-1] == "reply"
+    p.set_config("home_timezone", "America/Los_Angeles")
+    ahead = timefmt.short(time.time() + 600, timefmt.home(p), now=time.time())   # 'HH:MM PST', ten minutes ahead
+    cli.main(["urgent-reply", "c1", f"{ahead}: the encoder died; restarting it now, next check 14:40 PST."])
+    out = _urg_outs(p)[-1]
+    assert out["kind"] == "reply" and not out["text"].startswith(ahead) and "next check 14:40 PST" in out["text"]
+    assert "leading stamp" in capsys.readouterr().err
     assert msgurgent.tick(p, p.config(), now=now + 400) == [] and not msgurgent.pending(p.db)
 
 

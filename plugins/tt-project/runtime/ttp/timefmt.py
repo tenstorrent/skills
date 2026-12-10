@@ -179,7 +179,7 @@ def send_stamped(text: str, where, now: float | None = None) -> tuple[str, str]:
     start counts (one quoted or later in the text is left), in the zone's abbreviation at `now`; the stamp is
     read as the nearest such clock time, so one across midnight is a minute off, not a day."""
     at = datetime.fromtimestamp(time.time() if now is None else now, _tz(where))
-    m = re.match(rf"\s*(?P<h>\d{{1,2}}):(?P<m>\d{{2}})\s+{re.escape(at.strftime('%Z'))}(?![\w+-])", text)
+    m = re.match(rf"\s*(?P<h>\d{{1,2}}):(?P<m>\d{{2}})\s+{re.escape(abbrev(where, at.timestamp()))}(?![\w+-])", text)
     base = at.replace(second=0, microsecond=0)
     try:
         stamp = base.replace(hour=int(m["h"]), minute=int(m["m"])) if m else None

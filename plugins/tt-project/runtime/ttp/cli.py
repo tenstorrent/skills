@@ -3420,6 +3420,9 @@ def cmd_urgent_reply(a) -> None:
         text = links.link_checked(p, text, "ttp urgent-reply")
     except ValueError as e:
         die(str(e))
+    text, why = timefmt.send_stamped(text, timefmt.home(p))
+    if why:
+        print(f"ttp urgent-reply: {why}", file=sys.stderr)
     ids = msgparts.post(p.db, text, chat=chat, kind="reply", severity="normal")
     print(f"posted ({', '.join(f'#{i}' for i in ids)})")
 
