@@ -293,7 +293,7 @@ def check(model_dir: str | Path) -> int:
             started.add(stage)
         elif kind == 'stage_end':
             ended.add(stage)
-            if stage not in started:
+            if stage not in started and event.get('source') != 'backfill':
                 findings.append(f"stage_end for {stage!r} without a stage_start ({event['id']})")
         elif kind == 'problem':
             problems[event.get('problem_id') or event['id']] = event

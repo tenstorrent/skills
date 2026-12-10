@@ -122,3 +122,10 @@ def test_skill_integration_points_exist():
     assert "references/bringup-log.md" in entry and "bringup_log.py" in entry
     assert (plugin / "skills/model-bringup/references/bringup-log.md").is_file()
     assert "bring-up log" in (plugin / "skills/functional-vision/SKILL.md").read_text()
+
+
+def test_check_tolerates_backfilled_stage_without_start(tmp_path):
+    event(tmp_path, "stage_end", "committed", "--stage", "s0", "--status", "complete", "--source", "backfill")
+    assert run(tmp_path, "check") == 0
+    event(tmp_path, "stage_end", "committed", "--stage", "s9", "--status", "complete")
+    assert run(tmp_path, "check") == 1
