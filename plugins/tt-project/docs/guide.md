@@ -1415,7 +1415,7 @@ line relative to the code repo root, `#` starts a comment, `**` crosses director
 that name at any depth; the plugin ships no list). A line `[review]` starts a second tier (`[stay]` goes back):
 broad modules that mix policy with ordinary code. A task naming one may take the coin and a branch touching one is not
 bounced; the Opus review is told which of them the change touches and reads them line by line. Before the coin, a
-task whose title, spec or `Where:` line names a first-tier file, or whose title has a policy term, stays on Opus; after a run, a branch that changes a listed file is refused
+task whose title, spec or `Where:` line names a first-tier file, or whose title has a policy term, stays on Opus; after a run, a branch that changes a first-tier file is refused
 (its tip saved under `refs/ttp/policy-bounce/t<id>`) and the task goes to Opus. A code task the user ordered onto
 the arm carries the coordinator's spec line `code_arm: user msg #<id>`: it skips the policy checks and the coin and
 runs on the arm while it is live (`ttp task show`: `glm (user msg #<id>)`); the line counts only on a task from the

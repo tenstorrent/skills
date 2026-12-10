@@ -15,7 +15,7 @@ is not bounced; the Opus review is told which review-tier files the change touch
 by line. `load` returns the first tier only, so every stay and bounce check reads the narrow list.
 
 Two model-free uses (codearm): before the coin, a task is policy-class when its title, spec or `Where:` line names
-a listed file or has a policy term (TERMS) in its title; after a run on the arm, a branch that changes a listed file is refused
+a listed file or has a policy term (TERMS) in its title; after a run on the arm, a branch that changes a first-tier file is refused
 (bounce_diff) and the task goes to Opus. A task the user ordered onto the arm (codearm.user_arm) skips both; its
 Opus review still reads the whole diff.
 """
@@ -103,7 +103,7 @@ def task_reason(patterns: list[str], task: dict) -> str:
     """Why `task` is policy-class ('' when it is not): a listed file named in its title or spec (a full path, a
     path tail such as `ttp/daemon.py`, a bare file name, or a dotted module name such as `coordfix._python_reads`
     whose module is a listed file's) or a policy term in its title (a spec's boilerplate such as "approve for the push
-    queue" is not a policy change; a change that touches a listed file is still bounced after the run)."""
+    queue" is not a policy change; a change that touches a first-tier file is still bounced after the run)."""
     text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
     concrete = _concrete(patterns)
     stems = {Path(g).stem: g for g in concrete if g.endswith(".py")}
