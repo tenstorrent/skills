@@ -3959,7 +3959,7 @@ def test_bridge_relay_clean_reports_the_session_the_box_left_for_moving_bytes(mo
 
 
 def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately(tmp_path):
-    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored, retry-flow-ignored, big-flow-kept, closing-socket-ignored
+    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored, retry-flow-ignored, no-byte-count-ignored, big-flow-kept, closing-socket-ignored
     import os
     import shutil
     import subprocess
@@ -3980,14 +3980,15 @@ def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately
         return subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/watch/",
                                "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", str(act), str(port)],
                               capture_output=True, text=True, env=env, timeout=60)
-    flow = "ESTAB 0 0 127.0.0.1:PORT 127.0.0.1:50000\n\t cubic rto:200 lastsnd:{s} lastrcv:{r} lastack:{s}\n"
+    flow = "ESTAB 0 0 127.0.0.1:PORT 127.0.0.1:50000\n\t cubic rto:200 bytes_acked:900000 lastsnd:{s} lastrcv:{r} lastack:{s}\n"
     for rows, act, kept in ((flow.format(s=500, r=900), 60, True),          # data went through a second ago
                             (flow.format(s=70000, r=90000), 60, False),     # silent for over a minute
                             (flow.format(s=500, r=900), 0, False),          # the guard is switched off
+                            (flow.replace("bytes_acked:900000 ", "").format(s=5, r=5), 60, False),   # no byte count: a probe
                             ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n", 60, False),
                             # a client retrying a dead forward: fresh, but a banner's worth of bytes
-                            (flow.replace("lastack", "bytes_acked:90 bytes_received:60 lastack").format(s=5, r=5), 60, False),
-                            (flow.replace("lastack", "bytes_acked:900000 bytes_received:60 lastack").format(s=5, r=5), 60, True),
+                            (flow.replace("bytes_acked:900000", "bytes_acked:90 bytes_received:60").format(s=5, r=5), 60, False),
+                            (flow.format(s=5, r=5), 60, True),
                             # a closing socket listed after an unrelated flow is not that flow's traffic
                             ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n"
                              "CLOSE-WAIT 0 0 127.0.0.1:PORT 127.0.0.1:50001\n\t cubic lastsnd:5 lastrcv:5\n", 60, False)):

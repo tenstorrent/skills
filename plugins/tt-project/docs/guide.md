@@ -5011,7 +5011,7 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
     restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
     as moving), and the box-side cleanup (the relay's too) leaves a session whose connections through the
-    forwarded ports moved data that recently (`ss`; a flow under 4 KB in all is a client retrying a dead forward and does not count; without it the cleanup works as before). The first
+    forwarded ports moved data that recently (`ss`; a flow under 4 KB in all, such as a probe or a client retrying a dead forward, does not count; without it the cleanup works as before). The first
     sample of a new ssh counts as moving, so recovery after a network change can take up to a minute.
     Each restart is one JSON line in `bridge-restarts.log` (time, service, box, reason, round trip seen,
     probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason.
