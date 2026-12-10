@@ -6651,15 +6651,16 @@ def _malformed(marker: Path, e: Exception) -> None:
     _forget_lock(marker)
 
 
-NOT_PUSHED = 3   # `--result --pushed`: finished without pushing
+NOT_PUSHED = 3   # `--result`: finished without pushing (failed, cancelled or died)
 
 
 def result(marker: Path, pushed_only: bool = False) -> int:
-    """`ttp push --result <marker>`, the probe: 0 once the push finished (pushed, failed or died),
-    1 while it runs or waits for the daemon, 2 when there is no such marker. A push whose run lock is
-    free but that wrote no outcome died; it is recorded as failed here, so nobody waits for it.
-    With `pushed_only` (`--pushed`): 0 only when the push landed, 1 while it runs, 3 when it finished
-    without pushing, so an on_pass_cmd tests the exit code and needs no grep."""
+    """`ttp push --result <marker>`, the probe: 0 once the push landed, 3 once it finished without
+    pushing (failed, cancelled or died: the daemon wakes a retry_when on it with the reason, as a final
+    result), 1 while it runs or waits for the daemon, 2 when there is no such marker. A push whose run
+    lock is free but that wrote no outcome died; it is recorded as failed here, so nobody waits for it.
+    `pushed_only` (`--pushed`) gives the same codes; for a push queue batch it also makes a finished
+    batch that did not push exit 3 (batch.summary), so an on_pass_cmd tests the exit code, no grep."""
     marker = Path(marker)
     if not read_dict(marker):
         print(f"ttp push: no detached push marker at {marker}", file=sys.stderr)
@@ -6710,7 +6711,7 @@ def result(marker: Path, pushed_only: bool = False) -> int:
         if tail:   # earlier log lines ('queued for the workstation') say how far it got, not where it stands
             print("ttp push: last lines of its log:")
             print(tail)
-        return NOT_PUSHED if pushed_only else 0
+        return NOT_PUSHED
     return 0
 
 

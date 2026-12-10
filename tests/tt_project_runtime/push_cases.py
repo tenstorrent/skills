@@ -2282,7 +2282,7 @@ def test_a_marker_whose_retries_is_not_a_list_breaks_neither_the_tick_nor_the_pr
     push.tend(p)
     status_text(p)
     for rid in ("t1-bad", "t2-bad"):
-        assert push.result(folder / f"{rid}.json") == 0
+        assert push.result(folder / f"{rid}.json") == push.NOT_PUSHED
         assert json.loads((folder / f"{rid}.json").read_text())["status"] == "failed"
     assert "not pushed" in capsys.readouterr().out
 
@@ -2323,7 +2323,7 @@ def test_the_push_result_probe_reports_a_malformed_queued_marker_as_failed(env, 
     folder.mkdir(parents=True)
     marker = folder / "x.json"
     marker.write_text(json.dumps({"id": "x", "status": "queued", "queued": "soon"}))
-    assert push.result(marker) == 0
+    assert push.result(marker) == push.NOT_PUSHED
     assert "not pushed" in capsys.readouterr().out and "malformed" in json.loads(marker.read_text())["reason"]
 
 
@@ -2338,7 +2338,7 @@ def test_the_push_result_probe_reports_a_malformed_marker_it_cannot_rewrite(env,
     def unwritable(*a, **k):
         raise OSError("read-only")
     monkeypatch.setattr(push, "write_json", unwritable)
-    assert push.result(marker) == 0
+    assert push.result(marker) == push.NOT_PUSHED
     out = capsys.readouterr().out
     assert "not pushed (malformed marker" in out, out
 
@@ -2353,7 +2353,7 @@ def test_the_push_result_probe_reports_a_running_marker_with_a_bad_start_as_fail
     marker.write_text(json.dumps({"id": "x", "status": "running", "started": "soon", "pid": 1}))
     held = locks.try_take([push._run_lock(marker)], "detached push x")   # it really runs
     try:
-        assert push.result(marker) == 0
+        assert push.result(marker) == push.NOT_PUSHED
     finally:
         held.close()
     out = capsys.readouterr().out
@@ -2378,10 +2378,24 @@ def test_the_push_result_probe_given_a_relative_marker_path_reads_the_same_run_l
     assert json.loads(marker.read_text())["status"] == "running"
     assert "still running" in capsys.readouterr().out
 
+def test_a_when_hold_on_a_push_that_finished_without_pushing_ends_instead_of_breaking(env):
+    """A `when:` hold on `ttp push --result <marker>` ends once that push finished without pushing (exit 3),
+    as a hold on a failed detached job does, and raises no broken-probe event."""
+    from ttp import daemon as dmod, push
+    p = make(env)
+    d = dmod.Daemon(p.base)
+    held = _hold_task(p)
+    probe = f"ttp push --result {p.state / push.DETACHED / 'x.json'}"
+    d._probe_rc[held] = (push.NOT_PUSHED, time.time(), probe)
+    over = d._hold_probe(p.db.task(held), probe, time.time())
+    assert over.startswith("the push its when probe waits on finished without pushing"), over
+    assert not p.db.q("SELECT id FROM events WHERE kind='hold_probe_broken'")
+
+
 def test_the_push_result_of_a_failed_marker_says_failed_not_what_its_log_said_earlier(env, capsys):
     """A push that ended still waiting for the workstation (exit 75, no reason) is a failed record: its
     result leads with the failure and labels the log tail, which holds the earlier 'queued for the
-    workstation' line; finished stays 0 (the probe contract) and `--pushed` says 3."""
+    workstation' line; it exits 3 (finished without pushing), with or without `--pushed`."""
     from ttp import push
     p = make(env)
     folder = p.state / push.DETACHED
@@ -2392,7 +2406,7 @@ def test_the_push_result_of_a_failed_marker_says_failed_not_what_its_log_said_ea
     marker = folder / "x.json"
     marker.write_text(json.dumps({"id": "x", "status": "failed", "exit": push.BUSY, "log": str(log),
                                   "ended": 1.0}))
-    assert push.result(marker) == 0
+    assert push.result(marker) == push.NOT_PUSHED
     out = capsys.readouterr().out
     first = out.splitlines()[0]
     assert first.startswith("ttp push: failed, not pushed (exit 75") and "queued" not in first, out
@@ -12627,7 +12641,7 @@ def test_push_result_line_matches_the_documented_format_and_pushed_flag_exit_cod
     assert capsys.readouterr().out.startswith("ttp push: pushed abc123 to b")
     marker.write_text(json.dumps({"status": "failed", "exit": 4, "log": "/nonexistent"}))
     assert push.result(marker, pushed_only=True) == push.NOT_PUSHED
-    assert push.result(marker) == 0
+    assert push.result(marker) == push.NOT_PUSHED
 
 
 def _fast_repo(tmp_path, files):

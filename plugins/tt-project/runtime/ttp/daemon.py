@@ -926,7 +926,7 @@ PUSH_REFS_EVERY_S = 600   # how often the push queue's pins (refs/ttp/push/<id>)
 
 
 def _push_not_landed(probe, rc) -> bool:
-    """Whether a probe's exit is `ttp push --result <marker> --pushed` saying its push finished without landing."""
+    """Whether a probe's exit is `ttp push --result <marker> [--pushed]` saying its push finished without landing."""
     return rc == push.NOT_PUSHED and (bud.result_wait(probe) or ("",))[0] == "push"
 
 
@@ -17222,6 +17222,9 @@ class Daemon:
                 self._probe_rc.pop(tid, None)
                 return (f"the detached job its when probe waits on ended but failed or left no exit code "
                         f"({detach.failed_why(probe, got[0], self.p.root)}): {probe[:300]}")
+            if _push_not_landed(probe, got[0]):   # the push it waits on finished without landing: over
+                self._probe_rc.pop(tid, None)
+                return f"the push its when probe waits on finished without pushing: {probe[:300]}"
             if got[0] not in NOT_YET_RCS:
                 fp = f"hold_probe_broken:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}"
                 if not self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):

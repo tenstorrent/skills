@@ -3989,8 +3989,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   assertion and a git error (an unset identity, a bad ref) must still fail the check.
 - `ttp push --detach` runs the same push in a process of its own and returns at once, for
   checks that outlast a worker's tool call. It prints a marker under `state/pushes/` and a
-  `retry_when` probe, `ttp push --result <marker>`: 1 while the push runs, 0 once it finished,
-  printing `ttp push: pushed <sha> to <branch>` (and version) or `ttp push: not pushed (...)` and the log tail. For an `on_pass_cmd`, add `--pushed`: exit 0 only if the push landed, 1 while it runs, 3 if it finished without pushing; no grep needed. A push killed by a
+  `retry_when` probe, `ttp push --result <marker>`: 1 while the push runs, 0 once it landed,
+  printing `ttp push: pushed <sha> to <branch>` (and version), 3 once it finished without pushing, printing `ttp push: failed, not pushed (...)` and the log tail; the daemon wakes a task waiting on it either way. `--pushed` (for an `on_pass_cmd`) gives the same codes for a push queue batch's marker too; no grep needed. A push killed by a
   crash or a reboot frees its locks; the probe (or the daemon) then records it as failed, saying
   whether it died at startup, in a reboot or later, instead of waiting. From a sandbox that runs
   each command in a PID namespace of its own (Codex on Linux under `no_internet`), which kills a background process
