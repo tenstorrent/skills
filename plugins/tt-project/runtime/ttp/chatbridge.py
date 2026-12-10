@@ -1914,18 +1914,19 @@ class Bridge:
                     if line.startswith("data:"):   # no `event:` or comment lines: an OpenAI client reads them as broken data
                         data = (line + "\n\n").encode()
                         h._write(b"%x\r\n%s\r\n" % (len(data), data))
-                self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
-                h._write(b"0\r\n\r\n")
-                self._ok()
             except OSError as e:   # the upstream stream broke (a client hang-up is _ClientGone: handle_one_request)
                 self._fault(0)
                 self._hung(e)
                 status = "stream"
                 h.close_connection = True   # no end chunk: the client sees a broken stream, never a short answer
-            finally:
+            finally:   # counted before the stream's end reaches the client, so stats read after it hold this call
                 self._count(usage)
                 self._scan(parts)
                 self._end_call(h, usage_of(usage)["output_tokens"] or seen // 120, status)
+            if status == "ok":
+                self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
+                self._ok()
+                h._write(b"0\r\n\r\n")
 
     def _count_whole(self, data: dict, req: dict) -> dict:
         """Count a whole answer's usage; an upstream that ignored include_usage gave none, so it is counted as an

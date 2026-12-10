@@ -4773,6 +4773,23 @@ def test_chatbridge_relays_openai_calls_with_their_own_tools_and_counts_usage(mo
     assert _CB_KEY not in json.dumps(stats)
 
 
+def test_chatbridge_relay_counts_a_streamed_call_before_its_end_reaches_the_client(mock_chat, monkeypatch):
+    # A run's stats are read as soon as its last answer ends: a slow count must already hold that call.
+    from ttp.chatbridge import Bridge
+    count = Bridge._count
+
+    def slow(self, u):
+        time.sleep(0.3)
+        count(self, u)
+    monkeypatch.setattr(Bridge, "_count", slow)
+    up = mock_chat((200, [{"choices": [{"index": 0, "delta": {"content": "hi"}}]},
+                          {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}]))
+    with Bridge(up.url, _CB_KEY, "up-model") as b:
+        status, text = _post(b, {"model": "m", "stream": True, "messages": []}, path="/v1/chat/completions")
+        assert status == 200 and "[DONE]" in text
+        assert b.stats()["usage"]["calls"] == 1
+
+
 def test_chatbridge_relay_forwards_only_data_lines_of_an_openai_stream(mock_chat):
     # An upstream may send named events and comments between chunks; an OpenAI client reads them as broken data.
     from ttp.chatbridge import Bridge
