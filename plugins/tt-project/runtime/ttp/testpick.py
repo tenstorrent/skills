@@ -436,7 +436,12 @@ def _with_env(c, top: Path, env: dict[str, str]):
 
 # closeness of a test to a change (lower is nearer): a named function costs its name count plus HOP_COST per caller hop;
 # the other signals are fixed ranks, a file the test names outranks a quoted module stem, a folder scan and a stem in its name
-HOP_COST, NAMED_FILE, QUOTED_STEM, FOLDER_SCAN, NAME_STEM, FAR = 20, 10, 14, 12, 30, 99_999
+HOP_COST = 20
+NAMED_FILE = 10
+QUOTED_STEM = 14
+FOLDER_SCAN = 12
+NAME_STEM = 30
+FAR = 99_999   # no signal
 MIN_NAME = 4   # a changed name or module stem shorter than this names too many tests to rank by
 HOT_HOPS = 2   # how far up its callers (in the same module) a changed function's name reaches
 
