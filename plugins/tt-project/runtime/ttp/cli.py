@@ -11246,6 +11246,10 @@ def cmd_detach(a) -> None:
     `--progress-file <path>` (relative to the job's working dir) names a log or heartbeat file the job
     writes itself instead of stdout: kept in its detached.json entry as an absolute path, its mtime counts
     with the job's own log as progress (detach.rcs_progress: stale_gate and waits).
+    `--progress-file <path> --set <name>` (no command) sets the progress file of a job already running,
+    without restarting it (a relative path is read from the current dir): written to its detached.json
+    entry, so every progress reader honours it. Refused (exit 2) for a name that is not a live job of
+    the calling task; a coordinator names the task with `--task <id>` (_detach_set_progress).
     `--spend-cmd <cmd> --spend-cap <usd> [--spend-every <s>]` (together) has the daemon read a paid-API
     job's spend model-free and stop it at the cap (spendcap.py).
     `--idle-ok "<why>"` declares the job's low use by design (it waits on what the sampler cannot see):
@@ -11278,6 +11282,11 @@ def cmd_detach(a) -> None:
         sys.exit(_detach_stop(a.stop, getattr(a, "why", None)))
     if getattr(a, "list", False):
         sys.exit(_detach_list())
+    if getattr(a, "set", None) is not None or getattr(a, "task", None) is not None:
+        if getattr(a, "set", None) is None or not getattr(a, "progress_file", None) or a.check is not None \
+                or a.remote or a.name or a.command:
+            die("usage: ttp detach --progress-file <path> --set <name> [--task <id>]  (no command)")
+        sys.exit(_detach_set_progress(a.set, a.progress_file, getattr(a, "task", None)))
     if getattr(a, "stop_pids", None):
         sys.exit(_detach_stop_pids(a.stop_pids))
     if a.check is None:
@@ -11534,6 +11543,31 @@ def _detach_idle_ok(what: str, why: str) -> int:
                     j.pop("idle_ok", None)
     print(f"{rc.stem}: idle by design: {reason} (no under-use alarm while it says so)" if reason else
           f"{rc.stem}: no declared idle reason; its next under-use alarms")
+    return 0
+
+
+def _detach_set_progress(name: str, path: str, task: int | None) -> int:
+    """`ttp detach --progress-file <path> --set <name> [--task <id>]`: set the progress file of a job that
+    already runs, as `--progress-file` does when starting one: kept as an absolute path (a relative one
+    is read from the current dir) in its detached.json entry, under the registry lock, so every
+    progress reader honours it. A job of the calling task's runs (jobstop.task_live_jobs); the
+    coordinator names the task with --task. 0 once set, 2 for a name that is no live job of that task."""
+    from . import detach, jobstop
+    me = _caller_task()
+    p, tid = me if me else (_caller_coord(), task)
+    if p is None or tid is None or (me and task not in (None, me[1])):
+        print("ttp detach --set: only a task run's own jobs (the coordinator adds --task <id>)", file=sys.stderr)
+        return REFUSED_RC
+    rcs = [rc for rc in jobstop.task_live_jobs(p, tid) if rc.stem == name.removesuffix(".rc")]
+    if not rcs:
+        print(f"ttp detach --set: {name} is not a live job of task #{tid}", file=sys.stderr)
+        return REFUSED_RC
+    rc = rcs[-1]
+    with detach.registry(rc.parent) as jobs:
+        for j in jobs:
+            if isinstance(j, dict) and j.get("rc") == str(rc):
+                j["progress_file"] = os.path.abspath(path)
+    print(f"{rc.stem}: progress file {os.path.abspath(path)} (a recent write to it counts as the job's progress)")
     return 0
 
 
@@ -18804,6 +18838,11 @@ def ttp_parser():
                    help="a log or heartbeat file the job writes itself (not stdout), relative to its working dir: "
                    "a recent write to it counts as progress, so a healthy job with an empty stdout log is not "
                    "called stalled")
+    s.add_argument("--set", metavar="NAME",
+                   help="with --progress-file and no command: set the progress file of this running job of the "
+                   "calling task, without restarting it (a relative path is read from the current dir); refused "
+                   "(exit 2) for a name that is not one of its live jobs")
+    s.add_argument("--task", type=int, help="with --set, in a coordinator run: the task whose job it is")
     s.add_argument("--spend-cmd", metavar="CMD",
                    help="with --spend-cap, for a job that calls a paid API: a shell command printing one number, the "
                    "job's spend so far in USD; while the job runs the daemon runs it model-free from the project "

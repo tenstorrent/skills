@@ -4224,3 +4224,43 @@ def test_detach_progress_file_is_recorded_absolute_and_its_mtime_counts_as_the_j
                  env={"TTP_RUN_DIR": str(run_dir)})
     assert r.returncode != 0 and "--progress-file is for a local job" in r.stderr
     detach.stop(rc, entry["pid"], "test cleanup")
+
+
+def test_detach_set_progress_file_on_a_running_job_is_read_by_the_progress_reader(env, tmp_path):
+    """`ttp detach --progress-file <path> --set <name>` writes the absolute path into the live job's entry
+    (from a later run of its task, a relative path read from the current dir), so detach.rcs_progress
+    honours it. A name that is no live job of the caller's task, one of another task and a finished job are
+    refused with nothing written; the coordinator needs --task."""
+    from ttp import detach
+    p = make(env)
+    tid = p.db.add_task("gate", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    rc, pgid, first = _task_job(p, tid, "gate-1")
+    try:
+        later, theirs = _add_run(p, tid, "gate-2"), _add_run(p, other, "other-1")
+        mine = {"TTP_RUN_DIR": str(p.runs / "gate-2"), **_as(tid, later)}
+        beat = tmp_path / "beat"
+        beat.write_text("x")
+        now = time.time()
+        for path in (rc.with_suffix(".log"), detach.started(rc)):
+            os.utime(path, (now - 7200, now - 7200))
+        os.utime(beat, (now - 5, now - 5))
+        assert abs(detach.rcs_progress([rc]) - (now - 7200)) < 5
+        r = _ttp_run(p, "detach", "--progress-file", "beat", "--set", "nap", env=mine, cwd=tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert json.loads((rc.parent / "detached.json").read_text())[0]["progress_file"] == str(beat)
+        assert abs(detach.rcs_progress([rc]) - (now - 5)) < 5
+        for name, env_ in (("nap", {"TTP_RUN_DIR": str(p.runs / "other-1"), **_as(other, theirs)}), ("nope", mine)):
+            r = _ttp_run(p, "detach", "--progress-file", "x", "--set", name, env=env_, cwd=tmp_path)
+            assert r.returncode == 2 and "not a live job" in r.stderr, (name, r.stderr)
+        r = _ttp_run(p, "detach", "--progress-file", "x", "--set", "nap", "--task", str(other), env=mine, cwd=tmp_path)
+        assert r.returncode == 2, "a task run names no other task"
+        assert json.loads((rc.parent / "detached.json").read_text())[0]["progress_file"] == str(beat)
+        r = _ttp_run(p, "detach", "--progress-file", "x", "--set", "nap", env={}, cwd=tmp_path)
+        assert r.returncode == 2 and "only a task run's own jobs" in r.stderr
+        r = _ttp_run(p, "detach", "--set", "nap", env=mine)
+        assert r.returncode == 2 and "usage: ttp detach --progress-file" in r.stderr
+    finally:
+        _end_group(pgid)
+    r = _ttp_run(p, "detach", "--progress-file", "x", "--set", "nap", env=mine, cwd=tmp_path)
+    assert r.returncode == 2 and "not a live job" in r.stderr, "a finished job is refused"

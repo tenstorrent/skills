@@ -2295,3 +2295,78 @@ def test_a_probe_stall_releases_once_per_wait_even_when_the_probe_text_changes(e
     p.db.set_kv(sweep.PROBE_STALL_KEY, {})   # even a lost kv record cannot release it twice
     got = sweep.dispose_probe_stalls(p.db, p.config(), now + 60, _current_probe, lambda pr: 1, act)
     assert not released[1:] and len(released) == 1, "the wait episode is released once only"
+
+
+# ---- a probe that says not yet is no stall while the task's own live detached job progresses ----
+
+def _probe_with_own_job(p, d, monkeypatch, now, live=True):
+    """A deferred task whose probe said not yet 21 times over an hour, and a run of it with one detached
+    job (running while `live[0]`) whose log is written now. Returns (task id, the job's .log path, live)."""
+    from ttp import detach, jobstop
+    tid = _deferred(p, _LIVE_START, now - 8000)
+    for i in range(21):
+        d._start_verdict(p.db.task(tid), 1, now - 3860 + i * 180)
+    rd = p.runs / f"run-{tid}"
+    rd.mkdir(parents=True)
+    rc = rd / "job.rc"
+    rc.with_suffix(".log").write_text("step 1 done\n")
+    (rd / detach.REGISTRY).write_text(json.dumps([{"rc": str(rc), "status": "open"}]))
+    p.db.x("INSERT INTO runs(task, role, started, dir, status) VALUES(?,?,?,?,?)", (tid, "worker", now - 9000, str(rd), "done"))
+    state = [live]
+    real = jobstop.running
+    monkeypatch.setattr(jobstop, "running", lambda r: state[0] if Path(r) == rc else real(r))
+    return tid, rc.with_suffix(".log"), state
+
+
+def _raised_probe_stall(p, tid, now):
+    from ttp import progress
+    progress.check(p.db, p.config(), p.state, now, where=p)
+    return f"stall:probe:#{tid}" in progress.load(p.db)["raised"]
+
+
+def test_a_probe_stall_waits_while_the_tasks_own_live_job_shows_progress(env, monkeypatch):
+    """The probe said not yet for over an hour while the task's own detached job wrote its log a minute ago:
+    no stall. Once that log (and a declared progress file) is older than the window it stalls as before."""
+    from ttp.daemon import Daemon
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    tid, log, _ = _probe_with_own_job(p, d, monkeypatch, now)
+    os.utime(log, (now - 60, now - 60))
+    assert not _raised_probe_stall(p, tid, now)
+    os.utime(log, (now - 3 * 3600, now - 3 * 3600))
+    assert _raised_probe_stall(p, tid, now)
+
+
+def test_a_probe_stall_counts_a_progress_file_and_a_results_glob_of_the_live_job(env, monkeypatch, tmp_path):
+    """A job whose log is old but whose declared progress file or newly written results file is fresh is
+    progressing; the same job with both old is a stall."""
+    from ttp import detach
+    from ttp.daemon import Daemon
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    tid, log, _ = _probe_with_own_job(p, d, monkeypatch, now)
+    os.utime(log, (now - 3 * 3600, now - 3 * 3600))
+    reg = log.parent / detach.REGISTRY
+    beat, out = tmp_path / "beat", tmp_path / "out"
+    out.mkdir()
+    entry = json.loads(reg.read_text())[0]
+    reg.write_text(json.dumps([{**entry, "progress_file": str(beat), "results": "out/*.json", "cwd": str(tmp_path),
+                                "started": now - 7200}]))
+    beat.write_text("y")
+    assert not _raised_probe_stall(p, tid, now)
+    os.utime(beat, (now - 3 * 3600, now - 3 * 3600))
+    (out / "1.json").write_text("{}")
+    assert not _raised_probe_stall(p, tid, now)
+    (out / "1.json").unlink()
+    assert _raised_probe_stall(p, tid, now)   # raised once both are old (a raised stall stays until it clears)
+
+
+def test_a_probe_stall_is_raised_when_the_tasks_job_has_ended(env, monkeypatch):
+    """A fresh log of a job that no longer runs is no progress: the probe stall is raised as before."""
+    from ttp.daemon import Daemon
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    tid, log, live = _probe_with_own_job(p, d, monkeypatch, now)
+    os.utime(log, (now - 60, now - 60))
+    live[0] = False
+    assert _raised_probe_stall(p, tid, now)

@@ -173,12 +173,16 @@ def last_progress(probe: str, cwd=None) -> float | None:
 
 
 def rcs_progress(rcs: list[Path]) -> float | None:
-    """last_progress for jobs whose .rc paths the caller already parsed."""
+    """last_progress for jobs whose .rc paths the caller already parsed; a file new under the job's
+    declared --results glob counts too."""
+    from .obligations import _result_file
     best = None
     for rc in rcs:
         if rc.exists() or lost(rc).exists():
             continue
         e = _entry(rc)
+        if got := _result_file(e, time.time()):
+            best = got[0] if best is None else max(best, got[0])
         for path in (Path(e["log"]) if e.get("log") else rc.with_suffix(".log"), started(rc), queued(rc),
                      *([Path(e["progress_file"])] if e.get("progress_file") else [])):
             try:

@@ -652,6 +652,15 @@ def _schedule_writes(db: DB, probe: str) -> bool:
     return all(any(re.search(rf"/{re.escape(os.path.basename(x))}(?![\w.-])", c) for c in cmds) for x in paths)
 
 
+def _own_job_progress(db: DB, tid: int, now: float) -> float:
+    """The newest progress mark (log, progress file or results glob) of the task's own live detached jobs
+    (jobstop.task_live_jobs, the one list every status reader uses), 0 with none."""
+    from .detach import rcs_progress
+    from .jobstop import task_live_jobs
+    from .project import of_db
+    return rcs_progress(task_live_jobs(of_db(db), tid, now)) or 0.0
+
+
 def probe_stalls(db: DB, s: dict, st: dict, now: float, current_probe: Callable[[dict], str | None],
                  cfg: dict | None = None, gone: set | None = None, harness=None, root=None) -> list[dict]:
     """Probe stalls; adds to `gone` the raised keys whose count was dropped as no longer valid. `harness`:
@@ -706,6 +715,8 @@ def probe_stalls(db: DB, s: dict, st: dict, now: float, current_probe: Callable[
                 or int(rec["n"]) < s["probe_n"] \
                 or now - float(rec["first"]) < probe_threshold_s(rec, s["probe_h"]):
             continue
+        if _own_job_progress(db, t["id"], now) >= now - probe_threshold_s(rec, s["probe_h"]):
+            continue   # its own detached job showed progress within the window: the wait is moving
         out.append({"kind": "stall", "key": f"probe:#{t['id']}", "task": t["id"],
                     "what": f"task #{t['id']} {_clip(t['title'], 60)}: its probe said not yet {rec['n']} times",
                     "since": float(rec["first"]), "last": float(rec["last"]), "n": int(rec["n"]),
