@@ -34,7 +34,7 @@ def test_a_repeat_high_event_after_a_no_op_turn_is_folded_and_counted(env, monke
 
 
 def test_a_new_changed_acted_on_user_or_late_high_event_still_wakes_at_once(env, monkeypatch):
-    """Another task, another text, a signature a turn acted on, a user source, a critical event of a task
+    """Another task, another text, a raised severity, a signature a turn acted on, a user source, a critical event of a task
     a deadline hangs on and a repeat past the window each wake; so does a high event no turn has met."""
     p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
     p.set_config("coordinator.wake_gap_s", 0)
@@ -47,6 +47,7 @@ def test_a_new_changed_acted_on_user_or_late_high_event_still_wakes_at_once(env,
     for case in ({"text": "gate cannot clear", "task": 9}, {"text": "gate is different now"},
                  {"text": "needs a decision", "task": 8},
                  {"text": "gate cannot clear", "source": "user"},
+                 {"text": "gate cannot clear", "severity": "critical"},
                  {"text": "gate cannot clear", "severity": "critical", "task": deadline}):
         clock[0] += 60
         _high(p, clock, case.pop("text"), **case)

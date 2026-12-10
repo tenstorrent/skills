@@ -15,7 +15,7 @@ has anything to add; the digest still lists the task and its wait. An ask-anchor
 
 Never folded: user and chat sources, must-act items about promises, orders, urgent messages and missing
 entries, a blocker sweep, an event of a task a deadline hangs on (eventhold.hot), and any event whose
-signature no turn has met, so a new or changed high event wakes at once. Only events of a batch with no
+signature no turn has met (a raised severity is a new signature), so a new or changed high event wakes at once. Only events of a batch with no
 message are folded."""
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def window(cfg: dict) -> float:
 
 def signature(e: dict) -> str:
     text = " ".join(_NUM.sub("#", str(e.get("text") or "")).split())
-    raw = "|".join(str(x) for x in (e.get("kind"), e.get("source"), e.get("task"), text))
+    raw = "|".join(str(x) for x in (e.get("kind"), e.get("source"), e.get("task"), e.get("severity"), text))
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
