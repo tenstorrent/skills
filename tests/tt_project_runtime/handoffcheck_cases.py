@@ -1421,6 +1421,28 @@ def test_the_slop_gate_is_the_same_on_a_glm_run_and_never_blocks_on_a_broken_sca
     assert "time budget" in got["notes"][0], got
 
 
+def test_the_slop_gate_leaves_a_no_push_changes_notes_files_out_and_still_scans_its_code(env):
+    """A change kept off the push branch (its hand-off sets no_push) carries notes files that never land: the gate
+    leaves them out of its scan. The same notes on a pushed change, and product code on a no_push one, still count."""
+    from ttp import handoffcheck
+    p, git, commit = _scope_repo(env)
+    fork = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "ttp/notes")
+    for path in ("tmp/probe.py", "scratch/try.py", "NOTES.md"):
+        commit(path, _SLOPPY)
+    git("checkout", "-q", "-")
+    task = _slop_task(p, "claude", "opus", "ttp/notes", fork)
+    assert handoffcheck.verdict(p, {}, task, {"status": "done", "no_push": "notes only"}, None) == {}
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "no_push": False}, None)
+    assert "de-slop scan" in got["failed"]["output"], got
+    git("checkout", "-q", "ttp/notes")
+    commit("src/gate.py", _SLOPPY)
+    git("checkout", "-q", "-")
+    got = handoffcheck.verdict(p, {}, task, {"status": "done", "no_push": True}, None)
+    out = got["failed"]["output"]
+    assert "de-slop scan" in out and "src/gate.py" in out and "probe.py" not in out, got
+
+
 def test_the_slop_gate_scans_only_the_branchs_own_commits_after_a_rebase_onto_a_newer_base(env):
     """A branch rebased (or merged) onto a newer base tip keeps its old recorded fork point: the commits
     between it and the new base are other tasks', so their slop is never the hand-off's; the slop of the

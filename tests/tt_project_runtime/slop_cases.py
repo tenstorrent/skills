@@ -79,6 +79,15 @@ def test_slop_delta_names_what_a_change_adds_and_the_review_block_carries_the_ru
     assert slop.review_block(root, "nosuchref", head).endswith(slop.RULE)   # an unreadable base never drops the rule
 
 
+def test_a_ticket_id_inside_a_file_name_is_no_incident_comment():
+    """A file name shaped like a ticket id ('ABC-12.txt', 'out/ABC-12') is no ticket id; one in prose still is."""
+    from ttp import slop
+    assert not slop._noisy("# writes the counts to QRS-77.txt")
+    assert not slop._noisy("# reads out/QRS-77 back")
+    assert slop._noisy("# works around QRS-77 until the fix lands")
+    assert slop._noisy("# see QRS-77.")
+
+
 def test_slop_delta_does_not_call_a_subset_of_a_base_duplicate_group_new(tmp_path):
     from ttp import slop
     root = _slop_repo(tmp_path, {"app/a.py": CHOOSER, "app/b.py": CHOOSER, "app/c.py": CHOOSER})
@@ -579,7 +588,7 @@ def test_a_cold_finish_scan_fits_inside_one_30s_step(env, monkeypatch):
     budgets = []
     clock = [0.0]
 
-    def delta(root, base, head, cfg=None, cache=None, budget_s=None):
+    def delta(root, base, head, cfg=None, cache=None, budget_s=None, skip_notes=False):
         budgets.append(budget_s)
         clock[0] += budget_s or 0.0        # a scan spends the budget it asked for
         return {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}
@@ -605,7 +614,7 @@ def test_the_review_block_scan_budget_is_the_projects_deslop_budget_cut_to_the_s
     git("checkout", "-q", "-")
     task = _slop_task(p, "claude", "opus", "ttp/slop-cfg", fork)
     budgets = []
-    monkeypatch.setattr(slop, "delta", lambda root, base, head, cfg=None, cache=None, budget_s=None: (
+    monkeypatch.setattr(slop, "delta", lambda root, base, head, cfg=None, cache=None, budget_s=None, skip_notes=False: (
         budgets.append(budget_s) or {"base": base, "head": head, "subsystems": {}, "new_duplicates": [], "new_noisy": []}))
     monkeypatch.setattr(_time, "monotonic", lambda: 0.0)
     d = Daemon(p.base)

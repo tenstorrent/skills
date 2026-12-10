@@ -86,9 +86,9 @@ def failing_ids(output: str, one_run: bool = False) -> tuple[list[str], bool]:
     """The failing pytest ids in a check's output, and whether they are all of them: pytest's last
     summary line (bare or in '=' bars) counts as many failures and errors (a plugin's 'subtests failed'
     too) as there are FAILED/ERROR lines. `one_run` (the check starts pytest exactly once) reads only the last summary
-    section; otherwise the whole output is read, so a run's failures are never dropped for a later run's.
+    section (see _run_text); otherwise the whole output is read, so a run's failures are never dropped for a later run's.
     Any other runner's output gives ([], False)."""
-    lines = _ID.findall(_final_section(output) if one_run else output or "")
+    lines = _ID.findall(_run_text(output, one_run))
     ids = sorted(set(lines))
     s = pytest_summary(output)
     if not ids or not s:
@@ -108,6 +108,21 @@ def _final_section(output: str) -> str:
     if heads and _SUMMARY.search(text, heads[-1].end()):
         return text[heads[-1].start():]
     return text
+
+
+def _run_text(output: str, one_run: bool) -> str:
+    """The part of `output` that is this check's own run: all of it, or with `one_run` its last summary section,
+    unless the last summary counts exactly the failures the whole output lists and not those of that section: a
+    wrapper that shards one pytest command into several sessions prints a section per shard and one combined
+    summary line after them."""
+    text = output or ""
+    if not one_run:
+        return text
+    last = _final_section(text)
+    s = pytest_summary(text)
+    if last is not text and s and len(_ID.findall(last)) != failed(s[1]) == len(_ID.findall(text)):
+        return text
+    return last
 
 
 def pytest_summary(output: str) -> tuple[str, dict[str, int]] | None:
@@ -150,7 +165,7 @@ _STOPPED = re.compile(r"^!+ (?:stopping after \d+ failures?|.*KeyboardInterrupt.
 def stopped_early(output: str, one_run: bool = False) -> bool:
     """True when pytest's output shows it stopped before running every test. `one_run`: see failing_ids (a
     nested run's stop line before the last summary section is not this check's)."""
-    return bool(_STOPPED.search(_final_section(output or "") if one_run else output or ""))
+    return bool(_STOPPED.search(_run_text(output, one_run)))
 
 
 # pytest pads a long test's header with one '_' a side; '_ _ _ _' (a traceback's frame separator) is none.

@@ -649,14 +649,15 @@ def scan_budget(cap: float, deadline: float | None = None) -> float:
 
 
 def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
-              deadline: float | None = None) -> tuple[str | None, str, set[str]]:
+              deadline: float | None = None, no_push: bool = False) -> tuple[str | None, str, set[str]]:
     """The de-slop scan of the run's diff (slop.delta, model-free) as a hand-off gate: the first
     hand-off whose diff adds what the scan counts is sent back with the findings listed, a later one
     goes through with them left for the reviewer (the review spec carries its own slop block). A
     scan that cannot run or finish in its time box (SLOP_BUDGET_S, cut to what is left before
     `deadline`, time.monotonic, and inside a daemon tick step to SLOP_STEP_SHARE of the step's time
     left) never holds a hand-off: it passes with a note. (line, note, the new_noisy `at`s the line
-    lists). `worker.handoff_slop_check` in `cfg` set to false turns the gate off (on by default)."""
+    lists). `worker.handoff_slop_check` in `cfg` set to false turns the gate off (on by default). A `no_push`
+    change leaves its notes files out of the scan (slop.NOTES_PATHS)."""
     from . import slop
     if (cfg.get("worker") or {}).get("handoff_slop_check") is False:
         return None, "", set()
@@ -664,7 +665,7 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
     try:
         if budget <= 0:   # slop.delta reads a budget of 0 as none
             raise slop.Deadline()
-        d = slop.delta(root, fork, head, cfg.get("deslop"), str(p.state / "slop-cache.json"), budget)
+        d = slop.delta(root, fork, head, cfg.get("deslop"), str(p.state / "slop-cache.json"), budget, skip_notes=no_push)
     except slop.Deadline:
         return None, "the hand-off's slop scan did not finish in its time budget; the hand-off stands with its findings unchecked", set()
     except Exception as e:
@@ -932,7 +933,9 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     root, head, diff, fork = got
     own = _own_tests(p, task, root, head, fork) if _new_tests(diff) else None
     done = handoff.get("status") in ("done", "needs_review")   # a blocked or failed hand-off owes no size split
-    line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline) if done else (None, "", set())
+    from . import push
+    no_push = bool(push._no_push_of({**task, "result": json.dumps(handoff)}, "its")) if done else False
+    line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline, no_push) if done else (None, "", set())
     size, size_note = size_gap(p, task, handoff, diff, size_told(task, run_dir)) if done else (None, "")
     cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork) if done else (None, "")
     notes = [n for n in (note, size_note, cover_note) if n]

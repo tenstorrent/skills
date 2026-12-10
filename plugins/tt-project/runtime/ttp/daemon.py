@@ -845,9 +845,6 @@ SLEEP_EVENT_MERGE_S = 1800   # a sleep this soon after the last one (the dark wa
 # A run that ended because the provider's API could not be reached (DNS gone after a host sleep, a
 # network drop) is lost to the network, not an attempt; new runs on that provider wait (net_held).
 NET_LOST_RE = re.compile(r"Can't reach the API server|ENOTFOUND|EAI_AGAIN")
-# Paths a task's notes live in, never a change to land: the unreviewed sweep skips a head whose own commits
-# touch only these over another task's commits (Daemon._notes_over_others).
-NOTES_PATHS = re.compile(r"(?:NOTES\.md|(?:scratch|tmp)/.*|(?:.*/)?tt-project/t\d+/.*)$")
 # A resumed session's reported cost is netted of what its earlier runs booked only when the
 # difference is at least this share of the run's own token-priced cost, less the slack (in dollars).
 SESSION_NET_AGREE = 0.5
@@ -22195,7 +22192,7 @@ class Daemon:
         """Why task `t`'s head `tip` holds nothing of its own to land, or "": it stands on commits another task
         owns (its fork point, when it started on another task's unlanded head, or another code task's branch or a
         live task's carried branch head below `tip`), and its own commits past them touch only notes paths
-        (NOTES_PATHS, delivery.push_exclude_paths). A review of it would push the other task's commits."""
+        (slop.NOTES_PATHS, delivery.push_exclude_paths). A review of it would push the other task's commits."""
         root, tid = self.p.root, t["id"]
         names = {f"{worktree.FORK_POINT_REF}{tid}": "the head it started from"}
         if early := worktree.early_head(self.p, t):
@@ -22227,7 +22224,7 @@ class Daemon:
         if not paths:   # nothing of its own, or git could not read it: the review decides
             return ""
         globs = push.exclude_list((self.cfg.get("delivery") or {}).get("push_exclude_paths"))
-        if all(not f or NOTES_PATHS.match(f) or any(push.path_matches([f], g) for g in globs)
+        if all(not f or slop.NOTES_PATHS.match(f) or any(push.path_matches([f], g) for g in globs)
                for f in paths.split("\n")):
             return f"its own commits past {names[next(iter(owned.values()))]} touch only notes paths"
         return ""

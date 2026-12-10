@@ -63,6 +63,26 @@ def test_failing_ids_ignores_the_failed_lines_a_failing_tests_captured_output_ho
     assert sharedchecks.failing_ids("FAILED a.py::t - x\n1 failed in 0.1s\n", True) == (["a.py::t"], True)
 
 
+def test_a_sharded_pytest_command_lists_every_shards_failures_as_one_complete_run():
+    """A wrapper that shards one pytest command into several sessions prints a summary section per shard, then one
+    combined summary line: that line counts every shard's failures, so the whole output is the run's list, complete,
+    and a single plain run still reads only its last section."""
+    from ttp import postland, sharedchecks
+    shard_a, shard_b = ["a.py::t1", "a.py::t2"], ["b.py::t3"]
+    out = (_pytest_out(shard_a).rsplit("ttp-suite", 1)[0] + _pytest_out(shard_b).rsplit("ttp-suite", 1)[0]
+           + "3 failed, 80 passed in 12.00s (2 files, 2 workers)\n")
+    assert sharedchecks.failing_ids(out, True) == (sorted(shard_a + shard_b), True)
+    assert not sharedchecks.stopped_early(out, True)
+    cmd = "python3 scripts/shard.py -- python3 -m pytest -q tests"
+    got = postland._judge(None, {"sha": "x", "points": []}, [cmd],
+                          lambda sha, c, ids=None: (1, out) if ids is None else (0, ""), {})
+    assert got.get("outcome") != "interrupted", got
+    # The combined line counting more than every shard lists is still cut output.
+    assert sharedchecks.failing_ids(out.replace("3 failed, 80", "4 failed, 80"), True)[1] is False
+    # A plain single run behaves as before.
+    assert sharedchecks.failing_ids(_pytest_out(shard_b), True) == (shard_b, True)
+
+
 def test_a_check_with_two_pytest_runs_never_has_its_earlier_failures_dropped_by_the_last_summary_section():
     """Two sessions that both fail: reading only the last section would name the second's failures as the whole
     list, and a rerun of those alone would pass the first's. The reader, the post-land judge and the spill rerun

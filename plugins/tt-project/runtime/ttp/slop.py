@@ -66,7 +66,12 @@ TIMING = re.compile(r"(timeout|grace|window|ttl|interval|delay|sleep|deadline|ba
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|"
                   r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}\b")
 TASK_ID = re.compile(r"(?<![\w/&])#\d{2,}\b")
-TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|MD|AES|RSA|TLS|SSL|HTTP|CRC|PEP|RFC|IPV|X|V|CVE|ASCII)-)[A-Z][A-Z0-9]{1,9}-\d{1,6}\b")
+# A file name is no ticket id: one after a '/' or before an extension ('ABC-12.txt', 'out/ABC-12') is skipped.
+TICKET = re.compile(r"(?<!/)\b(?!(?:UTF|SHA|ISO|MD|AES|RSA|TLS|SSL|HTTP|CRC|PEP|RFC|IPV|X|V|CVE|ASCII)-)[A-Z][A-Z0-9]{1,9}-\d{1,6}\b(?!\.\w)")
+# Paths a task's notes live in, never a change to land: the unreviewed sweep skips a head whose own commits
+# touch only these over another task's commits (Daemon._notes_over_others), and the hand-off gate of a no_push
+# change leaves them out of its scan (delta's skip_notes).
+NOTES_PATHS = re.compile(r"(?:NOTES\.md|(?:scratch|tmp)/.*|(?:.*/)?tt-project/t\d+/.*)$")
 HOST = re.compile(r"\b[a-z]{2,5}0\d\b|\b[a-z0-9]{2,5}(?:-[a-z0-9]{2,6}){1,3}\d{2}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|"
                   r"\b[\w-]+\.(?:[\w-]+\.)*(?:com|net|org|io|local|internal|lan)\b")
 STORY = re.compile(r"\b(incident|outage|post-?mortem|hotfix|we (?:hit|saw)|was hit|happened (?:on|in|when)|"
@@ -446,9 +451,12 @@ def repos(project_root, cfg: dict | None) -> list[Path]:
     return [(Path(project_root) / str(r)).resolve() for r in (cfg or {}).get("repos") or []]
 
 
-def _excluded(path: str, globs: list[str]) -> bool:
+def _excluded(path: str, globs: list) -> bool:
+    """`globs`: glob strings, or compiled patterns a path must match from its start."""
     p = PurePosixPath(path)
-    return bool(SKIP_DIRS & set(p.parts[:-1])) or any(p.match(g) or path.startswith(g.rstrip("*/") + "/") for g in globs)
+    return bool(SKIP_DIRS & set(p.parts[:-1])) or any(
+        g.match(path) if isinstance(g, re.Pattern) else p.match(g) or path.startswith(g.rstrip("*/") + "/")
+        for g in globs)
 
 
 def _batch_texts(root, blobs: list[str]):
@@ -698,20 +706,21 @@ def _committish(root, ref: str) -> str:
 
 
 def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None = None,
-          budget_s: float | None = None) -> dict:
+          budget_s: float | None = None, skip_notes: bool = False) -> dict:
     """What the change base..head adds: per-subsystem differences of the counted numbers (changed ones
     only), the duplicate groups new at head and the incident-style comment lines new at head.
     The counted numbers come from the changed files alone, since an unchanged file adds the same to both
     sides. The duplicate groups need both whole trees, read only while the budget lasts: past it the
     change's own duplicates are kept and the result says the check is partial.
     The last delta is kept for the same base..head and config: a finish's hand-off gate and review
-    block then scan once between them, whichever of the two runs first."""
-    memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str))
+    block then scan once between them, whichever of the two runs first. `skip_notes` (a change kept off the
+    push branch) leaves its notes files (NOTES_PATHS) out of both sides."""
+    memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str), skip_notes)
     kept = _STATE["delta"]   # one read: another thread may replace the global between a key check and its value
     if kept and kept[0] == memo:
         return kept[1]
     c = {**DEFAULTS, **(cfg or {})}
-    maxl, ex = int(c["max_function_lines"]), list(c["exclude"] or [])
+    maxl, ex = int(c["max_function_lines"]), list(c["exclude"] or []) + ([NOTES_PATHS] if skip_notes else [])
     budget = float(budget_s if budget_s is not None else c["budget_s"])
     _load(cache)
     end = time.monotonic() + budget if budget > 0 else None
