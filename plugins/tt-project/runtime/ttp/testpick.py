@@ -143,30 +143,49 @@ def _defs(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+class _Units(dict):
+    """`units`' result: a dict that also keeps each unit's words (tokens), so a unit naming a word is one
+    set lookup, not a regex over every unit's text."""
+    _words: dict | None = None
+
+    def tokens(self) -> dict[str, set]:
+        if self._words is None:
+            self._words = {k: set(re.findall(r"[\w-]+", t)) for k, t in self.items()}
+        return self._words
+
+
+def _tests(text: str) -> dict[str, str]:
+    """Each top-level test function of `text` with the same-file functions it uses (its fixtures and
+    helpers, transitively)."""
+    lines = text.splitlines()
+    src = {name: "\n".join(lines[a - 1:b]) for name, a, b in _top(text)}
+    uses = {n: set(re.findall(r"\w+", t)) & src.keys() for n, t in src.items()}
+    out = {}
+    for name in (n for n in src if n.startswith("test_")):
+        seen, todo = {name}, [name]
+        while todo:
+            new = uses[todo.pop()] - seen
+            seen |= new
+            todo += new
+        out[name] = "\n".join(src[n] for n in sorted(seen))
+    return out
+
+
 def units(top: Path, files: list[str]) -> dict[str, str]:
     """Each unit's selection entry and the text that names what it tests: a listed file's top-level test
     function with the same-file functions it uses (its fixtures and helpers, transitively), each case file
     of a listed `tests/test_X.py` (tests/X/*_cases.py), and a listed file without top-level tests whole."""
-    out: dict[str, str] = {}
+    out = _Units()
     for f in files:
         text = (top / f).read_text(encoding="utf-8", errors="replace")
         cases = sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
             if Path(f).stem.startswith("test_") else []
         for c in cases:
             out[str(c.relative_to(top))] = c.read_text(encoding="utf-8", errors="replace")
-        lines = text.splitlines()
-        src = {name: "\n".join(lines[a - 1:b]) for name, a, b in _top(text)}
-        if not any(n.startswith("test_") for n in src):
+        if not (tests := _tests(text)):
             out[f] = text
             continue
-        uses = {n: set(re.findall(r"\w+", t)) & src.keys() for n, t in src.items()}
-        for name in (n for n in src if n.startswith("test_")):
-            seen, todo = {name}, [name]
-            while todo:
-                new = uses[todo.pop()] - seen
-                seen |= new
-                todo += new
-            out[f"{f}::{name}"] = "\n".join(src[n] for n in sorted(seen))
+        out.update({f"{f}::{name}": t for name, t in tests.items()})
     return out
 
 
@@ -233,10 +252,12 @@ def _weight(us: dict[str, str], keys) -> int:
 
 
 def _naming(us: dict[str, str], word: str, module: bool) -> set[str]:
+    if not module and isinstance(us, _Units) and re.fullmatch(r"[\w-]+", word):
+        return {k for k, w in us.tokens().items() if word in w}
     w = re.escape(word)
     rx = re.compile(rf"(?<![\w.]){w}\.\w|^\s*(?:from|import)\b[^\n]*\b{w}\b|ttp\.{w}\b" if module
                     else rf"(?<![\w-]){w}(?![\w-])", re.M)
-    return {k for k, t in us.items() if rx.search(t)}
+    return {k for k, t in us.items() if word in t and rx.search(t)}
 
 
 def _place(top: Path, base: str, head: str, path: str, us: dict[str, str], listed: list[str],
@@ -413,12 +434,64 @@ def _with_env(c, top: Path, env: dict[str, str]):
     return c2
 
 
+HOT_HOPS = 2   # how far up its callers (in the same module) a changed function's name reaches
+
+
+def _hot(top: Path, base: str, head: str, paths: list[str], us: dict[str, str]) -> dict[str, int]:
+    """The names a smoke run looks for in the tests: each non-test function or class the diff changes
+    (depth 0) and the functions of its module that call it, up to HOT_HOPS up (depth 1, 2). A name's
+    depth is the least over the changed files."""
+    hot: dict[str, int] = {}
+    for p in paths:
+        if not p.endswith(".py") or p in us or any(k.startswith(f"{p}::") for k in us):
+            continue
+        near = {d: 0 for d in _touched(top, base, head, p) if not d.startswith("test_")}
+        text = _git(top, "show", f"{head}:{p}") or ""
+        try:
+            lines, tops = text.splitlines(), _top(text) if near else []
+        except (SyntaxError, ValueError):
+            tops = []
+        uses = {n: set(re.findall(r"\w+", "\n".join(lines[a - 1:b]))) - {n} for n, a, b in tops}
+        for hop in range(1, HOT_HOPS + 1):
+            near |= {n: hop for n, u in uses.items() if n not in near and any(near.get(w) == hop - 1 for w in u)}
+        for w, d in near.items():
+            if len(w) > 3 and w != "main" and d < hot.get(w, 99):
+                hot[w] = d
+    return hot
+
+
+SCAN = re.compile(r"\b(?:r?glob|iterdir|listdir|walk)\b[^\n]*\.py\b|\bls-files\b")
+
+
+def _closeness(key: str, text: str, hot: dict[str, int], stems: set[str], folders: set[str],
+               df: dict[str, int], files: set[str]) -> int:
+    """How near a unit is to the change (lower is nearer), from these signals: a function the change makes
+    or one of its callers named in the unit (the fewer units name it, the stronger; a caller weighs 20 more
+    per step), a unit naming a changed file that is not code (a test of a prompt's wording), a unit naming
+    a changed module as a string or in its own name, and a unit scanning the folder of a changed file (a
+    test over every module of the runtime, a new module there). 99_999 when none."""
+    words = set(re.findall(r"[\w-]+", text))
+    near = [df[w] + 20 * hot[w] for w in hot.keys() & words]
+    name = key.rpartition("::")[2] if "::" in key else Path(key).stem
+    if any(f in text for f in files):
+        near.append(10)
+    if any(f'"{m}"' in text for m in stems):
+        near.append(14)
+    if any(m in name for m in stems):
+        near.append(30)
+    if folders and SCAN.search(text) and folders & {w.lower() for w in words}:
+        near.append(12)
+    return min(near, default=99_999)
+
+
 def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX) -> tuple[list[str], str]:
     """The tests a smoke run adds for the diff base...head: (entries, note). First the change's own: each
     test function it adds or changes in a test or case file (the whole file would run hundreds). Then the
     units its other files reach (pick, in its push-queue form: a manifest, `__init__.py` or conftest widens
-    nothing, where the whole check would run), the lightest first, up to `cap` tests in all. The rest runs
-    after landing."""
+    nothing, where the whole check would run), the nearest first (the tests naming a function the change
+    makes, then those naming its callers, then the rest), the lightest first within one, up to `cap` tests
+    in all. A case file reached through a changed function adds only the tests of it that name one. The
+    rest runs after landing."""
     diff = _git(top, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
     paths = [x for x in (diff or "").split("\0") if x]
     if not paths:
@@ -432,16 +505,39 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX)
             own |= {f"{p}::{d}" for d in touched if d.startswith("test_")}
             if not touched or any(not d.startswith("test_") for d in touched):
                 whole.add(p)
+    hot = _hot(top, base, head, paths, us)
+    code = [Path(p) for p in paths if p.endswith(".py") and p not in us and not any(k.startswith(f"{p}::") for k in us)]
+    stems = {p.stem for p in code if len(p.stem) > 3 and p.stem not in ("conftest", "__init__")}
+    added = set((_git(top, "diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", f"{base}...{head}") or "").split("\0"))
+    folders = {p.parent.name.lower() for p in code if str(p) in added and p.parent.name not in ("", "tests")}
+    words = us.tokens()
+    df = {w: sum(w in t for t in words.values()) for w in hot}
+    named = {Path(p).name for p in paths if not p.endswith(".py") and not p.startswith(".changeset/")}
+    near = lambda key, text: _closeness(key, text, hot, stems, folders, df, named)
     picked, _ = pick(top, base, head, files, (), [])
-    rest = [e for e in picked if e not in own and (e.partition("::")[0] not in paths or e.partition("::")[0] in whole)]
+    rank: dict[str, tuple[int, int]] = {}   # entry: (closeness, tests)
+    for e in picked:
+        f = e.partition("::")[0]
+        if e in own or (f in paths and "::" not in e and f not in whole):
+            continue
+        if "::" in e:   # a changed test file's other tests come only when they name a changed function
+            c = near(e, us[e])
+            if f not in paths or f in whole or c < 99_999:
+                rank[e] = (c, 1)
+        elif e.endswith("_cases.py") and (tests := {n: near(n, x) for n, x in _tests(us[e]).items()}) \
+                and any(c < 99_999 for c in tests.values()):
+            rank |= {f"{e}::{n}": (c, 1) for n, c in tests.items() if c < 99_999}
+        else:
+            rank[e] = (near(e, us[e]), _weight(us, [e]))
     out, n, left = sorted(own), len(own), []
-    for e in sorted(rest, key=lambda e: (_weight(us, [e]), e)):
-        if n + (w := _weight(us, [e])) > cap:
+    for e, (_, w) in sorted(rank.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0])):
+        if n + w > cap:
             left.append(e)
             continue
         out.append(e)
         n += w
-    note = f"{n} tests added" + (f", {_weight(us, left)} more in {len(left)} units left to the run after landing" if left else "")
+    more = sum(rank[e][1] for e in left)
+    note = f"{n} tests added" + (f", {more} more in {len(left)} units left to the run after landing" if left else "")
     return out, note
 
 

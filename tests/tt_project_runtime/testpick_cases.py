@@ -920,6 +920,53 @@ def test_a_changed_helper_of_a_test_file_adds_the_tests_that_use_it_not_only_its
     assert got == ["tests/test_r.py::test_top"], got
 
 
+def test_the_units_word_index_finds_the_same_units_as_the_regex_search(tmp_path):
+    from ttp import testpick
+    repo, _ = _pick_repo(tmp_path)
+    us = testpick.units(repo, _PICK_FILES)
+    for word in ("foo_one", "bar_two", "test_top", "guide", "guide.md", "nothing_here", "_h"):
+        assert testpick._naming(us, word, False) == testpick._naming(dict(us), word, False), word
+
+
+def test_a_changed_conftest_helper_keeps_an_unchanged_test_of_a_changed_test_file_that_names_it(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    text = (repo / "tests/test_r.py").read_text()
+    base = _pick_change(repo, base, {"tests/conftest.py": "def arm_alarm():\n    return 0\n",
+                                     "tests/test_r.py": text + "\n\ndef test_armed():\n    assert arm_alarm\n"})
+    head = _pick_change(repo, base, {"tests/conftest.py": "def arm_alarm():\n    return 1\n",
+                                     "tests/test_r.py": text.replace("def test_alone():\n    pass",
+                                                                     "def test_alone():\n    assert 1")
+                                     + "\n\ndef test_armed():\n    assert arm_alarm\n"})
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert got == ["tests/test_r.py::test_alone", "tests/test_r.py::test_armed"], got
+
+
+def test_the_nearest_tests_come_first_under_a_small_cap_the_module_importers_last(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    base = _pick_change(repo, base, {"tests/r/aaa_cases.py": "from ttp import foo\n\n\ndef test_aaa():\n    pass\n"})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/foo.py": "def foo_one():\n    return 2\n"})
+    assert testpick.also(repo, base, head, _PICK_FILES, cap=1)[0] == ["tests/r/foo_cases.py::test_foo"]
+    got, note = testpick.also(repo, base, head, _PICK_FILES, cap=2)
+    assert got == ["tests/r/foo_cases.py::test_foo", "tests/r/aaa_cases.py"], got
+
+
+def test_a_case_file_reached_through_a_changed_function_adds_only_its_tests_that_name_it_or_its_callers(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    mod = "def inner():\n    return {}\n\n\ndef outer():\n    return inner()\n"
+    base = _pick_change(repo, base, {
+        "plugins/x/runtime/ttp/hop.py": mod.format(1),
+        "tests/r/hop_cases.py": ("from ttp import hop\n\n\ndef test_hop_outer():\n    assert hop.outer()\n\n\n"
+                                 "def test_hop_none():\n    pass\n")})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/hop.py": mod.format(2)})
+    assert testpick._hot(repo, base, head, ["plugins/x/runtime/ttp/hop.py"], testpick.units(repo, _PICK_FILES)) \
+        == {"inner": 0, "outer": 1}
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert got == ["tests/r/hop_cases.py::test_hop_outer"], got
+
+
 def test_the_select_plugin_runs_added_tests_beside_a_marker_selected_run(tmp_path):
     from ttp import pushpass
     proj = tmp_path / "proj"
