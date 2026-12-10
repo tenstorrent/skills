@@ -1180,7 +1180,7 @@ def _fit(p: Project, task: dict, parts: list[str], flex: list[str], reserve: int
     over = cap and len("\n\n".join(parts).encode()) + len(system.encode()) + reserve - cap \
         - len(restrictions_block(p).encode()) - len(spec.encode())
     p._fit_cuts, more, size = {"cut": []}, flex[0], lambda x: len(x.encode())
-    at = system.rfind("\n\n" + _CHARTER_HEAD[:11]) + 2
+    at = system.rfind("\n\n" + _CHARTER_HEAD.split("(")[0]) + 2
     digest = system[at:] if at > 1 else ""
     if over > 0 and more and digest:
         from .coordinator import clip
