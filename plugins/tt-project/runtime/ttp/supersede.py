@@ -101,7 +101,7 @@ def _deflake_tests(t: dict) -> set[str]:
 def duplicate_of(db, task: dict) -> dict | None:
     """An earlier open task, or one done in the last DUP_DONE_DAYS, that `task` repeats."""
     from . import blindreview
-    from .coordinator import looks_same
+    from .coordinator import looks_same, task_resources
     from .db import dependency_ids, review_subject
     from .release import UPGRADE_TASK_TITLE
     if task.get("origin") == "schedule":   # a recurring schedule's next run is never a duplicate of its last
@@ -116,6 +116,8 @@ def duplicate_of(db, task: dict) -> dict | None:
                   (task["id"], task["kind"], since)):
         if not (_norm(title) == _norm(o["title"]) or looks_same(title, spec, o["title"] or "", o["spec"] or "")):
             continue
+        if (mine := task_resources(task)) and (theirs := task_resources(o)) and mine != theirs:
+            continue   # the same words on other machines or devices are other work
         if (mine := _deflake_tests(task)) and (theirs := _deflake_tests(o)) and not mine <= theirs:
             continue   # a deflake of other tests shares only the title's module prefix
         if blindreview.review_slots(task) != blindreview.review_slots(o):

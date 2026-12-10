@@ -3308,7 +3308,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if hit:
                     notes.append(f"task_add {title[:80]!r}: forced past {tried.describe(hit, p)}")
                 if not a.get("force"):
-                    same = similar_task(db, title, a.get("spec") or "", skip=skip)
+                    same = similar_task(db, title, a.get("spec") or "", skip=skip,
+                                        resources=set(_resource_names(a.get("resources") or [], t, [])))
                     if same and a.get("kind") == "review" and same["kind"] == "review" \
                             and _review_target(p, _draft_review(a.get("depends_on") or [], a.get("spec") or "")) \
                             != _review_target(p, same):
@@ -5150,7 +5151,7 @@ def looks_same(title1: str, spec1: str, title2: str, spec2: str) -> bool:
         return True
     if tried.named_apart(title1, title2):
         return False
-    n1, n2 = (set(re.findall(r"\d[\w.-]*", t.lower())) for t in (title1, title2))
+    n1, n2 = (set(re.findall(r"\w*\d[\w.-]*", t.lower())) for t in (title1, title2))   # whole names: boxa04 is not nodeb04
     if n1 and n2 and n1 != n2:
         return False
     tj = tried._jaccard(_words(title1), _words(title2))
@@ -5166,13 +5167,15 @@ def _skips(skip: Any) -> set[str]:
     return {str(x) for x in skip} if isinstance(skip, (set, list, tuple)) else {str(skip)}
 
 
-def similar_task(db, title: str, spec: str, skip: Any = None) -> dict | None:
+def similar_task(db, title: str, spec: str, skip: Any = None, resources: set[str] | None = None) -> dict | None:
     """An open task, or one done in the last SIMILAR_DONE_DAYS, that a new task_add would repeat.
-    Failed and cancelled ones may be redone; `skip` is the task the new one continues (or its lineage)."""
+    Failed and cancelled ones may be redone; `skip` is the task the new one continues (or its lineage).
+    Tasks that both name resources, and not the same ones, are different work."""
     since = time.time() - SIMILAR_DONE_DAYS * 86400
-    for t in db.q("SELECT id, title, spec, status FROM tasks WHERE status NOT IN ('done','failed','cancelled') "
+    for t in db.q("SELECT id, title, spec, status, labels FROM tasks WHERE status NOT IN ('done','failed','cancelled') "
                   "OR (status='done' AND COALESCE(updated, created, 0) >= ?) ORDER BY id DESC", (since,)):
-        if str(t["id"]) not in _skips(skip) and looks_same(title, spec, t["title"] or "", t["spec"] or ""):
+        if str(t["id"]) not in _skips(skip) and looks_same(title, spec, t["title"] or "", t["spec"] or "") \
+                and not (resources and (theirs := task_resources(t)) and resources != theirs):
             return t
     return None
 

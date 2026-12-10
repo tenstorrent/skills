@@ -2762,6 +2762,45 @@ def test_dispatch_compares_the_tests_of_daemon_deflake_tasks_not_their_shared_mo
     assert supersede.duplicate_of(p.db, p.db.task(same))["id"] == done
 
 
+def test_titles_naming_different_boxes_are_no_duplicates_but_the_same_box_is(env):
+    """Digits inside names count whole: boxa04 and nodeb04, host-1a and host-1b are other machines. The same
+    box under the same words is still a duplicate."""
+    from ttp import coordinator as coord
+    from ttp import supersede
+    p = make(env)
+    spec = "Roll the new build out, check it and report."
+    first = p.db.add_task("Rollout boxa04: new build", spec, kind="work")
+    other = p.db.add_task("Rollout nodeb04: new build", spec, kind="work")
+    same = p.db.add_task("Rollout boxa04: the new build", spec, kind="work")
+    assert supersede.duplicate_of(p.db, p.db.task(other)) is None
+    assert supersede.duplicate_of(p.db, p.db.task(same))["id"] == first
+    assert not coord.looks_same("Check host-1a health", spec, "Check host-1b health", spec)
+    assert coord.looks_same("Check host-1a health now", spec, "Check host-1a health", spec)
+    assert coord.similar_task(p.db, "Rollout nodeb04: new build", spec, skip=other) is None
+    assert coord.similar_task(p.db, "Rollout boxa04: new build", spec, skip=first)["id"] == same
+
+
+def test_tasks_naming_different_resources_are_no_duplicates(env):
+    """Same title and spec, both with resources, not the same ones: other work. One without resources, or the
+    same set, is still compared by its words; ttp task add --resources and task_add both set them."""
+    from ttp import cli, coordinator as coord, supersede
+    p = make(env)
+    spec = "Roll the new build out, check it and report."
+    first = p.db.add_task("Roll out the new build", spec, kind="work", labels=["resource:boxa04"])
+    other = p.db.add_task("Roll out the new build", spec, kind="work", labels=["resource:nodeb04"])
+    same = p.db.add_task("Roll out the new build", spec, kind="work", labels=["resource:boxa04"])
+    bare = p.db.add_task("Roll out the new build", spec, kind="work")
+    assert supersede.duplicate_of(p.db, p.db.task(other)) is None
+    assert supersede.duplicate_of(p.db, p.db.task(same))["id"] == first
+    assert supersede.duplicate_of(p.db, p.db.task(bare)) is not None
+    p.db.x("UPDATE tasks SET status='cancelled' WHERE id=?", (bare,))
+    assert coord.similar_task(p.db, "Roll out the new build", spec, resources={"zonec01"}) is None
+    assert coord.similar_task(p.db, "Roll out the new build", spec, resources={"nodeb04"})["id"] == other
+    cli.main(["task", "demo", "add", "cli job", "--resources", "boxa04,nodeb04"])
+    row = p.db.one("SELECT * FROM tasks WHERE title='cli job'")
+    assert coord.task_resources(row) == {"boxa04", "nodeb04"}
+
+
 def test_dispatch_holds_daemon_reviews_of_one_unchanged_subject_but_not_a_re_review(env):
     """A second review of the same code task is a duplicate while its subject is unchanged since the first;
     a re-review (other numbers in its title) and a review of another subject are not."""

@@ -12878,9 +12878,15 @@ def add_task(p, a) -> tuple[int, str]:
         raise ValueError("--budget is a dollar amount above 0")
     after, when = _start_args(d, {}, p)
     from .budget import task_default_usd
+    from .coordinator import _resource_names
+    problems: list = []
+    names = _resource_names([r for r in (a.resources or "").split(",") if r.strip()], "add", problems)
+    if problems:
+        raise ValueError("; ".join(problems))
     tid = p.db.add_task(a.title, a.spec or "", kind=a.kind or "work", tier=a.tier, priority=a.priority, origin="user",
                         budget_usd=budget if budget is not None else task_default_usd(p.config(), a.tier),
-                        labels=defer_labels(after, when, start_why(d, {}, when, after)), not_before=after)
+                        labels=[f"resource:{r}" for r in names] + defer_labels(after, when, start_why(d, {}, when, after)),
+                        not_before=after)
     stale = marker_only_probe(when, p.root)
     from . import userstep
     userstep.sync_deferrals(p.db, [p.db.task(tid)], cfg=p.config())   # a user-only step's one standing item
@@ -18975,6 +18981,7 @@ def ttp_parser():
                    help="add: one of " + ", ".join(TASK_TIERS) + ", the model's effort (default standard)")
     s.add_argument("--priority", type=int, default=3, help="add: 1 (most urgent) to 5 (default 3)")
     s.add_argument("--budget", type=float, help="add: its per-run dollar cap (default: budget.task_default_usd for its tier)")
+    s.add_argument("--resources", help="add: comma-separated resources it uses (machines, devices); tasks naming other ones are not duplicates")
     s.add_argument("--start-when", help="add: a probe; the task starts only once it exits 0 (e.g. landed:#<id>)")
     s.add_argument("--start-after", help="add, set-when: a delay (2h, 3d) or ISO time (home zone unless it names "
                    "one) before which it does not start; set-when: now or \"\" clears it")
