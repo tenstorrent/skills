@@ -168,7 +168,8 @@ def test_bench_blind_scores_a_head_to_head_run_folder_blind_end_to_end(env, tmp_
     cfg = p.config()   # the fake agent's hand-off has no self_check lines: no send-back here
     cfg["worker"] = {**(cfg.get("worker") or {}), "handoff_check_max_sendbacks": 0}
     rows = benchrun.run(tmp_path / "bench", out, arms, 2, 7, _bench_opts(tmp_path), cfg)
-    assert len(rows) == 4 and all(r["outcome"] == "pass" and r["session_id"] for r in rows), rows
+    assert len(rows) == 4 and all(r["outcome"] == "pass" and r["session_id"] for r in rows), \
+        json.dumps(rows, default=str)   # every row in full: pytest's repr of the list cuts them short
     cells = json.loads((out / "cells.json").read_text())["cells"]
     assert [c["task"] for c in cells] == [f"{tid}-r1", f"{tid}-r2"]
     for c in cells:

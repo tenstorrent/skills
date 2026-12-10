@@ -398,8 +398,8 @@ def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, 
     runner.supervise(run := _cell_run(tmp_path, "failed", _NPROC, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     soft, hard = _nproc(run)
-    live = runner._nproc_cap(64)
-    assert 64 < soft <= live + 200 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
+    cap = runner._nproc_cap(64)
+    assert 64 < soft <= cap + 200 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
     assert hard == soft, "the hard limit too: the cell's commands cannot lift the cap"
     (prlimit := tmp_path / "fakebin" / "prlimit").write_text("#!/bin/sh\nexit 1\n")   # no cap to be had: it says so
     prlimit.chmod(0o755)
@@ -442,6 +442,22 @@ def test_a_cells_agent_under_rlimit_nproc_still_forks_after_the_users_other_work
         cell.join(90)
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     assert "forked" in (run / "output.jsonl").read_text(), (run / "output.jsonl").read_text()
+
+
+def test_the_rlimit_nproc_fallback_leaves_the_live_count_as_headroom_when_it_is_more(monkeypatch):
+    import resource
+    from ttp import leftoverstop, runner
+    if not os.path.isdir("/proc"):
+        pytest.skip("Linux /proc only")
+    listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p: ["1", "2"] if str(p).endswith("/task") else listdir(p))
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    capped = (lambda c: c) if hard == resource.RLIM_INFINITY else (lambda c: min(hard, c))
+    monkeypatch.setattr(leftoverstop, "_uid_pids", lambda: list(range(10)))   # 20 live tasks
+    assert runner._nproc_cap(64) == capped(20 + 64 + runner.NPROC_HEADROOM)
+    monkeypatch.setattr(leftoverstop, "_uid_pids", lambda: list(range(3000)))   # 6000 live tasks
+    assert runner._nproc_cap(64) == capped(6000 + 64 + 6000), "the live count, being more than NPROC_HEADROOM"
+    assert runner._nproc_cap(64, headroom=0) == capped(6000 + 64)
 
 
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc/self").exists() or os.geteuid() == 0,

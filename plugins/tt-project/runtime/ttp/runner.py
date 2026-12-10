@@ -318,8 +318,9 @@ def _agent_preexec(nice: int):
 
 
 # RLIMIT_NPROC counts every task of the user on the host, not the cell's own: the cap leaves this much room
-# (or the user's live task count, if more) for the user's other work to grow while the cell runs, so a job
-# starting elsewhere never makes the cell's own forks fail. A runaway in the cell still stops at the cap.
+# (or the user's live task count, if more), within the user's hard limit, for the user's other work to grow
+# while the cell runs, so a job starting elsewhere does not make the cell's own forks fail. A runaway in the
+# cell still stops at the cap.
 NPROC_HEADROOM = 4096
 
 
