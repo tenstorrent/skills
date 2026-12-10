@@ -89,4 +89,5 @@ weights, datasets, private logs or large tensors into Git.
 - Root README links every supported Torch model structure.
 - Every README link resolves to an existing path.
 - `$stage-review` returns `clean-pass`.
+- The [bring-up log](../model-bringup/references/bringup-log.md) records this stage's boundaries, every gate, each decision and each problem with its resolution, and `bringup_log.py check` is clean.
 - Local stage-owned changes are committed but never pushed.

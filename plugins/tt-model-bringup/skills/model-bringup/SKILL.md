@@ -52,7 +52,11 @@ or replace acceptance criteria with a review plugin's criteria.
    Vision models use the fresh target and access boundaries from
    [the model contract](references/model-contract.md). Do not acquire hardware just because a plugin
    was installed. Record any serving-plugin interface change that the operator authorizes for this run.
-5. Keep the checkout, `CODEX_HOME`, runner logs and artifacts on persistent storage. Runtime model
+5. Open the [bring-up log](references/bringup-log.md) for the target with
+   `python "$TT_MODEL_BRINGUP_ROOT/scripts/bringup_log.py" init --model-dir MODEL_DIR` and keep it
+   current: stage boundaries, gates, decisions, problems and device runs are logged as they happen,
+   and `check` runs before every stage review.
+6. Keep the checkout, `CODEX_HOME`, runner logs and artifacts on persistent storage. Runtime model
    changes belong in the target checkout; workflow fixes belong in this plugin. Changes to the
    TT vLLM plugin or vLLM follow [plugin changes](../vllm-integration/references/plugin-changes.md).
    Record exact commands, commits, hardware identity and evidence. Keep weights, credentials and
