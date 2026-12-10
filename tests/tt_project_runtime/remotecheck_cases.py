@@ -7035,12 +7035,23 @@ def test_ttp_checks_host_a_spill_host_runs_every_check_behind_checks_spill_wrap_
     assert ran("spill1") == ["wrapped=own"]
 
 
-def test_remote_ssh_limits_outlast_a_slow_login():
+def test_remote_ssh_limits_outlast_a_slow_login(monkeypatch):
     """A host whose login takes 40 s (key exchange, auth) still gives a load reading and a check login: the
-    whole-command limits of both are above it, and the check login's is the load reading's."""
-    from ttp import remotecheck, remoteload
+    whole-command limits of both are above it, and the check login's is the load reading's; the daemon's
+    once-a-minute watch keeps its short one."""
+    from ttp import hostload, remotecheck, remoteload
     seen = []
+
+    def ssh(*a, **k):
+        seen.append(k["timeout"])
+        return subprocess.CompletedProcess(a, 1, "", "")
     remoteload._CACHE.clear()
-    remoteload.reading("slowhost", run=lambda *a, **k: seen.append(k["timeout"]) or subprocess.CompletedProcess(a, 1, "", ""))
+    remoteload.reading("slowhost", run=ssh)
     assert seen == [remoteload.TIMEOUT_S] and remoteload.TIMEOUT_S >= 60
     assert remotecheck.PROBE_TIMEOUT_S == remoteload.TIMEOUT_S
+    seen.clear()
+    remoteload._CACHE.clear()
+    real = remoteload.reading
+    monkeypatch.setattr(remoteload, "reading", lambda h, **k: real(h, run=ssh, **k))
+    hostload.remote({"delivery": {"checks_host": "slowhost"}})
+    assert seen == [remoteload.WATCH_TIMEOUT_S]

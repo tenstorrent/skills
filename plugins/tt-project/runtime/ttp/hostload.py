@@ -81,7 +81,7 @@ def remote(cfg: dict | None, factor: float | None = None) -> dict:
     factor = factor if factor is not None else (testslots.load_guard_factor() or 1.0)
     out = {}
     for h in check_hosts(cfg):
-        if (got := remoteload.reading(h)) is not None:
+        if (got := remoteload.reading(h, timeout=remoteload.WATCH_TIMEOUT_S)) is not None:
             out[h] = {"demand": got[0], "cores": got[1], "threshold": factor * got[1]}
     return out
 

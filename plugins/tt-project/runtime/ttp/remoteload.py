@@ -26,6 +26,7 @@ from . import hostcpu
 
 CACHE_S = 30.0
 SAMPLE_S = 1
+WATCH_TIMEOUT_S = 15   # the daemon's once-a-minute watch (hostload.remote) gives up sooner: it reads host after host
 TIMEOUT_S = 75     # a slow host's login alone takes 30-40 s (key exchange, auth: ConnectTimeout does not cover them)
 POLL_S = 15.0
 TELL_MIN_S = 60.0   # the wait is told again at most this often
@@ -51,7 +52,8 @@ def parse(text: str) -> tuple[float, int] | None:
     return (busy if runnable is None else max(busy, runnable)), cores
 
 
-def reading(host: str, run=subprocess.run, clock=time.monotonic, fresh: bool = False) -> tuple[float, int] | None:
+def reading(host: str, run=subprocess.run, clock=time.monotonic, fresh: bool = False,
+            timeout: float = TIMEOUT_S) -> tuple[float, int] | None:
     """(demand, cores) of `host` (above), cached CACHE_S unless `fresh`; None when it cannot be read."""
     now = clock()
     if not fresh and (hit := _CACHE.get(host)) and 0 <= now - hit[0] < CACHE_S:
@@ -59,7 +61,7 @@ def reading(host: str, run=subprocess.run, clock=time.monotonic, fresh: bool = F
     got = None
     if host and not host.startswith("-"):
         try:
-            r = run([*SSH, "--", host, SCRIPT], capture_output=True, text=True, timeout=TIMEOUT_S,
+            r = run([*SSH, "--", host, SCRIPT], capture_output=True, text=True, timeout=timeout,
                     stdin=subprocess.DEVNULL)
             got = parse(r.stdout or "") if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
