@@ -159,6 +159,44 @@ def test_landings_review_time_starts_when_the_review_s_fix_is_done_not_when_it_w
     assert sum(b - a for a, b in review) == pytest.approx(400)
 
 
+def _checks_wait_mark(p, tid, ts):
+    p.db.x("INSERT INTO events(ts, source, kind, text, task, data) VALUES(?,?,?,?,?,?)",
+           (ts, "daemon", "task_waiting", "waiting", tid, '{"wait": "self", "why": "checks"}'))
+
+
+def test_landings_charge_checks_run_only_for_the_measured_check_not_the_wake_and_review_after_it(env):
+    # A worker hands off waiting for its checks; the checks ran 100 s; the worker woke and the change was
+    # reviewed much later. The marker's gap to the next run is review and wake latency, not checks.
+    import json
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    tid = _landed_code(p, now, created=-7200, runs=((-7000, -6000),), pushed=-600)
+    _checks_wait_mark(p, tid, now - 6000)
+    (Path(p.db.path).parent / "checks-run-times.jsonl").write_text(
+        json.dumps({"task": tid, "ts": now - 5800, "s": 100}) + "\n")
+    rid = p.db.add_task(f"Review #{tid}: it", "s", kind="review", status="done", depends_on=[tid])
+    p.db.x("UPDATE tasks SET created=?, updated=? WHERE id=?", (now - 5800, now - 1500, rid))
+    p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?, 'worker', ?, ?, 'ok')",
+           (rid, now - 2000, now - 1500))
+    b = landings.landed(p.db, now - 86400, now)[0]
+    assert sum(b["causes"].values()) == pytest.approx(b["total_s"])
+    assert b["causes"]["checks run"] == pytest.approx(200)      # the mark to the last measured run, not the 4000 s to the review
+    assert b["causes"]["review"] >= 3500                         # the review outranks the unmeasured wait
+    assert b["causes"].get("retry wait", 0) <= 300
+
+
+def test_landings_keep_a_marked_checks_span_with_no_measured_run_as_checks_run(env):
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    tid = _landed_code(p, now, created=-7200, runs=((-7000, -6000), (-3000, -2500)), pushed=-600)
+    _checks_wait_mark(p, tid, now - 6000)
+    b = landings.landed(p.db, now - 86400, now)[0]
+    assert b["causes"]["checks run"] == pytest.approx(3000)     # nothing measured: the mark still says what it waited on
+    assert "_MARKED" not in str(b) and "marker" not in str(b["causes"])
+
+
 def test_landings_audit_lines_name_the_dominant_cause_and_queue_one_fix_only(env):
     from ttp import landings
     p = make(env)

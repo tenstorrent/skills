@@ -18,6 +18,10 @@ CAUSES = ("run", "checks run", "checks slot", "review", "push queue or batch", "
           "deferral", "own job", "retry wait", "ask or user", "late landing record", "queue", "unknown")
 # Earlier wins on overlap: a worker run outranks everything, a measured wait outranks a marker.
 PRIORITY = {c: i for i, c in enumerate(CAUSES)}
+# A wait mark's `checks` span is a guess at time spent in the checks: it ranks below the measured steps that
+# overlap it (a review, a push queue row), where a check run measured by its own record outranks them.
+_MARKED = "checks run (marker)"
+PRIORITY[_MARKED] = PRIORITY["push queue or batch"] + 0.5
 CLOSED = ("done", "failed", "cancelled")
 DAY_S = 86400
 WEEK_S = 7 * DAY_S
@@ -195,7 +199,7 @@ def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
             if k == "task_waiting":
                 c = _WAIT_CAUSE.get((data.get("wait"), data.get("why")),
                                     "own job" if data.get("wait") == "self" else "deferral")
-                marks.append((ts, "review" if review and c == "own job" else c))
+                marks.append((ts, _MARKED if c == "checks run" else "review" if review and c == "own job" else c))
             elif k in ("task_failed", "task_requeued"):
                 marks.append((ts, "retry wait"))
             elif k == "task_blocked":
@@ -239,9 +243,15 @@ def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
     if nb and created < nb <= first + 60:
         out.append((created, nb, "deferral"))
     marks.sort()
+    measured = sorted(_f(r.get("ts")) or 0.0 for m in ctx.members(t) for r in ctx.checks.get(m["id"], []))
     for i, (ts, c) in enumerate(marks):
         nxt = [x for x in (*starts, *(m[0] for m in marks[i + 1:])) if x > ts]
-        out.append((ts, min(nxt) if nxt else end, c))
+        stop = min(nxt) if nxt else end
+        if c == _MARKED and (last := max([x for x in measured if ts < x <= stop], default=0.0)):
+            # the checks ended at their last measured run: what follows is the worker waking to the result
+            out += [(ts, last, c), (last, stop, "retry wait")]
+        else:
+            out.append((ts, stop, c))
     return out
 
 
@@ -271,6 +281,7 @@ def breakdown(ctx: Ctx, t: dict, end: float) -> dict:
     runs = ctx.runs.get(t["id"], [])
     first = runs[0][0] if runs else None
     segs = paint(intervals(ctx, t, end), lo, max(end, lo), first)
+    segs = [(a, b, "checks run" if c == _MARKED else c) for a, b, c in segs]
     causes: dict[str, float] = {}
     for a, b, c in segs:
         causes[c] = causes.get(c, 0.0) + (b - a)
