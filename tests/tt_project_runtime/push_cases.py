@@ -13307,6 +13307,35 @@ def test_a_host_with_no_git_credential_takes_the_push_record_and_never_fails_a_c
         assert "claimed a push that is not on the remote" in res["summary"], res
 
 
+@pytest.mark.parametrize("landing", ["queue_row", "tracking_ref", "neither"])
+def test_a_failed_push_record_on_a_host_with_no_git_credential_is_confirmed_by_a_landing_seen_locally(
+        env, monkeypatch, tmp_path, landing):
+    """The record says failed and the remote cannot be read here: the commit counts as pushed when the
+    push queue recorded its landing or the local tracking ref holds it; with neither it stays unverifiable."""
+    from ttp import push, pushclaim
+    p, d, tid, path, head, origin = _claim_setup(env, monkeypatch, tmp_path, {"status": "done", "summary": "ok"})
+    real = pushclaim._net
+    monkeypatch.setattr(pushclaim, "_net", lambda repo, cache, *a, timeout: subprocess.CompletedProcess(
+        a, 128, "", "fatal: could not read Username for 'https://example.invalid'\n")
+        if a[0] == "ls-remote" else real(repo, cache, *a, timeout=timeout))
+    (p.state / push.DETACHED).mkdir(parents=True, exist_ok=True)
+    (p.state / push.DETACHED / f"t{tid}-x.json").write_text(json.dumps(
+        {"task": str(tid), "run": 7, "repo": str(path), "status": "failed", "exit": 1, "head": head,
+         "remote": "origin", "branch": "proj"}))
+    if landing == "queue_row":
+        now = time.time()
+        p.db.x("INSERT INTO push_queue(task, branch, head, target, status, landed_sha, created, updated) "
+               "VALUES(?, 'b', ?, 'origin/proj', 'landed', 'f' || substr(?, 2), ?, ?)", (tid, head, head, now, now))
+    elif landing == "tracking_ref":
+        _git_out(path, "update-ref", "refs/remotes/origin/proj", head)
+    state, why = pushclaim.check_all(p, pushclaim.marker_claims(p, tid, 7))[:2]
+    if landing == "neither":
+        assert state == pushclaim.UNVERIFIABLE and "ended failed" in why and "not on" not in why, why
+    else:
+        assert state == pushclaim.CONFIRMED, why
+        assert ("push queue" if landing == "queue_row" else "tracking ref") in why, why
+
+
 def test_verify_confirms_a_commit_below_the_tip_after_a_fetch_and_a_tag_elsewhere_is_missing(env, monkeypatch):
     from ttp import pushclaim
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
@@ -13600,6 +13629,23 @@ def test_text_claims_reads_push_phrases_and_skips_negated_ones_and_unknown_commi
     assert pick(f"pushed {s} to nowhere/else") == [("origin", "refs/heads/nowhere/else", sha)]   # a branch of origin
     _git_out(repo, "tag", "v9", sha)
     assert pick(f"pushed tag v9 at {s}") == [("origin", "refs/tags/v9", sha)]
+
+
+def test_the_hourly_push_audit_raises_an_issue_for_a_task_waiting_over_the_bound_for_a_push_record(env, monkeypatch):
+    from ttp import daemon as dmod, pushclaim
+    p, repo, origin, _ = _push_setup(env, monkeypatch, ["true"])
+    now = time.time()
+    waits = {}
+    for name, age, reason in (("old", 7 * 3600, pushclaim.WAIT_PREFIX + "x"), ("fresh", 3600, pushclaim.WAIT_PREFIX + "x"),
+                              ("verifying", 7 * 3600, "verifying its claimed push on the remote: x")):
+        t = p.db.add_task(name, "s", kind="code", origin="user")
+        p.db.update_task(t, status="pushing", blocked_reason=reason,
+                         result=json.dumps({"status": "done", pushclaim.KEY: {"since": now - age}}))
+        waits[name] = t
+    assert [w["task"] for w in pushclaim.stuck_waits(p.db, now)] == [waits["old"]]
+    open_ = lambda: p.db.q("SELECT watch_key FROM issues WHERE source='daemon:push-audit' AND status='open'")
+    dmod.Daemon(p.base).audit_pushes()
+    assert [i["watch_key"] for i in open_()] == [f"push-wait:{waits['old']}"]
 
 
 def test_the_hourly_push_audit_raises_one_issue_per_missing_push_and_closes_them_once_fixed(env, monkeypatch, capsys):

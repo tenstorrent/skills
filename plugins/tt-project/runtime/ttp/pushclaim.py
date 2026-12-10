@@ -520,6 +520,15 @@ def queue_claims(p, tid: int) -> list[dict]:
     return out
 
 
+def _queue_landing(p, task, head: str):
+    """The task's push-queue row that landed `head`, from the local table; None when there is none."""
+    try:
+        return p.db.one("SELECT status FROM push_queue WHERE task=? AND head=? AND status IN ('pushed','landed')",
+                        (int(task), head))
+    except Exception:
+        return None
+
+
 def _self_stopped(p, c: dict) -> bool:
     """A detached push that ended on a stop signal (push._stop wrote its reason) before pushing."""
     m = _read_marker(p, c["marker"])
@@ -830,8 +839,11 @@ def _check_marker(p, c: dict, cache: dict) -> tuple[str, str]:
         if state == CONFIRMED:
             return state, f"{said} (pushed another way after {c['source']} ended {status})"
         if state == UNKNOWN and no_credential(said):   # its failed record decides; the remote was never read
-            return UNVERIFIABLE, (f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and "
-                                  f"{short_ref(*to)} could not be read here ({said})")
+            unread = f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and " \
+                     f"{short_ref(*to)} could not be read here ({said})"
+            if row := _queue_landing(p, m.get("task"), head):   # landed another way, which left no record
+                return CONFIRMED, f"{head[:12]} landed through the push queue ({row['status']}) after {c['source']} ended {status} ({said})"
+            return _marker_local(p, c, UNVERIFIABLE, unread, int(m.get("task") or 0))
         if state == UNKNOWN:
             return state, said
     return (MISSING if m.get("exit") is not None else UNVERIFIABLE), (
@@ -1063,6 +1075,22 @@ def audit(p, days: float = AUDIT_DAYS, now: float | None = None, max_refs: int =
     out = {"at": now, "days": days, "tasks": len(rows), "counts": counts, "gaps": gaps, "landed": landed}
     if pending:
         out["pending"] = len(pending)
+    return out
+
+
+WAIT_PREFIX = "its claimed push waits for a push record: "   # the blocked_reason the daemon writes (verify_pushes)
+
+
+def stuck_waits(db, now: float) -> list[dict]:
+    """Tasks in `pushing` that have waited past BOUND_S for a push record (the wait has no bound of its
+    own: the host cannot read the remote), as {"task", "title", "hours"}."""
+    from .db import load_result
+    out = []
+    for t in db.q("SELECT id, title, result, blocked_reason FROM tasks WHERE status='pushing' AND result LIKE ?",
+                  (f'%"{KEY}"%',)):
+        since = float((load_result(t["result"]).get(KEY) or {}).get("since") or now)
+        if str(t["blocked_reason"] or "").startswith(WAIT_PREFIX) and now - since >= BOUND_S:
+            out.append({"task": t["id"], "title": t["title"], "hours": int((now - since) // 3600)})
     return out
 
 

@@ -8276,7 +8276,12 @@ class Daemon:
         missing = [g for g in a["gaps"] if g["state"] == pushclaim.MISSING]
         for g in missing:
             self.observe("daemon:push-audit", pushclaim.gap_text(g), "normal", key=pushclaim.gap_key(g), whole=True)
-        if not missing:
+        stuck = pushclaim.stuck_waits(db, now)
+        for w in stuck:
+            self.observe("daemon:push-audit", f"task {w['task']} ({w['title'][:80]}) has waited {w['hours']} h for a push "
+                         "record of its claimed push: this host cannot read the remote", "normal",
+                         key=f"push-wait:{w['task']}", whole=True)
+        if not missing and not stuck:
             scr.close_watcher_issues(db, "daemon:push-audit", why="every claimed push of the last days is on its remote")
 
     def _prefetch_remote(self, task_id: int, result: dict | None, run_dir: Path | None = None) -> None:
