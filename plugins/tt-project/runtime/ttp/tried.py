@@ -89,8 +89,8 @@ def named_apart(title1: str, title2: str) -> bool:
 
 
 def digit_names(title: str, mixed: bool = False) -> set[str]:
-    """The words of a title that contain a digit, whole: boxa04 and nodeb04, host-1a and host-1b are other
-    names. `mixed` keeps only those that also hold a letter, leaving out counts, dates and task numbers."""
+    """The words of a title that contain a digit, kept whole, so names that differ in their letters differ.
+    `mixed` keeps only those that also hold a letter, leaving out counts, dates and task numbers."""
     names = (w.strip(".-") for w in re.findall(r"[\w.-]*\d[\w.-]*", (title or "").lower()))
     return {w for w in names if not mixed or re.search(r"[a-z]", w)}
 

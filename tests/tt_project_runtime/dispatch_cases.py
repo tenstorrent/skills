@@ -2763,8 +2763,8 @@ def test_dispatch_compares_the_tests_of_daemon_deflake_tasks_not_their_shared_mo
 
 
 def test_titles_naming_different_boxes_are_no_duplicates_but_the_same_box_is(env):
-    """Digits inside names count whole: boxa04 and nodeb04, host-1a and host-1b are other machines. The same
-    box under the same words is still a duplicate."""
+    """A digit-bearing word compares whole, letters included: titles differing only in the box name are
+    different work, and the same box under the same words is still a duplicate."""
     from ttp import coordinator as coord
     from ttp import supersede
     p = make(env)

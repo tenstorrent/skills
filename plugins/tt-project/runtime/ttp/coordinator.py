@@ -5153,7 +5153,7 @@ def looks_same(title1: str, spec1: str, title2: str, spec2: str) -> bool:
         return True
     if tried.named_apart(title1, title2):
         return False
-    n1, n2 = tried.digit_names(title1), tried.digit_names(title2)   # whole names: boxa04 is not nodeb04
+    n1, n2 = tried.digit_names(title1), tried.digit_names(title2)   # names compare whole, letters included
     if n1 and n2 and n1 != n2:
         return False
     tj = tried._jaccard(_words(title1), _words(title2))
