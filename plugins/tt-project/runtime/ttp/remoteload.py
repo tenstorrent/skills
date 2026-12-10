@@ -96,13 +96,14 @@ def _starts(text: str, now: float) -> list[float]:
         if isinstance(got, list) else []
 
 
-def held(host: str, start: bool = False, fresh: bool = False, now: Callable[[], float] = time.time) -> str:
+def held(host: str, start: bool = False, fresh: bool = False, now: Callable[[], float] = time.time,
+         timeout: float = TIMEOUT_S) -> str:
     """Why no new check run may start on `host` now, or "": its demand, with one run's cores for each run
     this machine started there in the last checks.spill_hold_s, is at or above factor() x its cores. With `start` the
     answer "" also records this run's start (under the host's starts file lock, so runs waiting together
-    each see the others). An unreadable host never holds a run."""
+    each see the others). An unreadable host never holds a run, nor one that does not answer within `timeout`."""
     from . import checklane
-    if not (f := factor()) or (r := reading(host, fresh=fresh)) is None:
+    if not (f := factor()) or (r := reading(host, fresh=fresh, timeout=timeout)) is None:
         return ""
     path = _starts_file(host)
     try:

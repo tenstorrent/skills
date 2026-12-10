@@ -243,7 +243,7 @@ def with_host(checks: list, default: Any) -> list:
     return out
 
 
-def force_host(checks: list, alias: str, cfg: dict | None = None) -> list:
+def force_host(checks: list, alias: str, cfg: dict | None) -> list:
     """`checks` all run on `alias` (`ttp checks --host`), whatever host config gave each, for one run; on a
     spill host of `cfg` each one runs behind its spill wrapper (spill_wrap_of), as the automatic spill does.
     `local` keeps each one here with this machine's admission as a check with no host gets it (a

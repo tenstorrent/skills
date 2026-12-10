@@ -641,7 +641,7 @@ def test_ttp_checks_host_refusal_reads_spill_hosts_every_check_list_and_the_acco
     c = push.Check("pytest -q")
     c.spill_host = "spill1"
     for alias, at in (("local", ""), ("box1", "box1")):
-        assert [push.remote_host(x) for x in push.force_host([c], alias)] == [at]
+        assert [push.remote_host(x) for x in push.force_host([c], alias, cfg)] == [at]
     assert c.spill_host == "spill1"
 
 

@@ -2900,6 +2900,17 @@ def test_a_plain_lock_stays_exclusive_and_the_wait_line_names_the_holder_kind(en
     assert lockprobe.cpu_gate("spill-d", []) == ""
 
 
+def test_the_cpu_gate_reads_a_hosts_load_with_the_short_watch_limit(monkeypatch):
+    from pathlib import Path
+    from ttp import lockprobe, locks, remoteload
+    seen = []
+    monkeypatch.setattr(remoteload, "factor", lambda: 1.0)
+    monkeypatch.setattr(remoteload, "reading", lambda host, **kw: seen.append(kw.get("timeout")))
+    monkeypatch.setattr(locks, "shared_holders", lambda paths: ["h"])
+    assert lockprobe.cpu_gate("spill-d", [Path("x")]) == ""
+    assert seen == [remoteload.WATCH_TIMEOUT_S] and remoteload.WATCH_TIMEOUT_S < 60
+
+
 def test_the_lock_wait_alert_names_the_kind_of_holder_that_blocks(tmp_path):
     from ttp import lockreap
     base = {"lock": "spill-e", "waited_s": 3600, "waiters": 1, "free_s": None}

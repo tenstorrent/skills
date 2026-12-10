@@ -44,10 +44,10 @@ def line(resource: str, free: bool, locks_dir: Path, res: str, paths: list[Path]
 def cpu_gate(resource: str, paths: list[Path]) -> str:
     """Why a CPU-only taker (`ttp lock --cpu`) may not join the shared holders of `resource` now, else "": the
     machine's load against its cores, the rule the checks spill uses (remoteload.held: checks.spill_load_near
-    and checks.load_guard, no fixed cap; a machine whose load cannot be read never holds). With no holder
+    and checks.load_guard, no fixed cap; a machine whose load cannot be read within the watch's short limit never holds, so a probe ends inside the daemon's probe limit). With no holder
     there is nothing to join: a free lock is taken as a plain one is."""
     from . import remoteload
-    return remoteload.held(resource) if paths and locks.shared_holders(paths) else ""
+    return remoteload.held(resource, timeout=remoteload.WATCH_TIMEOUT_S) if paths and locks.shared_holders(paths) else ""
 
 
 def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, res: str = "",
