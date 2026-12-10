@@ -722,7 +722,8 @@ def landed_at(db, tid: int, rows: Rows | None = None, carry: dict | None = None)
     if not task:
         return None
     carry = carriers(db, int(tid), rows) if carry is None else carry
-    member = _batch_member(load_result(task.get("result")), int(tid))
+    res = load_result(task.get("result"))
+    member = _batch_member(res, int(tid))
     branches = {v[0] for v in carry.values() if v[0]} if not member else set()
     marks = ",".join("?" * len(carry))
     gone = _gone_shas(db, int(tid), carry, rows)   # the drop rule recorded() judges by
