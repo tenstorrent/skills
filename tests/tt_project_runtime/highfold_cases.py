@@ -71,3 +71,35 @@ def test_a_user_message_wakes_with_a_repeat_high_event_and_the_fold_can_be_turne
     p.db.x("INSERT INTO messages(ts, chat, direction, provenance, text, handled) VALUES(?,?,?,?,?,0)",
            (clock[0], "main", "in", "user", "status?"))
     assert _turn_within(d, clock, starts, 120), "a user message must wake with the repeat in its batch"
+
+
+def test_a_high_blocked_hand_off_that_waits_on_its_own_probe_is_folded_the_first_time_and_others_wake(env):
+    """A task_blocked high event of a task blocked with a retry_when probe (or an until/start_when wait) is
+    marked handled and counted (gate anchored); an ask-anchored block, a block with no wait, a task no longer
+    blocked and a deadline task's block stay queued, so they still wake."""
+    from ttp import highfold, wakesettle
+    p = make(env)
+    now = time.time()
+    hand = json.dumps({"status": "blocked", "retry_when": "test -e /x/ok || exit 1"})
+
+    def block(title, status="blocked", spec="s", **kw):
+        t = p.db.add_task(title, spec)
+        p.db.update_task(t, status=status, **kw)
+        return t
+
+    def event(t, severity="high"):
+        i = p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
+                   (now, f"task:{t}", "task_blocked", f"task_blocked:{t}", severity, f"#{t} is blocked: x", "queued", t))
+        return {"id": i, "kind": "task_blocked", "severity": severity, "source": f"task:{t}", "task": t}
+
+    folded = [event(t) for t in (block("probe", result=hand), block("deferred", labels=["start_when:test -e /y || exit 1"]),
+                                 block("anchored", labels=["waits:until:2099-01-01"]))]
+    wakes = [event(t) for t in (block("ask", labels=["waits:ask:5"], result=hand),
+                                block("bare", result=json.dumps({"status": "blocked", "retry_when": "now"})),
+                                block("moved on", status="queued", result=hand))]
+    wakes.append(event(block("deadline", spec="urgent: the user waits\\ns", result=hand), "critical"))
+    left = highfold.screen(p.db, p.config(), folded + wakes, now)
+    assert [e["id"] for e in left] == [e["id"] for e in wakes]
+    status = {r["id"]: r["status"] for r in p.db.q("SELECT id, status FROM events")}
+    assert {status[e["id"]] for e in folded} == {"handled"} and {status[e["id"]] for e in wakes} == {"queued"}
+    assert wakesettle.summary(p.db, 0)["gates"][highfold.ANCHORED_GATE]["skip"] == 1

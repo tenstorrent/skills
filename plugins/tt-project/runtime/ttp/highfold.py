@@ -8,6 +8,11 @@ the same condition, already seen and left alone, is not a new fact. The window e
 condition that persists reaches a turn again; a turn that did decide on a signature clears it, so a repeat
 after an action (the fix did not hold) wakes at once.
 
+A blocked hand-off's high `task_blocked` event is folded the first time too (gate `anchored`) when its task is
+still blocked on a probe or time the daemon itself waits on (a `when`, `until` or `resource` anchor, a start_when
+or start_after deferral, or the hand-off's own `retry_when`): the sweep requeues it when that ends, so no turn
+has anything to add; the digest still lists the task and its wait. An ask-anchored block is never folded.
+
 Never folded: user and chat sources, must-act items about promises, orders, urgent messages and missing
 entries, a blocker sweep, an event of a task a deadline hangs on (eventhold.hot), and any event whose
 signature no turn has met, so a new or changed high event wakes at once. Only events of a batch with no
@@ -20,6 +25,7 @@ import time
 
 KEY = "high_fold_seen"   # kv: {signature: {"ts", "noop", "run"}} the last turn that met each high event
 GATE = "repeat"
+ANCHORED_GATE = "anchored"
 SEVERE = ("high", "critical")
 DEFAULT_WINDOW_S = 6 * 3600.0
 MAX_SEEN = 400
@@ -71,8 +77,21 @@ def _never(e: dict) -> bool:
         *obligations.MUST_ACT_KINDS, mustact.REWAKE_KIND, mustact.URGENT_MSG_KIND, mustact.MISSING_KIND)
 
 
+def _self_waiting(db, e: dict) -> bool:
+    """Whether `e` is a task_blocked event of a task still blocked on something the daemon waits on itself."""
+    from . import anchors
+    if e.get("kind") != "task_blocked" or not e.get("task"):
+        return False
+    t = db.task(int(e["task"]))
+    if not t or t.get("status") != "blocked":
+        return False
+    a = anchors.anchor(t)
+    return bool(a[0] != "ask" if a else anchors.deferred(t) or anchors.adopt(t))
+
+
 def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
-    """`queued` less the high events a no-op turn already met within the window, which are settled and counted."""
+    """`queued` less the high events a no-op turn already met within the window and the blocked hand-offs that
+    wait on their own probe, which are settled and counted."""
     keep = window(cfg)
     if not keep:
         return queued
@@ -81,19 +100,22 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
     if not severe:
         return queued
     seen = db.kv(KEY) or {}
-    if not seen:
-        return queued
     by_id = {r["id"]: r for r in _rows(db, [e["id"] for e in severe])}
-    folded = []
+    folded, owned = [], []
     for e in severe:
         row = by_id.get(e["id"])
-        prev = seen.get(signature(row)) if row else None
-        if not prev or not prev.get("noop") or now - float(prev.get("ts", 0)) >= keep or eventhold.hot(db, [e], now):
+        if not row or eventhold.hot(db, [e], now):
             continue
-        folded.append(e)
-    if not folded:
-        return queued
-    ids = [e["id"] for e in folded]
-    db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
-    wakesettle.record(db, GATE, "skip", folded, now, why="the same high event a no-op turn already met")
-    return [e for e in queued if e["id"] not in ids]
+        prev = seen.get(signature(row))
+        if prev and prev.get("noop") and now - float(prev.get("ts", 0)) < keep:
+            folded.append(e)
+        elif _self_waiting(db, row):
+            owned.append(e)
+    for evs, gate, why in ((folded, GATE, "the same high event a no-op turn already met"),
+                           (owned, ANCHORED_GATE, "a blocked hand-off that waits on its own probe")):
+        if evs:
+            ids = [e["id"] for e in evs]
+            db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
+            wakesettle.record(db, gate, "skip", evs, now, why=why)
+    gone = {e["id"] for e in folded + owned}
+    return [e for e in queued if e["id"] not in gone]
