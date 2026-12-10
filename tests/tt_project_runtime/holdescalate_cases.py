@@ -310,3 +310,20 @@ def test_hold_escalate_counts_the_held_age_from_the_tasks_last_run(env):
     _he_ran(p, t, now - 8 * 60)   # woken and run since its first wait: the hold it is in began when that run ended
     assert [d["minutes"] for d in he.run(p.db, {}, now)] == [8]
     assert "held 8 min" in _he_events(p)[0]["text"]
+
+
+def test_hold_escalate_leaves_a_task_at_work_on_its_own_detached_job(env):
+    """A task handed off blocked while its own detached job runs is working, not held: no escalation until
+    that job ends."""
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    t = _he_hold(p, now, 6, "waiting for the shipping window to open")
+    child, _ = _cc_detached_job(p, t)
+    p.db.x("UPDATE runs SET started=? WHERE task=?", (now - 600, t))   # the run that handed off blocked
+    try:
+        assert he.run(p.db, {}, now) == [] and _he_events(p) == []
+    finally:
+        child.kill()
+        child.wait()
+    assert [d["did"] for d in he.run(p.db, {}, now + 1)] == ["escalated"]

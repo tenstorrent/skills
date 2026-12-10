@@ -64,6 +64,14 @@ def _on_open_task(db: DB, t: dict) -> bool:
     return any((d := db.task(int(i))) and d["status"] not in unblock.ENDED for i in deps if str(i).isdigit())
 
 
+def _own_jobs_run(db: DB, t: dict, now: float) -> bool:
+    """Its own detached jobs still run (jobstop.task_job_count): it is working on them, not held."""
+    import types
+    from pathlib import Path
+    from .jobstop import task_job_count
+    return bool(task_job_count(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t["id"], now))
+
+
 def _event(db: DB, now: float, task: dict, text: str, data: dict) -> None:
     db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
          (now, "daemon", KIND, f"{KIND}:{task['id']}:{data['start']:.0f}:{data['stage']}", "normal", text,
@@ -131,7 +139,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     for t in held:
         if t["id"] not in ordered or not (h := _hold(db, t, now)) or now - h["start"] < esc_s:
             continue
-        if OPEN.search(h["reason"]) or _on_open_task(db, t):
+        if OPEN.search(h["reason"]) or _on_open_task(db, t) or _own_jobs_run(db, t, now):
             continue
         rule = blockledger.rule_of(h["reason"])
         safety = OUTSIDE if h.get("probe") or h.get("cls") else blockledger.safety_of(f"{rule} {h['reason']}", "")

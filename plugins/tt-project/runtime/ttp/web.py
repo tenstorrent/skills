@@ -806,6 +806,9 @@ def state_payload(p: Project, db: DB, base: str = "", fields: Iterable[str] | No
 def _payload_tasks(p: Project, db: DB, now: float, tz, warn_s: float) -> list[dict]:
     """The open and recent tasks with what the board shows for each (state_payload's `tasks`)."""
     cfg = p.config()
+    import types
+    from . import jobstop, onhost
+    jp = types.SimpleNamespace(db=db, runs=p.runs)   # this request's own connection, not the daemon thread's
     tasks = db.q("SELECT id,title,kind,status,priority,tier,provider,budget_usd,spent_usd,attempts,max_attempts,"
                  "origin,branch,pr_url,blocked_reason,not_before,created,updated,stuck_since,result,labels,depends_on,spec FROM tasks WHERE status NOT IN ('done','failed',"
                  "'cancelled') OR updated>? ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'blocked' THEN 1 "
@@ -841,6 +844,8 @@ def _payload_tasks(p: Project, db: DB, now: float, tz, warn_s: float) -> list[di
             t["eta"] = None
         t.pop("spec", None)
         t["waiting"] = coord.handoff_wait(t, now) or None   # 'waiting 2h13m': its own wait's age
+        n = jobstop.task_job_count(jp, t["id"], now) if t["status"] in onhost.OPEN_IDLE else 0
+        t["working"] = f"working: {n} detached job{'s' * (n != 1)} running" if n else None   # handed off, its jobs live
         t["outcome"] = task_outcome(t)   # changes_needed for a review that asked for changes
         # Plain words for the board; the probe itself stays in start_when, the task's detail; read
         # before its result is cut to a summary, so starts_text and wait_kind see the raw hand-off.

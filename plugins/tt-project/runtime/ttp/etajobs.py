@@ -119,7 +119,9 @@ def job_finish(db, t: dict, h: dict, now: float, cache: dict | None = None) -> d
     if wait:
         legs.append(("queue", wait))
         hi.append(wait)
-    open_jobs = sum(1 for e in ents if e.get("status") not in ("ended", "died"))
+    from .jobstop import running   # the liveness test of jobstop.task_live_jobs: a dead driver's job is not open
+    open_jobs = sum(1 for e in ents if e.get("status") not in ("ended", "died")
+                    and (_is_queued(e) or running(Path(str(e.get("rc") or "")))))
     return {"end": now + sum(x for _, x in legs), "conservative": now + sum(hi), "legs": legs,
             "why": None, "open": open_jobs}
 

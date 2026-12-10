@@ -625,3 +625,43 @@ def test_a_task_handed_off_blocked_while_its_detached_jobs_run_reads_as_working(
     reg.write_text(json.dumps([{**json.loads(reg.read_text())[0], "pid": os.getpid(), "pid_start": "1"}]))
     coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is still running.", "chat": "c1"}], turn=3)
     assert len(_cc_false_events(p)) == 2 and f"#{tid} is blocked" in _cc_false_events(p)[-1]["text"]
+
+
+def test_status_and_the_web_app_show_a_blocked_task_at_work_on_its_own_detached_job(env):
+    """`ttp status` and the web app's task row read a task handed off blocked while its own detached job runs
+    as working; once the job is gone neither says so."""
+    import time
+    from ttp import cli, web
+    p = make(env)
+    tid = p.db.add_task("soak the box", "s", kind="work")
+    p.db.update_task(tid, status="blocked", blocked_reason="waiting for the soak")
+    child, _ = _cc_detached_job(p, tid)
+    row = lambda: next(t for t in web._payload_tasks(p, p.db, time.time(), None, 0) if t["id"] == tid)   # noqa: E731
+    try:
+        assert f"#{tid} working: 1 detached job running" in cli.status_text(p)
+        assert row()["working"] == "working: 1 detached job running"
+    finally:
+        child.kill()
+        child.wait()
+    assert "detached job running" not in cli.status_text(p) and row()["working"] is None
+
+
+def test_task_job_count_counts_remote_jobs_whose_host_answered(env):
+    """A `ttp detach --remote` job counts as the task's own running job until its host stops answering or
+    reports it ended, so a running claim about its task holds."""
+    import json
+    import time
+    from ttp import claimcheck, jobstop
+    p = make(env)
+    tid = p.db.add_task("remote soak", "s", kind="work")
+    p.db.update_task(tid, status="blocked", blocked_reason="waiting for the soak")
+    run_dir = p.runs / f"remote-{tid}"
+    run_dir.mkdir(parents=True)
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time() - 60, "ok", str(run_dir)))
+    meta = run_dir / "soak.remote.json"
+    meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak.rc", "probe": {"state": "running"}}))
+    assert jobstop.task_job_count(p, tid) == 1
+    assert claimcheck.check(p, f"Task #{tid} is running on the box.")[1] == []
+    meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak.rc", "probe": {"state": "unreachable"}}))
+    assert jobstop.task_job_count(p, tid) == 0

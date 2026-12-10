@@ -1724,7 +1724,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
         starts = (starts_text(t, now, where=p, db=db) or handoff_wait(t, now)
                   if t["status"] == "queued" else
                   f"{(now - in_review[t['id']]) / 3600:.1f}h in review" if t["id"] in in_review else "")
-        if t["status"] in onhost.OPEN_IDLE and (n := len(jobstop.task_live_jobs(p, t["id"], now))):
+        if t["status"] in onhost.OPEN_IDLE and (n := jobstop.task_job_count(p, t["id"], now)):
             starts = f"working: {n} detached job{'s' * (n != 1)} running" + (f"; {starts}" if starts else "")
         lines.append(f"- #{t['id']} | {t['status']}{f' ({starts})' if starts else ''} | {t['tier']} | p{t['priority']} | "
                      f"{(now - t['created']) / 3600:.1f}h | {title} | {note}")

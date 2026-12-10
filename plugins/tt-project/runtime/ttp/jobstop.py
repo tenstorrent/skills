@@ -1215,6 +1215,18 @@ def task_live_jobs(p: Project, task: int, now: float | None = None) -> list[Path
     return out
 
 
+def task_job_count(p: Project, task: int, now: float | None = None) -> int:
+    """How many of this task's detached jobs still run: its live local ones (task_live_jobs) plus its
+    `ttp detach --remote` ones not known to have ended whose host answered the last probe (onhost.remote_jobs).
+    What a status reader counts as the task working on its own jobs."""
+    from .onhost import remote_jobs
+    now = time.time() if now is None else now
+    return len(task_live_jobs(p, task, now)) + sum(
+        j["probe"].get("state") != "unreachable" for row in p.db.q(
+            "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>?",
+            (task, now - SWEEP_DAYS * 86400)) for j in remote_jobs(row["dir"]))
+
+
 PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's folder (Daemon._precheck)
 
 

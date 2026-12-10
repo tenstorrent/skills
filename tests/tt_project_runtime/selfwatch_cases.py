@@ -381,9 +381,8 @@ def test_selfaudit_holdings_count_only_this_projects_held_locks_its_keeper_holds
 
 def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or_waiting(env, monkeypatch):
     """A task that handed off blocked or waiting while its own detached jobs run has no running run, yet its
-    jobs are held: the self-watch counts them (jobstop.task_live_jobs), not only the running runs' jobs."""
+    jobs are held: the self-watch counts them (jobstop.task_job_count), not only the running runs' jobs."""
     import time as _time
-    from pathlib import Path
     from ttp import jobstop, selfaudit
     from ttp.daemon import Daemon
     p = make(env)
@@ -395,7 +394,7 @@ def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or
                (tid, str(p.runs / str(tid)), now - 60))
     # A task with a running run is left to holdings(), which reads that run's registry.
     p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(44,'worker','running',?,?)", (str(p.runs / "x"), now))
-    monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [Path(f"{task}.rc")] * (task - 40))
+    monkeypatch.setattr(jobstop, "task_job_count", lambda pp, task, now=None: task - 40)
     d = Daemon(p.base)
     d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
     assert d._self_audit(now, [])["holding"]["jobs"] == 3, "blocked #41's one job and waiting #42's two"

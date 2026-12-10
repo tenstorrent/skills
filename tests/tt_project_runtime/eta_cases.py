@@ -1058,6 +1058,20 @@ def _jobs_registry(p, rows):
          "owner": {"task": tid}} for n, s, st, e in rows]))
 
 
+_HELD_JOB_LOCKS = []
+
+
+def _hold_job_locks(d, names):
+    """Hold each job's lock as its live `ttp detach` driver does, for the rest of the test session."""
+    import fcntl
+    import os
+    from ttp import locks
+    for n in names:
+        fd = os.open(locks.job_lock(d / f"{n}.rc"), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _HELD_JOB_LOCKS.append(fd)
+
+
 def _waiting_jobs_task(p, now, names, elapsed=300, probe="load", queued=False, qstarted=None, on_pass_cmd="true"):
     """A waiting task hand-off whose registry holds its detached `names` (running, `elapsed` s in,
     or queued; `qstarted`: the moment a queued job entered its queue) and whose probe waits on them."""
@@ -1071,6 +1085,8 @@ def _waiting_jobs_task(p, now, names, elapsed=300, probe="load", queued=False, q
         {"name": n, "rc": str(d / f"{n}.rc"),
          "started": (qstarted if qstarted is not None else 0) if queued else now - elapsed,
          "status": "queued" if queued else "running", "owner": {"task": tid}} for n in names]))
+    if not queued:
+        _hold_job_locks(d, names)
     res = {"status": "waiting", "summary": "s", "retry_when": f"ttp detach --check {probe}", "waiting_since": now}
     if on_pass_cmd:
         res["on_pass_cmd"] = on_pass_cmd
@@ -1300,3 +1316,18 @@ def test_a_promise_s_eta_is_the_corrected_history_finish_and_the_walk_is_its_sha
     # A run in progress is read by the walk, not the history.
     p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?, 'worker', ?, 'running')", (t, now - 60))
     assert "walk_end" not in eta.obligation_estimate(p.db, o, now)
+
+
+def test_eta_counts_only_detached_jobs_whose_driver_lives_as_open(env):
+    """The ETA reader's open-job count uses the status readers' liveness test: a registry entry recorded
+    running whose driver no longer holds its lock is not open."""
+    import os
+    import time as _time
+    from ttp import etajobs
+    p = make(env)
+    now = _time.time()
+    tid = _waiting_jobs_task(p, now, ["soak"])
+    h = {"job": {"soak": [600.0, 700.0, 800.0]}}
+    assert etajobs.job_finish(p.db, p.db.task(tid), h, now)["open"] == 1
+    os.close(_HELD_JOB_LOCKS.pop())   # its driver died
+    assert etajobs.job_finish(p.db, p.db.task(tid), h, now)["open"] == 0

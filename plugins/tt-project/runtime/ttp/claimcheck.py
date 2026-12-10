@@ -265,8 +265,8 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
             if i == own.get("task"):   # the writer's own task, judged after its run ended: it ran when it wrote
                 good, open_ = (good + 1, open_) if c in ("run", "start") else (good, open_ + 1)
                 continue
-            # A task handed off while its own detached jobs still run is at work on them (jobstop.task_live_jobs).
-            jobs = st in onhost.OPEN_IDLE and c in ("run", "stop") and bool(jobstop.task_live_jobs(p, i))
+            # A task handed off while its own detached jobs still run is at work on them (jobstop.task_job_count).
+            jobs = st in onhost.OPEN_IDLE and c in ("run", "stop") and bool(jobstop.task_job_count(p, i))
             working = st == "running" or jobs
             ran = working or bool(p.db.one("SELECT id FROM runs WHERE task=? LIMIT 1", (i,)))
             ok = {"run": working, "start": ran, "stop": not working, "done": st == "done"}.get(c)
