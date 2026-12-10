@@ -79,10 +79,9 @@ def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool
     where = shared.locks_dir(p, res, cfg)
     paths = locks.slot_paths(where, res, shared.slots(p, res, cfg))
     free = locks.probe(where, res, paths, shared=shared_mode)
-    if free and cpu and shared_mode and (why := cpu_gate(resource, paths)):
-        said = f"{resource}: busy ({why})"
-        return 75, report(resource, said, False, where, res, paths, p) if as_json else said
-    said = line(resource, free, where, res, paths, p)
+    why = cpu_gate(resource, paths) if free and cpu and shared_mode else ""
+    free = free and not why
+    said = f"{resource}: busy ({why})" if why else line(resource, free, where, res, paths, p)
     return (0 if free else 75), report(resource, said, free, where, res, paths, p) if as_json else said
 
 
